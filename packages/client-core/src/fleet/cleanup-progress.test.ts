@@ -69,18 +69,17 @@ const answerStart = (start: CleanupStart): Extract<CleanupProgress, { kind: "rem
   return progress;
 };
 
-describe("applyCleanupChange: the first answer", () => {
-  it("stops the cleanup with the message when the archive failed", () => {
+describe("applyCleanupChange", () => {
+  it("handles startAnswered across archive failure, requested, refused, missing message, removalUnknown, and non-starting no-op", () => {
     expect(
       applyCleanupChange(STARTING, {
         kind: "startAnswered",
         start: { status: "archiveFailed", message: "Thread 103 is working. Stop it first." },
       }),
     ).toEqual({ kind: "stopped", rows: ROWS, message: "Thread 103 is working. Stop it first." });
-  });
 
-  it("marks each requested removal as removing, with no result yet", () => {
-    expect(answerStart(requestedBoth(9))).toEqual({
+    const started = answerStart(requestedBoth(9));
+    expect(started).toEqual({
       kind: "removing",
       rows: ROWS,
       archivedCount: 9,
@@ -91,10 +90,11 @@ describe("applyCleanupChange: the first answer", () => {
       result: null,
       failureMessages: new Map(),
     });
-  });
+    expect(applyCleanupChange(started, { kind: "startAnswered", start: requestedBoth(5) })).toBe(
+      started,
+    );
 
-  it("refuses a row the controller refused, and words one used since the dialog showed it", () => {
-    const progress = answerStart({
+    const refusedStart = answerStart({
       status: "archived",
       archivedCount: 0,
       removal: {
@@ -105,17 +105,14 @@ describe("applyCleanupChange: the first answer", () => {
         ],
       },
     });
-
-    expect(progress.outcomes).toEqual(
+    expect(refusedStart.outcomes).toEqual(
       new Map<string, RemovalOutcome>([
         [uuid(1), { kind: "refused", message: "Used since you looked.", retry: false }],
         [uuid(2), { kind: "refused", message: "Stop sessions 01a0 first.", retry: true }],
       ]),
     );
-  });
 
-  it("says the machine did not say why for a refusal with no message", () => {
-    const progress = answerStart({
+    const noMessage = answerStart({
       status: "archived",
       archivedCount: 0,
       removal: {
@@ -123,23 +120,19 @@ describe("applyCleanupChange: the first answer", () => {
         results: [{ workspaceId: uuid(1), outcome: "refused" }],
       },
     });
-
-    expect(progress.outcomes.get(uuid(1))).toEqual({
+    expect(noMessage.outcomes.get(uuid(1))).toEqual({
       kind: "refused",
       message: "The machine did not say why. Try again.",
       retry: true,
     });
-  });
 
-  it("keeps every row removing when the call failed, and keeps the archive count", () => {
-    const progress = answerStart({
+    const unknownStart = answerStart({
       status: "archived",
       archivedCount: 2,
       removal: { status: "removalUnknown", message: "The controller is restarting." },
     });
-
-    expect(progress.archivedCount).toBe(2);
-    expect(progress.outcomes).toEqual(
+    expect(unknownStart.archivedCount).toBe(2);
+    expect(unknownStart.outcomes).toEqual(
       new Map<string, RemovalOutcome>([
         [uuid(1), removing],
         [uuid(2), removing],
@@ -147,41 +140,27 @@ describe("applyCleanupChange: the first answer", () => {
     );
   });
 
-  it("does nothing to a cleanup that is not starting", () => {
-    const progress = answerStart(requestedBoth(0));
-
-    expect(applyCleanupChange(progress, { kind: "startAnswered", start: requestedBoth(5) })).toBe(
-      progress,
-    );
-  });
-});
-
-describe("applyCleanupChange: a read of the workspaces", () => {
-  it("reads a deleted workspace as removed and a disposing one as still being removed", () => {
-    const progress = applyCleanupChange(answerStart(requestedBoth(0)), {
+  it("handles workspacesRead for deleted, disposing, ready/refused, settled result, removalUnknown errors, and no-op reads", () => {
+    const partial = applyCleanupChange(answerStart(requestedBoth(0)), {
       kind: "workspacesRead",
       workspaces: [buildStored(1, "deleted"), buildStored(2, "disposing")],
     });
-
-    expect(progress.kind === "removing" && progress.outcomes).toEqual(
+    expect(partial.kind === "removing" && partial.outcomes).toEqual(
       new Map<string, RemovalOutcome>([
         [uuid(1), removed],
         [uuid(2), removing],
       ]),
     );
-    expect(progress.kind === "removing" && progress.result).toBeNull();
-  });
+    expect(partial.kind === "removing" && partial.result).toBeNull();
 
-  it("refuses a workspace that is back with its own reason, or says so when it has none", () => {
-    const progress = applyCleanupChange(answerStart(requestedBoth(0)), {
+    const refusedRead = applyCleanupChange(answerStart(requestedBoth(0)), {
       kind: "workspacesRead",
       workspaces: [
         buildStored(1, "ready", "The runner refused safe removal."),
         buildStored(2, "ready"),
       ],
     });
-
-    expect(progress.kind === "removing" && progress.outcomes).toEqual(
+    expect(refusedRead.kind === "removing" && refusedRead.outcomes).toEqual(
       new Map<string, RemovalOutcome>([
         [uuid(1), { kind: "refused", message: "The runner refused safe removal.", retry: true }],
         [
@@ -190,116 +169,74 @@ describe("applyCleanupChange: a read of the workspaces", () => {
         ],
       ]),
     );
-  });
 
-  it("words the result once every row has settled", () => {
-    const progress = applyCleanupChange(answerStart(requestedBoth(9)), {
+    const settled = applyCleanupChange(answerStart(requestedBoth(9)), {
       kind: "workspacesRead",
       workspaces: [buildStored(1, "deleted"), buildStored(2, "deleted")],
     });
-
-    expect(progress.kind === "removing" && progress.result).toEqual({
+    expect(settled.kind === "removing" && settled.result).toEqual({
       allRemoved: true,
       text: "Archived 9 threads and removed 2 workspaces. 41 GB freed.",
     });
-  });
 
-  it("shows the failure of the removal call, not a reason left from an earlier attempt", () => {
-    const failed = answerStart({
+    const failedStart = answerStart({
       status: "archived",
       archivedCount: 0,
       removal: { status: "removalUnknown", message: "The controller is restarting." },
     });
-
-    const progress = applyCleanupChange(failed, {
+    const failedRead = applyCleanupChange(failedStart, {
       kind: "workspacesRead",
       workspaces: [buildStored(1, "ready", "Refused last week."), buildStored(2, "deleted")],
     });
-
-    expect(progress.kind === "removing" && progress.outcomes.get(uuid(1))).toEqual({
+    expect(failedRead.kind === "removing" && failedRead.outcomes.get(uuid(1))).toEqual({
       kind: "refused",
       message: "The controller is restarting.",
       retry: true,
     });
-    expect(progress.kind === "removing" && progress.outcomes.get(uuid(2))).toEqual(removed);
-  });
+    expect(failedRead.kind === "removing" && failedRead.outcomes.get(uuid(2))).toEqual(removed);
 
-  it("returns the same progress when the read changes no row", () => {
-    const progress = answerStart(requestedBoth(0));
-
+    const unchanged = answerStart(requestedBoth(0));
     expect(
-      applyCleanupChange(progress, {
+      applyCleanupChange(unchanged, {
         kind: "workspacesRead",
         workspaces: [buildStored(1, "disposing"), buildStored(2, "disposing")],
       }),
-    ).toBe(progress);
+    ).toBe(unchanged);
+    expect(applyCleanupChange(unchanged, { kind: "workspacesRead", workspaces: [] })).toBe(
+      unchanged,
+    );
+
+    const readyChange = { kind: "workspacesRead", workspaces: [buildStored(1, "ready")] } as const;
+    expect(applyCleanupChange(settled, readyChange)).toBe(settled);
+    expect(applyCleanupChange(STARTING, readyChange)).toBe(STARTING);
   });
 
-  it("returns the same progress when a workspace is missing from the read", () => {
-    const progress = answerStart(requestedBoth(0));
+  it("handles retryAsked and retryAnswered for refused rows, non-refused no-ops, success, and removalUnknown", () => {
+    const buildPartlyRefused = (): Extract<CleanupProgress, { kind: "removing" }> => {
+      const progress = applyCleanupChange(answerStart(requestedBoth(9)), {
+        kind: "workspacesRead",
+        workspaces: [
+          buildStored(1, "ready", "A process had a file open."),
+          buildStored(2, "deleted"),
+        ],
+      });
+      if (progress.kind !== "removing") throw new Error("Unexpected kind");
+      return progress;
+    };
 
-    expect(applyCleanupChange(progress, { kind: "workspacesRead", workspaces: [] })).toBe(progress);
-  });
-
-  it("returns the same progress once the cleanup has its result, or before it is removing", () => {
-    const settled = applyCleanupChange(answerStart(requestedBoth(0)), {
-      kind: "workspacesRead",
-      workspaces: [buildStored(1, "deleted"), buildStored(2, "deleted")],
-    });
-    const change = {
-      kind: "workspacesRead",
-      workspaces: [buildStored(1, "ready")],
-    } as const;
-
-    expect(applyCleanupChange(settled, change)).toBe(settled);
-    expect(applyCleanupChange(STARTING, change)).toBe(STARTING);
-  });
-});
-
-describe("applyCleanupChange: Try again", () => {
-  /** Returns a cleanup that archived 9 Threads and has the row 1 refused and the row 2 removed. */
-  const buildPartlyRefused = (): Extract<CleanupProgress, { kind: "removing" }> => {
-    const progress = applyCleanupChange(answerStart(requestedBoth(9)), {
-      kind: "workspacesRead",
-      workspaces: [
-        buildStored(1, "ready", "A process had a file open."),
-        buildStored(2, "deleted"),
-      ],
-    });
-    if (progress.kind !== "removing") throw new Error("Unexpected kind");
-    return progress;
-  };
-
-  it("puts the refused row back to removing and clears the result", () => {
     const partlyRefused = buildPartlyRefused();
     expect(partlyRefused.result?.allRemoved).toBe(false);
-
-    const progress = applyCleanupChange(partlyRefused, {
-      kind: "retryAsked",
-      workspaceId: uuid(1),
-    });
-
-    expect(progress.kind === "removing" && progress.outcomes.get(uuid(1))).toEqual(removing);
-    expect(progress.kind === "removing" && progress.outcomes.get(uuid(2))).toEqual(removed);
-    expect(progress.kind === "removing" && progress.result).toBeNull();
-  });
-
-  it("does nothing for a row that is not refused", () => {
-    const partlyRefused = buildPartlyRefused();
-
     expect(applyCleanupChange(partlyRefused, { kind: "retryAsked", workspaceId: uuid(2) })).toBe(
       partlyRefused,
     );
     expect(applyCleanupChange(STARTING, { kind: "retryAsked", workspaceId: uuid(1) })).toBe(
       STARTING,
     );
-  });
 
-  it("keeps the archive count when the answer arrives, and settles from the next read", () => {
-    const asked = applyCleanupChange(buildPartlyRefused(), {
-      kind: "retryAsked",
-      workspaceId: uuid(1),
-    });
+    const asked = applyCleanupChange(partlyRefused, { kind: "retryAsked", workspaceId: uuid(1) });
+    expect(asked.kind === "removing" && asked.outcomes.get(uuid(1))).toEqual(removing);
+    expect(asked.kind === "removing" && asked.outcomes.get(uuid(2))).toEqual(removed);
+    expect(asked.kind === "removing" && asked.result).toBeNull();
 
     const answered = applyCleanupChange(asked, {
       kind: "retryAnswered",
@@ -313,33 +250,24 @@ describe("applyCleanupChange: Try again", () => {
       kind: "workspacesRead",
       workspaces: [buildStored(1, "deleted"), buildStored(2, "deleted")],
     });
-
     expect(answered.kind === "removing" && answered.archivedCount).toBe(9);
     expect(settled.kind === "removing" && settled.result?.text).toBe(
       "Archived 9 threads and removed 2 workspaces. 41 GB freed.",
     );
-  });
 
-  it("refuses the row again, with the call's own error, when the call failed", () => {
-    const asked = applyCleanupChange(buildPartlyRefused(), {
-      kind: "retryAsked",
-      workspaceId: uuid(1),
-    });
-    const answered = applyCleanupChange(asked, {
+    const retryFailed = applyCleanupChange(asked, {
       kind: "retryAnswered",
       workspaceId: uuid(1),
       removal: { status: "removalUnknown", message: "The controller is restarting." },
     });
-
-    const settled = applyCleanupChange(answered, {
+    const retrySettled = applyCleanupChange(retryFailed, {
       kind: "workspacesRead",
       workspaces: [
         buildStored(1, "ready", "A process had a file open."),
         buildStored(2, "deleted"),
       ],
     });
-
-    expect(settled.kind === "removing" && settled.outcomes.get(uuid(1))).toEqual({
+    expect(retrySettled.kind === "removing" && retrySettled.outcomes.get(uuid(1))).toEqual({
       kind: "refused",
       message: "The controller is restarting.",
       retry: true,
@@ -350,19 +278,21 @@ describe("applyCleanupChange: Try again", () => {
 describe("describeCleanupOutcome", () => {
   const items = [buildRow(1, 30), buildRow(2, 11), buildRow(3, 5)];
 
-  it("words the toast when every workspace was removed", () => {
-    const outcomes = new Map<string, RemovalOutcome>([
-      [uuid(1), removed],
-      [uuid(2), removed],
-    ]);
-
-    expect(describeCleanupOutcome(9, items.slice(0, 2), outcomes)).toEqual({
+  it("formats all-removed, singular, partial refusal, zero archive/size, and returns null while unsettled", () => {
+    expect(
+      describeCleanupOutcome(
+        9,
+        items.slice(0, 2),
+        new Map<string, RemovalOutcome>([
+          [uuid(1), removed],
+          [uuid(2), removed],
+        ]),
+      ),
+    ).toEqual({
       allRemoved: true,
       text: "Archived 9 threads and removed 2 workspaces. 41 GB freed.",
     });
-  });
 
-  it("uses singular words", () => {
     expect(
       describeCleanupOutcome(
         1,
@@ -373,19 +303,22 @@ describe("describeCleanupOutcome", () => {
       allRemoved: true,
       text: "Archived 1 thread and removed 1 workspace. 2 GB freed.",
     });
-  });
 
-  it("words the dialog's head when some removals were refused, always saying what was archived", () => {
-    const outcomes = new Map<string, RemovalOutcome>([
-      [uuid(1), removed],
-      [uuid(2), refused],
-      [uuid(3), refused],
-    ]);
-
-    expect(describeCleanupOutcome(9, items, outcomes)).toEqual({
+    expect(
+      describeCleanupOutcome(
+        9,
+        items,
+        new Map<string, RemovalOutcome>([
+          [uuid(1), removed],
+          [uuid(2), refused],
+          [uuid(3), refused],
+        ]),
+      ),
+    ).toEqual({
       allRemoved: false,
       text: "Archived 9 threads. Removed 1 of 3 workspaces.",
     });
+
     expect(
       describeCleanupOutcome(
         1,
@@ -396,9 +329,7 @@ describe("describeCleanupOutcome", () => {
       allRemoved: false,
       text: "Archived 1 thread. Removed 0 of 1 workspace.",
     });
-  });
 
-  it("leaves out the archive and the size when there is none", () => {
     expect(
       describeCleanupOutcome(
         0,
@@ -413,11 +344,8 @@ describe("describeCleanupOutcome", () => {
         new Map<string, RemovalOutcome>([[uuid(1), refused]]),
       )?.text,
     ).toBe("Removed 0 of 1 workspace.");
-  });
 
-  it("gives no words while a removal is still going or has no outcome", () => {
     const rows = items.slice(0, 2);
-
     expect(
       describeCleanupOutcome(
         2,

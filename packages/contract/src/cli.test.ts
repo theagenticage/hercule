@@ -399,39 +399,19 @@ describe("the CLI table", () => {
 });
 
 describe("the contents of a visible row", () => {
-  it("gives every row a non-empty purpose", () => {
+  it("gives every visible row a concise purpose, valid examples, and help for every field", () => {
     for (const [id, row] of visible) {
       expect(row.help?.trim(), `${id} has no help`).toBeTruthy();
-    }
-  });
-
-  it("gives every row at least one example", () => {
-    for (const [id, row] of visible) {
       expect(row.examples?.length ?? 0, `${id} has no example`).toBeGreaterThan(0);
-    }
-  });
-
-  it("gives every example a command line", () => {
-    for (const [id, row] of visible) {
       for (const [index, example] of (row.examples ?? []).entries()) {
         expect(Array.isArray(example.args), `${id} example ${index} has no args`).toBe(true);
       }
-    }
-  });
-
-  it("starts every purpose with a sentence of at most 100 characters", () => {
-    // The noun's help screen prints the first sentence of each verb's purpose,
-    // so a long first sentence is unreadable there.
-    for (const [id, row] of visible) {
       const first = /^.*?[.!?](?=\s|$)/.exec(row.help ?? "")?.[0] ?? row.help ?? "";
       expect(
         first.length,
         `${id} opens with ${first.length} characters: ${first}`,
       ).toBeLessThanOrEqual(100);
     }
-  });
-
-  it("gives every field a non-empty line", () => {
     for (const [id, name, field] of listVisibleFields()) {
       expect(field.help?.trim(), `${id} field ${name} has no help`).toBeTruthy();
     }
@@ -539,42 +519,34 @@ describe("spawning a thread from a terminal", () => {
  * conversation's sessions.
  */
 describe("the assistant and conversation rows", () => {
-  // The delete never waits for a session to stop, so it is never refused
-  // for one, and the row explains no refusal.
-  it("deletes an assistant by its id, and says the delete does not wait for its session", () => {
-    const row = table["assistant.delete"];
-    expect(row?.fields?.["id"]?.positional).toBe(true);
-    expect(row?.errors).toBeUndefined();
-    expect(row?.help).toContain("does not wait");
-    expect(row?.examples?.map((example) => example.args)).toContainEqual(["1f3a9c2e"]);
-  });
+  it("wires assistant delete, conversation messages/send, and session list conversation filter", () => {
+    const del = table["assistant.delete"];
+    expect(del?.fields?.["id"]?.positional).toBe(true);
+    expect(del?.errors).toBeUndefined();
+    expect(del?.help).toContain("does not wait");
+    expect(del?.examples?.map((example) => example.args)).toContainEqual(["1f3a9c2e"]);
 
-  it("lists a conversation's messages by its id", () => {
-    const row = table["conversation.queryMessages"];
-    expect(row?.fields?.["id"]?.positional).toBe(true);
-    expect(row?.examples?.map((example) => example.args)).toContainEqual(["7b41d0a5"]);
-  });
+    const msgs = table["conversation.queryMessages"];
+    expect(msgs?.fields?.["id"]?.positional).toBe(true);
+    expect(msgs?.examples?.map((example) => example.args)).toContainEqual(["7b41d0a5"]);
 
-  it("sends the text from stdin", () => {
-    const row = table["conversation.send"];
-    expect(row?.fields?.["id"]?.positional).toBe(true);
-    expect(row?.fields?.["text"]?.stdin).toBe(true);
+    const send = table["conversation.send"];
+    expect(send?.fields?.["id"]?.positional).toBe(true);
+    expect(send?.fields?.["text"]?.stdin).toBe(true);
     expect(
-      row?.examples?.some(
+      send?.examples?.some(
         (example) => example.args.join(" ") === "7b41d0a5" && example.stdin !== undefined,
       ),
       "no example sends a message to 7b41d0a5 from stdin",
     ).toBe(true);
-  });
 
-  it("lets session list filter by conversation", () => {
-    const row = table["session.query"];
-    expect(row?.fields?.["conversationId"]).toEqual({
+    const sessions = table["session.query"];
+    expect(sessions?.fields?.["conversationId"]).toEqual({
       flag: "conversation",
       help: "Only the sessions of this conversation, by its id or a tail of eight or more characters; find it with `hercule conversation list`.",
       resolves: "conversation.query",
     });
-    expect(row?.examples?.map((example) => example.args)).toContainEqual([
+    expect(sessions?.examples?.map((example) => example.args)).toContainEqual([
       "--conversation",
       "7b41d0a5",
       "--limit",
@@ -623,10 +595,14 @@ const USER_ONLY = [
  * would otherwise tell the agent to request the grant.
  */
 describe("the refusals no grant lifts", () => {
-  it.each(USER_ONLY)("tells a session to ask the user to run %s", (id) => {
-    const forbidden = table[id]?.errors?.["forbidden"] ?? "";
-    expect(forbidden, `${id} has no forbidden help`).toContain("only the user may make this call");
-    expect(forbidden).toContain("ask the user to run the command");
+  it("tells a session to ask the user to run every user-only operation", () => {
+    for (const id of USER_ONLY) {
+      const forbidden = table[id]?.errors?.["forbidden"] ?? "";
+      expect(forbidden, `${id} has no forbidden help`).toContain(
+        "only the user may make this call",
+      );
+      expect(forbidden, id).toContain("ask the user to run the command");
+    }
   });
 
   it("explains no session refusal under unauthenticated", () => {

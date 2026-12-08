@@ -231,59 +231,49 @@ describe("a recorded child that is stuck", () => {
   });
 });
 
-describe("tool results", () => {
-  it("fails a call whose result is an ERROR, with the error text", () => {
-    const state = buildStateWithChild();
-    normalizeSubagentStep(state, "A", step(1, "PLANNER_RESPONSE", { toolCalls: [command()] }));
-    const events = normalizeSubagentStep(
-      state,
-      "A",
-      step(2, "GENERIC", { status: "ERROR", error: "denied by hook" }),
-    );
-    expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({
-      _tag: "item.completed",
-      status: "failed",
-      detail: { content: "denied by hook" },
-    });
-  });
+describe("tool results and model errors", () => {
+  it("fails ERROR tool results with error text, matches results in call order while leaving RUNNING open, and warns once per turn on ERROR_MESSAGE", () => {
+    const s1 = buildStateWithChild();
+    normalizeSubagentStep(s1, "A", step(1, "PLANNER_RESPONSE", { toolCalls: [command()] }));
+    expect(
+      normalizeSubagentStep(
+        s1,
+        "A",
+        step(2, "GENERIC", { status: "ERROR", error: "denied by hook" }),
+      ),
+    ).toMatchObject([
+      { _tag: "item.completed", status: "failed", detail: { content: "denied by hook" } },
+    ]);
 
-  it("matches results to calls in call order and leaves a RUNNING call running", () => {
-    const state = buildStateWithChild();
+    const s2 = buildStateWithChild();
     const started = normalizeSubagentStep(
-      state,
+      s2,
       "A",
       step(1, "PLANNER_RESPONSE", {
         toolCalls: [command(), { name: "read_file", args: { Path: "/a" } }],
       }),
     );
     const [first, second] = find(started, "item.started").filter((e) => e.kind !== "user_message");
-    expect(normalizeSubagentStep(state, "A", step(2, "GENERIC", { status: "RUNNING" }))).toEqual(
-      [],
-    );
-    const done = normalizeSubagentStep(state, "A", step(3, "GENERIC", { content: "x" }));
+    expect(normalizeSubagentStep(s2, "A", step(2, "GENERIC", { status: "RUNNING" }))).toEqual([]);
+    const done = normalizeSubagentStep(s2, "A", step(3, "GENERIC", { content: "x" }));
     expect(done[0]).toMatchObject({ itemId: second?.itemId, kind: "file_read" });
     expect(done[0]).not.toMatchObject({ itemId: first?.itemId });
-    expect(normalizeSubagentStep(state, "A", step(4, "GENERIC"))).toEqual([]);
-  });
-});
+    expect(normalizeSubagentStep(s2, "A", step(4, "GENERIC"))).toEqual([]);
 
-describe("model errors", () => {
-  it("warns once per turn in the provider's words and keeps the turn open", () => {
-    const state = buildStateWithChild();
-    normalizeSubagentStep(state, "A", step(1, "PLANNER_RESPONSE", { toolCalls: [command()] }));
-    const first = normalizeSubagentStep(
-      state,
+    const s3 = buildStateWithChild();
+    normalizeSubagentStep(s3, "A", step(1, "PLANNER_RESPONSE", { toolCalls: [command()] }));
+    const err1 = normalizeSubagentStep(
+      s3,
       "A",
       step(2, "ERROR_MESSAGE", { error: "503 Service Unavailable" }),
     );
-    expect(first).toHaveLength(1);
-    expect(first[0]).toMatchObject({ _tag: "runtime.warning", subagentId: "A" });
-    expect((first[0] as { message: string }).message).toContain("503 Service Unavailable");
-    expect(normalizeSubagentStep(state, "A", step(3, "ERROR_MESSAGE", { error: "again" }))).toEqual(
+    expect(err1).toHaveLength(1);
+    expect(err1[0]).toMatchObject({ _tag: "runtime.warning", subagentId: "A" });
+    expect((err1[0] as { message: string }).message).toContain("503 Service Unavailable");
+    expect(normalizeSubagentStep(s3, "A", step(3, "ERROR_MESSAGE", { error: "again" }))).toEqual(
       [],
     );
-    expect(hasOpenSubagentTurn(state)).toBe(true);
+    expect(hasOpenSubagentTurn(s3)).toBe(true);
   });
 });
 
@@ -293,95 +283,76 @@ describe("messages to a subagent", () => {
     normalizeSubagentStep(state, "A", step(1, "PLANNER_RESPONSE", { content: "done" }));
   };
 
-  it("wakes the subagent with a second turn whose input is the parent's message", () => {
-    const state = buildStateWithChild();
-    finishTurn(state);
-    expect(hasOpenSubagentTurn(state)).toBe(false);
-    expect(normalizeSubagentStep(state, "A", message(PARENT, "Now do more"))).toEqual([]);
-    const events = normalizeSubagentStep(
-      state,
-      "A",
-      step(3, "PLANNER_RESPONSE", { content: "ok" }),
-    );
+  it("wakes idle subagents, steers running turns, and ignores task/system/hook messages", () => {
+    const s1 = buildStateWithChild();
+    finishTurn(s1);
+    expect(hasOpenSubagentTurn(s1)).toBe(false);
+    expect(normalizeSubagentStep(s1, "A", message(`${PARENT}/task-2`, "finished"))).toEqual([]);
+    expect(normalizeSubagentStep(s1, "A", message("system", "[Notice]"))).toEqual([]);
+    expect(
+      normalizeSubagentStep(
+        s1,
+        "A",
+        step(5, "SYSTEM_MESSAGE", {
+          content: "<SYSTEM_MESSAGE>\nReminder: work efficiently.\n</SYSTEM_MESSAGE>",
+        }),
+      ),
+    ).toEqual([]);
+    expect(hasOpenSubagentTurn(s1)).toBe(false);
+
+    expect(normalizeSubagentStep(s1, "A", message(PARENT, "Now do more"))).toEqual([]);
+    const events = normalizeSubagentStep(s1, "A", step(3, "PLANNER_RESPONSE", { content: "ok" }));
     expect(tags(events).slice(0, 2)).toEqual(["turn.started", "item.started"]);
     expect(userMessages(events)).toEqual([{ text: "Now do more" }]);
-  });
 
-  it("shows a message that arrives during a turn as a steered input", () => {
-    const state = buildStateWithChild();
-    normalizeSubagentStep(state, "A", step(1, "PLANNER_RESPONSE", { toolCalls: [command()] }));
-    const events = normalizeSubagentStep(state, "A", message(PARENT, "also this"));
-    expect(userMessages(events)).toEqual([{ text: "also this", steered: true }]);
-  });
-
-  it("ignores a message from a task or from the system: it opens no turn and adds no input", () => {
-    const state = buildStateWithChild();
-    finishTurn(state);
-    expect(normalizeSubagentStep(state, "A", message(`${PARENT}/task-2`, "finished"))).toEqual([]);
-    expect(normalizeSubagentStep(state, "A", message("system", "[Notice]"))).toEqual([]);
-    expect(hasOpenSubagentTurn(state)).toBe(false);
-  });
-
-  it("ignores a hook's reminder: it opens no turn and adds no input", () => {
-    const state = buildStateWithChild();
-    finishTurn(state);
-    const reminder = step(5, "SYSTEM_MESSAGE", {
-      content: "<SYSTEM_MESSAGE>\nReminder: work efficiently.\n</SYSTEM_MESSAGE>",
-    });
-    expect(normalizeSubagentStep(state, "A", reminder)).toEqual([]);
-    expect(hasOpenSubagentTurn(state)).toBe(false);
+    const s2 = buildStateWithChild();
+    normalizeSubagentStep(s2, "A", step(1, "PLANNER_RESPONSE", { toolCalls: [command()] }));
+    expect(userMessages(normalizeSubagentStep(s2, "A", message(PARENT, "also this")))).toEqual([
+      { text: "also this", steered: true },
+    ]);
   });
 });
 
 describe("which subagent a step belongs to", () => {
-  it("asks the session's lookup for the launching item of a child of the session's own agent", () => {
-    const state = buildSubagents("root");
-    const started = introduceSubagent(
-      state,
-      { conversationId: "A", launchToolCallId: "call_1" },
-      (toolCallId) => (toolCallId === "call_1" ? "item-1" : undefined),
-    );
-    expect(started[0]).toMatchObject({ _tag: "subagent.started", itemId: "item-1" });
-  });
+  it("links launch items, introduces resumed subagents once (or lazily on first step), and ignores unknown conversations", () => {
+    const s1 = buildSubagents("root");
+    expect(
+      introduceSubagent(s1, { conversationId: "A", launchToolCallId: "call_1" }, (toolCallId) =>
+        toolCallId === "call_1" ? "item-1" : undefined,
+      )[0],
+    ).toMatchObject({ _tag: "subagent.started", itemId: "item-1" });
 
-  it("introduces a resumed subagent once, and shows no old brief", () => {
-    const state = buildSubagents("root", [{ subagentId: "A" }]);
-    const link = {
-      conversationId: "A",
-      launchToolCallId: "call_0",
-      brief: "old brief",
-    };
-    expect(introduceSubagent(state, link, findNothing)[0]).toMatchObject({
+    const s2 = buildSubagents("root", [{ subagentId: "A" }]);
+    const link = { conversationId: "A", launchToolCallId: "call_0", brief: "old brief" };
+    expect(introduceSubagent(s2, link, findNothing)[0]).toMatchObject({
       _tag: "subagent.started",
       subagentId: "A",
     });
-    expect(introduceSubagent(state, link, findNothing)).toEqual([]);
-    const events = normalizeSubagentStep(
-      state,
-      "A",
-      step(9, "PLANNER_RESPONSE", { content: "hi" }),
-    );
-    expect(userMessages(events)).toEqual([]);
-  });
+    expect(introduceSubagent(s2, link, findNothing)).toEqual([]);
+    expect(
+      userMessages(normalizeSubagentStep(s2, "A", step(9, "PLANNER_RESPONSE", { content: "hi" }))),
+    ).toEqual([]);
 
-  it("introduces a resumed subagent before its first event when it works unannounced", () => {
-    const state = buildSubagents("root", [{ subagentId: "A" }]);
-    const events = normalizeSubagentStep(
-      state,
-      "A",
-      step(9, "PLANNER_RESPONSE", { content: "hi" }),
-    );
-    expect(tags(events).slice(0, 2)).toEqual(["subagent.started", "turn.started"]);
-  });
+    const s3 = buildSubagents("root", [{ subagentId: "A" }]);
+    expect(
+      tags(normalizeSubagentStep(s3, "A", step(9, "PLANNER_RESPONSE", { content: "hi" }))).slice(
+        0,
+        2,
+      ),
+    ).toEqual(["subagent.started", "turn.started"]);
 
-  it("gives a step of an unknown conversation to nobody", () => {
-    const state = buildStateWithChild();
-    const stray = step(1, "PLANNER_RESPONSE", {
-      content: "hi",
-      usage: { inputTokens: 5, cacheReadTokens: 0, outputTokens: 1 },
-    });
-    expect(normalizeSubagentStep(state, "unknown", stray)).toEqual([]);
-    expect(hasOpenSubagentTurn(state)).toBe(false);
+    const s4 = buildStateWithChild();
+    expect(
+      normalizeSubagentStep(
+        s4,
+        "unknown",
+        step(1, "PLANNER_RESPONSE", {
+          content: "hi",
+          usage: { inputTokens: 5, cacheReadTokens: 0, outputTokens: 1 },
+        }),
+      ),
+    ).toEqual([]);
+    expect(hasOpenSubagentTurn(s4)).toBe(false);
   });
 });
 
@@ -506,35 +477,29 @@ describe("every subagent when the session's own files are unreadable", () => {
 });
 
 describe("a subagent that a cancel stopped", () => {
-  it("shows a late step of its work, and ends the turn that step opens as interrupted", () => {
-    const state = buildStateWithChild();
-    normalizeSubagentStep(state, "A", step(1, "PLANNER_RESPONSE", { toolCalls: [command()] }));
-    interruptSubagentTurns(state);
-
-    const events = normalizeSubagentStep(
-      state,
+  it("interrupts late steps after cancel and resumes normally once messaged again", () => {
+    const s1 = buildStateWithChild();
+    normalizeSubagentStep(s1, "A", step(1, "PLANNER_RESPONSE", { toolCalls: [command()] }));
+    interruptSubagentTurns(s1);
+    const late = normalizeSubagentStep(
+      s1,
       "A",
       step(2, "PLANNER_RESPONSE", { content: "late words", toolCalls: [command()] }),
     );
+    expect(find(late, "turn.completed")).toMatchObject([{ state: "interrupted" }]);
+    expect(userMessages(late)).toEqual([]);
+    expect(tags(late)).toContain("turn.started");
+    expect(hasOpenSubagentTurn(s1)).toBe(false);
 
-    expect(find(events, "turn.completed")).toMatchObject([{ state: "interrupted" }]);
-    expect(userMessages(events)).toEqual([]);
-    expect(tags(events)).toContain("turn.started");
-    expect(hasOpenSubagentTurn(state)).toBe(false);
-  });
-
-  it("works normally again once a conversation sends it a message", () => {
-    const state = buildStateWithChild();
-    interruptSubagentTurns(state);
-
-    normalizeSubagentStep(state, "A", message(PARENT, "Go on"));
-    const events = normalizeSubagentStep(
-      state,
+    const s2 = buildStateWithChild();
+    interruptSubagentTurns(s2);
+    normalizeSubagentStep(s2, "A", message(PARENT, "Go on"));
+    const resumed = normalizeSubagentStep(
+      s2,
       "A",
       step(3, "PLANNER_RESPONSE", { toolCalls: [command()] }),
     );
-
-    expect(tags(events)).not.toContain("turn.completed");
-    expect(hasOpenSubagentTurn(state)).toBe(true);
+    expect(tags(resumed)).not.toContain("turn.completed");
+    expect(hasOpenSubagentTurn(s2)).toBe(true);
   });
 });

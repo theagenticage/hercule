@@ -25,18 +25,19 @@ const buildTask = (overrides: Partial<Task>): Task => ({
   ...overrides,
 });
 
-describe("buildStartCards", () => {
-  it.each([
-    ["urgent", "Urgent"],
-    ["high", "High"],
-    ["normal", "Normal"],
-    ["low", "Low"],
-  ] as const)("words the %s priority as %s", (priority, word) => {
-    const [card] = buildStartCards([buildTask({ priority })]);
-    expect(card?.priorityText).toBe(word);
-  });
+describe("start-cards", () => {
+  it("builds start cards with priority wording, GitHub source detection, and task/GitHub messages", () => {
+    const priorities = [
+      ["urgent", "Urgent"],
+      ["high", "High"],
+      ["normal", "Normal"],
+      ["low", "Low"],
+    ] as const;
+    for (const [priority, word] of priorities) {
+      const [card] = buildStartCards([buildTask({ priority })]);
+      expect(card?.priorityText, priority).toBe(word);
+    }
 
-  it("draws the GitHub mark only when the task's first external ref is a GitHub one", () => {
     const entry = { at: AT, actor: "user" } as const;
     const [github, sentry, bare] = buildStartCards([
       buildTask({
@@ -52,40 +53,29 @@ describe("buildStartCards", () => {
     expect(github?.source).toBe("github");
     expect(sentry?.source).toBeNull();
     expect(bare?.source).toBeNull();
-  });
 
-  it("points the message at the GitHub issue or pull request the task came from", () => {
-    const entry = { at: AT, actor: "user" } as const;
     const [issue, pull] = buildStartCards([
       buildTask({ id: "a", provenance: [{ ...entry, ref: "github:issue:acme/webshop#12" }] }),
       buildTask({ id: "b", provenance: [{ ...entry, ref: "github:pr:acme/webshop#87" }] }),
     ]);
     expect(issue?.message).toBe("Pick up ticket https://github.com/acme/webshop/issues/12");
     expect(pull?.message).toBe("Pick up pull request https://github.com/acme/webshop/pull/87");
-  });
 
-  it("points the message at the task itself when it came from no GitHub issue or pull request", () => {
-    const entry = { at: AT, actor: "user" } as const;
-    const cards = buildStartCards([
+    const fallback = buildStartCards([
       buildTask({ id: "a", description: "EU cards fail." }),
       buildTask({ id: "b", provenance: [{ ...entry, ref: "github:repo:acme/webshop" }] }),
       buildTask({ id: "c", provenance: [{ ...entry, ref: "sentry:issue:4411" }] }),
     ]);
-    expect(cards.map((card) => card.message)).toEqual([
+    expect(fallback.map((card) => card.message)).toEqual([
       "Start working on task a: Cart total rounding on discounts",
       "Start working on task b: Cart total rounding on discounts",
       "Start working on task c: Cart total rounding on discounts",
     ]);
   });
-});
 
-describe("appendToMessage", () => {
-  it("returns the text alone when the draft is empty or blank", () => {
+  it("appends start card text to empty, blank, or non-empty message drafts", () => {
     expect(appendToMessage("", "Fix checkout")).toBe("Fix checkout");
     expect(appendToMessage(" \n", "Fix checkout")).toBe("Fix checkout");
-  });
-
-  it("adds the text after a blank line, without the draft's trailing whitespace", () => {
     expect(appendToMessage("Look at this first.\n", "Fix checkout")).toBe(
       "Look at this first.\n\nFix checkout",
     );

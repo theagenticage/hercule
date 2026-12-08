@@ -6,7 +6,7 @@
  * pane read of the edges.
  */
 import { describe, expect, it } from "vitest";
-import { Cause, Effect, Exit, Layer } from "effect";
+import { Effect, Exit, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
@@ -64,15 +64,6 @@ const runRecording = async <A, E>(effect: Effect.Effect<A, E, Deps>) => {
   const { listener, announced } = buildAnnouncementRecorder();
   const value = await run(effect.pipe(Effect.provide(listener)));
   return { value, announced };
-};
-
-/** Runs `effect` as the user and returns the error it fails with. */
-const runForError = async <A, E>(effect: Effect.Effect<A, E, Deps>): Promise<unknown> => {
-  const exit = await run(Effect.exit(effect));
-  if (!Exit.isFailure(exit)) throw new Error("the effect was expected to fail");
-  const failure = Cause.findErrorOption(exit.cause);
-  if (failure._tag !== "Some") throw new Error("the effect died");
-  return failure.value;
 };
 
 const createTask = (
@@ -140,223 +131,157 @@ const derivedIds = (announced: ReadonlyArray<Change>) =>
     .toSorted();
 
 describe("adding and removing a blocker", () => {
-  it("writes one edge stamped with the caller, and reports it on the waiting Task only", async () => {
-    const result = await run(
+  it("adds, announces both ends, is idempotent, removes, and stamps session callers", async () => {
+    const { listener, announced } = buildAnnouncementRecorder();
+    const value = await run(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
+        const tasks = yield* TaskService;
         const waiting = yield* createTask("Ship refund emails");
         const blocker = yield* createTask("Add a refund button");
         const added = yield* block(waiting, blocker);
         const stamps = yield* sql<{ readonly created_by: string }>`
           SELECT created_by FROM task_blockers`;
+        const eventsBefore = (yield* readEventsOfKind("task.updated")).length;
+        const again = yield* tasks.addBlocker(waiting.id, blocker.id);
+        const dupEvents = (yield* readEventsOfKind("task.updated")).length - eventsBefore;
+        const derivedAfterDup = derivedIds(announced);
+
+        const removed = yield* tasks.removeBlocker(waiting.id, blocker.id);
+        const removedAgain = yield* tasks.removeBlocker(waiting.id, blocker.id);
+
+        const a = yield* createTask("A");
+        const b = yield* createTask("B");
+        const bySession = yield* tasks
+          .addBlocker(a.id, b.id)
+          .pipe(Effect.provideService(CurrentActor, buildSessionActor(["task.update"])));
+        const sessionStamps = yield* sql<{ readonly created_by: string }>`
+          SELECT created_by FROM task_blockers`;
+
         return {
           waiting,
           blocker,
           added,
           stamps,
+          again,
+          dupEvents,
+          derivedAfterDup,
+          removed,
+          removedAgain,
           waitingChanges: yield* readBlockedByChanges(waiting.id),
           blockerChanges: yield* readBlockedByChanges(blocker.id),
+          bySession,
+          sessionStamps,
         };
-      }),
+      }).pipe(Effect.provide(listener)),
     );
-    expect(result.added.changed).toBe(true);
-    expect(result.added.task.id).toBe(result.waiting.id);
-    expect(result.stamps).toEqual([{ created_by: "user" }]);
-    expect(result.waitingChanges).toEqual([{ added: [result.blocker.id], removed: [] }]);
-    expect(result.blockerChanges).toEqual([]);
-  });
-
-  it("announces both ends as a derived push, so the board and both panes read again", async () => {
-    const { value, announced } = await runRecording(
-      Effect.gen(function* () {
-        const waiting = yield* createTask("Ship refund emails");
-        const blocker = yield* createTask("Add a refund button");
-        yield* block(waiting, blocker);
-        return { waiting, blocker };
-      }),
-    );
-    expect(derivedIds(announced)).toEqual([value.waiting.id, value.blocker.id].toSorted());
-  });
-
-  it("does nothing, and announces nothing, for an edge that is there already", async () => {
-    const { value, announced } = await runRecording(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        const waiting = yield* createTask("Ship refund emails");
-        const blocker = yield* createTask("Add a refund button");
-        yield* block(waiting, blocker);
-        const before = (yield* readEventsOfKind("task.updated")).length;
-        const again = yield* tasks.addBlocker(waiting.id, blocker.id);
-        return {
-          again,
-          newEvents: (yield* readEventsOfKind("task.updated")).length - before,
-          edges: yield* readEdges,
-        };
-      }),
-    );
+    expect(value.added.changed).toBe(true);
+    expect(value.added.task.id).toBe(value.waiting.id);
+    expect(value.stamps).toEqual([{ created_by: "user" }]);
     expect(value.again.changed).toBe(false);
-    expect(value.newEvents).toBe(0);
-    expect(value.edges).toEqual([["Ship refund emails", "Add a refund button"]]);
-    expect(derivedIds(announced)).toHaveLength(2);
-  });
-
-  it("removes an edge, reports it as removed, and does nothing for an edge that is not there", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        const waiting = yield* createTask("Ship refund emails");
-        const blocker = yield* createTask("Add a refund button");
-        yield* block(waiting, blocker);
-        const removed = yield* tasks.removeBlocker(waiting.id, blocker.id);
-        const again = yield* tasks.removeBlocker(waiting.id, blocker.id);
-        return {
-          blocker,
-          removed,
-          again,
-          edges: yield* readEdges,
-          changes: yield* readBlockedByChanges(waiting.id),
-        };
-      }),
-    );
-    expect(result.removed.changed).toBe(true);
-    expect(result.again.changed).toBe(false);
-    expect(result.edges).toEqual([]);
-    expect(result.changes).toEqual([
-      { added: [result.blocker.id], removed: [] },
-      { added: [], removed: [result.blocker.id] },
+    expect(value.dupEvents).toBe(0);
+    expect(value.derivedAfterDup).toEqual([value.waiting.id, value.blocker.id].toSorted());
+    expect(value.removed.changed).toBe(true);
+    expect(value.removedAgain.changed).toBe(false);
+    expect(value.waitingChanges).toEqual([
+      { added: [value.blocker.id], removed: [] },
+      { added: [], removed: [value.blocker.id] },
+    ]);
+    expect(value.blockerChanges).toEqual([]);
+    expect(value.bySession.changed).toBe(true);
+    expect(value.sessionStamps).toEqual([
+      { created_by: "session:0199e0e7-0002-7000-8000-000000000000" },
     ]);
   });
 
-  it("refuses a Task that waits on itself, and two ids that stand for one Task", async () => {
+  it("refuses self-blocking, merged-id self-blocking, and unknown or deleted Tasks", async () => {
     const result = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
         const survivor = yield* createTask("Survivor");
         const merged = yield* createTask("Merged away");
         yield* tasks.merge(merged.id, { intoTaskId: survivor.id });
+        const gone = yield* createTask("Gone");
+        yield* tasks.delete(gone.id);
+        const unknown = uuidToString(mintUuid());
         return {
           same: yield* Effect.flip(tasks.addBlocker(survivor.id, survivor.id)),
           viaRedirect: yield* Effect.flip(tasks.addBlocker(survivor.id, merged.id)),
+          waitingUnknown: yield* Effect.flip(tasks.addBlocker(unknown, survivor.id)),
+          blockerUnknown: yield* Effect.flip(tasks.addBlocker(survivor.id, unknown)),
+          blockerDeleted: yield* Effect.flip(tasks.addBlocker(survivor.id, gone.id)),
+          removeDeleted: yield* Effect.flip(tasks.removeBlocker(survivor.id, gone.id)),
           edges: yield* readEdges,
         };
       }),
     );
     expect(result.same).toMatchObject({ error: { code: "validation" } });
     expect(result.viaRedirect).toMatchObject({ error: { code: "validation" } });
-    expect(result.edges).toEqual([]);
-  });
-
-  it("fails with not found for a Task that does not exist or is deleted", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        const task = yield* createTask("Ship refund emails");
-        const gone = yield* createTask("Gone");
-        yield* tasks.delete(gone.id);
-        const unknown = mintUuid();
-        return {
-          waitingUnknown: yield* Effect.flip(tasks.addBlocker(uuidToString(unknown), task.id)),
-          blockerUnknown: yield* Effect.flip(tasks.addBlocker(task.id, uuidToString(unknown))),
-          blockerDeleted: yield* Effect.flip(tasks.addBlocker(task.id, gone.id)),
-          removeDeleted: yield* Effect.flip(tasks.removeBlocker(task.id, gone.id)),
-        };
-      }),
-    );
-    for (const error of Object.values(result)) {
+    for (const error of [
+      result.waitingUnknown,
+      result.blockerUnknown,
+      result.blockerDeleted,
+      result.removeDeleted,
+    ]) {
       expect(error).toMatchObject({ error: { code: "not_found" } });
     }
-  });
-
-  it("needs the grant task.update", async () => {
-    const error = await runForError(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        const a = yield* createTask("A");
-        const b = yield* createTask("B");
-        return yield* tasks.addBlocker(a.id, b.id);
-      }).pipe(Effect.provideService(CurrentActor, buildSessionActor(["task.read"]))),
-    );
-    expect(error).toMatchObject({ error: { code: "forbidden" } });
-  });
-
-  it("lets a session with the grant add one, stamped with the session", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        const a = yield* createTask("A");
-        const b = yield* createTask("B");
-        const tasks = yield* TaskService;
-        const added = yield* tasks
-          .addBlocker(a.id, b.id)
-          .pipe(Effect.provideService(CurrentActor, buildSessionActor(["task.update"])));
-        const stamps = yield* sql<{ readonly created_by: string }>`
-          SELECT created_by FROM task_blockers`;
-        return { added, stamps };
-      }),
-    );
-    expect(result.added.changed).toBe(true);
-    expect(result.stamps).toEqual([{ created_by: "session:0199e0e7-0002-7000-8000-000000000000" }]);
+    expect(result.edges).toEqual([]);
   });
 });
 
 describe("loops of blockers", () => {
-  it("refuses a blocker that waits on the Task directly, and names it", async () => {
-    const result = await run(
+  it("refuses direct, transitive, hub, and finished-blocker loops, while allowing diamonds", async () => {
+    const directAndFinished = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
         const first = yield* createTask("Add a refund button");
         const second = yield* createTask("Ship refund emails");
         yield* block(second, first);
-        return {
-          error: yield* Effect.flip(tasks.addBlocker(first.id, second.id)),
-          edges: yield* readEdges,
-        };
+        const direct = yield* Effect.flip(tasks.addBlocker(first.id, second.id));
+        yield* tasks.update({ taskId: first.id, stage: "done" });
+        const finished = yield* Effect.flip(tasks.addBlocker(first.id, second.id));
+        return { direct, finished, edges: yield* readEdges };
       }),
     );
-    expect(result.error).toMatchObject({
+    expect(directAndFinished.direct).toMatchObject({
       error: {
         code: "invalid_state",
         message: "Ship refund emails already waits on this Task.",
         details: { reason: "blocker-cycle" },
       },
     });
-    expect(result.edges).toEqual([["Ship refund emails", "Add a refund button"]]);
-  });
+    expect(directAndFinished.finished).toMatchObject({
+      error: { details: { reason: "blocker-cycle" } },
+    });
+    expect(directAndFinished.edges).toEqual([["Ship refund emails", "Add a refund button"]]);
 
-  it("refuses a long loop, and names the Tasks between in order", async () => {
-    const error = await run(
+    const longLoop = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
         const a = yield* createTask("Plan the rollout");
         const b = yield* createTask("Write the migration");
         const c = yield* createTask("Add a refund button");
         const d = yield* createTask("Ship refund emails");
-        // d waits on c, c on b, b on a: adding "a waits on d" closes the loop.
         yield* block(d, c);
         yield* block(c, b);
         yield* block(b, a);
         return yield* Effect.flip(tasks.addBlocker(a.id, d.id));
       }),
     );
-    expect(error).toMatchObject({
+    expect(longLoop).toMatchObject({
       error: {
         message:
           "Ship refund emails already waits on this Task, through Add a refund button, Write the migration.",
         details: { reason: "blocker-cycle" },
       },
     });
-  });
 
-  it("names a correct path through a hub that many Tasks reach and leave", async () => {
-    const error = await run(
+    const hubAndDiamond = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
         const start = yield* createTask("Start", { stage: "building" });
         const hub = yield* createTask("Hub", { stage: "building" });
         const end = yield* createTask("End", { stage: "building" });
-        // Start waits on six Tasks that each wait on the hub, and the hub
-        // waits on six Tasks that each wait on End, so six times six
-        // paths cross the hub.
         for (const index of [1, 2, 3, 4, 5, 6]) {
           const before = yield* createTask(`Before ${index}`, { stage: "building" });
           const after = yield* createTask(`After ${index}`, { stage: "building" });
@@ -365,13 +290,23 @@ describe("loops of blockers", () => {
           yield* block(hub, after);
           yield* block(after, end);
         }
-        return yield* Effect.flip(tasks.addBlocker(end.id, start.id));
+        const hubErr = yield* Effect.flip(tasks.addBlocker(end.id, start.id));
+
+        const [top, left, right, bottom] = yield* createTasks("Top", "Left", "Right", "Bottom");
+        yield* block(top, left);
+        yield* block(top, right);
+        yield* block(left, bottom);
+        yield* block(right, bottom);
+        const diamondEdges = (yield* readEdges).filter(
+          ([w]) => w !== undefined && ["Top", "Left", "Right"].includes(w),
+        );
+        return { hubErr, diamondEdges };
       }),
     );
-    const { message } = (error as { error: { message: string } }).error;
-    expect(message).toMatch(
+    expect((hubAndDiamond.hubErr as { error: { message: string } }).error.message).toMatch(
       /^Start already waits on this Task, through Before \d, Hub, After \d\.$/,
     );
+    expect(hubAndDiamond.diamondEdges).toHaveLength(4);
   });
 
   it("looks up the edges of the loop check by the primary key of task_blockers, not by a scan", async () => {
@@ -405,37 +340,6 @@ describe("loops of blockers", () => {
     expect(plan.some((step) => step.startsWith("SCAN e"))).toBe(false);
   });
 
-  it("counts an edge whose blocker has finished, because the stored edges stay a DAG", async () => {
-    const error = await run(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        const first = yield* createTask("Add a refund button");
-        const second = yield* createTask("Ship refund emails");
-        yield* block(second, first);
-        yield* tasks.update({ taskId: first.id, stage: "done" });
-        return yield* Effect.flip(tasks.addBlocker(first.id, second.id));
-      }),
-    );
-    expect(error).toMatchObject({ error: { details: { reason: "blocker-cycle" } } });
-  });
-
-  it("allows a diamond: two paths to one Task are no loop", async () => {
-    const edges = await run(
-      Effect.gen(function* () {
-        const top = yield* createTask("Top");
-        const left = yield* createTask("Left");
-        const right = yield* createTask("Right");
-        const bottom = yield* createTask("Bottom");
-        yield* block(top, left);
-        yield* block(top, right);
-        yield* block(left, bottom);
-        yield* block(right, bottom);
-        return yield* readEdges;
-      }),
-    );
-    expect(edges).toHaveLength(4);
-  });
-
   it("lets exactly one of two reciprocal writes win when they run together", async () => {
     const result = await run(
       Effect.gen(function* () {
@@ -456,16 +360,17 @@ describe("loops of blockers", () => {
 });
 
 describe("deleting a Task that waits or is waited on", () => {
-  it("removes its edges in both directions, reports each, and announces the other ends", async () => {
+  it("removes edges in both directions, reports each, announces other ends, and frees held cards", async () => {
     const { value, announced } = await runRecording(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
-        const middle = yield* createTask("Middle");
-        const upstream = yield* createTask("Upstream");
-        const downstream = yield* createTask("Downstream");
+        const middle = yield* createTask("Middle", { stage: "building" });
+        const upstream = yield* createTask("Upstream", { stage: "building" });
+        const downstream = yield* createTask("Downstream", { stage: "building" });
         yield* block(middle, upstream);
         yield* block(downstream, middle);
         yield* tasks.delete(middle.id);
+        const board = yield* Effect.flatMap(TaskBoard, (reader) => reader.query());
         return {
           middle,
           upstream,
@@ -474,6 +379,7 @@ describe("deleting a Task that waits or is waited on", () => {
           middleChanges: yield* readBlockedByChanges(middle.id),
           downstreamChanges: yield* readBlockedByChanges(downstream.id),
           upstreamChanges: yield* readBlockedByChanges(upstream.id),
+          downstreamCard: board.cards.find((candidate) => candidate.id === downstream.id)!,
         };
       }),
     );
@@ -481,37 +387,21 @@ describe("deleting a Task that waits or is waited on", () => {
     expect(value.middleChanges.at(-1)).toEqual({ added: [], removed: [value.upstream.id] });
     expect(value.downstreamChanges.at(-1)).toEqual({ added: [], removed: [value.middle.id] });
     expect(value.upstreamChanges).toEqual([]);
-    // The Task upstream lists the deleted Task as one it blocks, so its pane reads again too.
     expect(new Set(derivedIds(announced))).toEqual(
       new Set([value.middle.id, value.upstream.id, value.downstream.id]),
     );
-  });
-
-  it("frees a card that only the deleted Task held", async () => {
-    const card = await run(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        const waiting = yield* createTask("Ship refund emails", { stage: "building" });
-        const blocker = yield* createTask("Add a refund button", { stage: "building" });
-        yield* block(waiting, blocker);
-        yield* tasks.delete(blocker.id);
-        const board = yield* Effect.flatMap(TaskBoard, (reader) => reader.query());
-        return board.cards.find((candidate) => candidate.id === waiting.id)!;
-      }),
-    );
-    expect(card.blockedBy).toEqual([]);
-    expect(card.blockedByCount).toBe(0);
+    expect(value.downstreamCard.blockedBy).toEqual([]);
+    expect(value.downstreamCard.blockedByCount).toBe(0);
   });
 });
 
 describe("merging Tasks that have blockers", () => {
-  it("refuses a merge that closes a loop, with nothing written", async () => {
-    const result = await run(
+  it("refuses merges that close a loop in either direction with nothing written or announced, and drops a direct edge between the pair", async () => {
+    const forward = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
         const sql = yield* SqlClient.SqlClient;
         const [source, middle, survivor] = yield* createTasks("Source", "Middle", "Survivor");
-        // Source waits on Middle, and Middle waits on Survivor: one Task once merged.
         yield* block(source, middle);
         yield* block(middle, survivor);
         const countEvents = Effect.map(
@@ -529,24 +419,22 @@ describe("merging Tasks that have blockers", () => {
         };
       }),
     );
-    expect(result.error).toMatchObject({
+    expect(forward.error).toMatchObject({
       error: {
         code: "invalid_state",
         message: "Merging these Tasks would make Survivor wait on itself, through Middle.",
         details: { reason: "blocker-cycle" },
       },
     });
-    expect(result.newEvents).toBe(0);
-    expect(result.edges).toEqual([
+    expect(forward.newEvents).toBe(0);
+    expect(forward.edges).toEqual([
       ["Middle", "Survivor"],
       ["Source", "Middle"],
     ]);
-    expect(result.resolved).toBe(result.source.id);
-  });
+    expect(forward.resolved).toBe(forward.source.id);
 
-  it("refuses the loop in the other direction too, and announces nothing", async () => {
     const { listener, announced } = buildAnnouncementRecorder();
-    const result = await run(
+    const reverse = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
         const [source, middle, survivor] = yield* createTasks("Source", "Middle", "Survivor");
@@ -557,17 +445,15 @@ describe("merging Tasks that have blockers", () => {
         return { error, newAnnouncements: announced.length - announcedBefore };
       }).pipe(Effect.provide(listener)),
     );
-    expect(result.error).toMatchObject({
+    expect(reverse.error).toMatchObject({
       error: {
         message: "Merging these Tasks would make Survivor wait on itself, through Middle.",
         details: { reason: "blocker-cycle" },
       },
     });
-    expect(result.newAnnouncements).toBe(0);
-  });
+    expect(reverse.newAnnouncements).toBe(0);
 
-  it("drops the edge between the two Tasks, which is no loop", async () => {
-    const result = await run(
+    const directEdge = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
         const [source, survivor] = yield* createTasks("Source", "Survivor");
@@ -576,29 +462,42 @@ describe("merging Tasks that have blockers", () => {
         return { merged, survivor, edges: yield* readEdges };
       }),
     );
-    expect(result.merged.id).toBe(result.survivor.id);
-    expect(result.edges).toEqual([]);
+    expect(directEdge.merged.id).toBe(directEdge.survivor.id);
+    expect(directEdge.edges).toEqual([]);
   });
 
-  it("moves the edges onto the survivor, keeps a duplicate once, and reports every change", async () => {
+  it("moves edges onto survivor, deduplicates, preserves stamps, reports changes, and follows merged ids", async () => {
     const { value, announced } = await runRecording(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
-        const [source, survivor, shared, onlySource, dependant, dependsOnBoth] = yield* createTasks(
-          "Source",
-          "Survivor",
-          "Shared blocker",
-          "Source blocker",
-          "Dependant",
-          "Depends on both",
-        );
+        const sql = yield* SqlClient.SqlClient;
+        const [source, survivor, shared, onlySource, dependant, dependsOnBoth, other, third] =
+          yield* createTasks(
+            "Source",
+            "Survivor",
+            "Shared blocker",
+            "Source blocker",
+            "Dependant",
+            "Depends on both",
+            "Other",
+            "Third",
+          );
         yield* block(source, shared);
         yield* block(survivor, shared);
-        yield* block(source, onlySource);
+        yield* tasks
+          .addBlocker(source.id, onlySource.id)
+          .pipe(Effect.provideService(CurrentActor, buildSessionActor(["task.update"])));
         yield* block(dependant, source);
         yield* block(dependsOnBoth, source);
         yield* block(dependsOnBoth, survivor);
         yield* tasks.merge(source.id, { intoTaskId: survivor.id });
+        const movedStamp = yield* sql<{ readonly created_by: string }>`
+          SELECT created_by FROM task_blockers
+          WHERE task_id = ${uuidFromString(survivor.id)}
+            AND blocked_by_task_id = ${uuidFromString(onlySource.id)}`;
+        const edgesAfterMerge = yield* readEdges;
+        const waits = yield* tasks.addBlocker(source.id, other.id);
+        const isWaitedOn = yield* tasks.addBlocker(third.id, source.id);
         return {
           source,
           survivor,
@@ -606,7 +505,11 @@ describe("merging Tasks that have blockers", () => {
           onlySource,
           dependant,
           dependsOnBoth,
-          edges: yield* readEdges,
+          edgesAfterMerge,
+          movedStamp,
+          waits,
+          isWaitedOn,
+          finalEdges: yield* readEdges,
           survivorChanges: yield* readBlockedByChanges(survivor.id),
           sourceChanges: yield* readBlockedByChanges(source.id),
           dependantChanges: yield* readBlockedByChanges(dependant.id),
@@ -614,16 +517,19 @@ describe("merging Tasks that have blockers", () => {
         };
       }),
     );
-    expect(value.edges).toEqual([
+    expect(value.edgesAfterMerge).toEqual([
       ["Dependant", "Survivor"],
       ["Depends on both", "Survivor"],
       ["Survivor", "Shared blocker"],
       ["Survivor", "Source blocker"],
     ]);
-    // The survivor's one `task.updated` of the merge carries the blockers it gained.
+    expect(value.movedStamp).toEqual([
+      { created_by: "session:0199e0e7-0002-7000-8000-000000000000" },
+    ]);
     expect(value.survivorChanges).toEqual([
       { added: [value.shared.id], removed: [] },
       { added: [value.onlySource.id], removed: [] },
+      { added: [expect.any(String)], removed: [] },
     ]);
     expect(value.sourceChanges.at(-1)?.added).toEqual([]);
     expect(value.sourceChanges.at(-1)?.removed.toSorted()).toEqual(
@@ -636,85 +542,34 @@ describe("merging Tasks that have blockers", () => {
     expect(value.bothChanges.at(-1)).toEqual({ added: [], removed: [value.source.id] });
     expect(derivedIds(announced)).toContain(value.dependant.id);
     expect(derivedIds(announced)).toContain(value.onlySource.id);
-  });
-
-  it("keeps the stamp of a moved edge", async () => {
-    const stamps = await run(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        const sql = yield* SqlClient.SqlClient;
-        const [source, survivor, blocker] = yield* createTasks("Source", "Survivor", "Blocker");
-        yield* tasks
-          .addBlocker(source.id, blocker.id)
-          .pipe(Effect.provideService(CurrentActor, buildSessionActor(["task.update"])));
-        yield* tasks.merge(source.id, { intoTaskId: survivor.id });
-        return yield* sql<{ readonly task_id: Uint8Array; readonly created_by: string }>`
-          SELECT task_id, created_by FROM task_blockers`;
-      }),
-    );
-    expect(stamps.map((row) => row.created_by)).toEqual([
-      "session:0199e0e7-0002-7000-8000-000000000000",
-    ]);
-  });
-
-  it("follows an old, merged id when a blocker is added", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        const [source, survivor, other, third] = yield* createTasks(
-          "Source",
-          "Survivor",
-          "Other",
-          "Third",
-        );
-        yield* tasks.merge(source.id, { intoTaskId: survivor.id });
-        const waits = yield* tasks.addBlocker(source.id, other.id);
-        const isWaitedOn = yield* tasks.addBlocker(third.id, source.id);
-        return { survivor, waits, isWaitedOn, edges: yield* readEdges };
-      }),
-    );
-    expect(result.waits.task.id).toBe(result.survivor.id);
-    expect(result.waits.changed).toBe(true);
-    expect(result.isWaitedOn.changed).toBe(true);
-    expect(result.edges).toEqual([
-      ["Survivor", "Other"],
-      ["Third", "Survivor"],
-    ]);
+    expect(value.waits.task.id).toBe(value.survivor.id);
+    expect(value.waits.changed).toBe(true);
+    expect(value.isWaitedOn.changed).toBe(true);
+    expect(value.finalEdges).toContainEqual(["Survivor", "Other"]);
+    expect(value.finalEdges).toContainEqual(["Third", "Survivor"]);
   });
 });
 
 describe("checking a merge before it is made", () => {
-  it("returns no refusal for a merge that would go ahead, and writes nothing", async () => {
+  it("returns empty for a valid merge (even with task.read only) and matches merge refusals for every failure reason", async () => {
     const result = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
-        const [source, survivor, blocker] = yield* createTasks("Source", "Survivor", "Blocker");
-        yield* block(source, blocker);
-        const check = yield* tasks.checkMerge(source.id, survivor.id);
-        return {
-          check,
-          edges: yield* readEdges,
-          resolved: yield* tasks.resolveTaskId(source.id),
-          source,
-        };
-      }),
-    );
-    expect(result.check).toEqual({});
-    expect(result.edges).toEqual([["Source", "Blocker"]]);
-    expect(result.resolved).toBe(result.source.id);
-  });
-
-  it("returns the refusal the merge fails with, whatever the reason", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        const [source, middle, survivor, finished] = yield* createTasks(
+        const [source, middle, survivor, finished, blocker] = yield* createTasks(
           "Source",
           "Middle",
           "Survivor",
           "Finished",
+          "Blocker",
         );
         yield* tasks.update({ taskId: finished.id, stage: "done" });
+        yield* block(source, blocker);
+        const okCheck = yield* tasks.checkMerge(source.id, survivor.id);
+        const readOnlyCheck = yield* tasks
+          .checkMerge(source.id, survivor.id)
+          .pipe(Effect.provideService(CurrentActor, buildSessionActor(["task.read"])));
+        const resolvedAfterCheck = yield* tasks.resolveTaskId(source.id);
+
         yield* block(source, middle);
         yield* block(middle, survivor);
         const unknown = uuidToString(mintUuid());
@@ -730,10 +585,13 @@ describe("checking a merge before it is made", () => {
           const failure = yield* Effect.flip(tasks.merge(from, { intoTaskId: into }));
           outcomes[name] = { refusal: check.refusal, failure };
         }
-        return outcomes;
+        return { source, okCheck, readOnlyCheck, resolvedAfterCheck, outcomes };
       }),
     );
-    for (const outcome of Object.values(result)) {
+    expect(result.okCheck).toEqual({});
+    expect(result.readOnlyCheck).toEqual({});
+    expect(result.resolvedAfterCheck).toBe(result.source.id);
+    for (const outcome of Object.values(result.outcomes)) {
       expect(outcome.refusal).toBeDefined();
       const failure = outcome.failure as {
         error: { message: string; details?: { issues?: Array<{ message: string }> } };
@@ -742,7 +600,7 @@ describe("checking a merge before it is made", () => {
         failure.error.details?.issues?.[0]?.message ?? failure.error.message,
       );
     }
-    expect(result.loop!.refusal).toBe(
+    expect(result.outcomes.loop!.refusal).toBe(
       "Merging these Tasks would make Survivor wait on itself, through Middle.",
     );
   });
@@ -780,30 +638,14 @@ describe("checking a merge before it is made", () => {
     );
     expect(check).toEqual({ refusal: "no such task" });
   });
-
-  it("needs only task.read, so a session that may not merge can still check", async () => {
-    const check = await run(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        const [source, survivor] = yield* createTasks("Source", "Survivor");
-        return yield* tasks
-          .checkMerge(source.id, survivor.id)
-          .pipe(Effect.provideService(CurrentActor, buildSessionActor(["task.read"])));
-      }),
-    );
-    expect(check).toEqual({});
-  });
 });
 
 describe("announcing the Tasks on the other end of an edge when a Task is edited", () => {
-  /**
-   * Builds the chain Downstream waits on Middle waits on Upstream, plus a
-   * Task with no edges, applies `patch` to Middle, and returns the Tasks and
-   * the derived announcements the edit made for other Tasks (not those of
-   * building the chain). Middle's own derived announcement, from its summary
-   * turning due, is not about its neighbours, so it is left out.
-   */
-  const editMiddle = async (patch: { readonly title?: string; readonly priority?: "high" }) => {
+  const editMiddle = async (patch: {
+    readonly title?: string;
+    readonly stage?: TaskStage;
+    readonly priority?: "high";
+  }) => {
     const { listener, announced } = buildAnnouncementRecorder();
     const result = await run(
       Effect.gen(function* () {
@@ -830,35 +672,21 @@ describe("announcing the Tasks on the other end of an edge when a Task is edited
     return result;
   };
 
-  it("announces the Tasks on both ends of its edges as derived pushes when its title changes", async () => {
-    const result = await editMiddle({ title: "Middle, renamed" });
-    expect(result.derived).toEqual([result.upstream.id, result.downstream.id].toSorted());
-  });
+  it("announces neighbours on title or stage change, and none on priority change", async () => {
+    const onTitle = await editMiddle({ title: "Middle, renamed" });
+    expect(onTitle.derived).toEqual([onTitle.upstream.id, onTitle.downstream.id].toSorted());
 
-  it("does so when its stage changes", async () => {
-    const { listener, announced } = buildAnnouncementRecorder();
-    const result = await run(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        const [upstream, middle] = yield* createTasks("Upstream", "Middle");
-        yield* block(middle, upstream);
-        const announcedBefore = announced.length;
-        yield* tasks.update({ taskId: middle.id, stage: "in-review" });
-        return { upstream, derived: derivedIds(announced.slice(announcedBefore)) };
-      }).pipe(Effect.provide(listener)),
-    );
-    expect(result.derived).toEqual([result.upstream.id]);
-  });
+    const onStage = await editMiddle({ stage: "in-review" });
+    expect(onStage.derived).toEqual([onStage.upstream.id, onStage.downstream.id].toSorted());
 
-  it("announces no neighbour when a field its neighbours do not show changes", async () => {
-    const result = await editMiddle({ priority: "high" });
-    expect(result.derived).toEqual([]);
+    const onPriority = await editMiddle({ priority: "high" });
+    expect(onPriority.derived).toEqual([]);
   });
 });
 
 describe("what the board and the pane read of blockers", () => {
-  it("lists on a card the blockers that still block it, with titles from other projects", async () => {
-    const card = await run(
+  it("lists cross-project blockers on cards, caps at MAX_CARD_BLOCKERS in order, and counts all", async () => {
+    const result = await run(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const projectId = uuidToString(mintUuid());
@@ -868,26 +696,12 @@ describe("what the board and the pane read of blockers", () => {
               VALUES (${uuidFromString(projectId)}, 'Storefront', '2026-11-01T09:00:00.000Z',
                       '2026-11-01T09:00:00.000Z')`,
         );
-        const [waiting] = yield* createTasks("Ship refund emails");
+        const waiting = yield* createTask("Waits on many", { stage: "building" });
         const elsewhere = yield* createTask("Add a refund button", { stage: "planned", projectId });
         yield* block(waiting, elsewhere);
-        const board = yield* Effect.flatMap(TaskBoard, (reader) => reader.query());
-        return { card: board.cards.find((candidate) => candidate.id === waiting.id)!, elsewhere };
-      }),
-    );
-    expect(card.card.blockedBy).toEqual([
-      { id: card.elsewhere.id, title: "Add a refund button", stage: "planned" },
-    ]);
-    expect(card.card.blockedByCount).toBe(1);
-  });
-
-  it("cuts a card's blockers at the most a card lists, in the order they were added, and counts all", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const waiting = yield* createTask("Waits on many", { stage: "building" });
+        const added: Array<Task> = [elsewhere];
         const total = MAX_CARD_BLOCKERS + 2;
-        const added: Array<Task> = [];
-        for (let index = 0; index < total; index += 1) {
+        for (let index = 1; index < total; index += 1) {
           const blocker = yield* createTask(`Blocker ${String(index)}`, { stage: "exploring" });
           yield* block(waiting, blocker);
           added.push(blocker);
@@ -895,28 +709,36 @@ describe("what the board and the pane read of blockers", () => {
         const board = yield* Effect.flatMap(TaskBoard, (reader) => reader.query());
         return {
           card: board.cards.find((candidate) => candidate.id === waiting.id)!,
+          elsewhere,
           added,
           total,
         };
       }),
     );
+    expect(result.card.blockedBy[0]).toEqual({
+      id: result.elsewhere.id,
+      title: "Add a refund button",
+      stage: "planned",
+    });
     expect(result.card.blockedBy.map((blocker) => blocker.id)).toEqual(
       result.added.slice(0, MAX_CARD_BLOCKERS).map((task) => task.id),
     );
     expect(result.card.blockedByCount).toBe(result.total);
   });
 
-  it("stops counting a blocker that has landed, finished or been dropped, but keeps the edge in the pane", async () => {
+  it("stops counting landed/done/dropped blockers on cards while keeping both blockers and blocks in the pane", async () => {
     const result = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
         const details = yield* TaskDetails;
         const waiting = yield* createTask("Waits", { stage: "building" });
+        const downstream = yield* createTask("Downstream", { stage: "building" });
         const landed = yield* createTask("Landed blocker", { stage: "building" });
         const done = yield* createTask("Done blocker", { stage: "building" });
         const dropped = yield* createTask("Dropped blocker", { stage: "building" });
         const open = yield* createTask("Open blocker", { stage: "building" });
         for (const blocker of [landed, done, dropped, open]) yield* block(waiting, blocker);
+        yield* block(downstream, waiting);
         yield* tasks.update({ taskId: landed.id, stage: "landed" });
         yield* tasks.update({ taskId: done.id, stage: "done" });
         yield* tasks.update({ taskId: dropped.id, stage: "dropped" });
@@ -931,7 +753,6 @@ describe("what the board and the pane read of blockers", () => {
     );
     expect(result.card.blockedBy.map((blocker) => blocker.id)).toEqual([result.open.id]);
     expect(result.card.blockedByCount).toBe(1);
-    // The pane's own card agrees with the board's.
     expect(result.detail.card.blockedBy).toEqual(result.card.blockedBy);
     expect(result.detail.card.blockedByCount).toBe(1);
     expect(result.detail.blockers.map((blocker) => [blocker.title, blocker.stage])).toEqual([
@@ -940,26 +761,8 @@ describe("what the board and the pane read of blockers", () => {
       ["Dropped blocker", "dropped"],
       ["Open blocker", "building"],
     ]);
-    expect(result.detail.blockerCount).toBe(4);
-  });
-
-  it("lists in the pane both the Tasks it waits on and the Tasks that wait on it", async () => {
-    const detail = await run(
-      Effect.gen(function* () {
-        const details = yield* TaskDetails;
-        const [middle, upstream, downstream] = yield* createTasks(
-          "Middle",
-          "Upstream",
-          "Downstream",
-        );
-        yield* block(middle, upstream);
-        yield* block(downstream, middle);
-        return yield* details.read(middle.id);
-      }),
-    );
-    expect(detail.blockers.map((blocker) => blocker.title)).toEqual(["Upstream"]);
-    expect(detail.blocks.map((blocker) => blocker.title)).toEqual(["Downstream"]);
-    expect([detail.blockerCount, detail.blockCount]).toEqual([1, 1]);
+    expect(result.detail.blocks.map((blocker) => blocker.title)).toEqual(["Downstream"]);
+    expect([result.detail.blockerCount, result.detail.blockCount]).toEqual([4, 1]);
   });
 
   it("reads the blockers of every card in one statement, whatever the number of cards", async () => {

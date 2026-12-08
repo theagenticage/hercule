@@ -35,7 +35,6 @@ import {
 const CLAUDE = ANTHROPIC_IDENTITY.id;
 const CODEX = OPENAI_IDENTITY.id;
 const ZAI = ZAI_IDENTITY.id;
-/** The account the picker adds to, as the picker has it: its id and its default harness. */
 
 /** Returns the stored form of an entry of `identity`, which follows its section's harness. */
 const stored = (
@@ -72,11 +71,9 @@ const readModels = (input: {
   accounts: ReadonlyArray<{ entries?: readonly ModelProfileEntry[] }>;
 }) => input.accounts.map((section) => section.entries?.map((entry) => entry.model));
 
-describe("the write shape every edit starts from", () => {
-  it("sends the profile as read, with the revision it was read at, and strips what only a read has", () => {
-    const input = moveModelProfileAccount(PROFILE, CLAUDE, 0);
-
-    expect(input).toEqual({
+describe("profile edit helpers", () => {
+  it("preserves the write shape: revision, stored harnesses, pending sections without entries, and emptied sections as []", () => {
+    expect(moveModelProfileAccount(PROFILE, CLAUDE, 0)).toEqual({
       expectedRevision: 7,
       name: "Main",
       accounts: [
@@ -94,18 +91,13 @@ describe("the write shape every edit starts from", () => {
       defaultEntry: stored(ANTHROPIC_IDENTITY, "sonnet"),
       dismissedNewModels: [{ providerAccountId: CODEX, model: "gpt-5" }],
     });
-  });
 
-  it("keeps the stored harness of an entry and of a section, never the resolved one", () => {
-    const profile = buildModelProfile([
+    const explicitHarness = buildModelProfile([
       buildProfileSection(ANTHROPIC_IDENTITY, [SONNET, SONNET_IN_PI], {
         harnessId: "claude-code/claude-code",
       }),
     ]);
-
-    const [section] = moveModelProfileAccount(profile, CLAUDE, 0).accounts;
-
-    expect(section).toEqual({
+    expect(moveModelProfileAccount(explicitHarness, CLAUDE, 0).accounts[0]).toEqual({
       providerAccountId: CLAUDE,
       harnessId: "claude-code/claude-code",
       entries: [
@@ -113,92 +105,69 @@ describe("the write shape every edit starts from", () => {
         stored(ANTHROPIC_IDENTITY, "sonnet", "pi/pi"),
       ],
     });
-  });
 
-  it("sends a section that is still pending without entries, so it keeps waiting for its Default Selection", () => {
-    const profile = buildModelProfile([
+    const withPending = buildModelProfile([
       buildProfileSection(ANTHROPIC_IDENTITY, [SONNET]),
       buildProfileSection(OPENAI_IDENTITY, "pending"),
     ]);
+    const pendingOut = makeDefaultModelProfileEntry(
+      withPending,
+      stored(ANTHROPIC_IDENTITY, "sonnet"),
+    );
+    expect(pendingOut.accounts[1]).toEqual({ providerAccountId: CODEX, harnessId: null });
+    expect(pendingOut.accounts[1]).not.toHaveProperty("entries");
 
-    const input = makeDefaultModelProfileEntry(profile, stored(ANTHROPIC_IDENTITY, "sonnet"));
-
-    expect(input.accounts[1]).toEqual({ providerAccountId: CODEX, harnessId: null });
-    expect(input.accounts[1]).not.toHaveProperty("entries");
-  });
-
-  it("sends an emptied section with an empty list, which is kept as no entries", () => {
-    const profile = buildModelProfile([buildProfileSection(ANTHROPIC_IDENTITY, [])]);
-
-    expect(moveModelProfileAccount(profile, CLAUDE, 0).accounts[0]).toEqual({
+    const emptied = buildModelProfile([buildProfileSection(ANTHROPIC_IDENTITY, [])]);
+    expect(moveModelProfileAccount(emptied, CLAUDE, 0).accounts[0]).toEqual({
       providerAccountId: CLAUDE,
       harnessId: null,
       entries: [],
     });
   });
-});
 
-describe("moveModelProfileEntry", () => {
-  it("moves an entry within its section to the index given", () => {
+  it("moveModelProfileEntry reorders within a section, clamps indices, distinguishes harnesses, and ignores missing entries", () => {
     expect(
       readModels(moveModelProfileEntry(PROFILE, stored(ANTHROPIC_IDENTITY, "haiku"), 0)),
     ).toEqual([["haiku", "sonnet", "opus"], ["gpt-6"]]);
     expect(
       readModels(moveModelProfileEntry(PROFILE, stored(ANTHROPIC_IDENTITY, "sonnet"), 2)),
     ).toEqual([["opus", "haiku", "sonnet"], ["gpt-6"]]);
-  });
-
-  it("clamps an index outside the section to its ends", () => {
     expect(
       readModels(moveModelProfileEntry(PROFILE, stored(ANTHROPIC_IDENTITY, "opus"), 99))[0],
     ).toEqual(["sonnet", "haiku", "opus"]);
     expect(
       readModels(moveModelProfileEntry(PROFILE, stored(ANTHROPIC_IDENTITY, "opus"), -3))[0],
     ).toEqual(["opus", "sonnet", "haiku"]);
-  });
 
-  it("tells two entries of one model in different harnesses apart", () => {
-    const profile = buildModelProfile([
+    const multiHarness = buildModelProfile([
       buildProfileSection(ANTHROPIC_IDENTITY, [SONNET, SONNET_IN_PI, OPUS]),
     ]);
-
     const [section] = moveModelProfileEntry(
-      profile,
+      multiHarness,
       stored(ANTHROPIC_IDENTITY, "sonnet", "pi/pi"),
       0,
     ).accounts;
-
     expect(section?.entries?.map((entry) => [entry.model, entry.harnessId])).toEqual([
       ["sonnet", "pi/pi"],
       ["sonnet", null],
       ["opus", null],
     ]);
-  });
 
-  it("changes nothing for an entry the profile does not hold", () => {
     expect(moveModelProfileEntry(PROFILE, stored(ANTHROPIC_IDENTITY, "gone"), 0)).toEqual(
       moveModelProfileAccount(PROFILE, CLAUDE, 0),
     );
   });
-});
 
-describe("moveModelProfileAccount", () => {
-  it("moves a section to the index given, keeping its entries", () => {
-    const input = moveModelProfileAccount(PROFILE, CODEX, 0);
+  it("moveModelProfileAccount reorders populated and pending sections and ignores unknown accounts", () => {
+    const moved = moveModelProfileAccount(PROFILE, CODEX, 0);
+    expect(moved.accounts.map((section) => section.providerAccountId)).toEqual([CODEX, CLAUDE]);
+    expect(readModels(moved)).toEqual([["gpt-6"], ["sonnet", "opus", "haiku"]]);
 
-    expect(input.accounts.map((section) => section.providerAccountId)).toEqual([CODEX, CLAUDE]);
-    expect(readModels(input)).toEqual([["gpt-6"], ["sonnet", "opus", "haiku"]]);
-  });
-
-  it("moves a pending section too", () => {
-    const profile = buildModelProfile([
+    const withPending = buildModelProfile([
       buildProfileSection(ANTHROPIC_IDENTITY, [SONNET]),
       buildProfileSection(OPENAI_IDENTITY, "pending"),
     ]);
-
-    const input = moveModelProfileAccount(profile, CODEX, 0);
-
-    expect(input.accounts).toEqual([
+    expect(moveModelProfileAccount(withPending, CODEX, 0).accounts).toEqual([
       { providerAccountId: CODEX, harnessId: null },
       {
         providerAccountId: CLAUDE,
@@ -206,234 +175,167 @@ describe("moveModelProfileAccount", () => {
         entries: [stored(ANTHROPIC_IDENTITY, "sonnet")],
       },
     ]);
-  });
 
-  it("changes nothing for an account the profile does not hold", () => {
     expect(
       moveModelProfileAccount(PROFILE, ZAI, 0).accounts.map((section) => section.providerAccountId),
     ).toEqual([CLAUDE, CODEX]);
   });
-});
 
-describe("makeDefaultModelProfileEntry", () => {
-  it("makes the entry the default and changes nothing else", () => {
+  it("makeDefaultModelProfileEntry updates default with stored fields only and ignores missing entries", () => {
     const input = makeDefaultModelProfileEntry(PROFILE, stored(OPENAI_IDENTITY, "gpt-6"));
-
     expect(input.defaultEntry).toEqual(stored(OPENAI_IDENTITY, "gpt-6"));
     expect(input.accounts).toEqual(moveModelProfileAccount(PROFILE, CLAUDE, 0).accounts);
-  });
 
-  it("stores only the three fields of the entry, even when it is given a resolved entry", () => {
     expect(makeDefaultModelProfileEntry(PROFILE, GPT).defaultEntry).toEqual({
       providerAccountId: CODEX,
       model: "gpt-6",
       harnessId: null,
     });
-  });
-
-  it("keeps the default when the entry is not one the profile holds", () => {
     expect(
       makeDefaultModelProfileEntry(PROFILE, stored(ANTHROPIC_IDENTITY, "gone")).defaultEntry,
     ).toEqual(stored(ANTHROPIC_IDENTITY, "sonnet"));
   });
-});
 
-describe("takeOutModelProfileEntry", () => {
-  it("removes the entry from its section and adds the model to the dismissed models", () => {
-    const input = takeOutModelProfileEntry(PROFILE, stored(ANTHROPIC_IDENTITY, "opus"));
-
-    expect(readModels(input)).toEqual([["sonnet", "haiku"], ["gpt-6"]]);
-    expect(input.dismissedNewModels).toEqual([
+  it("takeOutModelProfileEntry removes and dismisses once, advances default across sections or to null, respects harness, and ignores missing", () => {
+    const removed = takeOutModelProfileEntry(PROFILE, stored(ANTHROPIC_IDENTITY, "opus"));
+    expect(readModels(removed)).toEqual([["sonnet", "haiku"], ["gpt-6"]]);
+    expect(removed.dismissedNewModels).toEqual([
       { providerAccountId: CODEX, model: "gpt-5" },
       { providerAccountId: CLAUDE, model: "opus" },
     ]);
-    expect(input.defaultEntry).toEqual(stored(ANTHROPIC_IDENTITY, "sonnet"));
-  });
+    expect(removed.defaultEntry).toEqual(stored(ANTHROPIC_IDENTITY, "sonnet"));
 
-  it("makes the first entry left the default when the default is taken out", () => {
-    const input = takeOutModelProfileEntry(PROFILE, stored(ANTHROPIC_IDENTITY, "sonnet"));
+    // Removing the default falls back within the section, then across sections, then null.
+    expect(
+      takeOutModelProfileEntry(PROFILE, stored(ANTHROPIC_IDENTITY, "sonnet")).defaultEntry,
+    ).toEqual(stored(ANTHROPIC_IDENTITY, "opus"));
 
-    expect(input.defaultEntry).toEqual(stored(ANTHROPIC_IDENTITY, "opus"));
-  });
-
-  it("looks for the next default across sections, in menu order, when the section is empty", () => {
-    const profile = buildModelProfile(
+    const twoSections = buildModelProfile(
       [
         buildProfileSection(ANTHROPIC_IDENTITY, [SONNET]),
         buildProfileSection(OPENAI_IDENTITY, [GPT]),
       ],
       { defaultEntry: stored(ANTHROPIC_IDENTITY, "sonnet") },
     );
-
     expect(
-      takeOutModelProfileEntry(profile, stored(ANTHROPIC_IDENTITY, "sonnet")).defaultEntry,
+      takeOutModelProfileEntry(twoSections, stored(ANTHROPIC_IDENTITY, "sonnet")).defaultEntry,
     ).toEqual(stored(OPENAI_IDENTITY, "gpt-6"));
-  });
 
-  it("leaves no default when no entry is left", () => {
-    const profile = buildModelProfile([buildProfileSection(ANTHROPIC_IDENTITY, [SONNET])], {
+    const single = buildModelProfile([buildProfileSection(ANTHROPIC_IDENTITY, [SONNET])], {
       defaultEntry: stored(ANTHROPIC_IDENTITY, "sonnet"),
     });
+    const emptied = takeOutModelProfileEntry(single, stored(ANTHROPIC_IDENTITY, "sonnet"));
+    expect(emptied.defaultEntry).toBeNull();
+    expect(emptied.accounts[0]?.entries).toEqual([]);
 
-    const input = takeOutModelProfileEntry(profile, stored(ANTHROPIC_IDENTITY, "sonnet"));
-
-    expect(input.defaultEntry).toBeNull();
-    expect(input.accounts[0]?.entries).toEqual([]);
-  });
-
-  it("takes out only the entry of the harness given, and keeps the default when another entry of the model was the default", () => {
-    const profile = buildModelProfile(
+    // Harness-specific removal keeps sibling entry and default.
+    const dual = buildModelProfile(
       [buildProfileSection(ANTHROPIC_IDENTITY, [SONNET, SONNET_IN_PI])],
       { defaultEntry: stored(ANTHROPIC_IDENTITY, "sonnet") },
     );
+    const removedPi = takeOutModelProfileEntry(dual, stored(ANTHROPIC_IDENTITY, "sonnet", "pi/pi"));
+    expect(removedPi.accounts[0]?.entries).toEqual([stored(ANTHROPIC_IDENTITY, "sonnet")]);
+    expect(removedPi.defaultEntry).toEqual(stored(ANTHROPIC_IDENTITY, "sonnet"));
 
-    const input = takeOutModelProfileEntry(profile, stored(ANTHROPIC_IDENTITY, "sonnet", "pi/pi"));
-
-    expect(input.accounts[0]?.entries).toEqual([stored(ANTHROPIC_IDENTITY, "sonnet")]);
-    expect(input.defaultEntry).toEqual(stored(ANTHROPIC_IDENTITY, "sonnet"));
-  });
-
-  it("does not list a model twice among the dismissed ones", () => {
-    const profile = {
+    // Deduplicates dismissedNewModels and ignores missing entries.
+    const alreadyDismissed = {
       ...PROFILE,
       dismissedNewModels: [{ providerAccountId: CLAUDE, model: "opus" }],
     };
-
     expect(
-      takeOutModelProfileEntry(profile, stored(ANTHROPIC_IDENTITY, "opus")).dismissedNewModels,
+      takeOutModelProfileEntry(alreadyDismissed, stored(ANTHROPIC_IDENTITY, "opus"))
+        .dismissedNewModels,
     ).toEqual([{ providerAccountId: CLAUDE, model: "opus" }]);
+
+    const missing = takeOutModelProfileEntry(PROFILE, stored(ANTHROPIC_IDENTITY, "gone"));
+    expect(missing.dismissedNewModels).toEqual(PROFILE.dismissedNewModels);
+    expect(readModels(missing)).toEqual([["sonnet", "opus", "haiku"], ["gpt-6"]]);
   });
 
-  it("changes nothing for an entry the profile does not hold", () => {
-    const input = takeOutModelProfileEntry(PROFILE, stored(ANTHROPIC_IDENTITY, "gone"));
-
-    expect(input.dismissedNewModels).toEqual(PROFILE.dismissedNewModels);
-    expect(readModels(input)).toEqual([["sonnet", "opus", "haiku"], ["gpt-6"]]);
-  });
-});
-
-describe("addModelProfileEntries", () => {
-  it("appends the models to the end of the account's section, as entries that follow its harness", () => {
-    const input = addModelProfileEntries(PROFILE, CLAUDE, ["fable", "mythos"]);
-
-    expect(input.accounts[0]?.entries).toEqual([
+  it("addModelProfileEntries appends deduplicated entries, respects section/explicit harnesses, and sets default only when empty", () => {
+    const appended = addModelProfileEntries(PROFILE, CLAUDE, ["fable", "mythos"]);
+    expect(appended.accounts[0]?.entries).toEqual([
       stored(ANTHROPIC_IDENTITY, "sonnet"),
       stored(ANTHROPIC_IDENTITY, "opus"),
       stored(ANTHROPIC_IDENTITY, "haiku"),
       stored(ANTHROPIC_IDENTITY, "fable"),
       stored(ANTHROPIC_IDENTITY, "mythos"),
     ]);
-    expect(input.accounts[1]).toEqual(moveModelProfileAccount(PROFILE, CLAUDE, 0).accounts[1]);
-  });
+    expect(appended.accounts[1]).toEqual(moveModelProfileAccount(PROFILE, CLAUDE, 0).accounts[1]);
+    expect(appended.defaultEntry).toEqual(PROFILE.defaultEntry);
+    expect(appended.dismissedNewModels).toEqual(PROFILE.dismissedNewModels);
 
-  it("leaves out a model the section already holds, and a model named twice", () => {
-    const input = addModelProfileEntries(PROFILE, CLAUDE, ["opus", "fable", "fable"]);
+    expect(
+      readModels(addModelProfileEntries(PROFILE, CLAUDE, ["opus", "fable", "fable"]))[0],
+    ).toEqual(["sonnet", "opus", "haiku", "fable"]);
 
-    expect(readModels(input)[0]).toEqual(["sonnet", "opus", "haiku", "fable"]);
-  });
-
-  it("adds a model that the section holds only in another harness", () => {
-    const profile = buildModelProfile([buildProfileSection(ANTHROPIC_IDENTITY, [SONNET_IN_PI])]);
-
-    const input = addModelProfileEntries(profile, CLAUDE, ["sonnet"]);
-
-    expect(input.accounts[0]?.entries?.map((entry) => [entry.model, entry.harnessId])).toEqual([
+    const otherHarness = buildModelProfile([
+      buildProfileSection(ANTHROPIC_IDENTITY, [SONNET_IN_PI]),
+    ]);
+    expect(
+      addModelProfileEntries(otherHarness, CLAUDE, ["sonnet"]).accounts[0]?.entries?.map(
+        (entry) => [entry.model, entry.harnessId],
+      ),
+    ).toEqual([
       ["sonnet", "pi/pi"],
       ["sonnet", null],
     ]);
-  });
 
-  it("leaves out a model the section holds as an entry that names the section's own harness", () => {
     const explicit = buildProfileEntry(ANTHROPIC_IDENTITY, "sonnet", {
       harnessId: ANTHROPIC_IDENTITY.harnessId,
     });
-    const profile = buildModelProfile([buildProfileSection(ANTHROPIC_IDENTITY, [explicit])]);
-
-    const input = addModelProfileEntries(profile, CLAUDE, ["sonnet", "opus"]);
-
-    expect(input.accounts[0]?.entries?.map((entry) => [entry.model, entry.harnessId])).toEqual([
+    const sameHarness = buildModelProfile([buildProfileSection(ANTHROPIC_IDENTITY, [explicit])]);
+    expect(
+      addModelProfileEntries(sameHarness, CLAUDE, ["sonnet", "opus"]).accounts[0]?.entries?.map(
+        (entry) => [entry.model, entry.harnessId],
+      ),
+    ).toEqual([
       ["sonnet", ANTHROPIC_IDENTITY.harnessId],
       ["opus", null],
     ]);
-  });
 
-  it("changes neither the default nor the dismissed models of a profile that has a default", () => {
-    const input = addModelProfileEntries(PROFILE, CLAUDE, ["fable"]);
-
-    expect(input.defaultEntry).toEqual(PROFILE.defaultEntry);
-    expect(input.dismissedNewModels).toEqual(PROFILE.dismissedNewModels);
-  });
-
-  it("makes the first model added the default of a profile emptied of entries", () => {
-    const only = buildModelProfile([buildProfileSection(ANTHROPIC_IDENTITY, [SONNET])], {
-      defaultEntry: stored(ANTHROPIC_IDENTITY, "sonnet"),
-    });
     const emptied = buildModelProfile([buildProfileSection(ANTHROPIC_IDENTITY, [])], {
       defaultEntry: null,
     });
-    expect(takeOutModelProfileEntry(only, SONNET).defaultEntry).toBeNull();
-
-    const input = addModelProfileEntries(emptied, CLAUDE, ["opus", "haiku"]);
-
-    expect(input.defaultEntry).toEqual(stored(ANTHROPIC_IDENTITY, "opus"));
-  });
-
-  it("keeps a profile with no default as it is when nothing is added", () => {
-    const emptied = buildModelProfile([buildProfileSection(ANTHROPIC_IDENTITY, [])]);
-
+    expect(addModelProfileEntries(emptied, CLAUDE, ["opus", "haiku"]).defaultEntry).toEqual(
+      stored(ANTHROPIC_IDENTITY, "opus"),
+    );
     expect(addModelProfileEntries(emptied, CLAUDE, []).defaultEntry).toBeNull();
   });
-});
 
-describe("setModelProfileEntryIncluded", () => {
-  const set = (profile: ModelProfile, model: string, included: boolean) =>
-    setModelProfileEntryIncluded(profile, CLAUDE, model, included);
+  it("setModelProfileEntryIncluded toggles inclusion idempotently across harnesses and concurrent retries", () => {
+    const set = (profile: ModelProfile, model: string, included: boolean) =>
+      setModelProfileEntryIncluded(profile, CLAUDE, model, included);
 
-  it("adds a model the section does not run", () => {
     expect(readModels(set(PROFILE, "fable", true))[0]).toEqual([
       "sonnet",
       "opus",
       "haiku",
       "fable",
     ]);
-  });
 
-  it("takes out a model the section runs, and dismisses it", () => {
-    const input = set(PROFILE, "opus", false);
+    const removed = set(PROFILE, "opus", false);
+    expect(readModels(removed)[0]).toEqual(["sonnet", "haiku"]);
+    expect(removed.dismissedNewModels).toContainEqual({ providerAccountId: CLAUDE, model: "opus" });
 
-    expect(readModels(input)[0]).toEqual(["sonnet", "haiku"]);
-    expect(input.dismissedNewModels).toContainEqual({ providerAccountId: CLAUDE, model: "opus" });
-  });
-
-  it("takes out the entry that names the section's own harness outright, and keeps the others", () => {
     const explicit = buildProfileEntry(ANTHROPIC_IDENTITY, "sonnet", {
       harnessId: ANTHROPIC_IDENTITY.harnessId,
     });
-    const profile = buildModelProfile([
+    const dual = buildModelProfile([
       buildProfileSection(ANTHROPIC_IDENTITY, [explicit, SONNET_IN_PI]),
     ]);
+    expect(set(dual, "sonnet", false).accounts[0]?.entries).toEqual([
+      stored(ANTHROPIC_IDENTITY, "sonnet", "pi/pi"),
+    ]);
 
-    const input = set(profile, "sonnet", false);
+    const piOnly = buildModelProfile([buildProfileSection(ANTHROPIC_IDENTITY, [SONNET_IN_PI])]);
+    expect(set(piOnly, "sonnet", true).accounts[0]?.entries).toHaveLength(2);
 
-    expect(input.accounts[0]?.entries).toEqual([stored(ANTHROPIC_IDENTITY, "sonnet", "pi/pi")]);
-  });
-
-  it("adds a model the section holds only in another harness", () => {
-    const profile = buildModelProfile([buildProfileSection(ANTHROPIC_IDENTITY, [SONNET_IN_PI])]);
-
-    expect(set(profile, "sonnet", true).accounts[0]?.entries).toHaveLength(2);
-  });
-
-  it("changes nothing when asked to add a model that is already held, or to remove one that is gone", () => {
     const unchanged = moveModelProfileAccount(PROFILE, CLAUDE, 0);
-
     expect(set(PROFILE, "opus", true)).toEqual(unchanged);
     expect(set(PROFILE, "gone", false)).toEqual(unchanged);
-  });
 
-  it("ends with the model held and not dismissed when two windows both add it and the second retries on the first's result", () => {
-    // Window A adds fable and wins. Window B's click was "add" too; the retry applies it to A's profile.
-    const added = set(PROFILE, "fable", true);
+    // Concurrent retry when another window already added the model stays idempotent without dismissing.
     const afterA: ModelProfile = {
       ...PROFILE,
       revision: 8,
@@ -446,47 +348,32 @@ describe("setModelProfileEntryIncluded", () => {
           : section,
       ),
     };
-
     const retried = set(afterA, "fable", true);
-
-    expect(readModels(added)[0]).toContain("fable");
     expect(readModels(retried)[0]).toEqual(["sonnet", "opus", "haiku", "fable"]);
     expect(retried.dismissedNewModels).toEqual(PROFILE.dismissedNewModels);
   });
-});
 
-describe("addNewModel", () => {
-  it("appends the model to the end of the account's section, as an entry that follows the section's harness", () => {
-    const input = addNewModel(PROFILE, CLAUDE, "opus-5.6");
-
-    expect(input.accounts[0]!.entries).toEqual([
+  it("addNewModel and dismissNewModel append/dismiss idempotently and respect empty, pending, and missing sections", () => {
+    const added = addNewModel(PROFILE, CLAUDE, "opus-5.6");
+    expect(added.accounts[0]!.entries).toEqual([
       stored(ANTHROPIC_IDENTITY, "sonnet"),
       stored(ANTHROPIC_IDENTITY, "opus"),
       stored(ANTHROPIC_IDENTITY, "haiku"),
       stored(ANTHROPIC_IDENTITY, "opus-5.6"),
     ]);
-    expect(input.defaultEntry).toEqual(PROFILE.defaultEntry);
-  });
+    expect(added.defaultEntry).toEqual(PROFILE.defaultEntry);
 
-  it("makes the model the default of a profile with none", () => {
     const emptied = buildModelProfile([buildProfileSection(ANTHROPIC_IDENTITY, [])]);
-
     expect(addNewModel(emptied, CLAUDE, "opus-5.6").defaultEntry).toEqual(
       stored(ANTHROPIC_IDENTITY, "opus-5.6"),
     );
-  });
 
-  it("changes nothing when the section holds the model, in any harness", () => {
-    const held = buildModelProfile([buildProfileSection(ANTHROPIC_IDENTITY, [SONNET_IN_PI])]);
-
-    expect(addNewModel(held, CLAUDE, "sonnet").accounts[0]!.entries).toEqual([
+    const heldInPi = buildModelProfile([buildProfileSection(ANTHROPIC_IDENTITY, [SONNET_IN_PI])]);
+    expect(addNewModel(heldInPi, CLAUDE, "sonnet").accounts[0]!.entries).toEqual([
       stored(ANTHROPIC_IDENTITY, "sonnet", "pi/pi"),
     ]);
-  });
 
-  it("changes nothing for an account the profile does not hold, or whose section is pending", () => {
     const pending = buildModelProfile([buildProfileSection(ANTHROPIC_IDENTITY, "pending")]);
-
     expect(readModels(addNewModel(PROFILE, ZAI, "glm-5.3"))).toEqual([
       ["sonnet", "opus", "haiku"],
       ["gpt-6"],
@@ -494,9 +381,7 @@ describe("addNewModel", () => {
     expect(addNewModel(pending, CLAUDE, "opus-5.6").accounts).toEqual([
       { providerAccountId: CLAUDE, harnessId: null },
     ]);
-  });
 
-  it("gives the intended result when applied again to a fresher profile that another window already added the model to", () => {
     const fresher = buildModelProfile(
       [
         buildProfileSection(ANTHROPIC_IDENTITY, [
@@ -506,150 +391,111 @@ describe("addNewModel", () => {
       ],
       { revision: 8 },
     );
+    const retriedAdd = addNewModel(fresher, CLAUDE, "opus-5.6");
+    expect(retriedAdd.expectedRevision).toBe(8);
+    expect(retriedAdd.accounts[0]!.entries).toHaveLength(2);
 
-    const input = addNewModel(fresher, CLAUDE, "opus-5.6");
-
-    expect(input.expectedRevision).toBe(8);
-    expect(input.accounts[0]!.entries).toHaveLength(2);
-  });
-});
-
-describe("dismissNewModel", () => {
-  it("adds the account's model to the dismissed models, keeps the others, and changes nothing else", () => {
-    const input = dismissNewModel(PROFILE, CLAUDE, "opus-5.6");
-
-    expect(input.dismissedNewModels).toEqual([
+    const dismissed = dismissNewModel(PROFILE, CLAUDE, "opus-5.6");
+    expect(dismissed.dismissedNewModels).toEqual([
       { providerAccountId: CODEX, model: "gpt-5" },
       { providerAccountId: CLAUDE, model: "opus-5.6" },
     ]);
-    expect(input.expectedRevision).toBe(7);
-    expect(input.defaultEntry).toEqual(PROFILE.defaultEntry);
-    expect(readModels(input)).toEqual([["sonnet", "opus", "haiku"], ["gpt-6"]]);
-  });
+    expect(dismissed.expectedRevision).toBe(7);
+    expect(dismissed.defaultEntry).toEqual(PROFILE.defaultEntry);
+    expect(readModels(dismissed)).toEqual([["sonnet", "opus", "haiku"], ["gpt-6"]]);
 
-  it("does not list a model twice when applied again to a fresher profile that already dismisses it", () => {
-    const once = dismissNewModel(PROFILE, CLAUDE, "opus-5.6");
-    const fresher = buildModelProfile(PROFILE.accounts, {
+    const fresherDismiss = buildModelProfile(PROFILE.accounts, {
       revision: 8,
-      dismissedNewModels: once.dismissedNewModels,
+      dismissedNewModels: dismissed.dismissedNewModels,
     });
-
-    expect(dismissNewModel(fresher, CLAUDE, "opus-5.6").dismissedNewModels).toEqual(
-      once.dismissedNewModels,
+    expect(dismissNewModel(fresherDismiss, CLAUDE, "opus-5.6").dismissedNewModels).toEqual(
+      dismissed.dismissedNewModels,
     );
   });
-});
 
-describe("setModelProfileAccountHarness", () => {
-  it("sets the harness of the section and leaves the stored harness of its entries alone", () => {
+  it("setModelProfileAccountHarness and moveModelProfileEntryToHarness update harnesses and default without touching unrelated sections", () => {
     const profile = buildModelProfile([
       buildProfileSection(ANTHROPIC_IDENTITY, [SONNET, OPUS, SONNET_IN_PI]),
       buildProfileSection(OPENAI_IDENTITY, [GPT]),
     ]);
-
-    const input = setModelProfileAccountHarness(profile, CLAUDE, "pi/pi");
-
-    expect(input.accounts.map((section) => section.harnessId)).toEqual(["pi/pi", null]);
-    expect(input.accounts[0]?.entries?.map((entry) => entry.harnessId)).toEqual([
+    const setSection = setModelProfileAccountHarness(profile, CLAUDE, "pi/pi");
+    expect(setSection.accounts.map((section) => section.harnessId)).toEqual(["pi/pi", null]);
+    expect(setSection.accounts[0]?.entries?.map((entry) => entry.harnessId)).toEqual([
       null,
       null,
       "pi/pi",
     ]);
-  });
 
-  it("keeps a pending section pending", () => {
-    const profile = buildModelProfile([buildProfileSection(ANTHROPIC_IDENTITY, "pending")]);
+    const pending = buildModelProfile([buildProfileSection(ANTHROPIC_IDENTITY, "pending")]);
+    const [pendingSection] = setModelProfileAccountHarness(pending, CLAUDE, "pi/pi").accounts;
+    expect(pendingSection).toEqual({ providerAccountId: CLAUDE, harnessId: "pi/pi" });
+    expect(pendingSection).not.toHaveProperty("entries");
 
-    const [section] = setModelProfileAccountHarness(profile, CLAUDE, "pi/pi").accounts;
-
-    expect(section).toEqual({ providerAccountId: CLAUDE, harnessId: "pi/pi" });
-    expect(section).not.toHaveProperty("entries");
-  });
-
-  it("changes nothing for an account the profile does not hold", () => {
     expect(setModelProfileAccountHarness(PROFILE, ZAI, "pi/pi")).toEqual(
       moveModelProfileAccount(PROFILE, CLAUDE, 0),
     );
-  });
-});
 
-describe("moveModelProfileEntryToHarness", () => {
-  it("makes the entry name the harness, and leaves the other entries alone", () => {
-    const input = moveModelProfileEntryToHarness(PROFILE, OPUS, "pi/pi");
-
-    expect(input.accounts[0]?.entries).toEqual([
+    const movedNonDefault = moveModelProfileEntryToHarness(PROFILE, OPUS, "pi/pi");
+    expect(movedNonDefault.accounts[0]?.entries).toEqual([
       stored(ANTHROPIC_IDENTITY, "sonnet"),
       stored(ANTHROPIC_IDENTITY, "opus", "pi/pi"),
       stored(ANTHROPIC_IDENTITY, "haiku"),
     ]);
-    expect(input.accounts[1]).toEqual(moveModelProfileAccount(PROFILE, CLAUDE, 0).accounts[1]);
-    expect(input.defaultEntry).toEqual(stored(ANTHROPIC_IDENTITY, "sonnet"));
-  });
+    expect(movedNonDefault.accounts[1]).toEqual(
+      moveModelProfileAccount(PROFILE, CLAUDE, 0).accounts[1],
+    );
+    expect(movedNonDefault.defaultEntry).toEqual(stored(ANTHROPIC_IDENTITY, "sonnet"));
 
-  it("moves the default entry with the entry", () => {
-    const input = moveModelProfileEntryToHarness(PROFILE, SONNET, "pi/pi");
+    expect(moveModelProfileEntryToHarness(PROFILE, SONNET, "pi/pi").defaultEntry).toEqual(
+      stored(ANTHROPIC_IDENTITY, "sonnet", "pi/pi"),
+    );
 
-    expect(input.defaultEntry).toEqual(stored(ANTHROPIC_IDENTITY, "sonnet", "pi/pi"));
-  });
-
-  it("changes nothing for an entry the profile no longer holds, such as a retry after the move", () => {
-    const moved = buildModelProfile([buildProfileSection(ANTHROPIC_IDENTITY, [SONNET_IN_PI])], {
-      revision: 8,
-    });
-
-    expect(moveModelProfileEntryToHarness(moved, SONNET, "pi/pi")).toEqual(
-      moveModelProfileAccount(moved, CLAUDE, 0),
+    const alreadyMoved = buildModelProfile(
+      [buildProfileSection(ANTHROPIC_IDENTITY, [SONNET_IN_PI])],
+      {
+        revision: 8,
+      },
+    );
+    expect(moveModelProfileEntryToHarness(alreadyMoved, SONNET, "pi/pi")).toEqual(
+      moveModelProfileAccount(alreadyMoved, CLAUDE, 0),
     );
   });
-});
 
-describe("offerModelProfileEntryIn", () => {
-  it("adds the same model in the harness right after the entry", () => {
-    const input = offerModelProfileEntryIn(PROFILE, SONNET, "pi/pi");
-
-    expect(input.accounts[0]?.entries).toEqual([
+  it("offerModelProfileEntryIn inserts after the source entry, deduplicates by resolved harness, and ignores missing entries", () => {
+    const offered = offerModelProfileEntryIn(PROFILE, SONNET, "pi/pi");
+    expect(offered.accounts[0]?.entries).toEqual([
       stored(ANTHROPIC_IDENTITY, "sonnet"),
       stored(ANTHROPIC_IDENTITY, "sonnet", "pi/pi"),
       stored(ANTHROPIC_IDENTITY, "opus"),
       stored(ANTHROPIC_IDENTITY, "haiku"),
     ]);
-    expect(input.defaultEntry).toEqual(stored(ANTHROPIC_IDENTITY, "sonnet"));
-  });
+    expect(offered.defaultEntry).toEqual(stored(ANTHROPIC_IDENTITY, "sonnet"));
 
-  it("adds it as the last entry when the entry is the last one", () => {
     expect(readModels(offerModelProfileEntryIn(PROFILE, HAIKU, "pi/pi"))[0]).toEqual([
       "sonnet",
       "opus",
       "haiku",
       "haiku",
     ]);
-  });
 
-  it("changes nothing for a harness the model is already held in, whether the held entry follows the section or names the harness", () => {
     const withSonnetInPi = buildModelProfile(
       [buildProfileSection(ANTHROPIC_IDENTITY, [SONNET, SONNET_IN_PI, OPUS, HAIKU])],
       { revision: 8, defaultEntry: stored(ANTHROPIC_IDENTITY, "sonnet") },
     );
-
     expect(offerModelProfileEntryIn(PROFILE, SONNET, ANTHROPIC_IDENTITY.harnessId)).toEqual(
       moveModelProfileAccount(PROFILE, CLAUDE, 0),
     );
     expect(offerModelProfileEntryIn(withSonnetInPi, SONNET, "pi/pi")).toEqual(
       moveModelProfileAccount(withSonnetInPi, CLAUDE, 0),
     );
-  });
 
-  it("reads null as the harness of the section, not the account's", () => {
-    const profile = buildModelProfile([
+    const sectionPi = buildModelProfile([
       buildProfileSection(ANTHROPIC_IDENTITY, [SONNET_IN_PI], { harnessId: "pi/pi" }),
     ]);
+    expect(
+      offerModelProfileEntryIn(sectionPi, SONNET_IN_PI, null).accounts[0]?.entries,
+    ).toHaveLength(1);
 
-    expect(offerModelProfileEntryIn(profile, SONNET_IN_PI, null).accounts[0]?.entries).toHaveLength(
-      1,
-    );
-  });
-
-  it("changes nothing for an entry the profile does not hold", () => {
     expect(
       offerModelProfileEntryIn(PROFILE, buildProfileEntry(ZAI_IDENTITY, "glm"), "pi/pi"),
     ).toEqual(moveModelProfileAccount(PROFILE, CLAUDE, 0));
@@ -657,38 +503,24 @@ describe("offerModelProfileEntryIn", () => {
       offerModelProfileEntryIn(PROFILE, buildProfileEntry(ANTHROPIC_IDENTITY, "gone"), "pi/pi"),
     ).toEqual(moveModelProfileAccount(PROFILE, CLAUDE, 0));
   });
-});
 
-describe("addModelProfileAccount", () => {
-  it("appends the account as the last section, sent without entries so the controller applies its Default Selection", () => {
-    const input = addModelProfileAccount(PROFILE, ZAI);
-
-    expect(input.accounts.map((section) => section.providerAccountId)).toEqual([
+  it("addModelProfileAccount and renameModelProfile append pending accounts once and pass names through untrimmed", () => {
+    const added = addModelProfileAccount(PROFILE, ZAI);
+    expect(added.accounts.map((section) => section.providerAccountId)).toEqual([
       CLAUDE,
       CODEX,
       ZAI,
     ]);
-    expect(input.accounts[2]).toEqual({ providerAccountId: ZAI, harnessId: null });
-    expect(input.accounts[2]).not.toHaveProperty("entries");
-  });
-
-  it("does not add an account twice", () => {
+    expect(added.accounts[2]).toEqual({ providerAccountId: ZAI, harnessId: null });
+    expect(added.accounts[2]).not.toHaveProperty("entries");
     expect(addModelProfileAccount(PROFILE, CODEX).accounts).toHaveLength(2);
-  });
-});
 
-describe("renameModelProfile", () => {
-  it("sends the profile as read, with the revision it was read at, under the new name", () => {
     const renamed = renameModelProfile(PROFILE, "Client work");
-
     expect(renamed).toEqual({
       ...moveModelProfileAccount(PROFILE, CLAUDE, 0),
       name: "Client work",
     });
     expect(renamed.expectedRevision).toBe(7);
-  });
-
-  it("does not trim or check the name, so the controller's refusal is what the user reads", () => {
     expect(renameModelProfile(PROFILE, "  ").name).toBe("  ");
   });
 });

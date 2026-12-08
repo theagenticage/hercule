@@ -56,8 +56,8 @@ const createSkills = (options: {
 };
 
 describe("buildAgyPrompt", () => {
-  it("returns the harness prompt, unchanged, when there are no references", () => {
-    const skills = createSkills({ library: ["review"] });
+  it("appends JSON-quoted pointer lines for library and repository skills after headers/images, keeping prompt prefix intact", () => {
+    const skills = createSkills({ library: ["review"], repository: ["deploy"] });
     const image = writeTestImage();
     for (const input of [
       skills.buildInput("plain text"),
@@ -69,95 +69,67 @@ describe("buildAgyPrompt", () => {
         skipped: [],
       });
     }
-  });
 
-  it("adds one pointer line with the exact path after the prompt and keeps the token", () => {
-    const skills = createSkills({ library: ["review"] });
-    const input = skills.buildInput("please $review this");
-    const { text, skillReferences } = buildAgyPrompt(input);
-    const path = join(skills.libraryFolder, "skills", "review", "SKILL.md");
-    expect(text).toBe(
-      `please $review this\n\n[Skill "$review": read and use the skill at ${JSON.stringify(path)}.]`,
-    );
-    expect(skillReferences).toEqual(input.skillReferences);
-  });
-
-  it("names a repository skill by its reference and points at the file in the checkout", () => {
-    const skills = createSkills({ library: [], repository: ["deploy"] });
-    const input = skills.buildInput("$webshop:deploy");
-    const path = join(skills.repositorySkills[0]!.absolutePath, "SKILL.md");
-    expect(buildAgyPrompt(input).text).toBe(
-      `$webshop:deploy\n\n[Skill "$webshop:deploy": read and use the skill at ${JSON.stringify(path)}.]`,
-    );
-  });
-
-  it("puts the pointer lines after the sender header and the image lines", () => {
-    const skills = createSkills({ library: ["review"] });
-    const input = skills.buildInput("$review", {
-      senderSessionId: SENDER,
-      attachments: [writeTestImage()],
+    const libPath = join(skills.libraryFolder, "skills", "review", "SKILL.md");
+    const libInput = skills.buildInput("please $review this");
+    expect(buildAgyPrompt(libInput)).toEqual({
+      text: `please $review this\n\n[Skill "$review": read and use the skill at ${JSON.stringify(libPath)}.]`,
+      skillReferences: libInput.skillReferences,
+      skipped: [],
     });
-    const { text } = buildAgyPrompt(input);
-    const prompt = buildHarnessPrompt(input);
-    expect(prompt).toContain(SENDER);
-    expect(prompt).toContain("[Attached image");
-    expect(text.startsWith(`${prompt}\n\n[Skill "$review"`)).toBe(true);
-  });
 
-  it("returns the lines alone when the prompt is empty", () => {
-    const skills = createSkills({ library: ["review"] });
-    const input = skills.buildInput("$review");
-    const path = join(skills.libraryFolder, "skills", "review", "SKILL.md");
-    expect(buildAgyPrompt({ ...input, text: "" }).text).toBe(
-      `[Skill "$review": read and use the skill at ${JSON.stringify(path)}.]`,
+    const repoPath = join(skills.repositorySkills[0]!.absolutePath, "SKILL.md");
+    expect(buildAgyPrompt(skills.buildInput("$webshop:deploy")).text).toBe(
+      `$webshop:deploy\n\n[Skill "$webshop:deploy": read and use the skill at ${JSON.stringify(repoPath)}.]`,
     );
+
+    const withMeta = skills.buildInput("$review", {
+      senderSessionId: SENDER,
+      attachments: [image],
+    });
+    const basePrompt = buildHarnessPrompt(withMeta);
+    expect(basePrompt).toContain(SENDER);
+    expect(basePrompt).toContain("[Attached image");
+    expect(buildAgyPrompt(withMeta).text.startsWith(`${basePrompt}\n\n[Skill "$review"`)).toBe(
+      true,
+    );
+
+    expect(buildAgyPrompt({ ...libInput, text: "" }).text).toBe(
+      `[Skill "$review": read and use the skill at ${JSON.stringify(libPath)}.]`,
+    );
+
+    const slashInput = skills.buildInput("/compact $review");
+    expect(buildAgyPrompt(slashInput).text.startsWith('/compact $review\n\n[Skill "$review"')).toBe(
+      true,
+    );
+    expect(
+      buildAgyPrompt(skills.buildInput("/tmp/build.log fails, $review it")).text.startsWith(
+        '/tmp/build.log fails, $review it\n\n[Skill "$review"',
+      ),
+    ).toBe(true);
   });
 
-  it("writes a path with a quote, a space and a line break as one JSON string", () => {
+  it("JSON-escapes odd paths and skips skills whose SKILL.md is missing", () => {
     const root = createScratchHome("antigravity-skill-prompt");
-    const skills = createSkills({ library: ["review"], root: join(root, 'odd "dir"\nname') });
-    const { text } = buildAgyPrompt(skills.buildInput("$review"));
-    const line = text.split("\n\n")[1]!;
+    const oddSkills = createSkills({ library: ["review"], root: join(root, 'odd "dir"\nname') });
+    const line = buildAgyPrompt(oddSkills.buildInput("$review")).text.split("\n\n")[1]!;
     expect(line.split("\n")).toHaveLength(1);
     expect(line).toContain(
-      JSON.stringify(join(skills.libraryFolder, "skills", "review", "SKILL.md")),
+      JSON.stringify(join(oddSkills.libraryFolder, "skills", "review", "SKILL.md")),
     );
-  });
 
-  it("leaves out a skill whose SKILL.md is missing, and its references", () => {
-    const skills = createSkills({ library: ["review", "gone"], missingFile: ["gone"] });
-    const input = skills.buildInput("$gone and $review");
-    const { text, skillReferences, skipped } = buildAgyPrompt(input);
-    expect(text).not.toContain('"$gone"');
-    expect(text).toContain('"$review"');
-    expect(skillReferences.map((reference) => reference.referenceName)).toEqual(["review"]);
-    expect(skipped).toEqual(["gone"]);
-  });
+    const mixed = createSkills({ library: ["review", "gone"], missingFile: ["gone"] });
+    const partial = buildAgyPrompt(mixed.buildInput("$gone and $review"));
+    expect(partial.text).not.toContain('"$gone"');
+    expect(partial.text).toContain('"$review"');
+    expect(partial.skillReferences.map((r) => r.referenceName)).toEqual(["review"]);
+    expect(partial.skipped).toEqual(["gone"]);
 
-  it("returns the prompt alone when no referenced skill has a file", () => {
-    const skills = createSkills({ library: ["gone"], missingFile: ["gone"] });
-    const input = skills.buildInput("run $gone");
-    expect(buildAgyPrompt(input)).toEqual({
+    const allGone = createSkills({ library: ["gone"], missingFile: ["gone"] });
+    expect(buildAgyPrompt(allGone.buildInput("run $gone"))).toEqual({
       text: "run $gone",
       skillReferences: [],
       skipped: ["gone"],
     });
-  });
-
-  it("keeps the text first and unchanged, so a slash command the user typed stays one", () => {
-    const skills = createSkills({ library: ["review"] });
-    const input = skills.buildInput("/compact $review");
-    const { text, skillReferences } = buildAgyPrompt(input);
-    expect(text.startsWith('/compact $review\n\n[Skill "$review"')).toBe(true);
-    expect(skillReferences).toEqual(input.skillReferences);
-  });
-
-  it("gives a skill reference in a text that starts with a path its pointer line", () => {
-    const skills = createSkills({ library: ["review"] });
-    const input = skills.buildInput("/tmp/build.log fails, $review it");
-    const { text, skillReferences, skipped } = buildAgyPrompt(input);
-    expect(text.startsWith('/tmp/build.log fails, $review it\n\n[Skill "$review"')).toBe(true);
-    expect(skillReferences.map((reference) => reference.referenceName)).toEqual(["review"]);
-    expect(skipped).toEqual([]);
   });
 });

@@ -90,31 +90,34 @@ const observe = (
 ) => observeIssue(buildApiIssue(overrides), projectTeams, concerns);
 
 describe("the team rule", () => {
-  it.each([
-    [
-      "a team holds the issue: that team",
-      { type: "team", id: "32", name: "payments" },
-      TWO_TEAMS,
-      "Payments",
-    ],
-    [
-      "a team no project lists holds it: the name on the assignment",
-      { type: "team", id: "99", name: "ops" },
-      ONE_TEAM,
-      "ops",
-    ],
-    ["nobody holds it and the project has one team: that team", null, ONE_TEAM, "Platform"],
-    [
-      "a user holds it and the project has one team: that team",
-      { type: "user", id: "88", name: "Ada" },
-      ONE_TEAM,
-      "Platform",
-    ],
-    ["nobody holds it and the project has two teams: no team", null, TWO_TEAMS, null],
-    ["the project has no team: no team", null, [], null],
-    ["the project is not listed: no team", null, null, null],
-  ] as const)("%s", async (_case, assignedTo, teams, team) => {
-    expect((await observe({ assignedTo }, teams)).fields["team"]).toBe(team);
+  it("resolves the team from assignment or single-team project, and omits it when ambiguous or unlisted", async () => {
+    const cases = [
+      [
+        "a team holds the issue: that team",
+        { type: "team", id: "32", name: "payments" },
+        TWO_TEAMS,
+        "Payments",
+      ],
+      [
+        "a team no project lists holds it: the name on the assignment",
+        { type: "team", id: "99", name: "ops" },
+        ONE_TEAM,
+        "ops",
+      ],
+      ["nobody holds it and the project has one team: that team", null, ONE_TEAM, "Platform"],
+      [
+        "a user holds it and the project has one team: that team",
+        { type: "user", id: "88", name: "Ada" },
+        ONE_TEAM,
+        "Platform",
+      ],
+      ["nobody holds it and the project has two teams: no team", null, TWO_TEAMS, null],
+      ["the project has no team: no team", null, [], null],
+      ["the project is not listed: no team", null, null, null],
+    ] as const;
+    for (const [label, assignedTo, teams, team] of cases) {
+      expect((await observe({ assignedTo }, teams)).fields["team"], label).toBe(team);
+    }
   });
 
   it("gives a team the same name whether it holds the issue or is the project's only team", async () => {
@@ -126,45 +129,50 @@ describe("the team rule", () => {
 });
 
 describe("status and lifecycle", () => {
-  it.each([
-    ["unresolved", "new", "open", "new"],
-    ["unresolved", "escalating", "open", "escalating"],
-    ["unresolved", "ongoing", "open", "ongoing"],
-    ["unresolved", "regressed", "open", "regressed"],
-    ["unresolved", null, "open", "ongoing"],
-    ["unresolved", "archived_until_escalating", "open", "ongoing"],
-    ["resolved", null, "completed", "resolved"],
-    ["ignored", "archived_forever", "abandoned", "archived"],
-  ] as const)("%s with substatus %s is %s, keyed %s", async (status, substatus, lifecycle, key) => {
-    const observation = await observe({ status, substatus });
-    expect(observation.lifecycle).toBe(lifecycle);
-    expect(observation.status).toBe(key);
+  it("maps every Sentry status and substatus to its lifecycle and status key", async () => {
+    const cases = [
+      ["unresolved", "new", "open", "new"],
+      ["unresolved", "escalating", "open", "escalating"],
+      ["unresolved", "ongoing", "open", "ongoing"],
+      ["unresolved", "regressed", "open", "regressed"],
+      ["unresolved", null, "open", "ongoing"],
+      ["unresolved", "archived_until_escalating", "open", "ongoing"],
+      ["resolved", null, "completed", "resolved"],
+      ["ignored", "archived_forever", "abandoned", "archived"],
+    ] as const;
+    for (const [status, substatus, lifecycle, key] of cases) {
+      const observation = await observe({ status, substatus });
+      expect(observation.lifecycle, `${status}/${String(substatus)}`).toBe(lifecycle);
+      expect(observation.status, `${status}/${String(substatus)}`).toBe(key);
+    }
+
+    const unknown = await observe({ status: "something_new", substatus: null });
+    expect(unknown.lifecycle).toBe("open");
+    expect(unknown.status).toBeUndefined();
   });
 
-  it("is open with no status key for a status the plugin does not know", async () => {
-    const observation = await observe({ status: "something_new", substatus: null });
-    expect(observation.lifecycle).toBe("open");
-    expect(observation.status).toBeUndefined();
-  });
+  it("omits transient/deleting statuses from observations and distinguishes deletion from reprocessing", async () => {
+    const context = await readContext();
+    for (const status of [
+      "pending_deletion",
+      "deletion_in_progress",
+      "pending_merge",
+      "reprocessing",
+    ]) {
+      expect(buildIssueObservation(buildApiIssue({ status }), context, []), status).toBeUndefined();
+    }
 
-  it.each(["pending_deletion", "deletion_in_progress", "pending_merge", "reprocessing"])(
-    "has no observation while Sentry reports %s",
-    async (status) => {
-      expect(
-        buildIssueObservation(buildApiIssue({ status }), await readContext(), []),
-      ).toBeUndefined();
-    },
-  );
-
-  it.each([
-    ["pending_deletion", true],
-    ["deletion_in_progress", true],
-    ["pending_merge", true],
-    // Temporary, and the issue comes back: not evidence of a deletion.
-    ["reprocessing", false],
-    ["unresolved", false],
-  ])("%s is deleted in Sentry: %s", (status, deleted) => {
-    expect(isDeletedInSentry(buildApiIssue({ status }))).toBe(deleted);
+    const deletionCases: ReadonlyArray<readonly [string, boolean]> = [
+      ["pending_deletion", true],
+      ["deletion_in_progress", true],
+      ["pending_merge", true],
+      // Temporary, and the issue comes back: not evidence of a deletion.
+      ["reprocessing", false],
+      ["unresolved", false],
+    ];
+    for (const [status, deleted] of deletionCases) {
+      expect(isDeletedInSentry(buildApiIssue({ status })), status).toBe(deleted);
+    }
   });
 });
 
@@ -233,18 +241,14 @@ describe("the fields", () => {
     expect(observation.url).toBe("https://acme.sentry.io/issues/1001/");
   });
 
-  it("reports an unknown level as no severity, and an unreadable count as no events", async () => {
+  it("reports unknown levels, unreadable counts, and invalid user counts as null", async () => {
     const observation = await observe({ level: "sample", count: "many" });
     expect(observation.fields["severity"]).toBeNull();
     expect(observation.fields["events"]).toBeNull();
+    for (const userCount of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect((await observe({ userCount })).fields["users"], String(userCount)).toBeNull();
+    }
   });
-
-  it.each([-1, Number.NaN, Number.POSITIVE_INFINITY])(
-    "reports %s users as no users",
-    async (userCount) => {
-      expect((await observe({ userCount })).fields["users"]).toBeNull();
-    },
-  );
 
   it("uses the short id as the title when the title is empty", async () => {
     expect((await observe({ title: "  " })).title).toBe("WEBSHOP-1001");
@@ -299,13 +303,15 @@ describe("the ref", () => {
     });
   });
 
-  it.each([
-    "sentry:project:4501/11",
-    "sentry:issue:4501",
-    "sentry:issue:acme/1001",
-    "sentry:issue:4501/10a",
-  ])("is not parsed from %s", (ref) => {
-    expect(parseIssueRef(ref)).toBeUndefined();
+  it("refuses malformed issue refs", () => {
+    for (const ref of [
+      "sentry:project:4501/11",
+      "sentry:issue:4501",
+      "sentry:issue:acme/1001",
+      "sentry:issue:4501/10a",
+    ]) {
+      expect(parseIssueRef(ref), ref).toBeUndefined();
+    }
   });
 });
 

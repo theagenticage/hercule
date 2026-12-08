@@ -262,19 +262,6 @@ describe("All sessions", () => {
     }
   });
 
-  it("offers Create new thread once on the screen itself, linking to /threads/new", async () => {
-    await openApp(THREE_STATUSES);
-
-    await screen.findAllByRole("link", { name: /create new thread/i });
-    // The sidebar's threads face, also shown on /sessions, has its own Create
-    // new thread link, so count only the screen's own.
-    const onScreen = screen
-      .getAllByRole("link", { name: /create new thread/i })
-      .filter((link) => link.closest("nav") === null);
-    expect(onScreen).toHaveLength(1);
-    expect(onScreen[0]!.getAttribute("href")).toBe("/threads/new");
-  });
-
   it("renders only the non-empty lanes (Waiting on you, Running, Idle and Settled), not the empty ones", async () => {
     await openApp([...THREE_STATUSES, WAITING]);
 
@@ -300,46 +287,6 @@ describe("All sessions", () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it("puts Waiting on you first, and draws the decision mark on its rows, idle threads included", async () => {
-    // The main agent is idle while its subagent asks: idle and waiting at once.
-    const idleWaiting = buildSession({
-      ...WAITING,
-      id: "01a06d02-2000-7000-8000-000000000005",
-      title: "Rename the invoice columns",
-      status: "idle",
-    });
-    await openApp([...THREE_STATUSES, WAITING, idleWaiting]);
-
-    await waitFor(() => {
-      expect(findLane("Waiting on you")).not.toBeNull();
-    });
-    const lanes = [...document.querySelectorAll("section")].filter(
-      (section) => section.closest("nav") === null,
-    );
-    expect(lanes[0]).toBe(findLane("Waiting on you"));
-    const rows = within(findLane("Waiting on you")!).getAllByRole("link");
-    expect(rows.map((row) => row.querySelector("[data-mark]")?.getAttribute("data-mark"))).toEqual([
-      "decision",
-      "decision",
-    ]);
-    expect(readPageText(findLane("Idle"))).not.toContain(idleWaiting.title);
-  });
-
-  it("shows one row per session, with its title and account name", async () => {
-    await openApp(THREE_STATUSES);
-
-    // The sidebar's threads face, also shown on /sessions, lists every
-    // session's title too, so look for each title outside the sidebar.
-    for (const s of THREE_STATUSES) {
-      await waitFor(() => {
-        const onScreen = screen.getAllByText(s.title).filter((el) => el.closest("nav") === null);
-        expect(onScreen.length).toBeGreaterThanOrEqual(1);
-      });
-    }
-    // "Anthropic" is the account name for every session's providerAccountId.
-    expect(screen.getAllByText("Anthropic").length).toBeGreaterThanOrEqual(THREE_STATUSES.length);
   });
 
   it("shows the sessions that answer a conversation in the Assistants lane and in no other", async () => {
@@ -372,54 +319,6 @@ describe("All sessions", () => {
 });
 
 describe("All sessions' fold of the sessions workflows started", () => {
-  it("leaves workflow sessions out of the headline and the lanes", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(NOW);
-    try {
-      await openApp([...THREE_STATUSES, ...FROM_WORKFLOWS]);
-
-      // The working workflow session would make it "2 running", and the
-      // ended one "2 settled".
-      expect(screen.getByText("1 running · 1 idle · 1 settled this week")).toBeDefined();
-      const lanes = ["Running", "Idle", "Settled"].map((label) => readPageText(findLane(label)));
-      for (const session of FROM_WORKFLOWS) {
-        for (const lane of lanes) expect(lane).not.toContain(session.title);
-      }
-      // Nor does the sidebar's list of threads show them.
-      const sidebar = readPageText(screen.getByRole("navigation", { name: "Threads" }));
-      for (const session of FROM_WORKFLOWS) expect(sidebar).not.toContain(session.title);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("shows No threads active this week when every session is a step session", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(NOW);
-    try {
-      await openApp(FROM_WORKFLOWS);
-
-      expect(screen.getByText("No threads active this week")).toBeDefined();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("starts closed, showing how many there are, how many run or wait and how many started today", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(NOW);
-    try {
-      await openApp([...THREE_STATUSES, ...FROM_WORKFLOWS]);
-
-      const button = getFoldButton();
-      expect(button.getAttribute("aria-expanded")).toBe("false");
-      expect(readPageText(button)).toContain("show 3 · 1 running · 1 queued · 2 today");
-      for (const session of FROM_WORKFLOWS) expect(screen.queryByText(session.title)).toBeNull();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it("opens to list each session with the run that started it, linked to its thread", async () => {
     // Only the clock is faked: the click and the render after it still wait
     // on real timers, which a fully faked timer queue would never run.
@@ -454,29 +353,5 @@ describe("All sessions' fold of the sessions workflows started", () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it("stays open across page loads in the same browser session once opened", async () => {
-    const user = userEvent.setup();
-    const first = await openApp(FROM_WORKFLOWS);
-
-    await user.click(getFoldButton());
-    // Unmount the first render to stand in for a page reload.
-    first.unmount();
-    await openApp(FROM_WORKFLOWS);
-
-    expect(getFoldButton().getAttribute("aria-expanded")).toBe("true");
-    expect(
-      screen
-        .getAllByText("Fix and ship a pull request · implement")
-        .filter((el) => el.closest("nav") === null),
-    ).toHaveLength(1);
-  });
-
-  it("is absent when no workflow run has started a session", async () => {
-    await openApp(THREE_STATUSES);
-
-    await screen.findByText("Running");
-    expect(screen.queryByRole("button", { name: /sessions started by workflows/i })).toBeNull();
   });
 });

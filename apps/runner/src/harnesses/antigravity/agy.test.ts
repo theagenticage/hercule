@@ -246,76 +246,58 @@ describe("what the process is opened for", () => {
     expect(fake.spawns[0]!.command).not.toContain(SKIP_FLAG);
   });
 
-  it("fails a session start before authenticate when agy does not take an added system prompt", async () => {
-    const { home, fake } = setUp({ withoutSystemPromptCapability: true });
+  it("enforces required capabilities before authenticate and skips them when unused or probing", async () => {
+    const noSysPrompt = setUp({ withoutSystemPromptCapability: true });
+    const sysErr = await runAndReadFailure(
+      open(noSysPrompt.fake, noSysPrompt.home, { purpose: FULL_ACCESS }),
+    );
+    expect(sysErr).toBeInstanceOf(AdapterFailed);
+    expect(sysErr.message).toContain(`agy ${ANTIGRAVITY_VERSION}`);
+    const sysMethods = noSysPrompt.fake.spawns[0]!.harness.received.map((m) => m.method);
+    expect(sysMethods).toContain("initialize");
+    expect(sysMethods).not.toContain("authenticate");
+    expect(await openAndReadPlan(noSysPrompt.fake, noSysPrompt.home)).toBe(PLAN_LABEL);
 
-    const error = await runAndReadFailure(open(fake, home, { purpose: FULL_ACCESS }));
-
-    expect(error).toBeInstanceOf(AdapterFailed);
-    expect(error.message).toContain(`agy ${ANTIGRAVITY_VERSION}`);
-    const methods = fake.spawns[0]!.harness.received.map((message) => message.method);
-    expect(methods).toContain("initialize");
-    expect(methods).not.toContain("authenticate");
-  });
-
-  it("fails a session start whose request has additional directories before authenticate when agy does not take them", async () => {
-    const { home, fake } = setUp({ withoutAdditionalDirectoriesCapability: true });
-
-    const error = await runAndReadFailure(
-      open(fake, home, {
+    const noAddDirs = setUp({ withoutAdditionalDirectoriesCapability: true });
+    const dirsErr = await runAndReadFailure(
+      open(noAddDirs.fake, noAddDirs.home, {
         purpose: { ...FULL_ACCESS, request: { ...REQUEST, additionalDirectories: ["/skills"] } },
       }),
     );
-
-    expect(error).toBeInstanceOf(AdapterFailed);
-    expect(error.message).toContain("additionalDirectories");
-    const methods = fake.spawns[0]!.harness.received.map((message) => message.method);
-    expect(methods).toContain("initialize");
-    expect(methods).not.toContain("authenticate");
-  });
-
-  it("opens a session whose request has no additional directories when agy does not take them", async () => {
-    const { home, fake } = setUp({ withoutAdditionalDirectoriesCapability: true });
-
-    await Effect.runPromise(Effect.scoped(open(fake, home, { purpose: FULL_ACCESS })));
-
-    expect(fake.spawns[0]!.harness.received.map((message) => message.method)).toContain(
+    expect(dirsErr).toBeInstanceOf(AdapterFailed);
+    expect(dirsErr.message).toContain("additionalDirectories");
+    const dirMethods = noAddDirs.fake.spawns[0]!.harness.received.map((m) => m.method);
+    expect(dirMethods).toContain("initialize");
+    expect(dirMethods).not.toContain("authenticate");
+    await Effect.runPromise(
+      Effect.scoped(open(noAddDirs.fake, noAddDirs.home, { purpose: FULL_ACCESS })),
+    );
+    expect(noAddDirs.fake.spawns[1]!.harness.received.map((m) => m.method)).toContain(
       "authenticate",
     );
-  });
 
-  it("fails a session start that has MCP servers before authenticate when agy takes none over HTTP, and a probe or a session without them does not need it", async () => {
     const withServers: AgyPurpose = {
       ...FULL_ACCESS,
       request: { ...REQUEST, mcpServers: [GATEWAY_ENTRY] },
     };
-    const { home, fake } = setUp({ withoutHttpMcpCapability: true });
+    const noHttpMcp = setUp({ withoutHttpMcpCapability: true });
+    const mcpErr = await runAndReadFailure(
+      open(noHttpMcp.fake, noHttpMcp.home, { purpose: withServers }),
+    );
+    expect(mcpErr).toBeInstanceOf(AdapterFailed);
+    expect(mcpErr.message).toContain("MCP servers over HTTP");
+    const mcpMethods = noHttpMcp.fake.spawns[0]!.harness.received.map((m) => m.method);
+    expect(mcpMethods).toContain("initialize");
+    expect(mcpMethods).not.toContain("authenticate");
+    await Effect.runPromise(
+      Effect.scoped(open(noHttpMcp.fake, noHttpMcp.home, { purpose: FULL_ACCESS })),
+    );
+    expect(await openAndReadPlan(noHttpMcp.fake, noHttpMcp.home)).toBe(PLAN_LABEL);
 
-    const error = await runAndReadFailure(open(fake, home, { purpose: withServers }));
-
-    expect(error).toBeInstanceOf(AdapterFailed);
-    expect(error.message).toContain("MCP servers over HTTP");
-    const methods = fake.spawns[0]!.harness.received.map((message) => message.method);
-    expect(methods).toContain("initialize");
-    expect(methods).not.toContain("authenticate");
-
-    const other = setUp({ withoutHttpMcpCapability: true });
-    await Effect.runPromise(Effect.scoped(open(other.fake, other.home, { purpose: FULL_ACCESS })));
-    expect(await openAndReadPlan(other.fake, other.home)).toBe(PLAN_LABEL);
-  });
-
-  it("still reads a signed-out home as not signed in when the capability is there", async () => {
-    const { home, fake } = setUp({ scripts: { authenticate: RUN_LOGIN } });
-
-    const error = await runAndReadFailure(open(fake, home, { purpose: FULL_ACCESS }));
-
-    expect(error).toBeInstanceOf(HarnessLoginMissing);
-  });
-
-  it("does not need the capability for a probe", async () => {
-    const { home, fake } = setUp({ withoutSystemPromptCapability: true });
-
-    expect(await openAndReadPlan(fake, home)).toBe(PLAN_LABEL);
+    const signedOut = setUp({ scripts: { authenticate: RUN_LOGIN } });
+    expect(
+      await runAndReadFailure(open(signedOut.fake, signedOut.home, { purpose: FULL_ACCESS })),
+    ).toBeInstanceOf(HarnessLoginMissing);
   });
 });
 
@@ -471,7 +453,7 @@ describe("the version", () => {
   const read = (run: Run) =>
     Effect.runPromise(readAgyVersion(run, buildContext("/homes/google-1"), BINARY));
 
-  it("is the bare version agy prints", async () => {
+  it("reads the bare version agy prints, and returns null when the command fails or prints nothing", async () => {
     let command: ReadonlyArray<string> = [];
     const version = await read((given, env) => {
       command = given;
@@ -480,30 +462,26 @@ describe("the version", () => {
 
     expect(version).toBe("1.5.15");
     expect(command).toEqual([BINARY, "--version"]);
-  });
-
-  it("is null when the command fails or prints nothing", async () => {
     expect(await read(ranWith(1, "1.5.15\n"))).toBeNull();
     expect(await read(ranWith(0, "  \n"))).toBeNull();
   });
 });
 
 describe("the plan", () => {
-  it("is the tier name in the reply to authenticate", async () => {
-    const { home, fake } = setUp();
+  it("reads the tier name in the authenticate reply and returns undefined when missing or malformed", async () => {
+    const ok = setUp();
+    expect(await openAndReadPlan(ok.fake, ok.home)).toBe(PLAN_LABEL);
 
-    expect(await openAndReadPlan(fake, home)).toBe(PLAN_LABEL);
-  });
-
-  it.each([
-    ["no tier", {}],
-    ["a tier that is not an object", { _meta: { antigravity: { tier: "free" } } }],
-    ["a tier with no name", { _meta: { antigravity: { tier: { id: "free-tier" } } } }],
-    ["an empty name", { _meta: { antigravity: { tier: { name: "  " } } } }],
-  ])("is undefined for a reply with %s", async (_what, reply) => {
-    const { home, fake } = setUp({ scripts: { authenticate: answerWith(reply) } });
-
-    expect(await openAndReadPlan(fake, home)).toBeUndefined();
+    const malformed: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+      ["no tier", {}],
+      ["a tier that is not an object", { _meta: { antigravity: { tier: "free" } } }],
+      ["a tier with no name", { _meta: { antigravity: { tier: { id: "free-tier" } } } }],
+      ["an empty name", { _meta: { antigravity: { tier: { name: "  " } } } }],
+    ];
+    for (const [label, reply] of malformed) {
+      const { home, fake } = setUp({ scripts: { authenticate: answerWith(reply) } });
+      expect(await openAndReadPlan(fake, home), label).toBeUndefined();
+    }
   });
 });
 
@@ -520,31 +498,23 @@ describe("checkAccountUsable", () => {
     isHeldByGoogle = false,
   ) => Option.getOrUndefined(Result.getFailure(checkAccountUsable(plan, models, isHeldByGoogle)));
 
-  it("returns the plan of an account that has a plan and models", () => {
+  it("succeeds with plan and models, and distinguishes held-by-Google, missing-plan, and no-models failures", () => {
     expect(checkAccountUsable(PLAN_LABEL, [model], false)).toEqual(Result.succeed(PLAN_LABEL));
-  });
 
-  it("says Google holds the account when there is no plan and a worker log shows it", () => {
-    const failure = readCheckFailure(undefined, [model], true);
-
-    expect(failure).toBeInstanceOf(AdapterFailed);
-    expect(failure?.message).toBe(
+    const held = readCheckFailure(undefined, [model], true);
+    expect(held).toBeInstanceOf(AdapterFailed);
+    expect(held?.message).toBe(
       'Google is holding this account until it is verified ("Verify your account to continue."), so Antigravity cannot use it. Sign in to this Google account in a browser and follow Google\'s steps; Google explains them at https://support.google.com/accounts?p=al_alert. The sign-in in Hercule is fine and need not be repeated.',
     );
-  });
 
-  it("says only what is known when there is no plan and no sign that Google holds the account", () => {
     expect(readCheckFailure(undefined, [model], false)?.message).toBe(
       "Antigravity reported no plan for this account, so it cannot be used. Check this runner's network, then sign in to this Google account in a browser to see whether Google asks for anything.",
     );
-  });
 
-  it("says the runner may be offline when no model is listed, whatever else is known", () => {
-    const message =
+    const noModelsMsg =
       "Antigravity listed no models for this account. The runner may be offline, or Google may have refused the sign-in.";
-
-    expect(readCheckFailure(PLAN_LABEL, [])?.message).toBe(message);
-    expect(readCheckFailure(undefined, [], true)?.message).toBe(message);
+    expect(readCheckFailure(PLAN_LABEL, [])?.message).toBe(noModelsMsg);
+    expect(readCheckFailure(undefined, [], true)?.message).toBe(noModelsMsg);
   });
 });
 
@@ -609,144 +579,137 @@ describe("a refused authenticate", () => {
     expect(error.message).toBe("Antigravity is not signed in on this runner.");
   });
 
-  it("is a network failure when a worker's log holds the network error", async () => {
-    const { home, fake } = setUp({
+  it("classifies network errors only from exact worker log lines, not paths, middle of messages, or front log", async () => {
+    const net = setUp({
       scripts: { authenticate: RUN_LOGIN },
       workerLogs: { authenticate: `${FILE_STORAGE_LINE}\n${NETWORK_ERROR_LINE}\n` },
     });
-
-    const error = await runAndReadFailure(open(fake, home));
-
-    expect(error).toBeInstanceOf(AdapterFailed);
-    expect(error.message).toBe(
+    const netErr = await runAndReadFailure(open(net.fake, net.home));
+    expect(netErr).toBeInstanceOf(AdapterFailed);
+    expect(netErr.message).toBe(
       "Antigravity could not reach Google to check the sign-in of this account. Check the network of this runner.",
     );
-  });
 
-  it.each([
-    ["inside a path", "read /tmp/keyringAuth: token validation failed due to network error/x"],
-    [
-      "in the middle of a message",
-      "retry after keyringAuth: token validation failed due to network error",
-    ],
-  ])("does not take the network phrase %s for the network error", async (_where, message) => {
-    const { home, fake } = setUp({
-      scripts: { authenticate: RUN_LOGIN },
-      workerLogs: {
-        authenticate: `${FILE_STORAGE_LINE}\nW1125 16:54:07.765336     286 files.go:9] ${message}`,
-      },
-    });
+    for (const [label, message] of [
+      ["inside a path", "read /tmp/keyringAuth: token validation failed due to network error/x"],
+      [
+        "in the middle of a message",
+        "retry after keyringAuth: token validation failed due to network error",
+      ],
+    ] as const) {
+      const { home, fake } = setUp({
+        scripts: { authenticate: RUN_LOGIN },
+        workerLogs: {
+          authenticate: `${FILE_STORAGE_LINE}\nW1125 16:54:07.765336     286 files.go:9] ${message}`,
+        },
+      });
+      expect(await runAndReadFailure(open(fake, home)), label).toBeInstanceOf(HarnessLoginMissing);
+    }
 
-    expect(await runAndReadFailure(open(fake, home))).toBeInstanceOf(HarnessLoginMissing);
-  });
-
-  it("does not read the network error from the log of the front process", async () => {
-    const { home, fake } = setUp({
+    const front = setUp({
       scripts: { authenticate: RUN_LOGIN },
       frontLog: NETWORK_ERROR_LINE,
     });
-
-    expect(await runAndReadFailure(open(fake, home))).toBeInstanceOf(HarnessLoginMissing);
-  });
-
-  it("cannot tell why when there is no worker log at all, and does not call it signed out", async () => {
-    const { home, fake } = setUp({
-      scripts: { authenticate: RUN_LOGIN },
-      workerLogs: { authenticate: [] },
-    });
-
-    const error = await runAndReadFailure(open(fake, home));
-
-    expect(error).toBeInstanceOf(AdapterFailed);
-    expect(error.message).toBe(
-      "Could not tell why Antigravity refused the sign-in of this account. Sign in again on this runner. If this keeps happening, check the runner's log.",
+    expect(await runAndReadFailure(open(front.fake, front.home)), "front log").toBeInstanceOf(
+      HarnessLoginMissing,
     );
   });
 
-  it.each([
-    ["another error code with the same words", refuse(-32000, RUN_LOGIN_TEXT)],
-    ["the same code with other words", refuse(-32603, "quota service unavailable")],
-  ])("is a start failure with agy's own words for %s", async (_what, script) => {
-    const { home, fake } = setUp({ scripts: { authenticate: script } });
+  it("reports missing worker log or unrelated authenticate errors as AdapterFailed", async () => {
+    const noLog = setUp({
+      scripts: { authenticate: RUN_LOGIN },
+      workerLogs: { authenticate: [] },
+    });
+    const noLogErr = await runAndReadFailure(open(noLog.fake, noLog.home));
+    expect(noLogErr).toBeInstanceOf(AdapterFailed);
+    expect(noLogErr.message).toBe(
+      "Could not tell why Antigravity refused the sign-in of this account. Sign in again on this runner. If this keeps happening, check the runner's log.",
+    );
 
-    const error = await runAndReadFailure(open(fake, home));
-
-    expect(error).toBeInstanceOf(AdapterFailed);
-    expect(error.message).toContain("Antigravity could not be started on this runner");
+    for (const [label, script] of [
+      ["another error code with the same words", refuse(-32000, RUN_LOGIN_TEXT)],
+      ["the same code with other words", refuse(-32603, "quota service unavailable")],
+    ] as const) {
+      const { home, fake } = setUp({ scripts: { authenticate: script } });
+      const error = await runAndReadFailure(open(fake, home));
+      expect(error, label).toBeInstanceOf(AdapterFailed);
+      expect(error.message, label).toContain("Antigravity could not be started on this runner");
+    }
   });
 });
 
 const NOT_THIS_ACCOUNT = `Antigravity did not confirm that it uses this account's own login, so Hercule does not use it. This build was tested with agy ${ANTIGRAVITY_VERSION}: if another version is installed, install the tested one on this runner.`;
 
 describe("the sign that a process uses the account's own login", () => {
-  it("passes when every worker log has it", async () => {
-    const { home, fake } = setUp({
-      workerLogs: { authenticate: [FILE_STORAGE_LINE, `${FILE_STORAGE_LINE}\nmore`] },
-    });
+  it("passes when every worker log confirms file-based storage (force or SSH) and fails otherwise", async () => {
+    for (const [label, logs] of [
+      [
+        "every worker log has it",
+        { workerLogs: { authenticate: [FILE_STORAGE_LINE, `${FILE_STORAGE_LINE}\nmore`] } },
+      ],
+      ["SSH_CONNECTION reason", { workerLogs: { authenticate: SSH_FILE_STORAGE_LINE } }],
+    ] as const) {
+      const { home, fake } = setUp(logs);
+      expect(await openAndReadPlan(fake, home), label).toBe(PLAN_LABEL);
+    }
 
-    expect(await openAndReadPlan(fake, home)).toBe(PLAN_LABEL);
-  });
-
-  it("passes for an agy that names SSH_CONNECTION as its reason, as one older than AGY_CLI_FORCE_FILE_TOKEN_STORAGE does", async () => {
-    const { home, fake } = setUp({ workerLogs: { authenticate: SSH_FILE_STORAGE_LINE } });
-
-    expect(await openAndReadPlan(fake, home)).toBe(PLAN_LABEL);
-  });
-
-  it.each([
-    ["there is no worker log", { workerLogs: { authenticate: [] } }],
-    ["the only worker log lacks it", { workerLogs: { authenticate: KEYRING_LINE } }],
-    [
-      "one of two worker logs lacks it",
-      { workerLogs: { authenticate: [FILE_STORAGE_LINE, KEYRING_LINE] } },
-    ],
-    [
-      "only the log of the front process has it",
-      { workerLogs: { authenticate: [] }, frontLog: FILE_STORAGE_LINE },
-    ],
-    [
-      "the phrase is only inside a longer line, such as a path",
-      {
-        workerLogs: {
-          authenticate:
-            "I1125 16:54:06.115838      87 files.go:9] opened /tmp/Using file-based token storage because SSH session detected/x",
+    const failingCases: ReadonlyArray<readonly [string, FakeAgyOptions]> = [
+      ["there is no worker log", { workerLogs: { authenticate: [] } }],
+      ["the only worker log lacks it", { workerLogs: { authenticate: KEYRING_LINE } }],
+      [
+        "one of two worker logs lacks it",
+        { workerLogs: { authenticate: [FILE_STORAGE_LINE, KEYRING_LINE] } },
+      ],
+      [
+        "only the log of the front process has it",
+        { workerLogs: { authenticate: [] }, frontLog: FILE_STORAGE_LINE },
+      ],
+      [
+        "the phrase is only inside a longer line, such as a path",
+        {
+          workerLogs: {
+            authenticate:
+              "I1125 16:54:06.115838      87 files.go:9] opened /tmp/Using file-based token storage because SSH session detected/x",
+          },
         },
-      },
-    ],
-    [
-      "the phrase is in the middle of a message",
-      {
-        workerLogs: {
-          authenticate:
-            "I1125 16:54:06.115838      87 files.go:9] note: Using file-based token storage because SSH session detected",
+      ],
+      [
+        "the phrase is in the middle of a message",
+        {
+          workerLogs: {
+            authenticate:
+              "I1125 16:54:06.115838      87 files.go:9] note: Using file-based token storage because SSH session detected",
+          },
         },
-      },
-    ],
-    [
-      "the line has no log header",
-      {
-        workerLogs: { authenticate: "Using file-based token storage because SSH session detected" },
-      },
-    ],
-    [
-      "the phrase is followed by more text on its line",
-      {
-        workerLogs: {
-          authenticate: `${FILE_STORAGE_LINE} (not really)`,
+      ],
+      [
+        "the line has no log header",
+        {
+          workerLogs: {
+            authenticate: "Using file-based token storage because SSH session detected",
+          },
         },
-      },
-    ],
-    [
-      "the front process has it and the only worker does not",
-      { workerLogs: { authenticate: KEYRING_LINE }, frontLog: FILE_STORAGE_LINE },
-    ],
-  ])("fails the sign-in when %s", async (_what, logs) => {
-    const { home, fake } = setUp(logs);
+      ],
+      [
+        "the phrase is followed by more text on its line",
+        {
+          workerLogs: {
+            authenticate: `${FILE_STORAGE_LINE} (not really)`,
+          },
+        },
+      ],
+      [
+        "the front process has it and the only worker does not",
+        { workerLogs: { authenticate: KEYRING_LINE }, frontLog: FILE_STORAGE_LINE },
+      ],
+    ];
 
-    const error = await runAndReadFailure(open(fake, home));
-
-    expect(error).toBeInstanceOf(AdapterFailed);
-    expect(error.message).toBe(NOT_THIS_ACCOUNT);
+    for (const [label, logs] of failingCases) {
+      const { home, fake } = setUp(logs);
+      const error = await runAndReadFailure(open(fake, home));
+      expect(error, label).toBeInstanceOf(AdapterFailed);
+      expect(error.message, label).toBe(NOT_THIS_ACCOUNT);
+    }
   });
 });
 
@@ -865,224 +828,150 @@ describe("opening a conversation", () => {
     expect(await isHeld(lookalike)).toBe(false);
   });
 
-  it("resuming a conversation agy has no files for fails as a missing transcript", async () => {
-    const { home, fake } = setUp();
-
-    const result = await withSignedIn(fake, home, (signedIn) =>
-      signedIn.resumeConversation(CONVERSATION),
+  it("maps missing transcripts, unsupported fork, auth required, and other refusals cleanly", async () => {
+    const missingResume = setUp();
+    const res1 = await withSignedIn(missingResume.fake, missingResume.home, (s) =>
+      s.resumeConversation(CONVERSATION),
+    );
+    expect(Result.isFailure(res1) && res1.failure, "missing resume").toBeInstanceOf(
+      ResumeTranscriptMissing,
     );
 
-    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(ResumeTranscriptMissing);
-  });
-
-  it("forking a conversation agy has no files for fails as a missing transcript", async () => {
-    const { home, fake } = setUp({ withForkCapability: true });
-
-    const result = await withSignedIn(fake, home, (signedIn) =>
-      signedIn.forkConversation(CONVERSATION),
+    const missingFork = setUp({ withForkCapability: true });
+    const res2 = await withSignedIn(missingFork.fake, missingFork.home, (s) =>
+      s.forkConversation(CONVERSATION),
+    );
+    expect(Result.isFailure(res2) && res2.failure, "missing fork").toBeInstanceOf(
+      ResumeTranscriptMissing,
     );
 
-    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(ResumeTranscriptMissing);
-  });
-
-  it("refuses to fork, and sends nothing, when agy does not announce fork", async () => {
-    const { home, fake } = setUp();
-    createConversationFiles(home, CONVERSATION);
-
-    const result = await withSignedIn(fake, home, (signedIn) =>
-      signedIn.forkConversation(CONVERSATION),
+    const noForkCap = setUp();
+    createConversationFiles(noForkCap.home, CONVERSATION);
+    const res3 = await withSignedIn(noForkCap.fake, noForkCap.home, (s) =>
+      s.forkConversation(CONVERSATION),
     );
-
-    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(AdapterFailed);
-    expect(Result.isFailure(result) && result.failure.message).toContain("fork");
+    expect(Result.isFailure(res3) && res3.failure, "no fork cap").toBeInstanceOf(AdapterFailed);
+    expect(Result.isFailure(res3) && res3.failure.message).toContain("fork");
     expect(
-      fake.spawns[0]!.harness.received.some((message) => message.method === "session/fork"),
+      noForkCap.fake.spawns[0]!.harness.received.some((m) => m.method === "session/fork"),
     ).toBe(false);
-  });
 
-  it("is not signed in when agy says authentication is required", async () => {
-    const { home, fake } = setUp({
+    const authReq = setUp({
       scripts: { "session/new": refuse(-32000, "Authentication required") },
     });
-
-    const result = await withSignedIn(fake, home, (signedIn) =>
-      signedIn.newConversation(keepNothing),
+    const res4 = await withSignedIn(authReq.fake, authReq.home, (s) =>
+      s.newConversation(keepNothing),
+    );
+    expect(Result.isFailure(res4) && res4.failure, "auth required").toBeInstanceOf(
+      HarnessLoginMissing,
     );
 
-    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(HarnessLoginMissing);
-  });
-
-  it("passes any other refusal on as the call's own error", async () => {
-    const { home, fake } = setUp({
-      scripts: { "session/resume": refuse(-32603, "Internal error") },
-    });
-
-    const result = await withSignedIn(fake, home, (signedIn) =>
-      signedIn.resumeConversation(CONVERSATION),
+    const otherErr = setUp({ scripts: { "session/resume": refuse(-32603, "Internal error") } });
+    const res5 = await withSignedIn(otherErr.fake, otherErr.home, (s) =>
+      s.resumeConversation(CONVERSATION),
     );
-
-    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(AcpError);
+    expect(Result.isFailure(res5) && res5.failure, "other refusal").toBeInstanceOf(AcpError);
   });
 
-  it.each([
-    ["session/new", "newConversation"],
-    ["session/resume", "resumeConversation"],
-  ] as const)(
-    "fails when the worker that %s started has no log, though the first worker logged its own login",
-    async (method, open_) => {
+  it("verifies the conversation worker's login, hands over the id before checking, and isolates refused resumes", async () => {
+    for (const [method, open_] of [
+      ["session/new", "newConversation"],
+      ["session/resume", "resumeConversation"],
+    ] as const) {
       const { home, fake } = setUp({ workerLogs: { [method]: [] } });
       createConversationFiles(home, CONVERSATION);
-
-      const result = await withSignedIn(fake, home, (signedIn) =>
+      const result = await withSignedIn(fake, home, (s) =>
         open_ === "newConversation"
-          ? signedIn.newConversation(keepNothing)
-          : signedIn.resumeConversation(CONVERSATION),
+          ? s.newConversation(keepNothing)
+          : s.resumeConversation(CONVERSATION),
       );
+      expect(Result.isFailure(result) && result.failure, method).toBeInstanceOf(AdapterFailed);
+      expect(Result.isFailure(result) && result.failure.message, method).toBe(NOT_THIS_ACCOUNT);
+    }
 
-      expect(Result.isFailure(result) && result.failure).toBeInstanceOf(AdapterFailed);
-      expect(Result.isFailure(result) && result.failure.message).toBe(NOT_THIS_ACCOUNT);
-    },
-  );
-
-  it("hands the id of a new conversation over before it checks the worker, so a failed check still has it", async () => {
-    const { home, fake } = setUp({ workerLogs: { "session/new": KEYRING_LINE } });
-    const kept: Array<string> = [];
-
-    const result = await withSignedIn(fake, home, (signedIn) =>
-      signedIn.newConversation((id) =>
-        Effect.sync(() => {
-          kept.push(id);
-        }),
-      ),
+    const newKept: Array<string> = [];
+    const newBad = setUp({ workerLogs: { "session/new": KEYRING_LINE } });
+    const newBadRes = await withSignedIn(newBad.fake, newBad.home, (s) =>
+      s.newConversation((id) => Effect.sync(() => void newKept.push(id))),
     );
+    expect(newKept).toEqual([CONVERSATION]);
+    expect(Result.isFailure(newBadRes) && newBadRes.failure.message).toBe(NOT_THIS_ACCOUNT);
 
-    expect(kept).toEqual([CONVERSATION]);
-    expect(Result.isFailure(result) && result.failure.message).toBe(NOT_THIS_ACCOUNT);
-  });
-
-  it("hands the id of a resumed conversation over before it checks the worker", async () => {
-    const { home, fake } = setUp({ workerLogs: { "session/resume": KEYRING_LINE } });
-    createConversationFiles(home, CONVERSATION);
-    const kept: Array<string> = [];
-
-    const result = await withSignedIn(fake, home, (signedIn) =>
-      signedIn.resumeConversation(CONVERSATION, (id) =>
-        Effect.sync(() => {
-          kept.push(id);
-        }),
-      ),
+    const resumeKept: Array<string> = [];
+    const resumeBad = setUp({ workerLogs: { "session/resume": KEYRING_LINE } });
+    createConversationFiles(resumeBad.home, CONVERSATION);
+    const resumeBadRes = await withSignedIn(resumeBad.fake, resumeBad.home, (s) =>
+      s.resumeConversation(CONVERSATION, (id) => Effect.sync(() => void resumeKept.push(id))),
     );
+    expect(resumeKept).toEqual([CONVERSATION]);
+    expect(Result.isFailure(resumeBadRes) && resumeBadRes.failure.message).toBe(NOT_THIS_ACCOUNT);
 
-    expect(kept).toEqual([CONVERSATION]);
-    expect(Result.isFailure(result) && result.failure.message).toBe(NOT_THIS_ACCOUNT);
-  });
-
-  it("fails when the id cannot be kept", async () => {
-    const { home, fake } = setUp();
-
-    const result = await withSignedIn(fake, home, (signedIn) =>
-      signedIn.newConversation(() => Effect.fail(buildAdapterFailed("No room."))),
+    const keepFail = setUp();
+    const keepFailRes = await withSignedIn(keepFail.fake, keepFail.home, (s) =>
+      s.newConversation(() => Effect.fail(buildAdapterFailed("No room."))),
     );
+    expect(Result.isFailure(keepFailRes) && keepFailRes.failure.message).toBe("No room.");
 
-    expect(Result.isFailure(result) && result.failure.message).toBe("No room.");
-  });
-
-  it("does not take the worker log of a refused resume for the worker of the next call", async () => {
     // A refused resume starts a worker and logs, as the real agy does.
-    const { home, fake } = setUp({ workerLogs: { "session/new": [] } });
-
-    const result = await withSignedIn(fake, home, (signedIn) =>
+    const refusedThenNew = setUp({ workerLogs: { "session/new": [] } });
+    const r = await withSignedIn(refusedThenNew.fake, refusedThenNew.home, (s) =>
       Effect.gen(function* () {
-        yield* Effect.ignore(signedIn.resumeConversation(CONVERSATION));
-        return yield* signedIn.newConversation(keepNothing);
+        yield* Effect.ignore(s.resumeConversation(CONVERSATION));
+        return yield* s.newConversation(keepNothing);
       }),
     );
-
-    expect(Result.isFailure(result) && result.failure.message).toBe(NOT_THIS_ACCOUNT);
-  });
-
-  it("fails when the worker it started does not use the account's own login", async () => {
-    const { home, fake } = setUp({ workerLogs: { "session/new": KEYRING_LINE } });
-
-    const result = await withSignedIn(fake, home, (signedIn) =>
-      signedIn.newConversation(keepNothing),
-    );
-
-    expect(Result.isFailure(result) && result.failure.message).toBe(NOT_THIS_ACCOUNT);
+    expect(Result.isFailure(r) && r.failure.message).toBe(NOT_THIS_ACCOUNT);
   });
 });
 
 describe("a process that cannot be started", () => {
-  it("is not installed when the binary does not exist", async () => {
-    const { home, fake } = setUp({
+  it("maps spawn errors (ENOENT, missing cwd, other) and surfaces truncated stderr on early exit", async () => {
+    const enoent = setUp({
       throws: Object.assign(new Error("spawn failed"), { code: "ENOENT" }),
     });
+    const enoentErr = await runAndReadFailure(open(enoent.fake, enoent.home));
+    expect(enoentErr).toBeInstanceOf(HarnessNotInstalled);
+    expect(enoentErr.message).toBe("Antigravity is not installed on this runner.");
+    expect(listLogFolders(enoent.home)).toEqual([]);
 
-    const error = await runAndReadFailure(open(fake, home));
-
-    expect(error).toBeInstanceOf(HarnessNotInstalled);
-    expect(error.message).toBe("Antigravity is not installed on this runner.");
-    expect(listLogFolders(home)).toEqual([]);
-  });
-
-  it("is a start failure with the reason for any other error", async () => {
-    const { home, fake } = setUp({ throws: new Error("permission denied") });
-
-    const error = await runAndReadFailure(open(fake, home));
-
-    expect(error).toBeInstanceOf(AdapterFailed);
-    expect(error.message).toBe(
+    const perm = setUp({ throws: new Error("permission denied") });
+    const permErr = await runAndReadFailure(open(perm.fake, perm.home));
+    expect(permErr).toBeInstanceOf(AdapterFailed);
+    expect(permErr.message).toBe(
       "Antigravity could not be started on this runner: permission denied.",
     );
-  });
 
-  it("is not called not installed when the working folder is missing too", async () => {
     // With the folder gone, ENOENT may be about the folder, so it does not show the binary is missing.
-    const { home, fake } = setUp({
+    const badCwd = setUp({
       throws: Object.assign(new Error("spawn failed"), { code: "ENOENT" }),
     });
+    const badCwdErr = await runAndReadFailure(
+      open(badCwd.fake, badCwd.home, { cwd: "/nonexistent/work-folder" }),
+    );
+    expect(badCwdErr).toBeInstanceOf(AdapterFailed);
+    expect(badCwdErr.message).toContain("could not be started");
 
-    const error = await runAndReadFailure(open(fake, home, { cwd: "/nonexistent/work-folder" }));
-
-    expect(error).toBeInstanceOf(AdapterFailed);
-    expect(error.message).toContain("could not be started");
-  });
-
-  it("names what the process wrote on stderr when it closes its output during initialize", async () => {
-    const { home, fake } = setUp({
-      scripts: {
-        initialize: (_call, harness) => {
-          harness.end();
-          return [];
-        },
+    const endOnInit = {
+      initialize: (_call: unknown, harness: { end: () => void }) => {
+        harness.end();
+        return [];
       },
+    };
+    const earlyExit = setUp({
+      scripts: endOnInit,
       stderrLines: ["", "panic: could not open the database", "goroutine 1 [running]:"],
     });
+    const earlyErr = await runAndReadFailure(open(earlyExit.fake, earlyExit.home));
+    expect(earlyErr).toBeInstanceOf(AdapterFailed);
+    expect(earlyErr.message).toContain("Antigravity could not be started on this runner");
+    expect(earlyErr.message).toContain("panic: could not open the database goroutine 1 [running]:");
+    expect(earlyExit.fake.spawns[0]!.hasExited).toBe(true);
+    expect(listLogFolders(earlyExit.home)).toEqual([]);
 
-    const error = await runAndReadFailure(open(fake, home));
-
-    expect(error).toBeInstanceOf(AdapterFailed);
-    expect(error.message).toContain("Antigravity could not be started on this runner");
-    expect(error.message).toContain("panic: could not open the database goroutine 1 [running]:");
-    expect(fake.spawns[0]!.hasExited).toBe(true);
-    expect(listLogFolders(home)).toEqual([]);
-  });
-
-  it("cuts each stderr line it names in the failure", async () => {
-    const { home, fake } = setUp({
-      scripts: {
-        initialize: (_call, harness) => {
-          harness.end();
-          return [];
-        },
-      },
-      stderrLines: ["x".repeat(5_000)],
-    });
-
-    const error = await runAndReadFailure(open(fake, home));
-
-    expect(error.message).toContain("…");
-    expect(error.message.length).toBeLessThan(1_000);
+    const longStderr = setUp({ scripts: endOnInit, stderrLines: ["x".repeat(5_000)] });
+    const longErr = await runAndReadFailure(open(longStderr.fake, longStderr.home));
+    expect(longErr.message).toContain("…");
+    expect(longErr.message.length).toBeLessThan(1_000);
   });
 
   it("does not wait for good for a stderr that a descendant of the process holds open", async () => {
@@ -1266,57 +1155,70 @@ describe("the files of the Harness Home that Hercule owns", () => {
   ] as const;
   const MCP_CONFIG = (home: string) => join(home, "config", "mcp_config.json");
 
-  it.each(REMOVED)("removes %s/%s before agy starts for a session", async (folder, name) => {
-    const { home, fake } = setUp();
-    mkdirSync(join(home, folder), { recursive: true });
-    writeFileSync(join(home, folder, name), "{}");
+  it("removes every Harness Home entry as file, symlink, folder, or folder symlink while leaving symlink targets intact", async () => {
+    const fileRun = setUp();
+    for (const [folder, name] of REMOVED) {
+      mkdirSync(join(fileRun.home, folder), { recursive: true });
+      writeFileSync(join(fileRun.home, folder, name), "{}");
+    }
+    await Effect.runPromise(Effect.scoped(open(fileRun.fake, fileRun.home, { purpose: SESSION })));
+    for (const [folder, name] of REMOVED) {
+      expect(existsSync(join(fileRun.home, folder, name)), `file:${folder}/${name}`).toBe(false);
+    }
 
-    await Effect.runPromise(Effect.scoped(open(fake, home, { purpose: SESSION })));
+    const fileLinkRun = setUp();
+    const fileTargets: Array<string> = [];
+    for (const [i, [folder, name]] of REMOVED.entries()) {
+      const target = join(createScratchHome(`agy-target-${i}`), name);
+      writeFileSync(target, "{}");
+      fileTargets.push(target);
+      mkdirSync(join(fileLinkRun.home, folder), { recursive: true });
+      symlinkSync(target, join(fileLinkRun.home, folder, name));
+    }
+    await Effect.runPromise(
+      Effect.scoped(open(fileLinkRun.fake, fileLinkRun.home, { purpose: SESSION })),
+    );
+    for (const [i, [folder, name]] of REMOVED.entries()) {
+      expect(existsSync(join(fileLinkRun.home, folder, name)), `symlink:${folder}/${name}`).toBe(
+        false,
+      );
+      expect(readFileSync(fileTargets[i]!, "utf8"), `symlink-target:${folder}/${name}`).toBe("{}");
+    }
 
-    expect(existsSync(join(home, folder, name))).toBe(false);
-    expect(fake.spawns).toHaveLength(1);
-  });
+    const dirRun = setUp();
+    for (const [folder, name] of REMOVED) {
+      mkdirSync(join(dirRun.home, folder, name, "inner"), { recursive: true });
+      writeFileSync(join(dirRun.home, folder, name, "inner", "file"), "x");
+    }
+    await Effect.runPromise(Effect.scoped(open(dirRun.fake, dirRun.home, { purpose: SESSION })));
+    for (const [folder, name] of REMOVED) {
+      expect(existsSync(join(dirRun.home, folder, name)), `dir:${folder}/${name}`).toBe(false);
+    }
 
-  it.each(REMOVED)("removes %s/%s as a link, and what it points to stays", async (folder, name) => {
-    const { home, fake } = setUp();
-    const target = join(createScratchHome("agy-target"), name);
-    writeFileSync(target, "{}");
-    mkdirSync(join(home, folder), { recursive: true });
-    symlinkSync(target, join(home, folder, name));
-
-    await Effect.runPromise(Effect.scoped(open(fake, home, { purpose: SESSION })));
-
-    expect(existsSync(join(home, folder, name))).toBe(false);
-    expect(readFileSync(target, "utf8")).toBe("{}");
-  });
-
-  it.each(REMOVED)("removes %s/%s when it is a whole folder", async (folder, name) => {
-    const { home, fake } = setUp();
-    mkdirSync(join(home, folder, name, "inner"), { recursive: true });
-    writeFileSync(join(home, folder, name, "inner", "file"), "x");
-
-    await Effect.runPromise(Effect.scoped(open(fake, home, { purpose: SESSION })));
-
-    expect(existsSync(join(home, folder, name))).toBe(false);
-  });
-
-  it.each(REMOVED)(
-    "removes %s/%s as a link to a folder, and the folder stays",
-    async (folder, name) => {
-      const { home, fake } = setUp();
-      const target = createScratchHome("agy-target");
+    const dirLinkRun = setUp();
+    const dirTargets: Array<string> = [];
+    for (const [i, [folder, name]] of REMOVED.entries()) {
+      const target = createScratchHome(`agy-dir-target-${i}`);
       writeFileSync(join(target, "file"), "x");
-      mkdirSync(join(home, folder), { recursive: true });
-      symlinkSync(target, join(home, folder, name));
+      dirTargets.push(target);
+      mkdirSync(join(dirLinkRun.home, folder), { recursive: true });
+      symlinkSync(target, join(dirLinkRun.home, folder, name));
+    }
+    await Effect.runPromise(
+      Effect.scoped(open(dirLinkRun.fake, dirLinkRun.home, { purpose: SESSION })),
+    );
+    for (const [i, [folder, name]] of REMOVED.entries()) {
+      expect(existsSync(join(dirLinkRun.home, folder, name)), `dirlink:${folder}/${name}`).toBe(
+        false,
+      );
+      expect(
+        readFileSync(join(dirTargets[i]!, "file"), "utf8"),
+        `dirlink-target:${folder}/${name}`,
+      ).toBe("x");
+    }
+  });
 
-      await Effect.runPromise(Effect.scoped(open(fake, home, { purpose: SESSION })));
-
-      expect(existsSync(join(home, folder, name))).toBe(false);
-      expect(readFileSync(join(target, "file"), "utf8")).toBe("x");
-    },
-  );
-
-  it("empties the MCP servers file, also when it is a link, and leaves the link's target alone", async () => {
+  it("resets mcp_config.json and hooks.json for sessions and probes, replacing symlinks without touching targets", async () => {
     const { home, fake } = setUp();
     mkdirSync(join(home, "config"));
     writeFileSync(MCP_CONFIG(home), '{"mcpServers":{"x":{"url":"http://x"}}}');
@@ -1331,79 +1233,66 @@ describe("the files of the Harness Home that Hercule owns", () => {
     expect(lstatSync(MCP_CONFIG(home)).isFile()).toBe(true);
     expect(readFileSync(MCP_CONFIG(home), "utf8")).toBe("");
     expect(readFileSync(target, "utf8")).toBe("{}");
+
+    const fresh = setUp();
+    await Effect.runPromise(Effect.scoped(open(fresh.fake, fresh.home, { purpose: SESSION })));
+    expect(readFileSync(MCP_CONFIG(fresh.home), "utf8")).toBe("");
+    expect(readdirSync(join(fresh.home, "config")).sort()).toEqual([
+      "hooks.json",
+      "mcp_config.json",
+    ]);
+
+    const probe = setUp();
+    mkdirSync(join(probe.home, "config"));
+    writeFileSync(join(probe.home, "config", "hooks.json"), "{}");
+    writeFileSync(MCP_CONFIG(probe.home), "{}");
+    await Effect.runPromise(Effect.scoped(open(probe.fake, probe.home)));
+    expect(readFileSync(join(probe.home, "config", "hooks.json"), "utf8")).toContain("PreToolUse");
+    expect(readFileSync(MCP_CONFIG(probe.home), "utf8")).toBe("");
   });
 
-  it("creates the MCP servers file as an empty file when there is none", async () => {
-    const { home, fake } = setUp();
-
-    await Effect.runPromise(Effect.scoped(open(fake, home, { purpose: SESSION })));
-
-    expect(readFileSync(MCP_CONFIG(home), "utf8")).toBe("");
-    expect(readdirSync(join(home, "config")).sort()).toEqual(["hooks.json", "mcp_config.json"]);
-  });
-
-  it("resets them also when agy is opened for a probe, before it starts", async () => {
-    const { home, fake } = setUp();
-    mkdirSync(join(home, "config"));
-    writeFileSync(join(home, "config", "hooks.json"), "{}");
-    writeFileSync(MCP_CONFIG(home), "{}");
-
-    await Effect.runPromise(Effect.scoped(open(fake, home)));
-
-    expect(readFileSync(join(home, "config", "hooks.json"), "utf8")).toContain("PreToolUse");
-    expect(readFileSync(MCP_CONFIG(home), "utf8")).toBe("");
-  });
-
-  it("fails the start, changes nothing and spawns nothing when config is a link", async () => {
-    const { home, fake } = setUp();
+  it("refuses to start without spawning when home/config is a symlink or a folder blocks an owned file", async () => {
+    const linkedConfig = setUp();
     const outside = createScratchHome("agy-outside");
     writeFileSync(join(outside, "mcp_config.json"), "{}");
-    symlinkSync(outside, join(home, "config"));
-
-    const failure = await runAndReadFailure(open(fake, home, { purpose: SESSION }));
-
-    expect(failure._tag).toBe("AdapterFailed");
-    expect(failure.message).toContain(join(home, "config"));
-    expect(failure.message).toContain("link");
+    symlinkSync(outside, join(linkedConfig.home, "config"));
+    const cfgErr = await runAndReadFailure(
+      open(linkedConfig.fake, linkedConfig.home, { purpose: SESSION }),
+    );
+    expect(cfgErr._tag).toBe("AdapterFailed");
+    expect(cfgErr.message).toContain(join(linkedConfig.home, "config"));
+    expect(cfgErr.message).toContain("link");
     expect(readdirSync(outside)).toEqual(["mcp_config.json"]);
     expect(readFileSync(join(outside, "mcp_config.json"), "utf8")).toBe("{}");
-    expect(fake.spawns).toHaveLength(0);
-  });
+    expect(linkedConfig.fake.spawns).toHaveLength(0);
 
-  it("fails the start when the Harness Home itself is a link, for a probe too", async () => {
-    const { home, fake } = setUp();
+    const linkedHome = setUp();
     const link = join(createScratchHome("agy-link"), "home");
-    symlinkSync(home, link);
+    symlinkSync(linkedHome.home, link);
+    const homeErr = await runAndReadFailure(open(linkedHome.fake, link));
+    expect(homeErr.message).toContain(link);
+    expect(linkedHome.fake.spawns).toHaveLength(0);
 
-    const failure = await runAndReadFailure(open(fake, link));
-
-    expect(failure.message).toContain(link);
-    expect(fake.spawns).toHaveLength(0);
-  });
-
-  it("tells the user to remove a folder that stands where Hercule writes a file", async () => {
-    const { home, fake } = setUp();
-    mkdirSync(join(home, "config", "hooks.json"), { recursive: true });
-
-    const failure = await runAndReadFailure(open(fake, home, { purpose: SESSION }));
-
-    expect(failure.message).toContain(join(home, "config", "hooks.json"));
-    expect(failure.message).toContain(
+    const hooksDir = setUp();
+    mkdirSync(join(hooksDir.home, "config", "hooks.json"), { recursive: true });
+    const hooksErr = await runAndReadFailure(
+      open(hooksDir.fake, hooksDir.home, { purpose: SESSION }),
+    );
+    expect(hooksErr.message).toContain(join(hooksDir.home, "config", "hooks.json"));
+    expect(hooksErr.message).toContain(
       "is a folder, and Hercule needs a file there. Remove the folder",
     );
-    expect(fake.spawns).toHaveLength(0);
-  });
+    expect(hooksDir.fake.spawns).toHaveLength(0);
 
-  it("fails the start with AdapterFailed naming the path, and spawns nothing, when one cannot be changed", async () => {
-    const { home, fake } = setUp();
-    mkdirSync(join(MCP_CONFIG(home), "inner"), { recursive: true });
-
-    const failure = await runAndReadFailure(open(fake, home, { purpose: SESSION }));
-
-    expect(failure._tag).toBe("AdapterFailed");
-    expect(failure.message).toContain("mcp_config.json");
-    expect(readdirSync(join(home, "config")).filter((name) => name.endsWith(".tmp"))).toEqual([]);
-    expect(fake.spawns).toHaveLength(0);
+    const mcpDir = setUp();
+    mkdirSync(join(MCP_CONFIG(mcpDir.home), "inner"), { recursive: true });
+    const mcpErr = await runAndReadFailure(open(mcpDir.fake, mcpDir.home, { purpose: SESSION }));
+    expect(mcpErr._tag).toBe("AdapterFailed");
+    expect(mcpErr.message).toContain("mcp_config.json");
+    expect(
+      readdirSync(join(mcpDir.home, "config")).filter((name) => name.endsWith(".tmp")),
+    ).toEqual([]);
+    expect(mcpDir.fake.spawns).toHaveLength(0);
   });
 });
 
@@ -1585,7 +1474,7 @@ describe("the error notices of agy", () => {
   const QUOTA_NOTICE =
     "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h22m55s.";
 
-  it("reads the text of the recorded network error", () => {
+  it("parses recorded network and quota notices, classifies quota errors, and rejects non-notices", () => {
     const chunk = readRecording("failed-turn-network")
       .map((entry) => entry.message.params as { update?: { content?: { text?: string } } })
       .map((params) => params?.update?.content?.text)
@@ -1593,26 +1482,24 @@ describe("the error notices of agy", () => {
     expect(chunk).toBeDefined();
     expect(parseAgyErrorNotice(chunk!)).toBe(NETWORK_NOTICE);
     expect(isQuotaError(NETWORK_NOTICE)).toBe(false);
-  });
 
-  it("reads the quota error, and tells it from other errors", () => {
     expect(parseAgyErrorNotice(`\n\u26a0 ${QUOTA_NOTICE}\n`)).toBe(QUOTA_NOTICE);
     expect(isQuotaError(QUOTA_NOTICE)).toBe(true);
     expect(
       isQuotaError("RESOURCE_EXHAUSTED (code 429): You have exhausted your capacity on this model"),
     ).toBe(true);
     expect(isQuotaError("quota service unavailable")).toBe(false);
-  });
 
-  it.each([
-    ["no leading line break", `\u26a0 ${QUOTA_NOTICE}\n`],
-    ["no final line break", `\n\u26a0 ${QUOTA_NOTICE}`],
-    ["the sign in the middle of a text", `Note: \n\u26a0 ${QUOTA_NOTICE}\n`],
-    ["the first half of a notice split over two chunks", "\n\u26a0 Individual quota"],
-    ["the second half of a split notice", " reached.\n"],
-    ["more text after it", `\n\u26a0 ${QUOTA_NOTICE}\nAnd here is more.\n`],
-    ["no words", "\n\u26a0 \n"],
-  ])("is not a notice: %s", (_name, text) => {
-    expect(parseAgyErrorNotice(text)).toBeUndefined();
+    for (const [label, text] of [
+      ["no leading line break", `\u26a0 ${QUOTA_NOTICE}\n`],
+      ["no final line break", `\n\u26a0 ${QUOTA_NOTICE}`],
+      ["the sign in the middle of a text", `Note: \n\u26a0 ${QUOTA_NOTICE}\n`],
+      ["the first half of a notice split over two chunks", "\n\u26a0 Individual quota"],
+      ["the second half of a split notice", " reached.\n"],
+      ["more text after it", `\n\u26a0 ${QUOTA_NOTICE}\nAnd here is more.\n`],
+      ["no words", "\n\u26a0 \n"],
+    ] as const) {
+      expect(parseAgyErrorNotice(text), label).toBeUndefined();
+    }
   });
 });

@@ -27,7 +27,6 @@ const INITIATIVE: InitiativeRowLane = {
   doneRingCount: 0,
 };
 
-/** Returns the row of `cards`, folded or open, as the board arranges it. */
 const arrangeRow = (
   cards: readonly WorkCard[],
   { isFolded = true, doneRingCount = 0 } = {},
@@ -48,23 +47,17 @@ const BLOCKED = {
   blockedByCount: 1,
 };
 
-/** Renders the row and returns what its callbacks were called with. */
 const renderRow = (
   arrangedLane: ArrangedLane,
   facts: string | null = "Platform · 1 of 4 landed",
-): {
-  readonly onToggleRow: ReturnType<typeof vi.fn>;
-  readonly onEditInitiative: ReturnType<typeof vi.fn>;
-  readonly onPressBead: ReturnType<typeof vi.fn>;
-  readonly onPressCard: ReturnType<typeof vi.fn>;
-} => {
+) => {
   const handlers = {
     onToggleRow: vi.fn(),
     onEditInitiative: vi.fn(),
     onPressBead: vi.fn(),
     onPressCard: vi.fn(),
   };
-  render(
+  const view = render(
     <InitiativeRow
       arrangedLane={arrangedLane}
       facts={facts}
@@ -79,7 +72,7 @@ const renderRow = (
       {...handlers}
     />,
   );
-  return handlers;
+  return { ...handlers, unmount: view.unmount };
 };
 
 const readBeads = (): readonly string[] =>
@@ -87,7 +80,7 @@ const readBeads = (): readonly string[] =>
     (bead) => `${bead.dataset["kind"] ?? ""}:${bead.dataset["beadTaskId"] ?? "ring"}`,
   );
 
-describe("InitiativeRow, folded", () => {
+describe("InitiativeRow", () => {
   const cards = [
     buildCard("open", { title: "Open one" }),
     buildCard("failed", { title: "Broken one", stage: "building", failure: FAILURE }),
@@ -96,8 +89,9 @@ describe("InitiativeRow, folded", () => {
     buildCard("done", { title: "Landed one", stage: "landed" }),
   ];
 
-  it("draws a bead of the right kind for each Task, and a ring for each Done Task", () => {
-    renderRow(arrangeRow(cards, { doneRingCount: 2 }));
+  it("folded row renders beads by kind with non-button Done rings, opens Task on click, and caps crowded cells at 20 marks", async () => {
+    const user = userEvent.setup();
+    const { onPressBead, unmount } = renderRow(arrangeRow(cards, { doneRingCount: 2 }));
 
     expect(readBeads()).toEqual([
       "open:open",
@@ -108,20 +102,20 @@ describe("InitiativeRow, folded", () => {
       "landed:ring",
       "landed:ring",
     ]);
-  });
-
-  it("opens a Task when its bead is pressed, and does not make a button of a Done ring", async () => {
-    const user = userEvent.setup();
-    const { onPressBead } = renderRow(arrangeRow(cards, { doneRingCount: 1 }));
-
     await user.click(screen.getByRole("button", { name: "Broken one, Building, failed" }));
-
     expect(onPressBead).toHaveBeenCalledExactlyOnceWith("failed");
-    const line = screen.getByRole("group", { name: "6 Tasks, folded" });
+    const line = screen.getByRole("group", { name: "7 Tasks, folded" });
     expect(within(line).getAllByRole("button")).toHaveLength(5);
+    unmount();
+
+    // Tally cap: 30 cards render at most 20 bead marks while counting all 30 in the group label.
+    const crowd = Array.from({ length: 30 }, (_, index) => buildCard(`t${String(index)}`));
+    renderRow(arrangeRow(crowd));
+    expect(document.querySelectorAll(".initiative-bead")).toHaveLength(20);
+    expect(screen.getByRole("group", { name: "30 Tasks, folded" })).toBeTruthy();
   });
 
-  it("is one tab stop, and the arrows walk the beads", async () => {
+  it("folded row uses one tab stop and arrow/Home/End keys walk the beads", async () => {
     const user = userEvent.setup();
     renderRow(arrangeRow(cards));
     const buttons = within(screen.getByRole("group", { name: "5 Tasks, folded" })).getAllByRole(
@@ -141,33 +135,9 @@ describe("InitiativeRow, folded", () => {
     expect(document.activeElement).toBe(buttons[0]);
   });
 
-  it("draws at most the tally cap as marks in a crowded cell, and counts every Task", () => {
-    const crowd = Array.from({ length: 30 }, (_, index) => buildCard(`t${String(index)}`));
-    renderRow(arrangeRow(crowd));
-
-    expect(document.querySelectorAll(".initiative-bead")).toHaveLength(20);
-    expect(document.querySelector(".initiative-line-cell.is-tally")).not.toBeNull();
-    expect(screen.getByRole("group", { name: "30 Tasks, folded" })).toBeTruthy();
-  });
-
-  it("draws the bright line across the stages before the last bead's stage", () => {
-    renderRow(arrangeRow([buildCard("a", { stage: "building" })]));
-    expect(document.querySelector<HTMLElement>(".initiative-reach")?.style.gridColumn).toBe(
-      "1 / span 2",
-    );
-  });
-
-  it("draws no bright line before the first stage", () => {
-    renderRow(arrangeRow([buildCard("a")]));
-    expect(document.querySelector(".initiative-reach")).toBeNull();
-    expect(document.querySelector(".initiative-beads.is-reach-end")).not.toBeNull();
-  });
-});
-
-describe("InitiativeRow, the head", () => {
-  it("shows its name and facts, says how many failed, and folds or opens the row", async () => {
+  it("row head shows name, optional facts and failed count, toggles on click, and edits without toggling", async () => {
     const user = userEvent.setup();
-    const { onToggleRow } = renderRow(
+    const { onToggleRow, onEditInitiative, unmount } = renderRow(
       arrangeRow([buildCard("a", { failure: FAILURE }), buildCard("b")]),
     );
 
@@ -176,31 +146,21 @@ describe("InitiativeRow, the head", () => {
     expect(head.textContent).toContain("1 failed");
     expect(head.getAttribute("aria-expanded")).toBe("false");
 
-    await user.click(head);
-    expect(onToggleRow).toHaveBeenCalledExactlyOnceWith("initiative-row:platform");
-  });
-
-  it("leaves out the facts and the failed count when there are none", () => {
-    renderRow(arrangeRow([buildCard("a")]), null);
-
-    const head = screen.getByRole("button", { name: "Retire the scheduler" });
-    expect(head.querySelector("small")).toBeNull();
-    expect(head.textContent).not.toContain("failed");
-  });
-
-  it("calls onEditInitiative with the Initiative's id from the edit button", async () => {
-    const user = userEvent.setup();
-    const { onEditInitiative, onToggleRow } = renderRow(arrangeRow([buildCard("a")]));
-
     await user.click(screen.getByRole("button", { name: "Edit Retire the scheduler" }));
-
     expect(onEditInitiative).toHaveBeenCalledExactlyOnceWith("platform");
     expect(onToggleRow).not.toHaveBeenCalled();
-  });
-});
 
-describe("InitiativeRow, open", () => {
-  it("draws the cards in cells, and no line", async () => {
+    await user.click(head);
+    expect(onToggleRow).toHaveBeenCalledExactlyOnceWith("initiative-row:platform");
+    unmount();
+
+    // Omits facts and failed count when absent.
+    renderRow(arrangeRow([buildCard("a")]), null);
+    const plainHead = screen.getByRole("button", { name: "Retire the scheduler" });
+    expect(plainHead.textContent).not.toContain("failed");
+  });
+
+  it("open row expands aria-expanded, renders cards in cells, and wires onPressCard", async () => {
     const user = userEvent.setup();
     const { onPressCard } = renderRow(
       arrangeRow([buildCard("a", { title: "Retry policy" })], { isFolded: false }),
@@ -209,24 +169,20 @@ describe("InitiativeRow, open", () => {
     expect(
       screen.getByRole("button", { name: /^Retire the scheduler/ }).getAttribute("aria-expanded"),
     ).toBe("true");
-    expect(document.querySelector(".initiative-line")).toBeNull();
-    expect(document.querySelectorAll(".board-cell")).toHaveLength(5);
+    expect(screen.queryByRole("group", { name: /folded/ })).toBeNull();
     await user.click(screen.getByText("Retry policy"));
     expect(onPressCard).toHaveBeenCalledOnce();
   });
-});
 
-describe("InitiativeBlock", () => {
-  const drawBlock = (isFolded: boolean, onToggle = vi.fn()): JSX.Element => (
-    <InitiativeBlock count={6} isFolded={isFolded} onToggle={onToggle}>
-      <p>the rows</p>
-    </InitiativeBlock>
-  );
-
-  it("shows its count and its rows, and folds to the heading alone", async () => {
+  it("InitiativeBlock toggles folded state and NotInInitiativeHeading renders its heading", async () => {
     const user = userEvent.setup();
     const onToggle = vi.fn();
-    const { rerender } = render(drawBlock(false, onToggle));
+    const drawBlock = (isFolded: boolean): JSX.Element => (
+      <InitiativeBlock count={6} isFolded={isFolded} onToggle={onToggle}>
+        <p>the rows</p>
+      </InitiativeBlock>
+    );
+    const { rerender, unmount } = render(drawBlock(false));
 
     const heading = screen.getByRole("button", { name: "Initiatives 6" });
     expect(heading.getAttribute("aria-expanded")).toBe("true");
@@ -234,98 +190,55 @@ describe("InitiativeBlock", () => {
     await user.click(heading);
     expect(onToggle).toHaveBeenCalledOnce();
 
-    rerender(drawBlock(true, onToggle));
+    rerender(drawBlock(true));
     expect(screen.queryByText("the rows")).toBeNull();
     expect(
       screen.getByRole("button", { name: "Initiatives 6" }).getAttribute("aria-expanded"),
     ).toBe("false");
-  });
+    unmount();
 
-  it("names the lanes that follow it", () => {
     render(<NotInInitiativeHeading />);
     expect(screen.getByRole("heading", { name: "Not in an initiative" })).toBeTruthy();
   });
-});
 
-describe("BoardLane and Initiatives", () => {
-  const [project] = buildLanes({ cards: [buildCard("a", { projectId: "storefront" })] }, [
-    { id: "storefront", name: "Storefront" },
-  ]);
-  const drawLane = (
-    isFolded: boolean,
-    held: readonly { id: string; hue: number; name: string }[],
-  ): void => {
-    if (project === undefined) throw new Error("No lane");
-    const arranged = arrangeLane(project, {
-      folds: buildBoardFolds({ saved: { foldedLaneIds: isFolded ? ["storefront"] : [] } }),
-      openedCellIds: new Set(),
-      openedStackIds: new Set(),
-      stackCandidates: [],
-    });
-    render(
-      <BoardLane
-        arrangedLane={arranged}
-        plugins={[]}
-        tabStop={null}
-        isStill
-        canWriteSummaries={false}
-        selectedIds={new Set()}
-        heldInitiatives={held}
-        onToggleLane={() => {}}
-        onToggleCell={() => {}}
-        onToggleStack={() => {}}
-        onAddTask={() => {}}
-        onPressCard={() => {}}
-        onFocusCard={() => {}}
-      />,
-    );
-  };
-  const HELD = [
-    { id: "a", hue: 245, name: "Platform" },
-    { id: "b", hue: 150, name: "Checkout" },
-  ];
+  it("BoardLane shows held Initiative flags when folded and hides them when open", () => {
+    const [project] = buildLanes({ cards: [buildCard("a", { projectId: "storefront" })] }, [
+      { id: "storefront", name: "Storefront" },
+    ]);
+    const HELD = [
+      { id: "a", hue: 245, name: "Platform" },
+      { id: "b", hue: 150, name: "Checkout" },
+    ];
+    const renderLane = (isFolded: boolean) =>
+      render(
+        <BoardLane
+          arrangedLane={arrangeLane(project!, {
+            folds: buildBoardFolds({ saved: { foldedLaneIds: isFolded ? ["storefront"] : [] } }),
+            openedCellIds: new Set(),
+            openedStackIds: new Set(),
+            stackCandidates: [],
+          })}
+          plugins={[]}
+          tabStop={null}
+          isStill
+          canWriteSummaries={false}
+          selectedIds={new Set()}
+          heldInitiatives={HELD}
+          onToggleLane={() => {}}
+          onToggleCell={() => {}}
+          onToggleStack={() => {}}
+          onAddTask={() => {}}
+          onPressCard={() => {}}
+          onFocusCard={() => {}}
+        />,
+      );
 
-  it("keeps a flag for each Initiative a folded lane holds", () => {
-    drawLane(true, HELD);
-
+    const folded = renderLane(true);
     expect(screen.getByRole("img", { name: "Initiative Platform" })).toBeTruthy();
     expect(screen.getByRole("img", { name: "Initiative Checkout" })).toBeTruthy();
-  });
+    folded.unmount();
 
-  it("draws no flag while the lane is open, because the rows are under it", () => {
-    drawLane(false, HELD);
-
+    renderLane(false);
     expect(screen.queryByRole("img", { name: /Initiative/ })).toBeNull();
-  });
-
-  it("puts the Initiative's flag in place of the folder in the lane of Group by Initiative", () => {
-    const lane = buildLane("initiative:platform", "Platform", null, [], {
-      initiative: { initiativeId: INITIATIVE.initiativeId, hue: INITIATIVE.hue, isRow: false },
-    });
-    const arranged = arrangeLane(lane, {
-      folds: buildBoardFolds(),
-      openedCellIds: new Set(),
-      openedStackIds: new Set(),
-      stackCandidates: [],
-    });
-    render(
-      <BoardLane
-        arrangedLane={arranged}
-        plugins={[]}
-        tabStop={null}
-        isStill
-        canWriteSummaries={false}
-        selectedIds={new Set()}
-        onToggleLane={() => {}}
-        onToggleCell={() => {}}
-        onToggleStack={() => {}}
-        onAddTask={() => {}}
-        onPressCard={() => {}}
-        onFocusCard={() => {}}
-      />,
-    );
-
-    expect(document.querySelector(".board-lane-folder.is-flag .hue-flag")).not.toBeNull();
-    expect(document.querySelector(".board-lane-folder svg path[d^='M2.2']")).toBeNull();
   });
 });

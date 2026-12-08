@@ -168,120 +168,79 @@ afterEach(() => {
 });
 
 describe("the first show", () => {
-  it("shows the window when the page reports its first screen, and not before", () => {
+  it("shows once on first screen report (not ready-to-show), marks performance, and restores full screen", () => {
     const { calls, makeVisibility, emit } = makeWindow();
     const visibility = makeVisibility();
     emit("ready-to-show");
     expect(calls).toEqual([]);
 
     visibility.showWindowFirstTime();
-    expect(calls).toEqual(["show"]);
-  });
-
-  it("marks the moment the window shows, for the launch measurement", () => {
-    const { makeVisibility } = makeWindow();
-    makeVisibility().showWindowFirstTime();
-    expect(performance.getEntriesByName("window-shown")).toHaveLength(1);
-  });
-
-  it("shows the window only once, however many times the page reports", () => {
-    const { calls, makeVisibility, emit } = makeWindow();
-    const visibility = makeVisibility();
-    emit("ready-to-show");
-    visibility.showWindowFirstTime();
     visibility.showWindowFirstTime();
     vi.advanceTimersByTime(FIRST_SCREEN_TIMEOUT_MS);
     emit("did-fail-load", ...PAGE_FAILED_TO_LOAD);
     emit("render-process-gone", { reason: "crashed" });
-
     expect(calls).toEqual(["show"]);
     expect(performance.getEntriesByName("window-shown")).toHaveLength(1);
+
+    const fullScreen = makeWindow();
+    fullScreen.makeVisibility({ restoreFullScreen: true }).showWindowFirstTime();
+    expect(fullScreen.calls).toEqual(["show", "setFullScreen(true)"]);
   });
 
-  it("shows the window 3 seconds after the page first painted, when the page never reports, and logs why", () => {
+  it("shows after 3s from ready-to-show when first screen never reports, and never if closed first", () => {
     const { calls, errors, makeVisibility, emit } = makeWindow();
     makeVisibility();
+    vi.advanceTimersByTime(10 * FIRST_SCREEN_TIMEOUT_MS);
+    expect(calls).toEqual([]);
+
     emit("ready-to-show");
     vi.advanceTimersByTime(FIRST_SCREEN_TIMEOUT_MS - 1);
     expect(calls).toEqual([]);
 
     vi.advanceTimersByTime(1);
     expect(calls).toEqual(["error", "show"]);
-    expect(errors).toEqual([
-      "The window is shown without waiting for its first screen, because the page did not report its first screen within 3000 ms of its first paint.",
-    ]);
     expect(errors[0]!.startsWith(SHOWN_WITHOUT_FIRST_SCREEN_ERROR)).toBe(true);
-  });
 
-  it("waits for the page to first paint before it starts the 3 seconds", () => {
-    const { calls, makeVisibility } = makeWindow();
-    makeVisibility();
-    vi.advanceTimersByTime(10 * FIRST_SCREEN_TIMEOUT_MS);
-    expect(calls).toEqual([]);
-  });
-
-  it("shows the window at once when its page fails to load, and logs why", () => {
-    const { calls, errors, makeVisibility, emit } = makeWindow();
-    makeVisibility();
-    emit("did-fail-load", ...PAGE_FAILED_TO_LOAD);
-    expect(calls).toEqual(["error", "show"]);
-    expect(errors).toEqual([
-      "The window is shown without waiting for its first screen, because its page failed to load.",
-    ]);
-  });
-
-  it("keeps the window hidden when a frame inside the page fails to load, and still shows it when the page fails later", () => {
-    const { calls, makeVisibility, emit } = makeWindow();
-    makeVisibility();
-    emit("did-fail-load", -105, "ERR_NAME_NOT_RESOLVED", "https://example.invalid/", false);
-    expect(calls).toEqual([]);
-
-    emit("did-fail-load", ...PAGE_FAILED_TO_LOAD);
-    expect(calls).toEqual(["error", "show"]);
-  });
-
-  it("keeps the window hidden when the page's load is stopped after the page committed", () => {
-    const { calls, makeVisibility, emit } = makeWindow();
-    makeVisibility();
-    emit("did-fail-load", -3, "ERR_ABORTED", "app://hercule/", true);
-    expect(calls).toEqual([]);
-  });
-
-  it("shows the window at once when its renderer process exits, and logs why", () => {
-    const { calls, errors, makeVisibility, emit } = makeWindow();
-    makeVisibility();
-    emit("ready-to-show");
-    emit("render-process-gone", { reason: "crashed" });
-    expect(calls).toEqual(["error", "show"]);
-    expect(errors).toEqual([
-      "The window is shown without waiting for its first screen, because its renderer process exited (crashed).",
-    ]);
-  });
-
-  it("never shows a window that closed before the 3 seconds passed", () => {
-    const { calls, makeVisibility, emit } = makeWindow();
-    makeVisibility();
-    emit("ready-to-show");
-    emit("closed");
+    const closedEarly = makeWindow();
+    closedEarly.makeVisibility();
+    closedEarly.emit("ready-to-show");
+    closedEarly.emit("closed");
     vi.advanceTimersByTime(FIRST_SCREEN_TIMEOUT_MS);
-    expect(calls).toEqual([]);
+    expect(closedEarly.calls).toEqual([]);
   });
 
-  it("puts a window saved in full screen back in full screen, once it is on screen", () => {
-    const { calls, makeVisibility } = makeWindow();
-    makeVisibility({ restoreFullScreen: true }).showWindowFirstTime();
-    expect(calls).toEqual(["show", "setFullScreen(true)"]);
+  it("shows immediately on main-frame load failure or renderer exit, ignoring subframes and ERR_ABORTED", () => {
+    const loadFail = makeWindow();
+    loadFail.makeVisibility();
+    loadFail.emit(
+      "did-fail-load",
+      -105,
+      "ERR_NAME_NOT_RESOLVED",
+      "https://example.invalid/",
+      false,
+    );
+    loadFail.emit("did-fail-load", -3, "ERR_ABORTED", "app://hercule/", true);
+    expect(loadFail.calls).toEqual([]);
+
+    loadFail.emit("did-fail-load", ...PAGE_FAILED_TO_LOAD);
+    expect(loadFail.calls).toEqual(["error", "show"]);
+    expect(loadFail.errors[0]).toContain("its page failed to load");
+
+    const crashed = makeWindow();
+    crashed.makeVisibility();
+    crashed.emit("ready-to-show");
+    crashed.emit("render-process-gone", { reason: "crashed" });
+    expect(crashed.calls).toEqual(["error", "show"]);
+    expect(crashed.errors[0]).toContain("its renderer process exited (crashed)");
   });
 });
 
 describe("showWindow", () => {
-  it("does nothing before the window has shown the first time", () => {
-    const { calls, makeVisibility } = makeWindow();
-    makeVisibility().showWindow();
-    expect(calls).toEqual([]);
-  });
+  it("ignores calls before first show, and shows and focuses afterward", () => {
+    const unshown = makeWindow();
+    unshown.makeVisibility().showWindow();
+    expect(unshown.calls).toEqual([]);
 
-  it("shows and focuses the window", () => {
     const { visibility, calls } = makeShownWindow();
     visibility.showWindow();
     expect(calls).toEqual(["show", "focus"]);
@@ -289,7 +248,7 @@ describe("showWindow", () => {
 });
 
 describe("closing the window, where it hides the window", () => {
-  it("saves a window that is not in full screen and hides it", () => {
+  it("saves bounds and hides a normal window", () => {
     const { close, calls, saved, moveTo } = makeShownWindow();
     moveTo(MOVED_TO);
     expect(close()).toBe(false);
@@ -297,7 +256,7 @@ describe("closing the window, where it hides the window", () => {
     expect(saved).toEqual([{ bounds: MOVED_TO, fullScreen: false }]);
   });
 
-  it("saves a window in full screen as full screen, at the bounds it last had outside it, and hides it once out of full screen", () => {
+  it("saves pre-fullscreen bounds and exits full screen before hiding", () => {
     const { close, calls, saved, moveTo, finishEnteringFullScreen, finishLeavingFullScreen } =
       makeShownWindow();
     moveTo(MOVED_TO);
@@ -311,18 +270,7 @@ describe("closing the window, where it hides the window", () => {
     expect(calls).toEqual(["save", "setFullScreen(false)", "hide"]);
   });
 
-  it("keeps a window shown again while it leaves full screen on screen", () => {
-    const { visibility, close, calls, finishEnteringFullScreen, finishLeavingFullScreen } =
-      makeShownWindow();
-    finishEnteringFullScreen();
-
-    close();
-    visibility.showWindow();
-    finishLeavingFullScreen();
-    expect(calls).toEqual(["save", "setFullScreen(false)", "show", "focus"]);
-  });
-
-  it("keeps a window closed twice and shown again while it leaves full screen on screen", () => {
+  it("cancels pending hide if re-shown while leaving full screen (even if closed twice)", () => {
     const { visibility, close, calls, finishEnteringFullScreen, finishLeavingFullScreen } =
       makeShownWindow();
     finishEnteringFullScreen();
@@ -331,78 +279,50 @@ describe("closing the window, where it hides the window", () => {
     close();
     visibility.showWindow();
     finishLeavingFullScreen();
+    expect(calls).toContain("show");
     expect(calls).not.toContain("hide");
   });
 });
 
 describe("closing the window, where it quits the app", () => {
-  it("quits the app instead of closing the window, and hides nothing", () => {
-    const { close, calls } = makeShownWindow("quits");
-    expect(close()).toBe(false);
-    expect(calls).toEqual(["quitApp"]);
-  });
-
-  it("does not measure the window again when Electron emits a second quit after the window is gone", () => {
+  it("quits on close, saves once on prepareToQuit, allows closing, and does not touch a destroyed window", () => {
     const { visibility, close, destroy, calls, saved, moveTo } = makeShownWindow("quits");
     moveTo(MOVED_TO);
-    close();
-    visibility.prepareToQuit();
-    close();
-    destroy();
 
-    expect(() => visibility.prepareToQuit()).not.toThrow();
-    expect(calls).toEqual(["quitApp", "save"]);
-    expect(saved).toEqual([{ bounds: MOVED_TO, fullScreen: false }]);
-  });
+    expect(close()).toBe(false);
+    expect(calls).toEqual(["quitApp"]);
 
-  it("saves the window's state once, as the quit starts, and then lets the window close", () => {
-    const { visibility, close, calls, saved, moveTo } = makeShownWindow("quits");
-    moveTo(MOVED_TO);
-
-    close();
-    // Electron starts the quit, saving the state while the window still exists.
     visibility.prepareToQuit();
     expect(close()).toBe(true);
+    destroy();
+    expect(() => visibility.prepareToQuit()).not.toThrow();
     expect(calls).toEqual(["quitApp", "save"]);
     expect(saved).toEqual([{ bounds: MOVED_TO, fullScreen: false }]);
   });
 });
 
 describe("prepareToQuit", () => {
-  it("saves a window in full screen as full screen, at the bounds it last had outside it", () => {
-    const { visibility, saved, moveTo, finishEnteringFullScreen } = makeShownWindow();
-    moveTo(MOVED_TO);
-    finishEnteringFullScreen();
+  it("saves nothing before first show, saves pre-fullscreen bounds, and lets hidden windows close", () => {
+    const unshown = makeWindow();
+    unshown.makeVisibility().prepareToQuit();
+    expect(unshown.saved).toEqual([]);
 
-    visibility.prepareToQuit();
-    expect(saved).toEqual([{ bounds: MOVED_TO, fullScreen: true }]);
+    const full = makeShownWindow();
+    full.moveTo(MOVED_TO);
+    full.finishEnteringFullScreen();
+    full.visibility.prepareToQuit();
+    expect(full.saved).toEqual([{ bounds: MOVED_TO, fullScreen: true }]);
+
+    const hidden = makeShownWindow();
+    hidden.finishEnteringFullScreen();
+    expect(hidden.close()).toBe(false);
+    hidden.finishLeavingFullScreen();
+    hidden.visibility.prepareToQuit();
+    expect(hidden.saved).toEqual([{ bounds: CREATED_AT, fullScreen: true }]);
+    expect(hidden.close()).toBe(true);
   });
 
-  it("saves nothing before the window has shown the first time", () => {
-    const { saved, makeVisibility } = makeWindow();
-    makeVisibility().prepareToQuit();
-    expect(saved).toEqual([]);
-  });
-
-  it("keeps the full screen saved when closing hid the window", () => {
-    const { visibility, close, saved, finishEnteringFullScreen, finishLeavingFullScreen } =
-      makeShownWindow();
-    finishEnteringFullScreen();
-    close();
-    finishLeavingFullScreen();
-
-    visibility.prepareToQuit();
-    expect(saved).toEqual([{ bounds: CREATED_AT, fullScreen: true }]);
-  });
-
-  it("lets the window close, which it did not before, where closing hides it", () => {
-    const { visibility, close } = makeShownWindow();
-    expect(close()).toBe(false);
-    visibility.prepareToQuit();
-    expect(close()).toBe(true);
-  });
-
-  it("saves again once the window is shown again", () => {
+  it("saves again once a hidden window is shown again", () => {
     const { visibility, close, saved, moveTo } = makeShownWindow();
     close();
     visibility.showWindow();

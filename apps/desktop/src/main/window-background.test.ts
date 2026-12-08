@@ -61,14 +61,15 @@ const convertOklchToHex = ([lightness, chroma, hue]: [number, number, number]): 
 };
 
 describe("the window background", () => {
-  it.each(THEMES)("is the --bg of %s in tokens.css, as 8-bit sRGB", (theme) => {
-    expect(WINDOW_BACKGROUND[theme]).toBe(
-      convertOklchToHex(readBackgroundToken(`[data-theme="${theme}"]`)),
-    );
-  });
-
-  it.each(THEMES)("is the exact --bg that base.css gives the page in %s", (theme) => {
-    expect(readBackgroundOverride(`[data-theme="${theme}"]`)).toBe(WINDOW_BACKGROUND[theme]);
+  it("matches tokens.css oklch --bg and base.css hex --bg for every theme", () => {
+    for (const theme of THEMES) {
+      expect(WINDOW_BACKGROUND[theme], `${theme} tokens.css`).toBe(
+        convertOklchToHex(readBackgroundToken(`[data-theme="${theme}"]`)),
+      );
+      expect(readBackgroundOverride(`[data-theme="${theme}"]`), `${theme} base.css`).toBe(
+        WINDOW_BACKGROUND[theme],
+      );
+    }
   });
 
   it("is the theme in use's: by macOS's appearance with Follow the system on, the chosen theme with it off", () => {

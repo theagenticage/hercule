@@ -24,20 +24,15 @@ const sameRepoOnly = buildWorkflowOffer("Ship it", [], {
   message: "Ship it works on acme/web only",
 });
 
-describe("listCardOffers", () => {
-  it("reads the set the card names and splits it, keeping the order", () => {
+describe("listCardOffers and decideHandMove", () => {
+  it("partitions offer sets with reference stability and chooses the hand-off move", () => {
     const card = buildInboxThing("1", { offerSetId: "set-a" });
     expect(listCardOffers(card, { "set-a": [review, sameRepoOnly, fix] })).toEqual({
       available: [review, fix],
       unavailable: [sameRepoOnly],
     });
-  });
-
-  it("gives a card whose set is missing no offers", () => {
     expect(listCardOffers(buildInboxThing("1", { offerSetId: "gone" }), {})).toEqual(NO_OFFERS);
-  });
 
-  it("gives every card of one set the same offers, so a card draws again only when its own set changes", () => {
     const set = [review, fix];
     const first = listCardOffers(buildInboxThing("1", { offerSetId: "set-a" }), { "set-a": set });
     const second = listCardOffers(buildInboxThing("2", { offerSetId: "set-a" }), {
@@ -49,94 +44,95 @@ describe("listCardOffers", () => {
     });
     expect(second).toBe(first);
     expect(changed).not.toBe(first);
+
+    const moveCases = [
+      ["no offer", NO_OFFERS, { kind: "none" }],
+      ["only offers that cannot take it", partitionOffers([sameRepoOnly]), { kind: "none" }],
+      ["one offer", partitionOffers([review]), { kind: "one", offer: review }],
+      [
+        "one that fits and one that does not",
+        partitionOffers([review, sameRepoOnly]),
+        { kind: "one", offer: review },
+      ],
+      ["several", partitionOffers([review, fix]), { kind: "several" }],
+    ] as const;
+    for (const [label, offers, move] of moveCases) {
+      expect(decideHandMove(offers), label).toEqual(move);
+    }
   });
 });
 
-describe("decideHandMove", () => {
-  it.each([
-    ["no offer", NO_OFFERS, { kind: "none" }],
-    ["only offers that cannot take it", partitionOffers([sameRepoOnly]), { kind: "none" }],
-    ["one offer", partitionOffers([review]), { kind: "one", offer: review }],
-    [
-      "one that fits and one that does not",
-      partitionOffers([review, sameRepoOnly]),
-      { kind: "one", offer: review },
-    ],
-    ["several", partitionOffers([review, fix]), { kind: "several" }],
-  ])("%s", (_name, offers, move) => {
-    expect(decideHandMove(offers)).toEqual(move);
-  });
-});
-
-describe("describeHandOffEnds", () => {
-  const answers = ["github/review-requested", "github/team-review-requested"];
-  it.each([
-    [
-      "ends one kind and leaves another",
-      ["github/review-requested", "github/mentioned"],
-      "Ends Review requested. Mentioned stays open.",
-    ],
-    [
-      "ends every kind it answers that is open",
-      answers,
-      "Ends Review requested and Team review requested.",
-    ],
-    [
-      "lists each kind once",
-      ["github/review-requested", "github/review-requested"],
-      "Ends Review requested.",
-    ],
-    [
-      "ends nothing on a card that holds nothing it answers",
-      ["github/mentioned", "github/checks-failed"],
-      "Ends nothing. Mentioned and Checks failed stay open.",
-    ],
-    ["ends nothing on a card with no open signal", [], "Ends nothing."],
-  ])("%s", (_name, openKinds, line) => {
-    expect(describeHandOffEnds({ answers }, openKinds)).toBe(line);
-  });
-});
-
-describe("describeHandOffUndo", () => {
-  const base: HandOffUndo = {
-    outcome: "undone",
-    stopRequested: true,
-    taskRemoved: false,
-    stageRestored: false,
-    failureRestored: false,
-  };
-  it.each([
-    ["undone", base, [], "Took back Review PR. Nothing had started."],
-    [
-      "undone, with a signal it ended",
-      base,
-      ["github/review-requested"],
-      "Took back Review PR. Nothing had started. Review requested stays ended.",
-    ],
-    [
-      "undone, with a failure brought back",
-      { ...base, failureRestored: true },
-      [],
-      "Took back Review PR. Nothing had started. The earlier failure is back.",
-    ],
-    [
-      "stopped, with a reason",
-      { ...base, outcome: "stopped" as const, reason: "A thread joined the Task" },
-      [],
-      "Asked Review PR to stop. Anything it already did stays. A thread joined the Task.",
-    ],
-    [
-      "stopped, with two signals it ended",
-      { ...base, outcome: "stopped" as const },
-      ["github/review-requested", "github/mentioned"],
-      "Asked Review PR to stop. Anything it already did stays. Review requested and Mentioned stay ended.",
-    ],
-    ["too late", { ...base, outcome: "too-late" as const }, [], "Review PR already finished."],
-  ])("%s", (_name, undo, endedKinds, line) => {
-    expect(describeHandOffUndo(undo, "Review PR", endedKinds)).toBe(line);
+describe("describeHandOffEnds and describeHandOffUndo", () => {
+  it("describes which open kinds a hand-off ends or leaves open", () => {
+    const answers = ["github/review-requested", "github/team-review-requested"];
+    const cases = [
+      [
+        "ends one kind and leaves another",
+        ["github/review-requested", "github/mentioned"],
+        "Ends Review requested. Mentioned stays open.",
+      ],
+      [
+        "ends every kind it answers that is open",
+        answers,
+        "Ends Review requested and Team review requested.",
+      ],
+      [
+        "lists each kind once",
+        ["github/review-requested", "github/review-requested"],
+        "Ends Review requested.",
+      ],
+      [
+        "ends nothing on a card that holds nothing it answers",
+        ["github/mentioned", "github/checks-failed"],
+        "Ends nothing. Mentioned and Checks failed stay open.",
+      ],
+      ["ends nothing on a card with no open signal", [], "Ends nothing."],
+    ] as const;
+    for (const [label, openKinds, line] of cases) {
+      expect(describeHandOffEnds({ answers }, openKinds), label).toBe(line);
+    }
   });
 
-  it("plays the card backwards only when the hand-off was taken back", () => {
+  it("describes hand-off undo outcomes and detects taken-back state", () => {
+    const base: HandOffUndo = {
+      outcome: "undone",
+      stopRequested: true,
+      taskRemoved: false,
+      stageRestored: false,
+      failureRestored: false,
+    };
+    const cases: ReadonlyArray<readonly [string, HandOffUndo, readonly string[], string]> = [
+      ["undone", base, [], "Took back Review PR. Nothing had started."],
+      [
+        "undone, with a signal it ended",
+        base,
+        ["github/review-requested"],
+        "Took back Review PR. Nothing had started. Review requested stays ended.",
+      ],
+      [
+        "undone, with a failure brought back",
+        { ...base, failureRestored: true },
+        [],
+        "Took back Review PR. Nothing had started. The earlier failure is back.",
+      ],
+      [
+        "stopped, with a reason",
+        { ...base, outcome: "stopped", reason: "A thread joined the Task" },
+        [],
+        "Asked Review PR to stop. Anything it already did stays. A thread joined the Task.",
+      ],
+      [
+        "stopped, with two signals it ended",
+        { ...base, outcome: "stopped" },
+        ["github/review-requested", "github/mentioned"],
+        "Asked Review PR to stop. Anything it already did stays. Review requested and Mentioned stay ended.",
+      ],
+      ["too late", { ...base, outcome: "too-late" }, [], "Review PR already finished."],
+    ];
+    for (const [label, undo, endedKinds, line] of cases) {
+      expect(describeHandOffUndo(undo, "Review PR", endedKinds), label).toBe(line);
+    }
+
     expect(isHandOffTakenBack(base)).toBe(true);
     expect(isHandOffTakenBack({ ...base, outcome: "stopped" })).toBe(false);
     expect(isHandOffTakenBack({ ...base, outcome: "too-late" })).toBe(false);
@@ -144,34 +140,22 @@ describe("describeHandOffUndo", () => {
 });
 
 describe("decideHandOffFit and rankHandOffs", () => {
-  const reviewKind = "acme/review-requested";
-  const mentionKind = "acme/mention";
-  const endsBoth = buildWorkflowOffer("Handle both", [reviewKind, mentionKind]);
-  const endsReview = buildWorkflowOffer("Review PR", [reviewKind]);
-  const endsNone = buildWorkflowOffer("Fix a failing check", ["acme/checks-failed"]);
+  it("scores fit and ranks workflows by fit, recency, and name without mutating input", () => {
+    const reviewKind = "acme/review-requested";
+    const mentionKind = "acme/mention";
+    const endsBoth = buildWorkflowOffer("Handle both", [reviewKind, mentionKind]);
+    const endsReview = buildWorkflowOffer("Review PR", [reviewKind]);
+    const endsNone = buildWorkflowOffer("Fix a failing check", ["acme/checks-failed"]);
 
-  it.each([
-    ["every open ask", endsBoth, "all"],
-    ["some of the open asks", endsReview, "some"],
-    ["none of the open asks", endsNone, "none"],
-  ] as const)("a workflow that ends %s fits as %s", (_name, offer, fit) => {
-    expect(decideHandOffFit(offer, [reviewKind, mentionKind])).toBe(fit);
-  });
-
-  it("fits every workflow equally on a thing with no asks", () => {
+    expect(decideHandOffFit(endsBoth, [reviewKind, mentionKind])).toBe("all");
+    expect(decideHandOffFit(endsReview, [reviewKind, mentionKind])).toBe("some");
+    expect(decideHandOffFit(endsNone, [reviewKind, mentionKind])).toBe("none");
     expect(decideHandOffFit(endsNone, [])).toBe("all");
-  });
 
-  it("puts the workflows that end every ask first, then some, then none", () => {
-    const ranked = rankHandOffs([endsNone, endsReview, endsBoth], [reviewKind, mentionKind]);
-    expect(ranked.map((offer) => offer.name)).toEqual([
-      "Handle both",
-      "Review PR",
-      "Fix a failing check",
-    ]);
-  });
+    expect(
+      rankHandOffs([endsNone, endsReview, endsBoth], [reviewKind, mentionKind]).map((o) => o.name),
+    ).toEqual(["Handle both", "Review PR", "Fix a failing check"]);
 
-  it("puts the most recently used first among equals, then by name, and never reorders its input", () => {
     const zed = buildWorkflowOffer("Zed", [reviewKind]);
     const alpha = buildWorkflowOffer("Alpha", [reviewKind]);
     const old = {
@@ -183,7 +167,6 @@ describe("decideHandOffFit and rankHandOffs", () => {
       lastHandedAt: "2026-11-09T00:00:00.000Z",
     };
     const input = [zed, alpha, old, recent];
-
     expect(rankHandOffs(input, [reviewKind]).map((offer) => offer.name)).toEqual([
       "Recent",
       "Old",
@@ -191,9 +174,7 @@ describe("decideHandOffFit and rankHandOffs", () => {
       "Zed",
     ]);
     expect(input.map((offer) => offer.name)).toEqual(["Zed", "Alpha", "Old", "Recent"]);
-  });
 
-  it("lets fit outrank how recently a workflow was used", () => {
     const usedLast = { ...endsNone, lastHandedAt: "2026-11-09T00:00:00.000Z" };
     expect(rankHandOffs([usedLast, endsReview], [reviewKind]).map((offer) => offer.name)).toEqual([
       "Review PR",
@@ -203,40 +184,32 @@ describe("decideHandOffFit and rankHandOffs", () => {
 });
 
 describe("describeHandOffAsks", () => {
-  const reviewKind = "acme/review-requested";
-  const mentionKind = "acme/mention";
-  const mei = buildInboxAsk("a1", "Mei");
-  const omar = buildInboxAsk("a2", "Omar", { kind: mentionKind, noun: "mention" });
-  const thing = {
-    asks: [mei, omar],
-    askCount: 2,
-    askKinds: [reviewKind, mentionKind],
-    openKinds: [reviewKind, mentionKind],
-  };
-  const reviewers = (count: number) =>
-    Array.from({ length: count }, (_, index) =>
-      buildInboxAsk(`r${String(index)}`, `P${String(index)}`),
-    );
+  it("names ended and remaining asks, deduplicates, counts overflow, and falls back to open kinds", () => {
+    const reviewKind = "acme/review-requested";
+    const mentionKind = "acme/mention";
+    const mei = buildInboxAsk("a1", "Mei");
+    const omar = buildInboxAsk("a2", "Omar", { kind: mentionKind, noun: "mention" });
+    const thing = {
+      asks: [mei, omar],
+      askCount: 2,
+      askKinds: [reviewKind, mentionKind],
+      openKinds: [reviewKind, mentionKind],
+    };
+    const reviewers = (count: number) =>
+      Array.from({ length: count }, (_, index) =>
+        buildInboxAsk(`r${String(index)}`, `P${String(index)}`),
+      );
 
-  it("names the ask it ends and the ask it leaves with the user", () => {
     expect(describeHandOffAsks({ answers: [reviewKind] }, thing)).toBe(
       "Ends Mei’s review request. Leaves Omar’s mention with you.",
     );
-  });
-
-  it("has no leaves part when it ends every ask", () => {
     expect(describeHandOffAsks({ answers: [reviewKind, mentionKind] }, thing)).toBe(
       "Ends Mei’s review request and Omar’s mention.",
     );
-  });
-
-  it("says it ends none of its asks, and names what stays", () => {
     expect(describeHandOffAsks({ answers: [] }, thing)).toBe(
       "Ends none of its asks. Leaves Mei’s review request and Omar’s mention with you.",
     );
-  });
 
-  it("names an ask no person raised by its noun, and a repeated ask once", () => {
     const system = buildInboxAsk("a3", null, {
       kind: "acme/checks-failed",
       noun: "failing checks",
@@ -252,26 +225,21 @@ describe("describeHandOffAsks", () => {
         },
       ),
     ).toBe("Ends Mei’s review request. Leaves the failing checks with you.");
-  });
 
-  it("counts the asks past the eight it lists on the side their kinds put them", () => {
     const many = {
       asks: reviewers(8),
       askCount: 11,
       askKinds: [reviewKind],
       openKinds: [reviewKind],
     };
-
     expect(describeHandOffAsks({ answers: [reviewKind] }, many)).toMatch(
       /^Ends P0’s review request, .*, P7’s review request and 3 more\.$/,
     );
     expect(describeHandOffAsks({ answers: [] }, many)).toMatch(
       /^Ends none of its asks\. Leaves P0’s review request, .*, P7’s review request and 3 more with you\.$/,
     );
-  });
 
-  it("says more asks are not named when the workflow ends only some of the kinds", () => {
-    const line = describeHandOffAsks(
+    const partialOverflow = describeHandOffAsks(
       { answers: [reviewKind] },
       {
         asks: reviewers(8),
@@ -280,10 +248,8 @@ describe("describeHandOffAsks", () => {
         openKinds: [reviewKind, mentionKind],
       },
     );
-    expect(line.endsWith("2 more asks are not named.")).toBe(true);
-  });
+    expect(partialOverflow.endsWith("2 more asks are not named.")).toBe(true);
 
-  it("falls back to the open kinds for a thing that asks nothing", () => {
     expect(
       describeHandOffAsks(
         { answers: [reviewKind] },
@@ -294,30 +260,28 @@ describe("describeHandOffAsks", () => {
 });
 
 describe("listAvailableHandOffs and findHandOffs", () => {
-  const reviewKind = "acme/review-requested";
-  const thing = {
-    asks: [buildInboxAsk("a1", "Mei")],
-    askCount: 1,
-    askKinds: [reviewKind],
-    openKinds: [reviewKind],
-  };
-  const choices = listAvailableHandOffs(
-    partitionOffers([
-      buildWorkflowOffer("Split the pull request", []),
-      buildWorkflowOffer("Security review", [reviewKind]),
-      sameRepoOnly,
-    ]),
-    thing,
-  );
+  it("lists ranked available workflows and filters by name or ended-ask text without splitting names", () => {
+    const reviewKind = "acme/review-requested";
+    const thing = {
+      asks: [buildInboxAsk("a1", "Mei")],
+      askCount: 1,
+      askKinds: [reviewKind],
+      openKinds: [reviewKind],
+    };
+    const choices = listAvailableHandOffs(
+      partitionOffers([
+        buildWorkflowOffer("Split the pull request", []),
+        buildWorkflowOffer("Security review", [reviewKind]),
+        sameRepoOnly,
+      ]),
+      thing,
+    );
 
-  it("ranks the available workflows and writes each one's line", () => {
     expect(choices.map(({ offer, line }) => [offer.name, line])).toEqual([
       ["Security review", "Ends Mei’s review request."],
       ["Split the pull request", "Ends none of its asks. Leaves Mei’s review request with you."],
     ]);
-  });
 
-  it("finds a workflow by its name or by what it does, ignoring case", () => {
     expect(findHandOffs(choices, " SEC ").map(({ offer }) => offer.name)).toEqual([
       "Security review",
     ]);
@@ -328,9 +292,7 @@ describe("listAvailableHandOffs and findHandOffs", () => {
     expect(findHandOffs(choices, "leaves")).toEqual([]);
     expect(findHandOffs(choices, "")).toBe(choices);
     expect(findHandOffs(choices, "nothing like it")).toEqual([]);
-  });
 
-  it("does not split the English of a line: an asker named Leaves is still found", () => {
     const odd = listAvailableHandOffs(
       partitionOffers([buildWorkflowOffer("Security review", [reviewKind])]),
       { ...thing, asks: [buildInboxAsk("a1", "Leaves Smith")] },

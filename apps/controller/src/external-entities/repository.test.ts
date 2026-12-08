@@ -302,33 +302,26 @@ const linkTaskToRef = (ref: string, minutes: number, stage: "planned" | "done" =
   });
 
 describe("reconcile: first sight and several Connections", () => {
-  it("stores a thing seen for the first time as a row, with its first arrival number", async () => {
-    const { changes, inbox, counts } = await run(({ reconcile }) =>
+  it("stores first sight with arrival, keeps across multiple Connections, ignores incomplete drops, and records loops as conflicts", async () => {
+    const firstSight = await run(({ reconcile }) =>
       Effect.gen(function* () {
         const changes = yield* reconcile(ACCOUNT_A, [ticket("t1")], { minutes: 5 });
-        return {
-          changes,
-          inbox: yield* readInbox(6),
-          counts: yield* countInbox(6),
-        };
+        return { changes, inbox: yield* readInbox(6), counts: yield* countInbox(6) };
       }),
     );
-    expect(changes.changedRefs).toEqual([ticketRef("t1")]);
-    expect(inbox.things).toHaveLength(1);
-    expect(inbox.things[0]).toMatchObject({
+    expect(firstSight.changes.changedRefs).toEqual([ticketRef("t1")]);
+    expect(firstSight.inbox.things).toHaveLength(1);
+    expect(firstSight.inbox.things[0]).toMatchObject({
       ref: ticketRef("t1"),
       access: "ok",
       stale: false,
       askCount: 0,
     });
-    expect(inbox.things[0]!.waitingSince).toBeUndefined();
-    expect(counts.savedQueries.find((query) => query.id === "everything")!.count).toBe(1);
-    // Nothing asks, so the thing is not among the ones someone waits on.
-    expect(counts.savedQueries.find((query) => query.id === "waits")!.count).toBe(0);
-  });
+    expect(firstSight.inbox.things[0]!.waitingSince).toBeUndefined();
+    expect(firstSight.counts.savedQueries.find((q) => q.id === "everything")!.count).toBe(1);
+    expect(firstSight.counts.savedQueries.find((q) => q.id === "waits")!.count).toBe(0);
 
-  it("keeps a thing listed while another Connection still lists it, and off the Inbox once none does", async () => {
-    const steps = await run(({ repository, reconcile }) =>
+    const multiConn = await run(({ repository, reconcile }) =>
       Effect.gen(function* () {
         yield* reconcile(ACCOUNT_A, [ticket("t1", { concerns: ["assigned"] })], { minutes: 1 });
         yield* reconcile(ACCOUNT_B, [ticket("t1", { concerns: ["review-requested"] })], {
@@ -343,42 +336,35 @@ describe("reconcile: first sight and several Connections", () => {
         return { both, onlyB, none, standings };
       }),
     );
-    expect(steps.both.things[0]!.accounts.slice().sort()).toEqual([ACCOUNT_A, ACCOUNT_B]);
-    // A can still read the thing, so it still observes it; its concern is gone but the thing stays.
-    expect(steps.onlyB.things[0]!.accounts).toContain(ACCOUNT_B);
-    expect(steps.none.things).toEqual([]);
-    // The row stays: an empty scan empties concerns and removes nothing.
-    expect(steps.standings.get(ticketRef("t1"))).toEqual({ standing: "known", taskId: undefined });
-  });
+    expect(multiConn.both.things[0]!.accounts.slice().sort()).toEqual([ACCOUNT_A, ACCOUNT_B]);
+    expect(multiConn.onlyB.things[0]!.accounts).toContain(ACCOUNT_B);
+    expect(multiConn.none.things).toEqual([]);
+    expect(multiConn.standings.get(ticketRef("t1"))).toEqual({
+      standing: "known",
+      taskId: undefined,
+    });
 
-  it("removes nothing on an incomplete read", async () => {
-    const afterPartial = await run(({ reconcile }) =>
+    const partialAndLoop = await run(({ reconcile }) =>
       Effect.gen(function* () {
         yield* reconcile(ACCOUNT_A, [ticket("t1"), ticket("t2")], { minutes: 1 });
         yield* reconcile(ACCOUNT_A, [ticket("t1")], { minutes: 2, complete: false });
-        return yield* readInbox(3);
-      }),
-    );
-    expect(thingRefs(afterPartial)).toEqual([ticketRef("t1"), ticketRef("t2")]);
-  });
-
-  it("records a loop as a conflict and applies the rest", async () => {
-    const steps = await run(({ reconcile }) =>
-      Effect.gen(function* () {
-        const changes = yield* reconcile(
+        const afterPartial = yield* readInbox(3);
+        const loopChanges = yield* reconcile(
           ACCOUNT_A,
           [
             epic("a", { relations: { complete: true, partOf: [epicRef("b")], linked: [] } }),
             epic("b", { relations: { complete: true, partOf: [epicRef("a")], linked: [] } }),
           ],
-          { minutes: 1, kind: EPIC_KIND },
+          { minutes: 4, kind: EPIC_KIND },
         );
-        return { changes, inbox: yield* readInbox(2) };
+        return { afterPartial, loopChanges, inbox: yield* readInbox(5) };
       }),
     );
-    expect(steps.changes.conflicts).toHaveLength(1);
-    expect(steps.changes.changedRefs).toEqual([epicRef("a"), epicRef("b")]);
-    expect(thingRefs(steps.inbox)).toEqual([epicRef("a"), epicRef("b")]);
+    expect(thingRefs(partialAndLoop.afterPartial)).toEqual([ticketRef("t1"), ticketRef("t2")]);
+    expect(partialAndLoop.loopChanges.conflicts).toHaveLength(1);
+    expect(partialAndLoop.loopChanges.changedRefs).toEqual([epicRef("a"), epicRef("b")]);
+    expect(thingRefs(partialAndLoop.inbox)).toContain(epicRef("a"));
+    expect(thingRefs(partialAndLoop.inbox)).toContain(epicRef("b"));
   });
 });
 
@@ -428,84 +414,50 @@ describe("reconcile: relations of one inventory", () => {
 });
 
 describe("reconcile: which Connection wins the shared fields", () => {
-  /** Reports a ticket from account A at minute 5 as the presenter, then lets `report` try to change it. */
-  const titleAfter = (
-    report: (
-      context: Parameters<Parameters<typeof run>[0]>[0],
-    ) => Effect.Effect<unknown, unknown, SqlClient.SqlClient>,
-  ) =>
-    run((context) =>
-      Effect.gen(function* () {
-        yield* context.reconcile(
-          ACCOUNT_A,
-          [ticket("t1", { title: "First", sourceUpdatedAt: at(5) })],
-          { minutes: 6 },
-        );
-        yield* report(context);
-        const inbox = yield* readInbox(30);
-        return inbox.things[0]!.title;
-      }),
-    );
-
-  it.each([
-    {
-      name: "an older observation from another Connection",
-      account: ACCOUNT_B,
-      time: 4,
-      revision: undefined,
-      expected: "First",
-    },
-    {
-      name: "a newer observation from another Connection",
-      account: ACCOUNT_B,
-      time: 6,
-      revision: undefined,
-      expected: "Second",
-    },
-    {
-      name: "an equal time from the Connection that wrote last",
-      account: ACCOUNT_A,
-      time: 5,
-      revision: undefined,
-      expected: "Second",
-    },
-    {
-      name: "an equal time from another Connection while the writer is healthy",
-      account: ACCOUNT_B,
-      time: 5,
-      revision: undefined,
-      expected: "First",
-    },
-  ])("$name gives the title $expected", async ({ account, time, expected }) => {
-    const title = await titleAfter(({ reconcile }) =>
-      reconcile(account, [ticket("t1", { title: "Second", sourceUpdatedAt: at(time) })], {
-        minutes: 10,
-      }),
-    );
-    expect(title).toBe(expected);
-  });
-
-  it.each([
-    { name: "an equal time and the same revision", time: 5, revision: "r1", expected: "First" },
-    { name: "an equal time and a new revision", time: 5, revision: "r2", expected: "Second" },
-    { name: "a newer time and the same revision", time: 6, revision: "r1", expected: "Second" },
-  ])(
-    "a revision from the writer: $name gives the title $expected",
-    async ({ time, revision, expected }) => {
-      const title = await run((context) =>
+  it("resolves shared-field ownership by timestamp, revision, and writer health/access takeover", async () => {
+    const timeCases = [
+      { name: "older from other", account: ACCOUNT_B, time: 4, expected: "First" },
+      { name: "newer from other", account: ACCOUNT_B, time: 6, expected: "Second" },
+      { name: "equal from writer", account: ACCOUNT_A, time: 5, expected: "Second" },
+      { name: "equal from other while healthy", account: ACCOUNT_B, time: 5, expected: "First" },
+    ] as const;
+    for (const c of timeCases) {
+      const title = await run(({ reconcile }) =>
         Effect.gen(function* () {
-          yield* context.reconcile(
+          yield* reconcile(ACCOUNT_A, [ticket("t1", { title: "First", sourceUpdatedAt: at(5) })], {
+            minutes: 6,
+          });
+          yield* reconcile(
+            c.account,
+            [ticket("t1", { title: "Second", sourceUpdatedAt: at(c.time) })],
+            { minutes: 10 },
+          );
+          return (yield* readInbox(30)).things[0]!.title;
+        }),
+      );
+      expect(title, c.name).toBe(c.expected);
+    }
+
+    const revCases = [
+      { name: "equal time, same rev", time: 5, revision: "r1", expected: "First" },
+      { name: "equal time, new rev", time: 5, revision: "r2", expected: "Second" },
+      { name: "newer time, same rev", time: 6, revision: "r1", expected: "Second" },
+    ] as const;
+    for (const c of revCases) {
+      const title = await run(({ reconcile }) =>
+        Effect.gen(function* () {
+          yield* reconcile(
             ACCOUNT_A,
             [ticket("t1", { title: "First", sourceUpdatedAt: at(5), sourceRevision: "r1" })],
             { minutes: 6 },
           );
-          yield* context.reconcile(
+          yield* reconcile(
             ACCOUNT_A,
             [
               ticket("t1", {
                 title: "Second",
-                sourceUpdatedAt: at(time),
-                sourceRevision: revision,
+                sourceUpdatedAt: at(c.time),
+                sourceRevision: c.revision,
               }),
             ],
             { minutes: 10 },
@@ -513,54 +465,53 @@ describe("reconcile: which Connection wins the shared fields", () => {
           return (yield* readInbox(30)).things[0]!.title;
         }),
       );
-      expect(title).toBe(expected);
-    },
-  );
+      expect(title, c.name).toBe(c.expected);
+    }
 
-  it.each([
-    {
-      name: "the writer's Connection was deleted",
-      breakWriter: (sql: SqlClient.SqlClient) =>
-        sql`DELETE FROM connections WHERE id = ${uuidFromString(ACCOUNT_A)}`,
-      reporter: ACCOUNT_B,
-      active: [PLUGIN, COPY_PLUGIN],
-    },
-    {
-      name: "the writer's Connection was disabled",
-      breakWriter: (sql: SqlClient.SqlClient) =>
-        sql`UPDATE connections SET status = 'disabled' WHERE id = ${uuidFromString(ACCOUNT_A)}`,
-      reporter: ACCOUNT_B,
-      active: [PLUGIN, COPY_PLUGIN],
-    },
-    {
-      name: "the writer's plugin is not active",
-      breakWriter: () => Effect.void,
-      reporter: COPY_ACCOUNT,
-      active: [COPY_PLUGIN],
-    },
-  ])("another Connection takes over when $name", async ({ breakWriter, reporter, active }) => {
-    const title = await run(({ repository, reconcile, sql }) =>
-      Effect.gen(function* () {
-        yield* reconcile(ACCOUNT_A, [ticket("t1", { title: "First", sourceUpdatedAt: at(5) })], {
-          minutes: 6,
-        });
-        yield* breakWriter(sql);
-        yield* repository.reconcile({
-          connectionId: reporter,
-          kind: TICKET_KIND,
-          complete: true,
-          observed: [ticket("t1", { title: "Second", sourceUpdatedAt: at(5) })],
-          actor: `plugin:${PLUGIN}`,
-          environment: environment(10, active),
-        });
-        return (yield* readInbox(30)).things[0]!.title;
-      }),
-    );
-    expect(title).toBe("Second");
-  });
+    const takeoverCases = [
+      {
+        name: "writer deleted",
+        breakWriter: (sql: SqlClient.SqlClient) =>
+          sql`DELETE FROM connections WHERE id = ${uuidFromString(ACCOUNT_A)}`,
+        reporter: ACCOUNT_B,
+        active: [PLUGIN, COPY_PLUGIN],
+      },
+      {
+        name: "writer disabled",
+        breakWriter: (sql: SqlClient.SqlClient) =>
+          sql`UPDATE connections SET status = 'disabled' WHERE id = ${uuidFromString(ACCOUNT_A)}`,
+        reporter: ACCOUNT_B,
+        active: [PLUGIN, COPY_PLUGIN],
+      },
+      {
+        name: "writer plugin inactive",
+        breakWriter: () => Effect.void,
+        reporter: COPY_ACCOUNT,
+        active: [COPY_PLUGIN],
+      },
+    ] as const;
+    for (const c of takeoverCases) {
+      const title = await run(({ repository, reconcile, sql }) =>
+        Effect.gen(function* () {
+          yield* reconcile(ACCOUNT_A, [ticket("t1", { title: "First", sourceUpdatedAt: at(5) })], {
+            minutes: 6,
+          });
+          yield* c.breakWriter(sql);
+          yield* repository.reconcile({
+            connectionId: c.reporter,
+            kind: TICKET_KIND,
+            complete: true,
+            observed: [ticket("t1", { title: "Second", sourceUpdatedAt: at(5) })],
+            actor: `plugin:${PLUGIN}`,
+            environment: environment(10, [...c.active]),
+          });
+          return (yield* readInbox(30)).things[0]!.title;
+        }),
+      );
+      expect(title, c.name).toBe("Second");
+    }
 
-  it("another Connection takes over when the writer lost access to the thing", async () => {
-    const title = await run(({ repository, reconcile }) =>
+    const lostAccessTitle = await run(({ repository, reconcile }) =>
       Effect.gen(function* () {
         yield* reconcile(ACCOUNT_A, [ticket("t1", { title: "First", sourceUpdatedAt: at(5) })], {
           minutes: 6,
@@ -577,70 +528,59 @@ describe("reconcile: which Connection wins the shared fields", () => {
         return (yield* readInbox(30)).things[0]!.title;
       }),
     );
-    expect(title).toBe("Second");
+    expect(lostAccessTitle, "writer lost access").toBe("Second");
   });
 });
 
 describe("reconcile: writing only what changed", () => {
-  it("writes nothing but the scan row when the same inventory comes again", async () => {
+  it("skips writes on identical inventory, updates card and reports changed refs and affected Tasks on change", async () => {
     const outcome = await run(({ reconcile, sql }) =>
       Effect.gen(function* () {
-        const observed = [ticket("t1"), ticket("t2", { concerns: ["opened"], ownedByYou: true })];
+        const observed = [
+          ticket("t1", { sourceUpdatedAt: at(1) }),
+          ticket("t2", { concerns: ["opened"], ownedByYou: true }),
+        ];
         yield* reconcile(ACCOUNT_A, observed, { minutes: 1 });
+        const task = yield* linkTaskToRef(ticketRef("t1"), 2);
         const before = yield* snapshotRows(sql);
         const scanBefore = yield* sql`SELECT last_complete_at FROM external_entity_scans`;
-        const changes = yield* reconcile(ACCOUNT_A, observed, { minutes: 9 });
+        const repeat = yield* reconcile(ACCOUNT_A, observed, { minutes: 9 });
+        const afterRepeat = yield* snapshotRows(sql);
+        const scanAfter = yield* sql`SELECT last_complete_at FROM external_entity_scans`;
+
+        const changed = yield* reconcile(
+          ACCOUNT_A,
+          [
+            ticket("t1", { title: "Renamed", sourceUpdatedAt: at(10) }),
+            ticket("t2", { concerns: ["opened"], ownedByYou: true }),
+          ],
+          { minutes: 11 },
+        );
         return {
-          changes,
+          task,
           before,
-          after: yield* snapshotRows(sql),
+          afterRepeat,
+          repeat,
           scanBefore,
-          scanAfter: yield* sql`SELECT last_complete_at FROM external_entity_scans`,
+          scanAfter,
+          changed,
+          inbox: yield* readInbox(12),
         };
       }),
     );
-    expect(outcome.after).toEqual(outcome.before);
-    expect(outcome.changes.changedRefs).toEqual([]);
-    expect(outcome.changes.affectedTaskIds).toEqual([]);
+    expect(outcome.afterRepeat).toEqual(outcome.before);
+    expect(outcome.repeat.changedRefs).toEqual([]);
+    expect(outcome.repeat.affectedTaskIds).toEqual([]);
     expect(outcome.scanBefore).toEqual([{ last_complete_at: at(1) }]);
     expect(outcome.scanAfter).toEqual([{ last_complete_at: at(9) }]);
-  });
-
-  it("changes what a card shows when its facts change, and reports the ref", async () => {
-    const outcome = await run(({ reconcile }) =>
-      Effect.gen(function* () {
-        yield* reconcile(ACCOUNT_A, [ticket("t1", { sourceUpdatedAt: at(1) })], { minutes: 1 });
-        const changes = yield* reconcile(
-          ACCOUNT_A,
-          [ticket("t1", { title: "Renamed", sourceUpdatedAt: at(2) })],
-          { minutes: 3 },
-        );
-        return { changes, inbox: yield* readInbox(4) };
-      }),
-    );
-    expect(outcome.changes.changedRefs).toEqual([ticketRef("t1")]);
-    expect(outcome.inbox.things[0]!.title).toBe("Renamed");
-  });
-
-  it("reports the Tasks that link a changed ref", async () => {
-    const outcome = await run(({ reconcile }) =>
-      Effect.gen(function* () {
-        yield* reconcile(ACCOUNT_A, [ticket("t1", { sourceUpdatedAt: at(1) })], { minutes: 1 });
-        const task = yield* linkTaskToRef(ticketRef("t1"), 2);
-        const changes = yield* reconcile(
-          ACCOUNT_A,
-          [ticket("t1", { title: "Renamed", sourceUpdatedAt: at(3) })],
-          { minutes: 4 },
-        );
-        return { task, changes };
-      }),
-    );
-    expect(outcome.changes.affectedTaskIds).toEqual([outcome.task.id]);
+    expect(outcome.changed.changedRefs).toEqual([ticketRef("t1")]);
+    expect(outcome.changed.affectedTaskIds).toEqual([outcome.task.id]);
+    expect(outcome.inbox.things.find((t) => t.ref === ticketRef("t1"))!.title).toBe("Renamed");
   });
 });
 
 describe("access and Connections that go away", () => {
-  it("shows ok while any account reads the thing, then deleted over inaccessible", async () => {
+  it("tracks access precedence (ok > deleted > inaccessible), staleness on disable/delete, and observedAt across failed/successful refreshes", async () => {
     const accesses = await run(({ repository, reconcile, sql }) =>
       Effect.gen(function* () {
         yield* reconcile(ACCOUNT_A, [ticket("t1")], { minutes: 1 });
@@ -674,17 +614,67 @@ describe("access and Connections that go away", () => {
     expect(accesses.bothRefused).toBe("inaccessible");
     expect(accesses.oneDeleted).toBe("deleted");
     expect(accesses.second.changedRefs).toEqual([ticketRef("t1")]);
-  });
 
-  it("keeps the last known facts of a card that lost access, and marks it stale when nothing can poll", async () => {
-    const card = await run(({ reconcile, sql }) =>
+    const disabledAndDeleted = await run(({ repository, reconcile, sql }) =>
       Effect.gen(function* () {
         yield* reconcile(ACCOUNT_A, [ticket("t1", { title: "Known" })], { minutes: 1 });
         yield* sql`UPDATE connections SET status = 'disabled' WHERE id = ${uuidFromString(ACCOUNT_A)}`;
-        return (yield* readInbox(2)).things[0]!;
+        const staleCard = (yield* readInbox(2)).things[0]!;
+        yield* sql`DELETE FROM connections WHERE id = ${uuidFromString(ACCOUNT_A)}`;
+        return {
+          staleCard,
+          inbox: yield* readInbox(3),
+          standings: yield* repository.readStandings([ticketRef("t1")]),
+          presenters: yield* sql`SELECT presented_by FROM external_entities`,
+          observations: yield* countRows(sql, "external_entity_observations"),
+        };
       }),
     );
-    expect(card).toMatchObject({ title: "Known", access: "ok", stale: true });
+    expect(disabledAndDeleted.staleCard).toMatchObject({
+      title: "Known",
+      access: "ok",
+      stale: true,
+    });
+    expect(disabledAndDeleted.inbox.things).toEqual([]);
+    expect(disabledAndDeleted.standings.has(ticketRef("t1"))).toBe(true);
+    expect(disabledAndDeleted.presenters).toEqual([{ presented_by: null }]);
+    expect(disabledAndDeleted.observations).toBe(0);
+
+    const times = await run(({ repository, reconcile }) =>
+      Effect.gen(function* () {
+        yield* reconcile(ACCOUNT_A, [ticket("t1")], { minutes: 1 });
+        yield* linkTaskToRef(ticketRef("t1"), 2);
+        yield* reconcile(ACCOUNT_A, [], { minutes: 5 });
+        const observedAt = (minutes: number) =>
+          Effect.map(readInbox(minutes), (inbox) => inbox.things[0]!.observedAt);
+        const wanted = yield* repository.listWanted({
+          connectionId: ACCOUNT_A,
+          refPrefix: TICKET_PREFIX,
+          includesSignalRefs: true,
+          limit: 50,
+          now: at(6),
+        });
+        const beforeRead = yield* observedAt(7);
+        yield* reconcile(ACCOUNT_A, [], { minutes: 8 });
+        yield* repository.reportMissing({
+          connectionId: ACCOUNT_A,
+          ref: ticketRef("t1"),
+          reason: "inaccessible",
+          environment: environment(9),
+        });
+        const afterFailure = yield* observedAt(10);
+        yield* repository.refresh({
+          connectionId: ACCOUNT_A,
+          observed: [ticket("t1", { concerns: [] })],
+          environment: environment(12),
+        });
+        return { wanted, beforeRead, afterFailure, afterRefresh: yield* observedAt(13) };
+      }),
+    );
+    expect(times.wanted).toEqual([ticketRef("t1")]);
+    expect(times.beforeRead).toBe(at(1));
+    expect(times.afterFailure).toBe(at(1));
+    expect(times.afterRefresh).toBe(at(12));
   });
 
   it("announces a card that turns stale or recovers while another account still reads it", async () => {
@@ -698,7 +688,6 @@ describe("access and Connections that go away", () => {
           { minutes: 3 },
         );
         const task = yield* linkTaskToRef(ticketRef("t1"), 4);
-        // Only A can poll. B still holds a good read, so the access stays ok.
         yield* sql`UPDATE connections SET status = 'disabled' WHERE id = ${uuidFromString(ACCOUNT_B)}`;
         const epicCard = (minutes: number) =>
           Effect.map(readInbox(minutes), (inbox) =>
@@ -741,77 +730,16 @@ describe("access and Connections that go away", () => {
     );
     expect(outcome.staleCard).toMatchObject({ access: "ok", stale: true });
     expect(outcome.lost.changedRefs).toEqual([epicRef("e1")]);
-    // The Task of the ticket below the epic hears about it too.
     expect(outcome.lost.affectedTaskIds).toEqual([outcome.task.id]);
     expect(outcome.repeated.changedRefs).toEqual([]);
     expect(outcome.freshCard).toMatchObject({ access: "ok", stale: false });
     expect(outcome.recovered.changedRefs).toEqual([epicRef("e1")]);
     expect(outcome.recovered.affectedTaskIds).toEqual([outcome.task.id]);
-    // Only the time of the read moved.
     expect(outcome.again.changedRefs).toEqual([]);
-  });
-
-  it("keeps the entity when its only Connection is deleted, with nobody presenting it", async () => {
-    const outcome = await run(({ repository, reconcile, sql }) =>
-      Effect.gen(function* () {
-        yield* reconcile(ACCOUNT_A, [ticket("t1")], { minutes: 1 });
-        yield* sql`DELETE FROM connections WHERE id = ${uuidFromString(ACCOUNT_A)}`;
-        return {
-          inbox: yield* readInbox(2),
-          standings: yield* repository.readStandings([ticketRef("t1")]),
-          presenters: yield* sql`SELECT presented_by FROM external_entities`,
-          observations: yield* countRows(sql, "external_entity_observations"),
-        };
-      }),
-    );
-    expect(outcome.inbox.things).toEqual([]);
-    expect(outcome.standings.has(ticketRef("t1"))).toBe(true);
-    expect(outcome.presenters).toEqual([{ presented_by: null }]);
-    expect(outcome.observations).toBe(0);
-  });
-
-  it("shows how old the facts are only through observedAt: a failed refresh leaves it where it was", async () => {
-    const times = await run(({ repository, reconcile }) =>
-      Effect.gen(function* () {
-        yield* reconcile(ACCOUNT_A, [ticket("t1")], { minutes: 1 });
-        yield* linkTaskToRef(ticketRef("t1"), 2);
-        // The inventory no longer lists it, but its Task keeps it on the Inbox and wanted.
-        yield* reconcile(ACCOUNT_A, [], { minutes: 5 });
-        const observedAt = (minutes: number) =>
-          Effect.map(readInbox(minutes), (inbox) => inbox.things[0]!.observedAt);
-        const wanted = yield* repository.listWanted({
-          connectionId: ACCOUNT_A,
-          refPrefix: TICKET_PREFIX,
-          includesSignalRefs: true,
-          limit: 50,
-          now: at(6),
-        });
-        const beforeRead = yield* observedAt(7);
-        yield* reconcile(ACCOUNT_A, [], { minutes: 8 });
-        yield* repository.reportMissing({
-          connectionId: ACCOUNT_A,
-          ref: ticketRef("t1"),
-          reason: "inaccessible",
-          environment: environment(9),
-        });
-        const afterFailure = yield* observedAt(10);
-        yield* repository.refresh({
-          connectionId: ACCOUNT_A,
-          observed: [ticket("t1", { concerns: [] })],
-          environment: environment(12),
-        });
-        return { wanted, beforeRead, afterFailure, afterRefresh: yield* observedAt(13) };
-      }),
-    );
-    expect(times.wanted).toEqual([ticketRef("t1")]);
-    expect(times.beforeRead).toBe(at(1));
-    expect(times.afterFailure).toBe(at(1));
-    expect(times.afterRefresh).toBe(at(12));
   });
 });
 
 describe("observedAt with retained things and listed refs", () => {
-  /** Reconciles as a two-step plugin does: what it read, what it retains, and what it lists. */
   const reconcileRetaining = (
     repository: Repository,
     input: {
@@ -833,16 +761,14 @@ describe("observedAt with retained things and listed refs", () => {
       environment: environment(input.minutes),
     });
 
-  /** Reads the observedAt of each thing on the Inbox, by ref. */
   const readObservedAt = (minutes: number) =>
     Effect.map(
       readInbox(minutes),
       (inbox) => new Map(inbox.things.map((thing) => [thing.ref, thing.observedAt])),
     );
 
-  it.each([true, false])(
-    "dates a thing read now by the read, and leaves a retained one where it was (complete: %s)",
-    async (complete) => {
+  it("dates newly read things, leaves retained/inaccessible/re-listed things at their read time, and unlists omitted refs", async () => {
+    for (const complete of [true, false]) {
       const times = await run(({ repository, reconcile }) =>
         Effect.gen(function* () {
           yield* reconcile(ACCOUNT_A, [ticket("t1"), ticket("t2")], { minutes: 1 });
@@ -855,14 +781,11 @@ describe("observedAt with retained things and listed refs", () => {
           return yield* readObservedAt(11);
         }),
       );
+      expect(times.get(ticketRef("t1")), `complete=${complete} retained`).toBe(at(1));
+      expect(times.get(ticketRef("t2")), `complete=${complete} observed`).toBe(at(10));
+    }
 
-      expect(times.get(ticketRef("t1"))).toBe(at(1));
-      expect(times.get(ticketRef("t2"))).toBe(at(10));
-    },
-  );
-
-  it("never dates a retained thing the Connection could not read", async () => {
-    const times = await run(({ repository, reconcile }) =>
+    const inaccessibleRetained = await run(({ repository, reconcile }) =>
       Effect.gen(function* () {
         yield* reconcile(ACCOUNT_A, [ticket("t1"), ticket("t2")], { minutes: 1 });
         yield* repository.reportMissing({
@@ -880,17 +803,12 @@ describe("observedAt with retained things and listed refs", () => {
         return yield* readObservedAt(21);
       }),
     );
+    expect(inaccessibleRetained.get(ticketRef("t1"))).toBe(at(1));
 
-    expect(times.get(ticketRef("t1"))).toBe(at(1));
-  });
-
-  it("never dates a retained thing listed again by a scan of other things", async () => {
-    const times = await run(({ repository, reconcile }) =>
+    const relisted = await run(({ repository, reconcile }) =>
       Effect.gen(function* () {
-        // t1 is read at minute 5, then a complete scan at minute 10 leaves it out.
         yield* reconcile(ACCOUNT_A, [ticket("t1")], { minutes: 5, complete: false });
         yield* reconcile(ACCOUNT_A, [ticket("t2")], { minutes: 10 });
-        // It comes back unchanged, so the plugin retains it.
         yield* reconcileRetaining(repository, {
           minutes: 20,
           complete: true,
@@ -900,13 +818,10 @@ describe("observedAt with retained things and listed refs", () => {
         return yield* readObservedAt(21);
       }),
     );
+    expect(relisted.get(ticketRef("t1"))).toBe(at(5));
+    expect(relisted.get(ticketRef("t2"))).toBe(at(10));
 
-    expect(times.get(ticketRef("t1"))).toBe(at(5));
-    expect(times.get(ticketRef("t2"))).toBe(at(10));
-  });
-
-  it("keeps the time of the scan that read a thing once the Connection can no longer read it", async () => {
-    const times = await run(({ repository, reconcile }) =>
+    const lostAfterScan = await run(({ repository, reconcile }) =>
       Effect.gen(function* () {
         yield* reconcile(ACCOUNT_A, [ticket("t1")], { minutes: 5, complete: false });
         yield* reconcile(ACCOUNT_A, [ticket("t1")], { minutes: 10 });
@@ -926,13 +841,40 @@ describe("observedAt with retained things and listed refs", () => {
         return { afterMissing, afterRetained: yield* readObservedAt(21) };
       }),
     );
+    expect(lostAfterScan.afterMissing.get(ticketRef("t1"))).toBe(at(10));
+    expect(lostAfterScan.afterRetained.get(ticketRef("t1"))).toBe(at(10));
 
-    expect(times.afterMissing.get(ticketRef("t1"))).toBe(at(10));
-    expect(times.afterRetained.get(ticketRef("t1"))).toBe(at(10));
+    const unlisted = await run(({ repository, reconcile, sql }) =>
+      Effect.gen(function* () {
+        yield* reconcile(ACCOUNT_A, [ticket("t1"), ticket("t2"), ticket("t3")], { minutes: 1 });
+        yield* reconcileRetaining(repository, {
+          minutes: 10,
+          complete: false,
+          observed: [],
+          retained: [ticketRef("t1")],
+          listedRefs: [ticketRef("t1"), ticketRef("t2")],
+        });
+        return {
+          observations: yield* sql<{
+            readonly ref: string;
+            readonly listed: number;
+            readonly concerns: string;
+          }>`SELECT ref, listed, concerns FROM external_entity_observations ORDER BY ref`,
+          scans: yield* sql<{ readonly last_complete_at: string }>`
+            SELECT last_complete_at FROM external_entity_scans`,
+        };
+      }),
+    );
+    expect(unlisted.observations).toEqual([
+      { ref: ticketRef("t1"), listed: 1, concerns: JSON.stringify(["assigned"]) },
+      { ref: ticketRef("t2"), listed: 1, concerns: JSON.stringify(["assigned"]) },
+      { ref: ticketRef("t3"), listed: 0, concerns: "[]" },
+    ]);
+    expect(unlisted.scans).toEqual([]);
   });
 
-  it("never takes texts or relations from a read older than the stored facts", async () => {
-    const claims = await run(({ repository, reconcile, sql }) =>
+  it("rejects relations from an older read, but accepts relations from a partial read with no source time", async () => {
+    const olderClaims = await run(({ repository, reconcile, sql }) =>
       Effect.gen(function* () {
         yield* reconcile(
           ACCOUNT_A,
@@ -944,7 +886,6 @@ describe("observedAt with retained things and listed refs", () => {
           ],
           { minutes: 10 },
         );
-        // A lagging read from before, which still names a parent the thing has left.
         yield* repository.refresh({
           connectionId: ACCOUNT_A,
           observed: [
@@ -958,12 +899,9 @@ describe("observedAt with retained things and listed refs", () => {
         return yield* sql`SELECT * FROM external_entity_relation_claims`;
       }),
     );
+    expect(olderClaims).toEqual([]);
 
-    expect(claims).toEqual([]);
-  });
-
-  it("takes the relations of a partial read with no source time, though its facts lose", async () => {
-    const claims = await run(({ repository, reconcile, sql }) =>
+    const partialClaims = await run(({ repository, reconcile, sql }) =>
       Effect.gen(function* () {
         yield* reconcile(ACCOUNT_A, [ticket("t1")], { minutes: 10 });
         const partial: ObservedEntity = {
@@ -986,41 +924,7 @@ describe("observedAt with retained things and listed refs", () => {
           SELECT to_ref FROM external_entity_relation_claims`;
       }),
     );
-
-    expect(claims.map(({ to_ref }) => to_ref)).toEqual([epicRef("e1")]);
-  });
-
-  it("unlists, with an incomplete call, what is in none of the observed, retained and listed refs", async () => {
-    const rows = await run(({ repository, reconcile, sql }) =>
-      Effect.gen(function* () {
-        yield* reconcile(ACCOUNT_A, [ticket("t1"), ticket("t2"), ticket("t3")], { minutes: 1 });
-        yield* reconcileRetaining(repository, {
-          minutes: 10,
-          complete: false,
-          observed: [],
-          retained: [ticketRef("t1")],
-          listedRefs: [ticketRef("t1"), ticketRef("t2")],
-        });
-        return {
-          observations: yield* sql<{
-            readonly ref: string;
-            readonly listed: number;
-            readonly concerns: string;
-          }>`
-            SELECT ref, listed, concerns FROM external_entity_observations ORDER BY ref`,
-          scans: yield* sql<{ readonly last_complete_at: string }>`
-            SELECT last_complete_at FROM external_entity_scans`,
-        };
-      }),
-    );
-
-    expect(rows.observations).toEqual([
-      { ref: ticketRef("t1"), listed: 1, concerns: JSON.stringify(["assigned"]) },
-      { ref: ticketRef("t2"), listed: 1, concerns: JSON.stringify(["assigned"]) },
-      { ref: ticketRef("t3"), listed: 0, concerns: "[]" },
-    ]);
-    // The call that retained t1 retired the scan of the first, complete call.
-    expect(rows.scans).toEqual([]);
+    expect(partialClaims.map(({ to_ref }) => to_ref)).toEqual([epicRef("e1")]);
   });
 });
 
@@ -1081,55 +985,14 @@ describe("a complete inventory is the whole kind", () => {
 });
 
 describe("partial records", () => {
-  it("makes a record with no card, then fills it in when the full record arrives", async () => {
+  it("upgrades partial to full with arrival, preserves full fields on later partial refresh, and restricts detail to full work records", async () => {
     const steps = await run(({ repository, reconcile, sql }) =>
       Effect.gen(function* () {
         yield* reconcile(ACCOUNT_A, [partialTicket("t1", "Only a title")], { minutes: 1 });
+        yield* reconcile(ACCOUNT_A, [project()], { minutes: 1, kind: PROJECT_KIND });
         const first = yield* readInbox(2);
         const standing = yield* repository.readStandings([ticketRef("t1")]);
-        yield* reconcile(ACCOUNT_A, [ticket("t1")], { minutes: 3 });
-        const arrival = yield* arrivalOf(sql, ticketRef("t1"));
-        return { first, standing, second: yield* readInbox(4), arrival };
-      }),
-    );
-    expect(steps.first.things).toEqual([]);
-    expect(steps.standing.has(ticketRef("t1"))).toBe(true);
-    expect(steps.second.things[0]).toMatchObject({ title: "Ticket t1", identifier: "T1" });
-    // The partial record had no concern, so the full one is an arrival.
-    expect(steps.arrival).toBe(1);
-  });
 
-  it("clears no known field and no concern when a partial read arrives after a full one", async () => {
-    const card = await run(({ repository, reconcile }) =>
-      Effect.gen(function* () {
-        yield* reconcile(
-          ACCOUNT_A,
-          [ticket("t1", { title: "Full title", sourceUpdatedAt: at(1) })],
-          {
-            minutes: 1,
-          },
-        );
-        yield* repository.refresh({
-          connectionId: ACCOUNT_A,
-          observed: [partialTicket("t1", "Partial title")],
-          environment: environment(2),
-        });
-        return (yield* readInbox(3)).things[0]!;
-      }),
-    );
-    expect(card).toMatchObject({
-      title: "Full title",
-      url: "https://tracker.example/t1",
-    });
-  });
-
-  it("has no detail for a partial record or a place, and a detail for a full work record", async () => {
-    const details = await run(({ repository, reconcile, sql }) =>
-      Effect.gen(function* () {
-        yield* reconcile(ACCOUNT_A, [partialTicket("t1", "Only a title"), ticket("t2")], {
-          minutes: 1,
-        });
-        yield* reconcile(ACCOUNT_A, [project()], { minutes: 2, kind: PROJECT_KIND });
         const read = (ref: string) =>
           Effect.gen(function* () {
             const rows = yield* sql<{ readonly id: Uint8Array }>`
@@ -1139,25 +1002,57 @@ describe("partial records", () => {
               activeKinds: new Set([TICKET_KIND]),
             });
           });
+        const partialDetail = yield* read(ticketRef("t1"));
+        const placeDetail = yield* read(PROJECT);
+
+        yield* reconcile(
+          ACCOUNT_A,
+          [ticket("t1", { title: "Full title", sourceUpdatedAt: at(3) })],
+          {
+            minutes: 3,
+          },
+        );
+        const arrival = yield* arrivalOf(sql, ticketRef("t1"));
+        const fullDetail = yield* read(ticketRef("t1"));
+
+        yield* repository.refresh({
+          connectionId: ACCOUNT_A,
+          observed: [partialTicket("t1", "Partial title")],
+          environment: environment(4),
+        });
+        const afterPartialRefresh = (yield* readInbox(5)).things[0]!;
         return {
-          partial: yield* read(ticketRef("t1")),
-          place: yield* read(PROJECT),
-          full: yield* read(ticketRef("t2")),
+          first,
+          standing,
+          partialDetail,
+          placeDetail,
+          arrival,
+          fullDetail,
+          afterPartialRefresh,
         };
       }),
     );
-    expect(Option.isNone(details.partial)).toBe(true);
-    expect(Option.isNone(details.place)).toBe(true);
-    expect(Option.getOrThrow(details.full)).toMatchObject({
-      ref: ticketRef("t2"),
+
+    expect(steps.first.things).toEqual([]);
+    expect(steps.standing.has(ticketRef("t1"))).toBe(true);
+    expect(Option.isNone(steps.partialDetail)).toBe(true);
+    expect(Option.isNone(steps.placeDetail)).toBe(true);
+    expect(steps.arrival).toBe(1);
+    expect(Option.getOrThrow(steps.fullDetail)).toMatchObject({
+      ref: ticketRef("t1"),
       kindAvailable: true,
       places: [],
       links: [],
       conflicts: [],
     });
+    expect(steps.afterPartialRefresh).toMatchObject({
+      title: "Full title",
+      identifier: "T1",
+      url: "https://tracker.example/t1",
+    });
   });
 
-  it("reads the fields and the card face of a stored entity, and none while its kind is inactive", async () => {
+  it("reads fields and card face while kind is active, and hides project field/face when project becomes inaccessible", async () => {
     const kind: ActiveEntityKind = {
       kind: TICKET_KIND,
       noun: "Ticket",
@@ -1171,7 +1066,7 @@ describe("partial records", () => {
         },
         { key: "estimate", label: "Estimate", type: "number" },
       ],
-      face: { place: "project", fact: "estimate" },
+      face: { place: "project", fact: "estimate", context: "project" },
     };
     const details = await run(({ repository, reconcile, sql }) =>
       Effect.gen(function* () {
@@ -1184,13 +1079,25 @@ describe("partial records", () => {
         const rows = yield* sql<{ readonly id: Uint8Array }>`
           SELECT id FROM external_entities WHERE ref = ${ticketRef("t1")}`;
         const id = uuidToString(rows[0]!.id);
-        const read = (activeEntityKinds: ReadonlyArray<ActiveEntityKind>) =>
+        const read = (minutes: number, activeEntityKinds: ReadonlyArray<ActiveEntityKind>) =>
           repository.readEntity(id, {
-            ...environment(3),
+            ...environment(minutes),
             activeKinds: new Set([TICKET_KIND]),
             activeEntityKinds,
           });
-        return { active: yield* read([kind]), inactive: yield* read([]) };
+        const active = yield* read(3, [kind]);
+        const inactive = yield* read(3, []);
+        yield* Effect.flatMap(
+          repository.reportMissing({
+            connectionId: ACCOUNT_A,
+            ref: PROJECT,
+            reason: "inaccessible",
+            environment: environment(4),
+          }),
+          (changes) => named(sql, changes),
+        );
+        const restricted = yield* read(5, [kind]);
+        return { active, inactive, restricted };
       }),
     );
     const project1 = {
@@ -1203,81 +1110,52 @@ describe("partial records", () => {
     const estimate = { key: "estimate", label: "Estimate", type: "number", number: 5 };
     expect(Option.getOrThrow(details.active)).toMatchObject({
       fields: [project1, estimate],
-      face: { place: project1, fact: estimate },
+      face: { place: project1, fact: estimate, context: project1 },
     });
     expect(Option.getOrThrow(details.inactive)).toMatchObject({ fields: [], face: null });
-  });
-
-  it("shows no project field and no face context once no Connection can read the project", async () => {
-    const kind: ActiveEntityKind = {
-      kind: TICKET_KIND,
-      noun: "Ticket",
-      refPrefix: TICKET_PREFIX,
-      fields: [
-        {
-          key: "project",
-          label: "Project",
-          type: "text",
-          facet: { plural: "Projects", values: PROJECT_KIND },
-        },
-      ],
-      face: { context: "project" },
-    };
-    const details = await run(({ repository, reconcile, sql }) =>
-      Effect.gen(function* () {
-        yield* reconcile(ACCOUNT_A, [ticket("t1")], { minutes: 1 });
-        yield* reconcile(ACCOUNT_A, [project()], { minutes: 2, kind: PROJECT_KIND });
-        yield* sql`
-          INSERT INTO external_entity_fields (ref, key, text_value, number_value)
-          VALUES (${ticketRef("t1")}, 'project', ${PROJECT}, NULL)`;
-        const rows = yield* sql<{ readonly id: Uint8Array }>`
-          SELECT id FROM external_entities WHERE ref = ${ticketRef("t1")}`;
-        const id = uuidToString(rows[0]!.id);
-        const read = (minutes: number) =>
-          repository.readEntity(id, {
-            ...environment(minutes),
-            activeKinds: new Set([TICKET_KIND]),
-            activeEntityKinds: [kind],
-          });
-        const readable = yield* read(3);
-        yield* Effect.flatMap(
-          repository.reportMissing({
-            connectionId: ACCOUNT_A,
-            ref: PROJECT,
-            reason: "inaccessible",
-            environment: environment(4),
-          }),
-          (changes) => named(sql, changes),
-        );
-        return { readable, restricted: yield* read(5) };
-      }),
-    );
-    expect(Option.getOrThrow(details.readable).fields).toHaveLength(1);
-    expect(Option.getOrThrow(details.restricted)).toMatchObject({ fields: [], face: {} });
+    expect(Option.getOrThrow(details.restricted)).toMatchObject({
+      fields: [estimate],
+      face: { fact: estimate },
+    });
   });
 });
 
 describe("places and context", () => {
-  const withProject = (
-    extra: (
-      context: Parameters<Parameters<typeof run>[0]>[0],
-    ) => Effect.Effect<unknown, unknown, SqlClient.SqlClient>,
-  ) =>
-    run((context) =>
+  it("handles unread, readable, restricted, and replaced parent places and reports affected Tasks", async () => {
+    const result = await run(({ repository, reconcile }) =>
       Effect.gen(function* () {
         const relations = { complete: true, partOf: [PROJECT], linked: [] };
-        yield* context.reconcile(ACCOUNT_A, [ticket("t1", { relations })], { minutes: 1 });
-        yield* extra(context);
-        return yield* readAbove(context.repository, ticketRef("t1"), 5);
+        yield* reconcile(ACCOUNT_A, [ticket("t1", { relations })], { minutes: 1 });
+        const unread = yield* readAbove(repository, ticketRef("t1"), 2);
+
+        yield* reconcile(ACCOUNT_A, [project()], { minutes: 3, kind: PROJECT_KIND });
+        const readable = yield* readAbove(repository, ticketRef("t1"), 4);
+
+        yield* repository.reportMissing({
+          connectionId: ACCOUNT_A,
+          ref: PROJECT,
+          reason: "inaccessible",
+          environment: environment(5),
+        });
+        const restricted = yield* readAbove(repository, ticketRef("t1"), 6);
+
+        const task = yield* linkTaskToRef(ticketRef("t1"), 7);
+        const moved = yield* reconcile(
+          ACCOUNT_A,
+          [ticket("t1", { relations: { complete: true, partOf: [], linked: [] } })],
+          { minutes: 8 },
+        );
+        return { unread, readable, restricted, task, moved };
       }),
     );
 
-  it("draws the project as a place above the card, and is complete while the project is read", async () => {
-    const inbox = await withProject(({ reconcile }) =>
-      reconcile(ACCOUNT_A, [project()], { minutes: 2, kind: PROJECT_KIND }),
-    );
-    expect(inbox).toMatchObject({ ancestors: [PROJECT], contextComplete: true });
-    expect(inbox.places).toEqual([
+    expect(result.unread).toMatchObject({
+      ancestors: [PROJECT],
+      contextComplete: false,
+      places: [],
+    });
+    expect(result.readable).toMatchObject({ ancestors: [PROJECT], contextComplete: true });
+    expect(result.readable.places).toEqual([
       {
         ref: PROJECT,
         kind: PROJECT_KIND,
@@ -1287,29 +1165,9 @@ describe("places and context", () => {
         restricted: false,
       },
     ]);
-    expect(inbox.edges).toEqual([{ fromRef: ticketRef("t1"), toRef: PROJECT }]);
-  });
-
-  it("says the context is incomplete when the parent was never read", async () => {
-    const inbox = await withProject(() => Effect.void);
-    expect(inbox).toMatchObject({ ancestors: [PROJECT], contextComplete: false });
-    expect(inbox.places).toEqual([]);
-  });
-
-  it("restricts the place and marks the context when no account can read the parent now", async () => {
-    const inbox = await withProject(({ repository, reconcile }) =>
-      Effect.gen(function* () {
-        yield* reconcile(ACCOUNT_A, [project()], { minutes: 2, kind: PROJECT_KIND });
-        yield* repository.reportMissing({
-          connectionId: ACCOUNT_A,
-          ref: PROJECT,
-          reason: "inaccessible",
-          environment: environment(3),
-        });
-      }),
-    );
-    expect(inbox.contextComplete).toBe(false);
-    expect(inbox.places).toEqual([
+    expect(result.readable.edges).toEqual([{ fromRef: ticketRef("t1"), toRef: PROJECT }]);
+    expect(result.restricted.contextComplete).toBe(false);
+    expect(result.restricted.places).toEqual([
       {
         ref: PROJECT,
         kind: PROJECT_KIND,
@@ -1318,6 +1176,8 @@ describe("places and context", () => {
         restricted: true,
       },
     ]);
+    expect(result.moved.changedRefs).toEqual([ticketRef("t1")]);
+    expect(result.moved.affectedTaskIds).toEqual([result.task.id]);
   });
 
   it("cuts the places at the bound when every thing has its own parents", async () => {
@@ -1366,25 +1226,6 @@ describe("places and context", () => {
       const known = (ref: string) => placeRefs.has(ref) || startRefs.has(ref);
       expect(known(edge.fromRef) && known(edge.toRef)).toBe(true);
     }
-  });
-
-  it("reports the Tasks below a parent whose claims were replaced", async () => {
-    const outcome = await run(({ reconcile }) =>
-      Effect.gen(function* () {
-        const relations = { complete: true, partOf: [PROJECT], linked: [] };
-        yield* reconcile(ACCOUNT_A, [ticket("t1", { relations })], { minutes: 1 });
-        const task = yield* linkTaskToRef(ticketRef("t1"), 2);
-        // The ticket moves to another project: its own row did not change.
-        const moved = yield* reconcile(
-          ACCOUNT_A,
-          [ticket("t1", { relations: { complete: true, partOf: [], linked: [] } })],
-          { minutes: 3 },
-        );
-        return { task, moved };
-      }),
-    );
-    expect(outcome.moved.changedRefs).toEqual([ticketRef("t1")]);
-    expect(outcome.moved.affectedTaskIds).toEqual([outcome.task.id]);
   });
 });
 
@@ -1439,82 +1280,97 @@ describe("readContext", () => {
   const edgePairs = (edges: ReadonlyArray<{ fromRef: string; toRef: string }>) =>
     sorted(edges.map((edge) => `${edge.fromRef} > ${edge.toRef}`));
 
-  it("lists the ancestors of a diamond nearest first, with both paths as edges", async () => {
-    const context = await read([T2]);
-    expect(context.ancestors.get(T2)).toEqual([E1, E3, E2]);
-    expect(sorted(context.places.map((place) => place.ref))).toEqual([E1, E2, E3]);
-    expect(edgePairs(context.edges)).toEqual(
+  it("walks diamonds, depth limits, maxPlaces/maxAncestors/alsoPlaces, stale/unread ancestors, and independent starts", async () => {
+    const results = await run(({ repository, reconcile }) =>
+      Effect.gen(function* () {
+        yield* reconcile(ACCOUNT_A, [ticket("t2", { relations: partOf(E1, E3) })], { minutes: 1 });
+        const chain = Array.from({ length: 10 }, (_, n) =>
+          epic(`c${n}`, { relations: partOf(...(n < 9 ? [epicRef(`c${n + 1}`)] : [])) }),
+        );
+        const epics = [
+          epic("e1", { relations: partOf(E2) }),
+          epic("e2"),
+          epic("e3", { relations: partOf(E2) }),
+          ...chain,
+        ];
+        yield* reconcile(ACCOUNT_A, epics, { minutes: 2, kind: EPIC_KIND });
+
+        const q = (
+          starts: ReadonlyArray<string>,
+          opts: {
+            readonly maxAncestors?: number;
+            readonly maxPlaces?: number;
+            readonly alsoPlaces?: ReadonlyArray<string>;
+            readonly activePluginIds?: ReadonlyArray<string>;
+          } = {},
+        ) =>
+          repository.readContext({
+            starts,
+            alsoPlaces: opts.alsoPlaces ?? [],
+            maxAncestors: opts.maxAncestors ?? MAX_ENTITY_ANCESTORS,
+            maxPlaces: opts.maxPlaces ?? MAX_PLACES,
+            environment: environment(3, opts.activePluginIds),
+          });
+
+        return {
+          diamond: yield* q([T2]),
+          overDepth: yield* q([epicRef("c0")]),
+          exactDepth: yield* q([epicRef("c1")]),
+          maxPlaces1: yield* q([T2], { maxPlaces: 1 }),
+          maxAncestors1: yield* q([T2], { maxAncestors: 1 }),
+          alsoRoomy: yield* q([T2], { alsoPlaces: [E2], maxPlaces: 2 }),
+          alsoFull: yield* q([T2], { alsoPlaces: [epicRef("c0")], maxPlaces: 4 }),
+          alsoCrowded: yield* q([T2], { alsoPlaces: [E2, E1], maxPlaces: 1 }),
+          stale: yield* q([T2], { activePluginIds: [] }),
+          multiStart: yield* q([T2, E2], { maxPlaces: 3 }),
+        };
+      }),
+    );
+
+    expect(results.diamond.ancestors.get(T2)).toEqual([E1, E3, E2]);
+    expect(sorted(results.diamond.places.map((p) => p.ref))).toEqual([E1, E2, E3]);
+    expect(edgePairs(results.diamond.edges)).toEqual(
       sorted([`${T2} > ${E1}`, `${T2} > ${E3}`, `${E1} > ${E2}`, `${E3} > ${E2}`]),
     );
-    expect(context.contextComplete.get(T2)).toBe(true);
-  });
+    expect(results.diamond.contextComplete.get(T2)).toBe(true);
 
-  it("stops at the depth limit, and says the context is incomplete", async () => {
-    const start = epicRef("c0");
-    const context = await read([start]);
-    expect(context.ancestors.get(start)).toEqual(
+    expect(results.overDepth.ancestors.get(epicRef("c0"))).toEqual(
       Array.from({ length: MAX_CONTEXT_DEPTH }, (_, n) => epicRef(`c${n + 1}`)),
     );
-    expect(context.contextComplete.get(start)).toBe(false);
-    expect(context.edges).toHaveLength(MAX_CONTEXT_DEPTH);
-  });
+    expect(results.overDepth.contextComplete.get(epicRef("c0"))).toBe(false);
+    expect(results.overDepth.edges).toHaveLength(MAX_CONTEXT_DEPTH);
 
-  it("is complete when the chain ends exactly at the depth limit", async () => {
-    const start = epicRef("c1");
-    const context = await read([start]);
-    expect(context.ancestors.get(start)).toHaveLength(MAX_CONTEXT_DEPTH);
-    expect(context.contextComplete.get(start)).toBe(true);
-  });
+    expect(results.exactDepth.ancestors.get(epicRef("c1"))).toHaveLength(MAX_CONTEXT_DEPTH);
+    expect(results.exactDepth.contextComplete.get(epicRef("c1"))).toBe(true);
 
-  it("keeps the nearest ancestors when the places run out, and drops the edges that touch a left-out ref", async () => {
-    const context = await read([T2], { maxPlaces: 1 });
-    expect(context.ancestors.get(T2)).toEqual([E1]);
-    expect(context.places.map((place) => place.ref)).toEqual([E1]);
-    expect(edgePairs(context.edges)).toEqual([`${T2} > ${E1}`]);
-    expect(context.contextComplete.get(T2)).toBe(false);
-  });
+    for (const ctx of [results.maxPlaces1, results.maxAncestors1]) {
+      expect(ctx.ancestors.get(T2)).toEqual([E1]);
+      expect(ctx.places.map((p) => p.ref)).toEqual([E1]);
+      expect(edgePairs(ctx.edges)).toEqual([`${T2} > ${E1}`]);
+      expect(ctx.contextComplete.get(T2)).toBe(false);
+    }
 
-  it("drops the ancestors and edges beyond the most a start may show", async () => {
-    const context = await read([T2], { maxAncestors: 1 });
-    expect(context.ancestors.get(T2)).toEqual([E1]);
-    expect(context.places.map((place) => place.ref)).toEqual([E1]);
-    expect(edgePairs(context.edges)).toEqual([`${T2} > ${E1}`]);
-    expect(context.contextComplete.get(T2)).toBe(false);
-  });
-
-  it("gives the places asked for first room, and says the context is incomplete when one is left out", async () => {
-    const roomy = await read([T2], { alsoPlaces: [E2], maxPlaces: 2 });
-    expect(roomy.places.map((place) => place.ref)).toEqual([E1, E2]);
-    expect(roomy.contextComplete.get(T2)).toBe(false);
-    const full = await read([T2], { alsoPlaces: [epicRef("c0")], maxPlaces: 4 });
-    expect(sorted(full.places.map((place) => place.ref))).toEqual(
+    expect(results.alsoRoomy.places.map((p) => p.ref)).toEqual([E1, E2]);
+    expect(results.alsoRoomy.contextComplete.get(T2)).toBe(false);
+    expect(sorted(results.alsoFull.places.map((p) => p.ref))).toEqual(
       sorted([E1, E2, E3, epicRef("c0")]),
     );
-    expect(full.contextComplete.get(T2)).toBe(true);
-    const crowded = await read([T2], { alsoPlaces: [E2, E1], maxPlaces: 1 });
-    expect(crowded.places.map((place) => place.ref)).toEqual([E2]);
-    expect(crowded.contextComplete.get(T2)).toBe(false);
-  });
+    expect(results.alsoFull.contextComplete.get(T2)).toBe(true);
+    expect(results.alsoCrowded.places.map((p) => p.ref)).toEqual([E2]);
+    expect(results.alsoCrowded.contextComplete.get(T2)).toBe(false);
 
-  it("is incomplete when an ancestor is stale, because no plugin that reads it is active", async () => {
-    const context = await read([T2], { activePluginIds: [] });
-    expect(context.ancestors.get(T2)).toEqual([E1, E3, E2]);
-    expect(context.contextComplete.get(T2)).toBe(false);
-  });
+    expect(results.stale.ancestors.get(T2)).toEqual([E1, E3, E2]);
+    expect(results.stale.contextComplete.get(T2)).toBe(false);
 
-  it("keeps a ref that has no record as an ancestor and an edge, with no place, and says the context is incomplete", async () => {
-    const context = await read([T2], { unread: [E3] });
-    expect(context.ancestors.get(T2)).toEqual([E1, E3, E2]);
-    expect(sorted(context.places.map((place) => place.ref))).toEqual([E1, E2]);
-    expect(edgePairs(context.edges)).toContain(`${T2} > ${E3}`);
-    expect(context.contextComplete.get(T2)).toBe(false);
-  });
+    expect(results.multiStart.ancestors.get(E2)).toEqual([]);
+    expect(results.multiStart.contextComplete.get(E2)).toBe(true);
+    expect(results.multiStart.contextComplete.get(T2)).toBe(true);
 
-  it("judges each start on its own", async () => {
-    const context = await read([T2, E2], { maxPlaces: 3 });
-    expect(context.ancestors.get(E2)).toEqual([]);
-    expect(context.contextComplete.get(E2)).toBe(true);
-    expect(context.contextComplete.get(T2)).toBe(true);
+    const unread = await read([T2], { unread: [E3] });
+    expect(unread.ancestors.get(T2)).toEqual([E1, E3, E2]);
+    expect(sorted(unread.places.map((p) => p.ref))).toEqual([E1, E2]);
+    expect(edgePairs(unread.edges)).toContain(`${T2} > ${E3}`);
+    expect(unread.contextComplete.get(T2)).toBe(false);
   });
 });
 
@@ -1575,8 +1431,8 @@ describe("listSuggestions under a context", () => {
 });
 
 describe("the Inbox: membership and counts", () => {
-  it("counts one thing seen by two accounts for two concerns once", async () => {
-    const { inbox, counts } = await run(({ reconcile }) =>
+  it("deduplicates multi-account concerns, lists slow kinds beside fast, and routes Tasks to With Hercule even after concerns clear", async () => {
+    const multi = await run(({ reconcile }) =>
       Effect.gen(function* () {
         yield* reconcile(ACCOUNT_A, [ticket("t1", { concerns: ["assigned", "opened"] })], {
           minutes: 1,
@@ -1584,27 +1440,17 @@ describe("the Inbox: membership and counts", () => {
         yield* reconcile(ACCOUNT_B, [ticket("t1", { concerns: ["review-requested"] })], {
           minutes: 2,
         });
+        yield* reconcile(ACCOUNT_A, [epic("e1")], { minutes: 2, kind: EPIC_KIND });
         return { inbox: yield* readInbox(3), counts: yield* countInbox(3) };
       }),
     );
-    expect(inbox.things).toHaveLength(1);
-    expect(inbox.total).toBe(1);
-    expect(counts.savedQueries.find((query) => query.id === "everything")!.count).toBe(1);
-    expect(counts.sources).toMatchObject([{ source: PLUGIN, count: 1 }]);
-  });
+    expect(multi.inbox.things).toHaveLength(2);
+    expect(multi.inbox.total).toBe(2);
+    expect(thingRefs(multi.inbox)).toEqual([epicRef("e1"), ticketRef("t1")]);
+    expect(multi.counts.savedQueries.find((q) => q.id === "everything")!.count).toBe(2);
+    expect(multi.counts.sources).toMatchObject([{ source: PLUGIN, count: 2 }]);
 
-  it("lists a slow kind beside a fast one", async () => {
-    const inbox = await run(({ reconcile }) =>
-      Effect.gen(function* () {
-        yield* reconcile(ACCOUNT_A, [epic("e1")], { minutes: 1, kind: EPIC_KIND });
-        return yield* readInbox(2);
-      }),
-    );
-    expect(thingRefs(inbox)).toEqual([epicRef("e1")]);
-  });
-
-  it("puts a thing with a Task in With Hercule, and keeps the others out of it", async () => {
-    const steps = await run(({ reconcile }) =>
+    const taskSteps = await run(({ reconcile }) =>
       Effect.gen(function* () {
         yield* reconcile(ACCOUNT_A, [ticket("t1"), ticket("t2")], { minutes: 1 });
         const task = yield* linkTaskToRef(ticketRef("t1"), 2);
@@ -1613,34 +1459,25 @@ describe("the Inbox: membership and counts", () => {
           list: { savedQuery: "with-hercule" },
         });
         const counts = yield* countInbox(3);
-        return { task, inbox: everything, held, counts };
+        yield* reconcile(ACCOUNT_A, [], { minutes: 4 });
+        const afterClear = yield* readInbox(5);
+        return { task, inbox: everything, held, counts, afterClear };
       }),
     );
-    const byRef = new Map(steps.inbox.things.map((thing) => [thing.ref, thing]));
-    expect(byRef.get(ticketRef("t1"))).toMatchObject({ task: { id: steps.task.id } });
+    const byRef = new Map(taskSteps.inbox.things.map((thing) => [thing.ref, thing]));
+    expect(byRef.get(ticketRef("t1"))).toMatchObject({ task: { id: taskSteps.task.id } });
     expect(byRef.get(ticketRef("t2"))!.task).toBeUndefined();
-    expect(thingRefs(steps.held)).toEqual([ticketRef("t1")]);
-    expect(steps.counts.savedQueries.map((query) => [query.id, query.count])).toEqual([
+    expect(thingRefs(taskSteps.held)).toEqual([ticketRef("t1")]);
+    expect(taskSteps.counts.savedQueries.map((query) => [query.id, query.count])).toEqual([
       ["waits", 0],
       ["mine", 0],
       ["updates", 1],
       ["with-hercule", 1],
       ["everything", 2],
     ]);
-  });
-
-  it("keeps a thing on the Inbox for its live Task alone, with no concern left", async () => {
-    const steps = await run(({ reconcile }) =>
-      Effect.gen(function* () {
-        yield* reconcile(ACCOUNT_A, [ticket("t1")], { minutes: 1 });
-        const task = yield* linkTaskToRef(ticketRef("t1"), 2);
-        yield* reconcile(ACCOUNT_A, [], { minutes: 3 });
-        return { task, inbox: yield* readInbox(4) };
-      }),
-    );
-    expect(steps.inbox.things.map((thing) => [thing.ref, thing.task?.id, thing.accounts])).toEqual([
-      [ticketRef("t1"), steps.task.id, [ACCOUNT_A]],
-    ]);
+    expect(
+      taskSteps.afterClear.things.map((thing) => [thing.ref, thing.task?.id, thing.accounts]),
+    ).toEqual([[ticketRef("t1"), taskSteps.task.id, [ACCOUNT_A]]]);
   });
 
   it("sends the same number of statements for 10 things as for 100", async () => {
@@ -1676,13 +1513,12 @@ describe("the Inbox: membership and counts", () => {
 });
 
 describe("the arrival counter", () => {
-  it("rises for a new thing and a concern that returns, and for nothing else", async () => {
+  it("rises only for new things and returning concerns, not restore, and never resets after prune", async () => {
     const newest = await run(({ repository, reconcile, sql }) =>
       Effect.gen(function* () {
         const steps: Array<number> = [];
         yield* reconcile(ACCOUNT_A, [ticket("t1", { sourceUpdatedAt: at(1) })], { minutes: 1 });
         steps.push(yield* latestArrival(sql));
-        // A refresh, a change of facts and a second Connection's concern are not arrivals.
         yield* repository.refresh({
           connectionId: ACCOUNT_A,
           observed: [ticket("t1", { sourceUpdatedAt: at(1) })],
@@ -1696,51 +1532,27 @@ describe("the arrival counter", () => {
         yield* reconcile(
           ACCOUNT_B,
           [ticket("t1", { concerns: ["opened"], sourceUpdatedAt: at(3) })],
-          {
-            minutes: 4,
-          },
+          { minutes: 4 },
         );
         steps.push(yield* latestArrival(sql));
-        // The concern leaves and returns: a new arrival.
         yield* reconcile(ACCOUNT_A, [], { minutes: 5 });
         yield* reconcile(ACCOUNT_B, [], { minutes: 5 });
         yield* reconcile(ACCOUNT_A, [ticket("t1", { sourceUpdatedAt: at(3), title: "Renamed" })], {
           minutes: 6,
         });
         steps.push(yield* latestArrival(sql));
-        // A second ticket.
-        yield* reconcile(
-          ACCOUNT_A,
-          [ticket("t1", { sourceUpdatedAt: at(3), title: "Renamed" }), ticket("t2")],
-          {
-            minutes: 7,
-          },
-        );
+        const id = (yield* readInbox(6)).things[0]!.id;
+        yield* repository.dismiss([id], "user", at(7));
+        yield* repository.restore([id], "user", at(8));
+        steps.push(yield* latestArrival(sql));
+        yield* reconcile(ACCOUNT_A, [], { minutes: 9 });
+        yield* repository.pruneEntities(atDay(40));
+        yield* reconcile(ACCOUNT_A, [ticket("t2")], { minutes: 41 * 24 * 60 });
         steps.push(yield* latestArrival(sql));
         return steps;
       }),
     );
-    expect(newest).toEqual([1, 1, 1, 1, 2, 3]);
-  });
-
-  it("does not rise when a thing comes back by restore, and never goes back after a prune", async () => {
-    const steps = await run(({ repository, reconcile, sql }) =>
-      Effect.gen(function* () {
-        yield* reconcile(ACCOUNT_A, [ticket("t1")], { minutes: 1 });
-        const inbox = yield* readInbox(2);
-        const id = inbox.things[0]!.id;
-        yield* repository.dismiss([id], "user", at(3));
-        yield* repository.restore([id], "user", at(4));
-        const afterRestore = yield* latestArrival(sql);
-        yield* reconcile(ACCOUNT_A, [], { minutes: 5 });
-        yield* repository.pruneEntities(atDay(40));
-        yield* reconcile(ACCOUNT_A, [ticket("t2")], { minutes: 41 * 24 * 60 });
-        return { afterRestore, last: yield* latestArrival(sql) };
-      }),
-    );
-    expect(steps.afterRestore).toBe(1);
-    // The pruned ticket held number 1, and the counter went on from there.
-    expect(steps.last).toBe(2);
+    expect(newest).toEqual([1, 1, 1, 1, 2, 2, 3]);
   });
 });
 
@@ -1808,7 +1620,7 @@ describe("dismissal", () => {
 describe("listWanted and failed reads", () => {
   const names = Array.from({ length: 51 }, (_, index) => `t${String(index).padStart(2, "0")}`);
 
-  it("reads all 51 wanted refs over two calls with a limit of 50, though no read ever answers", async () => {
+  it("rotates across 51 wanted refs, filters by prefix/own inventory/places, wants projects/peers once, and caps parents at MAX_CONTEXT_PARENTS", async () => {
     const calls = await run(({ repository, reconcile }) =>
       Effect.gen(function* () {
         yield* reconcile(
@@ -1829,103 +1641,61 @@ describe("listWanted and failed reads", () => {
     );
     expect(calls[0]).toHaveLength(50);
     expect(new Set([...calls[0]!, ...calls[1]!]).size).toBe(51);
-    // The next call starts again with the oldest attempt, so no ref is left out.
     expect(calls[1]![0]).toBe(ticketRef(names[50]!));
-  });
 
-  it("does not ask a Connection to read what its own inventory lists, and only refs of the prefix", async () => {
-    const wanted = await run(({ repository, reconcile }) =>
-      Effect.gen(function* () {
-        yield* reconcile(ACCOUNT_A, [ticket("t1")], { minutes: 1 });
-        yield* reconcile(ACCOUNT_A, [epic("e1")], { minutes: 1, kind: EPIC_KIND });
-        const own = yield* repository.listWanted({
-          connectionId: ACCOUNT_A,
-          refPrefix: TICKET_PREFIX,
-          includesSignalRefs: true,
-          limit: 50,
-          now: at(2),
-        });
-        const other = yield* repository.listWanted({
-          connectionId: ACCOUNT_B,
-          refPrefix: TICKET_PREFIX,
-          includesSignalRefs: true,
-          limit: 50,
-          now: at(2),
-        });
-        return { own, other };
-      }),
-    );
-    expect(wanted).toEqual({ own: [], other: [ticketRef("t1")] });
-  });
-
-  it("does not ask a Connection to read a place its own complete inventory lists, and asks again once the inventory drops it", async () => {
-    const outcome = await run(({ repository, reconcile, sql }) =>
-      Effect.gen(function* () {
-        const relations = { complete: true, partOf: [PROJECT], linked: [] };
-        const listProject = (minutes: number) =>
-          reconcile(ACCOUNT_A, [project()], { minutes, kind: PROJECT_KIND });
-        const ask = (connectionId: string, minutes: number) =>
-          repository.listWanted({
-            connectionId,
-            refPrefix: "acme-tracker:project:",
-            includesSignalRefs: false,
-            limit: 50,
-            now: at(minutes),
-          });
-        yield* reconcile(ACCOUNT_A, [ticket("t1", { relations })], { minutes: 1 });
-        yield* listProject(2);
-        const before = yield* snapshotRows(sql);
-        const listedByOwner = yield* ask(ACCOUNT_A, 3);
-        const unchanged =
-          (yield* snapshotRows(sql)).observations.length === before.observations.length;
-        const wantedByOther = yield* ask(ACCOUNT_B, 4);
-        yield* reconcile(ACCOUNT_A, [], { minutes: 5, kind: PROJECT_KIND });
-        const afterDropped = yield* ask(ACCOUNT_A, 6);
-        return { listedByOwner, unchanged, wantedByOther, afterDropped };
-      }),
-    );
-    expect(outcome).toEqual({
-      listedByOwner: [],
-      unchanged: true,
-      wantedByOther: [PROJECT],
-      afterDropped: [PROJECT],
-    });
-  });
-
-  it("wants the project above a concerned ticket, and the peers of a root once", async () => {
-    const wanted = await run(({ repository, reconcile }) =>
+    const scoping = await run(({ repository, reconcile, sql }) =>
       Effect.gen(function* () {
         const relations = { complete: true, partOf: [PROJECT], linked: [ticketRef("peer")] };
         yield* reconcile(ACCOUNT_A, [ticket("t1", { relations })], { minutes: 1 });
-        const ask = (minutes: number, refPrefix: string) =>
+        yield* reconcile(ACCOUNT_A, [epic("e1")], { minutes: 1, kind: EPIC_KIND });
+        const ask = (connectionId: string, refPrefix: string, minutes: number) =>
           repository.listWanted({
-            connectionId: ACCOUNT_A,
+            connectionId,
             refPrefix,
             includesSignalRefs: refPrefix === TICKET_PREFIX,
             limit: 50,
             now: at(minutes),
           });
-        const project = yield* ask(2, "acme-tracker:project:");
-        const peer = yield* ask(2, TICKET_PREFIX);
-        // Once the peer is read, it is no longer wanted.
+        const ownTicket = yield* ask(ACCOUNT_A, TICKET_PREFIX, 2);
+        const otherTicket = yield* ask(ACCOUNT_B, TICKET_PREFIX, 2);
+        const projectBefore = yield* ask(ACCOUNT_A, "acme-tracker:project:", 2);
         yield* repository.refresh({
           connectionId: ACCOUNT_A,
           observed: [partialTicket("peer", "A peer")],
           environment: environment(3),
         });
-        const peerAfter = yield* ask(10, TICKET_PREFIX);
-        return { project, peer, peerAfter };
+        const peerAfter = yield* ask(ACCOUNT_A, TICKET_PREFIX, 10);
+
+        yield* reconcile(ACCOUNT_A, [project()], { minutes: 4, kind: PROJECT_KIND });
+        const beforeSnap = yield* snapshotRows(sql);
+        const listedByOwner = yield* ask(ACCOUNT_A, "acme-tracker:project:", 5);
+        const unchanged =
+          (yield* snapshotRows(sql)).observations.length === beforeSnap.observations.length;
+        const wantedByOther = yield* ask(ACCOUNT_B, "acme-tracker:project:", 6);
+        yield* reconcile(ACCOUNT_A, [], { minutes: 7, kind: PROJECT_KIND });
+        const afterDropped = yield* ask(ACCOUNT_A, "acme-tracker:project:", 40);
+        return {
+          ownTicket,
+          otherTicket,
+          projectBefore,
+          peerAfter,
+          listedByOwner,
+          unchanged,
+          wantedByOther,
+          afterDropped,
+        };
       }),
     );
-    expect(wanted).toEqual({
-      project: [PROJECT],
-      peer: [ticketRef("peer")],
-      peerAfter: [],
-    });
-  });
+    expect(scoping.ownTicket).toEqual([ticketRef("peer")]);
+    expect([...scoping.otherTicket].sort()).toEqual([ticketRef("peer"), ticketRef("t1")]);
+    expect(scoping.projectBefore).toEqual([PROJECT]);
+    expect(scoping.peerAfter).toEqual([]);
+    expect(scoping.listedByOwner).toEqual([]);
+    expect(scoping.unchanged).toBe(true);
+    expect(scoping.wantedByOther).toEqual([PROJECT]);
+    expect(scoping.afterDropped).toEqual([PROJECT]);
 
-  it("reads at most 32 parents of one thing, the first by ref", async () => {
-    const wanted = await run(({ repository, reconcile }) =>
+    const parentCap = await run(({ repository, reconcile }) =>
       Effect.gen(function* () {
         const parents = Array.from(
           { length: 50 },
@@ -1945,8 +1715,8 @@ describe("listWanted and failed reads", () => {
         });
       }),
     );
-    expect(wanted).toHaveLength(MAX_CONTEXT_PARENTS);
-    expect(wanted).toEqual(
+    expect(parentCap).toHaveLength(MAX_CONTEXT_PARENTS);
+    expect(parentCap).toEqual(
       Array.from(
         { length: MAX_CONTEXT_PARENTS },
         (_, index) => `acme-tracker:project:p${String(index).padStart(2, "0")}`,
@@ -2147,87 +1917,128 @@ describe("what changed outside", () => {
       return Option.getOrThrow(found);
     });
 
-  it("writes nothing for a first sight, then one change each for a new owner and a new status", async () => {
-    const outcome = await run((context) =>
+  it("records owner/status/cleared-owner/template changes (ignoring first sight, word-only renames, older reads) without side effects", async () => {
+    const main = await run((context) =>
       Effect.gen(function* () {
         const { reconcile, sql } = context;
-        yield* reconcile(ACCOUNT_A, [owned("t1", { owner: "Mei", status: STATUS_OPEN })], {
-          minutes: 1,
-        });
-        const first = yield* countRows(sql, "external_entity_timeline");
         yield* reconcile(
           ACCOUNT_A,
-          [owned("t1", { owner: "Kofi", status: STATUS_OPEN, sourceUpdatedAt: at(2) })],
+          [
+            owned("t1", {
+              owner: "Mei",
+              status: STATUS_OPEN,
+              statusKey: "open",
+              sourceUpdatedAt: at(1),
+            }),
+          ],
+          { minutes: 1 },
+        );
+        const task = yield* linkTaskToRef(ticketRef("t1"), 2);
+        const first = yield* countRows(sql, "external_entity_timeline");
+
+        // Older read from another Connection is refused -> no timeline row
+        yield* reconcile(
+          ACCOUNT_B,
+          [owned("t1", { owner: "Kofi", status: STATUS_REVIEW, sourceUpdatedAt: at(0) })],
+          { minutes: 2 },
+        );
+        const afterOlder = yield* countRows(sql, "external_entity_timeline");
+
+        // Word-only rename with same key -> no timeline row
+        yield* reconcile(
+          ACCOUNT_A,
+          [
+            owned("t1", {
+              owner: "Mei",
+              status: STATUS_RENAMED,
+              statusKey: "open",
+              sourceUpdatedAt: at(2),
+            }),
+          ],
           { minutes: 3 },
         );
+        const afterWordOnly = yield* countRows(sql, "external_entity_timeline");
+
+        const counts = Effect.all({
+          signals: countRows(sql, "signals"),
+          events: countRows(sql, "events"),
+          tasks: sql`SELECT * FROM tasks`,
+          claims: countRows(sql, "external_entity_relation_claims"),
+        });
+        const cardBefore = (yield* readInbox(3)).things[0]!;
+        const sideBefore = yield* counts;
+
+        // Owner change, status key change, repeat, and cleared owner
         yield* reconcile(
           ACCOUNT_A,
-          [owned("t1", { owner: "Kofi", status: STATUS_REVIEW, sourceUpdatedAt: at(4) })],
+          [
+            owned("t1", {
+              owner: "Kofi",
+              status: STATUS_RENAMED,
+              statusKey: "raised",
+              sourceUpdatedAt: at(4),
+            }),
+          ],
           { minutes: 5 },
         );
-        // The same facts again are not news.
         yield* reconcile(
           ACCOUNT_A,
-          [owned("t1", { owner: "Kofi", status: STATUS_REVIEW, sourceUpdatedAt: at(6) })],
+          [
+            owned("t1", {
+              owner: "Kofi",
+              status: STATUS_RENAMED,
+              statusKey: "raised",
+              sourceUpdatedAt: at(6),
+            }),
+          ],
           { minutes: 7 },
         );
-        return { first, detail: yield* readDetail(context, "t1", 8) };
-      }),
-    );
-    expect(outcome.first).toBe(0);
-    expect(outcome.detail.timeline).toEqual([
-      { reason: "reassigned", sentence: { say: "Now with Kofi", tone: "plain" }, at: at(3) },
-      { reason: "moved", sentence: { say: "Moved to In review", tone: "plain" }, at: at(5) },
-    ]);
-    expect(outcome.detail.latestChange).toEqual(outcome.detail.timeline[1]);
-  });
-
-  it("writes nothing when only the word of a status changes, and a move when its key changes to the same word", async () => {
-    const outcome = await run((context) =>
-      Effect.gen(function* () {
-        const { reconcile } = context;
-        yield* reconcile(ACCOUNT_A, [owned("t1", { status: STATUS_OPEN, statusKey: "open" })], {
-          minutes: 1,
-        });
         yield* reconcile(
           ACCOUNT_A,
-          [owned("t1", { status: STATUS_RENAMED, statusKey: "open", sourceUpdatedAt: at(2) })],
-          { minutes: 3 },
+          [owned("t1", { status: STATUS_RENAMED, statusKey: "raised", sourceUpdatedAt: at(8) })],
+          { minutes: 9 },
         );
-        const renamed = (yield* readDetail(context, "t1", 4)).timeline;
-        yield* reconcile(
-          ACCOUNT_A,
-          [owned("t1", { status: STATUS_RENAMED, statusKey: "raised", sourceUpdatedAt: at(4) })],
-          { minutes: 5 },
-        );
-        return { renamed, moved: (yield* readDetail(context, "t1", 6)).timeline };
+        const sideAfter = yield* counts;
+        const cardAfter = (yield* readInbox(10)).things[0]!;
+        const storedCleared = yield* sql<{
+          readonly reason: string;
+          readonly person: string | null;
+        }>`
+          SELECT reason, person FROM external_entity_timeline ORDER BY id DESC LIMIT 1`;
+        return {
+          task,
+          first,
+          afterOlder,
+          afterWordOnly,
+          sideBefore,
+          sideAfter,
+          cardBefore,
+          cardAfter,
+          storedCleared,
+          detail: yield* readDetail(context, "t1", 10),
+        };
       }),
     );
-    expect(outcome.renamed).toEqual([]);
-    expect(outcome.moved.map((change) => change.sentence.say)).toEqual(["Moved to Raised"]);
-  });
 
-  it("writes a reassigned change with no person when the owner is cleared, and says Unassigned", async () => {
-    const outcome = await run((context) =>
-      Effect.gen(function* () {
-        const { reconcile, sql } = context;
-        yield* reconcile(ACCOUNT_A, [owned("t1", { owner: "Mei" })], { minutes: 1 });
-        yield* reconcile(ACCOUNT_A, [owned("t1", { sourceUpdatedAt: at(2) })], { minutes: 3 });
-        const stored = yield* sql<{ readonly reason: string; readonly person: string | null }>`
-          SELECT reason, person FROM external_entity_timeline`;
-        return { stored, detail: yield* readDetail(context, "t1", 4) };
-      }),
-    );
-    expect(outcome.stored).toEqual([{ reason: "reassigned", person: null }]);
-    expect(outcome.detail.timeline).toEqual([
-      { reason: "reassigned", sentence: { say: "Unassigned", tone: "plain" }, at: at(3) },
+    expect(main.first).toBe(0);
+    expect(main.afterOlder).toBe(0);
+    expect(main.afterWordOnly).toBe(0);
+    expect(main.sideAfter).toEqual(main.sideBefore);
+    expect(main.cardAfter).toMatchObject({
+      task: { id: main.task.id },
+      accounts: main.cardBefore.accounts,
+    });
+    expect(main.storedCleared).toEqual([{ reason: "reassigned", person: null }]);
+    expect(main.detail.timeline).toEqual([
+      { reason: "reassigned", sentence: { say: "Now with Kofi", tone: "plain" }, at: at(5) },
+      { reason: "moved", sentence: { say: "Moved to Raised", tone: "plain" }, at: at(5) },
+      { reason: "reassigned", sentence: { say: "Unassigned", tone: "plain" }, at: at(9) },
     ]);
-  });
+    expect(main.detail.latestChange).toEqual(main.detail.timeline[2]);
 
-  it("writes a change when a refresh brings it, and says it in the kind's own words", async () => {
-    const outcome = await run((context) =>
+    // Refresh with kind's own template, place latestChange (hidden when restricted), and prune cleanup
+    const extra = await run(({ repository, reconcile, sql }) =>
       Effect.gen(function* () {
-        const { repository, reconcile } = context;
         const reasonTemplates = {
           moved: { say: "Now {value} at the tracker", tone: "good" },
         } as const;
@@ -2241,71 +2052,8 @@ describe("what changed outside", () => {
           ],
           environment: environment(3),
         });
-        return yield* readAbove(repository, ticketRef("t1"), 4);
-      }),
-    );
-    expect(outcome.latestChange).toEqual({
-      reason: "moved",
-      sentence: { say: "Now In review at the tracker", tone: "good" },
-      at: at(3),
-    });
-  });
+        const refreshed = yield* readAbove(repository, ticketRef("t1"), 4);
 
-  it("writes nothing when an older observation from another Connection is refused", async () => {
-    const rows = await run(({ reconcile, sql }) =>
-      Effect.gen(function* () {
-        yield* reconcile(
-          ACCOUNT_A,
-          [owned("t1", { owner: "Mei", status: STATUS_OPEN, sourceUpdatedAt: at(5) })],
-          { minutes: 6 },
-        );
-        yield* reconcile(
-          ACCOUNT_B,
-          [owned("t1", { owner: "Kofi", status: STATUS_REVIEW, sourceUpdatedAt: at(4) })],
-          { minutes: 7 },
-        );
-        return yield* countRows(sql, "external_entity_timeline");
-      }),
-    );
-    expect(rows).toBe(0);
-  });
-
-  it("moves no card, ends no signal, changes no Task and raises no event", async () => {
-    const outcome = await run((context) =>
-      Effect.gen(function* () {
-        const { reconcile, sql } = context;
-        yield* reconcile(ACCOUNT_A, [owned("t1", { owner: "Mei", status: STATUS_OPEN })], {
-          minutes: 1,
-        });
-        const task = yield* linkTaskToRef(ticketRef("t1"), 2);
-        const counts = Effect.all({
-          signals: countRows(sql, "signals"),
-          events: countRows(sql, "events"),
-          tasks: sql`SELECT * FROM tasks`,
-          claims: countRows(sql, "external_entity_relation_claims"),
-        });
-        const cardBefore = (yield* readInbox(3)).things[0]!;
-        const before = yield* counts;
-        yield* reconcile(
-          ACCOUNT_A,
-          [owned("t1", { owner: "Kofi", status: STATUS_REVIEW, sourceUpdatedAt: at(4) })],
-          { minutes: 5 },
-        );
-        const after = yield* counts;
-        const cardAfter = (yield* readInbox(6)).things[0]!;
-        return { task, before, after, cardBefore, cardAfter };
-      }),
-    );
-    expect(outcome.after).toEqual(outcome.before);
-    expect(outcome.cardAfter).toMatchObject({
-      task: { id: outcome.task.id },
-      accounts: outcome.cardBefore.accounts,
-    });
-  });
-
-  it("shows the latest change on the place a Task's linked thing is drawn as, unless it is restricted", async () => {
-    const places = await run(({ repository, reconcile }) =>
-      Effect.gen(function* () {
         const placeWith = (label: string, minutes: number) => ({
           ...project({ sourceUpdatedAt: at(minutes), status: label.toLowerCase() }),
           slots: {
@@ -2315,7 +2063,7 @@ describe("what changed outside", () => {
         });
         yield* reconcile(ACCOUNT_A, [placeWith("Planned", 1)], { minutes: 1, kind: PROJECT_KIND });
         yield* reconcile(ACCOUNT_A, [placeWith("Underway", 2)], { minutes: 2, kind: PROJECT_KIND });
-        const read = () =>
+        const readPlace = () =>
           repository.readContext({
             starts: [PROJECT],
             alsoPlaces: [PROJECT],
@@ -2323,24 +2071,35 @@ describe("what changed outside", () => {
             maxPlaces: MAX_PLACES,
             environment: environment(3),
           });
-        const readable = (yield* read()).places;
+        const readablePlace = (yield* readPlace()).places;
         yield* repository.reportMissing({
           connectionId: ACCOUNT_A,
           ref: PROJECT,
           reason: "inaccessible",
           environment: environment(4),
         });
-        const restricted = (yield* read()).places;
-        return { readable, restricted };
+        const restrictedPlace = (yield* readPlace()).places;
+
+        yield* reconcile(ACCOUNT_A, [], { minutes: 5 });
+        yield* reconcile(ACCOUNT_A, [], { minutes: 5, kind: PROJECT_KIND });
+        yield* repository.pruneEntities(atDay(32));
+        const remainingTimeline = yield* countRows(sql, "external_entity_timeline");
+        return { refreshed, readablePlace, restrictedPlace, remainingTimeline };
       }),
     );
-    expect(places.readable[0]!.latestChange).toEqual({
+    expect(extra.refreshed.latestChange).toEqual({
+      reason: "moved",
+      sentence: { say: "Now In review at the tracker", tone: "good" },
+      at: at(3),
+    });
+    expect(extra.readablePlace[0]!.latestChange).toEqual({
       reason: "moved",
       sentence: { say: "Moved to Underway", tone: "plain" },
       at: at(2),
     });
-    expect(places.restricted[0]).toMatchObject({ restricted: true });
-    expect(places.restricted[0]).not.toHaveProperty("latestChange");
+    expect(extra.restrictedPlace[0]).toMatchObject({ restricted: true });
+    expect(extra.restrictedPlace[0]).not.toHaveProperty("latestChange");
+    expect(extra.remainingTimeline).toBe(0);
   });
 
   it("reads the latest change of every thing in the same number of statements for 10 things as for 100", async () => {
@@ -2385,22 +2144,6 @@ describe("what changed outside", () => {
     expect(large.context.latestChanges.size).toBe(100);
     expect(large.statements).toHaveLength(small.statements.length);
   });
-
-  it("deletes the changes of a pruned entity with it", async () => {
-    const rows = await run(({ repository, reconcile, sql }) =>
-      Effect.gen(function* () {
-        yield* reconcile(ACCOUNT_A, [owned("t1", { owner: "Mei" })], { minutes: 1 });
-        yield* reconcile(ACCOUNT_A, [owned("t1", { owner: "Kofi", sourceUpdatedAt: at(2) })], {
-          minutes: 3,
-        });
-        // The ticket leaves the inventory, and 30 days pass.
-        yield* reconcile(ACCOUNT_A, [], { minutes: 4 });
-        yield* repository.pruneEntities(atDay(31));
-        return yield* countRows(sql, "external_entity_timeline");
-      }),
-    );
-    expect(rows).toBe(0);
-  });
 });
 
 describe("a new link from a source as news", () => {
@@ -2417,8 +2160,8 @@ describe("a new link from a source as news", () => {
     }>`SELECT ref, target_ref FROM external_entity_timeline
        WHERE reason = 'linked' ORDER BY id`;
 
-  it("writes one row on each end for a new source link, and none for a repeat or a second Connection", async () => {
-    const rows = await run(({ reconcile, sql }) =>
+  it("writes one row per end for new source/URL links, and none for first sight, repeats, second Connections, or existing person links", async () => {
+    const sourceLink = await run(({ reconcile, sql }) =>
       Effect.gen(function* () {
         yield* reconcile(ACCOUNT_A, [ticket("t1"), ticket("t2")], { minutes: 1 });
         yield* reconcile(
@@ -2449,30 +2192,12 @@ describe("a new link from a source as news", () => {
         return { first, last: yield* readLinkedRows(sql) };
       }),
     );
-
-    expect(rows.first).toEqual([
+    expect(sourceLink.first).toEqual([
       { ref: ticketRef("t1"), target_ref: ticketRef("t2") },
       { ref: ticketRef("t2"), target_ref: ticketRef("t1") },
     ]);
-    expect(rows.last).toEqual(rows.first);
-  });
+    expect(sourceLink.last).toEqual(sourceLink.first);
 
-  it("writes none for what a thing already carries when it is first seen", async () => {
-    const rows = await run(({ reconcile, sql }) =>
-      Effect.gen(function* () {
-        yield* reconcile(ACCOUNT_A, [ticket("t2")], { minutes: 1 });
-        yield* reconcile(ACCOUNT_A, [ticket("t1", { relations: linkedTo(ticketRef("t2")) })], {
-          minutes: 2,
-          complete: false,
-        });
-        return yield* readLinkedRows(sql);
-      }),
-    );
-
-    expect(rows).toEqual([]);
-  });
-
-  describe("an address that a plugin recognized as a ref", () => {
     const url = "https://forge.example/changes/7";
     const withUrl = (name: string, minutes: number): ObservedEntity => ({
       ...ticket(name, {
@@ -2485,46 +2210,21 @@ describe("a new link from a source as news", () => {
       },
     });
 
-    it("writes none when its thing is first seen carrying it", async () => {
-      const rows = await run(({ reconcile, sql }) =>
-        Effect.gen(function* () {
-          yield* reconcile(ACCOUNT_A, [ticket("t2")], { minutes: 1 });
-          yield* reconcile(ACCOUNT_A, [withUrl("t1", 2)], { minutes: 2, complete: false });
-          return yield* readLinkedRows(sql);
-        }),
-      );
-
-      expect(rows).toEqual([]);
-    });
-
-    it("writes one row on each end when a thing already known reports it later", async () => {
-      const rows = await run(({ reconcile, sql }) =>
-        Effect.gen(function* () {
-          yield* reconcile(ACCOUNT_A, [ticket("t1"), ticket("t2")], { minutes: 1 });
-          yield* reconcile(ACCOUNT_A, [withUrl("t1", 2)], { minutes: 3, complete: false });
-          yield* reconcile(ACCOUNT_A, [withUrl("t1", 4)], { minutes: 5, complete: false });
-          return yield* readLinkedRows(sql);
-        }),
-      );
-
-      expect(rows.map((row) => [row.ref, row.target_ref])).toEqual([
-        [ticketRef("t1"), ticketRef("t2")],
-        [ticketRef("t2"), ticketRef("t1")],
-      ]);
-    });
-  });
-
-  it("writes none when a person already linked the pair", async () => {
-    const rows = await run(({ reconcile, sql }) =>
+    const firstSightAndPerson = await run(({ reconcile, sql }) =>
       Effect.gen(function* () {
-        yield* reconcile(ACCOUNT_A, [ticket("t1"), ticket("t2")], { minutes: 1 });
+        yield* reconcile(ACCOUNT_A, [ticket("t2"), ticket("t3")], { minutes: 1 });
+        yield* reconcile(ACCOUNT_A, [ticket("t1", { relations: linkedTo(ticketRef("t2")) })], {
+          minutes: 2,
+          complete: false,
+        });
+        yield* reconcile(ACCOUNT_A, [withUrl("t4", 2)], { minutes: 2, complete: false });
         yield* sql`INSERT INTO external_entity_relation_claims
           (from_ref, relation, to_ref, claim_type, actor, evidence_key, state, observed_at)
-          VALUES (${ticketRef("t2")}, 'linked', ${ticketRef("t1")}, 'person', 'user', '', 'current', ${at(1)})`;
+          VALUES (${ticketRef("t2")}, 'linked', ${ticketRef("t3")}, 'person', 'user', '', 'current', ${at(1)})`;
         yield* reconcile(
           ACCOUNT_A,
           [
-            ticket("t1", { relations: linkedTo(ticketRef("t2")), sourceUpdatedAt: at(2) }),
+            ticket("t3", { relations: linkedTo(ticketRef("t2")), sourceUpdatedAt: at(2) }),
             ticket("t2"),
           ],
           { minutes: 3 },
@@ -2532,8 +2232,20 @@ describe("a new link from a source as news", () => {
         return yield* readLinkedRows(sql);
       }),
     );
+    expect(firstSightAndPerson).toEqual([]);
 
-    expect(rows).toEqual([]);
+    const urlLater = await run(({ reconcile, sql }) =>
+      Effect.gen(function* () {
+        yield* reconcile(ACCOUNT_A, [ticket("t1"), ticket("t2")], { minutes: 1 });
+        yield* reconcile(ACCOUNT_A, [withUrl("t1", 2)], { minutes: 3, complete: false });
+        yield* reconcile(ACCOUNT_A, [withUrl("t1", 4)], { minutes: 5, complete: false });
+        return yield* readLinkedRows(sql);
+      }),
+    );
+    expect(urlLater.map((row) => [row.ref, row.target_ref])).toEqual([
+      [ticketRef("t1"), ticketRef("t2")],
+      [ticketRef("t2"), ticketRef("t1")],
+    ]);
   });
 });
 
@@ -2580,51 +2292,50 @@ describe("listWanted: how often a ref is read again", () => {
                          ${options.archived === true ? "user" : null})`;
     });
 
-  it.each([
-    { tier: "concerned", concerned: true, idleFor: 0 },
-    { tier: "hot", concerned: false, idleFor: 10 * MINUTE },
-  ])("asks for a $tier ref at once, and again at every poll", async ({ concerned, idleFor }) => {
-    const asked = await run(({ repository, reconcile }) =>
-      Effect.gen(function* () {
-        yield* reconcile(ACCOUNT_A, [ticket("t1", concerned ? {} : { concerns: [] })], {
-          minutes: 0,
-        });
-        if (!concerned) yield* linkTaskToRef(ticketRef("t1"), 0);
-        return {
-          first: yield* askTickets(repository, idleFor),
-          again: yield* askTickets(repository, idleFor),
-        };
-      }),
-    );
-    expect(asked).toEqual({ first: [ticketRef("t1")], again: [ticketRef("t1")] });
-  });
-
-  it.each([
-    { tier: "warm", concerned: false, idleFor: HOUR, waits: 5 * MINUTE },
-    { tier: "cool", concerned: false, idleFor: 2 * DAY, waits: 15 * MINUTE },
-    { tier: "cold", concerned: false, idleFor: 8 * DAY, waits: 30 * MINUTE },
-  ])(
-    "asks for a $tier ref at once, and again only after its wait",
-    async ({ concerned, idleFor, waits }) => {
+  it("enforces refresh cadence tiers (concerned, hot, warm, cool, cold, and fetched projects)", async () => {
+    for (const c of [
+      { tier: "concerned", concerned: true, idleFor: 0 },
+      { tier: "hot", concerned: false, idleFor: 10 * MINUTE },
+    ]) {
       const asked = await run(({ repository, reconcile }) =>
         Effect.gen(function* () {
-          yield* reconcile(ACCOUNT_A, [ticket("t1", concerned ? {} : { concerns: [] })], {
+          yield* reconcile(ACCOUNT_A, [ticket("t1", c.concerned ? {} : { concerns: [] })], {
             minutes: 0,
           });
-          if (!concerned) yield* linkTaskToRef(ticketRef("t1"), 0);
+          if (!c.concerned) yield* linkTaskToRef(ticketRef("t1"), 0);
           return {
-            first: yield* askTickets(repository, idleFor),
-            early: yield* askTickets(repository, idleFor + waits - SECOND),
-            due: yield* askTickets(repository, idleFor + waits),
+            first: yield* askTickets(repository, c.idleFor),
+            again: yield* askTickets(repository, c.idleFor),
           };
         }),
       );
-      expect(asked).toEqual({ first: [ticketRef("t1")], early: [], due: [ticketRef("t1")] });
-    },
-  );
+      expect(asked, c.tier).toEqual({ first: [ticketRef("t1")], again: [ticketRef("t1")] });
+    }
 
-  it("asks for a fetched project above the work every 30 minutes", async () => {
-    const asked = await run(({ repository, reconcile }) =>
+    for (const c of [
+      { tier: "warm", idleFor: HOUR, waits: 5 * MINUTE },
+      { tier: "cool", idleFor: 2 * DAY, waits: 15 * MINUTE },
+      { tier: "cold", idleFor: 8 * DAY, waits: 30 * MINUTE },
+    ]) {
+      const asked = await run(({ repository, reconcile }) =>
+        Effect.gen(function* () {
+          yield* reconcile(ACCOUNT_A, [ticket("t1", { concerns: [] })], { minutes: 0 });
+          yield* linkTaskToRef(ticketRef("t1"), 0);
+          return {
+            first: yield* askTickets(repository, c.idleFor),
+            early: yield* askTickets(repository, c.idleFor + c.waits - SECOND),
+            due: yield* askTickets(repository, c.idleFor + c.waits),
+          };
+        }),
+      );
+      expect(asked, c.tier).toEqual({
+        first: [ticketRef("t1")],
+        early: [],
+        due: [ticketRef("t1")],
+      });
+    }
+
+    const projectAsked = await run(({ repository, reconcile }) =>
       Effect.gen(function* () {
         const relations = { complete: true, partOf: [PROJECT], linked: [] };
         yield* reconcile(ACCOUNT_A, [ticket("t1", { relations })], { minutes: 0 });
@@ -2644,34 +2355,29 @@ describe("listWanted: how often a ref is read again", () => {
         };
       }),
     );
-    expect(asked).toEqual({ first: [PROJECT], early: [], due: [PROJECT] });
+    expect(projectAsked, "project").toEqual({ first: [PROJECT], early: [], due: [PROJECT] });
   });
 
-  it("asks every minute again for a quiet ref once a session of its Task works or moves", async () => {
-    const asked = await run(({ repository, reconcile, sql }) =>
+  it("heats quiet refs for active (non-archived) Threads, prioritizes hot over cold, and prevents cold starvation", async () => {
+    const heating = await run(({ repository, reconcile, sql }) =>
       Effect.gen(function* () {
-        yield* reconcile(ACCOUNT_A, [ticket("busy", { concerns: [] })], { minutes: 0 });
-        yield* reconcile(ACCOUNT_A, [ticket("moved", { concerns: [] })], { minutes: 0 });
+        yield* reconcile(
+          ACCOUNT_A,
+          [
+            ticket("busy", { concerns: [] }),
+            ticket("moved", { concerns: [] }),
+            ticket("archived", { concerns: [] }),
+          ],
+          { minutes: 0 },
+        );
         const busy = yield* linkTaskToRef(ticketRef("busy"), 0);
         const moved = yield* linkTaskToRef(ticketRef("moved"), 0);
+        const archived = yield* linkTaskToRef(ticketRef("archived"), 0);
         const quiet = 8 * DAY;
         yield* askTickets(repository, quiet);
         yield* insertSession(sql, busy.id, { status: "busy", lastActivityAt: at(0) });
         yield* insertSession(sql, moved.id, { status: "idle", lastActivityAt: atMs(quiet) });
-        return yield* askTickets(repository, quiet + MINUTE);
-      }),
-    );
-    expect(asked).toEqual([ticketRef("busy"), ticketRef("moved")]);
-  });
-
-  it("does not let an archived Thread make a quiet ref hot", async () => {
-    const asked = await run(({ repository, reconcile, sql }) =>
-      Effect.gen(function* () {
-        yield* reconcile(ACCOUNT_A, [ticket("t1", { concerns: [] })], { minutes: 0 });
-        const task = yield* linkTaskToRef(ticketRef("t1"), 0);
-        const quiet = 8 * DAY;
-        yield* askTickets(repository, quiet);
-        yield* insertSession(sql, task.id, {
+        yield* insertSession(sql, archived.id, {
           status: "busy",
           lastActivityAt: atMs(quiet),
           archived: true,
@@ -2679,11 +2385,9 @@ describe("listWanted: how often a ref is read again", () => {
         return yield* askTickets(repository, quiet + MINUTE);
       }),
     );
-    expect(asked).toEqual([]);
-  });
+    expect(heating).toEqual([ticketRef("busy"), ticketRef("moved")]);
 
-  it("asks for a hot ref before a cold one when the limit is tight", async () => {
-    const asked = await run(({ repository, reconcile, sql }) =>
+    const priority = await run(({ repository, reconcile, sql }) =>
       Effect.gen(function* () {
         yield* reconcile(
           ACCOUNT_A,
@@ -2698,11 +2402,9 @@ describe("listWanted: how often a ref is read again", () => {
         return yield* askTickets(repository, quiet + 30 * MINUTE, 1);
       }),
     );
-    expect(asked).toEqual([ticketRef("b-hot")]);
-  });
+    expect(priority).toEqual([ticketRef("b-hot")]);
 
-  it("never starves a cold ref behind more hot refs than the limit: the one due longest ago goes first", async () => {
-    const asked = await run(({ repository, reconcile, sql }) =>
+    const fairness = await run(({ repository, reconcile, sql }) =>
       Effect.gen(function* () {
         const hotNames = ["h1", "h2", "h3"];
         yield* reconcile(
@@ -2717,7 +2419,6 @@ describe("listWanted: how often a ref is read again", () => {
         }
         const quiet = 8 * DAY;
         yield* askTickets(repository, quiet, 4);
-        // Every hot ref is due again at each poll, and they fill the limit of 3.
         const whenColdBecameDue = yield* askTickets(
           repository,
           quiet + 30 * MINUTE + 10 * SECOND,
@@ -2727,7 +2428,7 @@ describe("listWanted: how often a ref is read again", () => {
         return { whenColdBecameDue, aMinuteLater };
       }),
     );
-    expect(asked).toEqual({
+    expect(fairness).toEqual({
       whenColdBecameDue: [ticketRef("h1"), ticketRef("h2"), ticketRef("h3")],
       aMinuteLater: [ticketRef("z-cold"), ticketRef("h1"), ticketRef("h2")],
     });

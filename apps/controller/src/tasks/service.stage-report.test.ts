@@ -173,71 +173,57 @@ const arrangeFactPlacedTask = (stage: TaskStage) =>
 
 describe("task.reportStage", () => {
   describe("the outcome table", () => {
-    it("moves the card to the reported stage", async () => {
-      const { answer, row } = await run(
+    it("handles moved, finished, and already outcomes", async () => {
+      const result = await run(
         Effect.gen(function* () {
-          const cast = yield* arrangeLedTask("exploring");
-          const answer = yield* report(cast.lead, "planned");
-          return { answer, row: yield* readRow(cast.taskId) };
+          const moving = yield* arrangeLedTask("exploring");
+          const moved = yield* report(moving.lead, "planned");
+          const movedRow = yield* readRow(moving.taskId);
+
+          const done = yield* arrangeLedTask("done");
+          const finished = yield* report(done.lead, "planned");
+
+          const same = yield* arrangeLedTask("planned");
+          const already = yield* report(same.lead, "planned");
+          return { moved, movedRow, finished, already };
         }),
       );
-      expect(answer).toEqual({ outcome: "moved", message: "Moved to Planned." });
-      expect(row.stage).toBe("planned");
+      expect(result.moved).toEqual({ outcome: "moved", message: "Moved to Planned." });
+      expect(result.movedRow.stage).toBe("planned");
+      expect(result.finished).toEqual({
+        outcome: "finished",
+        message: "Kept at Done: the Task is finished.",
+      });
+      expect(result.already).toEqual({ outcome: "already", message: "Already at Planned." });
     });
 
-    it("keeps a finished Task where it is", async () => {
-      const answer = await run(
-        Effect.gen(function* () {
-          const cast = yield* arrangeLedTask("done");
-          return yield* report(cast.lead, "planned");
-        }),
-      );
-      expect(answer.outcome).toBe("finished");
-      expect(answer.message).toBe("Kept at Done: the Task is finished.");
-    });
-
-    it("answers already when the Task has the stage", async () => {
-      const answer = await run(
-        Effect.gen(function* () {
-          const cast = yield* arrangeLedTask("planned");
-          return yield* report(cast.lead, "planned");
-        }),
-      );
-      expect(answer).toEqual({ outcome: "already", message: "Already at Planned." });
-    });
-
-    it("keeps a stage a fact placed while something linked is open", async () => {
-      const { answer, row } = await run(
+    it("handles fact-placed cards, voided facts, abandoned links, and open-links gating Landed", async () => {
+      const factKept = await run(
         Effect.gen(function* () {
           const cast = yield* arrangeFactPlacedTask("in-review");
           const answer = yield* report(cast.lead, "building");
           return { answer, row: yield* readRow(cast.taskId) };
         }),
       );
-      expect(answer.outcome).toBe("fact");
-      expect(answer.message).toContain("Kept at In review");
-      expect(row.stage).toBe("in-review");
-    });
+      expect(factKept.answer.outcome).toBe("fact");
+      expect(factKept.answer.message).toContain("Kept at In review");
+      expect(factKept.row.stage).toBe("in-review");
 
-    it("moves the card when the fact that placed it was voided by an unlink", async () => {
-      const { answer, row } = await run(
+      const voidedFact = await run(
         Effect.gen(function* () {
           const cast = yield* arrangeFactPlacedTask("in-review");
           yield* arrange({ ref: pr(2), lifecycle: "open", identifier: "#2" });
           const tasks = yield* TaskService;
-          // Another open link keeps openLinks above zero, so only the void decides.
           yield* tasks.linkEntity({ id: cast.taskId, ref: pr(2) });
           yield* tasks.unlinkEntity({ id: cast.taskId, ref: pr(1) });
           const answer = yield* report(cast.lead, "building");
           return { answer, row: yield* readRow(cast.taskId) };
         }),
       );
-      expect(answer.outcome).toBe("moved");
-      expect(row).toMatchObject({ stage: "building", causeFact: null });
-    });
+      expect(voidedFact.answer.outcome).toBe("moved");
+      expect(voidedFact.row).toMatchObject({ stage: "building", causeFact: null });
 
-    it("moves the card when nothing linked is open any more, a pull request closed unmerged", async () => {
-      const { answer, row } = await run(
+      const closedUnmerged = await run(
         Effect.gen(function* () {
           const cast = yield* arrangeFactPlacedTask("in-review");
           const sql = yield* SqlClient.SqlClient;
@@ -246,86 +232,58 @@ describe("task.reportStage", () => {
           return { answer, row: yield* readRow(cast.taskId) };
         }),
       );
-      expect(answer.outcome).toBe("moved");
-      expect(row.stage).toBe("building");
-    });
+      expect(closedUnmerged.answer.outcome).toBe("moved");
+      expect(closedUnmerged.row.stage).toBe("building");
 
-    it("keeps the card out of Landed while something linked is open", async () => {
-      const answer = await run(
+      const landedGating = await run(
         Effect.gen(function* () {
           yield* arrangeConnection;
           yield* arrange({ ref: pr(1), lifecycle: "open", identifier: "#1" });
           const cast = yield* arrangeLedTask("building", pr(1));
-          return yield* report(cast.lead, "landed");
-        }),
-      );
-      expect(answer.outcome).toBe("open-links");
-    });
-
-    it("lands the card once nothing linked is open", async () => {
-      const answer = await run(
-        Effect.gen(function* () {
-          yield* arrangeConnection;
-          yield* arrange({ ref: pr(1), lifecycle: "open", identifier: "#1" });
-          const cast = yield* arrangeLedTask("building", pr(1));
+          const blocked = yield* report(cast.lead, "landed");
           const sql = yield* SqlClient.SqlClient;
           yield* withTransaction(sql, setLifecycle(pr(1), "completed"));
-          return yield* report(cast.lead, "landed");
+          const allowed = yield* report(cast.lead, "landed");
+          return { blocked: blocked.outcome, allowed: allowed.outcome };
         }),
       );
-      expect(answer.outcome).toBe("moved");
+      expect(landedGating).toEqual({ blocked: "open-links", allowed: "moved" });
     });
   });
 
   describe("the order the rules are checked in", () => {
-    it("answers fact, not open-links, for Landed on a stage a fact placed", async () => {
-      const answer = await run(
+    it("checks fact before open-links and repeat, and checks repeat against the Task's claim across leads", async () => {
+      const factOverOpen = await run(
         Effect.gen(function* () {
           const cast = yield* arrangeFactPlacedTask("in-review");
           return yield* report(cast.lead, "landed");
         }),
       );
-      expect(answer.outcome).toBe("fact");
-    });
+      expect(factOverOpen.outcome).toBe("fact");
 
-    it("answers fact, not repeat, for the stage reported last once a fact placed the card", async () => {
-      const { outcome, row } = await run(
+      const factOverRepeat = await run(
         Effect.gen(function* () {
           yield* arrangeConnection;
           yield* arrange({ ref: pr(1), lifecycle: "open", identifier: "#1" });
           const cast = yield* arrangeLedTask("exploring", pr(1));
-          yield* report(cast.lead, "building"); // the claim
-          yield* deliverFact(cast.taskId, 1, "in-review"); // a fact takes the card, open link
+          yield* report(cast.lead, "building");
+          yield* deliverFact(cast.taskId, 1, "in-review");
           const answer = yield* report(cast.lead, "building");
           return { outcome: answer.outcome, row: yield* readRow(cast.taskId) };
         }),
       );
-      expect(outcome).toBe("fact");
-      expect(row).toMatchObject({ stage: "in-review", causeFact: 1 });
-    });
+      expect(factOverRepeat.outcome).toBe("fact");
+      expect(factOverRepeat.row).toMatchObject({ stage: "in-review", causeFact: 1 });
 
-    it("keeps a repeat from undoing a drag, while a different claim moves the card", async () => {
-      const stages = await run(
+      const repeatRules = await run(
         Effect.gen(function* () {
           const cast = yield* arrangeLedTask("exploring");
           yield* report(cast.lead, "planned");
           yield* drag(cast.taskId, "building");
           const repeat = yield* report(cast.lead, "planned");
           const afterRepeat = (yield* readRow(cast.taskId)).stage;
-          const different = yield* report(cast.lead, "exploring");
-          return { repeat: repeat.outcome, afterRepeat, different: different.outcome };
-        }),
-      );
-      expect(stages).toEqual({ repeat: "repeat", afterRepeat: "building", different: "moved" });
-    });
 
-    it("checks a repeat against the Task's claim, whoever made it", async () => {
-      const answer = await run(
-        Effect.gen(function* () {
-          const cast = yield* arrangeLedTask("exploring");
-          yield* report(cast.lead, "planned");
-          yield* drag(cast.taskId, "building");
-          // A new lead takes over the Task and repeats the old lead's claim.
+          // A new lead takes over and repeats the old lead's claim.
           const sql = yield* SqlClient.SqlClient;
           const successor = mintUuid();
           yield* insertSession(uuidToString(successor), "thread", "Successor", cast.taskId);
@@ -334,16 +292,28 @@ describe("task.reportStage", () => {
             sql`UPDATE tasks SET lead_session_id = ${successor}
                 WHERE id = ${uuidFromString(cast.taskId)}`,
           );
-          return yield* report(uuidToString(successor), "planned");
+          const successorRepeat = yield* report(uuidToString(successor), "planned");
+          const different = yield* report(uuidToString(successor), "exploring");
+          return {
+            repeat: repeat.outcome,
+            afterRepeat,
+            successorRepeat: successorRepeat.outcome,
+            different: different.outcome,
+          };
         }),
       );
-      expect(answer.outcome).toBe("repeat");
+      expect(repeatRules).toEqual({
+        repeat: "repeat",
+        afterRepeat: "building",
+        successorRepeat: "repeat",
+        different: "moved",
+      });
     });
   });
 
   describe("a refused report leaves the claim as it was", () => {
-    it("judges the same stage afresh once nothing linked is open", async () => {
-      const { refused, retried, row } = await run(
+    it("retries afresh after fact/open-links clear, preserves prior claim on refusal, and clears prior claim after fact", async () => {
+      const afterAbandon = await run(
         Effect.gen(function* () {
           const cast = yield* arrangeFactPlacedTask("in-review");
           const refused = yield* report(cast.lead, "building");
@@ -357,20 +327,20 @@ describe("task.reportStage", () => {
           };
         }),
       );
-      expect(refused).toBe("fact");
-      expect(retried).toBe("moved");
-      expect(row.stage).toBe("building");
-    });
+      expect(afterAbandon).toMatchObject({
+        refused: "fact",
+        retried: "moved",
+        row: { stage: "building" },
+      });
 
-    it("keeps a repeat from undoing a drag after a different report was refused", async () => {
-      const { refused, repeated, row } = await run(
+      const keepPriorClaim = await run(
         Effect.gen(function* () {
           yield* arrangeConnection;
           yield* arrange({ ref: pr(1), lifecycle: "open", identifier: "#1" });
           const cast = yield* arrangeLedTask("exploring", pr(1));
-          yield* report(cast.lead, "planned"); // moved: the claim is Planned
+          yield* report(cast.lead, "planned");
           yield* drag(cast.taskId, "building");
-          const refused = yield* report(cast.lead, "landed"); // refused: the claim stays Planned
+          const refused = yield* report(cast.lead, "landed");
           const repeated = yield* report(cast.lead, "planned");
           return {
             refused: refused.outcome,
@@ -379,20 +349,20 @@ describe("task.reportStage", () => {
           };
         }),
       );
-      expect(refused).toBe("open-links");
-      expect(repeated).toBe("repeat");
-      expect(row.stage).toBe("building");
-    });
+      expect(keepPriorClaim).toMatchObject({
+        refused: "open-links",
+        repeated: "repeat",
+        row: { stage: "building" },
+      });
 
-    it("judges an older claim afresh once a fact placed the card", async () => {
-      const { refused, retried, row } = await run(
+      const factClearsOlderClaim = await run(
         Effect.gen(function* () {
           yield* arrangeConnection;
           yield* arrange({ ref: pr(1), lifecycle: "open", identifier: "#1" });
           const cast = yield* arrangeLedTask("exploring", pr(1));
-          yield* report(cast.lead, "building"); // moved: the claim is Building
-          yield* deliverFact(cast.taskId, 1, "in-review"); // a fact takes the card
-          const refused = yield* report(cast.lead, "planned"); // refused: Building is no longer the lead's last word
+          yield* report(cast.lead, "building");
+          yield* deliverFact(cast.taskId, 1, "in-review");
+          const refused = yield* report(cast.lead, "planned");
           const sql = yield* SqlClient.SqlClient;
           yield* withTransaction(sql, setLifecycle(pr(1), "abandoned"));
           const retried = yield* report(cast.lead, "building");
@@ -403,13 +373,13 @@ describe("task.reportStage", () => {
           };
         }),
       );
-      expect(refused).toBe("fact");
-      expect(retried).toBe("moved");
-      expect(row.stage).toBe("building");
-    });
+      expect(factClearsOlderClaim).toMatchObject({
+        refused: "fact",
+        retried: "moved",
+        row: { stage: "building" },
+      });
 
-    it("judges Landed afresh once the open link is removed", async () => {
-      const { refused, retried, row } = await run(
+      const afterUnlink = await run(
         Effect.gen(function* () {
           yield* arrangeConnection;
           yield* arrange({ ref: pr(1), lifecycle: "open", identifier: "#1" });
@@ -425,101 +395,85 @@ describe("task.reportStage", () => {
           };
         }),
       );
-      expect(refused).toBe("open-links");
-      expect(retried).toBe("moved");
-      expect(row.stage).toBe("landed");
+      expect(afterUnlink).toMatchObject({
+        refused: "open-links",
+        retried: "moved",
+        row: { stage: "landed" },
+      });
     });
   });
 
   describe("who may report", () => {
-    it("refuses a helper, naming the lead, and writes nothing", async () => {
-      const { error, claims, audit } = await run(
+    it("refuses helper, user, loose session, deleted Task, and Task with no lead, writing nothing", async () => {
+      const result = await run(
         Effect.gen(function* () {
-          const cast = yield* arrangeLedTask("exploring");
+          const tasks = yield* TaskService;
           const sql = yield* SqlClient.SqlClient;
-          const error = yield* Effect.flip(report(cast.helper, "planned"));
+
+          const cast = yield* arrangeLedTask("exploring");
+          const helperErr = yield* Effect.flip(report(cast.helper, "planned"));
+          const userErr = yield* Effect.flip(tasks.reportStage({ stage: "planned" }));
+
+          const loose = uuidToString(mintUuid());
+          yield* insertSession(loose, "thread", "Loose", null);
+          const looseErr = yield* Effect.flip(report(loose, "planned"));
+
+          const deletedCast = yield* arrangeLedTask("exploring");
+          yield* withTransaction(
+            sql,
+            sql`UPDATE tasks SET deleted_at = '2026-10-14T10:00:00.000Z'
+                WHERE id = ${uuidFromString(deletedCast.taskId)}`,
+          );
+          const deletedErr = yield* Effect.flip(report(deletedCast.lead, "planned"));
+
+          const noLeadCast = yield* arrangeLedTask("exploring");
+          yield* withTransaction(
+            sql,
+            sql`UPDATE tasks SET lead_session_id = NULL WHERE id = ${uuidFromString(noLeadCast.taskId)}`,
+          );
+          const noLeadErr = yield* Effect.flip(report(noLeadCast.helper, "planned"));
+
           const claims = yield* sql`SELECT 1 FROM task_stage_reports`;
-          return { error, claims: claims.length, audit: yield* readAudit };
+          return {
+            helperErr,
+            userErr,
+            looseErr,
+            deletedErr,
+            noLeadErr,
+            claims: claims.length,
+            audit: yield* readAudit,
+          };
         }),
       );
-      expect(readRefusal(error)).toMatchObject({
+      expect(readRefusal(result.helperErr)).toMatchObject({
         code: "invalid_state",
         message:
           "Only the Thread that leads this Task reports its stage: “Pricing research”. Tell it what you found instead.",
       });
-      expect(claims).toBe(0);
-      expect(audit).toEqual([]);
-    });
-
-    it("refuses the user", async () => {
-      const error = await run(
-        Effect.gen(function* () {
-          const tasks = yield* TaskService;
-          return yield* Effect.flip(tasks.reportStage({ stage: "planned" }));
-        }),
-      );
-      expect(readRefusal(error)).toMatchObject({
+      expect(readRefusal(result.userErr)).toMatchObject({
         code: "invalid_state",
         message:
           "Only an agent session reports a stage. To move a card yourself, use `hercule task move`.",
       });
-    });
-
-    it("refuses a session that is on no Task", async () => {
-      const error = await run(
-        Effect.gen(function* () {
-          const loose = uuidToString(mintUuid());
-          yield* insertSession(loose, "thread", "Loose", null);
-          return yield* Effect.flip(report(loose, "planned"));
-        }),
-      );
-      expect(readRefusal(error).code).toBe("invalid_state");
-      expect(readRefusal(error).message).toContain("on no Task");
-    });
-
-    it("refuses a session whose Task was deleted, with a message of its own", async () => {
-      const error = await run(
-        Effect.gen(function* () {
-          const cast = yield* arrangeLedTask("exploring");
-          const sql = yield* SqlClient.SqlClient;
-          yield* withTransaction(
-            sql,
-            sql`UPDATE tasks SET deleted_at = '2026-10-14T10:00:00.000Z'
-                WHERE id = ${uuidFromString(cast.taskId)}`,
-          );
-          return yield* Effect.flip(report(cast.lead, "planned"));
-        }),
-      );
-      expect(readRefusal(error).code).toBe("invalid_state");
-      expect(readRefusal(error).message).toContain("was deleted");
-      expect(readRefusal(error).message).not.toContain("on no Task");
-    });
-
-    it("refuses a report on a Task with no lead", async () => {
-      const error = await run(
-        Effect.gen(function* () {
-          const cast = yield* arrangeLedTask("exploring");
-          const sql = yield* SqlClient.SqlClient;
-          yield* withTransaction(
-            sql,
-            sql`UPDATE tasks SET lead_session_id = NULL WHERE id = ${uuidFromString(cast.taskId)}`,
-          );
-          return yield* Effect.flip(report(cast.helper, "planned"));
-        }),
-      );
-      expect(readRefusal(error).message).toContain("No Thread leads this Task");
+      expect(readRefusal(result.looseErr).code).toBe("invalid_state");
+      expect(readRefusal(result.looseErr).message).toContain("on no Task");
+      expect(readRefusal(result.deletedErr).code).toBe("invalid_state");
+      expect(readRefusal(result.deletedErr).message).toContain("was deleted");
+      expect(readRefusal(result.deletedErr).message).not.toContain("on no Task");
+      expect(readRefusal(result.noLeadErr).message).toContain("No Thread leads this Task");
+      expect(result.claims).toBe(0);
+      expect(result.audit).toEqual([]);
     });
   });
 
   describe("what a moved report writes", () => {
-    it("leaves the fence, sets the report cause, raises the stage revision, and announces once", async () => {
+    it("leaves the fence, sets the report cause, raises stage revision, appends rank, announces once, and replaces previous claim", async () => {
       const result = await run(
         Effect.gen(function* () {
           yield* arrangeConnection;
           yield* arrange({ ref: pr(1), lifecycle: "open", identifier: "#1" });
           const cast = yield* arrangeLedTask("planned", pr(1));
           yield* deliverFact(cast.taskId, 1, "in-review"); // fence 1, cause fact 1
-          // A drag clears the fact cause, so the report is not refused for a fact.
           yield* drag(cast.taskId, "planned");
           const sql = yield* SqlClient.SqlClient;
           const other = yield* createTaskLinking("Neighbour");
@@ -536,7 +490,10 @@ describe("task.reportStage", () => {
           const [ranks] = yield* sql<{ readonly last: number }>`
             SELECT board_rank = (SELECT max(board_rank) FROM tasks WHERE stage = 'building') AS last
             FROM tasks WHERE id = ${uuidFromString(cast.taskId)}`;
-          return { before, after, updates, last: ranks!.last, lead: cast.lead };
+          yield* report(cast.lead, "in-review");
+          const claimRows = yield* sql<{ readonly stage: string }>`
+            SELECT stage FROM task_stage_reports`;
+          return { before, after, updates, last: ranks!.last, lead: cast.lead, claimRows };
         }),
       );
       expect(result.after.stage).toBe("building");
@@ -547,74 +504,56 @@ describe("task.reportStage", () => {
       expect(result.last).toBe(1);
       expect(result.updates).toHaveLength(1);
       expect(result.updates[0]!.actor).toBe(`session:${result.lead}`);
-    });
-
-    it("stores the claim, replacing the previous one", async () => {
-      const rows = await run(
-        Effect.gen(function* () {
-          const cast = yield* arrangeLedTask("exploring");
-          yield* report(cast.lead, "planned");
-          yield* report(cast.lead, "building");
-          const sql = yield* SqlClient.SqlClient;
-          return yield* sql<{ readonly stage: string }>`SELECT stage FROM task_stage_reports`;
-        }),
-      );
-      expect(rows.map((row) => row.stage)).toEqual(["building"]);
+      expect(result.claimRows.map((row) => row.stage)).toEqual(["in-review"]);
     });
   });
 
   describe("how other writes treat a report's cause", () => {
-    it("lets a fact after a report apply, and clears the report cause", async () => {
-      const row = await run(
+    it("clears report cause on newer fact, agreeing fact, drag, move, or same-stage drag, and keeps it when a fact is fenced", async () => {
+      const factClears = await run(
         Effect.gen(function* () {
           yield* arrangeConnection;
           yield* arrange({ ref: pr(1), lifecycle: "open", identifier: "#1" });
-          const cast = yield* arrangeLedTask("exploring", pr(1));
-          yield* report(cast.lead, "building");
-          yield* deliverFact(cast.taskId, 1, "in-review");
-          return yield* readRow(cast.taskId);
+          const moved = yield* arrangeLedTask("exploring", pr(1));
+          yield* report(moved.lead, "building");
+          yield* deliverFact(moved.taskId, 1, "in-review");
+
+          const agreed = yield* arrangeLedTask("exploring", pr(1));
+          yield* report(agreed.lead, "in-review");
+          yield* deliverFact(agreed.taskId, 2, "in-review");
+          const afterAgree = yield* report(agreed.lead, "building");
+
+          const fenced = yield* arrangeLedTask("exploring", pr(1));
+          yield* report(fenced.lead, "in-review");
+          yield* drag(fenced.taskId, "in-review");
+          yield* report(fenced.lead, "planned");
+          yield* deliverFact(fenced.taskId, 3, "planned");
+
+          return {
+            movedRow: yield* readRow(moved.taskId),
+            agreedRow: yield* readRow(agreed.taskId),
+            afterAgree: afterAgree.outcome,
+            fencedRow: yield* readRow(fenced.taskId),
+          };
         }),
       );
-      expect(row).toMatchObject({ stage: "in-review", causeFact: 1, causeSession: null });
-    });
+      expect(factClears.movedRow).toMatchObject({
+        stage: "in-review",
+        causeFact: 1,
+        causeSession: null,
+      });
+      expect(factClears.agreedRow).toMatchObject({
+        stage: "in-review",
+        causeFact: 2,
+        causeSession: null,
+      });
+      expect(factClears.afterAgree).toBe("fact");
+      expect(factClears.fencedRow.causeSession).not.toBeNull();
+      expect(factClears.fencedRow.causeFact).toBeNull();
 
-    it("lets a fact that agrees with the reported stage take the cause over", async () => {
-      const { row, answer } = await run(
+      const dragClears = await run(
         Effect.gen(function* () {
-          yield* arrangeConnection;
-          yield* arrange({ ref: pr(1), lifecycle: "open", identifier: "#1" });
-          const cast = yield* arrangeLedTask("exploring", pr(1));
-          yield* report(cast.lead, "in-review");
-          yield* deliverFact(cast.taskId, 1, "in-review");
-          const answer = yield* report(cast.lead, "building");
-          return { row: yield* readRow(cast.taskId), answer };
-        }),
-      );
-      expect(row).toMatchObject({ stage: "in-review", causeFact: 1, causeSession: null });
-      expect(answer.outcome).toBe("fact");
-    });
-
-    it("keeps the report cause when a fact that would agree is refused", async () => {
-      const row = await run(
-        Effect.gen(function* () {
-          yield* arrangeConnection;
-          yield* arrange({ ref: pr(1), lifecycle: "open", identifier: "#1" });
-          const cast = yield* arrangeLedTask("exploring", pr(1));
-          yield* report(cast.lead, "in-review");
-          // A person decided after the fact, so the fact is at or below the fence.
-          yield* drag(cast.taskId, "in-review");
-          yield* report(cast.lead, "planned");
-          yield* deliverFact(cast.taskId, 1, "planned");
-          return yield* readRow(cast.taskId);
-        }),
-      );
-      expect(row.causeSession).not.toBeNull();
-      expect(row.causeFact).toBeNull();
-    });
-
-    it("clears the report cause on a drag by task.update and on task.move", async () => {
-      const rows = await run(
-        Effect.gen(function* () {
+          const tasks = yield* TaskService;
           const cast = yield* arrangeLedTask("exploring");
           yield* report(cast.lead, "planned");
           const reported = yield* readRow(cast.taskId);
@@ -622,35 +561,28 @@ describe("task.reportStage", () => {
           const updated = yield* readRow(cast.taskId);
           yield* report(cast.lead, "exploring");
           const reportedAgain = yield* readRow(cast.taskId);
-          const tasks = yield* TaskService;
           yield* tasks.move({ id: cast.taskId, stage: "planned" });
           const moved = yield* readRow(cast.taskId);
-          return { reported, updated, reportedAgain, moved };
+          yield* report(cast.lead, "exploring");
+          yield* drag(cast.taskId, "exploring");
+          const sameStageDrag = yield* readRow(cast.taskId);
+          return { reported, updated, reportedAgain, moved, sameStageDrag };
         }),
       );
-      expect(rows.reported.causeSession).not.toBeNull();
-      expect(rows.updated.causeSession).toBeNull();
-      expect(rows.reportedAgain.causeSession).not.toBeNull();
-      expect(rows.moved.causeSession).toBeNull();
-    });
-
-    it("clears the report cause when a drag keeps the stage", async () => {
-      const row = await run(
-        Effect.gen(function* () {
-          const cast = yield* arrangeLedTask("exploring");
-          yield* report(cast.lead, "planned");
-          yield* drag(cast.taskId, "planned");
-          return yield* readRow(cast.taskId);
-        }),
-      );
-      expect(row.causeSession).toBeNull();
+      expect(dragClears.reported.causeSession).not.toBeNull();
+      expect(dragClears.updated.causeSession).toBeNull();
+      expect(dragClears.reportedAgain.causeSession).not.toBeNull();
+      expect(dragClears.moved.causeSession).toBeNull();
+      expect(dragClears.sameStageDrag.causeSession).toBeNull();
     });
   });
 
   describe("the audit entry", () => {
-    it("records every outcome with the ids and words only", async () => {
-      const { audit, lead, taskId } = await run(
+    it("records every outcome (moved, repeat, finished, already, fact, open-links) with ids and words only", async () => {
+      const result = await run(
         Effect.gen(function* () {
+          yield* arrangeConnection;
+          yield* arrange({ ref: pr(1), lifecycle: "open", identifier: "#1" });
           const cast = yield* arrangeLedTask("exploring");
           yield* report(cast.lead, "planned"); // moved
           yield* report(cast.lead, "planned"); // repeat
@@ -660,25 +592,7 @@ describe("task.reportStage", () => {
           yield* report(cast.lead, "planned"); // moved again
           yield* drag(cast.taskId, "done");
           yield* report(cast.lead, "landed"); // finished
-          return { audit: yield* readAudit, lead: cast.lead, taskId: cast.taskId };
-        }),
-      );
-      expect(audit.map((entry) => entry["outcome"])).toEqual([
-        "moved",
-        "repeat",
-        "moved",
-        "repeat",
-        "moved",
-        "finished",
-      ]);
-      expect(audit[0]).toEqual({ taskId, sessionId: lead, stage: "planned", outcome: "moved" });
-    });
 
-    it("records already, fact and open-links", async () => {
-      const audit = await run(
-        Effect.gen(function* () {
-          yield* arrangeConnection;
-          yield* arrange({ ref: pr(1), lifecycle: "open", identifier: "#1" });
           const already = yield* arrangeLedTask("planned");
           yield* report(already.lead, "planned");
           const fact = yield* arrangeLedTask("planned", pr(1));
@@ -686,10 +600,27 @@ describe("task.reportStage", () => {
           yield* report(fact.lead, "building");
           const open = yield* arrangeLedTask("building", pr(1));
           yield* report(open.lead, "landed");
-          return yield* readAudit;
+
+          return { audit: yield* readAudit, lead: cast.lead, taskId: cast.taskId };
         }),
       );
-      expect(audit.map((entry) => entry["outcome"])).toEqual(["already", "fact", "open-links"]);
+      expect(result.audit.map((entry) => entry["outcome"])).toEqual([
+        "moved",
+        "repeat",
+        "moved",
+        "repeat",
+        "moved",
+        "finished",
+        "already",
+        "fact",
+        "open-links",
+      ]);
+      expect(result.audit[0]).toEqual({
+        taskId: result.taskId,
+        sessionId: result.lead,
+        stage: "planned",
+        outcome: "moved",
+      });
     });
   });
 });

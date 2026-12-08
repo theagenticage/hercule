@@ -11,8 +11,8 @@ import {
   buildServer,
 } from "./testing";
 
-describe("readMcpServerOffers", () => {
-  it("returns one offer for each mcp-server contribution, named by its bare word, and ignores other contributions", () => {
+describe("MCP server offers", () => {
+  it("reads valid mcp-server plugin offers, ignores malformed definitions, and formats offer addresses", () => {
     expect(readMcpServerOffers([SENTRY_PLUGIN, LINEAR_PLUGIN])).toEqual([
       {
         contributionId: "sentry/sentry",
@@ -25,9 +25,7 @@ describe("readMcpServerOffers", () => {
       },
       expect.objectContaining({ contributionId: "linear/linear", defaultName: "linear" }),
     ]);
-  });
 
-  it("leaves out a contribution whose definition is missing a field", () => {
     const broken: PluginDetail = {
       ...SENTRY_PLUGIN,
       contributions: [
@@ -35,19 +33,24 @@ describe("readMcpServerOffers", () => {
         { extensionPoint: "mcp-server", id: "sentry/text", definition: "not an object" },
       ],
     };
-
     expect(readMcpServerOffers([broken])).toEqual([]);
-  });
-});
 
-describe("joinOfferedServers", () => {
-  it("lists each offer on each Connection of its type, with the record that names both, or none", () => {
+    const originCases: Array<[string, string]> = [
+      ["https://mcp.sentry.dev", "mcp.sentry.dev"],
+      ["https://mcp.example.com:8443", "mcp.example.com:8443"],
+      ["http://localhost:3000", "localhost:3000"],
+    ];
+    for (const [origin, address] of originCases) {
+      expect(describeOfferAddress(origin), origin).toBe(address);
+    }
+  });
+
+  it("joins offered servers to matching connections while ignoring other contributions, URL servers, and unoffered types", () => {
     const joined = joinOfferedServers({
       servers: [SENTRY_HOBBY],
       connections: CONNECTIONS,
       plugins: OFFERING_PLUGINS,
     });
-
     expect(
       joined.map(({ offer, connection, server }) => [
         offer.contributionId,
@@ -59,10 +62,8 @@ describe("joinOfferedServers", () => {
       ["sentry/sentry", "c-hobby", "s-hobby"],
       ["linear/linear", "c-linear", null],
     ]);
-  });
 
-  it("does not match a record of another contribution on the same Connection, or a server added by URL", () => {
-    const joined = joinOfferedServers({
+    const nonMatching = joinOfferedServers({
       servers: [
         buildServer("s-other", "other", "c-work"),
         buildServer("s-url", "docs", "c-work", {
@@ -77,11 +78,8 @@ describe("joinOfferedServers", () => {
       connections: [buildConnection("c-work", "sentry/sentry", "work")],
       plugins: [SENTRY_PLUGIN],
     });
+    expect(nonMatching.map(({ server }) => server)).toEqual([null]);
 
-    expect(joined.map(({ server }) => server)).toEqual([null]);
-  });
-
-  it("lists nothing for a Connection whose type no plugin offers a server for", () => {
     expect(
       joinOfferedServers({
         servers: [],
@@ -89,15 +87,5 @@ describe("joinOfferedServers", () => {
         plugins: OFFERING_PLUGINS,
       }),
     ).toEqual([]);
-  });
-});
-
-describe("describeOfferAddress", () => {
-  it.each([
-    ["https://mcp.sentry.dev", "mcp.sentry.dev"],
-    ["https://mcp.example.com:8443", "mcp.example.com:8443"],
-    ["http://localhost:3000", "localhost:3000"],
-  ])("writes the origin %s as %s", (origin, address) => {
-    expect(describeOfferAddress(origin)).toBe(address);
   });
 });

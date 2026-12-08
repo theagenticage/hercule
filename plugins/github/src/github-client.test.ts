@@ -145,17 +145,17 @@ describe("a call that GitHub refuses", () => {
     );
   });
 
-  it.each([502, 503, 504])(
-    "fails with GithubRateLimited when a %s says how long to wait",
-    async (status) => {
+  it("fails with GithubRateLimited when a 502, 503, or 504 carries Retry-After", async () => {
+    for (const status of [502, 503, 504]) {
       const result = await runAgainstStub(
         fetchGraphql(TEST_TOKEN, "query { viewer { login } }", {}),
         stubGithub(() => ({ ...gatewayTimeout, status, headers: { "retry-after": "90" } })),
       );
-
-      expect(result).toEqual(Result.fail(new GithubRateLimited({ retryAfterSeconds: 90 })));
-    },
-  );
+      expect(result, String(status)).toEqual(
+        Result.fail(new GithubRateLimited({ retryAfterSeconds: 90 })),
+      );
+    }
+  });
 
   it("reads again with the fallback when the gateway gives up, and passes any other failure on", async () => {
     const read = (status: number) =>

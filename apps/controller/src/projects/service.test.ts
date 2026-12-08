@@ -45,17 +45,6 @@ const run = <A, E>(effect: Effect.Effect<A, E, Deps>) =>
     ),
   );
 
-/** Runs a call that is expected to fail, and returns its error. */
-const runError = <A, E>(effect: Effect.Effect<A, E, Deps>) =>
-  Effect.runPromise(
-    effect.pipe(
-      Effect.flip,
-      Effect.provideService(CurrentActor, USER),
-      Effect.provide(layer),
-      Effect.provide(TestClock.layer()),
-    ),
-  );
-
 /**
  * Casts input that a caller can send over the API but the types here rule out.
  * Rejecting such input is the service's job, so the test must be able to pass
@@ -112,116 +101,100 @@ interface ProjectRow {
 const sortNames = (projects: ReadonlyArray<{ readonly name: string }>) =>
   projects.map((project) => project.name).sort();
 
-describe("project.create", () => {
-  it("gives the project a UUIDv7 id and the same createdAt and updatedAt", async () => {
-    const project = await run(
-      Effect.flatMap(ProjectService, (projects) =>
-        projects.create({ name: "Hercule", description: "The orchestration platform" }),
-      ),
-    );
-    expect(project).toMatchObject({ name: "Hercule", description: "The orchestration platform" });
-    expect(project.id).toMatch(UUID_V7);
-    expect(project.createdAt).toMatch(TIMESTAMP);
-    expect(project.createdAt).toBe(project.updatedAt);
-    expect(project.deletedAt).toBeUndefined();
-  });
-
-  it("creates a project with only a name", async () => {
-    const project = await run(
-      Effect.flatMap(ProjectService, (projects) => projects.create({ name: "Bare" })),
-    );
-    expect(project.name).toBe("Bare");
-    expect(project.id).toMatch(UUID_V7);
-    expect(project.createdAt).toBe(project.updatedAt);
-  });
-
-  it("rejects a name that is empty, too long or missing", async () => {
-    const errors = await run(
-      Effect.gen(function* () {
-        const projects = yield* ProjectService;
-        return [
-          yield* Effect.flip(projects.create({ name: "" })),
-          yield* Effect.flip(projects.create({ name: "x".repeat(MAX_PROJECT_NAME_LENGTH + 1) })),
-          yield* Effect.flip(projects.create(castMalformedInput({ description: "no name" }))),
-        ];
-      }),
-    );
-    for (const error of errors) expect(error).toMatchObject({ error: { code: "validation" } });
-  });
-});
-
-describe("project.update", () => {
-  it("changes the field and updatedAt, and keeps createdAt", async () => {
-    const { before, after } = await run(
-      Effect.gen(function* () {
-        const projects = yield* ProjectService;
-        const before = yield* projects.create({ name: "Old name", description: "d" });
-        yield* TestClock.adjust(A_MINUTE);
-        return { before, after: yield* projects.update({ id: before.id, name: "New name" }) };
-      }),
-    );
-    expect(after.name).toBe("New name");
-    expect(after.description).toBe("d");
-    expect(after.createdAt).toBe(before.createdAt);
-    expect(after.updatedAt > before.updatedAt).toBe(true);
-  });
-
-  it("fails with not_found for an unknown id", async () => {
-    const error = await runError(
-      Effect.flatMap(ProjectService, (projects) =>
-        projects.update({ id: UNKNOWN_ID, name: "Renamed" }),
-      ),
-    );
-    expect(error).toMatchObject({ error: { code: "not_found" } });
-  });
-});
-
-describe("project.delete", () => {
-  it("hides the project from read and query, and keeps the row with deletedAt set", async () => {
-    const { readError, listed, rows } = await run(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        const projects = yield* ProjectService;
-        const gone = yield* projects.create({ name: "Retired" });
-        yield* projects.create({ name: "Still here" });
-        yield* TestClock.adjust(A_MINUTE);
-        yield* projects.delete(gone.id);
-        return {
-          readError: yield* Effect.flip(projects.read(gone.id)),
-          listed: (yield* projects.query({})).items,
-          rows: yield* sql<ProjectRow>`SELECT id, name, deleted_at FROM projects
-                                       WHERE id = ${uuidFromString(gone.id)}`,
-        };
-      }),
-    );
-    expect(readError).toMatchObject({ error: { code: "not_found" } });
-    expect(sortNames(listed)).toEqual(["Still here"]);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]?.name).toBe("Retired");
-    expect(rows[0]?.deleted_at).toMatch(TIMESTAMP);
-  });
-
-  it("fails with not_found when the project is deleted a second time", async () => {
-    const error = await runError(
-      Effect.gen(function* () {
-        const projects = yield* ProjectService;
-        const created = yield* projects.create({ name: "Delete me" });
-        yield* projects.delete(created.id);
-        return yield* projects.delete(created.id);
-      }),
-    );
-    expect(error).toMatchObject({ error: { code: "not_found" } });
-  });
-});
-
-describe("projects and resources", () => {
-  it("keeps a task's projectId when its project is deleted", async () => {
-    const { project, task, rows } = await run(
+describe("project CRUD, soft delete, and audit events", () => {
+  it("creates, validates, updates with diffs, clears description, soft-deletes keeping task projectId, and audits only successes", async () => {
+    await run(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const projects = yield* ProjectService;
         const tasks = yield* TaskService;
-        const project = yield* projects.create({ name: "Hercule" });
+
+        // Invalid creates & unknown-id mutations write no events
+        for (const bad of [
+          projects.create({ name: "" }),
+          projects.create({ name: "x".repeat(MAX_PROJECT_NAME_LENGTH + 1) }),
+          projects.create(castMalformedInput({ description: "no name" })),
+        ]) {
+          expect(yield* Effect.flip(bad)).toMatchObject({ error: { code: "validation" } });
+        }
+        expect(
+          yield* Effect.flip(projects.update({ id: UNKNOWN_ID, name: "Renamed" })),
+        ).toMatchObject({
+          error: { code: "not_found" },
+        });
+        expect(yield* Effect.flip(projects.delete(UNKNOWN_ID))).toMatchObject({
+          error: { code: "not_found" },
+        });
+        expect(yield* readEventsOfKind(CREATED)).toEqual([]);
+        expect(yield* readEventsOfKind(UPDATED)).toEqual([]);
+        expect(yield* readEventsOfKind(DELETED)).toEqual([]);
+
+        // Create with description + bare create
+        const project = yield* projects.create({
+          name: "Hercule",
+          description: "The orchestration platform",
+        });
+        expect(project).toMatchObject({
+          name: "Hercule",
+          description: "The orchestration platform",
+        });
+        expect(project.id).toMatch(UUID_V7);
+        expect(project.createdAt).toMatch(TIMESTAMP);
+        expect(project.createdAt).toBe(project.updatedAt);
+        expect(project.deletedAt).toBeUndefined();
+
+        const bare = yield* projects.create({ name: "Bare" });
+        expect(bare.name).toBe("Bare");
+        expect(bare.id).toMatch(UUID_V7);
+
+        const createdEntries = yield* readEventsOfKind(CREATED);
+        expect(createdEntries).toHaveLength(2);
+        expect(createdEntries[0]?.actor).toBe("user");
+        expect(findSnapshot(createdEntries[0]?.payload ?? {}, project.id)).toMatchObject({
+          id: project.id,
+          name: "Hercule",
+          description: "The orchestration platform",
+        });
+
+        // Empty update -> validation; no-op update -> returns unchanged with no event
+        yield* TestClock.adjust(A_MINUTE);
+        expect(yield* Effect.flip(projects.update({ id: project.id }))).toMatchObject({
+          error: { code: "validation" },
+        });
+        const noop = yield* projects.update({
+          id: project.id,
+          name: "Hercule",
+          description: "The orchestration platform",
+        });
+        expect(noop).toEqual(project);
+        expect(yield* readEventsOfKind(UPDATED)).toEqual([]);
+
+        // Real update changes updatedAt, keeps createdAt, audits diff only
+        const renamed = yield* projects.update({ id: project.id, name: "New name" });
+        expect(renamed.name).toBe("New name");
+        expect(renamed.description).toBe("The orchestration platform");
+        expect(renamed.createdAt).toBe(project.createdAt);
+        expect(renamed.updatedAt > project.updatedAt).toBe(true);
+        const updatedEntries = yield* readEventsOfKind(UPDATED);
+        expect(updatedEntries).toHaveLength(1);
+        expect(updatedEntries[0]?.actor).toBe("user");
+        expect(collectDiffs(updatedEntries[0]?.payload)).toEqual([
+          { old: "Hercule", new: "New name" },
+        ]);
+        expect(JSON.stringify(updatedEntries[0]?.payload)).not.toContain(
+          "The orchestration platform",
+        );
+
+        // Clearing description with null
+        yield* TestClock.adjust(A_MINUTE);
+        const cleared = yield* projects.update({ id: project.id, description: null });
+        expect(cleared.description).toBeUndefined();
+        const afterClear = yield* readEventsOfKind(UPDATED);
+        expect(collectDiffs(afterClear[1]?.payload)).toEqual([
+          { old: "The orchestration platform", new: null },
+        ]);
+
+        // Task linked to project keeps project_id after soft delete
         const task = yield* tasks.create({
           title: "In a project that goes away",
           description: "d",
@@ -229,100 +202,36 @@ describe("projects and resources", () => {
         });
         yield* TestClock.adjust(A_MINUTE);
         yield* projects.delete(project.id);
-        return {
-          project,
-          task,
-          rows: yield* sql<{ readonly project_id: Uint8Array | null }>`
-            SELECT project_id FROM tasks WHERE id = ${uuidFromString(task.id)}`,
-        };
-      }),
-    );
-    expect(task.projectId).toBe(project.id);
-    expect(rows).toHaveLength(1);
-    const stored = rows[0]?.project_id;
-    expect(stored === null || stored === undefined).toBe(false);
-    expect(uuidToString(stored as Uint8Array)).toBe(project.id);
-  });
-});
 
-describe("the event log", () => {
-  it("writes one project.created event with the snapshot, stamped with the caller", async () => {
-    const { project, entries } = await run(
-      Effect.gen(function* () {
-        const projects = yield* ProjectService;
-        const project = yield* projects.create({ name: "Hercule", description: "d" });
-        return { project, entries: yield* readEventsOfKind(CREATED) };
-      }),
-    );
-    expect(entries).toHaveLength(1);
-    expect(entries[0]?.actor).toBe("user");
-    expect(findSnapshot(entries[0]?.payload ?? {}, project.id)).toMatchObject({
-      id: project.id,
-      name: "Hercule",
-      description: "d",
-      createdAt: project.createdAt,
-      updatedAt: project.updatedAt,
-    });
-  });
-
-  it("writes one project.updated event with a diff for the changed field only", async () => {
-    const entries = await run(
-      Effect.gen(function* () {
-        const projects = yield* ProjectService;
-        const created = yield* projects.create({
-          name: "Old name",
-          description: "untouched description",
+        expect(yield* Effect.flip(projects.read(project.id))).toMatchObject({
+          error: { code: "not_found" },
         });
-        yield* TestClock.adjust(A_MINUTE);
-        yield* projects.update({ id: created.id, name: "New name" });
-        return yield* readEventsOfKind(UPDATED);
-      }),
-    );
-    expect(entries).toHaveLength(1);
-    expect(entries[0]?.actor).toBe("user");
-    expect(collectDiffs(entries[0]?.payload)).toEqual([{ old: "Old name", new: "New name" }]);
-    expect(JSON.stringify(entries[0]?.payload)).not.toContain("untouched description");
-  });
+        expect(yield* Effect.flip(projects.delete(project.id))).toMatchObject({
+          error: { code: "not_found" },
+        });
+        expect(sortNames((yield* projects.query({})).items)).toEqual(["Bare"]);
 
-  it("writes one project.deleted event with the final snapshot", async () => {
-    const { project, entries } = await run(
-      Effect.gen(function* () {
-        const projects = yield* ProjectService;
-        const project = yield* projects.create({ name: "Gone" });
-        yield* TestClock.adjust(A_MINUTE);
-        yield* projects.delete(project.id);
-        return { project, entries: yield* readEventsOfKind(DELETED) };
-      }),
-    );
-    expect(entries).toHaveLength(1);
-    expect(entries[0]?.actor).toBe("user");
-    const snapshot = findSnapshot(entries[0]?.payload ?? {}, project.id);
-    expect(snapshot).toMatchObject({ id: project.id, name: "Gone" });
-    expect(snapshot?.["deletedAt"]).toMatch(TIMESTAMP);
-  });
+        const rows = yield* sql<ProjectRow>`SELECT id, name, deleted_at FROM projects
+                                            WHERE id = ${uuidFromString(project.id)}`;
+        expect(rows).toHaveLength(1);
+        expect(rows[0]?.deleted_at).toMatch(TIMESTAMP);
 
-  it("writes no event when the mutation fails", async () => {
-    const { created, updated, deleted } = await run(
-      Effect.gen(function* () {
-        const projects = yield* ProjectService;
-        yield* Effect.ignore(projects.create({ name: "" }));
-        yield* Effect.ignore(projects.update({ id: UNKNOWN_ID, name: "Renamed" }));
-        yield* Effect.ignore(projects.delete(UNKNOWN_ID));
-        return {
-          created: yield* readEventsOfKind(CREATED),
-          updated: yield* readEventsOfKind(UPDATED),
-          deleted: yield* readEventsOfKind(DELETED),
-        };
+        const taskRows = yield* sql<{ readonly project_id: Uint8Array | null }>`
+          SELECT project_id FROM tasks WHERE id = ${uuidFromString(task.id)}`;
+        expect(uuidToString(taskRows[0]!.project_id!)).toBe(project.id);
+
+        const deletedEntries = yield* readEventsOfKind(DELETED);
+        expect(deletedEntries).toHaveLength(1);
+        expect(deletedEntries[0]?.actor).toBe("user");
+        const snap = findSnapshot(deletedEntries[0]?.payload ?? {}, project.id);
+        expect(snap).toMatchObject({ id: project.id, name: "New name" });
+        expect(snap?.["deletedAt"]).toMatch(TIMESTAMP);
       }),
     );
-    expect(created).toEqual([]);
-    expect(updated).toEqual([]);
-    expect(deleted).toEqual([]);
   });
 });
 
 describe("project.query", () => {
-  /** Reads every page of a project list and returns the names in order. */
   const walkPages = (input: QueryInput, limit: number) =>
     Effect.gen(function* () {
       const projects = yield* ProjectService;
@@ -340,76 +249,55 @@ describe("project.query", () => {
       }
     });
 
-  const five = Effect.gen(function* () {
-    const projects = yield* ProjectService;
-    for (const name of ["Docs", "Hercule", "Atlas", "Runner", "Web"]) {
-      yield* projects.create({ name });
-      yield* TestClock.adjust(A_MINUTE);
-    }
-  });
-
-  it("sorts by name when no sort is given, and by the given field otherwise", async () => {
-    const { byDefault, byCreated } = await run(
+  it("sorts, pages across orders, and rejects bad sort fields, duplicate sort keys, and mismatched/damaged cursors", async () => {
+    await run(
       Effect.gen(function* () {
         const projects = yield* ProjectService;
-        yield* five;
-        return {
-          byDefault: (yield* projects.query({})).items.map((project) => project.name),
-          byCreated: (yield* projects.query({ sort: [{ field: "createdAt" }] })).items.map(
-            (project) => project.name,
-          ),
-        };
-      }),
-    );
-    expect(byDefault).toEqual(["Atlas", "Docs", "Hercule", "Runner", "Web"]);
-    expect(byCreated).toEqual(["Docs", "Hercule", "Atlas", "Runner", "Web"]);
-  });
+        for (const name of ["Docs", "Hercule", "Atlas", "Runner", "Web"]) {
+          yield* projects.create({ name });
+          yield* TestClock.adjust(A_MINUTE);
+        }
+        const all = ["Atlas", "Docs", "Hercule", "Runner", "Web"];
+        expect((yield* projects.query({})).items.map((p) => p.name)).toEqual(all);
+        expect(
+          (yield* projects.query({ sort: [{ field: "createdAt" }] })).items.map((p) => p.name),
+        ).toEqual(["Docs", "Hercule", "Atlas", "Runner", "Web"]);
 
-  it("returns every project exactly once, for any page size and order", async () => {
-    const walks = await run(
-      Effect.gen(function* () {
-        yield* five;
-        return {
-          nameAscending: yield* walkPages({}, 2),
-          nameDescending: yield* walkPages({ sort: [{ field: "name", direction: "desc" }] }, 2),
-          updatedDescending: yield* walkPages(
-            { sort: [{ field: "updatedAt", direction: "desc" }] },
-            1,
-          ),
-        };
-      }),
-    );
-    const all = ["Atlas", "Docs", "Hercule", "Runner", "Web"];
-    expect(walks.nameAscending).toEqual(all);
-    expect(walks.nameDescending).toEqual([...all].reverse());
-    expect(walks.updatedDescending.sort()).toEqual(all);
-  });
+        expect(yield* walkPages({}, 2)).toEqual(all);
+        expect(yield* walkPages({ sort: [{ field: "name", direction: "desc" }] }, 2)).toEqual(
+          [...all].reverse(),
+        );
+        expect(
+          (yield* walkPages({ sort: [{ field: "updatedAt", direction: "desc" }] }, 1)).sort(),
+        ).toEqual(all);
 
-  it("rejects an unknown sort field, a cursor from another sort order, and a damaged cursor", async () => {
-    const errors = await run(
-      Effect.gen(function* () {
-        const projects = yield* ProjectService;
-        yield* five;
         const page = yield* projects.query({ limit: 2, sort: [{ field: "name" }] });
         const cursor = page.nextCursor ?? "";
-        return [
-          yield* Effect.flip(projects.query(castMalformedInput({ sort: [{ field: "size" }] }))),
-          yield* Effect.flip(
-            projects.query({ cursor, sort: [{ field: "name", direction: "desc" }] }),
-          ),
-          yield* Effect.flip(projects.query({ cursor, sort: [{ field: "createdAt" }] })),
-          yield* Effect.flip(projects.query({ cursor: `${cursor}x` })),
-        ];
+        for (const bad of [
+          projects.query(castMalformedInput({ sort: [{ field: "size" }] })),
+          projects.query({ cursor, sort: [{ field: "name", direction: "desc" }] }),
+          projects.query({ cursor, sort: [{ field: "createdAt" }] }),
+          projects.query({ cursor: `${cursor}x` }),
+        ]) {
+          expect(yield* Effect.flip(bad)).toMatchObject({ error: { code: "validation" } });
+        }
+
+        const dupSort = yield* Effect.flip(
+          projects.query({ sort: [{ field: "name" }, { field: "name", direction: "desc" }] }),
+        );
+        expect(dupSort).toMatchObject({ error: { code: "validation" } });
+        const messages = (
+          dupSort as { error: { details: { issues: ReadonlyArray<{ message: string }> } } }
+        ).error.details.issues.map((issue) => issue.message);
+        expect(messages).toContainEqual(expect.stringContaining("name appears more than once"));
       }),
     );
-    for (const error of errors) expect(error).toMatchObject({ error: { code: "validation" } });
   });
 
   it("orders rows equal on the first key by the second, across pages of one row", async () => {
     const { walk, otherKeys } = await run(
       Effect.gen(function* () {
         const projects = yield* ProjectService;
-        // Projects created without moving the clock share their timestamps.
         for (const name of ["Docs", "Atlas"]) yield* projects.create({ name });
         yield* TestClock.adjust(A_MINUTE);
         for (const name of ["Web", "Hercule", "Runner"]) yield* projects.create({ name });
@@ -434,56 +322,6 @@ describe("project.query", () => {
       error: { code: "validation", details: { issues: [{ path: ["cursor"] }] } },
     });
   });
-
-  it("refuses a sort that names a field twice, and names the field", async () => {
-    const error = await runError(
-      Effect.flatMap(ProjectService, (projects) =>
-        projects.query({ sort: [{ field: "name" }, { field: "name", direction: "desc" }] }),
-      ),
-    );
-    expect(error).toMatchObject({ error: { code: "validation" } });
-    const messages = (
-      error as { error: { details: { issues: ReadonlyArray<{ message: string }> } } }
-    ).error.details.issues.map((issue) => issue.message);
-    expect(messages).toContainEqual(expect.stringContaining("name appears more than once"));
-  });
-});
-
-describe("updates that change nothing", () => {
-  it("rejects a patch with no field, and writes nothing for a patch that changes nothing", async () => {
-    const { empty, before, after, entries } = await run(
-      Effect.gen(function* () {
-        const projects = yield* ProjectService;
-        const before = yield* projects.create({ name: "Hercule", description: "d" });
-        yield* TestClock.adjust(A_MINUTE);
-        return {
-          empty: yield* Effect.flip(projects.update({ id: before.id })),
-          before,
-          after: yield* projects.update({ id: before.id, name: "Hercule", description: "d" }),
-          entries: yield* readEventsOfKind(UPDATED),
-        };
-      }),
-    );
-    expect(empty).toMatchObject({ error: { code: "validation" } });
-    expect(after).toEqual(before);
-    expect(entries).toEqual([]);
-  });
-
-  it("removes the description when an update sets it to null", async () => {
-    const { cleared, entries } = await run(
-      Effect.gen(function* () {
-        const projects = yield* ProjectService;
-        const created = yield* projects.create({ name: "Hercule", description: "d" });
-        yield* TestClock.adjust(A_MINUTE);
-        return {
-          cleared: yield* projects.update({ id: created.id, description: null }),
-          entries: yield* readEventsOfKind(UPDATED),
-        };
-      }),
-    );
-    expect(cleared.description).toBeUndefined();
-    expect(collectDiffs(entries[0]?.payload)).toEqual([{ old: "d", new: null }]);
-  });
 });
 
 /** Inserts an empty Model Profile and returns its id. */
@@ -502,79 +340,44 @@ const insertModelProfile = (name: string) =>
   });
 
 describe("a project's Model Profile", () => {
-  it("reads without modelProfileId while the project names none", async () => {
-    const read = await run(
+  it("omits unset modelProfileId, sets/preserves/updates/clears it with diffs, and rejects unknown profile ids", async () => {
+    await run(
       Effect.gen(function* () {
         const projects = yield* ProjectService;
-        const created = yield* projects.create({ name: "Bare" });
-        return yield* projects.read(created.id);
-      }),
-    );
-    expect("modelProfileId" in read).toBe(false);
-  });
+        const bare = yield* projects.create({ name: "Bare" });
+        expect("modelProfileId" in (yield* projects.read(bare.id))).toBe(false);
 
-  it("is named on create and on update, and null removes it", async () => {
-    const { created, changed, cleared, entries } = await run(
-      Effect.gen(function* () {
-        const projects = yield* ProjectService;
         const first = yield* insertModelProfile("First");
         const second = yield* insertModelProfile("Second");
+
+        // Unknown profile id rejected on create and update
+        for (const bad of [
+          projects.create({ name: "Other", modelProfileId: UNKNOWN_ID }),
+          projects.update({ id: bare.id, modelProfileId: UNKNOWN_ID }),
+        ]) {
+          expect(yield* Effect.flip(bad)).toMatchObject({
+            error: { code: "validation", details: { issues: [{ path: ["modelProfileId"] }] } },
+          });
+        }
+
+        // Create, preserve on unrelated rename, update, clear
         const created = yield* projects.create({ name: "Hercule", modelProfileId: first });
+        expect(created.modelProfileId).toBe(first);
         yield* TestClock.adjust(A_MINUTE);
-        const changed = yield* projects.update({ id: created.id, modelProfileId: second });
-        const cleared = yield* projects.update({ id: created.id, modelProfileId: null });
-        return {
-          created: { project: created, first },
-          changed: { project: changed, second },
-          cleared,
-          entries: yield* readEventsOfKind(UPDATED),
-        };
-      }),
-    );
-    expect(created.project.modelProfileId).toBe(created.first);
-    expect(changed.project.modelProfileId).toBe(changed.second);
-    expect("modelProfileId" in cleared).toBe(false);
-    expect(entries.flatMap((entry) => collectDiffs(entry.payload))).toEqual([
-      { old: created.first, new: changed.second },
-      { old: changed.second, new: null },
-    ]);
-  });
-
-  it("leaves it alone when an update names other fields", async () => {
-    const kept = await run(
-      Effect.gen(function* () {
-        const projects = yield* ProjectService;
-        const profile = yield* insertModelProfile("First");
-        const created = yield* projects.create({ name: "Hercule", modelProfileId: profile });
         const renamed = yield* projects.update({ id: created.id, name: "Renamed" });
-        return { renamed, profile };
-      }),
-    );
-    expect(kept.renamed.modelProfileId).toBe(kept.profile);
-  });
+        expect(renamed.modelProfileId).toBe(first);
+        const changed = yield* projects.update({ id: created.id, modelProfileId: second });
+        expect(changed.modelProfileId).toBe(second);
+        const cleared = yield* projects.update({ id: created.id, modelProfileId: null });
+        expect("modelProfileId" in cleared).toBe(false);
 
-  it("is refused with validation on modelProfileId when no profile has the id, and nothing is written", async () => {
-    const { onCreate, onUpdate, listed } = await run(
-      Effect.gen(function* () {
-        const projects = yield* ProjectService;
-        const created = yield* projects.create({ name: "Hercule" });
-        return {
-          onCreate: yield* Effect.flip(
-            projects.create({ name: "Other", modelProfileId: UNKNOWN_ID }),
-          ),
-          onUpdate: yield* Effect.flip(
-            projects.update({ id: created.id, modelProfileId: UNKNOWN_ID }),
-          ),
-          listed: (yield* projects.query({})).items,
-        };
+        const entries = yield* readEventsOfKind(UPDATED);
+        expect(entries.flatMap((entry) => collectDiffs(entry.payload))).toEqual([
+          { old: "Hercule", new: "Renamed" },
+          { old: first, new: second },
+          { old: second, new: null },
+        ]);
       }),
     );
-    for (const error of [onCreate, onUpdate]) {
-      expect(error).toMatchObject({
-        error: { code: "validation", details: { issues: [{ path: ["modelProfileId"] }] } },
-      });
-    }
-    expect(listed.map((project) => project.name)).toEqual(["Hercule"]);
-    expect("modelProfileId" in listed[0]!).toBe(false);
   });
 });

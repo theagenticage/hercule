@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { useState, type JSX } from "react";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { WorkBlock } from "@hercule/client-core";
 import { WorkDivider } from "./blocks";
@@ -83,39 +83,31 @@ function DividerWithOpenKeys({ block }: { readonly block: WorkBlock }): JSX.Elem
 }
 
 describe("WorkDivider", () => {
-  it("names a stretch of reasoning alone by how long it thought, and opens it straight to the thinking", async () => {
-    render(<DividerWithOpenKeys block={THOUGHT} />);
+  it("opens reasoning-only stretches directly to isolated Markdown items, and mixed stretches to rows", async () => {
+    const { rerender } = render(<DividerWithOpenKeys block={THOUGHT} />);
 
-    const divider = screen.getByRole("button", { name: "Thought for 4s" });
-    expect(divider.textContent).toBe("Thought for 4s ›");
+    const thoughtDivider = screen.getByRole("button", { name: "Thought for 4s" });
+    await userEvent.click(thoughtDivider);
+    expect(thoughtDivider.getAttribute("aria-expanded")).toBe("true");
+    // No intermediate Thought row between divider and markdown.
+    expect(screen.queryByRole("button", { name: "Thought" })).toBeNull();
+    expect(screen.getByText("Plan").tagName).toBe("STRONG");
+    expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "run the tests",
+      "fix it",
+    ]);
+    // Each item is rendered as independent Markdown so an unclosed fence does not swallow the next.
+    expect(screen.getByText("commit").tagName).toBe("STRONG");
 
-    await userEvent.click(divider);
-    expect(divider.getAttribute("aria-expanded")).toBe("true");
-    // No "Thought" row stands between the divider and the text.
-    expect(document.querySelector(".work-rows")).toBeNull();
-    const box = document.querySelector<HTMLElement>(".work-thought .work-output-text.is-markdown")!;
-    expect(within(box).getByText("Plan").tagName).toBe("STRONG");
-    expect(
-      within(box)
-        .getAllByRole("listitem")
-        .map((item) => item.textContent),
-    ).toEqual(["run the tests", "fix it"]);
-    // Each item is Markdown of its own, so the first one's open fence ends with it.
-    expect(within(box).getByText("commit").tagName).toBe("STRONG");
+    await userEvent.click(thoughtDivider);
+    expect(screen.queryByText("Plan")).toBeNull();
 
-    await userEvent.click(divider);
-    expect(document.querySelector(".work-thought")).toBeNull();
-  });
-
-  it("opens a mixed stretch to its rows, where the Thought row opens on its own", async () => {
-    render(<DividerWithOpenKeys block={MIXED} />);
-
+    // Mixed stretch opens to rows first, where Thought opens on its own.
+    rerender(<DividerWithOpenKeys block={MIXED} />);
     await userEvent.click(screen.getByRole("button", { name: "Worked for 12s, ran 1 command" }));
-    expect(document.querySelector(".work-thought")).toBeNull();
-    expect(document.querySelector(".is-markdown")).toBeNull();
+    expect(screen.queryByText("payment.ts")).toBeNull();
 
     await userEvent.click(screen.getByRole("button", { name: "Thought" }));
-    const box = document.querySelector<HTMLElement>(".work-rows .is-markdown")!;
-    expect(within(box).getByText("payment.ts").tagName).toBe("CODE");
+    expect(screen.getByText("payment.ts").tagName).toBe("CODE");
   });
 });

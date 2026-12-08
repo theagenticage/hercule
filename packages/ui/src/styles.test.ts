@@ -121,22 +121,24 @@ describe("the syntax colours", () => {
     }
   });
 
-  it.each(Object.entries(THEMES))("draws plain code with the ink in the %s theme", (_, theme) => {
-    expect(resolveToken(theme, "--syn-foreground")).toBe(resolveToken(theme, "--ink"));
+  it("draws plain code with the ink in both themes", () => {
+    for (const [name, theme] of Object.entries(THEMES)) {
+      expect(resolveToken(theme, "--syn-foreground"), name).toBe(resolveToken(theme, "--ink"));
+    }
   });
 
   // WCAG 1.4.3: code is text, so each colour holds 4.5:1 on both grounds code draws on: a code
   // block's --surface and the workflow editor's --raised.
-  it.each(
-    Object.entries(THEMES).flatMap(([name, theme]) =>
-      SYNTAX_TOKENS.map((token) => [name, token, theme] as const),
-    ),
-  )("holds 4.5:1 in the %s theme for %s, on --surface and on --raised", (_, token, theme) => {
-    for (const ground of ["--surface", "--raised"]) {
-      expect(
-        computeContrast(resolveToken(theme, token), resolveToken(theme, ground)),
-        `${token} on ${ground}`,
-      ).toBeGreaterThanOrEqual(4.5);
+  it("holds 4.5:1 contrast in both themes for every syntax token on --surface and --raised", () => {
+    for (const [name, theme] of Object.entries(THEMES)) {
+      for (const token of SYNTAX_TOKENS) {
+        for (const ground of ["--surface", "--raised"]) {
+          expect(
+            computeContrast(resolveToken(theme, token), resolveToken(theme, ground)),
+            `${name}: ${token} on ${ground}`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
     }
   });
 });

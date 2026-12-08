@@ -1,8 +1,3 @@
-/**
- * Tests the Settings header: the section's own title by default, and the
- * parent crumb and record title a section draws with `SettingsHeaderTitle`.
- * Also tests that the body scrolls back to its top when another screen opens.
- */
 import { useState, type JSX } from "react";
 import { describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/react";
@@ -15,7 +10,6 @@ import {
 } from "@tanstack/react-router";
 import { SettingsFrame, SettingsHeaderTitle } from "./settings-frame";
 
-/** A section that names a record, whose name the test edits and whose header title it can close. */
 function Record({ named }: { readonly named: boolean }): JSX.Element {
   const [name, setName] = useState("Reviewer");
   const [open, setOpen] = useState(named);
@@ -44,20 +38,20 @@ const renderFrame = async (named: boolean) => {
     }),
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
-  render(<RouterProvider router={router} />);
+  const view = render(<RouterProvider router={router} />);
   await screen.findByRole("heading", { level: 1 });
+  return view;
 };
 
 const readHeader = () => document.querySelector("header")?.textContent;
 
-describe("the Settings header", () => {
-  it("shows the section's title under the crumb when no section names a record", async () => {
-    await renderFrame(false);
+describe("SettingsFrame", () => {
+  it("renders default title, overrides with dynamic SettingsHeaderTitle crumb/title, and reverts on unmount", async () => {
+    const plain = await renderFrame(false);
     expect(readHeader()).toBe("Settings /Appearance");
     expect(screen.queryByRole("link")).toBeNull();
-  });
+    plain.unmount();
 
-  it("shows the parent as a link in the crumb, and the record's current name as the title", async () => {
     await renderFrame(true);
     expect(readHeader()).toBe("Settings / Assistants /Reviewer");
     expect(screen.getByRole("link", { name: "Assistants" }).getAttribute("href")).toBe(
@@ -66,18 +60,13 @@ describe("the Settings header", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Rename" }));
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Auditor");
-  });
 
-  it("returns to the section's title when the record closes", async () => {
-    await renderFrame(true);
     await userEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(readHeader()).toBe("Settings /Appearance");
     expect(screen.queryByRole("link")).toBeNull();
   });
-});
 
-describe("the Settings body", () => {
-  it("scrolls back to its top when the open screen's path changes", () => {
+  it("resets body scrollTop to 0 when path changes", () => {
     const frame = (path: string) => (
       <SettingsFrame title="Skills" path={path} list={null}>
         <p>Content</p>
@@ -85,7 +74,6 @@ describe("the Settings body", () => {
     );
     const { container, rerender } = render(frame("/settings/skills"));
     const body = container.querySelector<HTMLElement>(".set-body")!;
-    // jsdom has no layout, so the offset is a plain property the test can set and read.
     Object.defineProperty(body, "scrollTop", { value: 640, writable: true });
 
     rerender(frame("/settings/skills"));

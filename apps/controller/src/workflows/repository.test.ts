@@ -92,59 +92,47 @@ const saveTwice = (
   );
 
 describe("saving a workflow's triggers a second time", () => {
-  it("leaves the row of an unchanged trigger untouched", async () => {
-    const triggers = await saveTwice([declareStartTrigger("a")], [declareStartTrigger("a")]);
-    expect(triggers.get("a")).toMatchObject({ createdAt: FIRST_SAVE, updatedAt: FIRST_SAVE });
-  });
+  it("preserves unchanged rows, updates changed rows keeping status/pausedBy/createdAt, replaces kind-changed rows, and returns removed/flipped ids", async () => {
+    const unchanged = await saveTwice([declareStartTrigger("a")], [declareStartTrigger("a")]);
+    expect(unchanged.get("a")).toMatchObject({ createdAt: FIRST_SAVE, updatedAt: FIRST_SAVE });
 
-  it("updates the fields and updated_at of a changed trigger, and keeps its created_at, its status and who paused it", async () => {
-    const triggers = await saveTwice(
+    const changed = await saveTwice(
       [declareStartTrigger("a")],
       [declareStartTrigger("a", { on: { kind: "task.created", filter: "event.payload.id > 3" } })],
       ["a"],
     );
-    expect(triggers.get("a")).toMatchObject({
+    expect(changed.get("a")).toMatchObject({
       on: { kind: "task.created", filter: "event.payload.id > 3" },
       status: "paused",
       pausedBy: "breaker",
       createdAt: FIRST_SAVE,
       updatedAt: SECOND_SAVE,
     });
-  });
 
-  it("gives a start trigger a status and a signal trigger no status", async () => {
-    const triggers = await saveTwice(
+    const statuses = await saveTwice(
       [],
       [
         declareStartTrigger("a"),
         declareStartTrigger("s", { kind: "signal", on: { kind: "task.updated" } }),
       ],
     );
-    expect(triggers.get("a")?.status).toBe("active");
-    expect(Object.keys(triggers.get("s") ?? {})).not.toContain("status");
-  });
+    expect(statuses.get("a")?.status).toBe("active");
+    expect(Object.keys(statuses.get("s") ?? {})).not.toContain("status");
 
-  it("replaces a trigger whose kind changed with a new row, even when its id is the same", async () => {
-    const triggers = await saveTwice(
+    const flipped = await saveTwice(
       [declareStartTrigger("a"), declareStartTrigger("s", { kind: "signal" })],
       [declareStartTrigger("a", { kind: "signal" }), declareStartTrigger("s")],
       ["a"],
     );
-    // The paused start trigger became a signal trigger, which has no status.
-    expect(triggers.get("a")).toMatchObject({ kind: "signal", createdAt: SECOND_SAVE });
-    expect(Object.keys(triggers.get("a") ?? {})).not.toContain("status");
-    expect(Object.keys(triggers.get("a") ?? {})).not.toContain("pausedBy");
-    // The signal trigger became a start trigger, which starts out active.
-    expect(triggers.get("s")).toMatchObject({
+    expect(flipped.get("a")).toMatchObject({ kind: "signal", createdAt: SECOND_SAVE });
+    expect(Object.keys(flipped.get("a") ?? {})).not.toContain("status");
+    expect(Object.keys(flipped.get("a") ?? {})).not.toContain("pausedBy");
+    expect(flipped.get("s")).toMatchObject({
       kind: "start",
       status: "active",
       createdAt: SECOND_SAVE,
     });
-  });
-});
 
-describe("the trigger ids a second save returns", () => {
-  it("are those it deleted and those whose kind changed, not those it kept or added", async () => {
     const ended = await Effect.runPromise(
       Effect.gen(function* () {
         const workflows = yield* workflowRepository;
@@ -260,53 +248,35 @@ const readTriggerColumns = (key: TriggerKey) =>
   );
 
 describe("saving a start trigger's input mapping", () => {
-  it("stores the mapping as JSON, and no mapping as NULL", async () => {
+  it("stores the mapping as JSON or NULL, and updates it on a second save", async () => {
     const mapping = { title: "event.payload.title", number: "event.payload.number" };
-    const columns = await run(
+    const result = await run(
       Effect.gen(function* () {
+        const workflows = yield* workflowRepository;
         const workflowId = yield* storeWorkflow(
           "Mapped",
           [declareStartTrigger("mapped", { inputs: mapping }), declareStartTrigger("unmapped")],
           FIRST_SAVE,
         );
-        return [
-          yield* readTriggerColumns({ workflowId, triggerId: "mapped" }),
-          yield* readTriggerColumns({ workflowId, triggerId: "unmapped" }),
-        ];
-      }),
-    );
-
-    expect(JSON.parse(columns[0]!.inputs!)).toEqual(mapping);
-    expect(columns[1]!.inputs).toBeNull();
-  });
-
-  it("updates the mapping on a second save that changes it", async () => {
-    const columns = await run(
-      Effect.gen(function* () {
-        const workflows = yield* workflowRepository;
-        const workflowId = yield* storeWorkflow(
-          "Mapped",
-          [declareStartTrigger("a", { inputs: { title: "event.payload.title" } })],
-          FIRST_SAVE,
-        );
+        const initialMapped = yield* readTriggerColumns({ workflowId, triggerId: "mapped" });
+        const initialUnmapped = yield* readTriggerColumns({ workflowId, triggerId: "unmapped" });
         yield* workflows.reconcileTriggers(
           workflowId,
-          [declareStartTrigger("a", { inputs: { title: "event.payload.name" } })],
+          [declareStartTrigger("mapped", { inputs: { title: "event.payload.name" } })],
           SECOND_SAVE,
         );
-        return yield* readTriggerColumns({ workflowId, triggerId: "a" });
+        const updatedMapped = yield* readTriggerColumns({ workflowId, triggerId: "mapped" });
+        return { initialMapped, initialUnmapped, updatedMapped };
       }),
     );
 
-    expect(JSON.parse(columns.inputs!)).toEqual({ title: "event.payload.name" });
+    expect(JSON.parse(result.initialMapped.inputs!)).toEqual(mapping);
+    expect(result.initialUnmapped.inputs).toBeNull();
+    expect(JSON.parse(result.updatedMapped.inputs!)).toEqual({ title: "event.payload.name" });
   });
 });
 
 describe("a start trigger's health across a second save", () => {
-  /**
-   * Saves a workflow with trigger `a`, records an evaluation failure on it,
-   * saves the workflow again with `after`, and returns the trigger's health.
-   */
   const readHealthAfterResave = (after: DeclaredTrigger) =>
     run(
       Effect.gen(function* () {
@@ -323,15 +293,12 @@ describe("a start trigger's health across a second save", () => {
       }),
     );
 
-  it("is ok again after a save that changes the trigger, because the error was about the old trigger", async () => {
+  it("clears the error when the trigger changes and keeps it when unchanged", async () => {
     expect(
       await readHealthAfterResave(
         declareStartTrigger("a", { on: { kind: "task.created", filter: "event.payload.id > 3" } }),
       ),
     ).toEqual({ state: "ok" });
-  });
-
-  it("keeps its error after a save that leaves the trigger as it was", async () => {
     expect(await readHealthAfterResave(declareStartTrigger("a"))).toEqual({
       state: "error",
       message: "payload has no field title",
@@ -345,11 +312,6 @@ describe("a cron trigger's schedule state across a second save", () => {
   const FIRED = "2026-09-22T07:00:00.000Z";
   const SKIPPED = { from: "2026-09-20T07:00:00.000Z", until: "2026-09-21T07:00:00.000Z" };
 
-  /**
-   * Saves a workflow with the cron trigger `nightly`, records that it fired,
-   * missed a stretch and has its next time computed, saves the workflow again
-   * with `after`, and returns the trigger's raw columns.
-   */
   const readScheduleStateAfterResave = (after: DeclaredTrigger) =>
     run(
       Effect.gen(function* () {
@@ -376,64 +338,48 @@ describe("a cron trigger's schedule state across a second save", () => {
     skipped_from: SKIPPED.from,
     skipped_until: SKIPPED.until,
   };
+  const ALL_CLEARED: StoredTriggerColumns = {
+    inputs: null,
+    next_fire_at: null,
+    next_fire_zone: null,
+    last_fired_at: null,
+    skipped_from: null,
+    skipped_until: null,
+  };
 
-  it("keeps everything after a save that leaves the trigger as it was", async () => {
-    expect(await readScheduleStateAfterResave(declareCronTrigger("nightly"))).toEqual(UNTOUCHED);
-  });
-
-  it("clears the next time, and keeps when it last fired and what it missed, after a save that changes the schedule", async () => {
-    expect(
-      await readScheduleStateAfterResave(
-        declareCronTrigger("nightly", { schedule: "0 10 * * *", timezone: "Europe/Amsterdam" }),
-      ),
-    ).toEqual({ ...UNTOUCHED, next_fire_at: null, next_fire_zone: null });
-  });
-
-  it("clears the next time after a save that changes the timezone, or removes it", async () => {
-    for (const on of [
-      { schedule: "0 9 * * *", timezone: "Europe/London" },
-      { schedule: "0 9 * * *" },
-    ]) {
-      expect(await readScheduleStateAfterResave(declareCronTrigger("nightly", on))).toEqual({
+  it("preserves state when unchanged, clears next_fire on schedule/timezone change, and clears all state when converted to event or signal", async () => {
+    expect(await readScheduleStateAfterResave(declareCronTrigger("nightly")), "unchanged").toEqual(
+      UNTOUCHED,
+    );
+    for (const [label, on] of [
+      ["schedule changed", { schedule: "0 10 * * *", timezone: "Europe/Amsterdam" }],
+      ["timezone changed", { schedule: "0 9 * * *", timezone: "Europe/London" }],
+      ["timezone removed", { schedule: "0 9 * * *" }],
+    ] as const) {
+      expect(await readScheduleStateAfterResave(declareCronTrigger("nightly", on)), label).toEqual({
         ...UNTOUCHED,
         next_fire_at: null,
         next_fire_zone: null,
       });
     }
-  });
-
-  it("clears every part of the schedule state after a save that replaces the schedule with an event selector", async () => {
-    expect(await readScheduleStateAfterResave(declareStartTrigger("nightly"))).toEqual({
-      inputs: null,
-      next_fire_at: null,
-      next_fire_zone: null,
-      last_fired_at: null,
-      skipped_from: null,
-      skipped_until: null,
-    });
-  });
-
-  it("clears every part of the schedule state after a save that makes it a signal trigger", async () => {
+    expect(await readScheduleStateAfterResave(declareStartTrigger("nightly")), "to event").toEqual(
+      ALL_CLEARED,
+    );
     expect(
       await readScheduleStateAfterResave(declareStartTrigger("nightly", { kind: "signal" })),
-    ).toEqual({
-      inputs: null,
-      next_fire_at: null,
-      next_fire_zone: null,
-      last_fired_at: null,
-      skipped_from: null,
-      skipped_until: null,
-    });
+      "to signal",
+    ).toEqual(ALL_CLEARED);
   });
 });
 
 describe("recording a start trigger's failures", () => {
-  it("turns the health to an error on the first failure at a stage and not on the next, and keeps the time the error began", async () => {
-    const { first, second, health } = await run(
+  it("deduplicates same-stage failures, switches on another stage, clears only matching stage, and re-reports after clear", async () => {
+    const result = await run(
       Effect.gen(function* () {
         const workflows = yield* workflowRepository;
         const workflowId = yield* storeWorkflow("Failing", [declareStartTrigger("a")], FIRST_SAVE);
         const key = { workflowId, triggerId: "a" };
+
         const first = yield* workflows.recordTriggerFailure(
           key,
           "evaluation",
@@ -446,72 +392,52 @@ describe("recording a start trigger's failures", () => {
           "second error",
           SECOND_SAVE,
         );
-        return { first, second, health: (yield* readStoredTrigger(key)).health };
-      }),
-    );
+        const afterRepeat = (yield* readStoredTrigger(key)).health;
 
-    expect(first).toBe(true);
-    expect(second).toBe(false);
-    expect(health).toEqual({ state: "error", message: "second error", at: FIRST_SAVE });
-  });
+        const switched = yield* workflows.recordTriggerFailure(key, "start", "no run", SECOND_SAVE);
+        const afterSwitch = (yield* readStoredTrigger(key)).health;
 
-  it("turns the health to a new error when another stage fails, with the time of that failure", async () => {
-    const { reported, health } = await run(
-      Effect.gen(function* () {
-        const workflows = yield* workflowRepository;
-        const workflowId = yield* storeWorkflow("Failing", [declareStartTrigger("a")], FIRST_SAVE);
-        const key = { workflowId, triggerId: "a" };
-        yield* workflows.recordTriggerFailure(key, "evaluation", "bad filter", FIRST_SAVE);
-        const reported = yield* workflows.recordTriggerFailure(key, "start", "no run", SECOND_SAVE);
-        return { reported, health: (yield* readStoredTrigger(key)).health };
-      }),
-    );
+        const clearedWrongStage = yield* workflows.clearTriggerFailure(key, "evaluation");
+        const afterWrongClear = (yield* readStoredTrigger(key)).health;
 
-    expect(reported).toBe(true);
-    expect(health).toEqual({ state: "error", message: "no run", at: SECOND_SAVE });
-  });
+        const clearedRightStage = yield* workflows.clearTriggerFailure(key, "start");
+        const afterRightClear = (yield* readStoredTrigger(key)).health;
 
-  it("clears an error only for the stage that recorded it", async () => {
-    const { clearedByOther, healthAfterOther, clearedBySame, healthAfterSame } = await run(
-      Effect.gen(function* () {
-        const workflows = yield* workflowRepository;
-        const workflowId = yield* storeWorkflow("Failing", [declareStartTrigger("a")], FIRST_SAVE);
-        const key = { workflowId, triggerId: "a" };
-        yield* workflows.recordTriggerFailure(key, "start", "no run", FIRST_SAVE);
-        const clearedByOther = yield* workflows.clearTriggerFailure(key, "evaluation");
-        const healthAfterOther = (yield* readStoredTrigger(key)).health;
-        const clearedBySame = yield* workflows.clearTriggerFailure(key, "start");
-        const healthAfterSame = (yield* readStoredTrigger(key)).health;
-        return { clearedByOther, healthAfterOther, clearedBySame, healthAfterSame };
-      }),
-    );
-
-    expect(clearedByOther).toBe(false);
-    expect(healthAfterOther).toEqual({ state: "error", message: "no run", at: FIRST_SAVE });
-    expect(clearedBySame).toBe(true);
-    expect(healthAfterSame).toEqual({ state: "ok" });
-  });
-
-  it("turns the health to an error again after the error is cleared", async () => {
-    const { reported, health } = await run(
-      Effect.gen(function* () {
-        const workflows = yield* workflowRepository;
-        const workflowId = yield* storeWorkflow("Failing", [declareStartTrigger("a")], FIRST_SAVE);
-        const key = { workflowId, triggerId: "a" };
-        yield* workflows.recordTriggerFailure(key, "evaluation", "first error", FIRST_SAVE);
-        yield* workflows.clearTriggerFailure(key, "evaluation");
-        const reported = yield* workflows.recordTriggerFailure(
+        const reportedAgain = yield* workflows.recordTriggerFailure(
           key,
           "evaluation",
           "again",
           SECOND_SAVE,
         );
-        return { reported, health: (yield* readStoredTrigger(key)).health };
+        const afterAgain = (yield* readStoredTrigger(key)).health;
+
+        return {
+          first,
+          second,
+          afterRepeat,
+          switched,
+          afterSwitch,
+          clearedWrongStage,
+          afterWrongClear,
+          clearedRightStage,
+          afterRightClear,
+          reportedAgain,
+          afterAgain,
+        };
       }),
     );
 
-    expect(reported).toBe(true);
-    expect(health).toEqual({ state: "error", message: "again", at: SECOND_SAVE });
+    expect(result.first).toBe(true);
+    expect(result.second).toBe(false);
+    expect(result.afterRepeat).toEqual({ state: "error", message: "second error", at: FIRST_SAVE });
+    expect(result.switched).toBe(true);
+    expect(result.afterSwitch).toEqual({ state: "error", message: "no run", at: SECOND_SAVE });
+    expect(result.clearedWrongStage).toBe(false);
+    expect(result.afterWrongClear).toEqual({ state: "error", message: "no run", at: SECOND_SAVE });
+    expect(result.clearedRightStage).toBe(true);
+    expect(result.afterRightClear).toEqual({ state: "ok" });
+    expect(result.reportedAgain).toBe(true);
+    expect(result.afterAgain).toEqual({ state: "error", message: "again", at: SECOND_SAVE });
   });
 });
 
@@ -749,71 +675,68 @@ describe("checking that a start trigger accepts pending effects", () => {
 });
 
 describe("setting a trigger's status", () => {
-  it("reports a change and moves updated_at, and reports no change when the status is already that value", async () => {
-    const { paused, pausedAgain, trigger } = await run(
+  it("reports changes idempotently, overrides breaker pause with manual pause, clears pausedBy on resume, and ignores signal triggers", async () => {
+    const result = await run(
       Effect.gen(function* () {
         const workflows = yield* workflowRepository;
-        const workflowId = yield* storeWorkflow("Toggled", [declareStartTrigger("a")], FIRST_SAVE);
+        const workflowId = yield* storeWorkflow(
+          "Toggled",
+          [declareStartTrigger("a"), declareStartTrigger("s", { kind: "signal" })],
+          FIRST_SAVE,
+        );
         const key = { workflowId, triggerId: "a" };
+        const signalKey = { workflowId, triggerId: "s" };
+
         const paused = yield* workflows.setTriggerStatus(key, MANUAL_PAUSE, SECOND_SAVE);
         const pausedAgain = yield* workflows.setTriggerStatus(
           key,
           MANUAL_PAUSE,
           "2026-09-22T12:00:00.000Z",
         );
-        return { paused, pausedAgain, trigger: yield* readStoredTrigger(key) };
-      }),
-    );
+        const afterRepeat = yield* readStoredTrigger(key);
 
-    expect(paused).toBe(true);
-    expect(pausedAgain).toBe(false);
-    expect(trigger).toMatchObject({ status: "paused", pausedBy: "manual", updatedAt: SECOND_SAVE });
-  });
-
-  it("reports a change when the user pauses a trigger the breaker paused, and drops who paused it on resume", async () => {
-    const { manuallyPaused, manuallyPausedTrigger, resumed, resumedTrigger } = await run(
-      Effect.gen(function* () {
-        const workflows = yield* workflowRepository;
-        const workflowId = yield* storeWorkflow("Toggled", [declareStartTrigger("a")], FIRST_SAVE);
-        const key = { workflowId, triggerId: "a" };
         yield* workflows.setTriggerStatus(key, BREAKER_PAUSE, FIRST_SAVE);
         const manuallyPaused = yield* workflows.setTriggerStatus(key, MANUAL_PAUSE, SECOND_SAVE);
         const manuallyPausedTrigger = yield* readStoredTrigger(key);
         const resumed = yield* workflows.setTriggerStatus(key, { status: "active" }, SECOND_SAVE);
+        const resumedTrigger = yield* readStoredTrigger(key);
+
+        const signalChanged = yield* workflows.setTriggerStatus(
+          signalKey,
+          MANUAL_PAUSE,
+          SECOND_SAVE,
+        );
+        const signalTrigger = yield* readStoredTrigger(signalKey);
+
         return {
+          paused,
+          pausedAgain,
+          afterRepeat,
           manuallyPaused,
           manuallyPausedTrigger,
           resumed,
-          resumedTrigger: yield* readStoredTrigger(key),
+          resumedTrigger,
+          signalChanged,
+          signalTrigger,
         };
       }),
     );
 
-    expect(manuallyPaused).toBe(true);
-    expect(manuallyPausedTrigger).toMatchObject({ status: "paused", pausedBy: "manual" });
-    expect(resumed).toBe(true);
-    expect(resumedTrigger.status).toBe("active");
-    expect(Object.keys(resumedTrigger)).not.toContain("pausedBy");
-  });
-
-  it("never gives a signal trigger a status", async () => {
-    const { changed, trigger } = await run(
-      Effect.gen(function* () {
-        const workflows = yield* workflowRepository;
-        const workflowId = yield* storeWorkflow(
-          "Signalled",
-          [declareStartTrigger("s", { kind: "signal" })],
-          FIRST_SAVE,
-        );
-        const key = { workflowId, triggerId: "s" };
-        const changed = yield* workflows.setTriggerStatus(key, MANUAL_PAUSE, SECOND_SAVE);
-        return { changed, trigger: yield* readStoredTrigger(key) };
-      }),
-    );
-
-    expect(changed).toBe(false);
-    expect(Object.keys(trigger)).not.toContain("status");
-    expect(trigger.updatedAt).toBe(FIRST_SAVE);
+    expect(result.paused).toBe(true);
+    expect(result.pausedAgain).toBe(false);
+    expect(result.afterRepeat).toMatchObject({
+      status: "paused",
+      pausedBy: "manual",
+      updatedAt: SECOND_SAVE,
+    });
+    expect(result.manuallyPaused).toBe(true);
+    expect(result.manuallyPausedTrigger).toMatchObject({ status: "paused", pausedBy: "manual" });
+    expect(result.resumed).toBe(true);
+    expect(result.resumedTrigger.status).toBe("active");
+    expect(Object.keys(result.resumedTrigger)).not.toContain("pausedBy");
+    expect(result.signalChanged).toBe(false);
+    expect(Object.keys(result.signalTrigger)).not.toContain("status");
+    expect(result.signalTrigger.updatedAt).toBe(FIRST_SAVE);
   });
 });
 
@@ -911,17 +834,19 @@ describe("listing the cron triggers to schedule", () => {
       }),
     );
 
-  it("lists the triggers with no next time, the due ones, and the ones computed in a timezone the user no longer has", async () => {
+  it("lists fresh, due, and stale-timezone cron triggers, computes canFire, reads cron state, and returns none for non-cron or missing triggers", async () => {
     expect(await listScheduledIds()).toEqual(["due", "due-now", "fresh", "future-stale-user-zone"]);
-  });
 
-  it("says a cron trigger can fire only when it is active and its workflow is enabled", async () => {
-    const canFire = await run(
+    const result = await run(
       Effect.gen(function* () {
         const workflows = yield* workflowRepository;
         const enabledId = yield* storeWorkflow(
           "Enabled",
-          [declareCronTrigger("active"), declareCronTrigger("paused")],
+          [
+            declareCronTrigger("active"),
+            declareCronTrigger("paused"),
+            declareStartTrigger("not-cron"),
+          ],
           FIRST_SAVE,
         );
         yield* enableWorkflow(enabledId);
@@ -935,49 +860,46 @@ describe("listing the cron triggers to schedule", () => {
           [declareCronTrigger("of-disabled")],
           FIRST_SAVE,
         );
+        yield* workflows.advanceCronTrigger(
+          { workflowId: disabledId, triggerId: "of-disabled" },
+          { nextFireAt: PAST, zone: "Europe/Amsterdam", firedAt: "2026-09-21T07:00:00.000Z" },
+        );
         const readCanFire = (workflowId: string, triggerId: string) =>
           Effect.map(workflows.readCronTrigger({ workflowId, triggerId }), (trigger) =>
             Option.map(trigger, (found) => found.canFire),
           );
         return {
-          active: yield* readCanFire(enabledId, "active"),
-          paused: yield* readCanFire(enabledId, "paused"),
-          "of-disabled": yield* readCanFire(disabledId, "of-disabled"),
+          disabledId,
+          canFire: {
+            active: yield* readCanFire(enabledId, "active"),
+            paused: yield* readCanFire(enabledId, "paused"),
+            "of-disabled": yield* readCanFire(disabledId, "of-disabled"),
+          },
+          read: yield* workflows.readCronTrigger({
+            workflowId: disabledId,
+            triggerId: "of-disabled",
+          }),
+          notCron: yield* workflows.readCronTrigger({
+            workflowId: enabledId,
+            triggerId: "not-cron",
+          }),
+          missing: yield* workflows.readCronTrigger({
+            workflowId: enabledId,
+            triggerId: "missing",
+          }),
         };
       }),
     );
 
-    expect(canFire).toEqual({
+    expect(result.canFire).toEqual({
       active: Option.some(true),
       paused: Option.some(false),
       "of-disabled": Option.some(false),
     });
-  });
-
-  it("reads a cron trigger's schedule, its own timezone, and the Scheduler's state for it", async () => {
-    const { read, workflowId } = await run(
-      Effect.gen(function* () {
-        const workflows = yield* workflowRepository;
-        const workflowId = yield* storeWorkflow(
-          "Scheduled",
-          [declareCronTrigger("due")],
-          FIRST_SAVE,
-        );
-        yield* workflows.advanceCronTrigger(
-          { workflowId, triggerId: "due" },
-          { nextFireAt: PAST, zone: "Europe/Amsterdam", firedAt: "2026-09-21T07:00:00.000Z" },
-        );
-        return {
-          read: yield* workflows.readCronTrigger({ workflowId, triggerId: "due" }),
-          workflowId,
-        };
-      }),
-    );
-
-    expect(read).toEqual(
+    expect(result.read).toEqual(
       Option.some({
-        workflowId,
-        triggerId: "due",
+        workflowId: result.disabledId,
+        triggerId: "of-disabled",
         schedule: "0 9 * * *",
         timezone: "Europe/Amsterdam",
         canFire: false,
@@ -986,26 +908,8 @@ describe("listing the cron triggers to schedule", () => {
         lastFiredAt: "2026-09-21T07:00:00.000Z",
       }),
     );
-  });
-
-  it("reads nothing for a trigger that is not a cron trigger, or does not exist", async () => {
-    const { notCron, missing } = await run(
-      Effect.gen(function* () {
-        const workflows = yield* workflowRepository;
-        const workflowId = yield* storeWorkflow(
-          "Scheduled",
-          [declareStartTrigger("not-cron")],
-          FIRST_SAVE,
-        );
-        return {
-          notCron: yield* workflows.readCronTrigger({ workflowId, triggerId: "not-cron" }),
-          missing: yield* workflows.readCronTrigger({ workflowId, triggerId: "missing" }),
-        };
-      }),
-    );
-
-    expect(notCron).toEqual(Option.none());
-    expect(missing).toEqual(Option.none());
+    expect(result.notCron).toEqual(Option.none());
+    expect(result.missing).toEqual(Option.none());
   });
 });
 
@@ -1091,9 +995,10 @@ describe("moving a cron trigger on to its next scheduled time", () => {
 });
 
 describe("reading a trigger", () => {
-  it("gives a start trigger a health and a signal trigger none, and leaves out the schedule state it does not have", async () => {
-    const { start, signal } = await run(
+  it("shapes start vs signal fields, reads schedule vs event selectors, and returns none for absent triggers", async () => {
+    const { start, signal, absent } = await run(
       Effect.gen(function* () {
+        const workflows = yield* workflowRepository;
         const workflowId = yield* storeWorkflow(
           "Read",
           [declareStartTrigger("start"), declareStartTrigger("signal", { kind: "signal" })],
@@ -1102,6 +1007,11 @@ describe("reading a trigger", () => {
         return {
           start: yield* readStoredTrigger({ workflowId, triggerId: "start" }),
           signal: yield* readStoredTrigger({ workflowId, triggerId: "signal" }),
+          absent: yield* workflows.readTrigger(
+            { workflowId, triggerId: "absent" },
+            DEFAULT_SPAWN_BOUND,
+            SECOND_SAVE,
+          ),
         };
       }),
     );
@@ -1113,9 +1023,8 @@ describe("reading a trigger", () => {
         expect(Object.keys(trigger)).not.toContain(field);
       }
     }
-  });
+    expect(Option.isNone(absent)).toBe(true);
 
-  it("reads a cron trigger's on as its schedule, and any other trigger's as its event selector", async () => {
     const triggers = await saveTwice(
       [],
       [
@@ -1131,7 +1040,6 @@ describe("reading a trigger", () => {
         declareStartTrigger("signal", { kind: "signal", on: { kind: "task.updated" } }),
       ],
     );
-
     expect(triggers.get("nightly")?.on).toEqual({
       schedule: "0 9 * * *",
       timezone: "Europe/Amsterdam",
@@ -1143,22 +1051,6 @@ describe("reading a trigger", () => {
       filter: "event.payload.id > 3",
     });
     expect(triggers.get("signal")?.on).toEqual({ kind: "task.updated" });
-  });
-
-  it("reads nothing for a trigger id its workflow does not declare", async () => {
-    const found = await run(
-      Effect.gen(function* () {
-        const workflows = yield* workflowRepository;
-        const workflowId = yield* storeWorkflow("Read", [declareStartTrigger("a")], FIRST_SAVE);
-        return yield* workflows.readTrigger(
-          { workflowId, triggerId: "absent" },
-          DEFAULT_SPAWN_BOUND,
-          SECOND_SAVE,
-        );
-      }),
-    );
-
-    expect(Option.isNone(found)).toBe(true);
   });
 });
 

@@ -292,211 +292,170 @@ describe("a stored conversation that cannot be resumed", () => {
     return [];
   };
 
-  it.each([
-    ["is unreadable", unreadableResume],
-    ["ends the connection", closingResume],
-  ])("fails the probe, and keeps the stored id, when the resume %s", async (_what, script) => {
-    const { home, fake } = storedConversation({ scripts: { "session/resume": script } });
+  it("fails the probe and keeps the stored id when resume is unreadable, closes, fails, times out, or needs auth", async () => {
+    for (const [label, script] of [
+      ["is unreadable", unreadableResume],
+      ["ends the connection", closingResume],
+    ] as const) {
+      const { home, fake } = storedConversation({ scripts: { "session/resume": script } });
+      const result = await probeAccount(home, fake);
+      expect(result.auth.status, label).toBe("error");
+      expect(receivedMethods(fake), label).not.toContain("session/new");
+      expect(readStoredId(home), label).toBe(`${CONVERSATION}\n`);
+    }
 
-    const result = await probeAccount(home, fake);
-
-    expect(result.auth.status).toBe("error");
-    expect(receivedMethods(fake)).not.toContain("session/new");
-    expect(readStoredId(home)).toBe(`${CONVERSATION}\n`);
-  });
-
-  it("fails the probe with agy's words, and makes no new conversation, when the resume is refused for any other reason", async () => {
-    const { home, fake } = storedConversation({
+    const refused = storedConversation({
       scripts: { "session/resume": refuse(-32601, "Method not found: session/resume") },
     });
+    const refusedRes = await probeAccount(refused.home, refused.fake);
+    expect(refusedRes.auth.status).toBe("error");
+    expect(refusedRes.auth.message).toContain("Method not found: session/resume");
+    expect(receivedMethods(refused.fake)).not.toContain("session/new");
+    expect(readStoredId(refused.home)).toBe(`${CONVERSATION}\n`);
 
-    const result = await probeAccount(home, fake);
-
-    expect(result.auth.status).toBe("error");
-    expect(result.auth.message).toContain("Method not found: session/resume");
-    expect(receivedMethods(fake)).not.toContain("session/new");
-    expect(readStoredId(home)).toBe(`${CONVERSATION}\n`);
-  });
-
-  it("fails the probe, and keeps the stored id, when the resume takes too long", async () => {
-    const { home, fake } = storedConversation({ scripts: { "session/resume": noAnswer } });
-
-    const result = await probeUntilWaiting(
-      home,
-      fake,
+    const slow = storedConversation({ scripts: { "session/resume": noAnswer } });
+    const slowRes = await probeUntilWaiting(
+      slow.home,
+      slow.fake,
       "session/resume",
       TestClock.adjust(PROBE_DEADLINE),
     );
+    expect(slowRes.auth.status).toBe("error");
+    expect(receivedMethods(slow.fake)).not.toContain("session/new");
+    expect(readStoredId(slow.home)).toBe(`${CONVERSATION}\n`);
 
-    expect(result.auth.status).toBe("error");
-    expect(receivedMethods(fake)).not.toContain("session/new");
-    expect(readStoredId(home)).toBe(`${CONVERSATION}\n`);
-  });
-
-  it("is unauthenticated when the resume needs a sign-in, and makes no new conversation", async () => {
-    const { home, fake } = storedConversation({
+    const unauth = storedConversation({
       scripts: { "session/resume": refuse(-32000, "Authentication required") },
     });
-
-    const result = await probeAccount(home, fake);
-
-    expect(result.auth).toEqual({ status: "unauthenticated" });
-    expect(receivedMethods(fake)).not.toContain("session/new");
-    expect(readStoredId(home)).toBe(`${CONVERSATION}\n`);
+    const unauthRes = await probeAccount(unauth.home, unauth.fake);
+    expect(unauthRes.auth).toEqual({ status: "unauthenticated" });
+    expect(receivedMethods(unauth.fake)).not.toContain("session/new");
+    expect(readStoredId(unauth.home)).toBe(`${CONVERSATION}\n`);
   });
 });
 
 describe("a signed-out account, and the failures that only look like one", () => {
-  it("is unauthenticated and still reports the version, with no process started", async () => {
-    const home = createScratchHome("agy-probe");
-    const fake = buildFakeAgy(home);
-
-    const result = await probeAccount(home, fake);
-
-    expect(result).toEqual({
+  it("distinguishes signed-out homes, session/new refusals, and spawn ENOENT", async () => {
+    const signedOutHome = createScratchHome("agy-probe");
+    const signedOutFake = buildFakeAgy(signedOutHome);
+    expect(await probeAccount(signedOutHome, signedOutFake)).toEqual({
       harnessVersion: AGY_VERSION,
       auth: { status: "unauthenticated" },
       models: [],
       usage: null,
     });
-    expect(fake.spawns).toHaveLength(0);
-  });
+    expect(signedOutFake.spawns).toHaveLength(0);
 
-  it.each([
-    ["-32000 with 'Authentication required'", -32000, "Authentication required", "unauthenticated"],
-    ["-32000 with other words", -32000, "Something else broke", "error"],
-    ["-32603 with 'Authentication required'", -32603, "Authentication required", "error"],
-    ["-32602", -32602, "Unknown model ID: x", "error"],
-  ])("is decided at session/new for %s", async (_what, code, text, status) => {
-    const { home, fake } = setUp({ scripts: { "session/new": refuse(code, text) } });
+    for (const [label, code, text, status] of [
+      [
+        "-32000 with 'Authentication required'",
+        -32000,
+        "Authentication required",
+        "unauthenticated",
+      ],
+      ["-32000 with other words", -32000, "Something else broke", "error"],
+      ["-32603 with 'Authentication required'", -32603, "Authentication required", "error"],
+      ["-32602", -32602, "Unknown model ID: x", "error"],
+    ] as const) {
+      const { home, fake } = setUp({ scripts: { "session/new": refuse(code, text) } });
+      const result = await probeAccount(home, fake);
+      expect(result.auth.status, label).toBe(status);
+      expect(result.harnessVersion, label).toBe(AGY_VERSION);
+      expect(fake.spawns[0]!.hasExited, label).toBe(true);
+    }
 
-    const result = await probeAccount(home, fake);
-
-    expect(result.auth.status).toBe(status);
-    expect(result.harnessVersion).toBe(AGY_VERSION);
-    expect(fake.spawns[0]!.hasExited).toBe(true);
-  });
-
-  it("is an error, not signed out, when agy cannot be started", async () => {
-    const { home, fake } = setUp({
+    const enoent = setUp({
       throws: Object.assign(new Error("spawn failed"), { code: "ENOENT" }),
     });
-
-    const result = await probeAccount(home, fake);
-
-    expect(result.auth.status).toBe("error");
-    expect(result.harnessVersion).toBe(AGY_VERSION);
+    const enoentRes = await probeAccount(enoent.home, enoent.fake);
+    expect(enoentRes.auth.status).toBe("error");
+    expect(enoentRes.harnessVersion).toBe(AGY_VERSION);
   });
 });
 
 describe("an account the probe cannot trust", () => {
-  it("is an error that says Google holds the account when there is no plan and the session's worker log shows it, and keeps the conversation", async () => {
-    const { home, fake } = setUp({
+  it("reports error for missing plan (held or unknown), empty models, missing/changed identity, and untrusted worker logs", async () => {
+    const held = setUp({
       scripts: { authenticate: answerWith({}) },
       workerLogs: { "session/new": `${FILE_STORAGE_LINE}\n${HELD_BY_GOOGLE_LINE}` },
     });
+    const heldRes = await probeAccount(held.home, held.fake);
+    expect(heldRes.auth.status).toBe("error");
+    expect(heldRes.auth.message).toContain("Google is holding this account until it is verified");
+    expect(heldRes.models).toEqual([]);
+    expect(readStoredId(held.home)).toBe(`${CONVERSATION}\n`);
 
-    const result = await probeAccount(home, fake);
+    const noPlan = setUp({ scripts: { authenticate: answerWith({}) } });
+    const noPlanRes = await probeAccount(noPlan.home, noPlan.fake);
+    expect(noPlanRes.auth.status).toBe("error");
+    expect(noPlanRes.auth.message).toContain("reported no plan for this account");
+    expect(noPlanRes.models).toEqual([]);
 
-    expect(result.auth.status).toBe("error");
-    expect(result.auth.message).toContain("Google is holding this account until it is verified");
-    expect(result.models).toEqual([]);
-    // Stored before the check, so a held account does not cost a conversation per probe.
-    expect(readStoredId(home)).toBe(`${CONVERSATION}\n`);
-  });
-
-  it("is an error that says only what is known when there is no plan and no sign that Google holds the account", async () => {
-    const { home, fake } = setUp({ scripts: { authenticate: answerWith({}) } });
-
-    const result = await probeAccount(home, fake);
-
-    expect(result.auth.status).toBe("error");
-    expect(result.auth.message).toContain("reported no plan for this account");
-    expect(result.models).toEqual([]);
-  });
-
-  it.each([
-    ["no model option", []],
-    [
-      "a model option whose only choice has an empty value",
+    for (const [label, configOptions] of [
+      ["no model option", []],
       [
-        {
-          id: "model",
-          name: "Model",
-          type: "select",
-          currentValue: "",
-          options: [{ value: "", name: "Nothing" }],
-        },
+        "a model option whose only choice has an empty value",
+        [
+          {
+            id: "model",
+            name: "Model",
+            type: "select",
+            currentValue: "",
+            options: [{ value: "", name: "Nothing" }],
+          },
+        ],
       ],
-    ],
-  ])("is an error, never ok with no models, for %s", async (_what, configOptions) => {
-    const { home, fake } = setUp({
-      scripts: { "session/new": answerWith({ sessionId: CONVERSATION, configOptions }) },
-    });
+    ] as const) {
+      const { home, fake } = setUp({
+        scripts: { "session/new": answerWith({ sessionId: CONVERSATION, configOptions }) },
+      });
+      const result = await probeAccount(home, fake);
+      expect(result.auth.status, label).toBe("error");
+      expect(result.auth.message, label).toContain("listed no models");
+      expect(result.models, label).toEqual([]);
+    }
 
-    const result = await probeAccount(home, fake);
-
-    expect(result.auth.status).toBe("error");
-    expect(result.auth.message).toContain("listed no models");
-    expect(result.models).toEqual([]);
-  });
-
-  it("is an error when the token file names nobody", async () => {
-    const home = createScratchHome("agy-probe");
-    writeToken(home, undefined);
-
-    const result = await probeAccount(home, buildFakeAgy(home));
-
-    expect(result.auth).toEqual({
+    const nobodyHome = createScratchHome("agy-probe");
+    writeToken(nobodyHome, undefined);
+    const nobodyRes = await probeAccount(nobodyHome, buildFakeAgy(nobodyHome));
+    expect(nobodyRes.auth).toEqual({
       status: "error",
       message: "Could not read who is signed in to Antigravity. Sign in again on this runner.",
     });
-    expect(result.models).toEqual([]);
-  });
+    expect(nobodyRes.models).toEqual([]);
 
-  it("is an error when someone else signed in while the account was checked", async () => {
-    const { home, fake } = setUp({
+    const swapped = setUp({
       scripts: {
         "session/close": (call, harness) => {
-          writeToken(home, "bob@example.com");
+          writeToken(swapped.home, "bob@example.com");
           return answerWith({})(call, harness);
         },
       },
     });
-
-    const result = await probeAccount(home, fake);
-
-    expect(result.auth).toEqual({
+    const swappedRes = await probeAccount(swapped.home, swapped.fake);
+    expect(swappedRes.auth).toEqual({
       status: "error",
       message: "Someone signed in to Antigravity while the account was checked. Check it again.",
     });
-    expect(result.models).toEqual([]);
-  });
+    expect(swappedRes.models).toEqual([]);
 
-  it("is an error when the worker that session/new started does not use this account's login, and the next probe resumes that conversation", async () => {
-    const { home, fake } = setUp({ workerLogs: { "session/new": KEYRING_LINE } });
-
-    const result = await probeAccount(home, fake);
-    const next = buildFakeAgy(home);
-    const nextResult = await probeAccount(home, next);
-
-    expect(result.auth.status).toBe("error");
-    expect(result.models).toEqual([]);
-    expect(readStoredId(home)).toBe(`${CONVERSATION}\n`);
+    const keyring = setUp({ workerLogs: { "session/new": KEYRING_LINE } });
+    const keyringRes = await probeAccount(keyring.home, keyring.fake);
+    const next = buildFakeAgy(keyring.home);
+    const nextRes = await probeAccount(keyring.home, next);
+    expect(keyringRes.auth.status).toBe("error");
+    expect(keyringRes.models).toEqual([]);
+    expect(readStoredId(keyring.home)).toBe(`${CONVERSATION}\n`);
     expect(receivedMethods(next)).not.toContain("session/new");
-    expect(nextResult.auth.status).toBe("ok");
-  });
+    expect(nextRes.auth.status).toBe("ok");
 
-  it("is an error when a refused resume leaves a worker log and session/new then writes none", async () => {
-    const { home, fake } = setUp({ workerLogs: { "session/new": [] } });
-    writeFileSync(storedIdPath(home), `${OTHER_CONVERSATION}\n`);
-
-    const result = await probeAccount(home, fake);
-
-    expect(receivedMethods(fake)).toEqual(
+    const noLog = setUp({ workerLogs: { "session/new": [] } });
+    writeFileSync(storedIdPath(noLog.home), `${OTHER_CONVERSATION}\n`);
+    const noLogRes = await probeAccount(noLog.home, noLog.fake);
+    expect(receivedMethods(noLog.fake)).toEqual(
       expect.arrayContaining(["session/resume", "session/new"]),
     );
-    expect(result.auth.status).toBe("error");
+    expect(noLogRes.auth.status).toBe("error");
   });
 });
 
@@ -507,25 +466,54 @@ describe("a probe that cannot keep its conversation", () => {
     expect(fake.spawns).toHaveLength(0);
   };
 
-  it.each([
-    ["a folder", (path: string) => mkdirSync(path)],
-    ["a link", (path: string) => symlinkSync(join(path, "..", "elsewhere"), path)],
-  ])(
-    "fails before it opens a conversation when %s is in the stored file's place",
-    async (_what, prepare) => {
+  it("fails on unreadable/symlinked stored file or working folder, failed id save, or non-UUID sessionId", async () => {
+    for (const [label, prepare] of [
+      ["a folder", (path: string) => mkdirSync(path)],
+      ["a link", (path: string) => symlinkSync(join(path, "..", "elsewhere"), path)],
+    ] as const) {
       const { home, fake } = setUp();
       writeFileSync(join(home, "elsewhere"), `${CONVERSATION}\n`);
       prepare(storedIdPath(home));
-
       const result = await probeAccount(home, fake);
-
       expectFailedBeforeOpening(
         result,
         fake,
         /^Could not read the conversation of the Antigravity check/,
       );
-    },
-  );
+      expect(result.auth.status, label).toBe("error");
+    }
+
+    const linkedWork = setUp();
+    symlinkSync(createScratchHome("agy-elsewhere"), join(linkedWork.home, "hercule-probe"));
+    expectFailedBeforeOpening(
+      await probeAccount(linkedWork.home, linkedWork.fake),
+      linkedWork.fake,
+      /^Could not make the working folder for the Antigravity check/,
+    );
+
+    const unwritable = setUp({
+      scripts: {
+        "session/new": (call, harness) => {
+          mkdirSync(join(storedIdPath(unwritable.home), "inside"), { recursive: true });
+          return answerNewSession(unwritable.home)(call, harness);
+        },
+      },
+    });
+    const unwritableRes = await probeAccount(unwritable.home, unwritable.fake);
+    expect(unwritableRes.auth.status).toBe("error");
+    expect(unwritableRes.auth.message).toMatch(
+      /^Could not remember the conversation of the Antigravity check on this runner: /,
+    );
+    expect(receivedMethods(unwritable.fake)).toContain("session/new");
+
+    const badUuid = setUp({
+      scripts: { "session/new": answerWith({ sessionId: "../brain/x" }) },
+    });
+    const badUuidRes = await probeAccount(badUuid.home, badUuid.fake);
+    expect(badUuidRes.auth.status).toBe("error");
+    expect(badUuidRes.auth.message).toContain("not a UUID");
+    expect(existsSync(storedIdPath(badUuid.home))).toBe(false);
+  });
 
   it.skipIf(isRoot)(
     "fails before it opens a conversation when nobody may read the stored file",
@@ -540,52 +528,6 @@ describe("a probe that cannot keep its conversation", () => {
       expectFailedBeforeOpening(result, fake, /permission denied\.$/);
     },
   );
-
-  it("fails before it opens a conversation when the working folder is a link", async () => {
-    const { home, fake } = setUp();
-    symlinkSync(createScratchHome("agy-elsewhere"), join(home, "hercule-probe"));
-
-    const result = await probeAccount(home, fake);
-
-    expectFailedBeforeOpening(
-      result,
-      fake,
-      /^Could not make the working folder for the Antigravity check/,
-    );
-  });
-
-  it("is an error that says why when the id cannot be stored", async () => {
-    const { home, fake } = setUp({
-      scripts: {
-        "session/new": (call, harness) => {
-          // The read found no file. A folder with something in it now takes the
-          // file's place, so the rename that stores the id fails.
-          mkdirSync(join(storedIdPath(home), "inside"), { recursive: true });
-          return answerNewSession(home)(call, harness);
-        },
-      },
-    });
-
-    const result = await probeAccount(home, fake);
-
-    expect(result.auth.status).toBe("error");
-    expect(result.auth.message).toMatch(
-      /^Could not remember the conversation of the Antigravity check on this runner: /,
-    );
-    expect(receivedMethods(fake)).toContain("session/new");
-  });
-
-  it("is an error, and stores nothing, when agy gives an id that is not a UUID", async () => {
-    const { home, fake } = setUp({
-      scripts: { "session/new": answerWith({ sessionId: "../brain/x" }) },
-    });
-
-    const result = await probeAccount(home, fake);
-
-    expect(result.auth.status).toBe("error");
-    expect(result.auth.message).toContain("not a UUID");
-    expect(existsSync(storedIdPath(home))).toBe(false);
-  });
 });
 
 describe("a probe that takes too long", () => {

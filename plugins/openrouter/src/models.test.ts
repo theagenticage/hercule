@@ -237,10 +237,9 @@ describe("parseModelsBody", () => {
     expect(parseModelsBody({ data: [] })).toEqual([]);
   });
 
-  it.each([null, [], "models", {}, { data: "models" }, { data: null }])(
-    "throws on a body that is not an object with a data array: %j",
-    (body) => {
-      expect(() => parseModelsBody(body)).toThrow();
-    },
-  );
+  it("throws on a body that is not an object with a data array", () => {
+    for (const body of [null, [], "models", {}, { data: "models" }, { data: null }]) {
+      expect(() => parseModelsBody(body), JSON.stringify(body)).toThrow();
+    }
+  });
 });

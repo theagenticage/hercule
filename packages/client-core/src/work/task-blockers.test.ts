@@ -18,154 +18,127 @@ const task = (id: string, title: string, stage: TaskStage) => ({ id, title, stag
 
 const NO_BLOCKERS: TaskBlockers = { blockers: [], blockerCount: 0, blocks: [], blockCount: 0 };
 
-describe("the rows of Blocked by", () => {
-  it.each<{
-    readonly stage: TaskStage;
-    readonly stageName: string;
-    readonly canOpen: boolean;
-    readonly isQuiet: boolean;
-  }>([
-    { stage: "exploring", stageName: "Exploring", canOpen: true, isQuiet: false },
-    { stage: "planned", stageName: "Planned", canOpen: true, isQuiet: false },
-    { stage: "building", stageName: "Building", canOpen: true, isQuiet: false },
-    { stage: "in-review", stageName: "In review", canOpen: true, isQuiet: false },
-    // Landed is a board stage, so its row opens, but it no longer holds anything back.
-    { stage: "landed", stageName: "Landed", canOpen: true, isQuiet: true },
-    // Done and Dropped Tasks have no card: their rows are history.
-    { stage: "done", stageName: "Done", canOpen: false, isQuiet: true },
-    { stage: "dropped", stageName: "Dropped", canOpen: false, isQuiet: true },
-  ])("reads a blocker at $stage as $stageName", ({ stage, ...row }) => {
-    const { blockedBy } = buildTaskBlockerSections({
-      ...NO_BLOCKERS,
-      blockers: [task("t1", "Pack the crates", stage)],
-      blockerCount: 1,
-    });
+describe("task-blockers", () => {
+  it("builds Blocked by and Blocks sections with stage metadata, ordering, and overflow counts", () => {
+    const stageCases: ReadonlyArray<{
+      readonly stage: TaskStage;
+      readonly stageName: string;
+      readonly canOpen: boolean;
+      readonly isQuiet: boolean;
+    }> = [
+      { stage: "exploring", stageName: "Exploring", canOpen: true, isQuiet: false },
+      { stage: "planned", stageName: "Planned", canOpen: true, isQuiet: false },
+      { stage: "building", stageName: "Building", canOpen: true, isQuiet: false },
+      { stage: "in-review", stageName: "In review", canOpen: true, isQuiet: false },
+      { stage: "landed", stageName: "Landed", canOpen: true, isQuiet: true },
+      { stage: "done", stageName: "Done", canOpen: false, isQuiet: true },
+      { stage: "dropped", stageName: "Dropped", canOpen: false, isQuiet: true },
+    ];
+    for (const { stage, ...row } of stageCases) {
+      const { blockedBy } = buildTaskBlockerSections({
+        ...NO_BLOCKERS,
+        blockers: [task("t1", "Pack the crates", stage)],
+        blockerCount: 1,
+      });
+      expect(blockedBy.rows, stage).toEqual([{ id: "t1", title: "Pack the crates", ...row }]);
+    }
 
-    expect(blockedBy.rows).toEqual([{ id: "t1", title: "Pack the crates", ...row }]);
-  });
+    expect(
+      buildTaskBlockerSections({
+        ...NO_BLOCKERS,
+        blockers: [task("t2", "Second", "planned"), task("t1", "First", "done")],
+        blockerCount: 2,
+      }).blockedBy.rows.map((row) => row.id),
+    ).toEqual(["t2", "t1"]);
 
-  it("keeps the order the controller lists them in", () => {
-    const { blockedBy } = buildTaskBlockerSections({
-      ...NO_BLOCKERS,
-      blockers: [task("t2", "Second", "planned"), task("t1", "First", "done")],
-      blockerCount: 2,
-    });
-
-    expect(blockedBy.rows.map((row) => row.id)).toEqual(["t2", "t1"]);
-  });
-});
-
-describe("the rows of Blocks", () => {
-  it("opens a Task at a board stage and leaves a finished one plain, and none is quiet", () => {
-    const { blocks } = buildTaskBlockerSections({
-      ...NO_BLOCKERS,
-      blocks: [task("t1", "Print labels", "building"), task("t2", "Ship the pallets", "done")],
-      blockCount: 2,
-    });
-
-    expect(blocks.rows).toEqual([
+    expect(
+      buildTaskBlockerSections({
+        ...NO_BLOCKERS,
+        blocks: [task("t1", "Print labels", "building"), task("t2", "Ship the pallets", "done")],
+        blockCount: 2,
+      }).blocks.rows,
+    ).toEqual([
       { id: "t1", title: "Print labels", stageName: "Building", canOpen: true, isQuiet: false },
       { id: "t2", title: "Ship the pallets", stageName: "Done", canOpen: false, isQuiet: false },
     ]);
-  });
-});
 
-describe("the words for the Tasks past the list", () => {
-  it.each([
-    { listed: 0, total: 0, words: null },
-    { listed: 2, total: 2, words: null },
-    { listed: 2, total: 3, words: "and 1 more" },
-    { listed: 50, total: 62, words: "and 12 more" },
-  ])("says $words for $listed listed of $total", ({ listed, total, words }) => {
-    const tasks = Array.from({ length: listed }, (_, index) =>
-      task(`t${String(index)}`, `Task ${String(index)}`, "planned"),
-    );
-    const sections = buildTaskBlockerSections({
-      blockers: tasks,
-      blockerCount: total,
-      blocks: tasks,
-      blockCount: total,
-    });
-
-    expect(sections.blockedBy.moreWords).toBe(words);
-    expect(sections.blocks.moreWords).toBe(words);
-  });
-});
-
-describe("the Tasks Add a blocker offers", () => {
-  const CARDS = [
-    buildCard("t1", { title: "Restore a basket after sign-in" }),
-    buildCard("t2", { title: "Restore the wishlist", stage: "landed" }),
-    buildCard("t3", { title: "Restore stock counts" }),
-    buildCard("t4", { title: "Print depot pick lists" }),
-  ];
-  const SCOPE = { taskId: "t1", blockedByIds: ["t3"] };
-
-  it("offers nothing before the user types", () => {
-    expect(listBlockerCandidates(CARDS, "  ", SCOPE)).toEqual([]);
+    for (const { listed, total, words } of [
+      { listed: 0, total: 0, words: null },
+      { listed: 2, total: 2, words: null },
+      { listed: 2, total: 3, words: "and 1 more" },
+      { listed: 50, total: 62, words: "and 12 more" },
+    ]) {
+      const tasks = Array.from({ length: listed }, (_, index) =>
+        task(`t${String(index)}`, `Task ${String(index)}`, "planned"),
+      );
+      const sections = buildTaskBlockerSections({
+        blockers: tasks,
+        blockerCount: total,
+        blocks: tasks,
+        blockCount: total,
+      });
+      expect(sections.blockedBy.moreWords, `${String(listed)}/${String(total)}`).toBe(words);
+      expect(sections.blocks.moreWords, `${String(listed)}/${String(total)}`).toBe(words);
+    }
   });
 
-  it("leaves out the Task itself and the Tasks it waits on already, and puts Landed last", () => {
-    expect(listBlockerCandidates(CARDS, "restore", SCOPE).map((card) => card.id)).toEqual(["t2"]);
+  it("filters and orders blocker candidates excluding self and existing blockers", () => {
+    const cards = [
+      buildCard("t1", { title: "Restore a basket after sign-in" }),
+      buildCard("t2", { title: "Restore the wishlist", stage: "landed" }),
+      buildCard("t3", { title: "Restore stock counts" }),
+      buildCard("t4", { title: "Print depot pick lists" }),
+    ];
+    const scope = { taskId: "t1", blockedByIds: ["t3"] };
+
+    expect(listBlockerCandidates(cards, "  ", scope)).toEqual([]);
+    expect(listBlockerCandidates(cards, "restore", scope).map((card) => card.id)).toEqual(["t2"]);
     expect(
-      listBlockerCandidates(CARDS, "restore", { taskId: "t4", blockedByIds: [] }).map(
+      listBlockerCandidates(cards, "restore", { taskId: "t4", blockedByIds: [] }).map(
         (card) => card.id,
       ),
     ).toEqual(["t1", "t3", "t2"]);
-  });
 
-  it("offers a card that waits on this Task, because the controller explains that refusal", () => {
     const waiting = buildCard("t5", {
       title: "Restock the shelves",
       blockedBy: [{ id: "t1", title: "Restore a basket after sign-in", stage: "planned" }],
       blockedByCount: 1,
     });
-
-    expect(listBlockerCandidates([...CARDS, waiting], "restock", SCOPE)).toEqual([waiting]);
-  });
-});
-
-describe("the words of a blocker change", () => {
-  const TASK = "Restore a basket after sign-in";
-  const BLOCKER = "Round loyalty points";
-
-  it("names both Tasks in the gesture, the done line and the nothing line, for each direction", () => {
-    expect(describeBlockerGesture("add", TASK, BLOCKER)).toBe(`Made ${TASK} wait on ${BLOCKER}`);
-    expect(describeBlockerGesture("remove", TASK, BLOCKER)).toBe(
-      `Took ${BLOCKER} off what ${TASK} waits on`,
-    );
-    expect(describeBlockerDone("add", TASK, BLOCKER)).toBe(`${TASK} now waits on ${BLOCKER}.`);
-    expect(describeBlockerDone("remove", TASK, BLOCKER)).toBe(
-      `${TASK} no longer waits on ${BLOCKER}.`,
-    );
-    expect(describeBlockerNothing("add", TASK, BLOCKER)).toBe(
-      `${TASK} waited on ${BLOCKER} already, so nothing changed.`,
-    );
-    expect(describeBlockerNothing("remove", TASK, BLOCKER)).toBe(
-      `${TASK} did not wait on ${BLOCKER}, so nothing was removed.`,
-    );
+    expect(listBlockerCandidates([...cards, waiting], "restock", scope)).toEqual([waiting]);
   });
 
-  it("gives the reason of a refusal and says what to do", () => {
-    expect(describeBlockerFailure("add", TASK, BLOCKER, "That Task does not exist")).toBe(
-      `${TASK} was not made to wait on ${BLOCKER}: That Task does not exist. Try again.`,
-    );
-    expect(describeBlockerFailure("remove", TASK, BLOCKER, "Offline")).toBe(
-      `${BLOCKER} was not taken off what ${TASK} waits on: Offline. Try again.`,
-    );
-  });
+  it("formats blocker change, failure, loop refusal, truncation, and direction reversal", () => {
+    const title = "Restore a basket after sign-in";
+    const blockerTitle = "Round loyalty points";
 
-  it("leaves the reason of a loop to the section, and does not say to try again", () => {
-    expect(describeBlockerLoopRefused(TASK, BLOCKER)).toBe(
-      `${TASK} was not made to wait on ${BLOCKER}.`,
+    expect(describeBlockerGesture("add", title, blockerTitle)).toBe(
+      `Made ${title} wait on ${blockerTitle}`,
     );
-  });
-
-  it("cuts a long title so the undo line stays short", () => {
-    expect(describeBlockerDone("add", "A".repeat(80), BLOCKER)).toMatch(/^A{1,40}… now waits/);
-  });
-
-  it("reverses each direction", () => {
+    expect(describeBlockerGesture("remove", title, blockerTitle)).toBe(
+      `Took ${blockerTitle} off what ${title} waits on`,
+    );
+    expect(describeBlockerDone("add", title, blockerTitle)).toBe(
+      `${title} now waits on ${blockerTitle}.`,
+    );
+    expect(describeBlockerDone("remove", title, blockerTitle)).toBe(
+      `${title} no longer waits on ${blockerTitle}.`,
+    );
+    expect(describeBlockerNothing("add", title, blockerTitle)).toBe(
+      `${title} waited on ${blockerTitle} already, so nothing changed.`,
+    );
+    expect(describeBlockerNothing("remove", title, blockerTitle)).toBe(
+      `${title} did not wait on ${blockerTitle}, so nothing was removed.`,
+    );
+    expect(describeBlockerFailure("add", title, blockerTitle, "That Task does not exist")).toBe(
+      `${title} was not made to wait on ${blockerTitle}: That Task does not exist. Try again.`,
+    );
+    expect(describeBlockerFailure("remove", title, blockerTitle, "Offline")).toBe(
+      `${blockerTitle} was not taken off what ${title} waits on: Offline. Try again.`,
+    );
+    expect(describeBlockerLoopRefused(title, blockerTitle)).toBe(
+      `${title} was not made to wait on ${blockerTitle}.`,
+    );
+    expect(describeBlockerDone("add", "A".repeat(80), blockerTitle)).toMatch(/^A{1,40}… now waits/);
     expect(reverseBlockerDirection("add")).toBe("remove");
     expect(reverseBlockerDirection("remove")).toBe("add");
   });

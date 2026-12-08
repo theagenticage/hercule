@@ -48,17 +48,15 @@ describe("deriveConfigJsonSchema", () => {
     expect(result.success.required).toEqual(["token", "ratio", "count", "enabled", "mode", "tags"]);
   });
 
-  it.each(unsupported)(
-    "rejects %s, with the property in the message",
-    (_label, schema, property) => {
+  it("rejects unsupported schema shapes, with the property in the message", () => {
+    for (const [label, schema, property] of unsupported) {
       const result = deriveConfigJsonSchema(schema);
-
-      expect(Result.isFailure(result)).toBe(true);
-      if (!Result.isFailure(result)) return;
-      expect(result.failure._tag).toBe("UnsupportedConfigSchema");
-      expect(result.failure.message).toContain(property);
-    },
-  );
+      expect(Result.isFailure(result), label).toBe(true);
+      if (!Result.isFailure(result)) continue;
+      expect(result.failure._tag, label).toBe("UnsupportedConfigSchema");
+      expect(result.failure.message, label).toContain(property);
+    }
+  });
 
   // Every plugin with nothing to configure uses this shape, and Effect derives
   // it as "anything but null" rather than as an empty object schema.
@@ -91,15 +89,17 @@ describe("deriveConfigJsonSchema", () => {
     expect(Result.isFailure(result)).toBe(true);
   });
 
-  it.each([
-    ["numbers", Schema.Literals([1, 2])],
-    ["booleans", Schema.Literals([true, false])],
-  ])("rejects an enum of %s", (_label, mode) => {
-    const result = deriveConfigJsonSchema(Schema.Struct({ mode }));
-
-    expect(Result.isFailure(result)).toBe(true);
-    if (!Result.isFailure(result)) return;
-    expect(result.failure.message).toContain("mode");
+  it("rejects non-string enums of numbers or booleans", () => {
+    const cases: ReadonlyArray<readonly [string, Schema.Top]> = [
+      ["numbers", Schema.Literals([1, 2])],
+      ["booleans", Schema.Literals([true, false])],
+    ];
+    for (const [label, mode] of cases) {
+      const result = deriveConfigJsonSchema(Schema.Struct({ mode }));
+      expect(Result.isFailure(result), label).toBe(true);
+      if (!Result.isFailure(result)) continue;
+      expect(result.failure.message, label).toContain("mode");
+    }
   });
 
   it("rejects a schema that is not an object", () => {
@@ -149,27 +149,24 @@ describe("a config field the plugin marked choices", () => {
     expect(listChoiceFields(Schema.Struct({ team: Schema.String }))).toEqual([]);
   });
 
-  it.each([
-    ["a number", Schema.Finite.annotate({ choices: true })],
-    ["a boolean", Schema.Boolean.annotate({ choices: true })],
-    ["a list of numbers", Schema.Array(Schema.Finite).annotate({ choices: true })],
-  ])("rejects %s marked choices, with the property in the message", (_label, marked) => {
-    const result = deriveConfigJsonSchema(Schema.Struct({ team: Schema.optionalKey(marked) }));
-
-    expect(Result.isFailure(result)).toBe(true);
-    if (!Result.isFailure(result)) return;
-    expect(result.failure._tag).toBe("UnsupportedConfigSchema");
-    expect(result.failure.message).toContain("team");
-  });
-
-  it("explains that only a string or a list of strings can load choices", () => {
-    const result = deriveConfigJsonSchema(
-      Schema.Struct({ team: Schema.optionalKey(Schema.Boolean.annotate({ choices: true })) }),
-    );
-
-    expect(Result.isFailure(result)).toBe(true);
-    if (!Result.isFailure(result)) return;
-    expect(result.failure.message).toContain("string or a list of strings");
+  it("rejects non-string fields marked choices, naming the property and allowed types", () => {
+    const cases: ReadonlyArray<readonly [string, Schema.Top, string]> = [
+      ["a number", Schema.Finite.annotate({ choices: true }), "string or a list of strings"],
+      ["a boolean", Schema.Boolean.annotate({ choices: true }), "string or a list of strings"],
+      [
+        "a list of numbers",
+        Schema.Array(Schema.Finite).annotate({ choices: true }),
+        "list of something other than strings",
+      ],
+    ];
+    for (const [label, marked, expectedMessage] of cases) {
+      const result = deriveConfigJsonSchema(Schema.Struct({ team: Schema.optionalKey(marked) }));
+      expect(Result.isFailure(result), label).toBe(true);
+      if (!Result.isFailure(result)) continue;
+      expect(result.failure._tag, label).toBe("UnsupportedConfigSchema");
+      expect(result.failure.message, label).toContain("team");
+      expect(result.failure.message, label).toContain(expectedMessage);
+    }
   });
 
   it("rejects a required property marked choices, naming the property and the fix", () => {

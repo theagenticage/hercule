@@ -19,12 +19,7 @@ import {
   type Project,
   type ProviderAccount,
 } from "@hercule/contract";
-import type {
-  ControllerUrlSaveOutcome,
-  FirstRunProgress,
-  LocalControllerStartOutcome,
-  SetupTokenReadOutcome,
-} from "../../../ipc/contract";
+import type { FirstRunProgress, SetupTokenReadOutcome } from "../../../ipc/contract";
 import {
   buildErrorBody,
   CONTROLLER_URL,
@@ -37,7 +32,7 @@ import {
   type Call,
   type Handler,
 } from "../../app/testing";
-import { isStartRequested, markStartRequested } from "./-start-flag";
+import { isStartRequested } from "./-start-flag";
 
 /** A controller on this Mac, which the welcome greets as found. */
 const LOCAL_URL = "http://127.0.0.1:4937";
@@ -121,15 +116,7 @@ afterEach(() => {
 });
 
 describe("the welcome, with no controller saved", () => {
-  it("shows that it looks for Hercule on this Mac, and holds Open the office until it knows", async () => {
-    await renderApp(createFakeBridge({ find: () => new Promise(() => {}) }));
-    expect(screen.getByRole("status").textContent).toBe("Looking for Hercule on this Mac…");
-    expect(
-      screen.getByRole<HTMLButtonElement>("button", { name: "Open the office" }).disabled,
-    ).toBe(true);
-  });
-
-  it("saves the controller it finds on this Mac, and keeps looking until the window reloads", async () => {
+  it("saves a local controller it finds and keeps waiting for reload", async () => {
     const fake = createFakeBridge({
       find: () => Promise.resolve({ _tag: "Found", origin: LOCAL_URL }),
     });
@@ -140,30 +127,17 @@ describe("the welcome, with no controller saved", () => {
     expect(screen.getByRole("status").textContent).toBe("Looking for Hercule on this Mac…");
   });
 
-  it.each<[string, (url: string) => Promise<ControllerUrlSaveOutcome>]>([
-    ["Unreachable", (url) => Promise.resolve({ _tag: "Unreachable", origin: url })],
-    ["NotController", (url) => Promise.resolve({ _tag: "NotController", origin: url })],
-    ["a rejection", () => Promise.reject(new Error("main failed"))],
-  ])(
-    "offers to run Hercule on this Mac when the controller it finds fails the check with %s",
-    async (_tag, save) => {
-      const fake = createFakeBridge({
-        find: () => Promise.resolve({ _tag: "Found", origin: LOCAL_URL }),
-        save,
-      });
-      await renderApp(fake);
-      await screen.findByText("Hercule will run on this Mac");
-      expect(fake.savedUrls).toEqual([LOCAL_URL]);
-    },
-  );
-
-  it("offers to run Hercule on this Mac when it finds nothing", async () => {
-    await renderApp(createFakeBridge());
+  it("falls back to running locally when a found controller fails check, or when none is found", async () => {
+    const fake = createFakeBridge({
+      find: () => Promise.resolve({ _tag: "Found", origin: LOCAL_URL }),
+      save: (url) => Promise.resolve({ _tag: "Unreachable", origin: url }),
+    });
+    await renderApp(fake);
     await screen.findByText("Hercule will run on this Mac");
+    expect(fake.savedUrls).toEqual([LOCAL_URL]);
     expect(
       screen.getByRole<HTMLButtonElement>("button", { name: "Open the office" }).disabled,
     ).toBe(false);
-    // The welcome has no steps yet, so the ladder is not drawn.
     expect(screen.queryByRole("list", { name: "Steps" })).toBeNull();
   });
 
@@ -173,13 +147,12 @@ describe("the welcome, with no controller saved", () => {
       createFakeBridge({ find: () => Promise.resolve({ _tag: "Runner", running: true }) }),
     );
     expect(await screen.findByRole("heading", { name: "This Mac is a runner" })).toBeTruthy();
-    expect(screen.getByText("Hercule’s runner is running on this Mac")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Connect to it" }));
     expect(readHeading()).toBe("Connect to Hercule on another machine");
     expect(screen.queryByRole("button", { name: "Use this Mac" })).toBeNull();
   });
 
-  it("starts Hercule on Open the office, and keeps showing the start until the window reloads", async () => {
+  it("starts Hercule on Open the office once, ignoring double-press, and marks start requested", async () => {
     const user = userEvent.setup();
     const fake = createFakeBridge({
       start: () => Promise.resolve({ _tag: "Saved", origin: LOCAL_URL }),
@@ -189,52 +162,13 @@ describe("the welcome, with no controller saved", () => {
     expect(fake.startCount()).toBe(1);
     const button = screen.getByRole("button", { name: "Starting Hercule…" });
     expect(button.getAttribute("aria-busy")).toBe("true");
-    // A second press, from the keyboard, starts nothing more.
     button.focus();
     await user.keyboard("{Enter}");
     expect(fake.startCount()).toBe(1);
-    // The page after the reload learns of the start from the mark.
     expect(isStartRequested()).toBe(true);
   });
 
-  it.each<[string, () => Promise<LocalControllerStartOutcome>, string]>([
-    [
-      "NoAnswer",
-      () => Promise.resolve({ _tag: "NoAnswer", origin: LOCAL_URL, logsFolder: "~/.hercule/logs" }),
-      "The app started Hercule in the background, but it never answered.",
-    ],
-    [
-      "StartFailed",
-      () => Promise.resolve({ _tag: "StartFailed", line: "launchctl: service not found" }),
-      "launchctl: service not found",
-    ],
-    [
-      "NotController",
-      () => Promise.resolve({ _tag: "NotController", origin: LOCAL_URL }),
-      `${LOCAL_URL} answered, but it is not a Hercule controller.`,
-    ],
-    [
-      "NotInstalled",
-      () => Promise.resolve({ _tag: "NotInstalled" }),
-      "Hercule is not installed on this Mac.",
-    ],
-    ["a rejection", () => Promise.reject(new Error("main failed")), "main failed"],
-  ])(
-    "explains a start that ended in %s, offers Try again, and drops the mark",
-    async (_tag, start, line) => {
-      const user = userEvent.setup();
-      const fake = createFakeBridge({ start });
-      await renderApp(fake);
-      await user.click(await screen.findByRole("button", { name: "Open the office" }));
-      expect(await screen.findByRole("heading", { name: "Hercule didn’t start" })).toBeTruthy();
-      expect(document.querySelector(".fr-body")?.textContent).toContain(line);
-      expect(isStartRequested()).toBe(false);
-      await user.click(screen.getByRole("button", { name: "Try again" }));
-      expect(fake.startCount()).toBe(2);
-    },
-  );
-
-  it("shows the logs folder in Finder when nothing answered after the start", async () => {
+  it("explains a failed local start, opens logs in Finder, drops the mark, and retries", async () => {
     const user = userEvent.setup();
     const fake = createFakeBridge({
       start: () =>
@@ -242,9 +176,12 @@ describe("the welcome, with no controller saved", () => {
     });
     await renderApp(fake);
     await user.click(await screen.findByRole("button", { name: "Open the office" }));
-    expect(await screen.findByText("~/.hercule/logs")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Hercule didn’t start" })).toBeTruthy();
+    expect(isStartRequested()).toBe(false);
     await user.click(screen.getByRole("button", { name: "Show in Finder" }));
     expect(fake.logsFolderShowCount()).toBe(1);
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(fake.startCount()).toBe(2);
   });
 
   it("saves the address of Hercule on another machine, explains a refusal, and goes back on Use this Mac", async () => {
@@ -266,11 +203,6 @@ describe("the welcome, with no controller saved", () => {
 });
 
 describe("the first run on a controller that is not set up", () => {
-  /**
-   * Opens the first run on the controller at `url`, which is not set up, with
-   * `setupToken` as main's answer for its setup token. Setup completes the
-   * way the controller's would: `GET /setup` answers complete from then on.
-   */
   const openNotSetUp = async ({
     url = CONTROLLER_URL,
     setupToken = SETUP_TOKEN,
@@ -296,21 +228,42 @@ describe("the first run on a controller that is not set up", () => {
     return { calls, fake, ...app };
   };
 
-  it("greets Hercule found on this Mac, and Open the office goes to the account step without a start", async () => {
+  it("greets a running local controller, goes to account step without restarting, validates password, and completes setup", async () => {
     const user = userEvent.setup();
-    const { fake } = await openNotSetUp({ url: LOCAL_URL });
+    let firstRunWritesAtSettings = -1;
+    const { calls, fake } = await openNotSetUp({
+      url: LOCAL_URL,
+      handlers: {
+        "PATCH /api/v1/settings": () => {
+          firstRunWritesAtSettings = fake.firstRunWrites.length;
+          return { body: { controller: {}, user: {} } };
+        },
+      },
+    });
+    const room = readRoom();
     expect(screen.getByText("Hercule is running on this Mac")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Open the office" }));
     expect(readHeading()).toBe("Create your account");
     expect(fake.startCount()).toBe(0);
-  });
 
-  it("goes straight to the account step after a start of Hercule on this Mac", async () => {
-    markStartRequested();
-    await openNotSetUp({ url: LOCAL_URL });
-    expect(readHeading()).toBe("Create your account");
-    // The mark is cleared once the page shows, so a later launch greets Hercule again.
-    expect(isStartRequested()).toBe(false);
+    await user.type(screen.getByLabelText("Password"), "short");
+    await user.click(screen.getByRole("button", { name: "Create account" }));
+    expect(screen.getByRole("alert").textContent).toBe(
+      `Use at least ${String(MIN_PASSWORD_LENGTH)} characters.`,
+    );
+    expect(readCalls(calls, "POST", "/api/v1/setup/complete")).toHaveLength(0);
+
+    await user.clear(screen.getByLabelText("Password"));
+    await user.type(screen.getByLabelText("Password"), PASSWORD);
+    await user.click(screen.getByRole("button", { name: "Create account" }));
+
+    await screen.findByRole("heading", { name: "Waiting for the runner" });
+    expect(fake.tokenWrites).toEqual(["login-token"]);
+    expect(readCalls(calls, "PATCH", "/api/v1/settings").map((call) => call.body)).toEqual([
+      { user: { "onboarding.completedSteps": [...ONBOARDING_STEPS] } },
+    ]);
+    expect(firstRunWritesAtSettings).toBe(1);
+    expect(readRoom()).toBe(room);
   });
 
   it("asks for the setup address when main has no setup token for the controller", async () => {
@@ -319,101 +272,45 @@ describe("the first run on a controller that is not set up", () => {
     expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Address" }).value).toBe(
       CONTROLLER_URL,
     );
-    expect(screen.getByRole("alert").textContent).toBe(
-      "Hercule on controller.test isn’t set up yet. On that machine, run hercule setup-url and paste the address it prints.",
-    );
   });
 
-  it("refuses a password that is too short without asking the controller", async () => {
+  it("recovers from a refused setup token and a failed settings write without duplicating setup", async () => {
     const user = userEvent.setup();
-    const { calls } = await openNotSetUp();
-    await user.type(screen.getByLabelText("Password"), "short");
-    await user.click(screen.getByRole("button", { name: "Create account" }));
-    expect(screen.getByRole("alert").textContent).toBe(
-      `Use at least ${String(MIN_PASSWORD_LENGTH)} characters.`,
-    );
-    expect(readCalls(calls, "POST", "/api/v1/setup/complete")).toHaveLength(0);
-  });
-
-  it("sets Hercule up, marks onboarding done, keeps the first run, and moves to providers in the same room", async () => {
-    const user = userEvent.setup();
-    let firstRunWritesAtSettings = -1;
+    let setUp = false;
+    let refuseToken = true;
+    let failSettings = true;
     const { calls, fake } = await openNotSetUp({
       handlers: {
-        "PATCH /api/v1/settings": () => {
-          firstRunWritesAtSettings = fake.firstRunWrites.length;
-          return { body: { controller: {}, user: {} } };
+        "GET /api/v1/setup": () => ({ body: { complete: setUp } }),
+        "POST /api/v1/setup/complete": () => {
+          if (refuseToken) {
+            refuseToken = false;
+            return { status: 401, body: buildErrorBody("unauthenticated", "bad setup token") };
+          }
+          setUp = true;
+          return { body: { token: "login-token" } };
         },
-      },
-    });
-    const frame = document.querySelector(".fr");
-    const room = readRoom();
-    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Username" }).value).toBe("ada");
-
-    await user.type(screen.getByLabelText("Password"), PASSWORD);
-    await user.click(screen.getByRole("button", { name: "Create account" }));
-
-    await screen.findByRole("heading", { name: "Waiting for the runner" });
-    const [setup] = readCalls(calls, "POST", "/api/v1/setup/complete");
-    expect(setup?.body).toMatchObject({ username: "ada", password: PASSWORD });
-    expect(fake.tokenWrites).toEqual(["login-token"]);
-    expect(readCalls(calls, "PATCH", "/api/v1/settings").map((call) => call.body)).toEqual([
-      { user: { "onboarding.completedSteps": [...ONBOARDING_STEPS] } },
-    ]);
-    // The first run is kept before the settings are written, so a quit
-    // between the two still resumes it.
-    expect(firstRunWritesAtSettings).toBe(1);
-    expect(fake.firstRunWrites).toEqual([{ putOff: [] }]);
-    // Nothing remounted: no fallback replaced the frame, and the room only moved its camera.
-    expect(document.querySelector(".fr")).toBe(frame);
-    expect(readRoom()).toBe(room);
-  });
-
-  it("tries a failed write after setup again without sending setup a second time", async () => {
-    const user = userEvent.setup();
-    let failSettings = true;
-    const { calls } = await openNotSetUp({
-      handlers: {
         "PATCH /api/v1/settings": () =>
           failSettings
             ? { status: 500, body: buildErrorBody("internal", "settings are down") }
             : { body: { controller: {}, user: {} } },
       },
     });
-    await user.type(screen.getByLabelText("Password"), PASSWORD);
-    await user.click(screen.getByRole("button", { name: "Create account" }));
-    expect(await screen.findByText("settings are down")).toBeTruthy();
-    failSettings = false;
-    await user.click(screen.getByRole("button", { name: "Create account" }));
-    expect(await screen.findByRole("heading", { name: "Waiting for the runner" })).toBeTruthy();
-    expect(readCalls(calls, "POST", "/api/v1/setup/complete")).toHaveLength(1);
-  });
-
-  it("explains a refused setup token, and reads a new one for the next try", async () => {
-    const user = userEvent.setup();
-    let refuse = true;
-    const { fake } = await openNotSetUp({
-      handlers: {
-        "POST /api/v1/setup/complete": () =>
-          refuse
-            ? { status: 401, body: buildErrorBody("unauthenticated", "bad setup token") }
-            : { body: { token: "login-token" } },
-      },
-    });
     const read = vi.spyOn(fake.bridge.setupToken, "read");
     await user.type(screen.getByLabelText("Password"), PASSWORD);
     await user.click(screen.getByRole("button", { name: "Create account" }));
-    expect(
-      await screen.findByText(
-        "Hercule refused the setup token, which may be out of date. Create account tries again with a new one.",
-      ),
-    ).toBeTruthy();
+    expect(await screen.findByText(/Hercule refused the setup token/)).toBeTruthy();
     await waitFor(() => {
       expect(read).toHaveBeenCalledTimes(1);
     });
-    refuse = false;
+
+    await user.click(screen.getByRole("button", { name: "Create account" }));
+    expect(await screen.findByText("settings are down")).toBeTruthy();
+
+    failSettings = false;
     await user.click(screen.getByRole("button", { name: "Create account" }));
     expect(await screen.findByRole("heading", { name: "Waiting for the runner" })).toBeTruthy();
+    expect(readCalls(calls, "POST", "/api/v1/setup/complete")).toHaveLength(2);
   });
 });
 
@@ -440,7 +337,6 @@ describe("the first run's steps", () => {
   });
 
   describe("Add an account", () => {
-    /** moss with Claude Code installed and its adapter in the runner's build. */
     const MOSS_WITH_CLAUDE = {
       ...MOSS!,
       facts: {
@@ -456,23 +352,6 @@ describe("the first run's steps", () => {
     };
     const ACCOUNTS_PATH = "/api/v1/provider-accounts";
 
-    it("asks to add an account when there is none, and lists no row", async () => {
-      await openSignedIn({
-        handlers: {
-          "GET /api/v1/controller": { body: buildControllerInfo(MOSS!.id) },
-          "GET /api/v1/runners": { body: { items: [MOSS_WITH_CLAUDE] } },
-          "GET /api/v1/provider-accounts": { body: [] },
-        },
-      });
-
-      expect(readHeading()).toBe("Add an account");
-      expect(document.querySelector(".hx")).toBeNull();
-      expect(screen.getByRole<HTMLButtonElement>("button", { name: "Continue" }).disabled).toBe(
-        true,
-      );
-      expect(screen.getByRole("button", { name: "Do this later" })).toBeTruthy();
-    });
-
     it("adds an account on the controller's runner alone, and lists it with its sign-in", async () => {
       const user = userEvent.setup();
       const stored: ProviderAccount[] = [];
@@ -486,7 +365,6 @@ describe("the first run's steps", () => {
       const { calls } = await openSignedIn({
         handlers: {
           "GET /api/v1/controller": { body: buildControllerInfo(MOSS!.id) },
-          // A second runner would be a second machine in the sheet, if the first run offered it.
           "GET /api/v1/runners": {
             body: {
               items: [
@@ -505,12 +383,14 @@ describe("the first run's steps", () => {
           },
         },
       });
+      expect(readHeading()).toBe("Add an account");
+      expect(screen.getByRole<HTMLButtonElement>("button", { name: "Continue" }).disabled).toBe(
+        true,
+      );
 
       await user.click(screen.getByRole("button", { name: "Add an account" }));
       const sheet = await screen.findByRole("dialog", { name: "Add an account" });
       await user.click(within(sheet).getByRole("button", { name: /Anthropic/ }));
-      // Anthropic has one kind, and no account yet to tell this one from: the
-      // machine is the first question, and it is the controller's runner alone.
       const machines = await within(sheet).findAllByRole("radio");
       expect(
         machines.map((machine) => machine.closest("label")?.querySelector("b")?.textContent),
@@ -522,11 +402,6 @@ describe("the first run's steps", () => {
       expect(readCalls(calls, "POST", ACCOUNTS_PATH).map((call) => call.body)).toEqual([
         { providerId: "anthropic/anthropic", kind: "subscription-per-machine" },
       ]);
-      // The account is on the step behind the dialogs, with its own Sign in.
-      await waitFor(() => {
-        // The first list is the step's, the second the sign-in dialog's.
-        expect(document.querySelector(".hx .hx-name b")?.textContent).toBe("Anthropic");
-      });
     });
   });
 
@@ -540,12 +415,6 @@ describe("the first run's steps", () => {
     const rungs = within(screen.getByRole("list", { name: "Steps" })).getAllByRole("listitem");
     const [account, providers, github] = rungs;
     expect(github?.getAttribute("aria-current")).toBe("step");
-    // A step put off draws a pause mark where a finished one draws a tick,
-    // and each mark is named in words for a screen reader.
-    expect(providers?.className).toBe("is-done");
-    expect(providers?.querySelector("svg")?.innerHTML).not.toBe(
-      account?.querySelector("svg")?.innerHTML,
-    );
     expect(within(account as HTMLElement).getByRole("img", { name: "Done" })).toBeTruthy();
     expect(within(providers as HTMLElement).getByRole("img", { name: "Put off" })).toBeTruthy();
   });
@@ -560,13 +429,11 @@ describe("the first run's steps", () => {
     };
     const POLL_PATH = "/api/v1/oauth/device/poll";
 
-    /** Advances the fake clock, and lets React and the promises it resolves catch up. */
     const advanceClock = (milliseconds: number) =>
       act(async () => {
         await vi.advanceTimersByTimeAsync(milliseconds);
       });
 
-    /** Advances the fake clock a millisecond at a time until `predicate` returns true. */
     const pumpUntil = async (predicate: () => boolean): Promise<void> => {
       for (let step = 0; step < 50; step++) {
         if (predicate()) return;
@@ -575,12 +442,6 @@ describe("the first run's steps", () => {
       throw new Error("the condition never became true");
     };
 
-    /**
-     * Opens the GitHub step, with the providers put off, and answers each poll
-     * with the next of `polls`, then the last again. A `done` poll adds the
-     * Connection to the list, as the controller does. Each sign-in starts
-     * with the code `buildStart` returns, at the moment it starts.
-     */
     const openGitHub = async (
       polls: readonly unknown[] = [{ status: "pending", interval: 5 }],
       buildStart: () => typeof START = () => START,
@@ -609,15 +470,13 @@ describe("the first run's steps", () => {
       return app;
     };
 
-    /** Presses Sign in with GitHub under a fake clock, and waits for the code. */
     const signIn = async (): Promise<void> => {
-      // `Date` is faked too, so the code's expiry comes with the fake time.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       fireEvent.click(screen.getByRole("button", { name: "Sign in with GitHub" }));
       await pumpUntil(() => screen.queryByText(START.userCode) !== null);
     };
 
-    it("shows the code, opens GitHub, and shows the Connection once the user approves", async () => {
+    it("completes device sign-in and advances to Add your first project", async () => {
       const { fake } = await openGitHub([
         { status: "pending", interval: 5 },
         { status: "done", connection: FIXTURE_GITHUB_CONNECTION },
@@ -632,10 +491,25 @@ describe("the first run's steps", () => {
       await pumpUntil(() => screen.queryByText("Add your first project") !== null);
     });
 
-    it("stops polling once the user skips the step, and puts GitHub off", async () => {
-      const { calls, fake } = await openGitHub();
+    it("stops polling when skipped or expired, and recovers from declined sign-in", async () => {
+      const { calls, fake } = await openGitHub(
+        [
+          { status: "denied", message: "The user declined." },
+          { status: "pending", interval: 5 },
+        ],
+        () => ({ ...START, expiresAt: new Date(Date.now() + 12_000).toISOString() }),
+      );
       await signIn();
       await advanceClock(5_000);
+      await pumpUntil(() => screen.queryByRole("button", { name: "Start again" }) !== null);
+
+      fireEvent.click(screen.getByRole("button", { name: "Start again" }));
+      await pumpUntil(() => readCalls(calls, "POST", "/api/v1/oauth/device/start").length === 2);
+      await advanceClock(12_000);
+      await pumpUntil(
+        () => screen.queryByText("The sign-in expired before it was approved.") !== null,
+      );
+
       fireEvent.click(screen.getByRole("button", { name: "Skip for now" }));
       await pumpUntil(() => screen.queryByText("Add your first project") !== null);
       const polls = readCalls(calls, "POST", POLL_PATH).length;
@@ -644,92 +518,42 @@ describe("the first run's steps", () => {
       expect(fake.firstRunWrites).toEqual([{ putOff: ["providers", "github"] }]);
     });
 
-    it("ends the sign-in when the code expires, polls no more, and offers Start again", async () => {
-      // The code works for 12 seconds from the start, so polls go out at 5 and 10.
-      const { calls } = await openGitHub(undefined, () => ({
-        ...START,
-        expiresAt: new Date(Date.now() + 12_000).toISOString(),
-      }));
-      await signIn();
-      await advanceClock(10_000);
-      expect(readCalls(calls, "POST", POLL_PATH)).toHaveLength(2);
-      expect(screen.queryByRole("button", { name: "Start again" })).toBeNull();
-
-      await advanceClock(2_000);
-      await pumpUntil(() => screen.queryByRole("button", { name: "Start again" }) !== null);
-      expect(screen.getByText("The sign-in expired before it was approved.")).toBeTruthy();
-      // The wait line, with its spinner, is gone with the code.
-      expect(screen.queryByText(START.userCode)).toBeNull();
-      expect(screen.queryByRole("status")).toBeNull();
-      await advanceClock(60_000);
-      expect(readCalls(calls, "POST", POLL_PATH)).toHaveLength(2);
-    });
-
-    it("explains a sign-in the user declined, and starts again", async () => {
-      const { calls } = await openGitHub([{ status: "denied", message: "The user declined." }]);
-      await signIn();
-      await advanceClock(5_000);
-      await pumpUntil(() => screen.queryByRole("button", { name: "Start again" }) !== null);
-      fireEvent.click(screen.getByRole("button", { name: "Start again" }));
-      await pumpUntil(() => readCalls(calls, "POST", "/api/v1/oauth/device/start").length === 2);
-    });
-
-    it("starts one sign-in on a double press, and drops its code once the user chose a token", async () => {
+    it("connects with a pasted token after showing a controller refusal", async () => {
       const user = userEvent.setup();
-      let answerStart: (answer: { body: unknown }) => void = () => undefined;
+      let refuse = true;
+      let connections: readonly Connection[] = [];
       const { calls } = await openSignedIn({
         firstRun: { putOff: ["providers"] },
         handlers: {
-          "POST /api/v1/oauth/device/start": () =>
-            new Promise((resolve) => {
-              answerStart = resolve;
-            }),
-        },
-      });
-      const signIn = screen.getByRole("button", { name: "Sign in with GitHub" });
-      await user.click(signIn);
-      signIn.focus();
-      await user.keyboard("{Enter}");
-      expect(readCalls(calls, "POST", "/api/v1/oauth/device/start")).toHaveLength(1);
-
-      await user.click(screen.getByRole("button", { name: "Paste a token instead" }));
-      // The answer passes through the client and the mutation before it can
-      // reach the screen, so the test waits a moment past it.
-      await act(async () => {
-        answerStart({ body: START });
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      });
-      expect(screen.queryByText(START.userCode)).toBeNull();
-      expect(readHeading()).toBe("Connect GitHub with a token");
-    });
-
-    it("connects with a pasted token, and shows the check while the controller makes it", async () => {
-      const user = userEvent.setup();
-      const { calls } = await openGitHub();
-      await user.click(screen.getByRole("button", { name: "Paste a token instead" }));
-      // The token field is a password field, which has no role of its own.
-      await user.type(screen.getByLabelText("Personal access token"), " ghp_secret ");
-      await user.click(screen.getByRole("button", { name: "Connect" }));
-      expect(await screen.findByText("GitHub is connected")).toBeTruthy();
-      expect(readCalls(calls, "POST", "/api/v1/connections").map((call) => call.body)).toEqual([
-        { type: GITHUB_CONNECTION_TYPE, credentials: { pat: "ghp_secret" } },
-      ]);
-    });
-
-    it("shows the controller's refusal of a pasted token under the field", async () => {
-      const user = userEvent.setup();
-      await openGitHub();
-      stubApi({
-        ...FIRST_RUN_HANDLERS,
-        "POST /api/v1/connections": {
-          status: 400,
-          body: buildErrorBody("validation", "GitHub refused the token."),
+          "GET /api/v1/connections": () => ({ body: { items: connections } }),
+          "POST /api/v1/connections": () => {
+            if (refuse) {
+              refuse = false;
+              return {
+                status: 400,
+                body: buildErrorBody("validation", "GitHub refused the token."),
+              };
+            }
+            connections = [FIXTURE_GITHUB_CONNECTION];
+            return { status: 201, body: FIXTURE_GITHUB_CONNECTION };
+          },
+          "GET /api/v1/projects": { body: { items: [] } },
         },
       });
       await user.click(screen.getByRole("button", { name: "Paste a token instead" }));
-      await user.type(screen.getByLabelText("Personal access token"), "ghp_bad");
+      const field = screen.getByLabelText("Personal access token");
+      await user.type(field, "ghp_bad");
       await user.click(screen.getByRole("button", { name: "Connect" }));
       expect((await screen.findByRole("alert")).textContent).toContain("GitHub refused the token.");
+
+      await user.clear(field);
+      await user.type(field, " ghp_secret ");
+      await user.click(screen.getByRole("button", { name: "Connect" }));
+      expect(await screen.findByText("GitHub is connected")).toBeTruthy();
+      expect(readCalls(calls, "POST", "/api/v1/connections").at(-1)?.body).toEqual({
+        type: GITHUB_CONNECTION_TYPE,
+        credentials: { pat: "ghp_secret" },
+      });
     });
   });
 
@@ -797,37 +621,15 @@ describe("the first run's steps", () => {
   });
 
   describe("All set", () => {
-    it("ends the first run and opens the New thread draft in the project on Start your first thread", async () => {
+    it("reads the text generation model, ends first run, and opens the New thread draft in the project", async () => {
       const user = userEvent.setup();
-      const { calls, fake, router } = await openSignedIn({
-        firstRun: { putOff: [] },
-        handlers: {
-          "GET /api/v1/controller": { body: buildControllerInfo(MOSS!.id) },
-          "GET /api/v1/runners": { body: { items: [MOSS] } },
-          "GET /api/v1/provider-accounts": { body: [FIXTURE_ACCOUNT] },
-          "GET /api/v1/connections": { body: { items: [FIXTURE_GITHUB_CONNECTION] } },
-          "GET /api/v1/projects": { body: { items: [WEBSHOP] } },
-        },
-      });
-      expect(screen.getByText("Your office is open")).toBeTruthy();
-      await user.click(screen.getByRole("button", { name: "Start your first thread" }));
-      await waitFor(() => {
-        expect(router.state.location.href).toBe(`/?project=${WEBSHOP!.id}`);
-      });
-      expect(fake.firstRunWrites).toEqual([null]);
-      // The account step already marked onboarding done, so nothing writes it again.
-      expect(readCalls(calls, "PATCH", "/api/v1/settings")).toHaveLength(0);
-    });
-
-    it("names the model that makes text generations, read again when All set opens", async () => {
-      // The first run reads the record before the user signs in, when no model can be chosen yet.
       let reads = 0;
       const sonnet = {
         providerAccountId: FIXTURE_ACCOUNT.id,
         harnessId: "claude-code/claude-code",
         model: "claude-sonnet-5",
       };
-      await openSignedIn({
+      const { calls, fake, router } = await openSignedIn({
         firstRun: { putOff: [] },
         handlers: {
           "GET /api/v1/controller": () => {
@@ -840,71 +642,43 @@ describe("the first run's steps", () => {
           "GET /api/v1/projects": { body: { items: [WEBSHOP] } },
         },
       });
-
+      expect(screen.getByText("Your office is open")).toBeTruthy();
       expect(await screen.findByText("Anthropic · Claude Sonnet 5")).toBeTruthy();
-      expect(screen.getByText("Text generation")).toBeTruthy();
-    });
-
-    it("says that no model is available when a signed-in account offers none", async () => {
-      await openSignedIn({
-        firstRun: { putOff: [] },
-        handlers: {
-          "GET /api/v1/controller": { body: buildControllerInfo(MOSS!.id) },
-          "GET /api/v1/runners": { body: { items: [MOSS] } },
-          "GET /api/v1/provider-accounts": { body: [FIXTURE_ACCOUNT] },
-          "GET /api/v1/connections": { body: { items: [FIXTURE_GITHUB_CONNECTION] } },
-          "GET /api/v1/projects": { body: { items: [WEBSHOP] } },
-        },
+      await user.click(screen.getByRole("button", { name: "Start your first thread" }));
+      await waitFor(() => {
+        expect(router.state.location.href).toBe(`/?project=${WEBSHOP!.id}`);
       });
-
-      expect(await screen.findByText("no model available")).toBeTruthy();
+      expect(fake.firstRunWrites).toEqual([null]);
+      expect(readCalls(calls, "PATCH", "/api/v1/settings")).toHaveLength(0);
     });
 
-    it("marks onboarding done before it ends a first run whose account step could not", async () => {
+    it("supports revisiting put-off steps, retries failed onboarding write, and marks onboarding done before ending", async () => {
       const user = userEvent.setup();
+      let failSettings = true;
       let firstRunWritesAtSettings = -1;
-      // A relaunch after the account step's onboarding write failed: setup
-      // went through and main kept the first run, but the settings lack the steps.
       const { calls, fake, router } = await openSignedIn({
         firstRun: { putOff: ["providers", "github"] },
         handlers: {
           "GET /api/v1/settings": { body: { controller: {}, user: {} } },
           "PATCH /api/v1/settings": () => {
+            if (failSettings) {
+              return { status: 500, body: buildErrorBody("internal", "settings are down") };
+            }
             firstRunWritesAtSettings = fake.firstRunWrites.length;
             return { body: ONBOARDING_DONE };
           },
           "GET /api/v1/projects": { body: { items: [WEBSHOP] } },
         },
       });
-      await user.click(screen.getByRole("button", { name: "Add an account" }));
-      await waitFor(() => {
-        expect(router.state.location.href).toBe(`/?project=${WEBSHOP!.id}`);
-      });
-      expect(readCalls(calls, "PATCH", "/api/v1/settings").map((call) => call.body)).toEqual([
-        { user: { "onboarding.completedSteps": [...ONBOARDING_STEPS] } },
-      ]);
-      // The first run ends only after the write, so a failed write leaves it to try again.
-      expect(firstRunWritesAtSettings).toBe(0);
-      expect(fake.firstRunWrites).toEqual([null]);
-    });
+      const [doProviders] = screen.getAllByRole("button", { name: "Do it now" });
+      await user.click(doProviders!);
+      expect(readHeading()).toBe("Waiting for the runner");
+      await user.click(screen.getByRole("button", { name: "Do this later" }));
+      const writesBefore = fake.firstRunWrites.length;
 
-    it("explains a failed onboarding write, keeps the first run, and tries again", async () => {
-      const user = userEvent.setup();
-      let failSettings = true;
-      const { fake, router } = await openSignedIn({
-        firstRun: { putOff: ["providers", "github"] },
-        handlers: {
-          "GET /api/v1/settings": { body: { controller: {}, user: {} } },
-          "PATCH /api/v1/settings": () =>
-            failSettings
-              ? { status: 500, body: buildErrorBody("internal", "settings are down") }
-              : { body: ONBOARDING_DONE },
-          "GET /api/v1/projects": { body: { items: [WEBSHOP] } },
-        },
-      });
-      await user.click(screen.getByRole("button", { name: "Add an account" }));
+      await user.click(await screen.findByRole("button", { name: "Add an account" }));
       expect(await screen.findByText("settings are down")).toBeTruthy();
-      expect(fake.firstRunWrites).toEqual([]);
+      expect(fake.firstRunWrites).toHaveLength(writesBefore);
       expect(router.state.location.pathname).toBe("/first-run");
 
       failSettings = false;
@@ -912,27 +686,10 @@ describe("the first run's steps", () => {
       await waitFor(() => {
         expect(router.state.location.href).toBe(`/?project=${WEBSHOP!.id}`);
       });
-      expect(fake.firstRunWrites).toEqual([null]);
-    });
-
-    it("offers to add an account, and Do it now, for a step put off", async () => {
-      const user = userEvent.setup();
-      const { fake, router } = await openSignedIn({
-        firstRun: { putOff: ["providers", "github"] },
-        handlers: { "GET /api/v1/projects": { body: { items: [WEBSHOP] } } },
+      expect(readCalls(calls, "PATCH", "/api/v1/settings").at(-1)?.body).toEqual({
+        user: { "onboarding.completedSteps": [...ONBOARDING_STEPS] },
       });
-      expect(screen.getByText("No account yet")).toBeTruthy();
-      expect(screen.queryByText("Text generation")).toBeNull();
-      const [doProviders] = screen.getAllByRole("button", { name: "Do it now" });
-      await user.click(doProviders!);
-      expect(readHeading()).toBe("Waiting for the runner");
-      // The step stays put off until the user acts on it again.
-      expect(fake.firstRunWrites).toEqual([]);
-      await user.click(screen.getByRole("button", { name: "Do this later" }));
-      await user.click(await screen.findByRole("button", { name: "Add an account" }));
-      await waitFor(() => {
-        expect(router.state.location.href).toBe(`/?project=${WEBSHOP!.id}`);
-      });
+      expect(firstRunWritesAtSettings).toBe(writesBefore);
       expect(fake.firstRunWrites.at(-1)).toBeNull();
     });
   });

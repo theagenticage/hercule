@@ -764,40 +764,42 @@ const ROWS: ReadonlyArray<Row> = [
 ];
 
 describe("a stage write that comes from a fact, and the stage writes that overrule facts", () => {
-  it.each(ROWS)("$name", async ({ story, expected }) => {
-    const outcome = await run(
-      Effect.gen(function* () {
-        const deliveries: Array<WriteKind> = [];
-        const deliver: Deliver = (taskId, delivery) =>
-          Effect.gen(function* () {
-            const survivorId = (yield* Effect.flatMap(TaskService, (tasks) =>
-              Effect.orDie(tasks.read(taskId)),
-            )).id;
-            const before = yield* readObservation(survivorId);
-            const kind = yield* Effect.matchEffect(delivery, {
-              onFailure: (error) =>
-                Effect.succeed<WriteKind>(
-                  isStageFactRefusal(error) ? "refused-as-invalid" : "something else",
-                ),
-              onSuccess: () =>
-                Effect.map(readObservation(survivorId), (after) => classifyWrite(before, after)),
-            });
-            deliveries.push(kind);
-          }).pipe(Effect.orDie);
-        const taskId = yield* story(deliver);
-        const { stage, fence, cause } = yield* readObservation(
-          (yield* Effect.flatMap(TaskService, (tasks) => tasks.read(taskId))).id,
-        );
-        return { stage, fence, cause, deliveries } satisfies Outcome;
-      }),
-    );
-    expect(outcome).toEqual(expected);
-  });
+  it("applies every stage-fence rule from spec 09", async () => {
+    for (const { name, story, expected } of ROWS) {
+      const outcome = await run(
+        Effect.gen(function* () {
+          const deliveries: Array<WriteKind> = [];
+          const deliver: Deliver = (taskId, delivery) =>
+            Effect.gen(function* () {
+              const survivorId = (yield* Effect.flatMap(TaskService, (tasks) =>
+                Effect.orDie(tasks.read(taskId)),
+              )).id;
+              const before = yield* readObservation(survivorId);
+              const kind = yield* Effect.matchEffect(delivery, {
+                onFailure: (error) =>
+                  Effect.succeed<WriteKind>(
+                    isStageFactRefusal(error) ? "refused-as-invalid" : "something else",
+                  ),
+                onSuccess: () =>
+                  Effect.map(readObservation(survivorId), (after) => classifyWrite(before, after)),
+              });
+              deliveries.push(kind);
+            }).pipe(Effect.orDie);
+          const taskId = yield* story(deliver);
+          const { stage, fence, cause } = yield* readObservation(
+            (yield* Effect.flatMap(TaskService, (tasks) => tasks.read(taskId))).id,
+          );
+          return { stage, fence, cause, deliveries } satisfies Outcome;
+        }),
+      );
+      expect(outcome, name).toEqual(expected);
+    }
+  }, 60_000);
 });
 
 describe("a stage write that counts the links it adds", () => {
-  it("does not land a card in the same call that links an open thing", async () => {
-    const { stage, linkedRefs } = await run(
+  it("does not land a card when linking an open thing, and lands it when the added link is completed too", async () => {
+    const withOpen = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
         yield* arrangeConnection;
@@ -817,12 +819,10 @@ describe("a stage write that counts the links it adds", () => {
         };
       }),
     );
-    expect(stage).toBe("in-review");
-    expect(linkedRefs).toEqual([pr(1), pr(2)]);
-  });
+    expect(withOpen.stage).toBe("in-review");
+    expect(withOpen.linkedRefs).toEqual([pr(1), pr(2)]);
 
-  it("lands the card when the link it adds is completed too", async () => {
-    const stage = await run(
+    const withCompleted = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
         yield* arrangeConnection;
@@ -838,7 +838,7 @@ describe("a stage write that counts the links it adds", () => {
         })).stage;
       }),
     );
-    expect(stage).toBe("landed");
+    expect(withCompleted).toBe("landed");
   });
 });
 

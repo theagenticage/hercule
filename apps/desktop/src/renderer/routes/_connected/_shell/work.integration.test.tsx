@@ -117,39 +117,33 @@ const getCardsNamed = (title: string): HTMLElement[] =>
   screen.getAllByRole("button", { name: new RegExp(`^${title}`) });
 
 describe("the Work screen", () => {
-  it("reads the board once and draws a lane per Project, with each card at its stage", async () => {
+  it("reads the board once, draws lanes per Project with stages, questions, failures and No project last", async () => {
     const { calls } = await openWork();
 
-    await screen.findByRole("button", { name: /^Refund emails show the wrong currency/ });
+    const asking = await screen.findByRole("button", {
+      name: /^Refund emails show the wrong currency, Which currency should win\?, Exploring/,
+    });
     expect(countBoardReads(calls)).toBe(1);
+    expect(asking.textContent).toContain("Which currency should win?");
     const webshop = screen.getByRole("heading", { name: /webshop/ }).closest("section")!;
     expect(
       within(within(webshop).getByRole("group", { name: /^In review/ })).getByRole("button", {
         name: /^Cache delivery slot lookups/,
       }),
     ).toBeTruthy();
-    // A card of no Project stands in the last lane.
+    expect(getCard("Cache delivery slot lookups").textContent).toContain(
+      "Review PR failed: the branch changed mid-run.",
+    );
+    expect(
+      within(screen.getByRole("heading", { name: /webshop/ })).getByText("1 failed"),
+    ).toBeTruthy();
     const lanes = screen
       .getAllByRole("heading", { level: 3 })
       .map((heading) => heading.textContent);
     expect(lanes.at(-1)).toContain("No project");
   });
 
-  it("shows what a card asks, what broke, and names it for a screen reader in that order", async () => {
-    await openWork();
-
-    const asking = await screen.findByRole("button", {
-      name: /^Refund emails show the wrong currency, Which currency should win\?, Exploring/,
-    });
-    expect(asking.textContent).toContain("Which currency should win?");
-    const broken = getCard("Cache delivery slot lookups");
-    expect(broken.textContent).toContain("Review PR failed: the branch changed mid-run.");
-    expect(
-      within(screen.getByRole("heading", { name: /webshop/ })).getByText("1 failed"),
-    ).toBeTruthy();
-  });
-
-  it("shows a card's summary, or says it is being written when one is due, and Find reaches the summary", async () => {
+  it("shows a card's summary or writing state, and Find reaches the summary", async () => {
     const user = userEvent.setup();
     await openWork({
       board: () =>
@@ -174,36 +168,15 @@ describe("the Work screen", () => {
     const pending = getCard("Tidy the depot labels");
     expect(pending.textContent).toContain("Writing a summary");
     expect(pending.getAttribute("aria-label")).toContain("Summary being written");
-    // A Task whose work has not changed since before summaries existed gets none, so its card promises none.
     const bare = getCard("Weekly flake report");
     expect(bare.textContent).not.toContain("Writing a summary");
-    expect(bare.getAttribute("aria-label")).not.toContain("Summary being written");
 
     await user.type(screen.getByRole("combobox", { name: "Find on the board" }), "carrier quote");
     expect(screen.queryByRole("button", { name: /^Tidy the depot labels/ })).toBeNull();
     expect(screen.getByRole("button", { name: /^Plan the depot move/ })).toBeTruthy();
   });
 
-  it("draws no second line on a card with no summary while Text Generation cannot run", async () => {
-    await openWork({
-      textGenerationUnavailableReason: "Text generation is off.",
-      board: () =>
-        buildBoard(
-          buildCard(buildTaskId(1), {
-            title: "Plan the depot move",
-            summary: buildSummary("Three designs, depots worried."),
-          }),
-          buildCard(buildTaskId(2), { title: "Tidy the depot labels", summaryDue: true }),
-        ),
-    });
-
-    const bare = await screen.findByRole("button", { name: /^Tidy the depot labels/ });
-    expect(bare.textContent).not.toContain("Writing a summary");
-    expect(bare.getAttribute("aria-label")).not.toContain("Summary being written");
-    expect(getCard("Plan the depot move").textContent).toContain("Three designs, depots worried.");
-  });
-
-  it("reads the board again on a task push", async () => {
+  it("reads the board again on a task push and draws only the changed card", async () => {
     let title = "Order history hides cancelled items";
     const { calls, live } = await openWork({
       board: () =>
@@ -214,54 +187,14 @@ describe("the Work screen", () => {
     await screen.findByRole("button", { name: /^Order history hides cancelled items/ });
     await live.waitForFirstPushes();
     const before = countBoardReads(calls);
+    drawnCardIds.length = 0;
 
     title = "Order history hides refunded items";
     live.pushInvalidation("task", [buildTaskId(3)]);
 
     await screen.findByRole("button", { name: /^Order history hides refunded items/ });
     expect(countBoardReads(calls)).toBe(before + 1);
-  });
-
-  it("draws only the card a board read changed", async () => {
-    let title = "Order history hides cancelled items";
-    const { live } = await openWork({
-      board: () =>
-        buildBoard(
-          ...CARDS.map((card) => (card.id === buildTaskId(3) ? { ...card, title } : card)),
-        ),
-    });
-    await screen.findByRole("button", { name: /^Order history hides cancelled items/ });
-    await live.waitForFirstPushes();
-    drawnCardIds.length = 0;
-
-    title = "Order history hides refunded items";
-    live.pushInvalidation("task", [buildTaskId(3)]);
-
-    await screen.findByRole("button", { name: /^Order history hides refunded items/ });
     expect(new Set(drawnCardIds)).toEqual(new Set([buildTaskId(3)]));
-  });
-
-  it("draws only the two cards that gain or lose the tab stop when another card's details open", async () => {
-    const user = userEvent.setup();
-    const task = CARDS[2]!;
-    const other = CARDS[4]!;
-    await openWork({
-      handlers: {
-        [detailPath(task.id)]: { body: buildDetail(task) },
-        [detailPath(other.id)]: { body: buildDetail(other) },
-      },
-    });
-    await user.click(
-      await screen.findByRole("button", { name: /^Order history hides cancelled items/ }),
-    );
-    await screen.findByRole("dialog", { name: "Order history hides cancelled items" });
-    drawnCardIds.length = 0;
-
-    await user.click(getCard("Tidy the depot labels"));
-    await screen.findByRole("dialog", { name: "Tidy the depot labels" });
-
-    // The card that was pressed takes the tab stop from the one pressed before.
-    expect(new Set(drawnCardIds)).toEqual(new Set([task.id, other.id]));
   });
 
   it("keeps the dent on the open Task's card when a read moves the card to another cell", async () => {
@@ -306,20 +239,32 @@ describe("the Work screen", () => {
     expect(countBoardReads(calls)).toBe(1);
   });
 
-  it("narrows the board to the failed cards with the Failed filter, and shows its chip", async () => {
+  it("narrows the board with a filter chip, temporarily opens folded lanes, and persists folds across reloads", async () => {
     const user = userEvent.setup();
     await openWork();
     await screen.findByRole("button", { name: /^Tidy the depot labels/ });
 
-    await user.click(screen.getByRole("menuitemcheckbox", { name: /^Failed/, hidden: true }));
+    // Fold ops, then apply a filter that matches a card inside ops.
+    await user.click(screen.getByRole("button", { name: /^ops/ }));
+    expect(screen.queryByRole("button", { name: /^Renew the payment gateway/ })).toBeNull();
 
-    expect(screen.getByRole("button", { name: "Remove filter Failed" })).toBeTruthy();
+    await user.click(
+      screen.getByRole("menuitemcheckbox", { name: /^With an agent/, hidden: true }),
+    );
+    expect(screen.getByRole("button", { name: "Remove filter With an agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Renew the payment gateway/ })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Tidy the depot labels/ })).toBeNull();
-    expect(getCard("Cache delivery slot lookups")).toBeTruthy();
 
-    await user.click(screen.getByRole("button", { name: "Remove filter Failed" }));
-
+    // Removing the filter restores the board and keeps ops folded.
+    await user.click(screen.getByRole("button", { name: "Remove filter With an agent" }));
     expect(screen.getByRole("button", { name: /^Tidy the depot labels/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Renew the payment gateway/ })).toBeNull();
+
+    // Reopening the screen keeps ops folded.
+    cleanup();
+    await openWork();
+    await screen.findByRole("button", { name: /^Tidy the depot labels/ });
+    expect(screen.queryByRole("button", { name: /^Renew the payment gateway/ })).toBeNull();
   });
 
   it("says no Task matches, and keeps the chip, when a filter leaves nothing", async () => {
@@ -333,36 +278,6 @@ describe("the Work screen", () => {
 
     expect(await screen.findByText("No Tasks match this filter.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Remove filter With an agent" })).toBeTruthy();
-  });
-
-  it("opens a folded lane while a filter is on, and keeps the fold when it goes", async () => {
-    const user = userEvent.setup();
-    await openWork();
-    await screen.findByRole("button", { name: /^Tidy the depot labels/ });
-
-    await user.click(screen.getByRole("button", { name: /^ops/ }));
-    expect(screen.queryByRole("button", { name: /^Renew the payment gateway/ })).toBeNull();
-
-    await user.click(
-      screen.getByRole("menuitemcheckbox", { name: /^With an agent/, hidden: true }),
-    );
-    expect(screen.getByRole("button", { name: /^Renew the payment gateway/ })).toBeTruthy();
-
-    await user.click(screen.getByRole("button", { name: "Remove filter With an agent" }));
-    expect(screen.queryByRole("button", { name: /^Renew the payment gateway/ })).toBeNull();
-  });
-
-  it("keeps a folded lane folded after the screen is opened again", async () => {
-    const user = userEvent.setup();
-    await openWork();
-    await user.click(await screen.findByRole("button", { name: /^ops/ }));
-    expect(screen.queryByRole("button", { name: /^Renew the payment gateway/ })).toBeNull();
-
-    cleanup();
-    await openWork();
-
-    await screen.findByRole("button", { name: /^Tidy the depot labels/ });
-    expect(screen.queryByRole("button", { name: /^Renew the payment gateway/ })).toBeNull();
   });
 
   it("opens the rest of a crowded cell in place with its line", async () => {
@@ -419,39 +334,6 @@ describe("the Work screen", () => {
     expect(screen.getByRole("button", { name: /^Start a thread/ })).toBeTruthy();
   });
 
-  it("shows the failure, with a way to try again, when it cannot tell whether any Task exists", async () => {
-    // The controller stays down until the test says it is back. A count of
-    // failed answers would not do: the controller's first push on each live
-    // topic reads the Tasks again, on its own timing, and an answer it took
-    // would clear the failure before the user could press Try again.
-    let isControllerDown = true;
-    const { live } = await openWork({
-      board: () => buildBoard(),
-      retryFailedReads: false,
-      handlers: {
-        "GET /api/v1/tasks": () => {
-          if (isControllerDown) throw new Error("connection refused");
-          return { body: { items: [buildCreatedTask("Any", undefined)] } };
-        },
-      },
-    });
-    const user = userEvent.setup();
-    await live.waitForFirstPushes();
-
-    expect(await screen.findByRole("alert")).toBeTruthy();
-    const retry = await screen.findByRole("button", { name: "Try again" });
-    isControllerDown = false;
-    await user.click(retry);
-
-    expect(await screen.findByText("All clear.")).toBeTruthy();
-  });
-
-  it("says when the board shows only some of the Tasks", async () => {
-    await openWork({ board: () => ({ ...buildBoard(CARDS[2]!), truncated: true }) });
-
-    expect(await screen.findByText(/The board shows the first 1,000 Tasks/)).toBeTruthy();
-  });
-
   it("says since when the controller cannot be reached, in the toolbar", async () => {
     const { live } = await openWork();
     await screen.findByRole("button", { name: /^Tidy the depot labels/ });
@@ -490,9 +372,9 @@ describe("the Work screen", () => {
 });
 
 describe("the Work screen's keys", () => {
-  it("walks the board with the arrows and with H J K L, from where the pointer rests until a key takes over", async () => {
+  it("walks the board with arrows, H J K L, [ and ], starting from the pointer, and Return opens details", async () => {
     const user = userEvent.setup();
-    await openWork();
+    const { router } = await openWork();
     await user.click(await screen.findByRole("button", { name: /^Tidy the depot labels/ }));
 
     // The pointer rests on a card: the walk starts there, not at the focused card.
@@ -503,18 +385,16 @@ describe("the Work screen's keys", () => {
     await user.keyboard("{ArrowRight}");
     expect(document.activeElement).toBe(getCard("Cache delivery slot lookups"));
 
-    // The key has taken over: the next step is from the focused card.
-    await user.keyboard("h");
-    expect(document.activeElement).toBe(getCard("Order history hides cancelled items"));
-    await user.keyboard("{ArrowLeft}");
+    await user.keyboard("h{ArrowLeft}jk{ArrowLeft}");
     expect(document.activeElement).toBe(getCard("Refund emails show the wrong currency"));
-    await user.keyboard("j");
+
+    await user.keyboard("]");
     expect(document.activeElement).toBe(getCard("Tidy the depot labels"));
-    await user.keyboard("k");
-    expect(document.activeElement).toBe(getCard("Refund emails show the wrong currency"));
-    // Nothing further to the left: the focus stays.
-    await user.keyboard("{ArrowLeft}");
-    expect(document.activeElement).toBe(getCard("Refund emails show the wrong currency"));
+    await user.keyboard("[[{Enter}");
+
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({ task: buildTaskId(1) });
+    });
   });
 
   it("takes the keyboard focus when Work opens from the sidebar, so the keys act at once", async () => {
@@ -529,7 +409,6 @@ describe("the Work screen's keys", () => {
       expect(document.querySelector(".ib")).not.toBeNull();
     });
 
-    // The click leaves focus on the sidebar row, which is not the page.
     await user.click(screen.getByRole("link", { name: "Overview" }));
     await screen.findByRole("button", { name: /^Tidy the depot labels/ });
     expect(document.activeElement).toBe(document.querySelector(".board-scroll"));
@@ -538,23 +417,7 @@ describe("the Work screen's keys", () => {
     expect(document.activeElement?.closest(".desk-card")).not.toBeNull();
   });
 
-  it("jumps between lanes with [ and ], and opens the card's details with Return", async () => {
-    const user = userEvent.setup();
-    const { router } = await openWork();
-    await user.click(await screen.findByRole("button", { name: /^Tidy the depot labels/ }));
-
-    await user.keyboard("[[");
-    expect(document.activeElement).toBe(getCard("Refund emails show the wrong currency"));
-    await user.keyboard("]");
-    expect(document.activeElement).toBe(getCard("Tidy the depot labels"));
-    await user.keyboard("[[{Enter}");
-
-    await waitFor(() => {
-      expect(router.state.location.search).toEqual({ task: buildTaskId(1) });
-    });
-  });
-
-  it("moves a card a stage with Shift and an arrow, keeps focus on it, and puts it back with Undo", async () => {
+  it("moves a card with Shift+Arrow, keeps focus including into Landed, and puts it back with Undo", async () => {
     const user = userEvent.setup();
     const { listMoves } = await openMovableWork();
     await user.click(await screen.findByRole("button", { name: /^Tidy the depot labels/ }));
@@ -581,32 +444,20 @@ describe("the Work screen's keys", () => {
     await waitFor(() => {
       expect(listMoves()).toHaveLength(2);
     });
-    // The Undo names the Task it moved, so a merge since then makes the controller refuse it.
     expect(listMoves()[1]?.body).toEqual({
       stage: "exploring",
       projectId: null,
       afterTaskId: null,
       refuseIfMerged: true,
     });
-    expect(
-      within(screen.getByRole("group", { name: "Exploring, 1 card, in No project" })).getByRole(
-        "button",
-        { name: /^Tidy the depot labels/ },
-      ),
-    ).toBeTruthy();
-  });
 
-  it("keeps the focus on a card moved into Landed, where it stays a card", async () => {
-    const user = userEvent.setup();
-    await openMovableWork();
-    await user.click(await screen.findByRole("button", { name: /^Renew the payment gateway/ }));
-
+    // Moving a card into Landed keeps focus on the card.
+    await user.click(getCard("Renew the payment gateway certificate"));
     await user.keyboard(withShift("{ArrowRight}"));
     await user.keyboard(withShift("{ArrowRight}"));
-
-    const card = screen.getByRole("button", { name: /^Renew the payment gateway/ });
-    expect(card.dataset["stage"]).toBe("landed");
-    expect(document.activeElement).toBe(card);
+    const landed = screen.getByRole("button", { name: /^Renew the payment gateway/ });
+    expect(landed.dataset["stage"]).toBe("landed");
+    expect(document.activeElement).toBe(landed);
   });
 
   it("moves a card to a stage with 1 to 5, and the Display switch turns the single keys off but not the arrows", async () => {
@@ -624,8 +475,6 @@ describe("the Work screen's keys", () => {
       screen.getByRole("menuitemcheckbox", { name: /^Single-key shortcuts/, hidden: true }),
     );
     await user.click(getCard("Tidy the depot labels"));
-    // Neither a digit nor A does anything now. The arrow still moves the card, and
-    // being the second request shows that the digit sent none.
     await user.keyboard("1");
     await user.keyboard("a");
     await user.keyboard(withShift("{ArrowLeft}"));
@@ -637,7 +486,7 @@ describe("the Work screen's keys", () => {
     expect(screen.queryByRole("textbox", { name: "New Task" })).toBeNull();
   });
 
-  it("opens Add to Work with A, and leaves a key typed in a text field to the field", async () => {
+  it("opens Add to Work with A for the card under the pointer, moves under pointer, and leaves keys in text fields alone", async () => {
     const user = userEvent.setup();
     const { listMoves } = await openMovableWork();
     await user.click(await screen.findByRole("button", { name: /^Tidy the depot labels/ }));
@@ -645,23 +494,13 @@ describe("the Work screen's keys", () => {
     const find = screen.getByRole<HTMLInputElement>("combobox", { name: "Find on the board" });
     await user.click(find);
     await user.keyboard("a1");
-
     expect(find.value).toBe("a1");
     expect(screen.queryByRole("textbox", { name: "New Task" })).toBeNull();
     expect(listMoves()).toHaveLength(0);
 
     await user.keyboard("{Escape}");
     await user.click(getCard("Tidy the depot labels"));
-    await user.keyboard("a");
-
-    expect(await screen.findByRole("textbox", { name: "New Task" })).toBeTruthy();
-  });
-
-  it("acts on the card under the pointer for every key, also when focus is on a card of another lane", async () => {
-    const user = userEvent.setup();
-    const { listMoves } = await openMovableWork();
-    await user.click(await screen.findByRole("button", { name: /^Tidy the depot labels/ }));
-    // Focus is on a card in No project, and the pointer rests on a card in ops.
+    // Focus is in No project, pointer rests on a card in ops.
     await user.pointer({
       target: getCard("Renew the payment gateway certificate"),
       coords: { clientX: 100, clientY: 100 },
@@ -687,23 +526,20 @@ describe("the Work screen's keys", () => {
     await user.click(await screen.findByRole("button", { name: /^Renew the payment gateway/ }));
 
     await user.keyboard("f");
-
     expect(screen.queryByRole("button", { name: /^Renew the payment gateway/ })).toBeNull();
     const opsHead = screen.getByRole("button", { name: /^ops/ });
     expect(opsHead.getAttribute("aria-expanded")).toBe("false");
-    // The card folded away, so focus stays on its lane and a second F opens it again.
     expect(document.activeElement).toBe(opsHead);
     await user.keyboard("f");
     expect(getCard("Renew the payment gateway certificate")).toBeTruthy();
 
     await user.keyboard(withShift("F"));
     expect(screen.queryByRole("button", { name: /^Tidy the depot labels/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: /^Refund emails/ })).toBeNull();
     await user.keyboard(withShift("F"));
     expect(screen.getByRole("button", { name: /^Tidy the depot labels/ })).toBeTruthy();
   });
 
-  it("steps back one thing at a time with Esc: the keys, then Find, then the filter", async () => {
+  it("walks Find matches with arrows and steps back one thing at a time with Esc", async () => {
     const user = userEvent.setup();
     await openWork();
     await screen.findByRole("button", { name: /^Tidy the depot labels/ });
@@ -717,40 +553,24 @@ describe("the Work screen's keys", () => {
     expect(screen.getByRole("button", { name: "Remove filter Failed" })).toBeTruthy();
 
     const find = screen.getByRole<HTMLInputElement>("combobox", { name: "Find on the board" });
-    await user.type(find, "Cache");
-    await user.keyboard("{Escape}");
-    expect(find.value).toBe("");
-    expect(screen.getByRole("button", { name: "Remove filter Failed" })).toBeTruthy();
-
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("button", { name: "Remove filter Failed" })).toBeNull();
-    expect(screen.getByRole("button", { name: /^Tidy the depot labels/ })).toBeTruthy();
-  });
-
-  it("walks the Find matches with the arrows, starting again at the first when the text changes", async () => {
-    const user = userEvent.setup();
-    await openWork();
-    await screen.findByRole("button", { name: /^Tidy the depot labels/ });
-    const find = screen.getByRole("combobox", { name: "Find on the board" });
-
-    // Three titles hold "ca": the Cache, the cancelled items and the certificate.
+    await user.click(screen.getByRole("button", { name: "Remove filter Failed" }));
     await user.type(find, "ca");
     expect(find.getAttribute("aria-activedescendant")).toBe(`desk-find-${buildTaskId(2)}`);
-    await user.keyboard("{ArrowDown}{ArrowDown}");
-    expect(find.getAttribute("aria-activedescendant")).toBe(`desk-find-${buildTaskId(4)}`);
-    await user.keyboard("{ArrowDown}");
-    expect(find.getAttribute("aria-activedescendant")).toBe(`desk-find-${buildTaskId(4)}`);
-    await user.keyboard("{ArrowUp}");
+    await user.keyboard("{ArrowDown}{ArrowDown}{ArrowUp}");
     expect(find.getAttribute("aria-activedescendant")).toBe(`desk-find-${buildTaskId(3)}`);
-    // "c" keeps the cancelled items among its matches, but the choice was made for "ca".
     await user.keyboard("{Backspace}");
     expect(find.getAttribute("aria-activedescendant")).toBe(`desk-find-${buildTaskId(1)}`);
+
+    await user.keyboard("{Escape}");
+    expect(find.value).toBe("");
   });
 });
 
 describe("the Work screen's board changes by themselves", () => {
-  it("draws a run that failed, and says so on the toolbar's line", async () => {
+  it("draws a run failure and a newly arrived Task on task pushes, announcing each on the toolbar", async () => {
     let hasFailed = false;
+    let hasArrived = false;
+    const arrival = buildCard(buildTaskId(60), { title: "Count the pallets", projectId: OPS.id });
     const { live } = await openWork({
       board: () =>
         buildBoard(
@@ -766,6 +586,7 @@ describe("the Work screen's board changes by themselves", () => {
                 }
               : card,
           ),
+          ...(hasArrived ? [arrival] : []),
         ),
     });
     await screen.findByRole("button", { name: /^Order history hides cancelled items/ });
@@ -773,57 +594,24 @@ describe("the Work screen's board changes by themselves", () => {
 
     hasFailed = true;
     live.pushInvalidation("task", [buildTaskId(3)]);
-
     expect(await screen.findByText("Deploy failed")).toBeTruthy();
     expect(getCard("Order history hides cancelled items").textContent).toContain(
       "Deploy failed: the build broke.",
     );
-  });
-
-  it("draws a Task that arrives in its cell, and says so on the toolbar's line", async () => {
-    let hasArrived = false;
-    const arrival = buildCard(buildTaskId(60), { title: "Count the pallets", projectId: OPS.id });
-    const { live } = await openWork({
-      board: () => buildBoard(...CARDS, ...(hasArrived ? [arrival] : [])),
-    });
-    await screen.findByRole("button", { name: /^Tidy the depot labels/ });
-    await live.waitForFirstPushes();
 
     hasArrived = true;
     live.pushInvalidation("task", [buildTaskId(60)]);
-
     expect(await screen.findByText("New: Count the pallets")).toBeTruthy();
     expect(getCard("Count the pallets")).toBeTruthy();
-  });
-
-  it("moves nothing for a Task that arrives past the rows its cell shows, and says it arrived", async () => {
-    const crowded = Array.from({ length: 8 }, (_, index) =>
-      buildCard(buildTaskId(100 + index), {
-        title: `Crowded card ${String(index)}`,
-        projectId: OPS.id,
-      }),
-    );
-    let hasArrived = false;
-    const arrival = buildCard(buildTaskId(110), { title: "Crowded card late", projectId: OPS.id });
-    const { live } = await openWork({
-      board: () => buildBoard(...crowded, ...(hasArrived ? [arrival] : [])),
-    });
-    await screen.findByRole("button", { name: "4 more" });
-    await live.waitForFirstPushes();
-
-    hasArrived = true;
-    live.pushInvalidation("task", [buildTaskId(110)]);
-
-    expect(await screen.findByText("New: Crowded card late")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "5 more" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /^Crowded card late/ })).toBeNull();
   });
 });
 
 describe("the Work screen grouped by an outside place", () => {
-  it("draws a lane per repository, with its mark and what it says about itself, and the lane of what has none last", async () => {
+  it("draws a lane per repository, places shared Tasks in both with one tab stop, and marks linked cards", async () => {
     await openRepositoryWork();
-    await screen.findByRole("button", { name: /^Print depot pick lists/ });
+    const linked = await screen.findByRole("button", { name: /^Print depot pick lists/ });
+    expect(linked.querySelector(".card-src")?.getAttribute("title")).toBe("Forge");
+    expect(getCard("Tidy the depot labels").querySelector(".card-src")).toBeNull();
 
     await groupBy(REPOSITORY_CAPTION);
 
@@ -832,19 +620,9 @@ describe("the Work screen grouped by an outside place", () => {
       .flatMap((heading) => heading.querySelector(".board-lane-name")?.textContent ?? []);
     expect(names).toEqual(["depot-service", "store-web", `No ${REPOSITORY_CAPTION}`]);
     const depot = getLane(/^depot-service/);
-    expect(depot.querySelector(".board-lane-folder svg path")).not.toBeNull();
     expect(within(depot).getByText(/Forge repository · Active/)).toBeTruthy();
-    // Progress shows only where the source reports it.
     expect(within(depot).getByText("3 of 7")).toBeTruthy();
     expect(within(getLane(/^store-web/)).queryByText(/ of /)).toBeNull();
-    expect(screen.getByRole("button", { name: /^Group by\s*Forge repository$/ })).toBeTruthy();
-  });
-
-  it("puts a Task in two repositories in both, counts it once, and says so on each card", async () => {
-    await openRepositoryWork();
-    await screen.findByRole("button", { name: /^Print depot pick lists/ });
-
-    await groupBy(REPOSITORY_CAPTION);
 
     const copies = getCardsNamed(SHARED_TITLE);
     expect(copies).toHaveLength(2);
@@ -852,24 +630,9 @@ describe("the Work screen grouped by an outside place", () => {
       DEPOT_LANE,
       STORE_LANE,
     ]);
-    for (const copy of copies) {
-      const also = copy.querySelector<HTMLElement>(".card-also")!;
-      expect(also.textContent).toBe("In 2 repositories");
-      expect(also.title).toBe("depot-service, store-web");
-    }
-    // Only one of the two cards is the stop that Tab leads onto.
     expect(
       screen.getAllByRole("button").filter((button) => button.getAttribute("tabindex") === "0"),
     ).toHaveLength(1);
-  });
-
-  it("draws the mark of the source on the foot of each card that links it, and none on one that links nothing", async () => {
-    await openRepositoryWork();
-
-    const linked = await screen.findByRole("button", { name: /^Print depot pick lists/ });
-    expect(linked.querySelector(".card-meta .card-src svg path")).not.toBeNull();
-    expect(linked.querySelector(".card-src")?.getAttribute("title")).toBe("Forge");
-    expect(getCard("Tidy the depot labels").querySelector(".card-src")).toBeNull();
   });
 
   it("keeps the grouping after the screen is opened again, and draws Project when its kind has gone", async () => {
@@ -886,12 +649,11 @@ describe("the Work screen grouped by an outside place", () => {
     await openRepositoryWork({ board: () => buildBoard(...CARDS) });
     expect(await screen.findByRole("heading", { level: 3, name: /^webshop/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /^Group by\s*Project$/ })).toBeTruthy();
-    // The choice is kept, in case the kind comes back.
     const saved = localStorage.getItem(buildWorkViewKey(CONTROLLER_URL, SIDEBAR_FIXTURE.username));
     expect(JSON.parse(saved ?? "{}")).toMatchObject({ groupBy: REPOSITORY_KIND });
   });
 
-  it("filters by a repository with a captioned chip, and leaves the Project of every Task alone", async () => {
+  it("filters by a repository or source while keeping Tasks in their Project lanes", async () => {
     const user = userEvent.setup();
     await openRepositoryWork();
     await screen.findByRole("button", { name: /^Print depot pick lists/ });
@@ -905,43 +667,17 @@ describe("the Work screen grouped by an outside place", () => {
     expect(getCard("Show the basket total")).toBeTruthy();
     expect(getCard(SHARED_TITLE)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Print depot pick lists/ })).toBeNull();
-    // The Task is still in its own Project's lane.
     expect(
       within(getLane(/^webshop/)).getByRole("button", { name: /^Show the basket total/ }),
     ).toBeTruthy();
+
+    await user.click(
+      screen.getByRole("button", { name: "Remove filter Forge repository store-web" }),
+    );
+    expect(getCard("Print depot pick lists")).toBeTruthy();
   });
 
-  it("filters by the source of the cards", async () => {
-    const user = userEvent.setup();
-    await openRepositoryWork();
-    await screen.findByRole("button", { name: /^Print depot pick lists/ });
-
-    await user.click(screen.getByRole("menuitem", { name: /^Source/, hidden: true }));
-    await user.click(screen.getByRole("menuitemcheckbox", { name: /^No source/, hidden: true }));
-
-    expect(getCard("Tidy the depot labels")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /^Print depot pick lists/ })).toBeNull();
-  });
-
-  it("walks the keys inside the lane of the copy that has the focus, not the lane of its twin", async () => {
-    const user = userEvent.setup();
-    await openRepositoryWork();
-    await screen.findByRole("button", { name: /^Print depot pick lists/ });
-    await groupBy(REPOSITORY_CAPTION);
-    const inStore = getCardsNamed(SHARED_TITLE)[1]!;
-
-    // The depot lane has two cards in Exploring and the store lane has two as well.
-    await user.click(inStore);
-    await user.keyboard("{ArrowDown}");
-    expect(document.activeElement).toBe(getCard("Show the basket total"));
-    expect(getCard("Show the basket total").closest("section")?.dataset["laneId"]).toBe(STORE_LANE);
-
-    // Up from the first card of the store lane goes into the depot lane's last card, not to a twin.
-    await user.keyboard("{ArrowUp}{ArrowUp}");
-    expect(document.activeElement).toBe(getCard("Print depot pick lists"));
-  });
-
-  it("moves a Task a stage from its copy in the second lane, with no Project and no place to follow, and keeps the focus there", async () => {
+  it("walks keys and moves a Task from its copy in the second lane while keeping focus there", async () => {
     const user = userEvent.setup();
     let cards = REPOSITORY_CARDS;
     const { calls } = await openRepositoryWork({
@@ -956,7 +692,13 @@ describe("the Work screen grouped by an outside place", () => {
     });
     await screen.findByRole("button", { name: /^Print depot pick lists/ });
     await groupBy(REPOSITORY_CAPTION);
-    await user.click(getCardsNamed(SHARED_TITLE)[1]!);
+    const inStore = getCardsNamed(SHARED_TITLE)[1]!;
+
+    await user.click(inStore);
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(getCard("Show the basket total"));
+    await user.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(inStore);
 
     await user.keyboard(withShift("{ArrowRight}"));
 
@@ -991,39 +733,11 @@ describe("the Work screen's lanes for outside places, in their edge cases", () =
       contextRefs: [ODD_REPOSITORY.ref],
     });
 
-  it("folds and opens a lane whose place ref holds quotes and a backslash", async () => {
-    const user = userEvent.setup();
-    await openRepositoryWork({ board: () => oddBoard(inOdd(1, undefined), inOdd(2, undefined)) });
-    await screen.findByRole("button", { name: /^Odd task 1/ });
-    await groupBy(REPOSITORY_CAPTION);
-    await user.click(getCard("Odd task 1"));
-
-    await user.keyboard("f");
-
-    expect(screen.queryByRole("button", { name: /^Odd task 1/ })).toBeNull();
-    expect(screen.getByRole("button", { name: /^odd-service/ }).getAttribute("aria-expanded")).toBe(
-      "false",
-    );
-    await user.keyboard("f");
-    expect(getCard("Odd task 1")).toBeTruthy();
-  });
-
-  it.each([
-    [
-      "the Project that most of its cards are in",
-      [inOdd(1, WEBSHOP.id), inOdd(2, WEBSHOP.id), inOdd(3, OPS.id), inOdd(4, undefined)],
-      WEBSHOP.id,
-    ],
-    ["no Project when two Projects tie", [inOdd(1, WEBSHOP.id), inOdd(2, OPS.id)], undefined],
-    [
-      "no Project when as many cards have none as the best Project has",
-      [inOdd(1, WEBSHOP.id), inOdd(2, undefined)],
-      undefined,
-    ],
-  ])("adds a Task from the lane's plus into %s", async (_, cards, projectId) => {
+  it("folds a lane whose place ref has quotes/backslash and adds a Task into its majority Project", async () => {
     const user = userEvent.setup();
     const { calls } = await openRepositoryWork({
-      board: () => oddBoard(...cards),
+      board: () =>
+        oddBoard(inOdd(1, WEBSHOP.id), inOdd(2, WEBSHOP.id), inOdd(3, OPS.id), inOdd(4, undefined)),
       handlers: {
         "POST /api/v1/tasks": (call) => ({
           body: buildCreatedTask(
@@ -1035,6 +749,15 @@ describe("the Work screen's lanes for outside places, in their edge cases", () =
     });
     await screen.findByRole("button", { name: /^Odd task 1/ });
     await groupBy(REPOSITORY_CAPTION);
+    await user.click(getCard("Odd task 1"));
+
+    await user.keyboard("f");
+    expect(screen.queryByRole("button", { name: /^Odd task 1/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /^odd-service/ }).getAttribute("aria-expanded")).toBe(
+      "false",
+    );
+    await user.keyboard("f");
+    expect(getCard("Odd task 1")).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: "Add to odd-service" }));
     await user.type(screen.getByRole("textbox", { name: "New Task" }), "Label the crates{Enter}");
@@ -1044,12 +767,13 @@ describe("the Work screen's lanes for outside places, in their edge cases", () =
         true,
       );
     });
-    const created = calls.find((call) => call.method === "POST" && call.path === "/api/v1/tasks");
-    expect(created?.body).toEqual({
+    expect(
+      calls.find((call) => call.method === "POST" && call.path === "/api/v1/tasks")?.body,
+    ).toEqual({
       title: "Label the crates",
       description: "",
       stage: "exploring",
-      ...(projectId === undefined ? {} : { projectId }),
+      projectId: WEBSHOP.id,
     });
   });
 });

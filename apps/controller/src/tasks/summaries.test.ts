@@ -242,45 +242,46 @@ describe("the Tasks that are written", () => {
     expect(result.rows.map((row) => row?.dirty_at)).toEqual([null, null, null, null, null]);
   });
 
-  it.each([
-    ["finished", finishTask],
-    ["deleted", deleteTask],
-    [
-      "merged",
-      (id: string) =>
-        Effect.flatMap(SqlClient.SqlClient, (sql) =>
-          withTransaction(
-            sql,
-            sql`UPDATE tasks SET merged_into_id = ${uuidFromString("0199e0e7-0004-7000-8000-000000000009")}
-                WHERE id = ${uuidFromString(id)}`,
+  it("never includes a finished, deleted, merged, or ended-before-due Task, even if marked dirty", async () => {
+    const enders = [
+      ["finished", finishTask],
+      ["deleted", deleteTask],
+      [
+        "merged",
+        (id: string) =>
+          Effect.flatMap(SqlClient.SqlClient, (sql) =>
+            withTransaction(
+              sql,
+              sql`UPDATE tasks SET merged_into_id = ${uuidFromString("0199e0e7-0004-7000-8000-000000000009")}
+                  WHERE id = ${uuidFromString(id)}`,
+            ),
           ),
-        ),
-    ],
-  ])("never include a Task that is %s, even one still marked dirty", async (_name, end) => {
-    const result = await run(
-      Effect.gen(function* () {
-        const model = buildStandInModel();
-        const task = yield* createTask("Add a refund button");
-        yield* makeDue(task.id);
-        yield* end(task.id);
-        // A merge does not clear the mark itself; the choice must not depend on it.
-        yield* Effect.flatMap(SqlClient.SqlClient, (sql) =>
-          withTransaction(
-            sql,
-            sql`UPDATE task_summaries SET dirty_at = '1970-01-01T00:00:00.000Z'
-                WHERE task_id = ${uuidFromString(task.id)}`,
-          ),
-        );
-        const next = yield* writeDue(model);
-        return { next, asked: model.asked };
-      }),
-    );
-    expect(result.asked).toEqual([]);
-    expect(result.next).toEqual(Option.none());
-  });
+      ],
+    ] as const;
 
-  it("are not written for a Task that ended before it was due", async () => {
-    const asked = await run(
+    for (const [name, end] of enders) {
+      const result = await run(
+        Effect.gen(function* () {
+          const model = buildStandInModel();
+          const task = yield* createTask("Add a refund button");
+          yield* makeDue(task.id);
+          yield* end(task.id);
+          yield* Effect.flatMap(SqlClient.SqlClient, (sql) =>
+            withTransaction(
+              sql,
+              sql`UPDATE task_summaries SET dirty_at = '1970-01-01T00:00:00.000Z'
+                  WHERE task_id = ${uuidFromString(task.id)}`,
+            ),
+          );
+          const next = yield* writeDue(model);
+          return { next, asked: model.asked };
+        }),
+      );
+      expect(result.asked, name).toEqual([]);
+      expect(result.next, name).toEqual(Option.none());
+    }
+
+    const endedEarly = await run(
       Effect.gen(function* () {
         const model = buildStandInModel();
         const task = yield* createTask("Add a refund button");
@@ -292,13 +293,13 @@ describe("the Tasks that are written", () => {
         return model.asked;
       }),
     );
-    expect(asked).toEqual([]);
+    expect(endedEarly).toEqual([]);
   });
 });
 
 describe("the time the next Task is due", () => {
-  it("is none while no Task is dirty, and for a dirty Task that is finished", async () => {
-    const result = await run(
+  it("computes next due time across clean, finished, quiet-window, paced, and unavailable-model states", async () => {
+    const cleanAndFinished = await run(
       Effect.gen(function* () {
         const model = buildStandInModel();
         const task = yield* createTask("Add a refund button");
@@ -308,11 +309,9 @@ describe("the time the next Task is due", () => {
         return { clean, finished: yield* writeDue(model) };
       }),
     );
-    expect(result).toEqual({ clean: Option.none(), finished: Option.none() });
-  });
+    expect(cleanAndFinished).toEqual({ clean: Option.none(), finished: Option.none() });
 
-  it("is the quiet time after the first change, however many changes follow, and nothing is asked or claimed before it", async () => {
-    const result = await run(
+    const quietWindow = await run(
       Effect.gen(function* () {
         const model = buildStandInModel();
         const task = yield* createTask("Add a refund button");
@@ -326,36 +325,31 @@ describe("the time the next Task is due", () => {
         };
       }),
     );
-    expect(result.dueAt).toEqual(Option.some(at(SUMMARY_QUIET_SECONDS)));
-    expect(result.availabilityChecks).toBe(0);
-    expect(result.row?.next_attempt_at).toBeNull();
-  });
+    expect(quietWindow.dueAt).toEqual(Option.some(at(SUMMARY_QUIET_SECONDS)));
+    expect(quietWindow.availabilityChecks).toBe(0);
+    expect(quietWindow.row?.next_attempt_at).toBeNull();
 
-  it("is the least over the dirty Tasks, and waits for the next attempt time when that is later", async () => {
-    const result = await run(
+    const paced = await run(
       Effect.gen(function* () {
         const model = buildStandInModel();
         const first = yield* createTask("Add a refund button");
         yield* makeDue(first.id);
-        // Writing paces the Task: its next attempt is five minutes away.
         yield* writeDue(model);
         yield* markDirty(first.id);
-        const paced = yield* writeDue(model);
+        const pacedDue = yield* writeDue(model);
         yield* wait(10);
         const second = yield* createTask("Second");
         yield* markDirty(second.id);
-        return { paced, withSecond: yield* writeDue(model), asked: model.asked.length };
+        return { pacedDue, withSecond: yield* writeDue(model), asked: model.asked.length };
       }),
     );
-    expect(result.paced).toEqual(
+    expect(paced.pacedDue).toEqual(
       Option.some(at(SUMMARY_QUIET_SECONDS + SUMMARY_MIN_INTERVAL_SECONDS)),
     );
-    expect(result.withSecond).toEqual(Option.some(at(SUMMARY_QUIET_SECONDS + 10 + 30)));
-    expect(result.asked).toBe(1);
-  });
+    expect(paced.withSecond).toEqual(Option.some(at(SUMMARY_QUIET_SECONDS + 10 + 30)));
+    expect(paced.asked).toBe(1);
 
-  it("is a time that has already passed while no model can be used, and then no Task is claimed or tried", async () => {
-    const result = await run(
+    const unavailable = await run(
       Effect.gen(function* () {
         const model = buildStandInModel();
         model.available = false;
@@ -368,11 +362,11 @@ describe("the time the next Task is due", () => {
         return { whileOff, rowWhileOff, asked: model.asked, row: yield* readRow(task.id) };
       }),
     );
-    expect(result.whileOff).toEqual(Option.some(at(SUMMARY_QUIET_SECONDS)));
-    expect(result.rowWhileOff).toMatchObject({ next_attempt_at: null });
-    expect(result.rowWhileOff?.dirty_at).not.toBeNull();
-    expect(result.asked).toHaveLength(1);
-    expect(result.row).toMatchObject({ line: SUMMARY.line, dirty_at: null });
+    expect(unavailable.whileOff).toEqual(Option.some(at(SUMMARY_QUIET_SECONDS)));
+    expect(unavailable.rowWhileOff).toMatchObject({ next_attempt_at: null });
+    expect(unavailable.rowWhileOff?.dirty_at).not.toBeNull();
+    expect(unavailable.asked).toHaveLength(1);
+    expect(unavailable.row).toMatchObject({ line: SUMMARY.line, dirty_at: null });
   });
 });
 
@@ -511,8 +505,8 @@ describe("the pacing of a Task that is working", () => {
     expect(result.row).toMatchObject({ dirty_at: null, dirty_revision: 3, input_revision: 3 });
   });
 
-  it("makes no call for work shorter than the working interval, and one as soon as it stops", async () => {
-    const result = await run(
+  it("defers short runs and new runs on old summaries until they stop, without blocking quiet Tasks", async () => {
+    const shortRun = await run(
       Effect.gen(function* () {
         const model = buildStandInModel();
         const task = yield* createTask("Add a refund button");
@@ -526,15 +520,13 @@ describe("the pacing of a Task that is working", () => {
         return { dueAt, whileWorking, asked: model.asked.length };
       }),
     );
-    expect(result).toEqual({
+    expect(shortRun).toEqual({
       dueAt: Option.some(at(SUMMARY_WORKING_INTERVAL_SECONDS)),
       whileWorking: 0,
       asked: 1,
     });
-  });
 
-  it("makes no call while new work runs on a Task summarized long ago, and one when it stops", async () => {
-    const result = await run(
+    const oldSummary = await run(
       Effect.gen(function* () {
         const model = buildStandInModel();
         const task = yield* createTask("Add a refund button");
@@ -551,12 +543,9 @@ describe("the pacing of a Task that is working", () => {
         return { whileWorking, asked: model.asked.length };
       }),
     );
-    // The first call wrote the old summary; the new work made none until it stopped.
-    expect(result).toEqual({ whileWorking: 1, asked: 2 });
-  });
+    expect(oldSummary).toEqual({ whileWorking: 1, asked: 2 });
 
-  it("calls for a quiet Task that is due while a Task that changed before it works", async () => {
-    const result = await run(
+    const quietBesideWorking = await run(
       Effect.gen(function* () {
         const model = buildStandInModel();
         const working = yield* createTask("Add a refund button");
@@ -568,12 +557,12 @@ describe("the pacing of a Task that is working", () => {
         return { asked: model.asked, quiet: quiet.id };
       }),
     );
-    expect(result.asked).toEqual([result.quiet]);
+    expect(quietBesideWorking.asked).toEqual([quietBesideWorking.quiet]);
   });
 });
 
 describe("a stored answer", () => {
-  it("makes the row current, and changes nothing else about the Task", async () => {
+  it("stores current answer, keeps empty line, and refuses over-length line without failing the call", async () => {
     const published: Array<Change> = [];
     const result = await run(
       Effect.gen(function* () {
@@ -615,10 +604,8 @@ describe("a stored answer", () => {
     expect(published.filter((change) => change._tag === "record")).toEqual([
       { _tag: "record", topic: "task", id: result.taskId, kind: "updated", derived: true },
     ]);
-  });
 
-  it("keeps an empty line as it is, so the card keeps its fallback", async () => {
-    const row = await run(
+    const emptyLine = await run(
       Effect.gen(function* () {
         const model = buildStandInModel();
         model.answer = () => Effect.succeed({ ...SUMMARY, line: "" });
@@ -628,23 +615,20 @@ describe("a stored answer", () => {
         return yield* readRow(task.id);
       }),
     );
-    expect(row).toMatchObject({ line: "", dirty_at: null });
-  });
+    expect(emptyLine).toMatchObject({ line: "", dirty_at: null });
 
-  it("is refused when its line is longer than the contract allows, which would fail every read of the board", async () => {
-    const result = await run(
+    const tooLong = await run(
       Effect.gen(function* () {
         const model = buildStandInModel();
         model.answer = () => Effect.succeed({ ...SUMMARY, line: "x".repeat(MAX_SUMMARY_LINE + 1) });
         const task = yield* createTask("Add a refund button");
         yield* makeDue(task.id);
-        // The defect is logged and the Task keeps no summary; the call itself does not fail.
         const next = yield* writeDue(model);
         return { next, row: yield* readRow(task.id) };
       }),
     );
-    expect(Option.isSome(result.next)).toBe(true);
-    expect(result.row).toMatchObject({ line: null, attempt_count: 0 });
+    expect(Option.isSome(tooLong.next)).toBe(true);
+    expect(tooLong.row).toMatchObject({ line: null, attempt_count: 0 });
   });
 });
 
@@ -758,41 +742,43 @@ describe("an answer that arrives after the Task changed", () => {
 });
 
 describe("an answer or a failure that arrives after the Task ended", () => {
-  it.each([
-    ["finished", finishTask],
-    ["deleted", deleteTask],
-  ])("is dropped when the Task is %s meanwhile", async (_name, end) => {
-    const result = await run(
-      Effect.gen(function* () {
-        const during = yield* duringCall;
-        const answered = buildStandInModel();
-        const failed = buildStandInModel();
-        const first = yield* createTask("Add a refund button");
-        const second = yield* createTask("Fix the login redirect");
-        answered.answer = (taskId) => Effect.andThen(during(end(taskId)), Effect.succeed(SUMMARY));
-        failed.answer = (taskId) => Effect.andThen(during(end(taskId)), Effect.fail("late"));
-        yield* makeDue(first.id);
-        yield* writeDue(answered);
-        yield* makeDue(second.id);
-        yield* writeDue(failed);
-        return { first: yield* readRow(first.id), second: yield* readRow(second.id) };
-      }),
-    );
-    expect(result.first).toMatchObject({ line: null, attempt_count: 0, failed_at: null });
-    expect(result.second).toMatchObject({ line: null, attempt_count: 0, failed_at: null });
+  it("is dropped when the Task is finished or deleted meanwhile", async () => {
+    for (const [name, end] of [
+      ["finished", finishTask],
+      ["deleted", deleteTask],
+    ] as const) {
+      const result = await run(
+        Effect.gen(function* () {
+          const during = yield* duringCall;
+          const answered = buildStandInModel();
+          const failed = buildStandInModel();
+          const first = yield* createTask("Add a refund button");
+          const second = yield* createTask("Fix the login redirect");
+          answered.answer = (taskId) =>
+            Effect.andThen(during(end(taskId)), Effect.succeed(SUMMARY));
+          failed.answer = (taskId) => Effect.andThen(during(end(taskId)), Effect.fail("late"));
+          yield* makeDue(first.id);
+          yield* writeDue(answered);
+          yield* makeDue(second.id);
+          yield* writeDue(failed);
+          return { first: yield* readRow(first.id), second: yield* readRow(second.id) };
+        }),
+      );
+      expect(result.first, name).toMatchObject({ line: null, attempt_count: 0, failed_at: null });
+      expect(result.second, name).toMatchObject({ line: null, attempt_count: 0, failed_at: null });
+    }
   });
 });
 
 describe("a failed attempt", () => {
-  it("keeps the last summary, shows the Task as dirty, and waits twice as long each time, up to an hour", async () => {
-    const result = await run(
+  it("backs off exponentially up to an hour, resets on success, ignores stale failures, and truncates long reasons", async () => {
+    const backoff = await run(
       Effect.gen(function* () {
         const model = buildStandInModel();
         const task = yield* createTask("Add a refund button");
         yield* makeDue(task.id);
         yield* writeDue(model);
         yield* makeDue(task.id);
-        // The pacing of the first attempt must pass before the next one.
         yield* wait(SUMMARY_MIN_INTERVAL_SECONDS);
         const waits: Array<number> = [];
         for (let failure = 1; failure <= 6; failure += 1) {
@@ -803,38 +789,27 @@ describe("a failed attempt", () => {
           waits.push((Date.parse(row!.next_attempt_at!) - now) / 1000);
           yield* wait(waits.at(-1)!);
         }
-        return { waits, lastRow: yield* readRow(task.id) };
+        const lastRow = yield* readRow(task.id);
+        model.answer = () => Effect.succeed(SUMMARY);
+        yield* writeDue(model);
+        return { waits, lastRow, afterSuccess: yield* readRow(task.id) };
       }),
     );
-    expect(result.waits).toEqual([600, 1200, 2400, 3600, 3600, 3600]);
-    expect(result.lastRow).toMatchObject({
+    expect(backoff.waits).toEqual([600, 1200, 2400, 3600, 3600, 3600]);
+    expect(backoff.lastRow).toMatchObject({
       line: SUMMARY.line,
       attempt_count: 6,
       failed_reason: "provider said no 6",
     });
-    expect(result.lastRow?.dirty_at).not.toBeNull();
-    expect(result.lastRow?.failed_at).not.toBeNull();
-  });
+    expect(backoff.lastRow?.dirty_at).not.toBeNull();
+    expect(backoff.lastRow?.failed_at).not.toBeNull();
+    expect(backoff.afterSuccess).toMatchObject({
+      attempt_count: 0,
+      failed_at: null,
+      failed_reason: null,
+    });
 
-  it("starts the count again after a success", async () => {
-    const row = await run(
-      Effect.gen(function* () {
-        const model = buildStandInModel();
-        const task = yield* createTask("Add a refund button");
-        model.answer = () => Effect.fail("no");
-        yield* makeDue(task.id);
-        yield* writeDue(model);
-        yield* wait(3600);
-        model.answer = () => Effect.succeed(SUMMARY);
-        yield* writeDue(model);
-        return yield* readRow(task.id);
-      }),
-    );
-    expect(row).toMatchObject({ attempt_count: 0, failed_at: null, failed_reason: null });
-  });
-
-  it("is not recorded when the Task changed since the call began: it says nothing about the Task now", async () => {
-    const result = await run(
+    const staleFailure = await run(
       Effect.gen(function* () {
         const model = buildStandInModel();
         const during = yield* duringCall;
@@ -845,16 +820,14 @@ describe("a failed attempt", () => {
         return yield* readRow(task.id);
       }),
     );
-    expect(result).toMatchObject({
+    expect(staleFailure).toMatchObject({
       line: null,
       attempt_count: 0,
       failed_at: null,
       failed_reason: null,
     });
-  });
 
-  it("is cut to the length that is stored", async () => {
-    const row = await run(
+    const longReason = await run(
       Effect.gen(function* () {
         const model = buildStandInModel();
         model.answer = () => Effect.fail("x".repeat(2000));
@@ -864,42 +837,45 @@ describe("a failed attempt", () => {
         return yield* readRow(task.id);
       }),
     );
-    expect(row?.failed_reason?.length).toBeLessThanOrEqual(500);
-    expect(row?.attempt_count).toBe(1);
+    expect(longReason?.failed_reason?.length).toBeLessThanOrEqual(500);
+    expect(longReason?.attempt_count).toBe(1);
   });
 });
 
 describe("the trouble of one Task", () => {
-  it.each([
-    ["a failure", (): Effect.Effect<SummaryText, string> => Effect.fail("no")],
-    [
-      "a defect",
-      (): Effect.Effect<SummaryText, string> => Effect.die(new Error("the model broke")),
-    ],
-  ])("as %s does not stop the Task beside it, nor the next call", async (_name, trouble) => {
-    const result = await run(
-      Effect.gen(function* () {
-        const model = buildStandInModel();
-        const broken = yield* createTask("broken");
-        const fine = yield* createTask("fine");
-        model.answer = (taskId) => (taskId === broken.id ? trouble() : Effect.succeed(SUMMARY));
-        yield* markDirty(broken.id);
-        yield* markDirty(fine.id);
-        yield* wait(SUMMARY_QUIET_SECONDS);
-        yield* writeDue(model);
-        const later = yield* createTask("later");
-        yield* makeDue(later.id);
-        yield* writeDue(model);
-        return {
-          fine: yield* readRow(fine.id),
-          later: yield* readRow(later.id),
-          broken: yield* readRow(broken.id),
-        };
-      }),
-    );
-    expect(result.fine?.line).toBe(SUMMARY.line);
-    expect(result.later?.line).toBe(SUMMARY.line);
-    expect(result.broken?.line).toBeNull();
+  it("isolates both failures and defects from sibling Tasks and subsequent calls", async () => {
+    const cases = [
+      ["a failure", (): Effect.Effect<SummaryText, string> => Effect.fail("no")],
+      [
+        "a defect",
+        (): Effect.Effect<SummaryText, string> => Effect.die(new Error("the model broke")),
+      ],
+    ] as const;
+    for (const [name, trouble] of cases) {
+      const result = await run(
+        Effect.gen(function* () {
+          const model = buildStandInModel();
+          const broken = yield* createTask("broken");
+          const fine = yield* createTask("fine");
+          model.answer = (taskId) => (taskId === broken.id ? trouble() : Effect.succeed(SUMMARY));
+          yield* markDirty(broken.id);
+          yield* markDirty(fine.id);
+          yield* wait(SUMMARY_QUIET_SECONDS);
+          yield* writeDue(model);
+          const later = yield* createTask("later");
+          yield* makeDue(later.id);
+          yield* writeDue(model);
+          return {
+            fine: yield* readRow(fine.id),
+            later: yield* readRow(later.id),
+            broken: yield* readRow(broken.id),
+          };
+        }),
+      );
+      expect(result.fine?.line, name).toBe(SUMMARY.line);
+      expect(result.later?.line, name).toBe(SUMMARY.line);
+      expect(result.broken?.line, name).toBeNull();
+    }
   });
 });
 

@@ -105,10 +105,13 @@ const createAttachment = (linked = false, remoteName = "origin") => {
 };
 
 describe("registering an existing checkout", () => {
-  it.each([false, true])(
-    "preserves all files and Git state, including a linked worktree=%s, and normalizes a subdirectory",
-    async (linked) => {
-      const fixture = createAttachment(linked);
+  it("preserves files and Git state for clones, linked worktrees, and custom remotes while normalizing subdirectories", async () => {
+    for (const [label, linked, remoteName] of [
+      ["clone", false, "origin"],
+      ["linked worktree", true, "origin"],
+      ["custom remote", false, "upstream"],
+    ] as const) {
+      const fixture = createAttachment(linked, remoteName);
       const before = snapshotContents(fixture.world);
       const head = runGitOrThrow(fixture.path, "rev-parse", "HEAD");
       const branch = runGitOrThrow(fixture.path, "branch", "--show-current");
@@ -121,34 +124,20 @@ describe("registering an existing checkout", () => {
         manager.provision(fixture.frame),
       );
 
-      expect(report.status, report.message).toBe("ready");
-      expect(report.path).toBe(fixture.path);
-      expect(Effect.runSync(manager.resolve(fixture.frame.workspaceId))?.cwd).toBe(fixture.path);
-      expect(report.checkouts?.[0]?.branch).toBe(branch);
-      expect(runGitOrThrow(fixture.path, "rev-parse", "HEAD")).toBe(head);
-      expect(snapshotContents(fixture.world)).toBe(before);
-      expect(existsSync(fixture.setupMarker)).toBe(false);
-      expect(existsSync(join(fixture.storageDir, "cache"))).toBe(false);
-      expect(readFileSync(fixture.gitEnv.GIT_TRACE, "utf8")).not.toMatch(
+      expect(report.status, `${label}: ${report.message}`).toBe("ready");
+      expect(report.path, label).toBe(fixture.path);
+      expect(Effect.runSync(manager.resolve(fixture.frame.workspaceId))?.cwd, label).toBe(
+        fixture.path,
+      );
+      expect(report.checkouts?.[0]?.branch, label).toBe(branch);
+      expect(runGitOrThrow(fixture.path, "rev-parse", "HEAD"), label).toBe(head);
+      expect(snapshotContents(fixture.world), label).toBe(before);
+      expect(existsSync(fixture.setupMarker), label).toBe(false);
+      expect(existsSync(join(fixture.storageDir, "cache")), label).toBe(false);
+      expect(readFileSync(fixture.gitEnv.GIT_TRACE, "utf8"), label).not.toMatch(
         /built-in: git (?:clone|fetch|checkout|switch|reset)|remote set-url/,
       );
-    },
-  );
-
-  it("uses the explicitly selected remote without rewriting origin or running setup", async () => {
-    const fixture = createAttachment(false, "upstream");
-    const before = snapshotContents(fixture.world);
-
-    const report = await Effect.runPromise(
-      makeTestWorkspaces({
-        storageDir: fixture.storageDir,
-        gitEnv: fixture.gitEnv,
-      }).provision(fixture.frame),
-    );
-
-    expect(report.status, report.message).toBe("ready");
-    expect(snapshotContents(fixture.world)).toBe(before);
-    expect(existsSync(fixture.setupMarker)).toBe(false);
+    }
   });
 
   it("repeats the same attachment in place after a manager restart", async () => {
@@ -176,9 +165,8 @@ describe("registering an existing checkout", () => {
     expect(snapshotContents(fixture.world)).toBe(before);
   });
 
-  it.each(["wrong remote", "missing path", "non-Git directory"] as const)(
-    "rejects %s and preserves every candidate file",
-    async (failure) => {
+  it("rejects wrong remote, missing path, and non-Git directory while preserving candidate files", async () => {
+    for (const failure of ["wrong remote", "missing path", "non-Git directory"] as const) {
       const fixture = createAttachment();
       const plain = join(fixture.world, "plain folder");
       mkdirSync(plain);
@@ -211,14 +199,14 @@ describe("registering an existing checkout", () => {
         }),
       );
 
-      expect(report.status).toBe("failed");
-      expect(report.message).toMatch(/remote|repository|checkout|path|directory/i);
-      expect(Effect.runSync(manager.resolve(fixture.frame.workspaceId))).toBeUndefined();
-      expect(snapshotContents(fixture.world)).toBe(before);
-      expect(existsSync(fixture.setupMarker)).toBe(false);
-      expect(existsSync(join(fixture.storageDir, "cache"))).toBe(false);
-    },
-  );
+      expect(report.status, failure).toBe("failed");
+      expect(report.message, failure).toMatch(/remote|repository|checkout|path|directory/i);
+      expect(Effect.runSync(manager.resolve(fixture.frame.workspaceId)), failure).toBeUndefined();
+      expect(snapshotContents(fixture.world), failure).toBe(before);
+      expect(existsSync(fixture.setupMarker), failure).toBe(false);
+      expect(existsSync(join(fixture.storageDir, "cache")), failure).toBe(false);
+    }
+  });
 
   it("refuses concurrent conflicting paths for one resource and leaves both folders unchanged", async () => {
     const first = createAttachment();

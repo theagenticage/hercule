@@ -29,77 +29,77 @@ const readRaw = (
   });
 
 describe("response compression", () => {
-  it.each([
-    ["brotli", "gzip, deflate, br, zstd", "br", brotliDecompressSync],
-    ["gzip, from a client that accepts only gzip", "gzip", "gzip", gunzipSync],
-    ["gzip, from a client that refuses brotli", "br;q=0, gzip", "gzip", gunzipSync],
-  ])(
-    "compresses a large JSON answer with %s, and the bytes decode to the same JSON",
-    async (_name, acceptEncoding, coding, decode) => {
-      await withServer(async ({ base }) => {
-        const token = await completeSetup(base);
-        const plain = await readRaw(base, token, "identity");
-        const plainText = await plain.text();
-        expect(plain.headers.get("content-encoding")).toBeNull();
-        expect(plainText.length).toBeGreaterThan(1024);
+  it("negotiates br/gzip, preserves CORS+Vary, skips declined/small/HEAD responses, and decodes transparently", async () => {
+    await withServer(async ({ base }) => {
+      const token = await completeSetup(base);
+      const plain = await readRaw(base, token, "identity");
+      const plainText = await plain.text();
+      expect(plain.headers.get("content-encoding")).toBeNull();
+      expect(plainText.length).toBeGreaterThan(1024);
 
+      for (const [label, acceptEncoding, coding, decode] of [
+        ["brotli", "gzip, deflate, br, zstd", "br", brotliDecompressSync],
+        ["gzip only", "gzip", "gzip", gunzipSync],
+        ["gzip when br refused", "br;q=0, gzip", "gzip", gunzipSync],
+      ] as const) {
         const response = await readRaw(base, token, acceptEncoding);
         const bytes = new Uint8Array(await response.arrayBuffer());
+        expect(response.status, label).toBe(200);
+        expect(response.headers.get("content-encoding"), label).toBe(coding);
+        expect(response.headers.get("content-length"), label).toBe(String(bytes.length));
+        expect(bytes.length, label).toBeLessThan(plainText.length);
+        expect(new TextDecoder().decode(decode(bytes)), label).toBe(plainText);
+        if (coding === "gzip" && label === "gzip only") {
+          expect(response.headers.get("access-control-allow-origin")).toBe(DESKTOP_APP_ORIGIN);
+          const vary = (response.headers.get("vary") ?? "").toLowerCase().split(/,\s*/);
+          expect(vary).toContain("origin");
+          expect(vary).toContain("accept-encoding");
+        }
+      }
 
-        expect(response.status).toBe(200);
-        expect(response.headers.get("content-encoding")).toBe(coding);
-        expect(response.headers.get("content-length")).toBe(String(bytes.length));
-        expect(bytes.length).toBeLessThan(plainText.length);
-        expect(new TextDecoder().decode(decode(bytes))).toBe(plainText);
+      for (const [label, acceptEncoding] of [
+        ["no Accept-Encoding", undefined],
+        ["identity", "identity"],
+        ["gzip q=0", "gzip;q=0"],
+        ["unsupported zstd", "zstd"],
+        ["wildcard q=0", "*;q=0"],
+      ] as const) {
+        const response = await readRaw(base, token, acceptEncoding);
+        const text = await response.text();
+        expect(response.status, label).toBe(200);
+        expect(response.headers.get("content-encoding"), label).toBeNull();
+        expect((JSON.parse(text) as { items: unknown[] }).items.length, label).toBeGreaterThan(0);
+      }
+
+      // Small answer (< 1 KiB) stays uncompressed
+      const small = await readRaw(base, "", "gzip", "/api/v1/setup");
+      const smallText = await small.text();
+      expect(small.status).toBe(200);
+      expect(smallText.length).toBeLessThan(1024);
+      expect(small.headers.get("content-encoding")).toBeNull();
+
+      // HEAD returns empty body
+      const head = await fetch(`${base}${BIG_PATH}`, {
+        method: "HEAD",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "accept-encoding": "gzip",
+          connection: "close",
+        },
+        decompress: false,
       });
-    },
-  );
+      expect(head.status).toBe(200);
+      expect(await head.text()).toBe("");
 
-  it("keeps the CORS headers and adds Accept-Encoding to Vary, with origin still listed", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      const response = await readRaw(base, token, "gzip");
-      await response.arrayBuffer();
+      // Ordinary fetch decodes transparently
+      const normal = await fetch(`${base}${BIG_PATH}`, {
+        headers: { authorization: `Bearer ${token}`, connection: "close" },
+      });
+      expect(normal.status).toBe(200);
+      expect(normal.headers.get("content-encoding")).toBe("br");
+      expect(((await normal.json()) as { items: unknown[] }).items.length).toBeGreaterThan(0);
 
-      expect(response.headers.get("access-control-allow-origin")).toBe(DESKTOP_APP_ORIGIN);
-      const vary = (response.headers.get("vary") ?? "").toLowerCase().split(/,\s*/);
-      expect(vary).toContain("origin");
-      expect(vary).toContain("accept-encoding");
-    });
-  });
-
-  it.each([
-    ["no Accept-Encoding header", undefined],
-    ["identity", "identity"],
-    ["gzip refused with q=0", "gzip;q=0"],
-    ["only a coding the controller does not offer", "zstd"],
-    ["everything refused with a wildcard at q=0", "*;q=0"],
-  ])("sends the answer as it was for a client with %s", async (_name, acceptEncoding) => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      const response = await readRaw(base, token, acceptEncoding);
-      const text = await response.text();
-
-      expect(response.status).toBe(200);
-      expect(response.headers.get("content-encoding")).toBeNull();
-      expect((JSON.parse(text) as { items: unknown[] }).items.length).toBeGreaterThan(0);
-    });
-  });
-
-  it("leaves an answer under 1 KiB uncompressed", async () => {
-    await withServer(async ({ base }) => {
-      const response = await readRaw(base, "", "gzip", "/api/v1/setup");
-      const text = await response.text();
-
-      expect(response.status).toBe(200);
-      expect(text.length).toBeLessThan(1024);
-      expect(response.headers.get("content-encoding")).toBeNull();
-    });
-  });
-
-  it("leaves an image attachment's bytes alone even when the client accepts gzip", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
+      // Binary image attachment stays uncompressed
       const image = new Uint8Array(8192);
       image.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
       const upload = await fetch(`${base}/api/v1/attachments?name=big.png`, {
@@ -113,44 +113,11 @@ describe("response compression", () => {
       });
       expect(upload.status).toBe(201);
       const { id } = (await upload.json()) as { id: string };
-
-      const response = await readRaw(base, token, "gzip", `/api/v1/attachments/${id}/content`);
-
-      expect(response.status).toBe(200);
-      expect(response.headers.get("content-type")).toBe("image/png");
-      expect(response.headers.get("content-encoding")).toBeNull();
-      expect(new Uint8Array(await response.arrayBuffer())).toEqual(image);
-    });
-  });
-
-  it("answers a HEAD request with no body", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      const head = await fetch(`${base}${BIG_PATH}`, {
-        method: "HEAD",
-        headers: {
-          authorization: `Bearer ${token}`,
-          "accept-encoding": "gzip",
-          connection: "close",
-        },
-        decompress: false,
-      });
-
-      expect(head.status).toBe(200);
-      expect(await head.text()).toBe("");
-    });
-  });
-
-  it("is decoded transparently by an ordinary fetch", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      const response = await fetch(`${base}${BIG_PATH}`, {
-        headers: { authorization: `Bearer ${token}`, connection: "close" },
-      });
-
-      expect(response.status).toBe(200);
-      expect(response.headers.get("content-encoding")).toBe("br");
-      expect(((await response.json()) as { items: unknown[] }).items.length).toBeGreaterThan(0);
+      const imgResp = await readRaw(base, token, "gzip", `/api/v1/attachments/${id}/content`);
+      expect(imgResp.status).toBe(200);
+      expect(imgResp.headers.get("content-type")).toBe("image/png");
+      expect(imgResp.headers.get("content-encoding")).toBeNull();
+      expect(new Uint8Array(await imgResp.arrayBuffer())).toEqual(image);
     });
   });
 });

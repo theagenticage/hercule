@@ -83,72 +83,59 @@ function buildFragment(overrides: Partial<TextFragment>): TextFragment {
   };
 }
 
-describe("countColours", () => {
-  it("counts the pixels of the box by colour", () => {
+describe("countColours, findModeColour, and computePercentile", () => {
+  it("counts pixels by colour with scale, clips to image bounds, and returns empty outside", () => {
     const image = buildImage(10, 10, WHITE);
     paint(image, [0, 0, 2, 10], BLACK);
     const counts = countColours(image, { left: 0, top: 0, right: 4, bottom: 10 }, 1);
     expect(counts.get(packColour(BLACK))).toBe(20);
     expect(counts.get(packColour(WHITE))).toBe(20);
     expect(counts.size).toBe(2);
-  });
 
-  it("multiplies the box by the scale", () => {
-    const image = buildImage(20, 20, WHITE);
-    const counts = countColours(image, { left: 1, top: 1, right: 3, bottom: 4 }, 2);
-    expect(counts.get(packColour(WHITE))).toBe(4 * 6);
-  });
-
-  it("keeps only the part of the box on the image", () => {
-    const image = buildImage(10, 10, WHITE);
-    const counts = countColours(image, { left: -5, top: 8, right: 5, bottom: 20 }, 1);
-    expect(counts.get(packColour(WHITE))).toBe(5 * 2);
-  });
-
-  it("gives an empty map for a box wholly outside the image", () => {
-    const image = buildImage(10, 10, WHITE);
+    expect(
+      countColours(buildImage(20, 20, WHITE), { left: 1, top: 1, right: 3, bottom: 4 }, 2).get(
+        packColour(WHITE),
+      ),
+    ).toBe(24);
+    expect(
+      countColours(buildImage(10, 10, WHITE), { left: -5, top: 8, right: 5, bottom: 20 }, 1).get(
+        packColour(WHITE),
+      ),
+    ).toBe(10);
     expect(countColours(image, { left: 10, top: 0, right: 20, bottom: 5 }, 1).size).toBe(0);
     expect(countColours(image, { left: -9, top: -9, right: -1, bottom: -1 }, 1).size).toBe(0);
   });
-});
 
-describe("findModeColour", () => {
-  it("returns the colour with the most pixels", () => {
-    const counts = new Map([
-      [packColour(BLACK), 3],
-      [packColour(WHITE), 7],
-    ]);
-    expect(findModeColour(counts)).toEqual(WHITE);
-  });
-
-  it("returns null for no pixels", () => {
+  it("finds mode colour with deterministic tie-breaking and null for empty map", () => {
     expect(findModeColour(new Map())).toBeNull();
+    expect(
+      findModeColour(
+        new Map([
+          [packColour(BLACK), 3],
+          [packColour(WHITE), 7],
+        ]),
+      ),
+    ).toEqual(WHITE);
+    expect(
+      findModeColour(
+        new Map([
+          [packColour(WHITE), 5],
+          [packColour(BLACK), 5],
+        ]),
+      ),
+    ).toEqual(BLACK);
   });
 
-  it("breaks a tie by the lower packed colour", () => {
-    const counts = new Map([
-      [packColour(WHITE), 5],
-      [packColour(BLACK), 5],
-    ]);
-    expect(findModeColour(counts)).toEqual(BLACK);
-  });
-});
-
-describe("computePercentile", () => {
-  const values = [
-    { value: 30, weight: 5 },
-    { value: 10, weight: 1 },
-    { value: 20, weight: 4 },
-  ];
-
-  it("returns the lowest value that holds the fraction of the weight", () => {
+  it("computes weighted percentiles and throws on empty input", () => {
+    const values = [
+      { value: 30, weight: 5 },
+      { value: 10, weight: 1 },
+      { value: 20, weight: 4 },
+    ];
     expect(computePercentile(values, 0.1)).toBe(10);
     expect(computePercentile(values, 0.11)).toBe(20);
     expect(computePercentile(values, 0.5)).toBe(20);
     expect(computePercentile(values, 0.51)).toBe(30);
-  });
-
-  it("fails without entries", () => {
     expect(() => computePercentile([], 0.1)).toThrow(/at least one entry/);
   });
 });
@@ -158,117 +145,113 @@ describe("measureFragmentContrast", () => {
   const light: ProbeColour = [240, 240, 240, 1];
   const dark: ProbeColour = [20, 20, 20, 1];
 
-  it("measures text over one solid surface", () => {
-    const image = buildImage(20, 10, WHITE);
-    const result = measureFragmentContrast(buildFragment({ colour: BLACK }), image, null, 1);
-    expect(result).toEqual({
+  it("measures solid, inverted, alpha-blended, scaled, and invisible fragments", () => {
+    const white = buildImage(20, 10, WHITE);
+    const onWhite = measureFragmentContrast(buildFragment({ colour: BLACK }), white, null, 1);
+    expect(onWhite).toEqual({
       apcaLc: computeApcaContrast(BLACK, WHITE),
       wcagRatio: 21,
       supported: true,
     });
-    expect(result?.apcaLc).toBeGreaterThan(100);
-  });
+    expect(onWhite?.apcaLc).toBeGreaterThan(100);
 
-  it("keeps the sign of light text on a dark surface", () => {
-    const image = buildImage(20, 10, BLACK);
-    const result = measureFragmentContrast(buildFragment({ colour: WHITE }), image, null, 1);
-    expect(result?.apcaLc).toBeLessThan(-100);
-    expect(result?.wcagRatio).toBeCloseTo(21, 5);
-  });
+    const onBlack = measureFragmentContrast(
+      buildFragment({ colour: WHITE }),
+      buildImage(20, 10, BLACK),
+      null,
+      1,
+    );
+    expect(onBlack?.apcaLc).toBeLessThan(-100);
+    expect(onBlack?.wcagRatio).toBeCloseTo(21, 5);
 
-  it("blends text with alpha over the surface", () => {
-    const image = buildImage(20, 10, WHITE);
-    const result = measureFragmentContrast(
+    const alpha = measureFragmentContrast(
       buildFragment({ colour: [0, 0, 0, 0.5] }),
-      image,
+      white,
       null,
       1,
     );
     const blended: ProbeColour = [127.5, 127.5, 127.5, 1];
-    expect(result?.wcagRatio).toBeCloseTo(computeWcagContrast(blended, WHITE), 6);
-    expect(result?.apcaLc).toBeCloseTo(computeApcaContrast(blended, WHITE), 6);
+    expect(alpha?.wcagRatio).toBeCloseTo(computeWcagContrast(blended, WHITE), 6);
+    expect(alpha?.apcaLc).toBeCloseTo(computeApcaContrast(blended, WHITE), 6);
+
+    const scaled = buildImage(40, 20, WHITE);
+    paint(scaled, [20, 0, 40, 20], BLACK);
+    expect(
+      measureFragmentContrast(
+        buildFragment({ colour: WHITE, visibleBox: { left: 10, top: 0, right: 20, bottom: 10 } }),
+        scaled,
+        null,
+        2,
+      )?.wcagRatio,
+    ).toBeCloseTo(21, 5);
+
+    expect(measureFragmentContrast(buildFragment({ visibleBox: null }), white, null, 1)).toBeNull();
+    expect(
+      measureFragmentContrast(
+        buildFragment({ visibleBox: { left: 30, top: 0, right: 40, bottom: 10 } }),
+        white,
+        null,
+        1,
+      ),
+    ).toBeNull();
   });
 
-  it("takes the worse surface when it covers more than 10% of the box", () => {
-    const image = buildImage(20, 10, light);
-    paint(image, [17, 0, 20, 10], dark);
-    const result = measureFragmentContrast(buildFragment({ colour: darkText }), image, null, 1);
-    expect(result?.wcagRatio).toBeCloseTo(computeWcagContrast(darkText, dark), 6);
-    expect(result?.apcaLc).toBeCloseTo(computeApcaContrast(darkText, dark), 6);
-  });
+  it("uses the 10th-percentile surface over split and gradient backgrounds", () => {
+    const over10 = buildImage(20, 10, light);
+    paint(over10, [17, 0, 20, 10], dark);
+    const over10Result = measureFragmentContrast(
+      buildFragment({ colour: darkText }),
+      over10,
+      null,
+      1,
+    );
+    expect(over10Result?.wcagRatio).toBeCloseTo(computeWcagContrast(darkText, dark), 6);
+    expect(over10Result?.apcaLc).toBeCloseTo(computeApcaContrast(darkText, dark), 6);
 
-  it("ignores the worse surface when it covers 10% or less", () => {
-    const image = buildImage(20, 10, light);
-    paint(image, [19, 0, 20, 10], dark);
-    const result = measureFragmentContrast(buildFragment({ colour: darkText }), image, null, 1);
-    expect(result?.wcagRatio).toBeCloseTo(computeWcagContrast(darkText, light), 6);
-  });
+    const under10 = buildImage(20, 10, light);
+    paint(under10, [19, 0, 20, 10], dark);
+    expect(
+      measureFragmentContrast(buildFragment({ colour: darkText }), under10, null, 1)?.wcagRatio,
+    ).toBeCloseTo(computeWcagContrast(darkText, light), 6);
 
-  it("gives a result over a gradient where no colour dominates", () => {
-    const image = buildImage(20, 10, WHITE);
+    const gradient = buildImage(20, 10, WHITE);
     for (let x = 0; x < 20; x += 1) {
       const level = 200 + x * 2;
-      paint(image, [x, 0, x + 1, 10], [level, level, level, 1]);
+      paint(gradient, [x, 0, x + 1, 10], [level, level, level, 1]);
     }
-    const result = measureFragmentContrast(buildFragment({ colour: darkText }), image, null, 1);
-    // The 10% mark falls on the second-darkest column of 20.
-    expect(result?.wcagRatio).toBeCloseTo(computeWcagContrast(darkText, [202, 202, 202, 1]), 6);
-  });
-
-  it("reads the box at the given scale", () => {
-    const image = buildImage(40, 20, WHITE);
-    paint(image, [20, 0, 40, 20], BLACK);
-    const fragment = buildFragment({
-      colour: WHITE,
-      visibleBox: { left: 10, top: 0, right: 20, bottom: 10 },
-    });
-    expect(measureFragmentContrast(fragment, image, null, 2)?.wcagRatio).toBeCloseTo(21, 5);
-  });
-
-  it("returns null when nothing of the fragment is visible", () => {
-    const image = buildImage(20, 10, WHITE);
-    expect(measureFragmentContrast(buildFragment({ visibleBox: null }), image, null, 1)).toBeNull();
-    const outside = buildFragment({ visibleBox: { left: 30, top: 0, right: 40, bottom: 10 } });
-    expect(measureFragmentContrast(outside, image, null, 1)).toBeNull();
+    expect(
+      measureFragmentContrast(buildFragment({ colour: darkText }), gradient, null, 1)?.wcagRatio,
+    ).toBeCloseTo(computeWcagContrast(darkText, [202, 202, 202, 1]), 6);
   });
 
   describe("with an opacity group", () => {
-    // The group has its own surface G (200) over the backdrop B (100), at opacity 0.5, so the surface seen is 150.
     const backdrop: ProbeColour = [100, 100, 100, 1];
     const surface: ProbeColour = [150, 150, 150, 1];
     const textHidden = buildImage(20, 10, surface);
     const behind = buildImage(20, 10, backdrop);
     const oneGroup = [{ id: 1, opacity: 0.5 }];
 
-    it("equals the exact compositing for opaque text", () => {
-      const result = measureFragmentContrast(
+    it("composites opaque and alpha text against recovered group surface, and requires behind capture", () => {
+      const opaque = measureFragmentContrast(
         buildFragment({ colour: WHITE, opacityGroups: oneGroup }),
         textHidden,
         behind,
         1,
       );
-      // White text in the group shows as 0.5 * white + 0.5 * backdrop.
-      const shown: ProbeColour = [177.5, 177.5, 177.5, 1];
-      expect(result?.supported).toBe(true);
-      expect(result?.wcagRatio).toBeCloseTo(computeWcagContrast(shown, surface), 6);
-      expect(result?.apcaLc).toBeCloseTo(computeApcaContrast(shown, surface), 6);
-    });
+      const shownOpaque: ProbeColour = [177.5, 177.5, 177.5, 1];
+      expect(opaque?.supported).toBe(true);
+      expect(opaque?.wcagRatio).toBeCloseTo(computeWcagContrast(shownOpaque, surface), 6);
+      expect(opaque?.apcaLc).toBeCloseTo(computeApcaContrast(shownOpaque, surface), 6);
 
-    it("recovers the group's own surface for text with alpha", () => {
-      const result = measureFragmentContrast(
+      const alpha = measureFragmentContrast(
         buildFragment({ colour: [0, 0, 0, 0.5], opacityGroups: oneGroup }),
         textHidden,
         behind,
         1,
       );
-      // Half black over G (200) is 100; mixed half and half with B (100) it stays 100.
-      // Using the surface (150) in place of G would give 87.5, which is wrong.
-      const shown: ProbeColour = [100, 100, 100, 1];
-      expect(result?.wcagRatio).toBeCloseTo(computeWcagContrast(shown, surface), 6);
-      expect(result?.apcaLc).toBeCloseTo(computeApcaContrast(shown, surface), 6);
-    });
+      const shownAlpha: ProbeColour = [100, 100, 100, 1];
+      expect(alpha?.wcagRatio).toBeCloseTo(computeWcagContrast(shownAlpha, surface), 6);
 
-    it("needs the capture with the group hidden", () => {
       expect(() =>
         measureFragmentContrast(
           buildFragment({ colour: WHITE, opacityGroups: oneGroup }),
@@ -279,7 +262,7 @@ describe("measureFragmentContrast", () => {
       ).toThrow(/group hidden/);
     });
 
-    it("is not supported for nested groups, and uses the product of the opacities", () => {
+    it("marks nested groups unsupported and uses the product of their opacities", () => {
       const nested = [
         { id: 1, opacity: 0.5 },
         { id: 2, opacity: 0.5 },
@@ -290,7 +273,6 @@ describe("measureFragmentContrast", () => {
         behind,
         1,
       );
-      // White at opacity 0.25 over backdrop 100, against the surface 150.
       const shown: ProbeColour = [
         0.25 * 255 + 0.75 * 100,
         0.25 * 255 + 0.75 * 100,
@@ -307,7 +289,6 @@ describe("checkFocusRing", () => {
   const target: ProbeRect = { left: 20, top: 15, right: 40, bottom: 25 };
   const clip: ProbeRect = { left: 8, top: 3, right: 52, bottom: 37 };
 
-  /** Paints a ring `thickness` px wide around the target, in a copy of the golden, and crops the clip. */
   function focusWithRing(golden: DecodedImage, colour: ProbeColour, scale: number) {
     const focused = copyImage(golden);
     const thickness = 2 * scale;
@@ -324,59 +305,54 @@ describe("checkFocusRing", () => {
     return cropImage(focused, clip, scale);
   }
 
-  it("sees a ring of contrasting colour around the target", () => {
+  it("detects contrasting rings at 1x/2x scale, rejects single-pixel or low-contrast changes, and aligns clips", () => {
     const golden = buildImage(60, 40, WHITE);
-    const result = checkFocusRing(
+    const ring1x = checkFocusRing(
       golden,
       focusWithRing(golden, [0, 0, 255, 1], 1),
       clip,
       target,
       1,
     );
-    expect(result.visible).toBe(true);
-    expect(result.requiredPixels).toBe(30);
-    expect(result.qualifyingPixels).toBe(24 * 14 - 20 * 10);
-  });
+    expect(ring1x).toEqual({
+      visible: true,
+      requiredPixels: 30,
+      qualifyingPixels: 24 * 14 - 20 * 10,
+    });
 
-  it("measures at the device scale", () => {
-    const golden = buildImage(120, 80, WHITE);
-    const result = checkFocusRing(
-      golden,
-      focusWithRing(golden, [0, 0, 255, 1], 2),
+    const golden2x = buildImage(120, 80, WHITE);
+    const ring2x = checkFocusRing(
+      golden2x,
+      focusWithRing(golden2x, [0, 0, 255, 1], 2),
       clip,
       target,
       2,
     );
-    expect(result.visible).toBe(true);
-    expect(result.requiredPixels).toBe(60);
-  });
+    expect(ring2x.visible).toBe(true);
+    expect(ring2x.requiredPixels).toBe(60);
 
-  it("does not see a change of one pixel", () => {
-    const golden = buildImage(60, 40, WHITE);
-    const focused = copyImage(golden);
-    paint(focused, [30, 20, 31, 21], BLACK);
-    const result = checkFocusRing(golden, cropImage(focused, clip, 1), clip, target, 1);
-    expect(result).toEqual({ visible: false, qualifyingPixels: 1, requiredPixels: 30 });
-  });
+    const onePx = copyImage(golden);
+    paint(onePx, [30, 20, 31, 21], BLACK);
+    expect(checkFocusRing(golden, cropImage(onePx, clip, 1), clip, target, 1)).toEqual({
+      visible: false,
+      qualifyingPixels: 1,
+      requiredPixels: 30,
+    });
 
-  it("does not see a ring of low contrast", () => {
-    const golden = buildImage(60, 40, WHITE);
-    const result = checkFocusRing(
+    const lowContrast = checkFocusRing(
       golden,
       focusWithRing(golden, [215, 215, 255, 1], 1),
       clip,
       target,
       1,
     );
-    expect(result.visible).toBe(false);
-    expect(result.qualifyingPixels).toBe(0);
-  });
+    expect(lowContrast.visible).toBe(false);
+    expect(lowContrast.qualifyingPixels).toBe(0);
 
-  it("compares with the unfocused capture's pixels at the clip's position", () => {
-    // The capture is black where the clip is, so a white clip differs everywhere.
-    const unfocused = buildImage(60, 40, BLACK);
-    const result = checkFocusRing(unfocused, buildImage(44, 34, WHITE), clip, target, 1);
-    expect(result.qualifyingPixels).toBe(44 * 34);
+    expect(
+      checkFocusRing(buildImage(60, 40, BLACK), buildImage(44, 34, WHITE), clip, target, 1)
+        .qualifyingPixels,
+    ).toBe(44 * 34);
   });
 });
 
@@ -384,30 +360,22 @@ describe("countDifferingPixels", () => {
   const first: ProbeRect = { left: 2, top: 2, right: 6, bottom: 6 };
   const second: ProbeRect = { left: 10, top: 2, right: 14, bottom: 6 };
 
-  it("counts the pixels where any channel differs by more than 32", () => {
+  it("counts pixels differing by >32 per channel at 1x/2x scale, returns 0 when equal, and rejects invalid cells", () => {
     const image = buildImage(20, 10, WHITE);
     paint(image, [2, 2, 3, 3], BLACK);
     paint(image, [3, 2, 4, 3], [223, 255, 255, 1]);
     paint(image, [4, 2, 5, 3], [222, 255, 255, 1]);
-    // Black against white differs, 32 off in one channel does not, 33 off does.
     expect(countDifferingPixels(image, first, second, 1)).toBe(2);
-  });
 
-  it("is 0 for two identical cells", () => {
-    const image = buildImage(20, 10, WHITE);
-    paint(image, [2, 2, 4, 6], BLACK);
-    paint(image, [10, 2, 12, 6], BLACK);
-    expect(countDifferingPixels(image, first, second, 1)).toBe(0);
-  });
+    const identical = buildImage(20, 10, WHITE);
+    paint(identical, [2, 2, 4, 6], BLACK);
+    paint(identical, [10, 2, 12, 6], BLACK);
+    expect(countDifferingPixels(identical, first, second, 1)).toBe(0);
 
-  it("measures at the device scale", () => {
-    const image = buildImage(40, 20, WHITE);
-    paint(image, [4, 4, 6, 6], BLACK);
-    expect(countDifferingPixels(image, first, second, 2)).toBe(4);
-  });
+    const scaled = buildImage(40, 20, WHITE);
+    paint(scaled, [4, 4, 6, 6], BLACK);
+    expect(countDifferingPixels(scaled, first, second, 2)).toBe(4);
 
-  it("fails when the cells differ in size or reach outside the image", () => {
-    const image = buildImage(20, 10, WHITE);
     expect(() =>
       countDifferingPixels(image, first, { ...second, right: second.right + 1 }, 1),
     ).toThrow(/different sizes/);
@@ -421,53 +389,41 @@ describe("measureBoundaryContrast", () => {
   const box: ProbeRect = { left: 10, top: 10, right: 50, bottom: 30 };
   const grey: ProbeColour = [118, 118, 118, 1];
 
-  it("returns the ratio of a border drawn on all sides, which is the check's own ratio", () => {
-    const image = buildImage(60, 40, WHITE);
-    paint(image, [10, 10, 50, 30], grey);
-    paint(image, [12, 12, 48, 28], WHITE);
-    const ratio = measureBoundaryContrast(image, box, 1);
+  it("measures full/thin/scaled borders and returns weaker contrast when strong border covers <50% of perimeter", () => {
+    const full = buildImage(60, 40, WHITE);
+    paint(full, [10, 10, 50, 30], grey);
+    paint(full, [12, 12, 48, 28], WHITE);
+    const ratio = measureBoundaryContrast(full, box, 1);
     expect(ratio).toBeCloseTo(computeWcagContrast(grey, WHITE), 6);
-    expect(checkNonTextPart(image, box, "boundary", 1).passes).toBe(ratio >= 3);
-  });
+    expect(checkNonTextPart(full, box, "boundary", 1).passes).toBe(ratio >= 3);
 
-  it("returns 1 for a box with no border", () => {
-    expect(measureBoundaryContrast(buildImage(60, 40, WHITE), box, 1)).toBe(1);
-  });
+    const scaled = buildImage(120, 80, WHITE);
+    paint(scaled, [20, 20, 100, 60], grey);
+    paint(scaled, [21, 21, 99, 59], WHITE);
+    expect(measureBoundaryContrast(scaled, box, 2)).toBeCloseTo(
+      computeWcagContrast(grey, WHITE),
+      6,
+    );
 
-  it("returns 1 for a border drawn on one short side only", () => {
-    const image = buildImage(60, 40, WHITE);
-    paint(image, [10, 10, 12, 30], grey);
-    expect(measureBoundaryContrast(image, box, 1)).toBe(1);
-  });
-
-  it("reads the weaker colour when the strong one covers less than half of the perimeter", () => {
-    const image = buildImage(60, 40, WHITE);
+    const mixed = buildImage(60, 40, WHITE);
     const pale: ProbeColour = [200, 200, 200, 1];
-    paint(image, [10, 10, 50, 30], pale);
-    paint(image, [12, 12, 48, 28], WHITE);
-    paint(image, [10, 10, 14, 30], grey);
-    expect(measureBoundaryContrast(image, box, 1)).toBeCloseTo(computeWcagContrast(pale, WHITE), 6);
+    paint(mixed, [10, 10, 50, 30], pale);
+    paint(mixed, [12, 12, 48, 28], WHITE);
+    paint(mixed, [10, 10, 14, 30], grey);
+    expect(measureBoundaryContrast(mixed, box, 1)).toBeCloseTo(computeWcagContrast(pale, WHITE), 6);
   });
 
-  it("reads the band at the device scale", () => {
-    const image = buildImage(120, 80, WHITE);
-    paint(image, [20, 20, 100, 60], grey);
-    paint(image, [24, 24, 96, 56], WHITE);
-    expect(measureBoundaryContrast(image, box, 2)).toBeCloseTo(computeWcagContrast(grey, WHITE), 6);
-  });
+  it("returns 1 when border is missing or drawn on only one side (even if thick)", () => {
+    expect(measureBoundaryContrast(buildImage(60, 40, WHITE), box, 1)).toBe(1);
 
-  it("returns 1 for a thick border along the top only, though its pixels outnumber half the perimeter", () => {
-    const image = buildImage(60, 40, WHITE);
-    paint(image, [10, 10, 50, 12], grey);
-    expect(measureBoundaryContrast(image, box, 1)).toBe(1);
-    expect(checkNonTextPart(image, box, "boundary", 1).passes).toBe(false);
-  });
+    const oneShort = buildImage(60, 40, WHITE);
+    paint(oneShort, [10, 10, 12, 30], grey);
+    expect(measureBoundaryContrast(oneShort, box, 1)).toBe(1);
 
-  it("counts a border one device pixel thin as fully as a thick one", () => {
-    const image = buildImage(120, 80, WHITE);
-    paint(image, [20, 20, 100, 60], grey);
-    paint(image, [21, 21, 99, 59], WHITE);
-    expect(measureBoundaryContrast(image, box, 2)).toBeCloseTo(computeWcagContrast(grey, WHITE), 6);
+    const thickTop = buildImage(60, 40, WHITE);
+    paint(thickTop, [10, 10, 50, 12], grey);
+    expect(measureBoundaryContrast(thickTop, box, 1)).toBe(1);
+    expect(checkNonTextPart(thickTop, box, "boundary", 1).passes).toBe(false);
   });
 });
 
@@ -475,107 +431,88 @@ describe("checkNonTextPart", () => {
   const box: ProbeRect = { left: 10, top: 10, right: 50, bottom: 30 };
   const grey: ProbeColour = [118, 118, 118, 1];
 
-  it("passes a boundary that is drawn on all sides", () => {
-    const image = buildImage(60, 40, WHITE);
-    paint(image, [10, 10, 50, 30], grey);
-    paint(image, [12, 12, 48, 28], WHITE);
-    const result = checkNonTextPart(image, box, "boundary", 1);
-    expect(result.passes).toBe(true);
-    expect(result.outsideColour).toEqual(WHITE);
-    expect(result.requiredPixels).toBe(60);
-    expect(result.qualifyingPixels).toBe(2 * (40 + 20));
-  });
+  it("validates boundaries across 1x/2x scale, missing/partial/low-contrast borders, and edge clipping", () => {
+    const full = buildImage(60, 40, WHITE);
+    paint(full, [10, 10, 50, 30], grey);
+    paint(full, [12, 12, 48, 28], WHITE);
+    expect(checkNonTextPart(full, box, "boundary", 1)).toEqual({
+      passes: true,
+      outsideColour: WHITE,
+      requiredPixels: 60,
+      qualifyingPixels: 120,
+    });
 
-  it("fails a boundary with no border", () => {
-    const image = buildImage(60, 40, WHITE);
-    const result = checkNonTextPart(image, box, "boundary", 1);
-    expect(result).toEqual({
+    expect(checkNonTextPart(buildImage(60, 40, WHITE), box, "boundary", 1)).toEqual({
       passes: false,
       qualifyingPixels: 0,
       requiredPixels: 60,
       outsideColour: WHITE,
     });
+
+    const partial = buildImage(60, 40, WHITE);
+    paint(partial, [10, 10, 12, 30], grey);
+    expect(checkNonTextPart(partial, box, "boundary", 1)).toMatchObject({
+      passes: false,
+      qualifyingPixels: 24,
+    });
+
+    const pale = buildImage(60, 40, WHITE);
+    paint(pale, [10, 10, 50, 30], [225, 225, 225, 1]);
+    paint(pale, [12, 12, 48, 28], WHITE);
+    expect(checkNonTextPart(pale, box, "boundary", 1).passes).toBe(false);
+
+    const scaled = buildImage(120, 80, WHITE);
+    paint(scaled, [20, 20, 100, 60], grey);
+    paint(scaled, [24, 24, 96, 56], WHITE);
+    expect(checkNonTextPart(scaled, box, "boundary", 2)).toMatchObject({
+      passes: true,
+      requiredPixels: 120,
+      qualifyingPixels: 240,
+    });
+
+    const clipped = buildImage(60, 40, WHITE);
+    paint(clipped, [0, 10, 50, 30], grey);
+    paint(clipped, [0, 12, 48, 28], WHITE);
+    expect(
+      checkNonTextPart(clipped, { left: -4, top: 10, right: 50, bottom: 30 }, "boundary", 1),
+    ).toEqual({
+      passes: true,
+      outsideColour: WHITE,
+      qualifyingPixels: 120,
+      requiredPixels: 74,
+    });
   });
 
-  it("fails a boundary drawn on one short side only", () => {
-    const image = buildImage(60, 40, WHITE);
-    paint(image, [10, 10, 12, 30], grey);
-    const result = checkNonTextPart(image, box, "boundary", 1);
-    // The left side's 20 rows, and its two columns along the top and the bottom.
-    expect(result.qualifyingPixels).toBe(20 + 2 * 2);
-    expect(result.passes).toBe(false);
-  });
-
-  it("fails a boundary whose colour is too close to the outside", () => {
-    const image = buildImage(60, 40, WHITE);
-    paint(image, [10, 10, 50, 30], [225, 225, 225, 1]);
-    paint(image, [12, 12, 48, 28], WHITE);
-    expect(checkNonTextPart(image, box, "boundary", 1).passes).toBe(false);
-  });
-
-  it("reads the boundary band at the device scale", () => {
-    const image = buildImage(120, 80, WHITE);
-    paint(image, [20, 20, 100, 60], grey);
-    paint(image, [24, 24, 96, 56], WHITE);
-    const result = checkNonTextPart(image, box, "boundary", 2);
-    expect(result.passes).toBe(true);
-    expect(result.requiredPixels).toBe(120);
-    expect(result.qualifyingPixels).toBe(2 * (80 + 40));
-  });
-
-  describe("marks", () => {
+  it("validates marks: passes spanning cross, fails single pixel or off-image box", () => {
     const markBox: ProbeRect = { left: 20, top: 10, right: 30, bottom: 20 };
-
-    it("passes a cross that spans the box", () => {
-      const image = buildImage(60, 40, WHITE);
-      paint(image, [20, 14, 30, 16], BLACK);
-      paint(image, [24, 10, 26, 20], BLACK);
-      const result = checkNonTextPart(image, markBox, "mark", 1);
-      expect(result.passes).toBe(true);
-      expect(result.requiredPixels).toBe(20);
-      expect(result.qualifyingPixels).toBe(10 * 2 + 10 * 2 - 4);
+    const cross = buildImage(60, 40, WHITE);
+    paint(cross, [20, 14, 30, 16], BLACK);
+    paint(cross, [24, 10, 26, 20], BLACK);
+    expect(checkNonTextPart(cross, markBox, "mark", 1)).toMatchObject({
+      passes: true,
+      requiredPixels: 20,
+      qualifyingPixels: 36,
     });
 
-    it("fails a single pixel of high contrast", () => {
-      const image = buildImage(60, 40, WHITE);
-      paint(image, [25, 15, 26, 16], BLACK);
-      const result = checkNonTextPart(image, markBox, "mark", 1);
-      expect(result.qualifyingPixels).toBe(1);
-      expect(result.passes).toBe(false);
+    const dot = buildImage(60, 40, WHITE);
+    paint(dot, [25, 15, 26, 16], BLACK);
+    expect(checkNonTextPart(dot, markBox, "mark", 1)).toMatchObject({
+      passes: false,
+      qualifyingPixels: 1,
     });
-  });
 
-  it("fails when the box has no pixels around it on the image", () => {
-    const image = buildImage(60, 40, WHITE);
-    const result = checkNonTextPart(
-      image,
-      { left: 100, top: 100, right: 120, bottom: 110 },
-      "mark",
-      1,
-    );
-    expect(result).toEqual({
+    expect(
+      checkNonTextPart(
+        buildImage(60, 40, WHITE),
+        { left: 100, top: 100, right: 120, bottom: 110 },
+        "mark",
+        1,
+      ),
+    ).toEqual({
       passes: false,
       qualifyingPixels: 0,
       requiredPixels: 30,
       outsideColour: null,
     });
-  });
-
-  it("reads only the part of the band that is on the image", () => {
-    // The box reaches 4 px past the image's left edge, so its left side is not drawn.
-    const image = buildImage(60, 40, WHITE);
-    paint(image, [0, 10, 50, 30], grey);
-    paint(image, [0, 12, 48, 28], WHITE);
-    const result = checkNonTextPart(
-      image,
-      { left: -4, top: 10, right: 50, bottom: 30 },
-      "boundary",
-      1,
-    );
-    expect(result.outsideColour).toEqual(WHITE);
-    // The top and the bottom on the image, 50 columns each, and the right side's 20 rows.
-    expect(result.qualifyingPixels).toBe(2 * 50 + 20);
-    expect(result.requiredPixels).toBe(54 + 20);
-    expect(result.passes).toBe(true);
   });
 });

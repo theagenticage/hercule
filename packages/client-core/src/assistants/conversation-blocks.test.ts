@@ -170,216 +170,195 @@ const build = (
 const describeBlocks = (blocks: readonly ConversationBlock[]) =>
   blocks.map((block) => (block.kind === "stamp" ? `stamp ${block.label}` : block.kind));
 
-describe("trimToRunningTurn", () => {
-  it("drops the rows before the newest turn.started", () => {
+describe("trimToRunningTurn and collectRunningTurnRows", () => {
+  it("trims rows to the newest turn.started and preserves identity when already trimmed or missing", () => {
     const older = [buildTurnStarted("t0"), ...buildAssistantText("t0", "a0", "old")];
     const ended = buildTurnCompleted("t0");
     const running = [buildTurnStarted("t1"), buildItemStarted("t1", "a1")];
 
     expect(trimToRunningTurn([...older, ended, ...running])).toEqual(running);
+    expect(trimToRunningTurn(running)).toBe(running);
+
+    const noStart = [buildItemStarted("t1", "a1"), buildText("t1", "a1", "hi")];
+    expect(trimToRunningTurn(noStart)).toBe(noStart);
   });
 
-  it("returns the rows themselves when they start with the newest turn.started", () => {
-    const rows = [buildTurnStarted("t1"), buildItemStarted("t1", "a1")];
-
-    expect(trimToRunningTurn(rows)).toBe(rows);
-  });
-
-  it("returns the rows themselves when they hold no turn.started", () => {
-    const rows = [buildItemStarted("t1", "a1"), buildText("t1", "a1", "hi")];
-
-    expect(trimToRunningTurn(rows)).toBe(rows);
-  });
-});
-
-describe("collectRunningTurnRows", () => {
-  it("keeps the rows from the newest turn.started on, oldest first", () => {
+  it("collects running turn rows oldest-first from newest-first pages, including turn end or missing start", () => {
     const older = [buildTurnStarted("t0"), ...buildAssistantText("t0", "a0", "old")];
     const running = [
       buildTurnStarted("t1"),
       buildItemStarted("t1", "a1"),
       buildText("t1", "a1", "hi"),
     ];
-    const newestFirst = [...older, ...running].reverse();
+    expect(collectRunningTurnRows([...older, ...running].reverse())).toEqual({
+      reachedTurnStart: true,
+      rows: running,
+    });
 
-    expect(collectRunningTurnRows(newestFirst)).toEqual({ reachedTurnStart: true, rows: running });
-  });
-
-  it("keeps a turn's end that sits above its start", () => {
-    const rows = [
+    const completed = [
       buildTurnStarted("t1"),
       ...buildAssistantText("t1", "a1", "hi"),
       buildTurnCompleted("t1"),
     ];
+    expect(collectRunningTurnRows([...completed].reverse())).toEqual({
+      reachedTurnStart: true,
+      rows: completed,
+    });
 
-    expect(collectRunningTurnRows([...rows].reverse())).toEqual({ reachedTurnStart: true, rows });
-  });
-
-  it("keeps every row read, oldest first, before a turn.started is reached", () => {
-    const rows = [buildItemStarted("t1", "a1"), buildText("t1", "a1", "hi")];
-
-    expect(collectRunningTurnRows([...rows].reverse())).toEqual({ reachedTurnStart: false, rows });
-  });
-
-  it("reaches no turn start in no rows", () => {
+    const partial = [buildItemStarted("t1", "a1"), buildText("t1", "a1", "hi")];
+    expect(collectRunningTurnRows([...partial].reverse())).toEqual({
+      reachedTurnStart: false,
+      rows: partial,
+    });
     expect(collectRunningTurnRows([])).toEqual({ reachedTurnStart: false, rows: [] });
   });
 });
 
 describe("decideOpenReply in turn-end mode", () => {
-  it("shows the text being written, with its id as the open item", () => {
-    const rows = [
-      buildTurnStarted("t1"),
-      buildItemStarted("t1", "a1"),
-      buildText("t1", "a1", "Look"),
-    ];
-
-    const reply = decide({ runningTurnRows: rows });
-
-    expect(reply).toMatchObject({
+  it("tracks streaming text, out-of-order start/delta, later items, tool pauses, and completion until stored", () => {
+    const streaming = decide({
+      runningTurnRows: [
+        buildTurnStarted("t1"),
+        buildItemStarted("t1", "a1"),
+        buildText("t1", "a1", "Look"),
+      ],
+    });
+    expect(streaming).toMatchObject({
       key: "open-reply",
       turnId: "t1",
       openItemId: "a1",
       pose: "working",
     });
-    expect(describeItems(reply?.items ?? [])).toEqual(["a1:Look"]);
-  });
+    expect(describeItems(streaming?.items ?? [])).toEqual(["a1:Look"]);
 
-  it("shows a text whose words came before its start", () => {
-    const rows = [
-      buildTurnStarted("t1"),
-      buildText("t1", "a1", "Look"),
-      buildItemStarted("t1", "a1"),
-    ];
+    expect(
+      describeItems(
+        decide({
+          runningTurnRows: [
+            buildTurnStarted("t1"),
+            buildText("t1", "a1", "Look"),
+            buildItemStarted("t1", "a1"),
+          ],
+        })?.items ?? [],
+      ),
+    ).toEqual(["a1:Look"]);
 
-    expect(describeItems(decide({ runningTurnRows: rows })?.items ?? [])).toEqual(["a1:Look"]);
-  });
+    const secondText = decide({
+      runningTurnRows: [
+        buildTurnStarted("t1"),
+        ...buildAssistantText("t1", "a1", "Let me look."),
+        buildItemStarted("t1", "tool1", "command_execution"),
+        buildItemCompleted("t1", "tool1", "completed", "command_execution"),
+        buildItemStarted("t1", "a2"),
+        buildText("t1", "a2", "Found"),
+      ],
+    });
+    expect(describeItems(secondText?.items ?? [])).toEqual(["a2:Found"]);
+    expect(secondText?.openItemId).toBe("a2");
 
-  it("puts the turn's second text in the first one's place", () => {
-    const rows = [
-      buildTurnStarted("t1"),
-      ...buildAssistantText("t1", "a1", "Let me look."),
-      buildItemStarted("t1", "tool1", "command_execution"),
-      buildItemCompleted("t1", "tool1", "completed", "command_execution"),
-      buildItemStarted("t1", "a2"),
-      buildText("t1", "a2", "Found"),
-    ];
+    const duringTool = decide({
+      runningTurnRows: [
+        buildTurnStarted("t1"),
+        ...buildAssistantText("t1", "a1", "Let me look."),
+        buildRunningTool("t1", "tool1"),
+      ],
+    });
+    expect(describeItems(duringTool?.items ?? [])).toEqual(["a1:Let me look."]);
+    expect(duringTool?.openItemId).toBeNull();
 
-    const reply = decide({ runningTurnRows: rows });
-
-    expect(describeItems(reply?.items ?? [])).toEqual(["a2:Found"]);
-    expect(reply?.openItemId).toBe("a2");
-  });
-
-  it("keeps the first text while a tool runs after it, with no open item", () => {
-    const rows = [
-      buildTurnStarted("t1"),
-      ...buildAssistantText("t1", "a1", "Let me look."),
-      buildRunningTool("t1", "tool1"),
-    ];
-
-    const reply = decide({ runningTurnRows: rows });
-
-    expect(describeItems(reply?.items ?? [])).toEqual(["a1:Let me look."]);
-    expect(reply?.openItemId).toBeNull();
-  });
-
-  it("keeps the last text after the turn ends, until its reply is stored", () => {
-    const rows = [
+    const endedRows = [
       buildTurnStarted("t1"),
       ...buildAssistantText("t1", "a1", "Done."),
       buildTurnCompleted("t1"),
     ];
-
-    const waiting = decide({ runningTurnRows: rows, session: IDLE });
+    const waiting = decide({ runningTurnRows: endedRows, session: IDLE });
     expect(describeItems(waiting?.items ?? [])).toEqual(["a1:Done."]);
     expect(waiting?.openItemId).toBeNull();
-
     expect(
-      decide({ runningTurnRows: rows, session: IDLE, messages: [buildReply("t1", "a1")] }),
+      decide({ runningTurnRows: endedRows, session: IDLE, messages: [buildReply("t1", "a1")] }),
     ).toBeNull();
   });
 
-  it("hides the stored text before the turn's end arrives, and shows the caret until it does", () => {
-    // A stored reply that holds one text does not end the turn: it may be a
-    // segment stored before the reply mode changed to turn-end, while the
-    // turn still runs. Only the turn's end row ends it.
-    const rows = [buildTurnStarted("t1"), ...buildAssistantText("t1", "a1", "Done.")];
-    const messages = [buildReply("t1", "a1")];
-
-    expect(decide({ runningTurnRows: rows, messages })).toMatchObject({
+  it("handles pre-stored segments, other-turn filtering, empty texts, and last-first-delta ordering", () => {
+    const singleStoredRows = [buildTurnStarted("t1"), ...buildAssistantText("t1", "a1", "Done.")];
+    const singleStoredMessages = [buildReply("t1", "a1")];
+    expect(
+      decide({ runningTurnRows: singleStoredRows, messages: singleStoredMessages }),
+    ).toMatchObject({
       turnId: "t1",
       items: [],
       openItemId: null,
     });
-    const ended = [...rows, buildTurnCompleted("t1")];
-    expect(decide({ runningTurnRows: ended, messages })).toBeNull();
-  });
+    expect(
+      decide({
+        runningTurnRows: [...singleStoredRows, buildTurnCompleted("t1")],
+        messages: singleStoredMessages,
+      }),
+    ).toBeNull();
 
-  it("shows the text being written after segments stored before the mode changed", () => {
-    const rows = [
-      buildTurnStarted("t1"),
-      ...buildAssistantText("t1", "a1", "First."),
-      ...buildAssistantText("t1", "a2", "Second."),
-      buildItemStarted("t1", "a3"),
-      buildText("t1", "a3", "Thi"),
-    ];
-    const messages = [buildReply("t1", "a1", "First."), buildReply("t1", "a2", "Second.")];
+    const afterSegments = decide({
+      runningTurnRows: [
+        buildTurnStarted("t1"),
+        ...buildAssistantText("t1", "a1", "First."),
+        ...buildAssistantText("t1", "a2", "Second."),
+        buildItemStarted("t1", "a3"),
+        buildText("t1", "a3", "Thi"),
+      ],
+      messages: [buildReply("t1", "a1", "First."), buildReply("t1", "a2", "Second.")],
+    });
+    expect(describeItems(afterSegments?.items ?? [])).toEqual(["a3:Thi"]);
+    expect(afterSegments?.openItemId).toBe("a3");
 
-    const reply = decide({ runningTurnRows: rows, messages });
+    expect(
+      describeItems(
+        decide({
+          runningTurnRows: [buildTurnStarted("t2"), ...buildAssistantText("t2", "a2", "Again.")],
+          messages: [buildReply("t1", "a2")],
+        })?.items ?? [],
+      ),
+    ).toEqual(["a2:Again."]);
 
-    expect(describeItems(reply?.items ?? [])).toEqual(["a3:Thi"]);
-    expect(reply?.openItemId).toBe("a3");
-  });
+    expect(
+      decide({
+        runningTurnRows: [
+          buildTurnStarted("t1"),
+          ...buildAssistantText("t1", "a1", ""),
+          buildTurnCompleted("t1"),
+        ],
+        session: IDLE,
+      }),
+    ).toBeNull();
 
-  it("ignores a stored reply of another turn", () => {
-    const rows = [buildTurnStarted("t2"), ...buildAssistantText("t2", "a2", "Again.")];
+    expect(
+      decide({
+        runningTurnRows: [
+          buildTurnStarted("t0"),
+          ...buildAssistantText("t0", "a0", "Old answer."),
+          buildTurnCompleted("t0"),
+          buildTurnStarted("t1"),
+        ],
+      })?.items,
+    ).toEqual([]);
 
-    const reply = decide({ runningTurnRows: rows, messages: [buildReply("t1", "a2")] });
-
-    expect(describeItems(reply?.items ?? [])).toEqual(["a2:Again."]);
-  });
-
-  it("shows nothing for a turn that ended with an empty last text", () => {
-    const rows = [
-      buildTurnStarted("t1"),
-      ...buildAssistantText("t1", "a1", ""),
-      buildTurnCompleted("t1"),
-    ];
-
-    expect(decide({ runningTurnRows: rows, session: IDLE })).toBeNull();
-  });
-
-  it("ignores the texts of the turn before the running one", () => {
-    const rows = [
-      buildTurnStarted("t0"),
-      ...buildAssistantText("t0", "a0", "Old answer."),
-      buildTurnCompleted("t0"),
-      buildTurnStarted("t1"),
-    ];
-
-    expect(decide({ runningTurnRows: rows })?.items).toEqual([]);
-  });
-
-  it("keeps the last text that holds text when a later text completes empty", () => {
-    const rows = [
+    const emptyTrailing = [
       buildTurnStarted("t1"),
       ...buildAssistantText("t1", "a1", "Answer."),
       buildItemStarted("t1", "a2"),
       buildItemCompleted("t1", "a2"),
     ];
-
-    expect(describeItems(decide({ runningTurnRows: rows })?.items ?? [])).toEqual(["a1:Answer."]);
-    const ended = [...rows, buildTurnCompleted("t1")];
-    expect(describeItems(decide({ runningTurnRows: ended, session: IDLE })?.items ?? [])).toEqual([
+    expect(describeItems(decide({ runningTurnRows: emptyTrailing })?.items ?? [])).toEqual([
       "a1:Answer.",
     ]);
-  });
+    expect(
+      describeItems(
+        decide({
+          runningTurnRows: [...emptyTrailing, buildTurnCompleted("t1")],
+          session: IDLE,
+        })?.items ?? [],
+      ),
+    ).toEqual(["a1:Answer."]);
 
-  it("shows the text whose first text row came last, as the controller stores it", () => {
-    // The controller holds a text's words until it completes, so a2's words
-    // land before a1's here, and a1's are the last the controller reads.
-    const rows = [
+    const interleaved = [
       buildTurnStarted("t1"),
       buildItemStarted("t1", "a1"),
       buildItemStarted("t1", "a2"),
@@ -389,161 +368,140 @@ describe("decideOpenReply in turn-end mode", () => {
       buildItemCompleted("t1", "a1"),
       buildTurnCompleted("t1"),
     ];
-
-    expect(describeItems(decide({ runningTurnRows: rows, session: IDLE })?.items ?? [])).toEqual([
-      "a1:First.",
-    ]);
-  });
-
-  it("skips text rows that name another turn", () => {
-    const rows = [
-      buildTurnStarted("t1"),
-      buildItemStarted("t1", "a1"),
-      buildText("t1", "a1", "Mine."),
-      buildText("t0", "a1", " Not mine."),
-    ];
-
-    expect(describeItems(decide({ runningTurnRows: rows })?.items ?? [])).toEqual(["a1:Mine."]);
-  });
-
-  it("shows every text that holds text after a failed turn, as the controller joins them", () => {
-    const rows = [
-      buildTurnStarted("t1"),
-      ...buildAssistantText("t1", "a1", "First."),
-      ...buildAssistantText("t1", "a2", ""),
-      buildItemStarted("t1", "a3"),
-      buildText("t1", "a3", "Half"),
-      buildTurnCompleted("t1", "failed"),
-    ];
-
-    const reply = decide({ runningTurnRows: rows, session: IDLE });
-
-    expect(describeItems(reply?.items ?? [])).toEqual(["a1:First.", "a3:Half"]);
-    expect(reply?.openItemId).toBeNull();
-  });
-
-  it("shows nothing once the joined reply of a stopped turn is stored", () => {
-    const rows = [
-      buildTurnStarted("t1"),
-      ...buildAssistantText("t1", "a1", "First."),
-      buildItemStarted("t1", "a2"),
-      buildText("t1", "a2", "Half"),
-      buildTurnCompleted("t1", "interrupted"),
-    ];
-    const messages = [buildReply("t1", null, "First.\n\nHalf")];
-
-    expect(decide({ runningTurnRows: rows, messages })).toBeNull();
-    expect(decide({ runningTurnRows: rows, messages, session: IDLE })).toBeNull();
-  });
-
-  it("hides a segment stored before the mode changed, and the rest once the stopped turn's joined reply is stored", () => {
-    // a1 was stored as a segment; the mode then changed to turn-end, and the
-    // turn was stopped while a2 was written. The controller joins only a2.
-    const rows = [
-      buildTurnStarted("t1"),
-      ...buildAssistantText("t1", "a1", "First."),
-      buildItemStarted("t1", "a2"),
-      buildText("t1", "a2", "Half"),
-      buildTurnCompleted("t1", "interrupted"),
-    ];
-    const segment = buildReply("t1", "a1", "First.");
-
-    const beforeJoined = decide({ runningTurnRows: rows, messages: [segment], session: IDLE });
-    expect(describeItems(beforeJoined?.items ?? [])).toEqual(["a2:Half"]);
-
-    const joined = buildReply("t1", null, "Half");
     expect(
-      decide({ runningTurnRows: rows, messages: [segment, joined], session: IDLE }),
-    ).toBeNull();
+      describeItems(decide({ runningTurnRows: interleaved, session: IDLE })?.items ?? []),
+    ).toEqual(["a1:First."]);
+
+    expect(
+      describeItems(
+        decide({
+          runningTurnRows: [
+            buildTurnStarted("t1"),
+            buildItemStarted("t1", "a1"),
+            buildText("t1", "a1", "Mine."),
+            buildText("t0", "a1", " Not mine."),
+          ],
+        })?.items ?? [],
+      ),
+    ).toEqual(["a1:Mine."]);
   });
 
-  it("shows nothing for a stopped turn whose every text was stored before the mode changed", () => {
-    // The controller stores no joined reply then, because no text is left.
-    const rows = [
+  it("handles failed, interrupted, joined-reply, and session exit/restart edge cases", () => {
+    const failed = decide({
+      runningTurnRows: [
+        buildTurnStarted("t1"),
+        ...buildAssistantText("t1", "a1", "First."),
+        ...buildAssistantText("t1", "a2", ""),
+        buildItemStarted("t1", "a3"),
+        buildText("t1", "a3", "Half"),
+        buildTurnCompleted("t1", "failed"),
+      ],
+      session: IDLE,
+    });
+    expect(describeItems(failed?.items ?? [])).toEqual(["a1:First.", "a3:Half"]);
+    expect(failed?.openItemId).toBeNull();
+
+    const interruptedRows = [
       buildTurnStarted("t1"),
       ...buildAssistantText("t1", "a1", "First."),
+      buildItemStarted("t1", "a2"),
+      buildText("t1", "a2", "Half"),
       buildTurnCompleted("t1", "interrupted"),
     ];
+    const joinedMessages = [buildReply("t1", null, "First.\n\nHalf")];
+    expect(decide({ runningTurnRows: interruptedRows, messages: joinedMessages })).toBeNull();
+    expect(
+      decide({ runningTurnRows: interruptedRows, messages: joinedMessages, session: IDLE }),
+    ).toBeNull();
+
+    const segment = buildReply("t1", "a1", "First.");
+    expect(
+      describeItems(
+        decide({ runningTurnRows: interruptedRows, messages: [segment], session: IDLE })?.items ??
+          [],
+      ),
+    ).toEqual(["a2:Half"]);
+    expect(
+      decide({
+        runningTurnRows: interruptedRows,
+        messages: [segment, buildReply("t1", null, "Half")],
+        session: IDLE,
+      }),
+    ).toBeNull();
 
     expect(
       decide({
-        runningTurnRows: rows,
+        runningTurnRows: [
+          buildTurnStarted("t1"),
+          ...buildAssistantText("t1", "a1", "First."),
+          buildTurnCompleted("t1", "interrupted"),
+        ],
         messages: [buildReply("t1", "a1", "First.")],
         session: IDLE,
       }),
     ).toBeNull();
-  });
-
-  it("ends the turn at its joined reply, even before the turn's end arrives", () => {
-    const rows = [
-      buildTurnStarted("t1"),
-      buildItemStarted("t1", "a1"),
-      buildText("t1", "a1", "Half"),
-    ];
 
     expect(
-      decide({ runningTurnRows: rows, messages: [buildReply("t1", null, "Half")] }),
+      decide({
+        runningTurnRows: [
+          buildTurnStarted("t1"),
+          buildItemStarted("t1", "a1"),
+          buildText("t1", "a1", "Half"),
+        ],
+        messages: [buildReply("t1", null, "Half")],
+      }),
     ).toBeNull();
-  });
 
-  it("shows nothing under the notice when the session exited mid-turn", () => {
-    const rows = [
+    const exitedRows = [
       buildTurnStarted("t1"),
       buildItemStarted("t1", "a1"),
       buildText("t1", "a1", "Half"),
       buildSessionExited(),
     ];
+    expect(decide({ runningTurnRows: exitedRows })).toBeNull();
+    expect(decide({ runningTurnRows: exitedRows, session: IDLE })).toBeNull();
 
-    expect(decide({ runningTurnRows: rows })).toBeNull();
-    expect(decide({ runningTurnRows: rows, session: IDLE })).toBeNull();
-  });
-
-  it("shows nothing when the session started again mid-turn", () => {
-    const rows = [
-      buildTurnStarted("t1"),
-      ...buildAssistantText("t1", "a1", "Lost."),
-      buildSessionStarted(),
-    ];
-
-    expect(decide({ runningTurnRows: rows })).toBeNull();
+    expect(
+      decide({
+        runningTurnRows: [
+          buildTurnStarted("t1"),
+          ...buildAssistantText("t1", "a1", "Lost."),
+          buildSessionStarted(),
+        ],
+      }),
+    ).toBeNull();
   });
 });
 
 describe("decideOpenReply in segments mode", () => {
   const segments = { reply: "segments" } as const;
 
-  it("shows the texts after the ones already stored", () => {
-    const rows = [
+  it("shows unstored segments in order, hides stored/preceding/paginated segments, and keeps caret while running", () => {
+    const twoCompleted = [
       buildTurnStarted("t1"),
       ...buildAssistantText("t1", "a1", "First."),
       ...buildAssistantText("t1", "a2", "Second."),
     ];
+    expect(
+      describeItems(
+        decide({ ...segments, runningTurnRows: twoCompleted, messages: [buildReply("t1", "a1")] })
+          ?.items ?? [],
+      ),
+    ).toEqual(["a2:Second."]);
 
-    const reply = decide({
+    const streaming = decide({
       ...segments,
-      runningTurnRows: rows,
-      messages: [buildReply("t1", "a1")],
+      runningTurnRows: [
+        buildTurnStarted("t1"),
+        ...buildAssistantText("t1", "a1", "First."),
+        buildItemStarted("t1", "a2"),
+        buildText("t1", "a2", "Sec"),
+      ],
     });
+    expect(describeItems(streaming?.items ?? [])).toEqual(["a1:First.", "a2:Sec"]);
+    expect(streaming?.openItemId).toBe("a2");
 
-    expect(describeItems(reply?.items ?? [])).toEqual(["a2:Second."]);
-  });
-
-  it("shows every text not stored yet, the one being written last", () => {
-    const rows = [
-      buildTurnStarted("t1"),
-      ...buildAssistantText("t1", "a1", "First."),
-      buildItemStarted("t1", "a2"),
-      buildText("t1", "a2", "Sec"),
-    ];
-
-    const reply = decide({ ...segments, runningTurnRows: rows });
-
-    expect(describeItems(reply?.items ?? [])).toEqual(["a1:First.", "a2:Sec"]);
-    expect(reply?.openItemId).toBe("a2");
-  });
-
-  it("hides the texts that completed before a stored one, as the controller stored them first", () => {
-    const rows = [
+    const completionOrder = [
       buildTurnStarted("t1"),
       buildItemStarted("t1", "a1"),
       buildText("t1", "a1", "First."),
@@ -552,160 +510,127 @@ describe("decideOpenReply in segments mode", () => {
       buildItemCompleted("t1", "a2"),
       buildItemCompleted("t1", "a1"),
     ];
+    expect(
+      describeItems(
+        decide({
+          ...segments,
+          runningTurnRows: completionOrder,
+          messages: [buildReply("t1", "a2")],
+        })?.items ?? [],
+      ),
+    ).toEqual(["a1:First."]);
+    expect(
+      decide({ ...segments, runningTurnRows: completionOrder, messages: [buildReply("t1", "a1")] }),
+    ).toMatchObject({ items: [] });
 
-    const first = decide({
-      ...segments,
-      runningTurnRows: rows,
-      messages: [buildReply("t1", "a2")],
-    });
-    expect(describeItems(first?.items ?? [])).toEqual(["a1:First."]);
-
-    // a1 completed after a2, so a stored a1 means a2 was stored before it.
-    const both = decide({ ...segments, runningTurnRows: rows, messages: [buildReply("t1", "a1")] });
-    expect(both).toMatchObject({ items: [] });
-  });
-
-  it("shows no text of a turn whose first replies are on a page not read yet", () => {
-    // The newest page holds 50 messages: the replies for a2 to a51. The reply
-    // for a1 is on the page before it.
     const texts = Array.from({ length: 51 }, (_, index) => `a${String(index + 1)}`);
-    const rows = [
+    const pagedRows = [
       buildTurnStarted("t1"),
       ...texts.flatMap((itemId) => buildAssistantText("t1", itemId, `Text ${itemId}.`)),
     ];
-    const messages = texts.slice(1).map((itemId) => buildReply("t1", itemId, `Text ${itemId}.`));
-
-    expect(decide({ ...segments, runningTurnRows: rows, messages })).toMatchObject({ items: [] });
-    const ended = [...rows, buildTurnCompleted("t1")];
-    expect(decide({ ...segments, runningTurnRows: ended, messages, session: IDLE })).toBeNull();
-  });
-
-  it("never shows a text the controller will not store", () => {
-    const rows = [
-      buildTurnStarted("t1"),
-      buildItemStarted("t1", "a1"),
-      buildText("t1", "a1", "Half"),
-      buildItemCompleted("t1", "a1", "failed"),
-      ...buildAssistantText("t1", "a2", ""),
-      ...buildAssistantText("t1", "a3", "Third."),
-    ];
-
-    const reply = decide({ ...segments, runningTurnRows: rows });
-
-    expect(describeItems(reply?.items ?? [])).toEqual(["a3:Third."]);
-  });
-
-  it("drops a text the turn's end cut off, which is never stored", () => {
-    const rows = [
-      buildTurnStarted("t1"),
-      ...buildAssistantText("t1", "a1", "First."),
-      buildItemStarted("t1", "a2"),
-      buildText("t1", "a2", "Cut"),
-      buildTurnCompleted("t1", "interrupted"),
-    ];
+    const pagedMessages = texts
+      .slice(1)
+      .map((itemId) => buildReply("t1", itemId, `Text ${itemId}.`));
+    expect(
+      decide({ ...segments, runningTurnRows: pagedRows, messages: pagedMessages }),
+    ).toMatchObject({ items: [] });
+    expect(
+      decide({
+        ...segments,
+        runningTurnRows: [...pagedRows, buildTurnCompleted("t1")],
+        messages: pagedMessages,
+        session: IDLE,
+      }),
+    ).toBeNull();
 
     expect(
       decide({
         ...segments,
-        runningTurnRows: rows,
+        runningTurnRows: [
+          buildTurnStarted("t1"),
+          ...buildAssistantText("t1", "a1", "First."),
+          buildRunningTool("t1", "tool1"),
+        ],
+        messages: [buildReply("t1", "a1")],
+      }),
+    ).toMatchObject({ key: "open-reply", items: [], openItemId: null });
+  });
+
+  it("drops failed, empty, cut-off, pre-start, orphan, and mid-text exited segments", () => {
+    expect(
+      describeItems(
+        decide({
+          ...segments,
+          runningTurnRows: [
+            buildTurnStarted("t1"),
+            buildItemStarted("t1", "a1"),
+            buildText("t1", "a1", "Half"),
+            buildItemCompleted("t1", "a1", "failed"),
+            ...buildAssistantText("t1", "a2", ""),
+            ...buildAssistantText("t1", "a3", "Third."),
+          ],
+        })?.items ?? [],
+      ),
+    ).toEqual(["a3:Third."]);
+
+    expect(
+      decide({
+        ...segments,
+        runningTurnRows: [
+          buildTurnStarted("t1"),
+          ...buildAssistantText("t1", "a1", "First."),
+          buildItemStarted("t1", "a2"),
+          buildText("t1", "a2", "Cut"),
+          buildTurnCompleted("t1", "interrupted"),
+        ],
         session: IDLE,
         messages: [buildReply("t1", "a1")],
       }),
     ).toBeNull();
-  });
-
-  it("skips text rows before the text's start, as the controller does", () => {
-    const rows = [
-      buildTurnStarted("t1"),
-      buildText("t1", "a1", "Early "),
-      buildItemStarted("t1", "a1"),
-      buildText("t1", "a1", "Late."),
-      buildItemCompleted("t1", "a1"),
-    ];
-
-    expect(describeItems(decide({ ...segments, runningTurnRows: rows })?.items ?? [])).toEqual([
-      "a1:Late.",
-    ]);
-  });
-
-  it("never shows a text with no start, which the controller never stores", () => {
-    const rows = [
-      buildTurnStarted("t1"),
-      buildText("t1", "a1", "Orphan."),
-      buildItemCompleted("t1", "a1"),
-    ];
-
-    expect(decide({ ...segments, runningTurnRows: rows })).toMatchObject({ items: [] });
-  });
-
-  it("shows nothing under the notice when the session exited mid-text", () => {
-    const rows = [
-      buildTurnStarted("t1"),
-      ...buildAssistantText("t1", "a1", "Stored."),
-      buildItemStarted("t1", "a2"),
-      buildText("t1", "a2", "Half"),
-      buildSessionExited(),
-    ];
 
     expect(
-      decide({ ...segments, runningTurnRows: rows, messages: [buildReply("t1", "a1", "Stored.")] }),
+      describeItems(
+        decide({
+          ...segments,
+          runningTurnRows: [
+            buildTurnStarted("t1"),
+            buildText("t1", "a1", "Early "),
+            buildItemStarted("t1", "a1"),
+            buildText("t1", "a1", "Late."),
+            buildItemCompleted("t1", "a1"),
+          ],
+        })?.items ?? [],
+      ),
+    ).toEqual(["a1:Late."]);
+
+    expect(
+      decide({
+        ...segments,
+        runningTurnRows: [
+          buildTurnStarted("t1"),
+          buildText("t1", "a1", "Orphan."),
+          buildItemCompleted("t1", "a1"),
+        ],
+      }),
+    ).toMatchObject({ items: [] });
+
+    expect(
+      decide({
+        ...segments,
+        runningTurnRows: [
+          buildTurnStarted("t1"),
+          ...buildAssistantText("t1", "a1", "Stored."),
+          buildItemStarted("t1", "a2"),
+          buildText("t1", "a2", "Half"),
+          buildSessionExited(),
+        ],
+        messages: [buildReply("t1", "a1", "Stored.")],
+      }),
     ).toBeNull();
   });
-
-  it("shows the caret alone once every text is stored and the turn still runs", () => {
-    const rows = [
-      buildTurnStarted("t1"),
-      ...buildAssistantText("t1", "a1", "First."),
-      buildRunningTool("t1", "tool1"),
-    ];
-
-    const reply = decide({
-      ...segments,
-      runningTurnRows: rows,
-      messages: [buildReply("t1", "a1")],
-    });
-
-    expect(reply).toMatchObject({ key: "open-reply", items: [], openItemId: null });
-  });
 });
 
-describe("decideOpenReply with no text to show", () => {
-  it("shows the caret alone while the session is busy and the turn has no text yet", () => {
-    const rows = [buildTurnStarted("t1"), buildRunningTool("t1", "tool1")];
-
-    expect(decide({ runningTurnRows: rows })).toEqual({
-      kind: "open-reply",
-      key: "open-reply",
-      turnId: "t1",
-      items: [],
-      openItemId: null,
-      pose: "working",
-    });
-  });
-
-  it("shows the caret alone, in the pose given, while a Request is open", () => {
-    const rows = [buildTurnStarted("t1"), buildRunningTool("t1", "tool1")];
-
-    expect(decide({ runningTurnRows: rows, pose: "waiting" })?.pose).toBe("waiting");
-  });
-
-  it("shows the caret alone before the running turn's first row arrives", () => {
-    expect(decide()).toMatchObject({ key: "open-reply", turnId: null, items: [] });
-  });
-
-  it("shows nothing when the session is not busy and nothing is left to show", () => {
-    expect(decide({ session: IDLE })).toBeNull();
-    expect(decide({ session: null })).toBeNull();
-  });
-
-  it("shows nothing for a turn that ended with no text, while the session still reads busy", () => {
-    const rows = [buildTurnStarted("t1"), buildTurnCompleted("t1")];
-
-    expect(decide({ runningTurnRows: rows })).toBeNull();
-  });
-});
-
-describe("decideOpenReply after the owner sends the next message", () => {
+describe("decideOpenReply caret states and next owner messages", () => {
   const LATER = "2026-10-07T09:10:00.000Z";
   const NEXT_TURN_CARET = {
     kind: "open-reply",
@@ -716,120 +641,116 @@ describe("decideOpenReply after the owner sends the next message", () => {
     pose: "working",
   };
 
-  it("shows the caret alone for the next turn once the last turn completed (turn-end)", () => {
-    const rows = [
-      buildTurnStarted("t1"),
-      ...buildAssistantText("t1", "a1", "Done."),
-      buildTurnCompleted("t1"),
-    ];
-    const messages = [
-      buildMessage("owner"),
-      buildReply("t1", "a1", "Done."),
-      buildMessage("owner", { createdAt: LATER }),
-    ];
-
-    expect(decide({ runningTurnRows: rows, messages })).toEqual(NEXT_TURN_CARET);
-  });
-
-  it("shows the caret alone when the joined reply ended the turn before its end row", () => {
-    const rows = [
-      buildTurnStarted("t1"),
-      buildItemStarted("t1", "a1"),
-      buildText("t1", "a1", "Half"),
-    ];
-    const messages = [buildMessage("owner"), buildReply("t1", null, "Half"), buildMessage("owner")];
-
-    expect(decide({ runningTurnRows: rows, messages })).toEqual(NEXT_TURN_CARET);
-  });
-
-  it("shows the running turn's caret when a single-text reply arrived before the end row", () => {
-    // The stored reply does not end the turn, so the caret still stands for
-    // it until the turn's end row arrives.
-    const rows = [buildTurnStarted("t1"), ...buildAssistantText("t1", "a1", "Done.")];
-    const messages = [
-      buildMessage("owner"),
-      buildReply("t1", "a1", "Done."),
-      buildMessage("owner"),
-    ];
-
-    expect(decide({ runningTurnRows: rows, messages })).toEqual({
-      ...NEXT_TURN_CARET,
+  it("shows caret for busy sessions without text, preserves pose, and returns null when idle or ended empty", () => {
+    const toolRows = [buildTurnStarted("t1"), buildRunningTool("t1", "tool1")];
+    expect(decide({ runningTurnRows: toolRows })).toEqual({
+      kind: "open-reply",
+      key: "open-reply",
       turnId: "t1",
+      items: [],
+      openItemId: null,
+      pose: "working",
     });
+    expect(decide({ runningTurnRows: toolRows, pose: "waiting" })?.pose).toBe("waiting");
+    expect(decide()).toMatchObject({ key: "open-reply", turnId: null, items: [] });
+    expect(decide({ session: IDLE })).toBeNull();
+    expect(decide({ session: null })).toBeNull();
+    expect(
+      decide({ runningTurnRows: [buildTurnStarted("t1"), buildTurnCompleted("t1")] }),
+    ).toBeNull();
   });
 
-  it("shows the caret alone for the next turn once the last turn completed (segments)", () => {
-    const rows = [
+  it("transitions to next-turn caret after owner sends next message, and stays null when stale or idle", () => {
+    const completedRows = [
       buildTurnStarted("t1"),
       ...buildAssistantText("t1", "a1", "Done."),
       buildTurnCompleted("t1"),
     ];
-    const messages = [buildReply("t1", "a1", "Done."), buildMessage("owner", { createdAt: LATER })];
+    expect(
+      decide({
+        runningTurnRows: completedRows,
+        messages: [
+          buildMessage("owner"),
+          buildReply("t1", "a1", "Done."),
+          buildMessage("owner", { createdAt: LATER }),
+        ],
+      }),
+    ).toEqual(NEXT_TURN_CARET);
 
-    expect(decide({ reply: "segments", runningTurnRows: rows, messages })).toEqual(NEXT_TURN_CARET);
-  });
+    expect(
+      decide({
+        runningTurnRows: [
+          buildTurnStarted("t1"),
+          buildItemStarted("t1", "a1"),
+          buildText("t1", "a1", "Half"),
+        ],
+        messages: [buildMessage("owner"), buildReply("t1", null, "Half"), buildMessage("owner")],
+      }),
+    ).toEqual(NEXT_TURN_CARET);
 
-  it("shows the caret for the next turn rather than the ended turn's text not stored yet", () => {
-    const rows = [
-      buildTurnStarted("t1"),
-      ...buildAssistantText("t1", "a1", "Done."),
-      buildTurnCompleted("t1"),
-    ];
-    const messages = [buildMessage("owner", { createdAt: LATER })];
+    expect(
+      decide({
+        runningTurnRows: [buildTurnStarted("t1"), ...buildAssistantText("t1", "a1", "Done.")],
+        messages: [buildMessage("owner"), buildReply("t1", "a1", "Done."), buildMessage("owner")],
+      }),
+    ).toEqual({ ...NEXT_TURN_CARET, turnId: "t1" });
 
-    expect(decide({ reply: "segments", runningTurnRows: rows, messages })).toEqual(NEXT_TURN_CARET);
-  });
+    expect(
+      decide({
+        reply: "segments",
+        runningTurnRows: completedRows,
+        messages: [buildReply("t1", "a1", "Done."), buildMessage("owner", { createdAt: LATER })],
+      }),
+    ).toEqual(NEXT_TURN_CARET);
 
-  it("shows nothing for an owner message sent before the turn ended, while busy reads stale", () => {
-    const rows = [
-      buildTurnStarted("t1"),
-      ...buildAssistantText("t1", "a1", "Done."),
-      buildTurnCompleted("t1"),
-    ];
-    const messages = [buildMessage("owner"), buildReply("t1", "a1", "Done.")];
+    expect(
+      decide({
+        reply: "segments",
+        runningTurnRows: completedRows,
+        messages: [buildMessage("owner", { createdAt: LATER })],
+      }),
+    ).toEqual(NEXT_TURN_CARET);
 
-    expect(decide({ runningTurnRows: rows, messages })).toBeNull();
-    expect(decide({ reply: "segments", runningTurnRows: rows, messages })).toBeNull();
-  });
+    const staleMessages = [buildMessage("owner"), buildReply("t1", "a1", "Done.")];
+    expect(decide({ runningTurnRows: completedRows, messages: staleMessages })).toBeNull();
+    expect(
+      decide({ reply: "segments", runningTurnRows: completedRows, messages: staleMessages }),
+    ).toBeNull();
 
-  it("shows nothing for an owner message after the end while the session is not busy", () => {
-    const rows = [buildTurnStarted("t1"), buildTurnCompleted("t1")];
-    const messages = [buildMessage("owner", { createdAt: LATER })];
-
-    expect(decide({ runningTurnRows: rows, messages, session: IDLE })).toBeNull();
+    expect(
+      decide({
+        runningTurnRows: [buildTurnStarted("t1"), buildTurnCompleted("t1")],
+        messages: [buildMessage("owner", { createdAt: LATER })],
+        session: IDLE,
+      }),
+    ).toBeNull();
   });
 });
 
-describe("buildConversationBlocks", () => {
-  it("returns no blocks for an empty Conversation", () => {
+describe("buildConversationBlocks, describeOpenReply, and hasMessageAfter", () => {
+  it("lays out stored messages, day stamps across years/timezones, open reply placement, and interrupted notices", () => {
     expect(build()).toEqual([]);
-  });
 
-  it("returns a block per stored message, by its sender, with its time", () => {
     const owner = buildMessage("owner");
     const reply = buildReply("t1", "a1");
     const notice = buildMessage("notice", { createdAt: "2026-10-07T09:05:00.000Z" });
-
     expect(build({ messages: [owner, reply, notice] })).toEqual([
       { kind: "stamp", key: "stamp:Today", label: "Today" },
       { kind: "owner", key: `message:${owner.id}`, message: owner, time: "09:00" },
       { kind: "reply", key: `message:${reply.id}`, message: reply, time: "09:00" },
       { kind: "notice", key: `message:${notice.id}`, message: notice, time: "09:05" },
     ]);
-  });
 
-  it("puts a day stamp above the first message of each day, across years", () => {
-    const messages = [
-      buildMessage("owner", { createdAt: "2025-12-31T09:00:00.000Z" }),
-      buildMessage("owner", { createdAt: "2026-09-04T09:00:00.000Z" }),
-      buildMessage("assistant", { createdAt: "2026-09-04T09:01:00.000Z" }),
-      buildMessage("owner", { createdAt: "2026-10-06T23:00:00.000Z" }),
-      buildMessage("owner", { createdAt: "2026-10-07T00:10:00.000Z" }),
-    ];
-
-    const blocks = build({ messages });
-
-    expect(describeBlocks(blocks)).toEqual([
+    const multiDay = build({
+      messages: [
+        buildMessage("owner", { createdAt: "2025-12-31T09:00:00.000Z" }),
+        buildMessage("owner", { createdAt: "2026-09-04T09:00:00.000Z" }),
+        buildMessage("assistant", { createdAt: "2026-09-04T09:01:00.000Z" }),
+        buildMessage("owner", { createdAt: "2026-10-06T23:00:00.000Z" }),
+        buildMessage("owner", { createdAt: "2026-10-07T00:10:00.000Z" }),
+      ],
+    });
+    expect(describeBlocks(multiDay)).toEqual([
       "stamp 31 Dec 2025",
       "owner",
       "stamp 4 Sep",
@@ -840,119 +761,93 @@ describe("buildConversationBlocks", () => {
       "stamp Today",
       "owner",
     ]);
-    expect(blocks.map((block) => (block.kind === "owner" ? block.time : null))).toContain(
+    expect(multiDay.map((block) => (block.kind === "owner" ? block.time : null))).toContain(
       "31 Dec 09:00",
     );
-  });
 
-  it("reads the days in the given time zone", () => {
-    // 23:00 UTC on the 6th is already the 7th in Amsterdam.
-    const messages = [buildMessage("owner", { createdAt: "2026-10-06T23:00:00.000Z" })];
+    expect(
+      describeBlocks(
+        build({
+          messages: [buildMessage("owner", { createdAt: "2026-10-06T23:00:00.000Z" })],
+          timezone: "Europe/Amsterdam",
+        }),
+      ),
+    ).toEqual(["stamp Today", "owner"]);
 
-    expect(describeBlocks(build({ messages, timezone: "Europe/Amsterdam" }))).toEqual([
-      "stamp Today",
-      "owner",
-    ]);
-  });
+    expect(
+      describeBlocks(
+        build({
+          messages: [buildMessage("owner"), buildMessage("owner")],
+          runningTurnRows: [
+            buildTurnStarted("t1"),
+            buildItemStarted("t1", "a1"),
+            buildText("t1", "a1", "Lo"),
+          ],
+          session: BUSY,
+          pose: "working",
+        }),
+      ),
+    ).toEqual(["stamp Today", "owner", "owner", "open-reply"]);
 
-  it("puts the open reply last, after a message the owner steered in", () => {
-    const rows = [
-      buildTurnStarted("t1"),
-      buildItemStarted("t1", "a1"),
-      buildText("t1", "a1", "Lo"),
-    ];
-    const messages = [buildMessage("owner"), buildMessage("owner")];
+    expect(
+      describeBlocks(
+        build({
+          messages: [buildMessage("owner", { createdAt: "2026-10-06T09:00:00.000Z" })],
+          session: BUSY,
+        }),
+      ),
+    ).toEqual(["stamp Yesterday", "owner", "stamp Today", "open-reply"]);
 
-    const blocks = build({ messages, runningTurnRows: rows, session: BUSY, pose: "working" });
-
-    expect(describeBlocks(blocks)).toEqual(["stamp Today", "owner", "owner", "open-reply"]);
-  });
-
-  it("puts a Today stamp above the open reply when no message was stored today", () => {
-    const messages = [buildMessage("owner", { createdAt: "2026-10-06T09:00:00.000Z" })];
-
-    const blocks = build({ messages, session: BUSY });
-
-    expect(describeBlocks(blocks)).toEqual([
-      "stamp Yesterday",
-      "owner",
-      "stamp Today",
-      "open-reply",
-    ]);
-  });
-
-  it("keeps a day stamp's key when earlier messages of its day are added", () => {
     const later = buildMessage("owner", { createdAt: "2026-10-07T09:30:00.000Z" });
     const earlier = buildMessage("owner", { createdAt: "2026-10-07T08:00:00.000Z" });
-
     expect(build({ messages: [later] })[0]?.key).toBe("stamp:Today");
     expect(build({ messages: [earlier, later] })[0]?.key).toBe("stamp:Today");
+
+    expect(
+      describeBlocks(
+        build({
+          messages: [
+            buildMessage("owner"),
+            buildReply("t1", null, "Half an ans"),
+            buildMessage("notice", {
+              turnId: null,
+              text: "Ada was interrupted: its turn was stopped",
+            }),
+          ],
+          runningTurnRows: [
+            buildTurnStarted("t1"),
+            buildItemStarted("t1", "a1"),
+            buildText("t1", "a1", "Half an ans"),
+            buildTurnCompleted("t1", "interrupted"),
+          ],
+        }),
+      ),
+    ).toEqual(["stamp Today", "owner", "reply", "notice"]);
   });
 
-  it("shows the stored partial reply and the notice after an interrupted turn, and no open reply", () => {
-    const rows = [
-      buildTurnStarted("t1"),
-      buildItemStarted("t1", "a1"),
-      buildText("t1", "a1", "Half an ans"),
-      buildTurnCompleted("t1", "interrupted"),
-    ];
-    const messages = [
-      buildMessage("owner"),
-      buildReply("t1", null, "Half an ans"),
-      buildMessage("notice", { turnId: null, text: "Ada was interrupted: its turn was stopped" }),
-    ];
-
-    expect(describeBlocks(build({ messages, runningTurnRows: rows }))).toEqual([
-      "stamp Today",
-      "owner",
-      "reply",
-      "notice",
-    ]);
-  });
-});
-
-describe("describeOpenReply", () => {
-  const OPEN: OpenReplyBlock = {
-    kind: "open-reply",
-    key: "open-reply",
-    turnId: "t1",
-    items: [{ itemId: "i1", rowText: "Hello" }],
-    openItemId: "i1",
-    pose: "working",
-  };
-
-  it("says the assistant is answering while it writes", () => {
+  it("describes open reply status and detects messages after a notice", () => {
+    const OPEN: OpenReplyBlock = {
+      kind: "open-reply",
+      key: "open-reply",
+      turnId: "t1",
+      items: [{ itemId: "i1", rowText: "Hello" }],
+      openItemId: "i1",
+      pose: "working",
+    };
     expect(describeOpenReply(OPEN)).toBe("answering…");
-  });
-
-  it("says the assistant is thinking while only the caret shows", () => {
     expect(describeOpenReply({ ...OPEN, items: [], openItemId: null })).toBe("thinking…");
-  });
-
-  it("names the pose while the assistant does not work", () => {
     expect(describeOpenReply({ ...OPEN, pose: "waiting" })).toBe("waiting on you");
-  });
-});
 
-describe("hasMessageAfter", () => {
-  const blocks = [
-    { kind: "stamp" },
-    { kind: "notice" },
-    { kind: "stamp" },
-    { kind: "reply" },
-    { kind: "notice" },
-    { kind: "stamp" },
-  ];
-
-  it("finds a message after a notice that a later message follows, past a day stamp", () => {
+    const blocks = [
+      { kind: "stamp" },
+      { kind: "notice" },
+      { kind: "stamp" },
+      { kind: "reply" },
+      { kind: "notice" },
+      { kind: "stamp" },
+    ];
     expect(hasMessageAfter(blocks, 1)).toBe(true);
-  });
-
-  it("finds none after the newest notice, when only a day stamp follows it", () => {
     expect(hasMessageAfter(blocks, 4)).toBe(false);
-  });
-
-  it("counts the open reply as a message", () => {
     expect(hasMessageAfter([{ kind: "notice" }, { kind: "open-reply" }], 0)).toBe(true);
   });
 });

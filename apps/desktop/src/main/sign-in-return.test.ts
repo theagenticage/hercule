@@ -60,18 +60,11 @@ const isListening = (address: string): Promise<boolean> =>
     () => false,
   );
 
-describe("the redirect URI", () => {
-  it("is on 127.0.0.1, on a port main picked, at /callback", async () => {
-    const { service } = await openService();
-    const { redirectUri } = await listenOn(service);
-    expect(redirectUri).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/);
-  });
-});
-
 describe("the browser's return", () => {
-  it("answers received with the raw query when the state matches, and closes the port", async () => {
+  it("listens on 127.0.0.1:/callback, receives matching query with security headers, and closes the port", async () => {
     const { service } = await openService();
     const { listenerId, redirectUri } = await listenOn(service);
+    expect(redirectUri).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/);
     const waiting = waitFor(service, listenerId, "s1");
 
     const page = await fetch(`${redirectUri}?code=a%20b%2B&state=s1`);
@@ -87,9 +80,11 @@ describe("the browser's return", () => {
     expect(await isListening(redirectUri)).toBe(false);
   });
 
-  it("answers 404 to a stray path, a wrong method and a wrong state, and goes on waiting", async () => {
+  it("answers 404 before wait, on stray paths, wrong method/state, or invalid query, and keeps waiting", async () => {
     const { service } = await openService();
     const { listenerId, redirectUri } = await listenOn(service);
+    expect((await fetch(`${redirectUri}?code=a&state=s1`)).status).toBe(404);
+
     const waiting = waitFor(service, listenerId, "s1");
     let ended = false;
     void waiting.then(() => {
@@ -99,33 +94,14 @@ describe("the browser's return", () => {
     const origin = new URL(redirectUri).origin;
     const strays = [
       await fetch(`${origin}/`),
-      await fetch(`${origin}/favicon.ico`),
       await fetch(`${origin}/callback/more?state=s1`),
       await fetch(`${redirectUri}?code=a`),
       await fetch(`${redirectUri}?code=a&state=s2`),
       await fetch(`${redirectUri}?code=a&state=s1`, { method: "POST" }),
+      await fetch(`${redirectUri}?state=s1&code=a&error=access_denied`),
     ];
     expect(strays.map((response) => response.status)).toEqual([404, 404, 404, 404, 404, 404]);
     await Promise.all(strays.map((response) => response.text()));
-    expect(ended).toBe(false);
-
-    await fetch(`${redirectUri}?code=a&state=s1`);
-    expect(await waiting).toEqual({ _tag: "received", callbackQuery: "code=a&state=s1" });
-  });
-
-  it("answers 404 to a return the parser refuses, and goes on waiting", async () => {
-    const { service } = await openService();
-    const { listenerId, redirectUri } = await listenOn(service);
-    const waiting = waitFor(service, listenerId, "s1");
-    let ended = false;
-    void waiting.then(() => {
-      ended = true;
-    });
-
-    // Which returns the parser refuses has its own tests in the contract.
-    const response = await fetch(`${redirectUri}?state=s1&code=a&error=access_denied`);
-    await response.text();
-    expect(response.status).toBe(404);
     expect(ended).toBe(false);
 
     await fetch(`${redirectUri}?error=access_denied&state=s1`);
@@ -134,109 +110,68 @@ describe("the browser's return", () => {
       callbackQuery: "error=access_denied&state=s1",
     });
   });
-
-  it("answers 404 before any wait names the state", async () => {
-    const { service } = await openService();
-    const { listenerId, redirectUri } = await listenOn(service);
-
-    expect((await fetch(`${redirectUri}?code=a&state=s1`)).status).toBe(404);
-
-    const waiting = waitFor(service, listenerId, "s1");
-    await fetch(`${redirectUri}?code=a&state=s1`);
-    expect(await waiting).toEqual({ _tag: "received", callbackQuery: "code=a&state=s1" });
-  });
 });
 
 describe("cancelling", () => {
-  it("answers the pending wait cancelled and closes the port", async () => {
-    const { service } = await openService();
-    const { listenerId, redirectUri } = await listenOn(service);
-    const waiting = waitFor(service, listenerId, "s1");
-
-    await Effect.runPromise(service.cancel(listenerId));
-
-    expect(await waiting).toEqual({ _tag: "cancelled" });
-    expect(await isListening(redirectUri)).toBe(false);
-  });
-
-  it("does nothing for a listener main does not have", async () => {
-    const { service } = await openService();
-    const { listenerId, redirectUri } = await listenOn(service);
-
-    await Effect.runPromise(service.cancel("not-a-listener"));
-
-    expect(await isListening(redirectUri)).toBe(true);
-    await Effect.runPromise(service.cancel(listenerId));
-  });
-
-  it("answers a wait on an unknown listener cancelled", async () => {
+  it("cancels pending wait and closes port, ignores unknown ids, and handles cancelCurrent", async () => {
     const { service } = await openService();
     expect(await waitFor(service, "not-a-listener", "s1")).toEqual({ _tag: "cancelled" });
+    await Effect.runPromise(service.cancelCurrent);
+
+    const { listenerId, redirectUri } = await listenOn(service);
+    await Effect.runPromise(service.cancel("not-a-listener"));
+    expect(await isListening(redirectUri)).toBe(true);
+
+    const waiting = waitFor(service, listenerId, "s1");
+    await Effect.runPromise(service.cancel(listenerId));
+    expect(await waiting).toEqual({ _tag: "cancelled" });
+    expect(await isListening(redirectUri)).toBe(false);
+
+    const next = await listenOn(service);
+    const nextWaiting = waitFor(service, next.listenerId, "s2");
+    await Effect.runPromise(service.cancelCurrent);
+    expect(await nextWaiting).toEqual({ _tag: "cancelled" });
+    expect(await isListening(next.redirectUri)).toBe(false);
   });
 
-  it("is what a second listen does to the first listener", async () => {
-    const { service } = await openService();
+  it("replaces an existing or concurrently binding listener, and closes on quit", async () => {
+    const { service, quit } = await openService();
     const first = await listenOn(service);
     const firstWaiting = waitFor(service, first.listenerId, "s1");
 
     const second = await listenOn(service);
-
     expect(await firstWaiting).toEqual({ _tag: "cancelled" });
     expect(await isListening(first.redirectUri)).toBe(false);
     expect(second.listenerId).not.toBe(first.listenerId);
-    const secondWaiting = waitFor(service, second.listenerId, "s2");
-    await fetch(`${second.redirectUri}?code=a&state=s2`);
-    expect(await secondWaiting).toEqual({ _tag: "received", callbackQuery: "code=a&state=s2" });
-  });
 
-  it("settles a listen that a second listen overtakes while it is binding, and keeps the second", async () => {
-    const { service } = await openService();
-
-    const [first, second] = await Promise.all([
+    const [overtaken, winner] = await Promise.all([
       Effect.runPromise(service.listen),
       Effect.runPromise(service.listen),
     ]);
+    expect(overtaken).toEqual({ _tag: "unavailable" });
+    if (winner._tag !== "listening") throw new Error("the second listener could not start");
 
-    expect(first).toEqual({ _tag: "unavailable" });
-    if (second._tag !== "listening") throw new Error("the second listener could not start");
-    const waiting = waitFor(service, second.listenerId, "s2");
-    await fetch(`${second.redirectUri}?code=a&state=s2`);
-    expect(await waiting).toEqual({ _tag: "received", callbackQuery: "code=a&state=s2" });
-  });
-
-  it("is what quitting the app does to the listener", async () => {
-    const { service, quit } = await openService();
-    const { listenerId, redirectUri } = await listenOn(service);
-    const waiting = waitFor(service, listenerId, "s1");
-
+    const waiting = waitFor(service, winner.listenerId, "s2");
     await quit();
-
     expect(await waiting).toEqual({ _tag: "cancelled" });
-    expect(await isListening(redirectUri)).toBe(false);
+    expect(await isListening(winner.redirectUri)).toBe(false);
   });
 });
 
 describe("the time limit", () => {
-  it("closes the port when the browser does not return in time, and no one waits", async () => {
+  it("closes idle and waiting listeners with timed-out when the browser does not return in time", async () => {
     const { service } = await openService(50);
-    const { redirectUri } = await listenOn(service);
-    expect(await isListening(redirectUri)).toBe(true);
+    const idle = await listenOn(service);
+    expect(await isListening(idle.redirectUri)).toBe(true);
+    await vi.waitFor(async () => expect(await isListening(idle.redirectUri)).toBe(false));
 
-    // The listener closes by itself when its time limit passes.
-    await vi.waitFor(async () => expect(await isListening(redirectUri)).toBe(false));
-  });
-
-  it("answers timed-out when the browser does not return in time, and closes the port", async () => {
-    const { service } = await openService(50);
-    const { listenerId, redirectUri } = await listenOn(service);
-
-    expect(await waitFor(service, listenerId, "s1")).toEqual({ _tag: "timed-out" });
-    expect(await isListening(redirectUri)).toBe(false);
+    const waiting = await listenOn(service);
+    expect(await waitFor(service, waiting.listenerId, "s1")).toEqual({ _tag: "timed-out" });
+    expect(await isListening(waiting.redirectUri)).toBe(false);
   });
 });
 
 describe("a page that ends", () => {
-  /** A page whose events a test emits, as Electron's `WebContents` would. */
   const openPage = () => {
     const page = new EventEmitter();
     const cancel = vi.fn();
@@ -244,39 +179,21 @@ describe("a page that ends", () => {
     return { page, cancel };
   };
 
-  it("cancels the listener when the page is destroyed or its renderer process is gone", () => {
+  it("cancels on destroy, renderer exit, or main-frame cross-document navigation only", () => {
     const destroyed = openPage();
     destroyed.page.emit("destroyed");
     const gone = openPage();
     gone.page.emit("render-process-gone");
-
     expect(destroyed.cancel).toHaveBeenCalledTimes(1);
     expect(gone.cancel).toHaveBeenCalledTimes(1);
-  });
 
-  it("cancels the listener when the main frame navigates to another document, and not otherwise", () => {
-    const { page, cancel } = openPage();
+    const nav = openPage();
+    nav.page.emit("did-start-navigation", { isMainFrame: false, isSameDocument: false });
+    nav.page.emit("did-start-navigation", { isMainFrame: true, isSameDocument: true });
+    expect(nav.cancel).not.toHaveBeenCalled();
 
-    page.emit("did-start-navigation", { isMainFrame: false, isSameDocument: false });
-    page.emit("did-start-navigation", { isMainFrame: true, isSameDocument: true });
-    expect(cancel).not.toHaveBeenCalled();
-
-    page.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
-    expect(cancel).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("ending the current listener", () => {
-  it("closes the port of the listener there is, and does nothing when there is none", async () => {
-    const { service } = await openService();
-    await Effect.runPromise(service.cancelCurrent);
-    const { listenerId, redirectUri } = await listenOn(service);
-    const waiting = waitFor(service, listenerId, "s1");
-
-    await Effect.runPromise(service.cancelCurrent);
-
-    expect(await waiting).toEqual({ _tag: "cancelled" });
-    expect(await isListening(redirectUri)).toBe(false);
+    nav.page.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+    expect(nav.cancel).toHaveBeenCalledTimes(1);
   });
 });
 

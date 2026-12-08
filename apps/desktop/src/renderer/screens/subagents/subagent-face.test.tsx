@@ -16,30 +16,18 @@ const SUBAGENT: Subagent = {
   toolCalls: 0,
 };
 
-describe("buildAgentFaceSeed", () => {
-  it("joins the session id and the subagent id for a subagent", () => {
-    expect(buildAgentFaceSeed("ses_1", "toolu_a")).toBe("ses_1:toolu_a");
-  });
-
-  it("is the session id alone for the session's own agent", () => {
-    expect(buildAgentFaceSeed("ses_1", undefined)).toBe("ses_1");
-  });
-});
-
-describe("buildSubagentLook", () => {
-  it("is the look of the joined seed, so the same subagent always looks the same", () => {
-    expect(buildSubagentLook(SUBAGENT)).toEqual(buildLook("ses_1:toolu_a"));
-  });
-});
-
 describe("SubagentFace", () => {
-  it("draws a running subagent working, and still", () => {
-    const { container } = render(<SubagentFace subagent={SUBAGENT} waiting={false} size={24} />);
-    expect(container.querySelector("svg")?.getAttribute("class")).toBe("cr cr--working");
-  });
+  it("derives deterministic seeds/looks and draws working vs waiting poses", () => {
+    expect(buildAgentFaceSeed("ses_1", "toolu_a")).toBe("ses_1:toolu_a");
+    expect(buildAgentFaceSeed("ses_1", undefined)).toBe("ses_1");
+    expect(buildSubagentLook(SUBAGENT)).toEqual(buildLook("ses_1:toolu_a"));
 
-  it("draws a subagent that waits on the user waiting", () => {
-    const { container } = render(<SubagentFace subagent={SUBAGENT} waiting size={24} />);
+    const { container, rerender } = render(
+      <SubagentFace subagent={SUBAGENT} waiting={false} size={24} />,
+    );
+    expect(container.querySelector("svg")?.getAttribute("class")).toBe("cr cr--working");
+
+    rerender(<SubagentFace subagent={SUBAGENT} waiting size={24} />);
     expect(container.querySelector("svg")?.getAttribute("class")).toBe("cr cr--waiting");
   });
 });

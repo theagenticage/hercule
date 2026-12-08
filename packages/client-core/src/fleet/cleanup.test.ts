@@ -67,20 +67,13 @@ const buildThread = (
     ...(isArchived ? { archived: { at: daysAgo(8), by: "user" } } : {}),
   });
 
-describe("describeCleanUpDisabledHint", () => {
-  it("is null while the machine is online", () => {
+describe("describeCleanUpDisabledHint and listCleanupCandidates", () => {
+  it("returns disabled hint only when offline, and lists idle ephemeral ready/failed workspaces", () => {
     expect(describeCleanUpDisabledHint("atlas", true)).toBeNull();
-  });
-
-  it("names the machine and says it must be online otherwise", () => {
     expect(describeCleanUpDisabledHint("atlas", false)).toBe(
       "atlas is offline. Cleaning up needs it online.",
     );
-  });
-});
 
-describe("listCleanupCandidates", () => {
-  it("lists the machine's idle ephemeral workspaces that are ready or failed", () => {
     const workspaces = [
       buildIdle(10, 5),
       buildIdle(11, 5, { status: "failed" }),
@@ -92,10 +85,9 @@ describe("listCleanupCandidates", () => {
       buildIdle(17, 5, {}, 6),
       buildIdle(18, 5, {}, 7),
     ];
-
-    const ids = listCleanupCandidates(workspaces, RUNNER, NOW).map((workspace) => workspace.id);
-
-    expect(ids).toEqual([uuid(10), uuid(11), uuid(18)]);
+    expect(listCleanupCandidates(workspaces, RUNNER, NOW).map((workspace) => workspace.id)).toEqual(
+      [uuid(10), uuid(11), uuid(18)],
+    );
   });
 });
 
@@ -120,9 +112,8 @@ describe("describeCleanupDialog", () => {
     NOW,
   );
 
-  it("lists the workspaces a Thread used, largest first, in the two groups", () => {
+  it("groups workspaces by Done state, formats rows, computes initial/custom/empty ticks and cleanup plan", () => {
     const dialog = describeCleanupDialog(snapshot, snapshot.initialTicked);
-
     expect(dialog.head).toBe("Clean up atlas");
     expect(
       dialog.groups.map((group) => ({
@@ -146,29 +137,12 @@ describe("describeCleanupDialog", () => {
       "Everything in these workspaces is deleted, files you never committed included.",
     );
     expect(dialog.empty).toBeNull();
-  });
-
-  it("describes a row by its name, what it frees and when it was last used", () => {
-    const row = describeCleanupDialog(snapshot, new Set()).groups[0]!.rows[0]!;
-
-    expect(row).toMatchObject({
-      name: "Thread 101",
-      freesText: "30 GB",
-      lastUsedText: "1 week ago",
-      expectedLastUsedAt: daysAgo(10),
-    });
-  });
-
-  it("ticks the Threads Done group when the dialog opens and words the button from the ticked rows", () => {
-    const dialog = describeCleanupDialog(snapshot, snapshot.initialTicked);
-
     expect(dialog.groups.map((group) => group.checked)).toEqual(["all", "none"]);
     expect(dialog.button).toEqual({
       label: "Archive and remove 3, frees 46 GB",
       disabled: false,
       hint: null,
     });
-    // The archived Thread of the first workspace and the whole archived workspace are not archived again.
     expect(dialog.plan?.threadIds).toEqual([uuid(101), uuid(103)]);
     expect(
       dialog.plan?.rows.map((row) => [row.workspaceId, row.expectedLastUsedAt, row.freesBytes]),
@@ -177,24 +151,24 @@ describe("describeCleanupDialog", () => {
       [uuid(11), daysAgo(10), 11 * GB],
       [uuid(13), daysAgo(10), 5 * GB],
     ]);
+
+    const unticked = describeCleanupDialog(snapshot, new Set());
+    expect(unticked.groups[0]!.rows[0]!).toMatchObject({
+      name: "Thread 101",
+      freesText: "30 GB",
+      lastUsedText: "1 week ago",
+      expectedLastUsedAt: daysAgo(10),
+    });
+    expect(unticked.button).toEqual({ label: "Archive and remove", disabled: true, hint: null });
+    expect(unticked.plan).toBeNull();
+
+    const custom = describeCleanupDialog(snapshot, new Set([uuid(12), uuid(10)]));
+    expect(custom.button.label).toBe("Archive and remove 2, frees 50 GB");
+    expect(custom.groups.map((group) => group.checked)).toEqual(["some", "all"]);
+    expect(custom.groups[1]!.summary).toBe("1 · frees 20 GB");
   });
 
-  it("words the button again when the user ticks and unticks", () => {
-    const dialog = describeCleanupDialog(snapshot, new Set([uuid(12), uuid(10)]));
-
-    expect(dialog.button.label).toBe("Archive and remove 2, frees 50 GB");
-    expect(dialog.groups.map((group) => group.checked)).toEqual(["some", "all"]);
-    expect(dialog.groups[1]!.summary).toBe("1 · frees 20 GB");
-  });
-
-  it("disables the button with no ticks", () => {
-    const dialog = describeCleanupDialog(snapshot, new Set());
-
-    expect(dialog.button).toEqual({ label: "Archive and remove", disabled: true, hint: null });
-    expect(dialog.plan).toBeNull();
-  });
-
-  it("disables the button when the ticked workspaces hold more than 500 Threads to archive", () => {
+  it("enforces 500 unarchived thread cap, 200-row cap, unmeasured sorting, empty state, and null lastUsedAt", () => {
     const heavy = buildIdle(20, 9);
     const light = buildIdle(21, 8);
     const crowd = Array.from({ length: 501 }, (_, index) => buildThread(1000 + index, heavy));
@@ -204,46 +178,38 @@ describe("describeCleanupDialog", () => {
       [...crowd, buildThread(2000, light)],
       NOW,
     );
-
     const tooMany = describeCleanupDialog(crowdSnapshot, new Set([heavy.id]));
-    const fewer = describeCleanupDialog(crowdSnapshot, new Set([light.id]));
-
     expect(tooMany.button).toEqual({
       label: "Archive and remove 1, frees 9 GB",
       disabled: true,
       hint: "Tick fewer: one cleanup archives at most 500 threads.",
     });
     expect(tooMany.plan).toBeNull();
-    expect(fewer.button.disabled).toBe(false);
-  });
+    expect(describeCleanupDialog(crowdSnapshot, new Set([light.id])).button.disabled).toBe(false);
 
-  it("counts only the Threads that are not archived yet against the limit of 500", () => {
-    const heavy = buildIdle(20, 9);
-    const crowd = Array.from({ length: 500 }, (_, index) =>
+    const mixedArchived = Array.from({ length: 500 }, (_, index) =>
       buildThread(1000 + index, heavy, { isArchived: index < 400 }),
     );
-    const crowdSnapshot = buildCleanupSnapshot("atlas", [heavy], crowd, NOW);
+    expect(
+      describeCleanupDialog(
+        buildCleanupSnapshot("atlas", [heavy], mixedArchived, NOW),
+        new Set([heavy.id]),
+      ).button.disabled,
+    ).toBe(false);
 
-    expect(describeCleanupDialog(crowdSnapshot, new Set([heavy.id])).button.disabled).toBe(false);
-  });
-
-  it("keeps the 200 largest rows", () => {
-    const workspaces = Array.from({ length: 205 }, (_, index) =>
+    const manyWorkspaces = Array.from({ length: 205 }, (_, index) =>
       buildIdle(3000 + index, index + 1),
     );
     const crowded = buildCleanupSnapshot(
       "atlas",
-      workspaces,
-      workspaces.map((workspace, index) => buildThread(5000 + index, workspace)),
+      manyWorkspaces,
+      manyWorkspaces.map((workspace, index) => buildThread(5000 + index, workspace)),
       NOW,
     );
-
     expect(crowded.rows).toHaveLength(200);
     expect(crowded.rows[0]!.freesBytes).toBe(205 * GB);
     expect(crowded.rows.at(-1)!.freesBytes).toBe(6 * GB);
-  });
 
-  it("puts a workspace that was never measured last and leaves its size out of the button", () => {
     const unmeasured = buildIdle(30, null);
     const measured = buildIdle(31, 4);
     const mixed = buildCleanupSnapshot(
@@ -252,42 +218,32 @@ describe("describeCleanupDialog", () => {
       [buildThread(301, unmeasured), buildThread(302, measured)],
       NOW,
     );
-
-    const dialog = describeCleanupDialog(mixed, mixed.initialTicked);
-
-    expect(dialog.groups[0]!.rows.map((row) => row.workspaceId)).toEqual([
+    const mixedDialog = describeCleanupDialog(mixed, mixed.initialTicked);
+    expect(mixedDialog.groups[0]!.rows.map((row) => row.workspaceId)).toEqual([
       measured.id,
       unmeasured.id,
     ]);
-    expect(dialog.button.label).toBe("Archive and remove 2, frees 4 GB");
-    expect(dialog.plan!.rows[1]!.freesBytes).toBeNull();
-  });
+    expect(mixedDialog.button.label).toBe("Archive and remove 2, frees 4 GB");
+    expect(mixedDialog.plan!.rows[1]!.freesBytes).toBeNull();
 
-  it("says nothing is left to clean up when no Thread used an idle workspace", () => {
     const empty = buildCleanupSnapshot("atlas", [unused], [], NOW);
-
-    const dialog = describeCleanupDialog(empty, empty.initialTicked);
-
-    expect(dialog.empty).toBe(
+    const emptyDialog = describeCleanupDialog(empty, empty.initialTicked);
+    expect(emptyDialog.empty).toBe(
       "Nothing to clean up. Every workspace here was used in the last 7 days.",
     );
-    expect(dialog.groups).toEqual([]);
-    expect(dialog.foot).toBeNull();
-    expect(dialog.button.disabled).toBe(true);
-  });
+    expect(emptyDialog.groups).toEqual([]);
+    expect(emptyDialog.foot).toBeNull();
+    expect(emptyDialog.button.disabled).toBe(true);
 
-  it("sends no last-used time for a workspace that has none", () => {
     const none = buildIdle(40, 3, { lastUsedAt: null });
     const once = buildCleanupSnapshot("atlas", [none], [buildThread(401, none)], NOW);
-
     expect(
       describeCleanupDialog(once, once.initialTicked).plan!.rows[0]!.expectedLastUsedAt,
     ).toBeNull();
   });
 });
 
-describe("archiveAndRemoveWorkspaces", () => {
-  /** Returns the session the controller sends back for an archived Thread. */
+describe("archiveAndRemoveWorkspaces and requestRemovals", () => {
   const archivedOnWire = (id: string, kind: Session["kind"] = "thread"): Session => ({
     ...buildSession({ id, kind, archived: { at: daysAgo(0), by: "user" } }),
     permissionProfileId: uuid(7001),
@@ -296,7 +252,6 @@ describe("archiveAndRemoveWorkspaces", () => {
     projectId: null,
   });
 
-  // The first workspace has a last-used time and frees 30 GB. The second has no last-used time.
   const plan: CleanupPlan = {
     threadIds: [uuid(101), uuid(103)],
     rows: buildCleanupSnapshot(
@@ -307,7 +262,6 @@ describe("archiveAndRemoveWorkspaces", () => {
     ).rows,
   };
 
-  /** Returns a client on a stub controller with `archive` and `dispose` handlers, and the calls it receives. */
   const buildController = (archive: Handler, dispose: Handler) => {
     const api = createApiStub({
       "POST /api/v1/sessions/archive": archive,
@@ -320,25 +274,7 @@ describe("archiveAndRemoveWorkspaces", () => {
     body: (call.body as { sessionIds: string[] }).sessionIds.map((id) => archivedOnWire(id)),
   });
 
-  it("removes nothing and returns the controller's message when the archive is refused", async () => {
-    const { api, client } = buildController(
-      {
-        status: 409,
-        body: buildErrorBody("invalid_state", "Thread 103 is working. Stop it first."),
-      },
-      { body: { results: [] } },
-    );
-
-    const start = await archiveAndRemoveWorkspaces(client, plan);
-
-    expect(start).toEqual({
-      status: "archiveFailed",
-      message: "Thread 103 is working. Stop it first.",
-    });
-    expect(api.calls.map((call) => call.path)).toEqual(["/api/v1/sessions/archive"]);
-  });
-
-  it("archives the Threads, then asks to remove each workspace with the last-used time the dialog showed", async () => {
+  it("archives threads then disposes workspaces, handles refused/unknown removals, skips empty archive, and counts only threads", async () => {
     const { api, client } = buildController(archiveAll, (call) => ({
       body: {
         results: (call.body as { items: { workspaceId: string }[] }).items.map((item) => ({
@@ -347,9 +283,17 @@ describe("archiveAndRemoveWorkspaces", () => {
         })),
       },
     }));
-
-    const start = await archiveAndRemoveWorkspaces(client, plan);
-
+    expect(await archiveAndRemoveWorkspaces(client, plan)).toEqual({
+      status: "archived",
+      archivedCount: 2,
+      removal: {
+        status: "started",
+        results: [
+          { workspaceId: uuid(10), outcome: "requested" },
+          { workspaceId: uuid(11), outcome: "requested" },
+        ],
+      },
+    });
     expect(api.calls.map((call) => [call.path, call.body])).toEqual([
       ["/api/v1/sessions/archive", { sessionIds: [uuid(101), uuid(103)] }],
       [
@@ -362,131 +306,98 @@ describe("archiveAndRemoveWorkspaces", () => {
         },
       ],
     ]);
-    expect(start).toEqual({
-      status: "archived",
-      archivedCount: 2,
-      removal: {
-        status: "started",
-        results: [
-          { workspaceId: uuid(10), outcome: "requested" },
-          { workspaceId: uuid(11), outcome: "requested" },
-        ],
-      },
-    });
-  });
 
-  it("still reports the archive when every removal is refused", async () => {
-    const results = [
+    const refusedResults = [
       { workspaceId: uuid(10), outcome: "refused", message: "Stop sessions 01a0 first." },
       { workspaceId: uuid(11), outcome: "refused", message: "A process had a file open." },
     ];
-    const { client } = buildController(archiveAll, { body: { results } });
-
-    const start = await archiveAndRemoveWorkspaces(client, plan);
-
-    expect(start).toEqual({
+    expect(
+      await archiveAndRemoveWorkspaces(
+        buildController(archiveAll, { body: { results: refusedResults } }).client,
+        plan,
+      ),
+    ).toEqual({
       status: "archived",
       archivedCount: 2,
-      removal: { status: "started", results },
+      removal: { status: "started", results: refusedResults },
     });
-  });
 
-  it("counts Threads only: the Agent sessions archived with them are not counted", async () => {
-    const { client } = buildController(
+    const withAgent = buildController(
       { body: [archivedOnWire(uuid(101)), archivedOnWire(uuid(500), "agent")] },
       { body: { results: [{ workspaceId: uuid(10), outcome: "requested" }] } },
     );
+    expect(
+      await archiveAndRemoveWorkspaces(withAgent.client, { ...plan, rows: [plan.rows[0]!] }),
+    ).toMatchObject({ archivedCount: 1 });
 
-    const start = await archiveAndRemoveWorkspaces(client, { ...plan, rows: [plan.rows[0]!] });
-
-    expect(start).toMatchObject({ archivedCount: 1 });
-  });
-
-  it("skips the archive when no Thread is left to archive, as Try again does", async () => {
-    const { api, client } = buildController(archiveAll, {
+    const skipArchive = buildController(archiveAll, {
       body: { results: [{ workspaceId: uuid(10), outcome: "requested" }] },
     });
+    expect(
+      await archiveAndRemoveWorkspaces(skipArchive.client, {
+        threadIds: [],
+        rows: [plan.rows[0]!],
+      }),
+    ).toMatchObject({ status: "archived", archivedCount: 0 });
+    expect(skipArchive.api.calls.map((call) => call.path)).toEqual(["/api/v1/workspaces/dispose"]);
 
-    const start = await archiveAndRemoveWorkspaces(client, {
-      threadIds: [],
-      rows: [plan.rows[0]!],
-    });
-
-    expect(api.calls.map((call) => call.path)).toEqual(["/api/v1/workspaces/dispose"]);
-    expect(start).toMatchObject({ status: "archived", archivedCount: 0 });
-  });
-
-  it("still returns the archived count when the archive is done and the removal call fails", async () => {
-    const { client } = buildController(archiveAll, {
+    const disposeFails = buildController(archiveAll, {
       status: 500,
       body: buildErrorBody("internal", "The controller is restarting."),
     });
-
-    const start = await archiveAndRemoveWorkspaces(client, plan);
-
-    expect(start).toEqual({
+    expect(await archiveAndRemoveWorkspaces(disposeFails.client, plan)).toEqual({
       status: "archived",
       archivedCount: 2,
       removal: { status: "removalUnknown", message: "The controller is restarting." },
     });
   });
 
-  it("does not claim the archive was refused when the controller answers with a body the client cannot read", async () => {
-    const { api, client } = buildController(
-      { body: { archived: "yes" } },
+  it("stops before disposal on archive refusal, unreadable body, 500, or network error", async () => {
+    const refused = buildController(
+      {
+        status: 409,
+        body: buildErrorBody("invalid_state", "Thread 103 is working. Stop it first."),
+      },
       { body: { results: [] } },
     );
+    expect(await archiveAndRemoveWorkspaces(refused.client, plan)).toEqual({
+      status: "archiveFailed",
+      message: "Thread 103 is working. Stop it first.",
+    });
+    expect(refused.api.calls.map((call) => call.path)).toEqual(["/api/v1/sessions/archive"]);
 
-    const start = await archiveAndRemoveWorkspaces(client, plan);
+    const unreadable = buildController({ body: { archived: "yes" } }, { body: { results: [] } });
+    expect((await archiveAndRemoveWorkspaces(unreadable.client, plan)).status).toBe(
+      "archiveFailed",
+    );
+    expect(unreadable.api.calls.map((call) => call.path)).toEqual(["/api/v1/sessions/archive"]);
 
-    expect(start.status).toBe("archiveFailed");
-    expect(api.calls.map((call) => call.path)).toEqual(["/api/v1/sessions/archive"]);
-  });
-
-  it("treats an internal error from the controller as unconfirmed, not refused", async () => {
-    const { client } = buildController(
+    const internal = buildController(
       { status: 500, body: buildErrorBody("internal", "The controller failed.") },
       { body: { results: [] } },
     );
+    expect((await archiveAndRemoveWorkspaces(internal.client, plan)).status).toBe("archiveFailed");
 
-    const start = await archiveAndRemoveWorkspaces(client, plan);
-
-    expect(start.status).toBe("archiveFailed");
-  });
-
-  it("does not claim the archive failed when the call gets no answer", async () => {
-    const { client } = buildController(
+    const network = buildController(
       () => {
         throw new Error("network down");
       },
       { body: { results: [] } },
     );
-
-    const start = await archiveAndRemoveWorkspaces(client, plan);
-
-    if (start.status !== "archiveFailed") throw new Error(`Unexpected status ${start.status}`);
-    expect(start.message).toMatch(
+    const netResult = await archiveAndRemoveWorkspaces(network.client, plan);
+    if (netResult.status !== "archiveFailed")
+      throw new Error(`Unexpected status ${netResult.status}`);
+    expect(netResult.message).toMatch(
       /^Could not confirm that the threads were archived: .+[^.]\. Check them before you try again\.$/,
     );
   });
-});
 
-describe("requestRemovals", () => {
-  const rows = buildCleanupSnapshot(
-    "atlas",
-    [buildIdle(10, 30), buildIdle(11, 11, { lastUsedAt: null })],
-    [buildThread(101, buildIdle(10, 30)), buildThread(102, buildIdle(11, 11))],
-    NOW,
-  ).rows;
-
-  it("sends each row's last-used time, and none for a row that has none, without archiving", async () => {
+  it("sends disposal requests directly via requestRemovals and returns removalUnknown on error", async () => {
     const api = createApiStub({
       "POST /api/v1/workspaces/dispose": { body: { results: [] } },
     });
     const client = createClient({ baseUrl: "http://127.0.0.1:4937", fetch: api.fetch });
-
-    await requestRemovals(client, rows);
-
+    await requestRemovals(client, plan.rows);
     expect(api.calls.map((call) => [call.path, call.body])).toEqual([
       [
         "/api/v1/workspaces/dispose",
@@ -498,18 +409,18 @@ describe("requestRemovals", () => {
         },
       ],
     ]);
-  });
 
-  it("returns the failure instead of throwing when the call fails", async () => {
-    const api = createApiStub({
+    const failingApi = createApiStub({
       "POST /api/v1/workspaces/dispose": {
         status: 500,
         body: buildErrorBody("internal", "The controller is restarting."),
       },
     });
-    const client = createClient({ baseUrl: "http://127.0.0.1:4937", fetch: api.fetch });
-
-    expect(await requestRemovals(client, rows)).toEqual({
+    const failingClient = createClient({
+      baseUrl: "http://127.0.0.1:4937",
+      fetch: failingApi.fetch,
+    });
+    expect(await requestRemovals(failingClient, plan.rows)).toEqual({
       status: "removalUnknown",
       message: "The controller is restarting.",
     });

@@ -175,7 +175,7 @@ const resolveAsync = (frame: SessionStart, machine: Machine, githubToken?: strin
   Effect.runPromise(Effect.result(resolveSessionContext(frame, machine, "claude", githubToken)));
 
 describe("what a workspace-less session runs in", () => {
-  it("gets a scratch directory of its own, and it is empty", () => {
+  it("resolves an empty scratch directory, a private Harness Home, and the probed binary", () => {
     const machine = buildMachine();
 
     const outcome = resolveSync(buildSessionStart(), machine);
@@ -187,52 +187,32 @@ describe("what a workspace-less session runs in", () => {
     expect(resolved?.ctx.cwd).toBe(join(machine.scratchDir, SESSION));
     expect(readdirSync(resolved!.ctx.cwd!)).toEqual([]);
     expect(resolved?.scratch).toBe(resolved?.ctx.cwd);
-  });
-
-  it("gets the account's own Harness Home, made private", () => {
-    const machine = buildMachine();
-
-    const resolved = resolveSync(buildSessionStart(), machine);
-
     const home = join(machine.storageDir, HARNESS_HOME);
-    expect(resolved._tag === "Success" ? resolved.success.ctx.home : undefined).toBe(home);
+    expect(resolved?.ctx.home).toBe(home);
     // A login lives in here, so nobody else on the machine reads it.
     expect(statSync(home).mode & 0o777).toBe(0o700);
+
+    // No guessed path: when the machine has no harness, it is up to the adapter to fail the start.
+    const missing = resolveSync(buildSessionStart(), buildMachine({ findBinary: () => undefined }));
+    expect(missing._tag === "Success" ? missing.success.ctx.binary : "").toBeUndefined();
   });
 
-  it("keeps a config directory another account already made", () => {
-    const machine = buildMachine();
-    const outcome = resolveSync(buildSessionStart(), machine);
-    expect(outcome._tag).toBe("Success");
-    const home = join(machine.storageDir, HARNESS_HOME);
-    writeFileSync(join(home, ".credentials.json"), "the login");
-
-    // The second session of the same account must find the same login rather
-    // than a fresh directory nobody is authenticated in.
-    resolveSync(buildSessionStart({ sessionId: crypto.randomUUID() }), machine);
-
-    expect(existsSync(join(home, ".credentials.json"))).toBe(true);
-  });
-
-  it("empties a scratch directory a previous session of the same id left", () => {
+  it("reuses an account's Harness Home across sessions and clears stale scratch files", () => {
     const machine = buildMachine();
     const first = resolveSync(buildSessionStart(), machine);
     expect(first._tag).toBe("Success");
+    const home = join(machine.storageDir, HARNESS_HOME);
     const scratch = join(machine.scratchDir, SESSION);
+    writeFileSync(join(home, ".credentials.json"), "the login");
     writeFileSync(join(scratch, "CLAUDE.md"), "instructions nobody asked for");
 
+    // The second session of the same account must find the same login.
+    resolveSync(buildSessionStart({ sessionId: crypto.randomUUID() }), machine);
+    expect(existsSync(join(home, ".credentials.json"))).toBe(true);
+
+    // Re-starting the same session clears the scratch directory so stale instructions are not read.
     resolveSync(buildSessionStart(), machine);
-
-    // The directory must be empty: the harness would read any file left here.
     expect(readdirSync(scratch)).toEqual([]);
-  });
-
-  it("uses the harness path the probe found, and none when it found none", () => {
-    const outcome = resolveSync(buildSessionStart(), buildMachine({ findBinary: () => undefined }));
-
-    // No guessed path: when the machine has no harness, it is up to the
-    // adapter to fail the start.
-    expect(outcome._tag === "Success" ? outcome.success.ctx.binary : "").toBeUndefined();
   });
 });
 
@@ -337,26 +317,20 @@ describe("the MCP servers a session is given", () => {
     return outcome._tag === "Success" ? outcome.success.ctx.mcpServers : [];
   };
 
-  it("resolves the gateway entry to an absolute URL on the controller", () => {
-    expect(readMcpServers(withEntry(GATEWAY))).toEqual([
+  it("resolves relative gateway URLs to the controller origin, omits when absent, and drops off-origin URLs", () => {
+    expect(readMcpServers(withEntry(GATEWAY)), "relative gateway URL").toEqual([
       { name: "tools", url: "https://controller.example:4938/mcp" },
     ]);
-  });
+    expect(readMcpServers(buildSessionStart()), "no mcpServers entry").toEqual([]);
 
-  it("gives none to a start without the entry", () => {
-    expect(readMcpServers(buildSessionStart())).toEqual([]);
+    for (const url of [
+      "https://elsewhere.example/mcp",
+      "//elsewhere.example/mcp",
+      "http://controller.example:4938/mcp",
+    ]) {
+      expect(readMcpServers(withEntry({ ...GATEWAY, url })), `off-origin URL ${url}`).toEqual([]);
+    }
   });
-
-  it.each([
-    "https://elsewhere.example/mcp",
-    "//elsewhere.example/mcp",
-    "http://controller.example:4938/mcp",
-  ])(
-    "drops an entry whose URL %s is not on the controller's origin, so the token goes nowhere else",
-    (url) => {
-      expect(readMcpServers(withEntry({ ...GATEWAY, url }))).toEqual([]);
-    },
-  );
 });
 
 describe("the environment a session runs with", () => {
@@ -369,45 +343,30 @@ describe("the environment a session runs with", () => {
     return outcome._tag === "Success" ? { ...outcome.success.ctx.env } : {};
   };
 
-  it("starts from the machine's own environment and leaves HOME where it is", () => {
+  it("preserves base env and HOME, strips/overrides runner HERCULE_* variables, and prepends binDir to PATH", () => {
     // Moving HOME makes the Claude CLI report another account's login, or
     // none: on macOS the Keychain item is keyed by the real home (spec 06
     // section 9.1). Isolation is the Harness Home's job, not HOME's.
-    const env = resolveEnv(
-      buildSessionStart(),
-      buildMachine({ baseEnv: { PATH: "/usr/bin", HOME: "/home/somebody", LANG: "nl_NL" } }),
-    );
-
-    expect(env["HOME"]).toBe("/home/somebody");
-    expect(env["LANG"]).toBe("nl_NL");
-  });
-
-  it("tells the session the API URL, its token, and that it runs as a session", () => {
-    const env = resolveEnv(buildSessionStart(), buildMachine());
-
-    expect(env["HERCULE_API_URL"]).toBe("https://controller.example:4938");
-    // With this set, the `hercule` CLI does not use the user's stored key (spec 15 section 2).
-    expect(env["HERCULE_SESSION"]).toBe("1");
-    // The session calls Hercule with exactly the token the frame carried,
-    // never one the runner made up (spec 06 section 9.3).
-    expect(env["HERCULE_TOKEN"]).toBe("a-session-token");
-  });
-
-  it("drops the runner's own Hercule variables, and keeps only the four it sets for the session", () => {
-    // The local runner is started with the controller's Home in HERCULE_HOME,
-    // which is the user's live Home. A `hercule serve` run inside the session
-    // would open its database.
     const machine = buildMachine({
       baseEnv: {
-        PATH: "/usr/bin",
+        PATH: "/opt",
         HOME: "/home/somebody",
+        LANG: "nl_NL",
         HERCULE_HOME: "/home/somebody/.hercule",
         HERCULE_BIND_PORT: "4937",
+        HERCULE_SESSION: "0",
+        HERCULE_API_URL: "http://elsewhere.example",
+        HERCULE_TOKEN: "a token nobody minted",
       },
     });
 
     const env = resolveEnv(buildSessionStart(), machine);
 
+    expect(env["HOME"]).toBe("/home/somebody");
+    expect(env["LANG"]).toBe("nl_NL");
+    expect(env["HERCULE_API_URL"]).toBe("https://controller.example:4938");
+    expect(env["HERCULE_SESSION"]).toBe("1");
+    expect(env["HERCULE_TOKEN"]).toBe("a-session-token");
     expect(env["HERCULE_HOME"]).toBeUndefined();
     expect(env["HERCULE_BIND_PORT"]).toBeUndefined();
     expect(
@@ -415,48 +374,16 @@ describe("the environment a session runs with", () => {
         .filter((name) => name.startsWith("HERCULE_"))
         .sort(),
     ).toEqual(["HERCULE_API_URL", "HERCULE_RUNNER_SOCKET", "HERCULE_SESSION", "HERCULE_TOKEN"]);
-  });
-
-  it("puts the runner's own bin directory at the front of PATH", () => {
-    const machine = buildMachine();
-
-    const env = resolveEnv(buildSessionStart(), machine);
-
-    // `which hercule` has to work, and the machine's own tools have to keep
-    // working after it (spec 15 section 2).
-    expect(env["PATH"]).toBe(`${machine.binDir}:/usr/bin`);
-  });
-
-  it("sets PATH to the bin directory alone when the machine gave the runner no PATH", () => {
-    const machine = buildMachine({ baseEnv: { HOME: "/home/somebody" } });
-
-    const env = resolveEnv(buildSessionStart(), machine);
-
-    // No trailing colon: an empty entry in PATH means the current directory,
-    // which is the scratch directory the session writes into.
-    expect(env["PATH"]).toBe(machine.binDir);
-  });
-
-  it("does not let the runner's own variables override Hercule's variables or put another PATH first", () => {
-    const machine = buildMachine({
-      baseEnv: {
-        PATH: "/opt",
-        HOME: "/home/somebody",
-        HERCULE_SESSION: "0",
-        HERCULE_API_URL: "http://elsewhere.example",
-        HERCULE_TOKEN: "a token nobody minted",
-      },
-    });
-    const env = resolveEnv(buildSessionStart(), machine);
-
-    expect(env["HERCULE_SESSION"]).toBe("1");
-    expect(env["HERCULE_API_URL"]).toBe("https://controller.example:4938");
-    expect(env["HERCULE_TOKEN"]).toBe("a-session-token");
     expect(env["PATH"]).toBe(`${machine.binDir}:/opt`);
+
+    // No trailing colon when baseEnv has no PATH: an empty entry means cwd.
+    const noPathMachine = buildMachine({ baseEnv: { HOME: "/home/somebody" } });
+    expect(resolveEnv(buildSessionStart(), noPathMachine)["PATH"]).toBe(noPathMachine.binDir);
   });
 
-  it("hands the adapter the model argument and the credential, and keeps the credential out of the environment", () => {
-    const outcome = resolveSync(
+  it("passes modelArgument, keeps credentials out of env, and creates the named Harness Home privately", () => {
+    const machine = buildMachine();
+    const withCred = resolveSync(
       buildSessionStart({
         harnessAccount: {
           providerAccountId: ACCOUNT_ID,
@@ -466,45 +393,23 @@ describe("the environment a session runs with", () => {
           credential: { variable: "ZAI_API_KEY", value: "the-key" },
         },
       }),
-      buildMachine(),
-    );
-
-    expect(outcome._tag).toBe("Success");
-    const ctx = outcome._tag === "Success" ? outcome.success.ctx : undefined;
-    expect(ctx?.modelArgument).toBe("zai/{model}");
-    expect(ctx?.credential).toEqual({ variable: "ZAI_API_KEY", value: "the-key" });
-    // Only the adapter puts the key in the environment of the harness process.
-    expect(ctx?.env["ZAI_API_KEY"]).toBeUndefined();
-    expect(JSON.stringify(ctx?.env)).not.toContain("the-key");
-  });
-
-  it("gives an account without a credential none", () => {
-    const outcome = resolveSync(buildSessionStart(), buildMachine());
-
-    expect(outcome._tag === "Success" ? "credential" in outcome.success.ctx : true).toBe(false);
-  });
-
-  it("runs in the Harness Home the frame names, joined to the storage directory and nowhere else", () => {
-    const machine = buildMachine();
-    const outcome = resolveSync(
-      buildSessionStart({
-        harnessAccount: {
-          providerAccountId: ACCOUNT_ID,
-          harnessHome: `providers/homes/${ACCOUNT_ID}/codex/codex`,
-          modelArgument: "{model}",
-          credentialVariables: [],
-        },
-      }),
       machine,
     );
 
-    expect(outcome._tag === "Success" ? outcome.success.ctx.home : undefined).toBe(
-      join(machine.storageDir, "providers", "homes", ACCOUNT_ID, "codex", "codex"),
+    expect(withCred._tag).toBe("Success");
+    const ctx = withCred._tag === "Success" ? withCred.success.ctx : undefined;
+    expect(ctx?.modelArgument).toBe("zai/{model}");
+    expect(ctx?.credential).toEqual({ variable: "ZAI_API_KEY", value: "the-key" });
+    expect(ctx?.env["ZAI_API_KEY"]).toBeUndefined();
+    expect(JSON.stringify(ctx?.env)).not.toContain("the-key");
+    const expectedHome = join(machine.storageDir, "providers", "homes", ACCOUNT_ID, "pi", "pi");
+    expect(ctx?.home).toBe(expectedHome);
+    expect(statSync(expectedHome).mode & 0o777).toBe(0o700);
+
+    const withoutCred = resolveSync(buildSessionStart(), buildMachine());
+    expect(withoutCred._tag === "Success" ? "credential" in withoutCred.success.ctx : true).toBe(
+      false,
     );
-    expect(
-      statSync(join(machine.storageDir, "providers", "homes", ACCOUNT_ID, "codex", "codex")).mode &
-        0o777,
-    ).toBe(0o700);
   });
 });
 
@@ -527,39 +432,7 @@ describe("a session the runner cannot place", () => {
 });
 
 describe("a session that has a workspace", () => {
-  it("runs in the workspace's directory, with no scratch of its own", async () => {
-    const remote = makeRemote();
-    const machine = buildMachine();
-    const workspaceId = createId();
-    await Effect.runPromise(
-      machine.workspaces.provision(
-        buildProvisionFrame({
-          workspaceId,
-          kind: "ephemeral",
-          checkouts: [
-            buildCheckout({
-              resourceId: createId(),
-              remote: remote.url,
-              branch: "hercule/run-9c9c9c9c",
-            }),
-          ],
-        }),
-      ),
-    );
-
-    const outcome = await resolveAsync(
-      buildSessionStart({ spec: { ...buildSessionStart().spec, workspaceId } }),
-      machine,
-    );
-
-    expect(outcome._tag).toBe("Success");
-    const resolved = outcome._tag === "Success" ? outcome.success : undefined;
-    expect(resolved?.ctx.cwd).toBe(Effect.runSync(machine.workspaces.resolve(workspaceId))?.cwd);
-    // Nothing to remove on exit: the workspace outlives the session.
-    expect(resolved?.scratch).toBeUndefined();
-  });
-
-  it("keeps the workspace's checkouts, with their real paths", async () => {
+  it("runs in the workspace directory with realpath checkouts, no scratch, and no checkouts when workspace-less", async () => {
     const remote = makeRemote();
     const machine = buildMachine();
     const workspaceId = createId();
@@ -568,8 +441,14 @@ describe("a session that has a workspace", () => {
       machine.workspaces.provision(
         buildProvisionFrame({
           workspaceId,
-          kind: "primary",
-          checkouts: [buildCheckout({ resourceId, remote: remote.url })],
+          kind: "ephemeral",
+          checkouts: [
+            buildCheckout({
+              resourceId,
+              remote: remote.url,
+              branch: "hercule/run-9c9c9c9c",
+            }),
+          ],
         }),
       ),
     );
@@ -580,17 +459,20 @@ describe("a session that has a workspace", () => {
       machine,
     );
 
-    expect(outcome._tag === "Success" ? outcome.success.checkouts : undefined).toEqual([
+    expect(outcome._tag).toBe("Success");
+    const resolved = outcome._tag === "Success" ? outcome.success : undefined;
+    expect(resolved?.ctx.cwd).toBe(folder);
+    // Nothing to remove on exit: the workspace outlives the session.
+    expect(resolved?.scratch).toBeUndefined();
+    expect(resolved?.checkouts).toEqual([
       expect.objectContaining({ resourceId, path: realpathSync(folder) }),
     ]);
+
+    const noWorkspace = await resolveAsync(buildSessionStart(), buildMachine());
+    expect(noWorkspace._tag === "Success" ? noWorkspace.success.checkouts : undefined).toEqual([]);
   });
 
-  it("keeps no checkouts for a session with no workspace", async () => {
-    const outcome = await resolveAsync(buildSessionStart(), buildMachine());
-    expect(outcome._tag === "Success" ? outcome.success.checkouts : undefined).toEqual([]);
-  });
-
-  it("switches a primary's checkout to the branch the frame names, before it starts", async () => {
+  it("switches a primary's checkout to the requested branch and fails with git's error when missing", async () => {
     const remote = makeRemote();
     addBranch(remote, "release");
     const machine = buildMachine();
@@ -607,15 +489,25 @@ describe("a session that has a workspace", () => {
     );
     const folder = Effect.runSync(machine.workspaces.resolve(workspaceId))!.cwd;
 
-    const outcome = await resolveAsync(
+    const switched = await resolveAsync(
       buildSessionStart({
         spec: { ...buildSessionStart().spec, workspaceId },
         checkoutBranch: "release",
       }),
       machine,
     );
+    expect(switched._tag).toBe("Success");
+    expect(runGitOrThrow(folder, "rev-parse", "--abbrev-ref", "HEAD")).toBe("release");
 
-    expect(outcome._tag).toBe("Success");
+    const missing = await resolveAsync(
+      buildSessionStart({
+        spec: { ...buildSessionStart().spec, workspaceId },
+        checkoutBranch: "no-such-branch",
+      }),
+      machine,
+    );
+    expect(missing._tag).toBe("Failure");
+    expect(missing._tag === "Failure" ? missing.failure : "").toContain("no-such-branch");
     expect(runGitOrThrow(folder, "rev-parse", "--abbrev-ref", "HEAD")).toBe("release");
   });
 
@@ -648,38 +540,6 @@ describe("a session that has a workspace", () => {
     // `index.lock` and fail.
     expect(outcomes.map((outcome) => outcome._tag)).toEqual(["Success", "Success"]);
   });
-
-  it("fails with git's error message when the branch cannot be switched to", async () => {
-    const remote = makeRemote();
-    const machine = buildMachine();
-    const workspaceId = createId();
-    const resourceId = createId();
-    await Effect.runPromise(
-      machine.workspaces.provision(
-        buildProvisionFrame({
-          workspaceId,
-          kind: "primary",
-          checkouts: [buildCheckout({ resourceId, remote: remote.url })],
-        }),
-      ),
-    );
-    const folder = Effect.runSync(machine.workspaces.resolve(workspaceId))!.cwd;
-    const branchBefore = runGitOrThrow(folder, "rev-parse", "--abbrev-ref", "HEAD");
-
-    const outcome = await resolveAsync(
-      buildSessionStart({
-        spec: { ...buildSessionStart().spec, workspaceId },
-        checkoutBranch: "no-such-branch",
-      }),
-      machine,
-    );
-
-    // A forced switch would lose the user's uncommitted work, so it is a
-    // failure the user reads, not something the runner works around.
-    expect(outcome._tag).toBe("Failure");
-    expect(outcome._tag === "Failure" ? outcome.failure : "").toContain("no-such-branch");
-    expect(runGitOrThrow(folder, "rev-parse", "--abbrev-ref", "HEAD")).toBe(branchBefore);
-  });
 });
 
 describe("the git credential environment a session runs with", () => {
@@ -692,97 +552,70 @@ describe("the git credential environment a session runs with", () => {
       env[`GIT_CONFIG_VALUE_${String(n)}`],
     ]);
 
-  it("points git at this runner's helper and drops the machine's own", async () => {
-    const machine = buildMachine();
+  it("configures the runner credential helper, strips machine git overrides, and scopes GH_TOKEN to caller-resolved tokens", async () => {
+    const machine = buildMachine({
+      baseEnv: {
+        PATH: "/usr/bin",
+        HOME: "/home/somebody",
+        SSH_AUTH_SOCK: "/private/tmp/ssh-agent.socket",
+        GIT_ASKPASS: "/usr/bin/say-the-password",
+        SSH_ASKPASS: "/usr/bin/say-the-password",
+        GIT_CONFIG_GLOBAL: "/home/somebody/.gitconfig",
+      },
+    });
 
-    const outcome = await resolveAsync(buildSessionStart({ token: "the-session-token" }), machine);
+    const outcome = await resolveAsync(
+      buildSessionStart({ token: "the-session-token" }),
+      machine,
+      "ghp_for_gh_cli",
+    );
     const env = outcome._tag === "Success" ? { ...outcome.success.ctx.env } : {};
 
     expect(env["HERCULE_RUNNER_SOCKET"]).toBe(machine.socketPath);
-    // The helper authenticates as this session, and nothing else.
     expect(env["HERCULE_TOKEN"]).toBe("the-session-token");
+    expect(env["GIT_ASKPASS"]).toBeUndefined();
+    expect(env["SSH_ASKPASS"]).toBeUndefined();
+    expect(env["GIT_CONFIG_GLOBAL"]).toBeUndefined();
+    expect(env["SSH_AUTH_SOCK"]).toBe("/private/tmp/ssh-agent.socket");
+    expect(env["HOME"]).toBe("/home/somebody");
+    expect(env["GIT_TERMINAL_PROMPT"]).toBe("0");
+    expect(env["GH_TOKEN"]).toBe("ghp_for_gh_cli");
+
     const pairs = readGitConfig(env);
-    // The empty entry comes first and clears inherited helpers. Otherwise an
-    // inherited helper would supply the machine owner's credentials, for any
-    // repository.
     expect(pairs[0]).toEqual(["credential.helper", ""]);
     expect(pairs[1]?.[0]).toBe("credential.helper");
     expect(pairs[1]?.[1] ?? "").toContain("git-credential");
     expect((pairs[1]?.[1] ?? "").startsWith("/")).toBe(true);
-    // Without it the helper does not see the repository path, and one
-    // repository's token could be sent for another.
     expect(pairs).toContainEqual(["credential.useHttpPath", "true"]);
     expect(pairs.length).toBe(Number(env["GIT_CONFIG_COUNT"]));
+
+    const withoutCallerToken = await resolveAsync(
+      buildSessionStart({ ghToken: "ghp_in_the_frame" }),
+      buildMachine(),
+    );
+    expect(
+      withoutCallerToken._tag === "Success"
+        ? withoutCallerToken.success.ctx.env["GH_TOKEN"]
+        : "set",
+    ).toBeUndefined();
   });
 
-  it("commits as the account the credential comes from, when the frame names one", async () => {
-    const outcome = await resolveAsync(
+  it("sets git user identity only when the frame names one", async () => {
+    const named = await resolveAsync(
       buildSessionStart({
         gitIdentity: { name: "octocat", email: "octocat@users.noreply.github.com" },
       }),
       buildMachine(),
     );
-    const env = outcome._tag === "Success" ? { ...outcome.success.ctx.env } : {};
+    const namedEnv = named._tag === "Success" ? { ...named.success.ctx.env } : {};
+    const namedPairs = readGitConfig(namedEnv);
+    expect(namedPairs).toContainEqual(["user.name", "octocat"]);
+    expect(namedPairs).toContainEqual(["user.email", "octocat@users.noreply.github.com"]);
+    expect(namedPairs.length).toBe(Number(namedEnv["GIT_CONFIG_COUNT"]));
 
-    const pairs = readGitConfig(env);
-    expect(pairs).toContainEqual(["user.name", "octocat"]);
-    expect(pairs).toContainEqual(["user.email", "octocat@users.noreply.github.com"]);
-    expect(pairs.length).toBe(Number(env["GIT_CONFIG_COUNT"]));
-  });
-
-  it("leaves the identity to the machine's own git when the frame names none", async () => {
-    const outcome = await resolveAsync(buildSessionStart(), buildMachine());
-    const env = outcome._tag === "Success" ? { ...outcome.success.ctx.env } : {};
-
-    // A session without a workspace has no Connection behind it, and an empty
-    // `user.name` would make every commit fail rather than fall back.
-    expect(readGitConfig(env).map((pair) => pair[0])).not.toContain("user.name");
-  });
-
-  it("keeps the machine owner's own git out of the session", async () => {
-    const outcome = await resolveAsync(
-      buildSessionStart(),
-      buildMachine({
-        baseEnv: {
-          PATH: "/usr/bin",
-          HOME: "/home/somebody",
-          SSH_AUTH_SOCK: "/private/tmp/ssh-agent.socket",
-          // What the person who started the daemon exported for themselves.
-          GIT_ASKPASS: "/usr/bin/say-the-password",
-          SSH_ASKPASS: "/usr/bin/say-the-password",
-          GIT_CONFIG_GLOBAL: "/home/somebody/.gitconfig",
-        },
-      }),
-    );
-    const env = outcome._tag === "Success" ? { ...outcome.success.ctx.env } : {};
-
-    // Either of these would answer credential prompts for the agent with the
-    // machine owner's credentials, for any repository.
-    expect(env["GIT_ASKPASS"]).toBeUndefined();
-    expect(env["SSH_ASKPASS"]).toBeUndefined();
-    // And this would point git at another config file, which could replace the helper.
-    expect(env["GIT_CONFIG_GLOBAL"]).toBeUndefined();
-    // The agent still reaches its ssh keys and its home.
-    expect(env["SSH_AUTH_SOCK"]).toBe("/private/tmp/ssh-agent.socket");
-    expect(env["HOME"]).toBe("/home/somebody");
-    expect(env["GIT_TERMINAL_PROMPT"]).toBe("0");
-    expect(readGitConfig(env)[1]?.[0]).toBe("credential.helper");
-  });
-
-  it("carries GH_TOKEN only when the caller resolved a token, never the frame's own", async () => {
-    const withToken = await resolveAsync(buildSessionStart(), buildMachine(), "ghp_for_gh_cli");
-    const without = await resolveAsync(
-      buildSessionStart({ ghToken: "ghp_in_the_frame" }),
-      buildMachine(),
-    );
-
-    expect(withToken._tag === "Success" ? withToken.success.ctx.env["GH_TOKEN"] : undefined).toBe(
-      "ghp_for_gh_cli",
-    );
-    // An empty one reads to `gh` as a credential that failed.
-    expect(
-      without._tag === "Success" ? without.success.ctx.env["GH_TOKEN"] : "set",
-    ).toBeUndefined();
+    const unnamed = await resolveAsync(buildSessionStart(), buildMachine());
+    const unnamedEnv = unnamed._tag === "Success" ? { ...unnamed.success.ctx.env } : {};
+    expect(readGitConfig(unnamedEnv).map((pair) => pair[0])).not.toContain("user.name");
   });
 });
 
@@ -795,41 +628,29 @@ describe("the user's own material", () => {
     return buildMachine({ baseEnv: { PATH: "/usr/bin", HOME: userHome } });
   };
 
-  it("is left out of a session whose frame does not set the userMaterial flag", () => {
-    const machine = buildMachineWithUserMaterial();
+  it("is omitted when userMaterial is unset and linked into Harness Home when set", () => {
+    const claudeMachine = buildMachineWithUserMaterial();
+    const claudeOff = resolveSync(buildSessionStart(), claudeMachine);
+    expect(claudeOff._tag).toBe("Success");
+    expect(claudeOff._tag === "Success" && "userMaterial" in claudeOff.success.ctx).toBe(false);
+    expect(readdirSync(join(claudeMachine.storageDir, HARNESS_HOME))).toEqual([]);
 
-    const outcome = resolveSync(buildSessionStart(), machine);
+    const agyHome = createRoot();
+    mkdirSync(join(agyHome, ".gemini"));
+    writeFileSync(join(agyHome, ".gemini", "AGENTS.md"), "the user's instructions");
+    const agyOff = resolveSync(
+      buildSessionStart({ harnessId: ANTIGRAVITY }),
+      buildMachine({ baseEnv: { PATH: "/usr/bin", HOME: agyHome } }),
+    );
+    expect(agyOff._tag).toBe("Success");
+    expect(agyOff._tag === "Success" ? agyOff.success.ctx.userMaterial : "failed").toBeUndefined();
 
-    expect(outcome._tag).toBe("Success");
-    // No key at all, so the adapter keeps the harness isolated.
-    expect(outcome._tag === "Success" && "userMaterial" in outcome.success.ctx).toBe(false);
-    expect(readdirSync(join(machine.storageDir, HARNESS_HOME))).toEqual([]);
-  });
-
-  it("is left out of an Antigravity session whose frame does not set the userMaterial flag", () => {
-    const userHome = createRoot();
-    mkdirSync(join(userHome, ".gemini"));
-    writeFileSync(join(userHome, ".gemini", "AGENTS.md"), "the user's instructions");
-    const machine = buildMachine({ baseEnv: { PATH: "/usr/bin", HOME: userHome } });
-
-    const outcome = resolveSync(buildSessionStart({ harnessId: ANTIGRAVITY }), machine);
-
-    expect(outcome._tag).toBe("Success");
-    expect(
-      outcome._tag === "Success" ? outcome.success.ctx.userMaterial : "failed",
-    ).toBeUndefined();
-  });
-
-  it("reaches a session whose frame sets the userMaterial flag, and Claude Code's is linked into the Harness Home", () => {
-    const machine = buildMachineWithUserMaterial();
-
-    const outcome = resolveSync(buildSessionStart({ userMaterial: true }), machine);
-
-    expect(outcome._tag).toBe("Success");
-    expect(outcome._tag === "Success" ? outcome.success.ctx.userMaterial : undefined).toEqual(
+    const claudeOn = resolveSync(buildSessionStart({ userMaterial: true }), claudeMachine);
+    expect(claudeOn._tag).toBe("Success");
+    expect(claudeOn._tag === "Success" ? claudeOn.success.ctx.userMaterial : undefined).toEqual(
       NO_USER_MATERIAL,
     );
-    const link = join(machine.storageDir, HARNESS_HOME, "CLAUDE.md");
+    const link = join(claudeMachine.storageDir, HARNESS_HOME, "CLAUDE.md");
     expect(lstatSync(link).isSymbolicLink()).toBe(true);
     expect(readFileSync(link, "utf8")).toBe("the user's instructions");
   });
@@ -926,61 +747,50 @@ describe("a start the runner refuses after it made the session's directories", (
     return workspaceId;
   };
 
-  it("removes the scratch directory when the images directory cannot be made", async () => {
-    const machine = buildMachine();
-    // A file where the images directory must be, so making it fails.
-    mkdirSync(join(machine.attachmentsDir, ".."), { recursive: true });
-    writeFileSync(machine.attachmentsDir, "not a directory");
+  it("cleans up previously created session directories when attachments, marks, or repository skills fail", async () => {
+    // 1. Scratch directory removed when attachments directory cannot be made.
+    const scratchMachine = buildMachine();
+    mkdirSync(join(scratchMachine.attachmentsDir, ".."), { recursive: true });
+    writeFileSync(scratchMachine.attachmentsDir, "not a directory");
+    const scratchFail = await resolveAsync(buildSessionStart(), scratchMachine);
+    expect(scratchFail._tag, "attachments failure").toBe("Failure");
+    expect(existsSync(join(scratchMachine.scratchDir, SESSION))).toBe(false);
 
-    const outcome = await resolveAsync(buildSessionStart(), machine);
-
-    expect(outcome._tag).toBe("Failure");
-    expect(existsSync(join(machine.scratchDir, SESSION))).toBe(false);
-  });
-
-  it("removes the images directory when the marks directory cannot be made", async () => {
-    const machine = buildMachine();
-    const workspaceId = await provisionEphemeral(machine, 1);
-    // A file where the folder of all marks directories must be, so making one fails.
-    mkdirSync(machine.editMarksDir, { recursive: true });
-    writeFileSync(join(machine.editMarksDir, "sessions"), "not a directory");
-
-    const outcome = await resolveAsync(
-      buildSessionStart({ spec: { ...buildSessionStart().spec, workspaceId } }),
-      machine,
+    // 2. Attachments directory removed when marks directory cannot be made.
+    const marksMachine = buildMachine();
+    const marksWorkspace = await provisionEphemeral(marksMachine, 1);
+    mkdirSync(marksMachine.editMarksDir, { recursive: true });
+    writeFileSync(join(marksMachine.editMarksDir, "sessions"), "not a directory");
+    const marksFail = await resolveAsync(
+      buildSessionStart({ spec: { ...buildSessionStart().spec, workspaceId: marksWorkspace } }),
+      marksMachine,
     );
+    expect(marksFail._tag, "marks failure").toBe("Failure");
+    expect(marksFail._tag === "Failure" ? marksFail.failure : "").toContain("sessions");
+    expect(existsSync(join(marksMachine.attachmentsDir, SESSION))).toBe(false);
 
-    expect(outcome._tag).toBe("Failure");
-    // It failed at the marks directory, after the images directory was made.
-    expect(outcome._tag === "Failure" ? outcome.failure : "").toContain("sessions");
-    expect(existsSync(join(machine.attachmentsDir, SESSION))).toBe(false);
-  });
-
-  it("removes the images directory when the repository skills cannot be listed, and says why", async () => {
-    const machine = buildMachine();
-    const workspaceId = await provisionEphemeral(machine, 0);
-    const { root } = Effect.runSync(machine.workspaces.resolve(workspaceId))!;
-    // The boundary file is already there, so only resolving the workspace folder fails.
+    // 3. Attachments directory removed when repository skills cannot be listed.
+    const skillsMachine = buildMachine();
+    const skillsWorkspace = await provisionEphemeral(skillsMachine, 0);
+    const { root } = Effect.runSync(skillsMachine.workspaces.resolve(skillsWorkspace))!;
     writeFileSync(join(root, ".git"), "");
     fs.unresolvablePath = root;
-
-    let outcome;
+    let skillsFail;
     try {
-      outcome = await resolveAsync(
-        buildSessionStart({ spec: { ...buildSessionStart().spec, workspaceId } }),
-        machine,
+      skillsFail = await resolveAsync(
+        buildSessionStart({ spec: { ...buildSessionStart().spec, workspaceId: skillsWorkspace } }),
+        skillsMachine,
       );
     } finally {
       fs.unresolvablePath = undefined;
     }
-
-    expect(outcome._tag).toBe("Failure");
-    const message = outcome._tag === "Failure" ? outcome.failure : "";
+    expect(skillsFail._tag, "skills failure").toBe("Failure");
+    const message = skillsFail._tag === "Failure" ? skillsFail.failure : "";
     expect(message).toMatch(
       /^The runner could not read the workspace's repository skills: the workspace folder cannot be read: .+\. The Thread did not start\.$/,
     );
     expect(message).not.toContain(root);
-    expect(existsSync(join(machine.attachmentsDir, SESSION))).toBe(false);
+    expect(existsSync(join(skillsMachine.attachmentsDir, SESSION))).toBe(false);
   });
 });
 

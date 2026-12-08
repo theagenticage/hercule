@@ -78,24 +78,30 @@ describe("formatPromptContext", () => {
     );
   });
 
-  it.each<[EntityFieldValue, string]>([
-    [{ key: "k", label: "Label", type: "text", text: "Storefront" }, "Label Storefront"],
-    [{ key: "k", label: "Label", type: "person", text: "Mei" }, "Label Mei"],
-    [{ key: "k", label: "Label", type: "enum", value: "high", text: "High" }, "Label High"],
-    [{ key: "k", label: "Label", type: "number", number: 3.5 }, "Label 3.5"],
-    [{ key: "k", label: "Label", type: "money", amount: 1200, currency: "GBP" }, "Label 1200 GBP"],
-    [
-      { key: "k", label: "Label", type: "age", since: "2026-03-01T00:00:00.000Z" },
-      "Label 2026-03-01T00:00:00.000Z",
-    ],
-    [{ key: "k", label: "Label", type: "bool", value: true }, "Label yes"],
-    [{ key: "k", label: "Label", type: "bool", value: false }, "Label no"],
-  ])("writes the field %j as %s", (field, text) => {
-    const [, entry] = formatPromptContext({
-      origin: { kind: "one" },
-      things: [{ ...issue, fields: [field] }],
-    }).split("\n");
-    expect(entry).toContain(` · ${text} · ${FIRST_ID}`);
+  it("writes every field value type in its canonical inline format", () => {
+    const cases: ReadonlyArray<readonly [EntityFieldValue, string]> = [
+      [{ key: "k", label: "Label", type: "text", text: "Storefront" }, "Label Storefront"],
+      [{ key: "k", label: "Label", type: "person", text: "Mei" }, "Label Mei"],
+      [{ key: "k", label: "Label", type: "enum", value: "high", text: "High" }, "Label High"],
+      [{ key: "k", label: "Label", type: "number", number: 3.5 }, "Label 3.5"],
+      [
+        { key: "k", label: "Label", type: "money", amount: 1200, currency: "GBP" },
+        "Label 1200 GBP",
+      ],
+      [
+        { key: "k", label: "Label", type: "age", since: "2026-03-01T00:00:00.000Z" },
+        "Label 2026-03-01T00:00:00.000Z",
+      ],
+      [{ key: "k", label: "Label", type: "bool", value: true }, "Label yes"],
+      [{ key: "k", label: "Label", type: "bool", value: false }, "Label no"],
+    ];
+    for (const [field, text] of cases) {
+      const [, entry] = formatPromptContext({
+        origin: { kind: "one" },
+        things: [{ ...issue, fields: [field] }],
+      }).split("\n");
+      expect(entry, text).toContain(` · ${text} · ${FIRST_ID}`);
+    }
   });
 
   it("leaves out a field whose value is empty, and shares nothing for it", () => {
@@ -132,7 +138,7 @@ describe("formatPromptContext", () => {
     );
   });
 
-  it("shares a field only when key, type and value all match", () => {
+  it("shares a field only when key, type, value, and ref all match", () => {
     const sameLabelOtherKey = {
       ...pullRequest,
       fields: [{ ...priority, key: "severity" }, { ...textField("priority", "High") }],
@@ -140,9 +146,7 @@ describe("formatPromptContext", () => {
     expect(formatPromptContext({ ...selection, things: [issue, sameLabelOtherKey] })).not.toContain(
       "They share",
     );
-  });
 
-  it("shares a ref-valued field only when the ref matches, not when the titles do", () => {
     const project = (ref: string): EntityFieldValue => ({
       ...textField("project", "Checkout"),
       ref,
@@ -157,9 +161,7 @@ describe("formatPromptContext", () => {
     expect(
       formatPromptContext({ ...selection, things: things("linear:project:northwind/checkout") }),
     ).toContain("They share: project Checkout");
-  });
 
-  it("does not share a field that holds a ref with one that holds the same text as a plain value", () => {
     const ref = "linear:project:northwind/checkout";
     expect(
       formatPromptContext({
@@ -172,7 +174,7 @@ describe("formatPromptContext", () => {
     ).not.toContain("They share");
   });
 
-  it("replaces the typographic quotes with plain ones and keeps every other character", () => {
+  it("sanitizes typographic quotes, preserves apostrophes/Sentry titles, and prevents forged titles", () => {
     const quoted = { ...issue, title: '“A” "B" it\'s `c`; d', status: "It’s “x”", fields: [] };
     const [, entry] = formatPromptContext({ origin: { kind: "one" }, things: [quoted] }).split(
       "\n",
@@ -183,9 +185,7 @@ describe("formatPromptContext", () => {
       things: [issue, pullRequest],
     }).split("\n");
     expect(first).toBe('From your linked group “a" (9 things) "b” (2 things)');
-  });
 
-  it("writes a Sentry title and an apostrophe exactly as they are", () => {
     const sentry = "TypeError: Cannot read properties of undefined (reading 'deliveryCost')";
     const split = splitPromptContext(
       formatPromptContext({
@@ -197,16 +197,14 @@ describe("formatPromptContext", () => {
       }),
     );
     expect(split.context?.things.map(({ title }) => title)).toEqual([sentry, "Don't merge"]);
-  });
 
-  it("cannot be made to fake a title by a status holding typographic quotes", () => {
-    const split = splitPromptContext(
+    const forged = splitPromptContext(
       formatPromptContext({
         origin: { kind: "one" },
         things: [{ ...withoutTitle(issue), status: "“x”" }],
       }),
     );
-    expect(split.context?.things[0]).toEqual({ entityId: FIRST_ID, ref: issue.ref });
+    expect(forged.context?.things[0]).toEqual({ entityId: FIRST_ID, ref: issue.ref });
   });
 
   it("keeps everything between the ref and the id within 400 characters", () => {
@@ -242,16 +240,19 @@ describe("formatPromptContext", () => {
 });
 
 describe("appendPromptContext", () => {
-  it.each([
-    ["words", "Find the cause."],
-    ["words with a blank line inside", "Find the cause.\n\nAnd mind the tests."],
-    ["words that end in line feeds", "Find the cause.\n\n\n"],
-    ["empty words", ""],
-  ])("splits back into the %s and the block", (_name, words) => {
-    const prompt = appendPromptContext(words, selection);
-    const split = splitPromptContext(prompt);
-    expect(split.words).toBe(words);
-    expect(split.context?.text).toBe(formatPromptContext(selection));
+  it("splits back into the original words and block across blank lines and empty words", () => {
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      ["words", "Find the cause."],
+      ["words with a blank line inside", "Find the cause.\n\nAnd mind the tests."],
+      ["words that end in line feeds", "Find the cause.\n\n\n"],
+      ["empty words", ""],
+    ];
+    for (const [label, words] of cases) {
+      const prompt = appendPromptContext(words, selection);
+      const split = splitPromptContext(prompt);
+      expect(split.words, label).toBe(words);
+      expect(split.context?.text, label).toBe(formatPromptContext(selection));
+    }
   });
 
   it("puts a blank line between the words and the block, and nothing else before an empty words", () => {
@@ -304,15 +305,18 @@ describe("splitPromptContext", () => {
     ],
   ];
 
-  it.each(roundTrips)("reads back the block of %s after the user's words", (_name, input) => {
-    const block = formatPromptContext(input);
-    const split = splitPromptContext(`Find the cause.\n\nAnd mind the tests.\n\n${block}`);
-    expect(split.words).toBe("Find the cause.\n\nAnd mind the tests.");
-    expect(split.context?.text).toBe(block);
-    expect(split.context?.lineCount).toBe(block.split("\n").length);
-    expect(split.context?.things.map(({ entityId, ref }) => ({ entityId, ref }))).toEqual(
-      input.things.map(({ entityId, ref }) => ({ entityId, ref })),
-    );
+  it("reads back the block after the user's words for every input shape", () => {
+    for (const [label, input] of roundTrips) {
+      const block = formatPromptContext(input);
+      const split = splitPromptContext(`Find the cause.\n\nAnd mind the tests.\n\n${block}`);
+      expect(split.words, label).toBe("Find the cause.\n\nAnd mind the tests.");
+      expect(split.context?.text, label).toBe(block);
+      expect(split.context?.lineCount, label).toBe(block.split("\n").length);
+      expect(
+        split.context?.things.map(({ entityId, ref }) => ({ entityId, ref })),
+        label,
+      ).toEqual(input.things.map(({ entityId, ref }) => ({ entityId, ref })));
+    }
   });
 
   it("reads a prompt that is only a block, with empty words", () => {
@@ -382,8 +386,12 @@ describe("splitPromptContext", () => {
     expect(splitPromptContext(fiftyOne)).toEqual({ words: fiftyOne });
   });
 
-  it.each(nearMisses)("keeps the whole text as words for %s", (_name, text) => {
-    expect(splitPromptContext(`Words.\n\n${text}`)).toEqual({ words: `Words.\n\n${text}` });
+  it("keeps the whole text as words for every near-miss entity block", () => {
+    for (const [label, text] of nearMisses) {
+      expect(splitPromptContext(`Words.\n\n${text}`), label).toEqual({
+        words: `Words.\n\n${text}`,
+      });
+    }
   });
 });
 
@@ -457,25 +465,29 @@ describe("formatReviewContext", () => {
     expect(block.split("\n").slice(3, 6)).toEqual(["``````", "a ````` b", "``````"]);
   });
 
-  it.each([
-    ["the words", { words: "see 0a1b2c3d", comment: finding }],
-    ["an excerpt", { words: "", comment: { ...finding, excerpt: "x0a1b2c3dy" } }],
-    ["a body", { words: "", comment: { ...finding, body: "--- 0a1b2c3d end" } }],
-    ["a path", { words: "", comment: { ...finding, path: "0a1b2c3d.ts" } }],
-    ["an author", { words: "", comment: { ...finding, author: "0a1b2c3d" } }],
-    ["an id", { words: "", comment: { ...finding, id: "0a1b2c3d-1111-7000-8000-000000000011" } }],
-  ])("draws the token again when it appears in %s", (_name, { words, comment }) => {
-    const block = formatReviewContext(words, [comment], fixedTokens("0a1b2c3d", "ffff0000"));
-    expect(block.startsWith("~~~hercule-review-comments boundary=ffff0000 count=1")).toBe(true);
+  it("draws a new boundary token when it appears in words or any comment field", () => {
+    const collisions: ReadonlyArray<
+      readonly [string, { readonly words: string; readonly comment: ReviewContextComment }]
+    > = [
+      ["the words", { words: "see 0a1b2c3d", comment: finding }],
+      ["an excerpt", { words: "", comment: { ...finding, excerpt: "x0a1b2c3dy" } }],
+      ["a body", { words: "", comment: { ...finding, body: "--- 0a1b2c3d end" } }],
+      ["a path", { words: "", comment: { ...finding, path: "0a1b2c3d.ts" } }],
+      ["an author", { words: "", comment: { ...finding, author: "0a1b2c3d" } }],
+      ["an id", { words: "", comment: { ...finding, id: "0a1b2c3d-1111-7000-8000-000000000011" } }],
+    ];
+    for (const [label, { words, comment }] of collisions) {
+      const block = formatReviewContext(words, [comment], fixedTokens("0a1b2c3d", "ffff0000"));
+      expect(block.startsWith("~~~hercule-review-comments boundary=ffff0000 count=1"), label).toBe(
+        true,
+      );
+    }
   });
 });
 
 describe("composePrompt", () => {
-  it("joins the words and the block with one blank line", () => {
+  it("joins words and block with a blank line, or returns whichever is present", () => {
     expect(composePrompt("Fix these.", "BLOCK")).toBe("Fix these.\n\nBLOCK");
-  });
-
-  it("is the block alone when the words are empty, and the words alone with no block", () => {
     expect(composePrompt("", "BLOCK")).toBe("BLOCK");
     expect(composePrompt("Just words.", null)).toBe("Just words.");
   });
@@ -484,21 +496,15 @@ describe("composePrompt", () => {
 describe("splitPromptContext on a review block", () => {
   const block = formatReviewContext("Fix these.", [finding, quoted], fixedTokens("0a1b2c3d"));
 
-  it("finds the words and every comment the block quotes", () => {
+  it("extracts words and comments for full, block-only, and lookalike-containing messages", () => {
     expect(splitPromptContext(composePrompt("Fix these.", block))).toEqual({
       words: "Fix these.",
       review: { text: block, comments: [finding, quoted] },
     });
-  });
-
-  it("finds a block that is the whole message", () => {
     expect(splitPromptContext(block)).toEqual({
       words: "",
       review: { text: block, comments: [finding, quoted] },
     });
-  });
-
-  it("finds a block after words that hold blank lines and lookalike lines", () => {
     const words = "First.\n\n--- deadbeef end\n~~~deadbeef\n\nLast.";
     const own = formatReviewContext(words, [finding], fixedTokens("0a1b2c3d"));
     expect(splitPromptContext(composePrompt(words, own))).toEqual({
@@ -536,28 +542,31 @@ describe("splitPromptContext on a review block", () => {
     ],
   ];
 
-  it.each(nearMisses)("keeps the whole text as words for %s", (_name, text) => {
-    expect(splitPromptContext(`Words.\n\n${text}`)).toEqual({ words: `Words.\n\n${text}` });
-  });
-
-  it.each([
-    ["a body", { ...finding, body: "b".repeat(4097) }],
-    ["an excerpt", { ...finding, path: "notes.txt", excerpt: "e".repeat(4097) }],
-  ])("keeps the whole text as words when %s is longer than a comment holds", (_name, comment) => {
-    const text = composePrompt(
-      "Words.",
-      formatReviewContext("Words.", [comment], fixedTokens("0a1b2c3d")),
-    );
-    expect(splitPromptContext(text)).toEqual({ words: text });
-  });
-
-  it.each([
-    "javascript:alert(1)",
-    "ftp://example.com/thread",
-    `https://example.com/${"x".repeat(2048)}`,
-  ])("keeps the whole text as words for the origin address %s", (url) => {
-    const text = formatReviewContext("", [{ ...quoted, url }], fixedTokens("0a1b2c3d"));
-    expect(splitPromptContext(text)).toEqual({ words: text });
+  it("keeps the whole text as words for malformed, overlong, or unsafe-URL review blocks", () => {
+    for (const [label, text] of nearMisses) {
+      expect(splitPromptContext(`Words.\n\n${text}`), label).toEqual({
+        words: `Words.\n\n${text}`,
+      });
+    }
+    const oversized: ReadonlyArray<readonly [string, ReviewContextComment]> = [
+      ["a body", { ...finding, body: "b".repeat(4097) }],
+      ["an excerpt", { ...finding, path: "notes.txt", excerpt: "e".repeat(4097) }],
+    ];
+    for (const [label, comment] of oversized) {
+      const text = composePrompt(
+        "Words.",
+        formatReviewContext("Words.", [comment], fixedTokens("0a1b2c3d")),
+      );
+      expect(splitPromptContext(text), label).toEqual({ words: text });
+    }
+    for (const url of [
+      "javascript:alert(1)",
+      "ftp://example.com/thread",
+      `https://example.com/${"x".repeat(2048)}`,
+    ]) {
+      const text = formatReviewContext("", [{ ...quoted, url }], fixedTokens("0a1b2c3d"));
+      expect(splitPromptContext(text), url).toEqual({ words: text });
+    }
   });
 
   it("keeps the whole text as words when the words before the block hold its token", () => {
@@ -575,15 +584,14 @@ describe("splitPromptContext on a review block", () => {
     expect(split.review?.comments).toEqual([finding]);
   });
 
-  it.each(["src/foo.constructor", "src/foo.__proto__", "src/foo.toString"])(
-    "writes no language for %s, whose extension only an object's prototype has, and reads it back",
-    (path) => {
+  it("writes no language for prototype-named file extensions and reads them back", () => {
+    for (const path of ["src/foo.constructor", "src/foo.__proto__", "src/foo.toString"]) {
       const comment = { ...finding, path };
       const own = formatReviewContext("", [comment], fixedTokens("0a1b2c3d"));
-      expect(own.split("\n")[3]).toBe("````");
-      expect(splitPromptContext(own).review?.comments).toEqual([comment]);
-    },
-  );
+      expect(own.split("\n")[3], path).toBe("````");
+      expect(splitPromptContext(own).review?.comments, path).toEqual([comment]);
+    }
+  });
 
   it("keeps a review block typed by hand in the middle of a message as words", () => {
     const text = `${composePrompt("Before.", block)}\n\nAfter.`;
@@ -594,11 +602,9 @@ describe("splitPromptContext on a review block", () => {
 describe("replacePromptContextBoundary", () => {
   const block = formatReviewContext("Fix these.", [finding, quoted], fixedTokens("0a1b2c3d"));
 
-  it("leaves the block as it is when the new words do not hold its token", () => {
+  it("leaves the block unchanged when unused, or redraws the boundary token to avoid collisions", () => {
     expect(replacePromptContextBoundary(block, "Fix these, please.", fixedTokens())).toBe(block);
-  });
 
-  it("changes only the token when the new words hold it, so the same comments read back", () => {
     const words = "Watch out for 0a1b2c3d.";
     const replaced = replacePromptContextBoundary(block, words, fixedTokens("c0ffee00"));
     expect(replaced).toBe(block.replaceAll("0a1b2c3d", "c0ffee00"));
@@ -606,16 +612,14 @@ describe("replacePromptContextBoundary", () => {
       finding,
       quoted,
     ]);
-  });
 
-  it("draws again when the new token appears in the words or the block", () => {
-    const words = "0a1b2c3d and c0ffee00";
-    const replaced = replacePromptContextBoundary(
+    const colliding = "0a1b2c3d and c0ffee00";
+    const redrawn = replacePromptContextBoundary(
       block,
-      words,
+      colliding,
       fixedTokens("c0ffee00", FIRST_ID.slice(0, 8), "12345678"),
     );
-    expect(replaced.startsWith("~~~hercule-review-comments boundary=12345678 count=2")).toBe(true);
+    expect(redrawn.startsWith("~~~hercule-review-comments boundary=12345678 count=2")).toBe(true);
   });
 });
 

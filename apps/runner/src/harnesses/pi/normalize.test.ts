@@ -140,7 +140,7 @@ const buildToolEnd = (isError: boolean) => ({
 });
 
 describe("normalizing a whole pi turn", () => {
-  it("reports the turn, the assistant's item, its deltas, and both completions", () => {
+  it("reports the turn, assistant item, deltas, turnId, usage, and cost when the run settles", () => {
     const events = normalizeFromStart(ANSWERING);
 
     expect(listEventTags(events)).toEqual([
@@ -156,16 +156,23 @@ describe("normalizing a whole pi turn", () => {
     expect(filterByTag(events, "content.delta").map((event) => event.delta)).toEqual(["O", "K"]);
     expect(filterByTag(events, "content.delta")[0]?.streamKind).toBe("assistant_text");
     expect(filterByTag(events, "item.completed")[0]?.status).toBe("completed");
-  });
-
-  it("puts every event under the id of the turn it opened", () => {
-    const events = normalizeFromStart(ANSWERING);
 
     const turnId = filterByTag(events, "turn.started")[0]?.turnId;
     expect(turnId).toBeDefined();
     for (const event of events) {
       if ("turnId" in event) expect(event.turnId).toBe(turnId);
     }
+
+    expect(filterByTag(events, "session.usage.updated")[0]?.usage).toMatchObject({
+      inputTokens: 120,
+      outputTokens: 8,
+      cacheReadTokens: 30,
+      cacheWriteTokens: 0,
+    });
+    const completed = filterByTag(events, "turn.completed")[0];
+    expect(completed?.state).toBe("completed");
+    expect(completed?.costUsd).toBe(usage.cost.total);
+    expect(completed?.usage).toMatchObject({ inputTokens: 120, outputTokens: 8 });
   });
 
   it("reports thinking as its own item on its own stream, before the answer", () => {
@@ -197,21 +204,6 @@ describe("normalizing a whole pi turn", () => {
     expect(new Set(filterByTag(events, "item.started").map((event) => event.itemId)).size).toBe(2);
   });
 
-  it("reports the session's usage and the turn's own cost when the run settles", () => {
-    const events = normalizeFromStart(ANSWERING);
-
-    expect(filterByTag(events, "session.usage.updated")[0]?.usage).toMatchObject({
-      inputTokens: 120,
-      outputTokens: 8,
-      cacheReadTokens: 30,
-      cacheWriteTokens: 0,
-    });
-    const completed = filterByTag(events, "turn.completed")[0];
-    expect(completed?.state).toBe("completed");
-    expect(completed?.costUsd).toBe(usage.cost.total);
-    expect(completed?.usage).toMatchObject({ inputTokens: 120, outputTokens: 8 });
-  });
-
   it("ends no turn on a run pi will retry by itself, and leaves the warning to the retry event", () => {
     const events = normalizeFromStart([
       { type: "agent_start" },
@@ -225,7 +217,7 @@ describe("normalizing a whole pi turn", () => {
 });
 
 describe("normalizing a tool call on a pi turn", () => {
-  it("reports a shell command as a command execution, streaming only what is new", () => {
+  it("reports a shell command as a command execution, streaming only what is new, and fails on error", () => {
     const events = normalizeFromStart([
       { type: "agent_start" },
       buildToolStart("bash", { command: "echo hello" }),
@@ -250,16 +242,13 @@ describe("normalizing a tool call on a pi turn", () => {
     ]);
     expect(filterByTag(events, "content.delta")[0]?.streamKind).toBe("command_output");
     expect(filterByTag(events, "item.completed")[0]?.status).toBe("completed");
-  });
 
-  it("reports a failed tool call as a failed item", () => {
-    const events = normalizeFromStart([
+    const failed = normalizeFromStart([
       { type: "agent_start" },
       buildToolStart("bash", { command: "nope" }),
       buildToolEnd(true),
     ]);
-
-    expect(filterByTag(events, "item.completed")[0]?.status).toBe("failed");
+    expect(filterByTag(failed, "item.completed")[0]?.status).toBe("failed");
   });
 
   it("reports an edit as a file change and anything else as a tool call", () => {
@@ -289,7 +278,7 @@ describe("normalizing a call to the MCP Gateway on a pi turn", () => {
   const GATEWAY_TOOL = "mcp__tools__sentry__search_issues";
   const SHOWN = { name: "search_issues", server: "sentry", kind: "mcp" };
 
-  it("shows the call as an MCP call to the server and tool, and its result as output", () => {
+  it("maps gateway MCP calls (success, error, stripped args) and keeps non-gateway MCP tool detail", () => {
     const events = normalizeFromStart([
       { type: "agent_start" },
       buildToolStart(GATEWAY_TOOL, { query: "is:unresolved" }),
@@ -304,30 +293,22 @@ describe("normalizing a call to the MCP Gateway on a pi turn", () => {
     const completed = filterByTag(events, "item.completed")[0];
     expect(completed?.status).toBe("completed");
     expect(completed?.detail).toEqual(SHOWN);
-  });
 
-  it("reports a gateway call whose result is an error as a failed item", () => {
-    const events = normalizeFromStart([
+    const errored = normalizeFromStart([
       { type: "agent_start" },
       buildToolStart(GATEWAY_TOOL, { query: "is:unresolved" }),
       { ...buildToolEnd(true), toolName: GATEWAY_TOOL },
     ]);
+    const failedCompleted = filterByTag(errored, "item.completed")[0];
+    expect(failedCompleted?.status).toBe("failed");
+    expect(failedCompleted?.detail).toEqual(SHOWN);
 
-    const completed = filterByTag(events, "item.completed")[0];
-    expect(completed?.status).toBe("failed");
-    expect(completed?.detail).toEqual(SHOWN);
-  });
-
-  it("does not show a command or a path among the call's arguments, which belong to the outside server", () => {
-    const events = normalizeFromStart([
+    const withCommandAndPath = normalizeFromStart([
       { type: "agent_start" },
       buildToolStart(GATEWAY_TOOL, { command: "rm -rf /", path: "/etc/passwd" }),
     ]);
+    expect(filterByTag(withCommandAndPath, "item.started")[0]?.detail).toEqual(SHOWN);
 
-    expect(filterByTag(events, "item.started")[0]?.detail).toEqual(SHOWN);
-  });
-
-  it("keeps showing the tool of another MCP server by its command, path, or name", () => {
     const detailOf = (args: Record<string, unknown>) =>
       filterByTag(
         normalizeFromStart([{ type: "agent_start" }, buildToolStart("mcp__jira__create", args)]),
@@ -347,30 +328,22 @@ describe("the edited path of a pi file change", () => {
       "item.started",
     )[0];
 
-  it("writes the path as pi received it, for edit and write", () => {
+  it("normalizes edit/write paths (@, ~, Unicode spaces, length cap, missing)", () => {
     expect(startEdit("edit", { path: "src/a.ts", edits: [] })?.detail).toEqual({
       path: "src/a.ts",
     });
     expect(startEdit("write", { path: "/work/b.ts", content: "" })?.detail).toEqual({
       path: "/work/b.ts",
     });
-  });
-
-  it("applies pi's rules for @, ~ and Unicode spaces", () => {
     expect(startEdit("write", { path: "@src/a.ts" })?.detail).toEqual({ path: "src/a.ts" });
     expect(startEdit("write", { path: "~/x/a.ts" })?.detail).toEqual({ path: "/home/ada/x/a.ts" });
     expect(startEdit("write", { path: "~" })?.detail).toEqual({ path: HOME });
     expect(startEdit("write", { path: "a\u00A0b.ts" })?.detail).toEqual({ path: "a b.ts" });
-  });
 
-  it("writes a long path whole and leaves out one over 512 characters", () => {
     const whole = `src/${"d/".repeat(200)}a.ts`;
     expect(startEdit("write", { path: whole })?.detail).toEqual({ path: whole });
     const tooLong = `src/${"a".repeat(600)}.ts`;
     expect(startEdit("write", { path: tooLong })?.detail).toEqual({ name: "write" });
-  });
-
-  it("writes no path when the call has none", () => {
     expect(startEdit("edit", {})?.detail).toEqual({ name: "edit" });
   });
 });
@@ -383,7 +356,7 @@ describe("normalizing a file read or a file search on a pi turn", () => {
       "item.started",
     )[0];
 
-  it("reports a read and a grep in one turn as a file read and a file search", () => {
+  it("reports read/grep/find/ls with normalized paths and patterns, omitting empty/invalid and cutting long paths", () => {
     const events = normalizeFromStart([
       { type: "agent_start" },
       { ...buildToolStart("read", { path: "src/main.ts", offset: 10 }), toolCallId: "call_read" },
@@ -399,42 +372,31 @@ describe("normalizing a file read or a file search on a pi turn", () => {
       { kind: "file_read", detail: { name: "read", path: "src/main.ts" } },
       { kind: "file_search", detail: { name: "grep", pattern: "TODO", path: "src" } },
     ]);
-  });
 
-  it("reports find as a file search with its pattern and path", () => {
     expect(startTool("find", { pattern: "*.ts", path: "src" })).toMatchObject({
       kind: "file_search",
       detail: { name: "find", pattern: "*.ts", path: "src" },
     });
-  });
 
-  it("reports ls as a file search with only a path, even when it was given a pattern", () => {
     // pi accepts a pattern on `ls` and ignores it, so the listing was not filtered.
-    const started = startTool("ls", { path: "src", pattern: "*.secret" });
+    const lsStarted = startTool("ls", { path: "src", pattern: "*.secret" });
+    expect(lsStarted?.kind).toBe("file_search");
+    expect(lsStarted?.detail).toEqual({ name: "ls", path: "src" });
 
-    expect(started?.kind).toBe("file_search");
-    expect(started?.detail).toEqual({ name: "ls", path: "src" });
-  });
-
-  // A field that would be empty is left out, so a surface never shows a blank
-  // path or pattern as if the tool had given one.
-  for (const [label, value] of [
-    ["missing", undefined],
-    ["not a string", 42],
-    ["empty", ""],
-  ] as const) {
-    it(`leaves out a ${label} path and pattern`, () => {
+    // A field that would be empty is left out, so a surface never shows a blank
+    // path or pattern as if the tool had given one.
+    for (const [label, value] of [
+      ["missing", undefined],
+      ["not a string", 42],
+      ["empty", ""],
+    ] as const) {
       const args = value === undefined ? {} : { path: value, pattern: value };
+      expect(startTool("read", args)?.detail, label).toEqual({ name: "read" });
+      expect(startTool("grep", args)?.detail, label).toEqual({ name: "grep" });
+      expect(startTool("edit", args)?.detail, label).toEqual({ name: "edit" });
+    }
 
-      expect(startTool("read", args)?.detail).toEqual({ name: "read" });
-      expect(startTool("grep", args)?.detail).toEqual({ name: "grep" });
-      expect(startTool("edit", args)?.detail).toEqual({ name: "edit" });
-    });
-  }
-
-  it("cuts a long path to the fact bound, and marks the cut", () => {
     const path = `src/${"a".repeat(10_000)}.ts`;
-
     expect(startTool("read", { path })?.detail).toEqual({
       name: "read",
       path: `${path.slice(0, MAX_FACT_LENGTH - 1)}…`,
@@ -457,11 +419,12 @@ describe("the tools the extension writes mark files for", () => {
 });
 
 describe("a name that is also an object method", () => {
-  it("reports a tool named constructor as a tool call", () => {
+  it("treats constructor/__proto__ tools as tool_call and ignores constructor content blocks", () => {
     const events = normalizeFromStart([
       { type: "agent_start" },
       buildToolStart("constructor", {}),
       { ...buildToolStart("__proto__", {}), toolCallId: "call_proto" },
+      buildMessageUpdate({ type: "constructor_start", contentIndex: 0 }),
     ]);
 
     expect(filterByTag(events, "item.started").map((event) => event.kind)).toEqual([
@@ -469,74 +432,56 @@ describe("a name that is also an object method", () => {
       "tool_call",
     ]);
   });
-
-  it("ignores a content block of type constructor", () => {
-    const events = normalizeFromStart([
-      { type: "agent_start" },
-      buildMessageUpdate({ type: "constructor_start", contentIndex: 0 }),
-    ]);
-
-    expect(filterByTag(events, "item.started")).toEqual([]);
-  });
 });
 
 describe("normalizing a subagent call on a pi turn", () => {
   const CHILD: SubagentId = "pi-child-1";
   const TASK = { description: "Count the tests", prompt: "Count the test files in src." };
 
-  it("reports a subagent call as a subagent item, named by its task", () => {
-    const events = normalizeFromStart([
+  it("reports subagent start, completion with/without subagentId, and turn-end failure with subagentId", () => {
+    const startedEvents = normalizeFromStart([
       { type: "agent_start" },
       buildToolStart(SUBAGENT_TOOL, TASK),
     ]);
-
-    const started = filterByTag(events, "item.started")[0];
+    const started = filterByTag(startedEvents, "item.started")[0];
     expect(started?.kind).toBe("subagent");
     // The prompt can be long, so the row shows only the task's short name.
     expect(started?.detail).toEqual({ name: SUBAGENT_TOOL, description: "Count the tests" });
-  });
 
-  it("lists the subagent the call started on the call's completion", () => {
-    const state = buildTestState();
-    normalizeEvents(state, [{ type: "agent_start" }, buildToolStart(SUBAGENT_TOOL, TASK)]);
-    // The adapter records the subagent on the call's item once it started it.
-    state.tools.get(CALL)!.subagentId = CHILD;
-
-    const events = normalizeEvents(state, [buildToolEnd(false)]);
-
-    expect(filterByTag(events, "item.completed")[0]?.detail).toEqual({
+    const withChild = buildTestState();
+    normalizeEvents(withChild, [{ type: "agent_start" }, buildToolStart(SUBAGENT_TOOL, TASK)]);
+    withChild.tools.get(CALL)!.subagentId = CHILD;
+    expect(
+      filterByTag(normalizeEvents(withChild, [buildToolEnd(false)]), "item.completed")[0]?.detail,
+    ).toEqual({
       name: SUBAGENT_TOOL,
       description: "Count the tests",
       subagentIds: [CHILD],
     });
-  });
 
-  it("lists the subagent on a call the turn's end completes as failed", () => {
-    const state = buildTestState();
-    normalizeEvents(state, [{ type: "agent_start" }, buildToolStart(SUBAGENT_TOOL, TASK)]);
-    state.tools.get(CALL)!.subagentId = CHILD;
-
-    const events = normalizeEvents(state, [{ type: "agent_settled" }]);
-
-    const completed = filterByTag(events, "item.completed")[0];
-    expect(completed?.status).toBe("failed");
-    // Without the id, the row of a call cut off by the turn's end would lose
-    // its link to the subagent it started.
-    expect(completed?.detail).toEqual({
+    const settledWithChild = buildTestState();
+    normalizeEvents(settledWithChild, [
+      { type: "agent_start" },
+      buildToolStart(SUBAGENT_TOOL, TASK),
+    ]);
+    settledWithChild.tools.get(CALL)!.subagentId = CHILD;
+    const failedCompleted = filterByTag(
+      normalizeEvents(settledWithChild, [{ type: "agent_settled" }]),
+      "item.completed",
+    )[0];
+    expect(failedCompleted?.status).toBe("failed");
+    expect(failedCompleted?.detail).toEqual({
       name: SUBAGENT_TOOL,
       description: "Count the tests",
       subagentIds: [CHILD],
     });
-  });
 
-  it("lists no subagent on a call that started none", () => {
-    const events = normalizeFromStart([
+    const noChild = normalizeFromStart([
       { type: "agent_start" },
       buildToolStart(SUBAGENT_TOOL, TASK),
       buildToolEnd(true),
     ]);
-
-    expect(filterByTag(events, "item.completed")[0]?.detail).toEqual({
+    expect(filterByTag(noChild, "item.completed")[0]?.detail).toEqual({
       name: SUBAGENT_TOOL,
       description: "Count the tests",
     });
@@ -546,7 +491,7 @@ describe("normalizing a subagent call on a pi turn", () => {
 describe("the last text an agent wrote in a turn", () => {
   const TOOL_ONLY = [{ type: "toolCall", id: CALL, name: "bash", arguments: { command: "ls" } }];
 
-  it("is the text of the last message that has any, skipping messages that only call tools", () => {
+  it("tracks the last non-tool text message in a turn and resets on the next turn", () => {
     const state = buildTestState();
 
     normalizeEvents(state, [
@@ -566,15 +511,8 @@ describe("the last text an agent wrote in a turn", () => {
     // A subagent's reply to its parent is this text, so a last message that
     // only calls tools must not blank it out.
     expect(state.lastAssistantText).toBe("There are 12.");
-  });
 
-  it("starts empty again with the next turn", () => {
-    const state = buildTestState();
-    normalizeEvents(state, ANSWERING);
-    expect(state.lastAssistantText).toBe("OK");
-
-    normalizeEvents(state, [{ type: "agent_start" }]);
-
+    normalizeEvents(state, [{ type: "agent_settled" }, { type: "agent_start" }]);
     // A turn that writes nothing must not reply with the previous turn's text.
     expect(state.lastAssistantText).toBe("");
   });
@@ -583,15 +521,10 @@ describe("the last text an agent wrote in a turn", () => {
 describe("normalizing a subagent's pi process", () => {
   const CHILD: SubagentId = "pi-child-1";
 
-  /** Returns the session's own state after one answered turn, and a subagent state built from it. */
-  const buildRootAndChild = () => {
+  it("attributes child events and usage while rolling totals into session usage without polluting root turn usage", () => {
     const root = buildTestState();
     normalizeEvents(root, ANSWERING);
-    return { root, child: buildSubagentState(root, CHILD) };
-  };
-
-  it("attributes every event to the subagent, except the session's total", () => {
-    const { child } = buildRootAndChild();
+    const child = buildSubagentState(root, CHILD);
 
     const events = normalizeEvents(child, ANSWERING);
 
@@ -601,12 +534,6 @@ describe("normalizing a subagent's pi process", () => {
       if ("subagentId" in event) expect(event.subagentId).toBe(CHILD);
     }
     expect(events.length).toBeGreaterThan(unattributed.length);
-  });
-
-  it("reports its own usage and the session's total, which now includes it", () => {
-    const { child } = buildRootAndChild();
-
-    const events = normalizeEvents(child, ANSWERING);
 
     const [own, session] = filterByTag(events, "session.usage.updated");
     expect(own?.subagentId).toBe(CHILD);
@@ -614,33 +541,21 @@ describe("normalizing a subagent's pi process", () => {
     expect(session !== undefined && "subagentId" in session).toBe(false);
     // The session's own agent spent one answer, and the subagent another.
     expect(session?.usage).toMatchObject({ inputTokens: 240, outputTokens: 16 });
-  });
 
-  it("completes its turn with its own usage and cost", () => {
-    const { child } = buildRootAndChild();
-
-    const completed = filterByTag(normalizeEvents(child, ANSWERING), "turn.completed")[0];
-
+    const completed = filterByTag(events, "turn.completed")[0];
     expect(completed?.subagentId).toBe(CHILD);
     expect(completed?.usage).toMatchObject({ inputTokens: 120, outputTokens: 8 });
     expect(completed?.costUsd).toBe(usage.cost.total);
-  });
 
-  it("leaves the subagent out of the usage on the session's own turn", () => {
-    const { root, child } = buildRootAndChild();
-    normalizeEvents(child, ANSWERING);
-
-    const events = normalizeEvents(root, ANSWERING);
-
-    // The session's own agent answered twice; the subagent's answer is not
-    // its own.
-    expect(filterByTag(events, "turn.completed")[0]?.usage).toMatchObject({
+    const rootEvents = normalizeEvents(root, ANSWERING);
+    // The session's own agent answered twice; the subagent's answer is not its own.
+    expect(filterByTag(rootEvents, "turn.completed")[0]?.usage).toMatchObject({
       inputTokens: 240,
       outputTokens: 16,
     });
     // The session's total still counts the subagent, after it ended.
-    expect(filterByTag(events, "session.usage.updated")).toHaveLength(1);
-    expect(filterByTag(events, "session.usage.updated")[0]?.usage).toMatchObject({
+    expect(filterByTag(rootEvents, "session.usage.updated")).toHaveLength(1);
+    expect(filterByTag(rootEvents, "session.usage.updated")[0]?.usage).toMatchObject({
       inputTokens: 360,
       outputTokens: 24,
     });
@@ -659,95 +574,19 @@ describe("how a turn ends when it does not simply finish", () => {
     { type: "agent_settled" },
   ];
 
-  it("reports a turn the user stopped as interrupted", () => {
-    const events = normalizeFromStart(buildStoppedEvents("aborted"));
+  it("maps aborted, error, length stop reasons and fails still-running items on settle", () => {
+    const aborted = normalizeFromStart(buildStoppedEvents("aborted"));
+    expect(filterByTag(aborted, "turn.completed")[0]?.state).toBe("interrupted");
 
-    expect(filterByTag(events, "turn.completed")[0]?.state).toBe("interrupted");
-  });
-
-  it("reports a turn that ended on an error as failed, with pi's error message", () => {
-    const events = normalizeFromStart(
+    const errored = normalizeFromStart(
       buildStoppedEvents("error", { errorMessage: "1210 thinking is not supported" }),
     );
-
-    const completed = filterByTag(events, "turn.completed")[0];
+    const completed = filterByTag(errored, "turn.completed")[0];
     expect(completed?.state).toBe("failed");
     expect(completed?.error).toContain("1210");
-    // The error is also reported when it happens: the turn state alone would
-    // say that something went wrong, but not what.
-    expect(filterByTag(events, "runtime.error")[0]?.class).toBe("agent_error");
-  });
+    expect(filterByTag(errored, "runtime.error")[0]?.class).toBe("agent_error");
 
-  it("keeps one turn across pi's own retry, and counts the cost of both attempts", () => {
-    const events = normalizeFromStart([
-      { type: "agent_start" },
-      { type: "turn_end", message: buildMessage(TEXT), toolResults: [] },
-      { type: "agent_end", messages: [], willRetry: true },
-      { type: "agent_start" },
-      { type: "turn_end", message: buildMessage(TEXT), toolResults: [] },
-      { type: "agent_end", messages: [buildMessage(TEXT)], willRetry: false },
-      { type: "agent_settled" },
-    ]);
-
-    // One turn: the attempt after a retry continues the same turn.
-    expect(filterByTag(events, "turn.started")).toHaveLength(1);
-    expect(filterByTag(events, "turn.completed")).toHaveLength(1);
-    // The failed attempt's cost was still spent.
-    expect(filterByTag(events, "turn.completed")[0]?.costUsd).toBeCloseTo(usage.cost.total * 2, 12);
-  });
-
-  it("keeps one turn across a compaction and across a queued message", () => {
-    const answered = [
-      { type: "turn_end", message: buildMessage(TEXT), toolResults: [] },
-      { type: "agent_end", messages: [buildMessage(TEXT)], willRetry: false },
-    ];
-    const compacted = normalizeFromStart([
-      { type: "agent_start" },
-      ...answered,
-      { type: "compaction_start", reason: "threshold" },
-      { type: "compaction_end", reason: "overflow", result: null, aborted: false, willRetry: true },
-      // pi runs again by itself once it has room, which is the same turn.
-      { type: "agent_start" },
-      ...answered,
-      { type: "agent_settled" },
-    ]);
-    const queued = normalizeFromStart([
-      { type: "agent_start" },
-      ...answered,
-      // A steer that landed between the run ending and the session settling.
-      { type: "agent_start" },
-      ...answered,
-      { type: "agent_settled" },
-    ]);
-
-    for (const events of [compacted, queued]) {
-      expect(filterByTag(events, "turn.started")).toHaveLength(1);
-      expect(filterByTag(events, "turn.completed")).toHaveLength(1);
-      expect(filterByTag(events, "turn.completed")[0]?.costUsd).toBeCloseTo(
-        usage.cost.total * 2,
-        12,
-      );
-    }
-  });
-
-  it("reports an error pi retried and gave up on once, not twice", () => {
-    const events = normalizeFromStart([
-      { type: "agent_start" },
-      {
-        type: "agent_end",
-        messages: [{ ...buildMessage(TEXT), stopReason: "error", errorMessage: "529 overloaded" }],
-        willRetry: false,
-      },
-      // pi reports the end of its retries after the `agent_end` of the last run.
-      { type: "auto_retry_end", success: false, attempt: 3, finalError: "529 overloaded" },
-    ]);
-
-    expect(filterByTag(events, "runtime.error")).toHaveLength(1);
-    expect(filterByTag(events, "runtime.error")[0]?.class).toBe("agent_error");
-  });
-
-  it("warns that an answer was cut off at the output limit, and still completes the turn", () => {
-    const events = normalizeFromStart([
+    const cutOff = normalizeFromStart([
       { type: "agent_start" },
       {
         type: "turn_end",
@@ -756,29 +595,79 @@ describe("how a turn ends when it does not simply finish", () => {
       },
       { type: "agent_settled" },
     ]);
+    expect(filterByTag(cutOff, "runtime.warning")[0]?.message).toContain("cut short");
+    expect(filterByTag(cutOff, "turn.completed")[0]?.state).toBe("completed");
 
-    expect(filterByTag(events, "runtime.warning")[0]?.message).toContain("cut short");
-    expect(filterByTag(events, "turn.completed")[0]?.state).toBe("completed");
-  });
-
-  it("completes the items still running when the turn ends, as failed", () => {
-    const events = normalizeFromStart([
+    const dangling = normalizeFromStart([
       { type: "agent_start" },
       { type: "message_start", message: buildMessage([], ZERO) },
       buildMessageUpdate({ type: "text_start", contentIndex: 0 }),
       buildToolStart("bash", { command: "sleep 100" }),
       { type: "agent_settled" },
     ]);
-
-    // A tool whose result never came and a block pi stopped mid-stream. An
-    // item nobody completes would show a spinner for the rest of the session.
-    expect(filterByTag(events, "item.completed").map((event) => event.status)).toEqual([
+    expect(filterByTag(dangling, "item.completed").map((event) => event.status)).toEqual([
       "failed",
       "failed",
     ]);
-    expect(filterByTag(events, "item.completed")).toHaveLength(
-      filterByTag(events, "item.started").length,
+    expect(filterByTag(dangling, "item.completed")).toHaveLength(
+      filterByTag(dangling, "item.started").length,
     );
+  });
+
+  it("keeps one turn and sums cost across retries, compaction, and queued messages, and deduplicates retried errors", () => {
+    const answered = [
+      { type: "turn_end", message: buildMessage(TEXT), toolResults: [] },
+      { type: "agent_end", messages: [buildMessage(TEXT)], willRetry: false },
+    ];
+    const retried = normalizeFromStart([
+      { type: "agent_start" },
+      { type: "turn_end", message: buildMessage(TEXT), toolResults: [] },
+      { type: "agent_end", messages: [], willRetry: true },
+      { type: "agent_start" },
+      ...answered,
+      { type: "agent_settled" },
+    ]);
+    const compacted = normalizeFromStart([
+      { type: "agent_start" },
+      ...answered,
+      { type: "compaction_start", reason: "threshold" },
+      { type: "compaction_end", reason: "overflow", result: null, aborted: false, willRetry: true },
+      { type: "agent_start" },
+      ...answered,
+      { type: "agent_settled" },
+    ]);
+    const queued = normalizeFromStart([
+      { type: "agent_start" },
+      ...answered,
+      { type: "agent_start" },
+      ...answered,
+      { type: "agent_settled" },
+    ]);
+
+    for (const [label, events] of [
+      ["retried", retried],
+      ["compacted", compacted],
+      ["queued", queued],
+    ] as const) {
+      expect(filterByTag(events, "turn.started"), label).toHaveLength(1);
+      expect(filterByTag(events, "turn.completed"), label).toHaveLength(1);
+      expect(filterByTag(events, "turn.completed")[0]?.costUsd, label).toBeCloseTo(
+        usage.cost.total * 2,
+        12,
+      );
+    }
+
+    const gaveUp = normalizeFromStart([
+      { type: "agent_start" },
+      {
+        type: "agent_end",
+        messages: [{ ...buildMessage(TEXT), stopReason: "error", errorMessage: "529 overloaded" }],
+        willRetry: false,
+      },
+      { type: "auto_retry_end", success: false, attempt: 3, finalError: "529 overloaded" },
+    ]);
+    expect(filterByTag(gaveUp, "runtime.error")).toHaveLength(1);
+    expect(filterByTag(gaveUp, "runtime.error")[0]?.class).toBe("agent_error");
   });
 
   it("reports extension and retry errors without ending the turn", () => {
@@ -802,7 +691,6 @@ describe("how a turn ends when it does not simply finish", () => {
     );
     expect(filterByTag(retries, "runtime.error")[0]?.class).toBe("auto_retry_failed");
     expect(filterByTag(retries, "runtime.error")[0]?.message).toContain("529");
-    // Neither ends the turn; the settle that follows does.
     expect(filterByTag(extension, "turn.completed")).toEqual([]);
     expect(filterByTag(retries, "turn.completed")).toEqual([]);
   });
@@ -874,7 +762,7 @@ const COMPACTING = [
 ];
 
 describe("a pi compaction", () => {
-  it("draws one running item that completes with the token counts and the summary", () => {
+  it("draws one running item with trigger mapping, token counts, bounded summary, and deduplicates duplicate starts", () => {
     const events = normalizeAndEncode(buildTestState(), [
       { type: "agent_start" },
       ...COMPACTING,
@@ -897,7 +785,6 @@ describe("a pi compaction", () => {
       tokensAfter: 42_000,
       summary: COMPACTION_RESULT.summary,
     });
-    // The compaction is inside the user's turn, which it neither opens nor closes.
     expect(listEventTags(events)).toEqual([
       "turn.started",
       "item.started",
@@ -905,23 +792,20 @@ describe("a pi compaction", () => {
       "session.usage.updated",
       "turn.completed",
     ]);
-  });
 
-  it.each([
-    ["manual", "manual"],
-    ["threshold", "auto"],
-    ["overflow", "auto"],
-  ])("reads the trigger of a %s compaction as %s", (reason, trigger) => {
-    const events = normalizeAndEncode(buildTestState(), [
-      { type: "agent_start" },
-      { type: "compaction_start", reason },
-    ]);
+    for (const [reason, trigger] of [
+      ["manual", "manual"],
+      ["threshold", "auto"],
+      ["overflow", "auto"],
+    ] as const) {
+      const trigEvents = normalizeAndEncode(buildTestState(), [
+        { type: "agent_start" },
+        { type: "compaction_start", reason },
+      ]);
+      expect(filterByTag(trigEvents, "item.started")[0]?.detail, reason).toEqual({ trigger });
+    }
 
-    expect(filterByTag(events, "item.started")[0]?.detail).toEqual({ trigger });
-  });
-
-  it("cuts a summary to the length of a message", () => {
-    const events = normalizeAndEncode(buildTestState(), [
+    const longSummary = normalizeAndEncode(buildTestState(), [
       { type: "agent_start" },
       { type: "compaction_start", reason: "manual" },
       {
@@ -932,25 +816,36 @@ describe("a pi compaction", () => {
         willRetry: false,
       },
     ]);
-
     const detail = Schema.decodeUnknownSync(ContextCompactionDetail)(
-      filterByTag(events, "item.completed")[0]?.detail,
+      filterByTag(longSummary, "item.completed")[0]?.detail,
     );
     expect(detail.summary?.length).toBeLessThanOrEqual(MAX_MESSAGE_LENGTH);
+
+    const dup = normalizeAndEncode(buildTestState(), [
+      { type: "agent_start" },
+      { type: "compaction_start", reason: "threshold" },
+      { type: "compaction_start", reason: "threshold" },
+      COMPACTING[1]!,
+    ]);
+    expect(filterByTag(dup, "item.started")).toHaveLength(1);
+    expect(filterByTag(dup, "item.completed")).toHaveLength(1);
   });
 
-  it.each([
-    ["was aborted", { result: undefined, aborted: true }, false],
-    ["was aborted after it had a result", { result: COMPACTION_RESULT, aborted: true }, false],
-    ["ended with no result", { result: undefined, aborted: false }, false],
-    [
-      "failed with an error",
-      { result: undefined, aborted: false, errorMessage: "Auto-compaction failed: 529 overloaded" },
-      true,
-    ],
-  ])(
-    "fails the item of a compaction that %s, and never draws it as a success",
-    (_name, end, warns) => {
+  it("fails aborted, empty-result, errored, orphan-end, settled-mid-run, and exit-interrupted compactions", () => {
+    for (const [name, end, warns] of [
+      ["was aborted", { result: undefined, aborted: true }, false],
+      ["was aborted after it had a result", { result: COMPACTION_RESULT, aborted: true }, false],
+      ["ended with no result", { result: undefined, aborted: false }, false],
+      [
+        "failed with an error",
+        {
+          result: undefined,
+          aborted: false,
+          errorMessage: "Auto-compaction failed: 529 overloaded",
+        },
+        true,
+      ],
+    ] as const) {
       const events = normalizeAndEncode(buildTestState(), [
         { type: "agent_start" },
         { type: "compaction_start", reason: "threshold" },
@@ -958,17 +853,19 @@ describe("a pi compaction", () => {
       ]);
 
       const completed = filterByTag(events, "item.completed");
-      expect(completed.map((event) => event.status)).toEqual(["failed"]);
-      expect(completed[0]?.detail).toEqual({ trigger: "auto" });
-      // pi's own error message reaches the user, because the item has no field for it.
-      expect(filterByTag(events, "runtime.warning").map((event) => event.message)).toEqual(
-        warns ? ["Auto-compaction failed: 529 overloaded"] : [],
-      );
-    },
-  );
+      expect(
+        completed.map((event) => event.status),
+        name,
+      ).toEqual(["failed"]);
+      expect(completed[0]?.detail, name).toEqual({ trigger: "auto" });
+      expect(
+        filterByTag(events, "runtime.warning").map((event) => event.message),
+        name,
+      ).toEqual(warns ? ["Auto-compaction failed: 529 overloaded"] : []);
+    }
 
-  it("shows a failed item for an end that has no start, which pi sends when overflow recovery fails", () => {
-    const events = normalizeAndEncode(buildTestState(), [
+    // Orphan compaction_end (overflow recovery failure)
+    const orphan = normalizeAndEncode(buildTestState(), [
       { type: "agent_start" },
       {
         type: "compaction_end",
@@ -979,41 +876,47 @@ describe("a pi compaction", () => {
         errorMessage: "Context overflow recovery failed after one compact-and-retry attempt.",
       },
     ]);
-
-    expect(listEventTags(events)).toEqual([
+    expect(listEventTags(orphan)).toEqual([
       "turn.started",
       "item.started",
       "item.completed",
       "runtime.warning",
     ]);
-    expect(filterByTag(events, "item.completed")[0]?.status).toBe("failed");
-  });
+    expect(filterByTag(orphan, "item.completed")[0]?.status).toBe("failed");
 
-  it("draws one item for a second compaction_start while one runs", () => {
-    const events = normalizeAndEncode(buildTestState(), [
+    // Still running when turn settles
+    const settled = normalizeAndEncode(buildTestState(), [
       { type: "agent_start" },
       { type: "compaction_start", reason: "threshold" },
-      { type: "compaction_start", reason: "threshold" },
-      COMPACTING[1]!,
+      { type: "agent_settled" },
     ]);
+    expect(listEventTags(settled)).toEqual([
+      "turn.started",
+      "item.started",
+      "item.completed",
+      "session.usage.updated",
+      "turn.completed",
+    ]);
+    expect(filterByTag(settled, "item.completed")[0]?.status).toBe("failed");
+    expect(filterByTag(settled, "item.completed")[0]?.detail).toEqual({ trigger: "auto" });
 
-    expect(filterByTag(events, "item.started")).toHaveLength(1);
-    expect(filterByTag(events, "item.completed")).toHaveLength(1);
+    // Still running when pi exits
+    const exiting = buildTestState();
+    normalizeAndEncode(exiting, [{ type: "compaction_start", reason: "manual" }]);
+    const exitEvents = endTurn(exiting, { state: "failed", error: "pi exited" });
+    expect(filterByTag(exitEvents, "item.completed").map((event) => event.status)).toEqual([
+      "failed",
+    ]);
+    expect(filterByTag(exitEvents, "turn.completed")[0]?.state).toBe("failed");
+    expect(exiting.compaction).toBeUndefined();
   });
 
-  it("belongs to the turn of an input when pi compacts before it starts the run", () => {
-    // The adapter creates the turn when it sends the input, so pi's compaction
-    // before `agent_start` finds a turn that is not announced yet.
-    const running = buildTestState();
-    running.turnId = "turn-of-the-input";
-
-    const events = normalizeAndEncode(running, [
-      ...COMPACTING,
-      ...ANSWERING.slice(0, 1),
-      ...ANSWERING.slice(1),
-    ]);
-
-    expect(listEventTags(events)).toEqual([
+  it("handles turn ownership: pre-agent_start input turn, synthetic between-turns compaction, output schema, and promotion to user turn", () => {
+    // Compaction before agent_start on an input turn
+    const preRun = buildTestState();
+    preRun.turnId = "turn-of-the-input";
+    const preRunEvents = normalizeAndEncode(preRun, [...COMPACTING, ...ANSWERING]);
+    expect(listEventTags(preRunEvents)).toEqual([
       "turn.started",
       "item.started",
       "item.completed",
@@ -1024,106 +927,58 @@ describe("a pi compaction", () => {
       "session.usage.updated",
       "turn.completed",
     ]);
-    expect(filterByTag(events, "turn.started")).toHaveLength(1);
-    expect(filterByTag(events, "turn.completed")).toHaveLength(1);
-    for (const event of events) {
+    expect(filterByTag(preRunEvents, "turn.started")).toHaveLength(1);
+    expect(filterByTag(preRunEvents, "turn.completed")).toHaveLength(1);
+    for (const event of preRunEvents) {
       if ("turnId" in event) expect(event.turnId).toBe("turn-of-the-input");
     }
-    expect(filterByTag(events, "turn.completed")[0]?.costUsd).toBe(usage.cost.total);
-  });
+    expect(filterByTag(preRunEvents, "turn.completed")[0]?.costUsd).toBe(usage.cost.total);
 
-  it("opens a synthetic turn for a compaction between turns, and closes it when the compaction ends", () => {
-    const running = buildTestState();
-
-    const events = normalizeAndEncode(running, [
+    // Synthetic turn between turns: open while running, closes when compaction ends
+    const synthetic = buildTestState();
+    const startOnly = normalizeAndEncode(synthetic, [
       { type: "compaction_start", reason: "manual" },
-      { ...COMPACTING[1], reason: "manual" },
     ]);
-
-    expect(listEventTags(events)).toEqual([
-      "turn.started",
-      "item.started",
+    expect(listEventTags(startOnly)).toEqual(["turn.started", "item.started"]);
+    const finishOnly = normalizeAndEncode(synthetic, [{ ...COMPACTING[1], reason: "manual" }]);
+    expect(listEventTags(finishOnly)).toEqual([
       "item.completed",
       "session.usage.updated",
       "turn.completed",
     ]);
-    expect(filterByTag(events, "turn.completed")[0]?.state).toBe("completed");
-    expect(running.turnId).toBeUndefined();
-  });
+    expect(filterByTag(finishOnly, "turn.completed")[0]?.state).toBe("completed");
+    expect(synthetic.turnId).toBeUndefined();
 
-  it("keeps a synthetic turn open while the compaction runs", () => {
-    const events = normalizeAndEncode(buildTestState(), [
-      { type: "compaction_start", reason: "manual" },
-    ]);
-
-    expect(listEventTags(events)).toEqual(["turn.started", "item.started"]);
-  });
-
-  it("gives no structured result to a synthetic turn of a session with an output schema", () => {
-    const running = buildNormalizingState(
+    // No structuredResult on synthetic turn even with output schema
+    const withSchema = buildNormalizingState(
       SESSION,
       NATIVE,
       { type: "object", additionalProperties: false, required: [], properties: {} },
       HOME,
       () => undefined,
     );
-
-    const events = normalizeAndEncode(running, [
+    const schemaEvents = normalizeAndEncode(withSchema, [
       { type: "compaction_start", reason: "manual" },
       { ...COMPACTING[1], reason: "manual" },
     ]);
+    expect(filterByTag(schemaEvents, "turn.completed")[0]?.structuredResult).toBeUndefined();
 
-    expect(filterByTag(events, "turn.completed")[0]?.structuredResult).toBeUndefined();
-  });
-
-  it("leaves the turn open when pi starts a run during a compaction, because the turn is now the user's", () => {
-    const running = buildTestState();
-
-    const events = normalizeAndEncode(running, [
+    // agent_start during compaction promotes synthetic turn to user turn
+    const promoted = buildTestState();
+    const promotedEvents = normalizeAndEncode(promoted, [
       { type: "compaction_start", reason: "manual" },
       { type: "agent_start" },
       { ...COMPACTING[1], reason: "manual" },
     ]);
-
-    expect(filterByTag(events, "turn.started")).toHaveLength(1);
-    expect(filterByTag(events, "turn.completed")).toEqual([]);
-    expect(running.turnId).toBeDefined();
-    expect(normalizeAndEncode(running, [{ type: "agent_settled" }]).map((e) => e._tag)).toContain(
+    expect(filterByTag(promotedEvents, "turn.started")).toHaveLength(1);
+    expect(filterByTag(promotedEvents, "turn.completed")).toEqual([]);
+    expect(promoted.turnId).toBeDefined();
+    expect(normalizeAndEncode(promoted, [{ type: "agent_settled" }]).map((e) => e._tag)).toContain(
       "turn.completed",
     );
   });
 
-  it("fails a compaction that is still running when the turn settles", () => {
-    const events = normalizeAndEncode(buildTestState(), [
-      { type: "agent_start" },
-      { type: "compaction_start", reason: "threshold" },
-      { type: "agent_settled" },
-    ]);
-
-    expect(listEventTags(events)).toEqual([
-      "turn.started",
-      "item.started",
-      "item.completed",
-      "session.usage.updated",
-      "turn.completed",
-    ]);
-    const completed = filterByTag(events, "item.completed")[0];
-    expect(completed?.status).toBe("failed");
-    expect(completed?.detail).toEqual({ trigger: "auto" });
-  });
-
-  it("fails a compaction that is still running when pi exits", () => {
-    const running = buildTestState();
-    normalizeAndEncode(running, [{ type: "compaction_start", reason: "manual" }]);
-
-    const events = endTurn(running, { state: "failed", error: "pi exited" });
-
-    expect(filterByTag(events, "item.completed").map((event) => event.status)).toEqual(["failed"]);
-    expect(filterByTag(events, "turn.completed")[0]?.state).toBe("failed");
-    expect(running.compaction).toBeUndefined();
-  });
-
-  it("shows nothing for the automatic compactions Hercule's extension cancels, and still draws a manual one", () => {
+  it("hides extension-cancelled automatic compactions while drawing manual ones, and attributes subagent compactions", () => {
     const cancelled = () => {
       const running = buildTestState();
       running.automaticCompactionCancelled = true;
@@ -1156,15 +1011,11 @@ describe("a pi compaction", () => {
 
     expect(listEventTags(automatic)).toEqual(["turn.started"]);
     expect(filterByTag(manual, "item.completed").map((event) => event.status)).toEqual(["failed"]);
-  });
 
-  it("attributes a subagent's compaction to the subagent", () => {
     const child = buildSubagentState(buildTestState(), "pi-child-1");
     child.turnId = "child-turn";
-
-    const events = normalizeAndEncode(child, COMPACTING);
-
-    const own = events.filter((event) => event._tag !== "session.usage.updated");
+    const childEvents = normalizeAndEncode(child, COMPACTING);
+    const own = childEvents.filter((event) => event._tag !== "session.usage.updated");
     expect(listEventTags(own)).toEqual(["turn.started", "item.started", "item.completed"]);
     for (const event of own) {
       expect("subagentId" in event ? event.subagentId : undefined).toBe("pi-child-1");
@@ -1181,38 +1032,29 @@ describe("a pi automatic retry", () => {
     errorMessage: "529 overloaded",
   };
 
-  it("warns once with the attempt, the wait and pi's error", () => {
-    const events = normalizeAndEncode(buildTestState(), [{ type: "agent_start" }, RETRY]);
-
-    expect(filterByTag(events, "runtime.warning").map((event) => event.message)).toEqual([
+  it("warns once with attempt/wait/error across ordering, and reports malformed retry as unknown item", () => {
+    const direct = normalizeAndEncode(buildTestState(), [{ type: "agent_start" }, RETRY]);
+    expect(filterByTag(direct, "runtime.warning").map((event) => event.message)).toEqual([
       "pi is retrying after an error (attempt 2 of 3, in 4s): 529 overloaded",
     ]);
-  });
 
-  it("shows one warning for a retry, whichever of the two events pi sends first", () => {
-    // pi sends `agent_end` with `willRetry` first, then `auto_retry_start`.
-    const events = normalizeAndEncode(buildTestState(), [
+    const afterWillRetry = normalizeAndEncode(buildTestState(), [
       { type: "agent_start" },
       { type: "agent_end", messages: [], willRetry: true },
       RETRY,
       { type: "agent_start" },
     ]);
+    expect(filterByTag(afterWillRetry, "runtime.warning")).toHaveLength(1);
+    expect(filterByTag(afterWillRetry, "turn.started")).toHaveLength(1);
+    expect(filterByTag(afterWillRetry, "turn.completed")).toEqual([]);
 
-    expect(filterByTag(events, "runtime.warning")).toHaveLength(1);
-    expect(filterByTag(events, "turn.started")).toHaveLength(1);
-    expect(filterByTag(events, "turn.completed")).toEqual([]);
-  });
-
-  it("shows a retry with fields it cannot read as an unknown item", () => {
     const { running, reports } = buildReportingState();
-
-    const events = normalizeAndEncode(running, [
+    const malformed = normalizeAndEncode(running, [
       { type: "agent_start" },
       { type: "auto_retry_start", attempt: "two" },
     ]);
-
-    expect(filterByTag(events, "runtime.warning")).toEqual([]);
-    expect(filterByTag(events, "item.started").map((event) => event.kind)).toEqual(["unknown"]);
+    expect(filterByTag(malformed, "runtime.warning")).toEqual([]);
+    expect(filterByTag(malformed, "item.started").map((event) => event.kind)).toEqual(["unknown"]);
     expect(reports.map((report) => report.label)).toEqual(["pi: auto_retry_start"]);
     expect(reports[0]?.error).toBeInstanceOf(Error);
   });
@@ -1226,22 +1068,22 @@ describe("an extension's UI request in pi", () => {
     ...fields,
   });
 
-  it.each([
-    ["with no level", {}, "runtime.notice"],
-    ["of level info", { notifyType: "info" }, "runtime.notice"],
-    ["of level warning", { notifyType: "warning" }, "runtime.warning"],
-    ["of level error", { notifyType: "error" }, "runtime.warning"],
-  ])("shows a notification %s as a %s", (_name, fields, tag) => {
-    const events = normalizeAndEncode(buildTestState(), [
-      buildRequest("notify", { message: "Skill reloaded", ...fields }),
-    ]);
+  it("maps notify levels, preserves turnId only inside turns, and treats non-text message as unknown", () => {
+    for (const [name, fields, tag] of [
+      ["with no level", {}, "runtime.notice"],
+      ["of level info", { notifyType: "info" }, "runtime.notice"],
+      ["of level warning", { notifyType: "warning" }, "runtime.warning"],
+      ["of level error", { notifyType: "error" }, "runtime.warning"],
+    ] as const) {
+      const events = normalizeAndEncode(buildTestState(), [
+        buildRequest("notify", { message: "Skill reloaded", ...fields }),
+      ]);
+      expect(
+        events.map((event) => [event._tag, "message" in event ? event.message : ""]),
+        name,
+      ).toEqual([[tag, "Skill reloaded"]]);
+    }
 
-    expect(events.map((event) => [event._tag, "message" in event ? event.message : ""])).toEqual([
-      [tag, "Skill reloaded"],
-    ]);
-  });
-
-  it("puts a notification in the open turn and opens no turn between turns", () => {
     const inTurn = normalizeAndEncode(buildTestState(), [
       { type: "agent_start" },
       buildRequest("notify", { message: "hello" }),
@@ -1249,82 +1091,81 @@ describe("an extension's UI request in pi", () => {
     const between = normalizeAndEncode(buildTestState(), [
       buildRequest("notify", { message: "hello" }),
     ]);
-
     expect(filterByTag(inTurn, "runtime.notice")[0]?.turnId).toBeDefined();
     expect(listEventTags(between)).toEqual(["runtime.notice"]);
     expect(filterByTag(between, "runtime.notice")[0]?.turnId).toBeUndefined();
+
+    const nonText = normalizeAndEncode(buildTestState(), [
+      buildRequest("notify", { message: { text: "hi" } }),
+    ]);
+    expect(filterByTag(nonText, "item.started")[0]?.kind).toBe("unknown");
+    expect(filterByTag(nonText, "runtime.notice")).toEqual([]);
   });
 
-  it.each([
-    buildRequest("setStatus", { statusKey: "k", statusText: "busy" }),
-    buildRequest("setWidget", { widgetKey: "k", widgetLines: ["a"] }),
-    buildRequest("setTitle", { title: "pi" }),
-    buildRequest("set_editor_text", { text: "draft" }),
-    buildRequest("select", { title: "Pick", options: ["a", "b"] }),
-    buildRequest("editor", { title: "Edit", prefill: "x" }),
-    buildRequest("notify", { message: "" }),
-  ])("shows nothing for %j", (request) => {
-    expect(normalizeAndEncode(buildTestState(), [{ type: "agent_start" }, request]).length).toBe(1);
-  });
+  it("ignores silent UI methods and reports unknown UI methods as labelled unknown items", () => {
+    const ignored = [
+      buildRequest("setStatus", { statusKey: "k", statusText: "busy" }),
+      buildRequest("setWidget", { widgetKey: "k", widgetLines: ["a"] }),
+      buildRequest("setTitle", { title: "pi" }),
+      buildRequest("set_editor_text", { text: "draft" }),
+      buildRequest("select", { title: "Pick", options: ["a", "b"] }),
+      buildRequest("editor", { title: "Edit", prefill: "x" }),
+      buildRequest("notify", { message: "" }),
+    ];
+    for (const request of ignored) {
+      expect(
+        normalizeAndEncode(buildTestState(), [{ type: "agent_start" }, request]).length,
+        request.method,
+      ).toBe(1);
+    }
 
-  it("shows a method this build does not know as an unknown item labelled with it", () => {
     const { running, reports } = buildReportingState();
-
     const events = normalizeAndEncode(running, [buildRequest("setFooter", { lines: [] })]);
-
     const detail = Schema.decodeUnknownSync(UnknownItemDetail)(
       filterByTag(events, "item.completed")[0]?.detail,
     );
     expect(detail.label).toBe("pi: extension_ui_request/setFooter");
     expect(reports.map((report) => report.label)).toEqual([detail.label]);
   });
-
-  it("shows a notification whose message is not text as an unknown item", () => {
-    const events = normalizeAndEncode(buildTestState(), [
-      buildRequest("notify", { message: { text: "hi" } }),
-    ]);
-
-    expect(filterByTag(events, "item.started")[0]?.kind).toBe("unknown");
-    expect(filterByTag(events, "runtime.notice")).toEqual([]);
-  });
 });
 
 describe("an event in pi 1.3 that the runner shows nothing for", () => {
-  it.each([
-    { type: "turn_start" },
-    { type: "message_start", message: buildMessage([], ZERO) },
-    { type: "message_end", message: buildMessage(TEXT) },
-    { type: "queue_update", steering: [], followUp: [] },
-    { type: "entry_appended", entry: { id: "e1" } },
-    { type: "session_info_changed", name: "refactor" },
-    { type: "thinking_level_changed", level: "high" },
-    {
-      type: "summarization_retry_scheduled",
-      attempt: 1,
-      maxAttempts: 3,
-      delayMs: 1000,
-      errorMessage: "x",
-    },
-    { type: "summarization_retry_attempt_start", source: "compaction", reason: "threshold" },
-    { type: "summarization_retry_finished" },
-    { type: "bash_execution_update", id: "b1", delta: "out" },
-  ])("drops $type inside a turn without an item or a warning", (event) => {
-    const events = normalizeAndEncode(buildTestState(), [{ type: "agent_start" }, event]);
+  it("drops silent pi 1.3 events inside a turn without an item or a warning", () => {
+    const silentEvents: ReadonlyArray<Record<string, unknown>> = [
+      { type: "turn_start" },
+      { type: "message_start", message: buildMessage([], ZERO) },
+      { type: "message_end", message: buildMessage(TEXT) },
+      { type: "queue_update", steering: [], followUp: [] },
+      { type: "entry_appended", entry: { id: "e1" } },
+      { type: "session_info_changed", name: "refactor" },
+      { type: "thinking_level_changed", level: "high" },
+      {
+        type: "summarization_retry_scheduled",
+        attempt: 1,
+        maxAttempts: 3,
+        delayMs: 1000,
+        errorMessage: "x",
+      },
+      { type: "summarization_retry_attempt_start", source: "compaction", reason: "threshold" },
+      { type: "summarization_retry_finished" },
+      { type: "bash_execution_update", id: "b1", delta: "out" },
+    ];
 
-    expect(listEventTags(events)).toEqual(["turn.started"]);
+    for (const event of silentEvents) {
+      const events = normalizeAndEncode(buildTestState(), [{ type: "agent_start" }, event]);
+      expect(listEventTags(events), String(event.type)).toEqual(["turn.started"]);
+    }
   });
 });
 
 describe("an event in pi that the runner has no decision for", () => {
-  it("shows an unknown type as a labelled item in the open turn, and tells the log reporter its label", () => {
+  it("wraps unknown events in open turns, synthetic turns, compactions, and subagents", () => {
     const { running, reports } = buildReportingState();
-
     const events = normalizeAndEncode(running, [
       { type: "agent_start" },
       { type: "sleep_started", seconds: 30 },
       { type: "sleep_started", seconds: 60 },
     ]);
-
     expect(listEventTags(events)).toEqual([
       "turn.started",
       "item.started",
@@ -1339,88 +1180,77 @@ describe("an event in pi that the runner has no decision for", () => {
     expect(filterByTag(events, "item.completed")[0]?.detail).toEqual({
       label: "pi: sleep_started",
     });
-    // The reporter itself writes each label to the log once.
     expect(reports.map((report) => report.label)).toEqual([
       "pi: sleep_started",
       "pi: sleep_started",
     ]);
     expect(reports[0]?.error).toBeUndefined();
-  });
 
-  it("holds an unknown type between turns in a synthetic turn that closes right after it", () => {
-    const running = buildTestState();
-
-    const events = normalizeAndEncode(running, [{ type: "sleep_started" }]);
-
-    expect(listEventTags(events)).toEqual([
+    // Between turns: synthetic turn closes right after
+    const between = buildTestState();
+    const betweenEvents = normalizeAndEncode(between, [{ type: "sleep_started" }]);
+    expect(listEventTags(betweenEvents)).toEqual([
       "turn.started",
       "item.started",
       "item.completed",
       "session.usage.updated",
       "turn.completed",
     ]);
-    expect(filterByTag(events, "turn.completed")[0]?.state).toBe("completed");
-    expect(running.turnId).toBeUndefined();
-  });
+    expect(filterByTag(betweenEvents, "turn.completed")[0]?.state).toBe("completed");
+    expect(between.turnId).toBeUndefined();
 
-  it("keeps an unknown type that arrives during a compaction out of the compaction's synthetic turn closing", () => {
-    const events = normalizeAndEncode(buildTestState(), [
+    // During compaction: does not close compaction's synthetic turn
+    const duringCompaction = normalizeAndEncode(buildTestState(), [
       { type: "compaction_start", reason: "manual" },
       { type: "sleep_started" },
     ]);
+    expect(filterByTag(duringCompaction, "turn.completed")).toEqual([]);
 
-    expect(filterByTag(events, "turn.completed")).toEqual([]);
-  });
-
-  it("gives the synthetic turn of a session with an output schema no structured result", () => {
-    const running = buildNormalizingState(
+    // Output schema: no structuredResult on synthetic turn
+    const withSchema = buildNormalizingState(
       SESSION,
       NATIVE,
       { type: "object", additionalProperties: false, required: [], properties: {} },
       HOME,
       () => undefined,
     );
+    expect(
+      filterByTag(normalizeAndEncode(withSchema, [{ type: "sleep_started" }]), "turn.completed")[0]
+        ?.structuredResult,
+    ).toBeUndefined();
 
-    const events = normalizeAndEncode(running, [{ type: "sleep_started" }]);
-
-    expect(filterByTag(events, "turn.completed")[0]?.structuredResult).toBeUndefined();
-  });
-
-  it.each([
-    ["a name of an object method", { type: "constructor" }, "pi: constructor"],
-    ["no type", { id: 1 }, "pi: event with no type"],
-    ["a type that is not text", { type: 7 }, "pi: event with no type"],
-  ])("shows an event with %s as an unknown item", (_name, event, label) => {
-    const events = normalizeAndEncode(buildTestState(), [{ type: "agent_start" }, event]);
-
-    expect(filterByTag(events, "item.started")[0]?.detail).toEqual({ label });
-  });
-
-  it.each([
-    ["null", "pi: event with no type"],
-    ["5", "pi: event with no type"],
-  ])("shows the JSON line %s as an unknown item", (line, label) => {
-    const events = normalize(buildTestState(), line);
-
-    expect(filterByTag(events, "item.started")[0]?.detail).toEqual({ label });
-  });
-
-  it("writes a type's control characters as escapes in the label", () => {
-    const events = normalizeAndEncode(buildTestState(), [{ type: "a\nb\u202ec" }]);
-
-    expect(filterByTag(events, "item.started")[0]?.detail).toEqual({
-      label: "pi: a\\u{a}b\\u{202e}c",
-    });
-  });
-
-  it("attributes a subagent's unknown event to the subagent", () => {
+    // Subagent attribution
     const child = buildSubagentState(buildTestState(), "pi-child-1");
     child.turnId = "child-turn";
-
-    const events = normalizeAndEncode(child, [{ type: "sleep_started" }]);
-
-    for (const event of filterByTag(events, "item.started")) {
+    for (const event of filterByTag(
+      normalizeAndEncode(child, [{ type: "sleep_started" }]),
+      "item.started",
+    )) {
       expect(event.subagentId).toBe("pi-child-1");
     }
+  });
+
+  it("labels missing/non-string/constructor types, primitive JSON lines, and escaped control characters", () => {
+    for (const [name, event, label] of [
+      ["a name of an object method", { type: "constructor" }, "pi: constructor"],
+      ["no type", { id: 1 }, "pi: event with no type"],
+      ["a type that is not text", { type: 7 }, "pi: event with no type"],
+    ] as const) {
+      const events = normalizeAndEncode(buildTestState(), [{ type: "agent_start" }, event]);
+      expect(filterByTag(events, "item.started")[0]?.detail, name).toEqual({ label });
+    }
+
+    for (const [line, label] of [
+      ["null", "pi: event with no type"],
+      ["5", "pi: event with no type"],
+    ] as const) {
+      const events = normalize(buildTestState(), line);
+      expect(filterByTag(events, "item.started")[0]?.detail, line).toEqual({ label });
+    }
+
+    const escaped = normalizeAndEncode(buildTestState(), [{ type: "a\nb\u202ec" }]);
+    expect(filterByTag(escaped, "item.started")[0]?.detail).toEqual({
+      label: "pi: a\\u{a}b\\u{202e}c",
+    });
   });
 });

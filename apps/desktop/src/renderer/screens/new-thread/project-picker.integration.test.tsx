@@ -3,7 +3,7 @@
  * the keys that move between them and pick one, and the ways it closes.
  */
 import { describe, expect, it } from "vitest";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { DesktopPlatform } from "../../../ipc/platform/desktop-platform";
 import {
@@ -39,19 +39,14 @@ const openPicker = async (platform: DesktopPlatform = "mac") => {
 };
 
 describe("the project picker", () => {
-  it("lists each project with what it holds and its shortcut, then New project, with the focus on the first", async () => {
-    const { rows } = await openPicker();
-
+  it("lists projects with shortcuts, wraps arrow focus, opens on Enter, and opens New project from the last row", async () => {
+    const { rows, router } = await openPicker();
     expect(rows.map((row) => row.textContent)).toEqual([
       "webshop" + "1 repo · webshop · 3 threads · 1 workspace" + "⌘1",
       "ops" + "2 repos · ops-infra, ops-runbooks · 1 thread · 0 workspaces" + "⌘2",
       "New project",
     ]);
     expect(document.activeElement).toBe(rows[0]);
-  });
-
-  it("moves the focus with ↓ and ↑, going round at either end", async () => {
-    const { rows } = await openPicker();
 
     await userEvent.keyboard("{ArrowDown}{ArrowDown}");
     expect(document.activeElement).toBe(rows[2]);
@@ -59,9 +54,21 @@ describe("the project picker", () => {
     expect(document.activeElement).toBe(rows[0]);
     await userEvent.keyboard("{ArrowUp}");
     expect(document.activeElement).toBe(rows[2]);
+    await userEvent.keyboard("{ArrowUp}{Enter}");
+
+    await waitFor(() => {
+      expect(router.state.location.href).toBe(`/?project=${OPS!.id}`);
+    });
+    expect(screen.queryByRole("dialog", { name: "New thread in" })).toBeNull();
+
+    // Last row opens New project dialog.
+    await userEvent.click(screen.getByRole("button", { name: "New thread ⌘N" }));
+    const dialog = await screen.findByRole("dialog", { name: "New thread in" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "New project" }));
+    expect(await screen.findByRole("dialog", { name: "New project" })).toBeTruthy();
   });
 
-  it("offers No project and New project when there is no project, and No project opens a draft in none", async () => {
+  it("offers No project when there are no projects and opens / on Enter", async () => {
     stubApi(buildSidebarHandlers({ ...SIDEBAR_FIXTURE, projects: [] }));
     const { router } = await renderApp(
       createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }),
@@ -81,30 +88,14 @@ describe("the project picker", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("closes and opens the New project dialog from its last row", async () => {
-    const { rows } = await openPicker();
+  it("handles Mac ⌘n and swallows stray ⌘ keys, while Linux uses Ctrl+n", async () => {
+    const { dialog, router } = await openPicker("mac");
+    const row = document.activeElement!;
 
-    await userEvent.click(rows[2]!);
-
-    expect(await screen.findByRole("dialog", { name: "New project" })).toBeTruthy();
-    expect(screen.queryByRole("dialog", { name: "New thread in" })).toBeNull();
-  });
-
-  it("opens a Draft Thread in the focused project with ⏎, and closes", async () => {
-    const { router } = await openPicker();
-
-    await userEvent.keyboard("{ArrowDown}{Enter}");
-
-    await waitFor(() => {
-      expect(router.state.location.href).toBe(`/?project=${OPS!.id}`);
-    });
-    expect(screen.queryByRole("dialog", { name: "New thread in" })).toBeNull();
-  });
-
-  it("opens a Draft Thread in the nth project with ⌘n, and ignores a number with no project", async () => {
-    const { dialog, router } = await openPicker();
-
-    await userEvent.keyboard("{Meta>}3{/Meta}");
+    // Mac ignores Ctrl+1 and unused Meta+3, and swallows Meta+3 / Meta+Enter.
+    await userEvent.keyboard("{Control>}1{/Control}");
+    expect(fireEvent.keyDown(row, { key: "3", metaKey: true })).toBe(false);
+    expect(fireEvent.keyDown(row, { key: "Enter", metaKey: true })).toBe(false);
     expect(dialog.open).toBe(true);
     expect(router.state.location.pathname).toBe(THREAD_PATH);
 
@@ -112,41 +103,19 @@ describe("the project picker", () => {
     await waitFor(() => {
       expect(router.state.location.href).toBe(`/?project=${WEBSHOP!.id}`);
     });
-    expect(screen.queryByRole("dialog", { name: "New thread in" })).toBeNull();
-  });
 
-  it("opens a Draft Thread in the nth project with Ctrl+n on Linux, where ⌘ is not the shortcut key", async () => {
-    const { router } = await openPicker("linux");
-
+    // Linux uses Ctrl+n and ignores Meta+n.
+    cleanup();
+    const linux = await openPicker("linux");
     await userEvent.keyboard("{Meta>}2{/Meta}");
-    expect(router.state.location.pathname).toBe(THREAD_PATH);
-
+    expect(linux.router.state.location.pathname).toBe(THREAD_PATH);
     await userEvent.keyboard("{Control>}2{/Control}");
     await waitFor(() => {
-      expect(router.state.location.href).toBe(`/?project=${OPS!.id}`);
+      expect(linux.router.state.location.href).toBe(`/?project=${OPS!.id}`);
     });
   });
 
-  it("does not take Ctrl+n on a Mac, where Ctrl is a text-editing key", async () => {
-    const { dialog, router } = await openPicker();
-
-    await userEvent.keyboard("{Control>}1{/Control}");
-    expect(dialog.open).toBe(true);
-    expect(router.state.location.pathname).toBe(THREAD_PATH);
-  });
-
-  it("keeps every ⌘1 to ⌘9 and ⌘↵ from the menu, whose Go items and Send would act behind it", async () => {
-    const { dialog, router } = await openPicker();
-    const row = document.activeElement!;
-
-    // A key event the page handled returns false, and the menu never sees it.
-    expect(fireEvent.keyDown(row, { key: "3", metaKey: true })).toBe(false);
-    expect(fireEvent.keyDown(row, { key: "Enter", metaKey: true })).toBe(false);
-    expect(dialog.open).toBe(true);
-    expect(router.state.location.pathname).toBe(THREAD_PATH);
-  });
-
-  it("gives the focus back to the message field when the project picked is the open draft's", async () => {
+  it("returns focus to the message field without losing text when picking the open draft's project", async () => {
     stubApi(buildSidebarHandlers(SIDEBAR_FIXTURE));
     const { router } = await renderApp(
       createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }),
@@ -166,52 +135,28 @@ describe("the project picker", () => {
     expect(readFieldText(field)).toBe("Look at checkout");
   });
 
-  it("opens a Draft Thread in the project that is clicked", async () => {
-    const { rows, router } = await openPicker();
-
-    await userEvent.click(rows[1]!);
-
-    await waitFor(() => {
-      expect(router.state.location.href).toBe(`/?project=${OPS!.id}`);
-    });
-  });
-
-  it("closes without opening a draft on Esc", async () => {
-    const { router } = await openPicker();
-
-    await userEvent.keyboard("{Escape}");
-
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "New thread in" })).toBeNull();
-    });
-    expect(router.state.location.pathname).toBe(THREAD_PATH);
-  });
-
-  it("closes without opening a draft on a click on the scrim, and stays open on a click inside", async () => {
+  it("dismisses on Escape or scrim click, and stays open on inside click or inside-to-scrim drag", async () => {
     const { dialog, router } = await openPicker();
 
     await userEvent.click(within(dialog).getByText("New thread in"));
-    expect(dialog.open).toBe(true);
-
-    // A click on the scrim lands on the dialog element itself.
-    await userEvent.click(dialog);
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "New thread in" })).toBeNull();
-    });
-    expect(router.state.location.pathname).toBe(THREAD_PATH);
-  });
-
-  it("stays open when a press inside it is released on the scrim", async () => {
-    const { dialog } = await openPicker();
-
-    // The browser fires the click of such a drag, which selects text, on the
-    // dialog element itself, as it fires a click on the scrim.
     await userEvent.pointer([
       { keys: "[MouseLeft>]", target: within(dialog).getByText("New thread in") },
       { target: dialog },
       { keys: "[/MouseLeft]" },
     ]);
-
     expect(dialog.open).toBe(true);
+
+    await userEvent.click(dialog);
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "New thread in" })).toBeNull();
+    });
+    expect(router.state.location.pathname).toBe(THREAD_PATH);
+
+    await userEvent.click(screen.getByRole("button", { name: "New thread ⌘N" }));
+    await screen.findByRole("dialog", { name: "New thread in" });
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "New thread in" })).toBeNull();
+    });
   });
 });

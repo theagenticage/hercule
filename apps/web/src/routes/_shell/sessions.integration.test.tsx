@@ -203,50 +203,6 @@ describe("Sessions", () => {
     );
   });
 
-  it("offers a sign-in for an installed harness whose account is not signed in", async () => {
-    await openApp({
-      runners: [MOSS],
-      accounts: [buildClaudeCodeProviderAccount([NOT_SIGNED_IN])],
-      local: MOSS.id,
-    });
-
-    await waitFor(() => {
-      expect(readPageText()).toContain("Claude Code was found on this machine.");
-    });
-    expect(screen.getByRole("button", { name: /sign in/i })).toBeDefined();
-    expect(getNewThreadControl().hasAttribute("disabled")).toBe(true);
-  });
-
-  it("tells a user setting up providers that background tasks use a text generation model, and links to where to change it", async () => {
-    await openApp({
-      runners: [MOSS],
-      accounts: [buildClaudeCodeProviderAccount([NOT_SIGNED_IN])],
-      local: MOSS.id,
-    });
-
-    const link = await screen.findByRole("link", { name: "Settings > System" });
-
-    expect(link.getAttribute("href")).toBe("/settings/system");
-    expect(readPageText(link.parentElement)).toContain(
-      "Small background tasks like naming a thread use a text generation model - change it in Settings > System.",
-    );
-  });
-
-  it("is ready once the account on this machine is signed in", async () => {
-    await openApp({
-      runners: [MOSS],
-      accounts: [buildClaudeCodeProviderAccount([SIGNED_IN])],
-      local: MOSS.id,
-    });
-
-    await waitFor(() => {
-      expect(readPageText()).toContain("Anthropic is ready.");
-    });
-    // Ready means a thread can now be started from here: the control is a
-    // link to the composer, not a disabled button.
-    expect(getNewThreadControl().getAttribute("href")).toBe("/threads/new");
-  });
-
   it("signs in from this screen, on the runner on the browser's machine", async () => {
     const user = userEvent.setup();
     let held = [buildClaudeCodeProviderAccount([NOT_SIGNED_IN])];

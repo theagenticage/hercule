@@ -6,35 +6,32 @@ import { describe, expect, it } from "vitest";
 import { canCarrySecrets, type OperationId } from "./operations";
 
 describe("canCarrySecrets", () => {
-  it.each<OperationId>(["secret.set", "apiKey.create", "runner.update", "connection.create"])(
-    "reports %s, whose grant family can carry a secret",
-    (id) => {
-      expect(canCarrySecrets(id)).toBe(true);
-    },
-  );
+  it("reports operations that carry secrets, credentials, passwords, or MCP tokens, and excludes others", () => {
+    const secretCarrying: ReadonlyArray<OperationId> = [
+      "secret.set",
+      "apiKey.create",
+      "runner.update",
+      "connection.create",
+      "auth.login",
+      "setup.complete",
+      "mcpServer.create",
+      "mcpServer.setToken",
+      "mcpServer.finishSignIn",
+    ];
+    for (const id of secretCarrying) {
+      expect(canCarrySecrets(id), id).toBe(true);
+    }
 
-  it.each<OperationId>(["auth.login", "setup.complete"])(
-    "reports %s, which carries a password before sign-in",
-    (id) => {
-      expect(canCarrySecrets(id)).toBe(true);
-    },
-  );
-
-  it.each<OperationId>(["mcpServer.create", "mcpServer.setToken", "mcpServer.finishSignIn"])(
-    "reports %s, which takes the token or the sign-in code of an MCP server",
-    (id) => {
-      expect(canCarrySecrets(id)).toBe(true);
-    },
-  );
-
-  it.each<OperationId>([
-    "mcpServer.update",
-    "mcpServer.check",
-    "mcpServer.startSignIn",
-    "task.delete",
-    "session.input",
-    "profile.update",
-  ])("does not report %s", (id) => {
-    expect(canCarrySecrets(id)).toBe(false);
+    const nonSecret: ReadonlyArray<OperationId> = [
+      "mcpServer.update",
+      "mcpServer.check",
+      "mcpServer.startSignIn",
+      "task.delete",
+      "session.input",
+      "profile.update",
+    ];
+    for (const id of nonSecret) {
+      expect(canCarrySecrets(id), id).toBe(false);
+    }
   });
 });

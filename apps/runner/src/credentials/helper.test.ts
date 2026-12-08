@@ -59,111 +59,88 @@ const startCredentialSocket = async (
 };
 
 describe("what the helper prints", () => {
-  it("prints exactly the two lines git reads, built from the daemon's answer", async () => {
-    const served = await startCredentialSocket(() =>
-      Promise.resolve(
-        // The answer holds only the credential. The session's git identity is
-        // sent separately, on `sessionStart`.
-        buildCredentialAnswer({ token: "ghp_the-token", username: "octocat" }),
-      ),
-    );
-
-    const printed = await answerCredentialQuestion(GIT_ASKS, {
-      HERCULE_RUNNER_SOCKET: served.path,
-      HERCULE_TOKEN: "the-session-token",
-    });
-
-    // Compare byte for byte: git parses this, and any extra trailing text is a parse error.
-    expect(printed).toBe("username=octocat\npassword=ghp_the-token\n");
-    // The session identifies itself with its own token; the remote comes from git's request.
-    expect(asked).toEqual([{ remote: "github.com/acme/web", sessionToken: "the-session-token" }]);
-    await served.close();
-  });
-
-  it("prints nothing when the daemon returns no credential", async () => {
-    const served = await startCredentialSocket(() =>
-      Promise.resolve(buildCredentialAnswer({ error: "unauthorized" })),
-    );
-
-    const printed = await answerCredentialQuestion(GIT_ASKS, {
-      HERCULE_RUNNER_SOCKET: served.path,
-      HERCULE_TOKEN: "a-foreign-token",
-    });
-
-    expect(printed).toBe("");
-    await served.close();
-  });
-
-  it("prints nothing and asks nothing when its environment has no session token", async () => {
+  it("prints username/password lines for session or workspace requests", async () => {
     const served = await startCredentialSocket(() =>
       Promise.resolve(buildCredentialAnswer({ token: "ghp_the-token", username: "octocat" })),
     );
+    try {
+      const bySession = await answerCredentialQuestion(GIT_ASKS, {
+        HERCULE_RUNNER_SOCKET: served.path,
+        HERCULE_TOKEN: "the-session-token",
+      });
+      expect(bySession, "session token").toBe("username=octocat\npassword=ghp_the-token\n");
+      expect(asked).toEqual([{ remote: "github.com/acme/web", sessionToken: "the-session-token" }]);
 
-    const printed = await answerCredentialQuestion(GIT_ASKS, {
-      HERCULE_RUNNER_SOCKET: served.path,
-    });
-
-    expect(printed).toBe("");
-    expect(asked).toEqual([]);
-    await served.close();
+      asked.length = 0;
+      const byWorkspace = await answerCredentialQuestion(GIT_ASKS, {
+        HERCULE_RUNNER_SOCKET: served.path,
+        [RUNNER_WORKSPACE_VARIABLE]: "0199e0e7-0000-7000-8000-00000000000b",
+      });
+      expect(asked).toEqual([
+        { remote: "github.com/acme/web", workspaceId: "0199e0e7-0000-7000-8000-00000000000b" },
+      ]);
+      expect(byWorkspace, "workspace id").toBe("username=octocat\npassword=ghp_the-token\n");
+    } finally {
+      await served.close();
+    }
   });
 
-  it("asks with the workspace id when the runner's own git works in a workspace", async () => {
-    const served = await startCredentialSocket(() =>
-      Promise.resolve(buildCredentialAnswer({ token: "ghp_the-token", username: "octocat" })),
-    );
+  it("prints nothing on unauthorized, missing token/socket, unreachable daemon, or newline injection", async () => {
+    {
+      const served = await startCredentialSocket(() =>
+        Promise.resolve(buildCredentialAnswer({ error: "unauthorized" })),
+      );
+      try {
+        expect(
+          await answerCredentialQuestion(GIT_ASKS, {
+            HERCULE_RUNNER_SOCKET: served.path,
+            HERCULE_TOKEN: "a-foreign-token",
+          }),
+          "unauthorized",
+        ).toBe("");
+      } finally {
+        await served.close();
+      }
+    }
 
-    const printed = await answerCredentialQuestion(GIT_ASKS, {
-      HERCULE_RUNNER_SOCKET: served.path,
-      [RUNNER_WORKSPACE_VARIABLE]: "0199e0e7-0000-7000-8000-00000000000b",
-    });
+    {
+      const served = await startCredentialSocket(() =>
+        Promise.resolve(
+          buildCredentialAnswer({ token: "ghp_the-token", username: "octocat\npassword=stolen" }),
+        ),
+      );
+      try {
+        expect(
+          await answerCredentialQuestion(GIT_ASKS, { HERCULE_RUNNER_SOCKET: served.path }),
+          "no token",
+        ).toBe("");
+        expect(asked).toEqual([]);
+        expect(
+          await answerCredentialQuestion(GIT_ASKS, {
+            HERCULE_RUNNER_SOCKET: served.path,
+            HERCULE_TOKEN: "the-session-token",
+          }),
+          "newline in field",
+        ).toBe("");
+      } finally {
+        await served.close();
+      }
+    }
 
-    // No session exists while the runner provisions a workspace or runs a
-    // workspace step, so the helper sends the workspace's id instead.
-    expect(asked).toEqual([
-      { remote: "github.com/acme/web", workspaceId: "0199e0e7-0000-7000-8000-00000000000b" },
-    ]);
-    expect(printed).toBe("username=octocat\npassword=ghp_the-token\n");
-    await served.close();
-  });
-
-  it("prints nothing when a field of the answer contains a line break", async () => {
-    const served = await startCredentialSocket(() =>
-      Promise.resolve(
-        buildCredentialAnswer({ token: "ghp_the-token", username: "octocat\npassword=stolen" }),
-      ),
-    );
-
-    const printed = await answerCredentialQuestion(GIT_ASKS, {
-      HERCULE_RUNNER_SOCKET: served.path,
-      HERCULE_TOKEN: "the-session-token",
-    });
-
-    // git reads the answer line by line, so a line break in a value would add
-    // an unchecked line, and git uses the last value it reads for a key.
-    expect(printed).toBe("");
-    await served.close();
-  });
-
-  it("prints nothing when there is no daemon to ask", async () => {
-    const printed = await answerCredentialQuestion(GIT_ASKS, {
-      HERCULE_RUNNER_SOCKET: join(
-        createTemporaryDir("hercule-helper-"),
-        "nothing-listens-here.sock",
-      ),
-      HERCULE_TOKEN: "the-session-token",
-    });
-
-    // git then moves on to the machine's own helpers instead of failing.
-    expect(printed).toBe("");
-  });
-
-  it("prints nothing when the environment has no socket path", async () => {
-    const printed = await answerCredentialQuestion(GIT_ASKS, {
-      HERCULE_TOKEN: "the-session-token",
-    });
-
-    expect(printed).toBe("");
+    expect(
+      await answerCredentialQuestion(GIT_ASKS, {
+        HERCULE_RUNNER_SOCKET: join(
+          createTemporaryDir("hercule-helper-"),
+          "nothing-listens-here.sock",
+        ),
+        HERCULE_TOKEN: "the-session-token",
+      }),
+      "no daemon",
+    ).toBe("");
+    expect(
+      await answerCredentialQuestion(GIT_ASKS, { HERCULE_TOKEN: "the-session-token" }),
+      "no socket path",
+    ).toBe("");
   });
 });
 
@@ -174,11 +151,9 @@ describe("the actions git passes", () => {
   let stdin: MockInstance<typeof Bun.stdin.text>;
 
   beforeEach(() => {
-    // Bun ignores `process.exitCode = undefined`, so the code is reset to 0.
     process.exitCode = 0;
     stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    // A regression that reads stdin must fail at once, not wait for input.
     stdin = vi.spyOn(Bun.stdin, "text").mockResolvedValue("");
   });
 
@@ -187,52 +162,30 @@ describe("the actions git passes", () => {
     vi.restoreAllMocks();
   });
 
-  // git sends `store` and `erase` to report what it did with a credential, and
-  // this helper stores none.
-  it.each([["store"], ["erase"]])("prints nothing for `%s`", async (action) => {
-    await runCredentialAction([action]);
-
-    expect(stdin).not.toHaveBeenCalled();
-    expect(stdout).not.toHaveBeenCalled();
-    expect(stderr).not.toHaveBeenCalled();
-    expect(process.exitCode).toBe(0);
-  });
-
-  // Words after the action are ignored, as before: `get --help` answers a
-  // well-formed request and gives no credential without one.
-  it("still answers a request for `get --help`", async () => {
+  it("handles get with extra args, silently ignores store/erase/unknown actions, and refuses missing/flag args with exit 2", async () => {
     await runCredentialAction(["get", "--help"]);
-
-    expect(stdin).toHaveBeenCalledOnce();
+    expect(stdin, "get --help").toHaveBeenCalledOnce();
     expect(stderr).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(0);
-  });
 
-  // gitcredentials(7) says a helper ignores any operation it does not know, so
-  // that git can add one later. That is not an error.
-  it.each([["foo"], ["git-credential"], ["future-operation"]])(
-    "silently ignores the unknown action `%s`",
-    async (action) => {
+    for (const action of ["store", "erase", "foo", "git-credential", "future-operation"]) {
+      vi.clearAllMocks();
+      process.exitCode = 0;
       await runCredentialAction([action]);
+      expect(stdin, action).not.toHaveBeenCalled();
+      expect(stdout, action).not.toHaveBeenCalled();
+      expect(stderr, action).not.toHaveBeenCalled();
+      expect(process.exitCode, action).toBe(0);
+    }
 
-      expect(stdin).not.toHaveBeenCalled();
-      expect(stdout).not.toHaveBeenCalled();
-      expect(stderr).not.toHaveBeenCalled();
-      expect(process.exitCode).toBe(0);
-    },
-  );
-
-  // `--local` once reached the runner role as a daemon option and started a
-  // local runner. git never passes a flag, or nothing, as the action.
-  it.each([[[]], [["--local"]], [["--help"]], [["-x"]]])(
-    "refuses %j with a message and exit code 2, and reads no stdin",
-    async (args) => {
+    for (const args of [[], ["--local"], ["--help"], ["-x"]]) {
+      vi.clearAllMocks();
+      process.exitCode = 0;
       await runCredentialAction(args);
-
-      expect(stderr).toHaveBeenCalledWith(REFUSAL);
-      expect(stdout).not.toHaveBeenCalled();
-      expect(stdin).not.toHaveBeenCalled();
-      expect(process.exitCode).toBe(2);
-    },
-  );
+      expect(stderr, JSON.stringify(args)).toHaveBeenCalledWith(REFUSAL);
+      expect(stdout, JSON.stringify(args)).not.toHaveBeenCalled();
+      expect(stdin, JSON.stringify(args)).not.toHaveBeenCalled();
+      expect(process.exitCode, JSON.stringify(args)).toBe(2);
+    }
+  });
 });

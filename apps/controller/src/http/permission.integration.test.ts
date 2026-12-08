@@ -204,131 +204,73 @@ describe("permission.request", () => {
     });
   });
 
-  it("refuses a second request for the same grant, a held grant, and a caller that is not a session", async () => {
-    await withPipeline(async (arranged) => {
-      const { asker } = await spawnTwoWorkers(arranged);
-      const taskId = await createTask(arranged, "Duplicate");
-      const { requestId } = await requestTaskDelete(arranged, asker, taskId);
-
-      const again = await readErrorBody(
-        await requestPermission(arranged, { grant: "task.delete", reason: REASON }, asker.token),
-      );
-      expect(again.code).toBe("invalid_state");
-      expect(again.message).toContain(requestId);
-
-      const held = await readErrorBody(
-        await requestPermission(arranged, { grant: "task.read", reason: REASON }, asker.token),
-      );
-      expect(held.code).toBe("invalid_state");
-      expect(held.message).toMatch(/already holds task\.read; retry the call/);
-
-      const user = await readErrorBody(
-        await requestPermission(arranged, { grant: "task.delete", reason: REASON }, arranged.token),
-      );
-      expect(user.code).toBe("validation");
-      expect(user.message).toMatch(/only a session can ask/);
-    });
-  });
-
-  it("refuses an operation that is neither a contract operation nor a plugin action, and accepts a plugin action", async () => {
+  it("validates requests: rejects duplicate/held/user/unknown-op/secret-carrying/too-deep inputs, accepts plugin actions and max-depth inputs", async () => {
     await withPipeline(async (arranged) => {
       const { asker } = await spawnTwoWorkers(arranged);
 
-      const refused = await readErrorBody(
+      // Unknown operation rejected
+      const unknownOp = await readErrorBody(
         await requestPermission(
           arranged,
-          {
-            grant: "task.delete",
-            reason: REASON,
-            operation: { op: "task.obliterate", input: {} },
-          },
+          { grant: "task.delete", reason: REASON, operation: { op: "task.obliterate", input: {} } },
           asker.token,
         ),
       );
-      expect(refused.code).toBe("validation");
-      expect(refused.message).toMatch(/There is no operation named "task\.obliterate"/);
+      expect(unknownOp.code, "unknown op").toBe("validation");
+      expect(unknownOp.message).toMatch(/There is no operation named "task\.obliterate"/);
       expect(await readOpenRequests(arranged, asker.session.id)).toEqual([]);
 
-      const accepted = await requestPermission(
-        arranged,
-        {
-          grant: "task.delete",
-          reason: REASON,
-          operation: { op: "github/pr.merge", input: {} },
-        },
-        asker.token,
-      );
-      expect(accepted.status).toBe(200);
-    });
-  });
-
-  it("refuses an operation whose input can carry a secret, and names what to send instead", async () => {
-    await withPipeline(async (arranged) => {
-      const { asker } = await spawnTwoWorkers(arranged);
-
-      const refused = await readErrorBody(
-        await requestPermission(
-          arranged,
+      // Secret-carrying operations rejected and kept out of DB & events
+      for (const [label, grant, op, input, secret] of [
+        [
+          "secret.set",
+          "secret.write",
+          "secret.set",
+          { name: "deploy", value: "hunter2" },
+          "hunter2",
+        ],
+        [
+          "mcpServer.setToken",
+          "mcp.manage",
+          "mcpServer.setToken",
+          { id: "0199e0e7-0000-7000-8000-00000000dead", token: "tok-3f9a1c7e5b2d" },
+          "tok-3f9a1c7e5b2d",
+        ],
+        [
+          "mcpServer.create",
+          "mcp.manage",
+          "mcpServer.create",
           {
-            grant: "secret.write",
-            reason: REASON,
-            operation: { op: "secret.set", input: { name: "deploy", value: "hunter2" } },
+            source: { kind: "url", url: "https://mcp.example.com/mcp", token: "tok-3f9a1c7e5b2d" },
           },
-          asker.token,
-        ),
-      );
-      expect(refused.code).toBe("validation");
-      expect(refused.message).toMatch(/send the request without operation/);
-      expect(refused.message).not.toContain("hunter2");
-      expect(await readOpenRequests(arranged, asker.session.id)).toEqual([]);
-    });
-  });
-
-  it.each([
-    [
-      "mcpServer.setToken",
-      { id: "0199e0e7-0000-7000-8000-00000000dead", token: "tok-3f9a1c7e5b2d" },
-    ],
-    [
-      "mcpServer.create",
-      { source: { kind: "url", url: "https://mcp.example.com/mcp", token: "tok-3f9a1c7e5b2d" } },
-    ],
-  ])(
-    "refuses %s, whose input holds the token of an MCP server, and keeps the input nowhere",
-    async (op, input) => {
-      await withPipeline(async (arranged) => {
-        const { asker } = await spawnTwoWorkers(arranged);
-
+          "tok-3f9a1c7e5b2d",
+        ],
+      ] as const) {
         const refused = await readErrorBody(
           await requestPermission(
             arranged,
-            { grant: "mcp.manage", reason: REASON, operation: { op, input } },
+            { grant, reason: REASON, operation: { op, input } },
             asker.token,
           ),
         );
+        expect(refused.code, label).toBe("validation");
+        expect(refused.message, label).toMatch(/send the request without operation/);
+        expect(refused.message, label).not.toContain(secret);
+      }
+      expect(await readOpenRequests(arranged, asker.session.id)).toEqual([]);
+      const requestsAfterSecret = await runEffect(
+        arranged.harness.sql`SELECT * FROM permission_requests`,
+      );
+      const eventsAfterSecret = await runEffect(
+        arranged.harness.sql`SELECT * FROM events WHERE kind = 'permission.requested'`,
+      );
+      expect(eventsAfterSecret).toEqual([]);
+      expect(JSON.stringify(requestsAfterSecret)).not.toContain("tok-3f9a1c7e5b2d");
+      expect(JSON.stringify(requestsAfterSecret)).not.toContain("hunter2");
 
-        expect(refused.code).toBe("validation");
-        expect(refused.message).toMatch(/send the request without operation/);
-        expect(refused.message).not.toContain("tok-3f9a1c7e5b2d");
-        expect(await readOpenRequests(arranged, asker.session.id)).toEqual([]);
-        const requests = await runEffect(arranged.harness.sql`SELECT * FROM permission_requests`);
-        const events = await runEffect(
-          arranged.harness.sql`SELECT * FROM events WHERE kind = 'permission.requested'`,
-        );
-        expect(events).toEqual([]);
-        expect(JSON.stringify(requests)).not.toContain("tok-3f9a1c7e5b2d");
-      });
-    },
-  );
-
-  it("refuses an operation input nested past the bound, and accepts one at the bound", async () => {
-    await withPipeline(async (arranged) => {
-      const { asker } = await spawnTwoWorkers(arranged);
-      // About 2 KB of JSON: well inside the size bound, but deeper than
-      // SQLite stores in a JSON column.
+      // Input depth bound: too deep rejected, exact bound accepted
       const tooDeep = JSON.parse(`${"[".repeat(1000)}"end"${"]".repeat(1000)}`) as unknown;
-
-      const refused = await readErrorBody(
+      const deepRefused = await readErrorBody(
         await requestPermission(
           arranged,
           {
@@ -339,37 +281,52 @@ describe("permission.request", () => {
           asker.token,
         ),
       );
-      expect(refused.code).toBe("validation");
-      // The issue at operation.input says what was wrong and what to send instead.
-      expect(refused.issues).toEqual([["operation", "input"]]);
-      expect(refused.text).toMatch(
+      expect(deepRefused.code, "too deep").toBe("validation");
+      expect(deepRefused.issues).toEqual([["operation", "input"]]);
+      expect(deepRefused.text).toMatch(
         new RegExp(
           `more than ${MAX_BOUND_INPUT_DEPTH} levels deep.*Send a flatter input, or leave out the operation`,
         ),
       );
-      expect(await readOpenRequests(arranged, asker.session.id)).toEqual([]);
 
       const deepest = JSON.parse(
         `${"[".repeat(MAX_BOUND_INPUT_DEPTH)}"end"${"]".repeat(MAX_BOUND_INPUT_DEPTH)}`,
       ) as unknown;
-      const accepted = await requestPermission(
+      const acceptedDeep = await requestPermission(
         arranged,
         { grant: "task.delete", reason: REASON, operation: { op: "task.delete", input: deepest } },
         asker.token,
       );
-      expect(accepted.status, await accepted.clone().text()).toBe(200);
-    });
-  });
+      expect(acceptedDeep.status, await acceptedDeep.clone().text()).toBe(200);
+      const { requestId } = (await acceptedDeep.json()) as RequestResult;
 
-  it("accepts a request for another grant while one is open", async () => {
-    await withPipeline(async (arranged) => {
-      const { asker } = await spawnTwoWorkers(arranged);
-      const taskId = await createTask(arranged, "Duplicate");
-      await requestTaskDelete(arranged, asker, taskId);
+      // Duplicate open request, already-held grant, and user caller rejected
+      const again = await readErrorBody(
+        await requestPermission(arranged, { grant: "task.delete", reason: REASON }, asker.token),
+      );
+      expect(again.code, "duplicate").toBe("invalid_state");
+      expect(again.message).toContain(requestId);
 
+      const held = await readErrorBody(
+        await requestPermission(arranged, { grant: "task.read", reason: REASON }, asker.token),
+      );
+      expect(held.code, "held").toBe("invalid_state");
+      expect(held.message).toMatch(/already holds task\.read; retry the call/);
+
+      const user = await readErrorBody(
+        await requestPermission(arranged, { grant: "task.delete", reason: REASON }, arranged.token),
+      );
+      expect(user.code, "user caller").toBe("validation");
+      expect(user.message).toMatch(/only a session can ask/);
+
+      // Second request for a different grant (with plugin action) succeeds alongside the open one
       const second = await requestPermission(
         arranged,
-        { grant: "task.create", reason: REASON },
+        {
+          grant: "task.create",
+          reason: REASON,
+          operation: { op: "github/pr.merge", input: {} },
+        },
         asker.token,
       );
       expect(second.status, await second.clone().text()).toBe(200);
@@ -465,11 +422,7 @@ describe("permission.decide", () => {
         (found) => found.length > 0,
       );
       expect(rows[0]!.text).toContain("deny");
-    });
-  });
 
-  it("refuses a request id that does not exist", async () => {
-    await withPipeline(async (arranged) => {
       const missing = await readErrorBody(
         await decide(arranged, "0192f0a1-0000-7000-8000-00000000dead", "deny"),
       );

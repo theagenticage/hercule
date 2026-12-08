@@ -11,42 +11,40 @@ const MERGED = {
 };
 
 describe("listCardMoves", () => {
-  it("lists nothing when no card changed stage", () => {
-    const previous = buildBoard(buildCard("a"), buildCard("b", { stage: "building" }));
-    const next = buildBoard(buildCard("b", { stage: "building" }), buildCard("a"));
+  it("reports stage changes with optional cause and ignores reorder or project-only changes", () => {
+    expect(
+      listCardMoves(
+        buildBoard(buildCard("a"), buildCard("b", { stage: "building" })),
+        buildBoard(buildCard("b", { stage: "building" }), buildCard("a")),
+      ),
+    ).toEqual([]);
 
-    expect(listCardMoves(previous, next)).toEqual([]);
-  });
+    for (const [label, card, expected] of [
+      [
+        "a fact moved it, with its words",
+        buildCard("a", { stage: "landed", stageCause: MERGED }),
+        { kind: "moved", cardId: "a", cause: MERGED },
+      ],
+      [
+        "a drag from another client moved it, with no words",
+        buildCard("a", { stage: "landed" }),
+        { kind: "moved", cardId: "a" },
+      ],
+    ] as const) {
+      const previous = buildBoard(buildCard("a", { stage: "in-review", projectId: "depots" }));
+      const next = buildBoard({ ...card, projectId: "depots" });
+      expect(listCardMoves(previous, next), label).toEqual([
+        {
+          ...expected,
+          from: { stage: "in-review", projectId: "depots" },
+          to: { stage: "landed", projectId: "depots" },
+        },
+      ]);
+    }
 
-  it.each([
-    [
-      "a fact moved it, with its words",
-      buildCard("a", { stage: "landed", stageCause: MERGED }),
-      { kind: "moved", cardId: "a", cause: MERGED },
-    ],
-    [
-      "a drag from another client moved it, with no words",
-      buildCard("a", { stage: "landed" }),
-      { kind: "moved", cardId: "a" },
-    ],
-  ])("lists a card that changed stage when %s", (_, card, expected) => {
-    const previous = buildBoard(buildCard("a", { stage: "in-review", projectId: "depots" }));
-    const next = buildBoard({ ...card, projectId: "depots" });
-
-    expect(listCardMoves(previous, next)).toEqual([
-      {
-        ...expected,
-        from: { stage: "in-review", projectId: "depots" },
-        to: { stage: "landed", projectId: "depots" },
-      },
-    ]);
-  });
-
-  it("names a card with no Project as null in its cells", () => {
-    const previous = buildBoard(buildCard("a"));
-    const next = buildBoard(buildCard("a", { stage: "planned" }));
-
-    expect(listCardMoves(previous, next)).toEqual([
+    expect(
+      listCardMoves(buildBoard(buildCard("a")), buildBoard(buildCard("a", { stage: "planned" }))),
+    ).toEqual([
       {
         kind: "moved",
         cardId: "a",
@@ -54,39 +52,39 @@ describe("listCardMoves", () => {
         to: { stage: "planned", projectId: null },
       },
     ]);
+
+    expect(
+      listCardMoves(
+        buildBoard(buildCard("a", { projectId: "depots" }), buildCard("b")),
+        buildBoard(buildCard("b"), buildCard("a", { projectId: "pricing" })),
+      ),
+    ).toEqual([]);
   });
 
-  it("does not list a card that only changed Project or place", () => {
-    const previous = buildBoard(buildCard("a", { projectId: "depots" }), buildCard("b"));
-    const next = buildBoard(buildCard("b"), buildCard("a", { projectId: "pricing" }));
-
-    expect(listCardMoves(previous, next)).toEqual([]);
-  });
-
-  it("lists a card that arrived, and a card that left", () => {
-    const previous = buildBoard(buildCard("gone", { stage: "building", projectId: "depots" }));
-    const next = buildBoard(buildCard("new", { stage: "planned" }));
-
-    expect(listCardMoves(previous, next)).toEqual([
+  it("lists arrivals and moves in new-board order followed by cards that left", () => {
+    expect(
+      listCardMoves(
+        buildBoard(buildCard("gone", { stage: "building", projectId: "depots" })),
+        buildBoard(buildCard("new", { stage: "planned" })),
+      ),
+    ).toEqual([
       { kind: "arrived", cardId: "new", to: { stage: "planned", projectId: null } },
       { kind: "left", cardId: "gone", from: { stage: "building", projectId: "depots" } },
     ]);
-  });
 
-  it("lists arrivals and moves in the order of the new board, then the cards that left", () => {
-    const previous = buildBoard(
-      buildCard("x", { stage: "building" }),
-      buildCard("y"),
-      buildCard("z"),
+    const ordered = listCardMoves(
+      buildBoard(buildCard("x", { stage: "building" }), buildCard("y"), buildCard("z")),
+      buildBoard(
+        buildCard("new"),
+        buildCard("z", { stage: "planned" }),
+        buildCard("y", { stage: "building" }),
+      ),
     );
-    const next = buildBoard(
-      buildCard("new"),
-      buildCard("z", { stage: "planned" }),
-      buildCard("y", { stage: "building" }),
-    );
-
-    expect(
-      listCardMoves(previous, next).map((change) => `${change.kind}:${change.cardId}`),
-    ).toEqual(["arrived:new", "moved:z", "moved:y", "left:x"]);
+    expect(ordered.map((change) => `${change.kind}:${change.cardId}`)).toEqual([
+      "arrived:new",
+      "moved:z",
+      "moved:y",
+      "left:x",
+    ]);
   });
 });

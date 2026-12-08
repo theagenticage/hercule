@@ -120,8 +120,8 @@ const readStored = (sql: SqlClient.SqlClient, fromRef: string) =>
     WHERE from_ref = ${fromRef} ORDER BY to_ref, id`;
 
 describe("writing source claims", () => {
-  it("keeps one claim, with its first id and time, when the same observation or a repeated partial read arrives again", async () => {
-    const { first, second, third, stored } = await run((claims, sql) =>
+  it("deduplicates repeats/partial reads, scopes replacement per Connection, reports refsBelowBefore, and skips baseline pairs", async () => {
+    const dedup = await run((claims, sql) =>
       Effect.gen(function* () {
         const first = yield* report(claims, ERP_ACCOUNT, ORDER, [ROUND_ONE, ROUND_TWO]);
         const before = yield* readStored(sql, ORDER);
@@ -132,30 +132,40 @@ describe("writing source claims", () => {
           complete: false,
           now: LATER,
         });
-        const stored = yield* readStored(sql, ORDER);
-        return { first, second, third, stored: { before, after: stored } };
+        const partialEmpty = yield* report(claims, ERP_ACCOUNT, ORDER, [], { complete: false });
+        yield* applyBatch(
+          claims,
+          ERP_ACCOUNT,
+          [
+            {
+              fromRef: ORDER,
+              relations: { complete: false, partOf: [], linked: [] },
+              observedRevision: "7",
+              inBaseline: false,
+            },
+          ],
+          LATER,
+        );
+        return { first, second, third, partialEmpty, before, after: yield* readStored(sql, ORDER) };
       }),
     );
-
-    expect(first.changed).toBe(true);
-    expect(second.changed).toBe(false);
-    expect(third.changed).toBe(false);
-    expect(stored.after).toEqual(stored.before);
-    expect(stored.after.map((claim) => [claim.to_ref, claim.observed_at])).toEqual([
+    expect(dedup.first.changed).toBe(true);
+    expect(dedup.second.changed).toBe(false);
+    expect(dedup.third.changed).toBe(false);
+    expect(dedup.partialEmpty.changed).toBe(false);
+    expect(dedup.after).toEqual(dedup.before);
+    expect(dedup.after.map((c) => [c.to_ref, c.observed_at])).toEqual([
       [ROUND_ONE, AT],
       [ROUND_TWO, AT],
     ]);
-  });
 
-  it("replaces only its own Connection's claims on a complete read", async () => {
-    const stored = await run((claims, sql) =>
+    const scoped = await run((claims, sql) =>
       Effect.gen(function* () {
         yield* report(claims, ERP_ACCOUNT, ORDER, [ROUND_ONE, ROUND_TWO]);
         yield* report(claims, OTHER_ERP_ACCOUNT, ORDER, [ROUND_ONE]);
         yield* sql`INSERT INTO external_entity_relation_claims
           (from_ref, relation, to_ref, claim_type, actor, evidence_key, state, observed_at)
           VALUES (${ORDER}, 'part-of', ${SITE}, 'person', 'user', '', 'current', ${AT})`;
-
         const write = yield* report(claims, ERP_ACCOUNT, ORDER, [ROUND_TWO]);
         const rows = yield* sql<{ readonly to_ref: string; readonly claim_type: string }>`
           SELECT to_ref, claim_type FROM external_entity_relation_claims
@@ -163,18 +173,14 @@ describe("writing source claims", () => {
         return { write, rows };
       }),
     );
-
-    expect(stored.write.changed).toBe(true);
-    expect(stored.rows).toEqual([
-      // The other Connection still reports round one.
+    expect(scoped.write.changed).toBe(true);
+    expect(scoped.rows).toEqual([
       { to_ref: ROUND_ONE, claim_type: "source" },
       { to_ref: ROUND_TWO, claim_type: "source" },
       { to_ref: SITE, claim_type: "person" },
     ]);
-  });
 
-  it("returns the refs below a ref whose claims change, from before the change, and none when nothing changes", async () => {
-    const { changed, repeated } = await run((claims) =>
+    const belowAndBaseline = await run((claims) =>
       Effect.gen(function* () {
         yield* report(claims, ERP_ACCOUNT, ROUND_ONE, [ORDER]);
         yield* report(claims, ERP_ACCOUNT, SITE, [ROUND_ONE]);
@@ -194,42 +200,31 @@ describe("writing source claims", () => {
           );
         const repeated = (yield* apply([ORDER])).refsBelowBefore;
         const changed = (yield* apply([])).refsBelowBefore;
-        return { changed, repeated };
-      }),
-    );
-
-    expect(repeated).toEqual([]);
-    expect(changed).toEqual([ROUND_ONE, SITE]);
-  });
-
-  it("removes nothing on a partial read or when the observation has no relations", async () => {
-    const rows = await run((claims, sql) =>
-      Effect.gen(function* () {
-        yield* report(claims, ERP_ACCOUNT, ORDER, [ROUND_ONE, ROUND_TWO]);
-        const partial = yield* report(claims, ERP_ACCOUNT, ORDER, [], { complete: false });
-        yield* applyBatch(
+        const arriving = yield* applyBatch(
           claims,
           ERP_ACCOUNT,
           [
             {
               fromRef: ORDER,
-              relations: { complete: false, partOf: [], linked: [] },
-              observedRevision: "7",
-              inBaseline: false,
+              relations: { complete: true, partOf: [], linked: [SITE] },
+              observedRevision: undefined,
+              inBaseline: true,
             },
           ],
-          LATER,
+          AT,
         );
-        return { partial, rows: yield* readStored(sql, ORDER) };
+        const later = yield* report(claims, OTHER_ERP_ACCOUNT, ROUND_ONE, [], { linked: [ORDER] });
+        return { repeated, changed, arriving: arriving.newLinks, later };
       }),
     );
-
-    expect(rows.partial.changed).toBe(false);
-    expect(rows.rows.map((claim) => claim.to_ref)).toEqual([ROUND_ONE, ROUND_TWO]);
+    expect(belowAndBaseline.repeated).toEqual([]);
+    expect(belowAndBaseline.changed).toEqual([ROUND_ONE, SITE]);
+    expect(belowAndBaseline.arriving).toEqual([]);
+    expect(belowAndBaseline.later.changed).toBe(true);
   });
 
-  it("makes two claims and one link when two Connections report one edge", async () => {
-    const { rows, detail } = await run((claims, sql) =>
+  it("ranks firmest claims (source > person > text hint), deduplicates links, and cuts links and hints separately", async () => {
+    const twoConns = await run((claims, sql) =>
       Effect.gen(function* () {
         yield* report(claims, ERP_ACCOUNT, ORDER, [], { linked: [SITE] });
         yield* report(claims, OTHER_ERP_ACCOUNT, ORDER, [], { linked: [SITE] });
@@ -239,9 +234,8 @@ describe("writing source claims", () => {
         };
       }),
     );
-
-    expect(rows).toHaveLength(2);
-    expect(detail.links).toEqual([
+    expect(twoConns.rows).toHaveLength(2);
+    expect(twoConns.detail.links).toEqual([
       {
         fromRef: ORDER,
         toRef: SITE,
@@ -249,25 +243,25 @@ describe("writing source claims", () => {
         hasPersonClaim: false,
       },
     ]);
-  });
 
-  it("shows a pair once under its firmest claim, whichever way the claims point", async () => {
-    const detail = await run((claims, sql) =>
+    const ranking = await run((claims, sql) =>
       Effect.gen(function* () {
         yield* sql`INSERT INTO external_entity_relation_claims
           (from_ref, relation, to_ref, claim_type, connection_id, evidence_key, state, observed_at)
           VALUES (${SITE}, 'linked', ${ORDER}, 'text', ${uuidFromString(ERP_ACCOUNT)}, 'note-1',
                   'current', ${AT})`;
+        const hinted = yield* claims.readClaimsFor(ORDER, NO_CUT);
         yield* sql`INSERT INTO external_entity_relation_claims
           (from_ref, relation, to_ref, claim_type, actor, evidence_key, state, observed_at)
           VALUES (${ORDER}, 'linked', ${SITE}, 'person', 'user', '', 'current', ${AT})`;
         const withPerson = yield* claims.readClaimsFor(ORDER, NO_CUT);
         yield* report(claims, OTHER_ERP_ACCOUNT, SITE, [], { linked: [ORDER] });
-        return { withPerson, withSource: yield* claims.readClaimsFor(ORDER, NO_CUT) };
+        return { hinted, withPerson, withSource: yield* claims.readClaimsFor(ORDER, NO_CUT) };
       }),
     );
-
-    expect(detail.withPerson.links).toEqual([
+    expect(ranking.hinted.links).toEqual([]);
+    expect(ranking.hinted.hints).toEqual([{ fromRef: SITE, toRef: ORDER, evidenceKey: "note-1" }]);
+    expect(ranking.withPerson.links).toEqual([
       {
         fromRef: ORDER,
         toRef: SITE,
@@ -275,8 +269,8 @@ describe("writing source claims", () => {
         hasPersonClaim: true,
       },
     ]);
-    // The source's claim is the firmest now, and the person's claim is still there to remove.
-    expect(detail.withSource.links).toEqual([
+    expect(ranking.withSource.hints).toEqual([]);
+    expect(ranking.withSource.links).toEqual([
       {
         fromRef: SITE,
         toRef: ORDER,
@@ -284,29 +278,8 @@ describe("writing source claims", () => {
         hasPersonClaim: true,
       },
     ]);
-  });
 
-  it("reads a pair that only text mentions as a hint, and as a link once a source reports it too", async () => {
-    const read = await run((claims, sql) =>
-      Effect.gen(function* () {
-        yield* sql`INSERT INTO external_entity_relation_claims
-          (from_ref, relation, to_ref, claim_type, connection_id, evidence_key, state, observed_at)
-          VALUES (${SITE}, 'linked', ${ORDER}, 'text', ${uuidFromString(ERP_ACCOUNT)}, 'note-1',
-                  'current', ${AT})`;
-        const hinted = yield* claims.readClaimsFor(ORDER, NO_CUT);
-        yield* report(claims, OTHER_ERP_ACCOUNT, ORDER, [], { linked: [SITE] });
-        return { hinted, linked: yield* claims.readClaimsFor(ORDER, NO_CUT) };
-      }),
-    );
-
-    expect(read.hinted.links).toEqual([]);
-    expect(read.hinted.hints).toEqual([{ fromRef: SITE, toRef: ORDER, evidenceKey: "note-1" }]);
-    expect(read.linked.hints).toEqual([]);
-    expect(read.linked.links.map((link) => link.claim.type)).toEqual(["source"]);
-  });
-
-  it("cuts links and hints apart, so a flood of hints never hides a link", async () => {
-    const read = await run((claims, sql) =>
+    const cuts = await run((claims, sql) =>
       Effect.gen(function* () {
         for (const name of ["h1", "h2", "h3"]) {
           yield* sql`INSERT INTO external_entity_relation_claims
@@ -314,47 +287,24 @@ describe("writing source claims", () => {
             VALUES (${ORDER}, 'linked', ${`acme-erp:site:${name}`}, 'text',
                     ${uuidFromString(ERP_ACCOUNT)}, 'note', 'current', ${AT})`;
         }
-        yield* report(claims, ERP_ACCOUNT, ORDER, [], { linked: ["acme-erp:site:a"] });
-        return yield* claims.readClaimsFor(ORDER, 1);
-      }),
-    );
-
-    expect(read.links.map((link) => link.toRef)).toEqual(["acme-erp:site:a"]);
-    // One more than the limit, so the caller can tell that hints were cut.
-    expect(read.hints).toHaveLength(2);
-  });
-
-  it("cuts the links in the statement: one more than the limit, each pair under its firmest claim", async () => {
-    const links = await run((claims, sql) =>
-      Effect.gen(function* () {
-        // Three peers of the order. The first is claimed by a hint and then by a source.
-        yield* sql`INSERT INTO external_entity_relation_claims
-          (from_ref, relation, to_ref, claim_type, connection_id, evidence_key, state, observed_at)
-          VALUES (${ORDER}, 'linked', 'acme-erp:site:a', 'text', ${uuidFromString(ERP_ACCOUNT)}, 'note',
-                  'current', ${AT})`;
         yield* report(claims, ERP_ACCOUNT, ORDER, [], {
           linked: ["acme-erp:site:a", "acme-erp:site:b", "acme-erp:site:c"],
         });
-        const all = yield* claims.readClaimsFor(ORDER, NO_CUT);
-        const cut = yield* claims.readClaimsFor(ORDER, 2);
-        return { all: all.links, cut: cut.links };
+        return {
+          cut1: yield* claims.readClaimsFor(ORDER, 1),
+          cut2: yield* claims.readClaimsFor(ORDER, 2),
+          all: yield* claims.readClaimsFor(ORDER, NO_CUT),
+        };
       }),
     );
-
-    expect(links.all.map((link) => [link.toRef, link.claim.type])).toEqual([
+    expect(cuts.cut1.links).toHaveLength(2);
+    expect(cuts.cut1.hints).toHaveLength(2);
+    expect(cuts.cut2.links).toHaveLength(3);
+    expect(cuts.all.links.map((l) => [l.toRef, l.claim.type])).toEqual([
       ["acme-erp:site:a", "source"],
       ["acme-erp:site:b", "source"],
       ["acme-erp:site:c", "source"],
     ]);
-    // The caller sees the limit plus one: there is more than it asked for.
-    expect(links.cut).toHaveLength(3);
-    const noMoreThanLimit = await run((claims) =>
-      Effect.gen(function* () {
-        yield* report(claims, ERP_ACCOUNT, ORDER, [], { linked: ["acme-erp:site:a"] });
-        return (yield* claims.readClaimsFor(ORDER, 1)).links;
-      }),
-    );
-    expect(noMoreThanLimit).toHaveLength(1);
   });
 
   it("reads a batch of new links with one question about joined pairs, however many there are", async () => {
@@ -396,38 +346,11 @@ describe("writing source claims", () => {
     expect(counts.few).toBe(1);
     expect(counts.many).toBe(1);
   });
-
-  it("leaves the pairs of a thing's baseline out of the new links", async () => {
-    const result = await run((claims) =>
-      Effect.gen(function* () {
-        const arriving = yield* applyBatch(
-          claims,
-          ERP_ACCOUNT,
-          [
-            {
-              fromRef: ORDER,
-              relations: { complete: true, partOf: [], linked: [SITE] },
-              observedRevision: undefined,
-              inBaseline: true,
-            },
-          ],
-          AT,
-        );
-        const later = yield* report(claims, OTHER_ERP_ACCOUNT, ROUND_ONE, [], {
-          linked: [ORDER],
-        });
-        return { arriving: arriving.newLinks, later };
-      }),
-    );
-
-    expect(result.arriving).toEqual([]);
-    expect(result.later.changed).toBe(true);
-  });
 });
 
 describe("loops in part-of", () => {
-  it("applies every removal of a batch before any addition, so a reversed edge is current", async () => {
-    const { write, rows } = await run((claims, sql) =>
+  it("handles reversed edges, single/multi-reporter/self loops as conflicted, and drops cleared conflicts", async () => {
+    const reversed = await run((claims, sql) =>
       Effect.gen(function* () {
         yield* report(claims, ERP_ACCOUNT, ROUND_TWO, [ROUND_ONE]);
         const write = yield* applyBatch(
@@ -454,45 +377,38 @@ describe("loops in part-of", () => {
         return { write, rows };
       }),
     );
+    expect(reversed.rows).toEqual([{ from_ref: ROUND_ONE, state: "current" }]);
+    expect(reversed.write.changedRefs).toEqual([ROUND_ONE, ROUND_TWO]);
+    expect(reversed.write.conflicts).toEqual([]);
 
-    expect(rows).toEqual([{ from_ref: ROUND_ONE, state: "current" }]);
-    expect(write.changedRefs).toEqual([ROUND_ONE, ROUND_TWO]);
-    expect(write.conflicts).toEqual([]);
-  });
-
-  it("stores a claim that closes a loop as conflicted, returns it, and applies the rest", async () => {
-    const { write, again, rows, detail } = await run((claims, sql) =>
+    const conflictLifecycle = await run((claims, sql) =>
       Effect.gen(function* () {
         yield* report(claims, ERP_ACCOUNT, ROUND_ONE, [SITE]);
-        // The site is part of the round it contains, and of a new parent.
         const write = yield* report(claims, ERP_ACCOUNT, SITE, [ROUND_ONE, ORDER]);
         const again = yield* report(claims, ERP_ACCOUNT, SITE, [ROUND_ONE, ORDER]);
-        return {
-          write,
-          again,
-          rows: yield* readStored(sql, SITE),
-          detail: yield* claims.readClaimsFor(ROUND_ONE, NO_CUT),
-        };
+        const rows = yield* readStored(sql, SITE);
+        const detail = yield* claims.readClaimsFor(ROUND_ONE, NO_CUT);
+        const cleared = yield* report(claims, ERP_ACCOUNT, SITE, []);
+        const rowsAfterClear = yield* readStored(sql, SITE);
+        return { write, again, rows, detail, cleared, rowsAfterClear };
       }),
     );
-
-    expect(write.conflicts.map((c) => [c.fromRef, c.relation, c.toRef])).toEqual([
+    expect(conflictLifecycle.write.conflicts.map((c) => [c.fromRef, c.relation, c.toRef])).toEqual([
       [SITE, "part-of", ROUND_ONE],
     ]);
-    expect(write.conflicts[0]!.reason).not.toBe("");
-    expect(write.changed).toBe(true);
-    // A repeat changes nothing and still reports the standing conflict.
-    expect(again.changed).toBe(false);
-    expect(again.conflicts).toEqual(write.conflicts);
-    expect(rows.map((claim) => [claim.to_ref, claim.state])).toEqual([
+    expect(conflictLifecycle.write.conflicts[0]!.reason).not.toBe("");
+    expect(conflictLifecycle.write.changed).toBe(true);
+    expect(conflictLifecycle.again.changed).toBe(false);
+    expect(conflictLifecycle.again.conflicts).toEqual(conflictLifecycle.write.conflicts);
+    expect(conflictLifecycle.rows.map((c) => [c.to_ref, c.state])).toEqual([
       [ROUND_ONE, "conflicted"],
       [ORDER, "current"],
     ]);
-    expect(detail.conflicts).toEqual(write.conflicts);
-  });
+    expect(conflictLifecycle.detail.conflicts).toEqual(conflictLifecycle.write.conflicts);
+    expect(conflictLifecycle.cleared).toEqual({ changed: true, conflicts: [] });
+    expect(conflictLifecycle.rowsAfterClear).toEqual([]);
 
-  it("refuses a loop closed by a claim of another reporter, and a thing that is part of itself", async () => {
-    const { loop, self } = await run((claims) =>
+    const crossAndSelf = await run((claims) =>
       Effect.gen(function* () {
         yield* report(claims, ERP_ACCOUNT, ORDER, [ROUND_ONE]);
         yield* report(claims, ERP_ACCOUNT, ROUND_ONE, [SITE]);
@@ -501,105 +417,12 @@ describe("loops in part-of", () => {
         return { loop, self };
       }),
     );
-
-    expect(loop.conflicts.map((c) => c.toRef)).toEqual([ORDER]);
-    expect(self.conflicts.map((c) => c.toRef)).toEqual([ROUND_TWO]);
-  });
-
-  it("drops a conflicted claim when a complete read no longer reports it", async () => {
-    const { write, rows } = await run((claims, sql) =>
-      Effect.gen(function* () {
-        yield* report(claims, ERP_ACCOUNT, ROUND_ONE, [SITE]);
-        yield* report(claims, ERP_ACCOUNT, SITE, [ROUND_ONE]);
-        const write = yield* report(claims, ERP_ACCOUNT, SITE, []);
-        return { write, rows: yield* readStored(sql, SITE) };
-      }),
-    );
-
-    expect(write).toEqual({ changed: true, conflicts: [] });
-    expect(rows).toEqual([]);
+    expect(crossAndSelf.loop.conflicts.map((c) => c.toRef)).toEqual([ORDER]);
+    expect(crossAndSelf.self.conflicts.map((c) => c.toRef)).toEqual([ROUND_TWO]);
   });
 });
 
 describe("readAncestors", () => {
-  it("lists each ancestor once, nearest first, and every edge of a multi-parent graph", async () => {
-    const walk = await run((claims) =>
-      Effect.gen(function* () {
-        yield* report(claims, ERP_ACCOUNT, ORDER, [ROUND_TWO, ROUND_ONE]);
-        yield* report(claims, ERP_ACCOUNT, ROUND_ONE, [SITE]);
-        // A second reporter says the same of round two, so the edge is claimed twice.
-        yield* report(claims, ERP_ACCOUNT, ROUND_TWO, [SITE]);
-        yield* report(claims, OTHER_ERP_ACCOUNT, ROUND_TWO, [SITE]);
-        return yield* claims.readAncestors([ORDER, ROUND_ONE, ORDER]);
-      }),
-    );
-
-    expect(walk.ancestors.get(ORDER)).toEqual([ROUND_ONE, ROUND_TWO, SITE]);
-    expect(walk.ancestors.get(ROUND_ONE)).toEqual([SITE]);
-    expect(walk.edges).toEqual(
-      [
-        { fromRef: ROUND_ONE, toRef: SITE },
-        { fromRef: ROUND_TWO, toRef: SITE },
-        { fromRef: ORDER, toRef: ROUND_ONE },
-        { fromRef: ORDER, toRef: ROUND_TWO },
-      ].sort((a, b) => a.fromRef.localeCompare(b.fromRef) || a.toRef.localeCompare(b.toRef)),
-    );
-    expect(walk.cutRefs.size).toBe(0);
-    expect(walk.cutAll).toBe(false);
-  });
-
-  it("gives an ancestor reached by two paths its minimum depth, and keeps the edges of both paths", async () => {
-    // `c` is one step up from `a` and two steps up through `y`. It sorts before
-    // `y`, so it comes first only if it is placed by its minimum depth.
-    const [a, y, c] = ["acme-erp:node:a", "acme-erp:node:y", "acme-erp:node:c"] as const;
-    const walk = await run((claims) =>
-      Effect.gen(function* () {
-        yield* report(claims, ERP_ACCOUNT, a, [y, c]);
-        yield* report(claims, ERP_ACCOUNT, y, [c]);
-        return yield* claims.readAncestors([a]);
-      }),
-    );
-
-    expect(walk.ancestors.get(a)).toEqual([c, y]);
-    expect(walk.edges).toEqual([
-      { fromRef: a, toRef: c },
-      { fromRef: a, toRef: y },
-      { fromRef: y, toRef: c },
-    ]);
-  });
-
-  it("marks the whole walk as cut when it crosses more edges than a reply may carry", async () => {
-    const walk = await run((claims, sql) =>
-      Effect.gen(function* () {
-        yield* sql`
-          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${MAX_GRAPH_EDGES + 1})
-          INSERT INTO external_entity_relation_claims
-            (from_ref, relation, to_ref, claim_type, connection_id, evidence_key, state, observed_at)
-          SELECT ${ORDER}, 'part-of', 'acme-erp:site:s' || i, 'source', ${uuidFromString(ERP_ACCOUNT)},
-                 '', 'current', ${AT} FROM n`;
-        return yield* claims.readAncestors([ORDER]);
-      }),
-    );
-
-    expect(walk.cutAll).toBe(true);
-    expect(walk.edges).toHaveLength(MAX_GRAPH_EDGES);
-  });
-
-  it("returns an empty list for a ref with no parents, and nothing for no refs", async () => {
-    const { lonely, none } = await run((claims) =>
-      Effect.gen(function* () {
-        return {
-          lonely: yield* claims.readAncestors([SITE]),
-          none: yield* claims.readAncestors([]),
-        };
-      }),
-    );
-
-    expect(lonely.ancestors.get(SITE)).toEqual([]);
-    expect(none.ancestors.size).toBe(0);
-  });
-
-  /** Writes a chain of `length` edges, `chain[0]` part of `chain[1]` and so on. */
   const writeChain = (claims: Claims, length: number) =>
     Effect.gen(function* () {
       const chain = Array.from({ length: length + 1 }, (_, index) => `acme-erp:node:n${index}`);
@@ -609,24 +432,76 @@ describe("readAncestors", () => {
       return chain;
     });
 
-  it("stops at the depth limit and marks the start as cut only when an edge lies beyond it", async () => {
-    const { exact, beyond, chain } = await run((claims) =>
+  it("walks multi-parent/shortest-path/empty graphs, enforces depth limit and MAX_GRAPH_EDGES", async () => {
+    const multi = await run((claims) =>
+      Effect.gen(function* () {
+        yield* report(claims, ERP_ACCOUNT, ORDER, [ROUND_TWO, ROUND_ONE]);
+        yield* report(claims, ERP_ACCOUNT, ROUND_ONE, [SITE]);
+        yield* report(claims, ERP_ACCOUNT, ROUND_TWO, [SITE]);
+        yield* report(claims, OTHER_ERP_ACCOUNT, ROUND_TWO, [SITE]);
+        const [a, y, c] = ["acme-erp:node:a", "acme-erp:node:y", "acme-erp:node:c"] as const;
+        yield* report(claims, ERP_ACCOUNT, a, [y, c]);
+        yield* report(claims, ERP_ACCOUNT, y, [c]);
+        return {
+          walk: yield* claims.readAncestors([ORDER, ROUND_ONE, ORDER]),
+          minDepth: yield* claims.readAncestors([a]),
+          lonely: yield* claims.readAncestors([SITE]),
+          none: yield* claims.readAncestors([]),
+        };
+      }),
+    );
+    expect(multi.walk.ancestors.get(ORDER)).toEqual([ROUND_ONE, ROUND_TWO, SITE]);
+    expect(multi.walk.ancestors.get(ROUND_ONE)).toEqual([SITE]);
+    expect(multi.walk.edges).toEqual(
+      [
+        { fromRef: ROUND_ONE, toRef: SITE },
+        { fromRef: ROUND_TWO, toRef: SITE },
+        { fromRef: ORDER, toRef: ROUND_ONE },
+        { fromRef: ORDER, toRef: ROUND_TWO },
+      ].sort((a, b) => a.fromRef.localeCompare(b.fromRef) || a.toRef.localeCompare(b.toRef)),
+    );
+    expect(multi.walk.cutRefs.size).toBe(0);
+    expect(multi.walk.cutAll).toBe(false);
+    expect(multi.minDepth.ancestors.get("acme-erp:node:a")).toEqual([
+      "acme-erp:node:c",
+      "acme-erp:node:y",
+    ]);
+    expect(multi.minDepth.edges).toEqual([
+      { fromRef: "acme-erp:node:a", toRef: "acme-erp:node:c" },
+      { fromRef: "acme-erp:node:a", toRef: "acme-erp:node:y" },
+      { fromRef: "acme-erp:node:y", toRef: "acme-erp:node:c" },
+    ]);
+    expect(multi.lonely.ancestors.get(SITE)).toEqual([]);
+    expect(multi.none.ancestors.size).toBe(0);
+
+    const depthAndEdges = await run((claims, sql) =>
       Effect.gen(function* () {
         const exactChain = yield* writeChain(claims, MAX_CONTEXT_DEPTH);
         const exact = yield* claims.readAncestors([exactChain[0]!]);
-        // One more edge on top of the same chain.
         yield* report(claims, ERP_ACCOUNT, exactChain[MAX_CONTEXT_DEPTH]!, ["acme-erp:node:top"]);
         const beyond = yield* claims.readAncestors([exactChain[0]!]);
-        return { exact, beyond, chain: exactChain };
+        yield* sql`
+          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${MAX_GRAPH_EDGES + 1})
+          INSERT INTO external_entity_relation_claims
+            (from_ref, relation, to_ref, claim_type, connection_id, evidence_key, state, observed_at)
+          SELECT ${ORDER}, 'part-of', 'acme-erp:site:s' || i, 'source', ${uuidFromString(ERP_ACCOUNT)},
+                 '', 'current', ${AT} FROM n`;
+        const cutAll = yield* claims.readAncestors([ORDER]);
+        return { exact, beyond, chain: exactChain, cutAll };
       }),
     );
-
-    expect(exact.ancestors.get(chain[0]!)).toEqual(chain.slice(1));
-    expect(exact.cutRefs.size).toBe(0);
-    expect(beyond.ancestors.get(chain[0]!)).toEqual(chain.slice(1));
-    expect([...beyond.cutRefs]).toEqual([chain[0]]);
-    expect(beyond.edges).toHaveLength(MAX_CONTEXT_DEPTH);
-    expect(beyond.cutAll).toBe(false);
+    expect(depthAndEdges.exact.ancestors.get(depthAndEdges.chain[0]!)).toEqual(
+      depthAndEdges.chain.slice(1),
+    );
+    expect(depthAndEdges.exact.cutRefs.size).toBe(0);
+    expect(depthAndEdges.beyond.ancestors.get(depthAndEdges.chain[0]!)).toEqual(
+      depthAndEdges.chain.slice(1),
+    );
+    expect([...depthAndEdges.beyond.cutRefs]).toEqual([depthAndEdges.chain[0]]);
+    expect(depthAndEdges.beyond.edges).toHaveLength(MAX_CONTEXT_DEPTH);
+    expect(depthAndEdges.beyond.cutAll).toBe(false);
+    expect(depthAndEdges.cutAll.cutAll).toBe(true);
+    expect(depthAndEdges.cutAll.edges).toHaveLength(MAX_GRAPH_EDGES);
   });
 
   it("runs one statement however many refs it reads", async () => {

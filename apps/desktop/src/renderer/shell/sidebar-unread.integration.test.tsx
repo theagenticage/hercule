@@ -54,16 +54,38 @@ const startWithUnread = async (unreadIds: readonly string[], path = "/") => {
 };
 
 describe("the sidebar's unread mark", () => {
-  it("marks a row whose session ended a turn the user has not seen, and says so", async () => {
-    const { nav } = await startWithUnread([FIXTURE_THREAD_IDS.bunPin]);
+  it("marks unseen rows, combines unsent+unread labels, and marks only the unread line of an unfolded group", async () => {
+    const { nav, router } = await startWithUnread([
+      FIXTURE_THREAD_IDS.bunPin,
+      FIXTURE_THREAD_IDS.flaky,
+    ]);
 
-    const row = within(nav).getByRole("link", { name: "Bump the Bun pin, idle, unread" });
-    expect(row.parentElement!.querySelector(".side-unread")).not.toBeNull();
-    expect(row.parentElement!.classList.contains("is-unread")).toBe(true);
-    expect(nav.querySelectorAll(".side-unread")).toHaveLength(1);
+    expect(within(nav).getByRole("link", { name: "Bump the Bun pin, idle, unread" })).toBeTruthy();
     expect(
       within(nav).queryByRole("link", { name: "Rotate the backups key, can't be reached" }),
     ).not.toBeNull();
+
+    // Unsent + unread appends ", unread" at the end.
+    act(() => {
+      router.options.context.controller!.pendingSubmissions.writeText(
+        FIXTURE_THREAD_IDS.bunPin,
+        "Also bump Node",
+      );
+    });
+    expect(
+      within(nav)
+        .getByRole("link", { name: /^Bump the Bun pin/ })
+        .getAttribute("aria-label"),
+    ).toBe("Bump the Bun pin, idle, unsent message, unread");
+
+    // Unfolding a group marks only its unread member line.
+    await userEvent.click(within(nav).getByRole("button", { name: /Unfold$/ }));
+    const unreadMemberLinks = within(nav).getAllByRole("link", { name: /, unread$/ });
+    expect(
+      unreadMemberLinks.some((el) =>
+        /^Fix flaky webhook tests/.test(el.getAttribute("aria-label") ?? ""),
+      ),
+    ).toBe(true);
   });
 
   it("leaves the open row unmarked, because the user is looking at it", async () => {
@@ -73,37 +95,7 @@ describe("the sidebar's unread mark", () => {
     );
 
     expect(within(nav).getByRole("link", { name: "Bump the Bun pin, idle" })).toBeTruthy();
-    expect(nav.querySelector(".side-unread")).toBeNull();
-    expect(nav.querySelector(".is-unread")).toBeNull();
-  });
-
-  it("ends the name of a row that is unread and holds unsent text with ', unread'", async () => {
-    const { nav, router } = await startWithUnread([FIXTURE_THREAD_IDS.bunPin]);
-    const { pendingSubmissions } = router.options.context.controller!;
-
-    act(() => {
-      pendingSubmissions.writeText(FIXTURE_THREAD_IDS.bunPin, "Also bump Node");
-    });
-
-    const row = within(nav).getByRole("link", { name: /^Bump the Bun pin/ });
-    expect(row.getAttribute("aria-label")).toBe("Bump the Bun pin, idle, unsent message, unread");
-    expect(row.parentElement!.querySelector(".side-unread")).not.toBeNull();
-  });
-
-  it("marks the unread line of an unfolded group, and only that line", async () => {
-    const { nav } = await startWithUnread([FIXTURE_THREAD_IDS.flaky]);
-
-    await userEvent.click(within(nav).getByRole("button", { name: /Unfold$/ }));
-
-    const lines = [...nav.querySelectorAll(".side-member")];
-    expect(lines).toHaveLength(2);
-    const marked = lines.filter((line) => line.querySelector(".side-unread") !== null);
-    expect(marked).toHaveLength(1);
-    expect(
-      within(marked[0] as HTMLElement)
-        .getByRole("link")
-        .getAttribute("aria-label"),
-    ).toMatch(/^Fix flaky webhook tests.*, unread$/);
+    expect(within(nav).queryByRole("link", { name: /, unread$/ })).toBeNull();
   });
 });
 

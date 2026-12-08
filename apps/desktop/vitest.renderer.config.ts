@@ -36,7 +36,7 @@ export default defineProject({
     globals: true,
     testTimeout: HANG_LIMIT_MS,
     hookTimeout: HANG_LIMIT_MS,
-    setupFiles: ["src/renderer/test-setup.ts"],
+    setupFiles: ["../../scripts/test-timer-trap.ts", "src/renderer/test-setup.ts"],
     include: ["src/renderer/**/*.test.{ts,tsx}"],
   },
 });

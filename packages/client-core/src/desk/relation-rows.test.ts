@@ -46,19 +46,15 @@ const DIAMOND = {
   edges: [edge(ORDER, ROUND_A), edge(ORDER, ROUND_B), edge(ROUND_A, SITE), edge(ROUND_B, SITE)],
 };
 
-describe("readAncestorRows", () => {
-  it("lists both parents of a diamond, then the shared place once, nearest first", () => {
+describe("relation-rows", () => {
+  it("walks ancestor graphs with deduplication, depth, indexing, missing nodes, loops, and restricted/untitled rows", () => {
     const rows = readAncestorRows(ORDER, DIAMOND);
     expect(rows.map((row) => [row.ref, row.depth])).toEqual([
       [ROUND_A, 1],
       [ROUND_B, 1],
       [SITE, 2],
     ]);
-  });
-
-  it("shows what a place says about itself, and the progress words only with both numbers", () => {
-    const [, , site] = readAncestorRows(ORDER, DIAMOND);
-    expect(site).toMatchObject({
+    expect(rows[2]).toMatchObject({
       isLocked: false,
       pluginId: "quayside",
       noun: "Site",
@@ -68,25 +64,27 @@ describe("readAncestorRows", () => {
       progress: { fraction: 4 / 9, words: "4 of 9" },
       targetDate: "2026-11-14T00:00:00.000Z",
     });
+    expect(rows[0]).not.toHaveProperty("status");
+    expect(rows[0]).not.toHaveProperty("progress");
+
     const bare = buildPlaceRow(place(SITE, "Bare", { progress: { fraction: 0.5 } }));
     expect(bare).toMatchObject({ progress: { fraction: 0.5 } });
     expect(bare).not.toHaveProperty("progress.words");
-  });
 
-  it("states no status or progress when the source reports none", () => {
-    const [round] = readAncestorRows(ORDER, DIAMOND);
-    expect(round).not.toHaveProperty("status");
-    expect(round).not.toHaveProperty("progress");
-  });
+    const index = indexRelationGraph(DIAMOND);
+    expect(readAncestorRows(ORDER, DIAMOND, index)).toEqual(rows);
+    expect(readAncestorRows(ROUND_A, DIAMOND, index)).toEqual(readAncestorRows(ROUND_A, DIAMOND));
 
-  it("draws a restricted place as a locked row with no title", () => {
     const hidden = place(SITE, "Leaked label", {
       kind: "sentry/issue",
       noun: "Error",
       restricted: true,
     });
-    const rows = readAncestorRows(ORDER, { places: [hidden], edges: [edge(ORDER, SITE)] });
-    expect(rows).toEqual([
+    const restrictedRows = readAncestorRows(ORDER, {
+      places: [hidden],
+      edges: [edge(ORDER, SITE)],
+    });
+    expect(restrictedRows).toEqual([
       {
         isLocked: true,
         ref: SITE,
@@ -96,73 +94,50 @@ describe("readAncestorRows", () => {
         depth: 1,
       },
     ]);
-    expect(rows[0]).not.toHaveProperty("title");
-  });
+    expect(restrictedRows[0]).not.toHaveProperty("title");
 
-  it("leaves out a ref with no record, and still reads the places above it", () => {
-    const rows = readAncestorRows(ORDER, {
-      places: [SITE_PLACE],
-      edges: [edge(ORDER, ROUND_A), edge(ROUND_A, SITE)],
-    });
-    expect(rows.map((row) => row.ref)).toEqual([SITE]);
-  });
+    expect(
+      readAncestorRows(ORDER, {
+        places: [SITE_PLACE],
+        edges: [edge(ORDER, ROUND_A), edge(ROUND_A, SITE)],
+      }).map((row) => row.ref),
+    ).toEqual([SITE]);
 
-  it("uses the noun as the title of a place with no title", () => {
     const untitled: EntityPlace = {
       ref: ROUND_A,
       kind: "quayside/round",
       noun: "Delivery round",
       restricted: false,
     };
-    const [row] = readAncestorRows(ORDER, { places: [untitled], edges: [edge(ORDER, ROUND_A)] });
-    expect(row).toMatchObject({ title: "Delivery round" });
-  });
+    expect(
+      readAncestorRows(ORDER, { places: [untitled], edges: [edge(ORDER, ROUND_A)] })[0],
+    ).toMatchObject({ title: "Delivery round" });
 
-  it("stops at a loop and never lists the thing itself", () => {
-    const rows = readAncestorRows(ORDER, {
-      places: [place(ROUND_A, "Round A"), place(ORDER, "The order")],
-      edges: [edge(ORDER, ROUND_A), edge(ROUND_A, ORDER)],
-    });
-    expect(rows.map((row) => row.ref)).toEqual([ROUND_A]);
-  });
+    expect(
+      readAncestorRows(ORDER, {
+        places: [place(ROUND_A, "Round A"), place(ORDER, "The order")],
+        edges: [edge(ORDER, ROUND_A), edge(ROUND_A, ORDER)],
+      }).map((row) => row.ref),
+    ).toEqual([ROUND_A]);
 
-  it("lists nothing for a thing with no parent", () => {
     expect(readAncestorRows(ORDER, { places: DIAMOND.places, edges: [] })).toEqual([]);
   });
-});
 
-describe("the URL of a row", () => {
-  const URL = "https://quayside.example/rounds/a";
-
-  it("carries the URL of a place and of a peer, so the row can open it in the browser", () => {
+  it("propagates URLs, lost-access notes, restricted locking, and latest changes on place and peer rows", () => {
+    const url = "https://quayside.example/rounds/a";
     const peer: EntityPeer = {
       ref: ROUND_A,
       kind: "quayside/round",
       noun: "Delivery round",
-      url: URL,
+      title: "Round A",
       yours: false,
       restricted: false,
     };
-    expect(buildPlaceRow(place(ROUND_A, "Round A", { url: URL }))).toMatchObject({ url: URL });
-    expect(buildPeerRow(peer)).toMatchObject({ url: URL });
-  });
 
-  it("has no URL when the source reports none", () => {
+    expect(buildPlaceRow(place(ROUND_A, "Round A", { url }))).toMatchObject({ url });
+    expect(buildPeerRow({ ...peer, url })).toMatchObject({ url });
     expect(buildPlaceRow(place(ROUND_A, "Round A"))).not.toHaveProperty("url");
-  });
-});
 
-describe("a thing that lost access", () => {
-  const peer: EntityPeer = {
-    ref: ROUND_A,
-    kind: "quayside/round",
-    noun: "Delivery round",
-    title: "Round A",
-    yours: false,
-    restricted: false,
-  };
-
-  it("keeps its title and carries the note that its facts are the last known ones", () => {
     expect(buildPlaceRow(place(ROUND_A, "Round A", { access: "inaccessible" }))).toMatchObject({
       isLocked: false,
       title: "Round A",
@@ -173,95 +148,94 @@ describe("a thing that lost access", () => {
       title: "Round A",
       lastKnownNote: "Last known state - deleted at the source",
     });
-  });
-
-  it("carries no note when the thing can be read", () => {
     expect(buildPlaceRow(place(ROUND_A, "Round A"))).not.toHaveProperty("lastKnownNote");
     expect(buildPeerRow(peer)).not.toHaveProperty("lastKnownNote");
-  });
 
-  it("is a locked row, with no title, only when it is restricted", () => {
     expect(buildPlaceRow(place(ROUND_A, "x", { restricted: true }))).toMatchObject({
       isLocked: true,
     });
     expect(buildPeerRow({ ...peer, restricted: true })).toMatchObject({ isLocked: true });
-  });
-});
 
-describe("readAncestorRows with an index", () => {
-  it("returns the rows it returns without one, so a caller can index a graph once for many walks", () => {
-    const index = indexRelationGraph(DIAMOND);
-    expect(readAncestorRows(ORDER, DIAMOND, index)).toEqual(readAncestorRows(ORDER, DIAMOND));
-    expect(readAncestorRows(ROUND_A, DIAMOND, index)).toEqual(readAncestorRows(ROUND_A, DIAMOND));
+    const change = {
+      reason: "reassigned",
+      sentence: { say: "Now with Tessa", tone: "plain" },
+      at: "x",
+    } as const;
+    for (const row of [
+      buildPlaceRow(place(SITE, "Depot", { latestChange: change })),
+      buildPeerRow({
+        ...peer,
+        ref: SITE,
+        kind: "quayside/site",
+        noun: "Site",
+        latestChange: change,
+      }),
+    ]) {
+      expect(!row.isLocked && row.latestChange).toEqual({ say: "Now with Tessa", tone: "plain" });
+    }
   });
-});
 
-describe("buildLinkedRows", () => {
-  const PLUGINS = [{ id: "quayside", displayName: "Quayside" }];
-  const OTHER = "quayside:order:po-2";
-  const PEER = "quayside:order:po-3";
-  const claimOf = (type: EntityLink["claim"]["type"], extra: object = {}): EntityLink["claim"] => ({
-    type,
-    ...extra,
-  });
-  /** A link the test names without `hasPersonClaim`, which then holds exactly when the firmest claim is the user's. */
-  type TestLink = Omit<EntityLink, "hasPersonClaim"> & { readonly hasPersonClaim?: boolean };
-  const build = (
-    links: readonly TestLink[],
-    peers: readonly EntityPeer[] = [],
-    hints: readonly EntityHint[] = [],
-  ) =>
-    buildLinkedRows({
-      ref: ORDER,
-      links: links.map((link) => ({
-        ...link,
-        hasPersonClaim: link.hasPersonClaim ?? link.claim.type === "person",
-      })),
-      hints,
-      places: [place(OTHER, "Chilled crates", { identifier: "PO-2", noun: "Order" })],
-      peers,
-      plugins: PLUGINS,
+  it("builds confirmed link rows and hint rows with claim permissions, place preference, and restricted filtering", () => {
+    const plugins = [{ id: "quayside", displayName: "Quayside" }];
+    const other = "quayside:order:po-2";
+    const peerRef = "quayside:order:po-3";
+    const claimOf = (
+      type: EntityLink["claim"]["type"],
+      extra: object = {},
+    ): EntityLink["claim"] => ({
+      type,
+      ...extra,
     });
+    type TestLink = Omit<EntityLink, "hasPersonClaim"> & { readonly hasPersonClaim?: boolean };
+    const build = (
+      links: readonly TestLink[],
+      peers: readonly EntityPeer[] = [],
+      hints: readonly EntityHint[] = [],
+    ) =>
+      buildLinkedRows({
+        ref: ORDER,
+        links: links.map((link) => ({
+          ...link,
+          hasPersonClaim: link.hasPersonClaim ?? link.claim.type === "person",
+        })),
+        hints,
+        places: [place(other, "Chilled crates", { identifier: "PO-2", noun: "Order" })],
+        peers,
+        plugins,
+      });
 
-  it("words the claim of each link and lets only the user's own link be removed", () => {
-    const rows = build([
-      { fromRef: ORDER, toRef: OTHER, claim: claimOf("source", { plugin: "quayside" }) },
-    ]);
-    const byPerson = build([{ fromRef: OTHER, toRef: ORDER, claim: claimOf("person") }]);
-
-    expect(rows.confirmed[0]?.link).toEqual({
+    expect(
+      build([{ fromRef: ORDER, toRef: other, claim: claimOf("source", { plugin: "quayside" }) }])
+        .confirmed[0]?.link,
+    ).toEqual({
       kind: "confirmed",
       claimWords: "Quayside reports this",
       canUnlink: false,
     });
-    expect(byPerson.confirmed[0]?.link).toEqual({
+    expect(
+      build([{ fromRef: other, toRef: ORDER, claim: claimOf("person") }]).confirmed[0]?.link,
+    ).toEqual({
       kind: "confirmed",
       claimWords: "You linked this",
       canUnlink: true,
     });
-  });
-
-  it("lets the user remove their own claim on a link a source reports as well", () => {
-    const rows = build([
-      {
-        fromRef: ORDER,
-        toRef: OTHER,
-        claim: claimOf("source", { plugin: "quayside" }),
-        hasPersonClaim: true,
-      },
-    ]);
-
-    expect(rows.confirmed[0]?.link).toEqual({
+    expect(
+      build([
+        {
+          fromRef: ORDER,
+          toRef: other,
+          claim: claimOf("source", { plugin: "quayside" }),
+          hasPersonClaim: true,
+        },
+      ]).confirmed[0]?.link,
+    ).toEqual({
       kind: "confirmed",
       claimWords: "Quayside reports this",
       canUnlink: true,
     });
-  });
 
-  it("keeps a reference found in text apart as a hint, and names the text it was found in", () => {
-    const fromOther = build([], [], [{ fromRef: OTHER, toRef: ORDER, evidenceKey: "description" }]);
-    const fromSelf = build([], [], [{ fromRef: ORDER, toRef: OTHER, evidenceKey: "description" }]);
-
+    const fromOther = build([], [], [{ fromRef: other, toRef: ORDER, evidenceKey: "description" }]);
+    const fromSelf = build([], [], [{ fromRef: ORDER, toRef: other, evidenceKey: "description" }]);
     expect(fromOther.confirmed).toEqual([]);
     expect(fromOther.hints[0]?.link).toMatchObject({
       kind: "hint",
@@ -269,18 +243,16 @@ describe("buildLinkedRows", () => {
       canUnlink: false,
     });
     expect(fromSelf.hints[0]?.link).toMatchObject({ claimWords: "Found in the description" });
-  });
 
-  it("draws the far end from a peer when no place holds it, and a restricted peer as a locked row", () => {
-    const rows = build(
+    const fromPeers = build(
       [
-        { fromRef: ORDER, toRef: PEER, claim: claimOf("person") },
+        { fromRef: ORDER, toRef: peerRef, claim: claimOf("person") },
         { fromRef: ORDER, toRef: "quayside:order:po-4", claim: claimOf("source") },
         { fromRef: ORDER, toRef: "quayside:order:unknown", claim: claimOf("source") },
       ],
       [
         {
-          ref: PEER,
+          ref: peerRef,
           kind: "quayside/order",
           noun: "Order",
           title: "Dry goods",
@@ -296,19 +268,16 @@ describe("buildLinkedRows", () => {
         },
       ],
     );
-
-    expect(rows.confirmed.map((row) => [row.ref, row.isLocked])).toEqual([
-      [PEER, false],
+    expect(fromPeers.confirmed.map((row) => [row.ref, row.isLocked])).toEqual([
+      [peerRef, false],
       ["quayside:order:po-4", true],
     ]);
-  });
 
-  it("draws a far end that a place and a peer both hold from the place", () => {
-    const rows = build(
-      [{ fromRef: ORDER, toRef: OTHER, claim: claimOf("source") }],
+    const placeWins = build(
+      [{ fromRef: ORDER, toRef: other, claim: claimOf("source") }],
       [
         {
-          ref: OTHER,
+          ref: other,
           kind: "quayside/order",
           noun: "Order",
           title: "Stale peer",
@@ -317,41 +286,16 @@ describe("buildLinkedRows", () => {
         },
       ],
     );
+    expect(placeWins.confirmed.map((row) => !row.isLocked && row.title)).toEqual([
+      "Chilled crates",
+    ]);
 
-    expect(rows.confirmed.map((row) => !row.isLocked && row.title)).toEqual(["Chilled crates"]);
-  });
-
-  it("leaves out a hint whose far end the user cannot open", () => {
-    const rows = build(
-      [],
-      [{ ref: PEER, kind: "quayside/order", noun: "Order", yours: false, restricted: true }],
-      [{ fromRef: ORDER, toRef: PEER }],
-    );
-
-    expect(rows.hints).toEqual([]);
-  });
-});
-
-describe("the latest change of a row", () => {
-  it("carries the finished words and tone of the place or peer", () => {
-    const change = {
-      reason: "reassigned",
-      sentence: { say: "Now with Tessa", tone: "plain" },
-      at: "x",
-    } as const;
-
-    const fromPlace = buildPlaceRow(place(SITE, "Depot", { latestChange: change }));
-    const fromPeer = buildPeerRow({
-      ref: SITE,
-      kind: "quayside/site",
-      noun: "Site",
-      yours: false,
-      restricted: false,
-      latestChange: change,
-    });
-
-    for (const row of [fromPlace, fromPeer]) {
-      expect(!row.isLocked && row.latestChange).toEqual({ say: "Now with Tessa", tone: "plain" });
-    }
+    expect(
+      build(
+        [],
+        [{ ref: peerRef, kind: "quayside/order", noun: "Order", yours: false, restricted: true }],
+        [{ fromRef: ORDER, toRef: peerRef }],
+      ).hints,
+    ).toEqual([]);
   });
 });

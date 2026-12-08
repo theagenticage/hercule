@@ -162,158 +162,73 @@ const buildOneRow = (
   return row;
 };
 
-describe("buildWorkflowRows groups", () => {
-  it("puts a workflow whose live run has a session waiting on the user in Needs you", () => {
-    const run = buildRun("r1", "ship", 0, { status: "running", activeStepIds: ["review"] });
-    const row = buildOneRow("Ship", {
-      newestRuns: [run],
-      liveRuns: [run],
+describe("buildWorkflowRows", () => {
+  it("assigns Needs you, Failing, Running, and Everything else groups with status text and marks", () => {
+    // Needs you: live run with waiting session
+    const reviewRun = buildRun("r1", "ship", 0, { status: "running", activeStepIds: ["review"] });
+    const needsYou = buildOneRow("Ship", {
+      newestRuns: [reviewRun],
+      liveRuns: [reviewRun],
       waitingRunSessions: listWaitingRunSessions([
         buildWaitingSession("s1", "r1", "review", "git push"),
       ]),
     });
+    assert.strictEqual(needsYou.group, "needsYou");
+    assert.strictEqual(needsYou.mark, "waiting");
+    assert.strictEqual(needsYou.statusText, "review asks: Run git push?");
+    assert.strictEqual(needsYou.statusTone, "you");
+    assert.deepStrictEqual(needsYou.strip, ["waiting"]);
 
-    assert.strictEqual(row.group, "needsYou");
-    assert.strictEqual(row.mark, "waiting");
-    assert.strictEqual(row.statusText, "review asks: Run git push?");
-    assert.strictEqual(row.statusTone, "you");
-    assert.deepStrictEqual(row.strip, ["waiting"]);
-  });
-
-  it("shows the question of the session that has waited longest", () => {
-    const first = buildRun("r1", "ship", 0, { status: "running" });
-    const second = buildRun("r2", "ship", 5, { status: "running" });
-    const row = buildOneRow("Ship", {
-      liveRuns: [second, first],
+    // Longest-waiting session wins
+    const oldestWait = buildOneRow("Ship", {
+      liveRuns: [
+        buildRun("r2", "ship", 5, { status: "running" }),
+        buildRun("r1", "ship", 0, { status: "running" }),
+      ],
       waitingRunSessions: listWaitingRunSessions([
         buildWaitingSession("s2", "r2", "deploy", "kubectl apply", at(6)),
         buildWaitingSession("s1", "r1", "review", "git push", at(1)),
       ]),
     });
+    assert.strictEqual(oldestWait.statusText, "review asks: Run git push?");
 
-    assert.strictEqual(row.statusText, "review asks: Run git push?");
-  });
-
-  it("reads Waiting on you for a waiting session that is no step's", () => {
-    const run = buildRun("r1", "ship", 0, { status: "running" });
-    const row = buildOneRow("Ship", {
-      liveRuns: [run],
+    // Waiting session with no stepId
+    const noStepWait = buildOneRow("Ship", {
+      liveRuns: [buildRun("r1", "ship", 0, { status: "running" })],
       waitingRunSessions: listWaitingRunSessions([
         buildWaitingSession("s1", "r1", null, "git push"),
       ]),
     });
+    assert.strictEqual(noStepWait.statusText, "Waiting on you");
 
-    assert.strictEqual(row.statusText, "Waiting on you");
-  });
-
-  it("puts a workflow in Needs you when its waiting run shows only in its strip", () => {
-    const run = buildRun("r1", "ship", 0, { status: "running", activeStepIds: ["review"] });
-    const row = buildOneRow("Ship", {
-      newestRuns: [run],
+    // Waiting run present only in newestRuns strip
+    const stripWait = buildOneRow("Ship", {
+      newestRuns: [reviewRun],
       waitingRunSessions: listWaitingRunSessions([
         buildWaitingSession("s1", "r1", "review", "git push"),
       ]),
     });
+    assert.strictEqual(stripWait.group, "needsYou");
+    assert.strictEqual(stripWait.statusText, "review asks: Run git push?");
 
-    assert.strictEqual(row.group, "needsYou");
-    assert.strictEqual(row.statusText, "review asks: Run git push?");
-  });
-
-  it("puts a workflow whose newest run failed in Failing, though an older run is live", () => {
-    const live = buildRun("r1", "backup", 0, { status: "running", activeStepIds: ["copy"] });
-    const failed = buildRun("r2", "backup", 10, { status: "failed", failedStepId: "compare" });
-    const row = buildOneRow("Backup", {
-      newestRuns: [failed, live],
-      liveRuns: [live],
+    // Failing newest run overrides older live run
+    const liveBackup = buildRun("r1", "backup", 0, { status: "running", activeStepIds: ["copy"] });
+    const failedBackup = buildRun("r2", "backup", 10, {
+      status: "failed",
+      failedStepId: "compare",
     });
-
-    assert.strictEqual(row.group, "failing");
-    assert.strictEqual(row.mark, "failed");
-    assert.strictEqual(row.statusText, "Failed at compare");
-    assert.strictEqual(row.statusTone, "fail");
-  });
-
-  it("puts a workflow whose newest run is live in Running, though the run before it failed", () => {
-    const failed = buildRun("r1", "ship", 0, { status: "failed", failedStepId: "test" });
-    const live = buildRun("r2", "ship", 10, { status: "running", activeStepIds: ["review"] });
-    const row = buildOneRow("Ship", {
-      newestRuns: [live, failed],
-      liveRuns: [live],
+    const failing = buildOneRow("Backup", {
+      newestRuns: [failedBackup, liveBackup],
+      liveRuns: [liveBackup],
     });
+    assert.strictEqual(failing.group, "failing");
+    assert.strictEqual(failing.mark, "failed");
+    assert.strictEqual(failing.statusText, "Failed at compare");
+    assert.strictEqual(failing.statusTone, "fail");
 
-    assert.strictEqual(row.group, "running");
-    assert.strictEqual(row.mark, "working");
-    assert.strictEqual(row.statusText, "At review");
-    assert.strictEqual(row.statusTone, "muted");
-  });
-
-  it("counts a live run that started after the strip was read as the newest run", () => {
-    const failed = buildRun("r1", "ship", 0, { status: "failed" });
-    const live = buildRun("r2", "ship", 10, { status: "pending" });
-    const row = buildOneRow("Ship", { newestRuns: [failed], liveRuns: [live] });
-
-    assert.strictEqual(row.group, "running");
-    assert.strictEqual(row.lastRunAt, at(10));
-  });
-
-  it("shows when the newest run started, or when it was created when it never started", () => {
-    const created = buildRun("r1", "ship", 0, { status: "running" });
-    const started = { ...created, startedAt: at(3) };
-    assert.strictEqual(buildOneRow("Ship", { newestRuns: [started] }).lastRunAt, at(3));
-
-    const cancelled = buildRun("r2", "ship", 5, { status: "cancelled" });
-    assert.strictEqual(buildOneRow("Ship", { newestRuns: [cancelled] }).lastRunAt, at(5));
-  });
-
-  it("puts a workflow with a live run older than its 20 newest runs in Running", () => {
-    const old = buildRun("old", "nightly", 0, {
-      status: "running",
-      awaitedSignalIds: ["approved"],
-    });
-    const strip = Array.from({ length: 20 }, (_, index) =>
-      buildRun(`r${String(index)}`, "nightly", 100 - index, { status: "completed" }),
-    );
-    const row = buildOneRow("Nightly", { newestRuns: strip, liveRuns: [old] });
-
-    assert.strictEqual(row.group, "running");
-    assert.strictEqual(row.statusText, "Waiting for approved");
-  });
-
-  it("puts a workflow whose only live run is pending in Running, as Starting", () => {
-    const pending = buildRun("r1", "ship", 0, { status: "pending" });
-    const row = buildOneRow("Ship", {
-      newestRuns: [pending],
-      liveRuns: [pending],
-    });
-
-    assert.strictEqual(row.group, "running");
-    assert.strictEqual(row.statusText, "Starting");
-    assert.deepStrictEqual(row.strip, ["starting"]);
-  });
-
-  it("reads a running run with no step started yet as Starting", () => {
-    const run = buildRun("r1", "ship", 0, { status: "running" });
-    const row = buildOneRow("Ship", { newestRuns: [run], liveRuns: [run] });
-
-    assert.strictEqual(row.statusText, "Starting");
-    assert.deepStrictEqual(row.strip, ["starting"]);
-  });
-
-  it("counts several live runs and lists where each is, once", () => {
-    const row = buildOneRow("Fix", {
-      liveRuns: [
-        buildRun("r1", "fix", 0, { status: "running", activeStepIds: ["fix"] }),
-        buildRun("r2", "fix", 5, { status: "running", awaitedSignalIds: ["pr_merged"] }),
-        buildRun("r3", "fix", 9, { status: "running", activeStepIds: ["fix"] }),
-      ],
-    });
-
-    assert.strictEqual(row.statusText, "3 runs · at fix, waiting for pr_merged");
-  });
-
-  it("puts a workflow with a start trigger in error in Failing, naming the trigger and its error", () => {
-    const run = buildRun("r1", "label", 0, { status: "running", activeStepIds: ["label"] });
-    const row = buildOneRow("Label", {
+    // Trigger error puts workflow in Failing
+    const labelRun = buildRun("r1", "label", 0, { status: "running", activeStepIds: ["label"] });
+    const triggerErr = buildOneRow("Label", {
       triggers: [
         buildTrigger(
           "label",
@@ -322,22 +237,26 @@ describe("buildWorkflowRows groups", () => {
           { health: { state: "error", message: "No such key: labels", at: AT } },
         ),
       ],
-      newestRuns: [run],
-      liveRuns: [run],
+      newestRuns: [labelRun],
+      liveRuns: [labelRun],
     });
+    assert.strictEqual(triggerErr.group, "failing");
+    assert.strictEqual(triggerErr.statusText, "on_issue: No such key: labels");
+    assert.strictEqual(triggerErr.statusTone, "fail");
 
-    assert.strictEqual(row.group, "failing");
-    assert.strictEqual(row.statusText, "on_issue: No such key: labels");
-    assert.strictEqual(row.statusTone, "fail");
-  });
+    // Failed run with no step name
+    assert.strictEqual(
+      buildOneRow("SSL", { newestRuns: [buildRun("r1", "ssl", 0, { status: "failed" })] })
+        .statusText,
+      "Failed",
+    );
 
-  it("puts every other workflow in Everything else, idle, with its last run's end", () => {
-    const cases: ReadonlyArray<readonly [ReadonlyArray<RunSummary>, string]> = [
+    // Everything else (completed, cancelled, no runs)
+    for (const [strip, statusText] of [
       [[buildRun("r1", "ssl", 0, { status: "completed" })], "Done"],
       [[buildRun("r1", "ssl", 0, { status: "cancelled" })], "Cancelled"],
       [[], "No runs yet"],
-    ];
-    for (const [strip, statusText] of cases) {
+    ] as ReadonlyArray<readonly [ReadonlyArray<RunSummary>, string]>) {
       const row = buildOneRow("SSL", { newestRuns: strip });
       assert.strictEqual(row.group, "everythingElse");
       assert.strictEqual(row.mark, "idle");
@@ -346,8 +265,72 @@ describe("buildWorkflowRows groups", () => {
     }
   });
 
-  it("gives each workflow the newest runs of its own, in their order, from runs of every workflow", () => {
-    const rows = buildWorkflowRows(
+  it("handles running status, multi-run summaries, lastRunAt, and per-workflow run partitioning", () => {
+    const failed = buildRun("r1", "ship", 0, { status: "failed", failedStepId: "test" });
+    const live = buildRun("r2", "ship", 10, { status: "running", activeStepIds: ["review"] });
+    const running = buildOneRow("Ship", { newestRuns: [live, failed], liveRuns: [live] });
+    assert.strictEqual(running.group, "running");
+    assert.strictEqual(running.mark, "working");
+    assert.strictEqual(running.statusText, "At review");
+    assert.strictEqual(running.statusTone, "muted");
+
+    // Live run newer than strip
+    const newerPending = buildRun("r2", "ship", 10, { status: "pending" });
+    const withNewer = buildOneRow("Ship", {
+      newestRuns: [buildRun("r1", "ship", 0, { status: "failed" })],
+      liveRuns: [newerPending],
+    });
+    assert.strictEqual(withNewer.group, "running");
+    assert.strictEqual(withNewer.lastRunAt, at(10));
+
+    // lastRunAt prefers startedAt, else createdAt
+    const started = { ...buildRun("r1", "ship", 0, { status: "running" }), startedAt: at(3) };
+    assert.strictEqual(buildOneRow("Ship", { newestRuns: [started] }).lastRunAt, at(3));
+    assert.strictEqual(
+      buildOneRow("Ship", { newestRuns: [buildRun("r2", "ship", 5, { status: "cancelled" })] })
+        .lastRunAt,
+      at(5),
+    );
+
+    // Live run older than 20 newest runs
+    const oldLive = buildRun("old", "nightly", 0, {
+      status: "running",
+      awaitedSignalIds: ["approved"],
+    });
+    const strip20 = Array.from({ length: 20 }, (_, index) =>
+      buildRun(`r${String(index)}`, "nightly", 100 - index, { status: "completed" }),
+    );
+    const oldLiveRow = buildOneRow("Nightly", { newestRuns: strip20, liveRuns: [oldLive] });
+    assert.strictEqual(oldLiveRow.group, "running");
+    assert.strictEqual(oldLiveRow.statusText, "Waiting for approved");
+
+    // Pending or running with no active steps -> Starting
+    const pending = buildRun("r1", "ship", 0, { status: "pending" });
+    const startingPending = buildOneRow("Ship", { newestRuns: [pending], liveRuns: [pending] });
+    assert.strictEqual(startingPending.group, "running");
+    assert.strictEqual(startingPending.statusText, "Starting");
+    assert.deepStrictEqual(startingPending.strip, ["starting"]);
+
+    const noStepsRun = buildRun("r1", "ship", 0, { status: "running" });
+    const startingRunning = buildOneRow("Ship", {
+      newestRuns: [noStepsRun],
+      liveRuns: [noStepsRun],
+    });
+    assert.strictEqual(startingRunning.statusText, "Starting");
+    assert.deepStrictEqual(startingRunning.strip, ["starting"]);
+
+    // Multiple live runs deduplicate step labels
+    const multiLive = buildOneRow("Fix", {
+      liveRuns: [
+        buildRun("r1", "fix", 0, { status: "running", activeStepIds: ["fix"] }),
+        buildRun("r2", "fix", 5, { status: "running", awaitedSignalIds: ["pr_merged"] }),
+        buildRun("r3", "fix", 9, { status: "running", activeStepIds: ["fix"] }),
+      ],
+    });
+    assert.strictEqual(multiLive.statusText, "3 runs · at fix, waiting for pr_merged");
+
+    // Per-workflow run partitioning
+    const partitioned = buildWorkflowRows(
       buildReads({
         workflows: [buildWorkflow("Ship"), buildWorkflow("SSL")],
         newestRuns: [
@@ -358,78 +341,55 @@ describe("buildWorkflowRows groups", () => {
         ],
       }),
     );
-
-    const ship = rows.find((row) => row.id === "ship");
-    const ssl = rows.find((row) => row.id === "ssl");
+    const ship = partitioned.find((row) => row.id === "ship");
+    const ssl = partitioned.find((row) => row.id === "ssl");
     assert.deepStrictEqual(ship?.strip, ["done", "failed"]);
     assert.strictEqual(ship?.statusText, "Failed");
     assert.deepStrictEqual(ssl?.strip, ["cancelled", "done"]);
     assert.strictEqual(ssl?.statusText, "Done");
   });
 
-  it("reads Failed for a failed run that names no step", () => {
-    const row = buildOneRow("SSL", {
-      newestRuns: [buildRun("r1", "ssl", 0, { status: "failed" })],
-    });
+  it("computes off/paused/on-demand states, nextFireAt, Starts on labels, strip order, and success rate", () => {
+    const schedule = { schedule: "0 14 * * 5" };
 
-    assert.strictEqual(row.statusText, "Failed");
-  });
-});
-
-describe("buildWorkflowRows off and Next", () => {
-  const SCHEDULE = { schedule: "0 14 * * 5" };
-
-  it("marks a workflow whose switch is off as off, paused, with Next Off", () => {
-    const row = buildOneRow(
+    const disabled = buildOneRow(
       "Prune",
-      { triggers: [buildTrigger("prune", "nightly", SCHEDULE)] },
+      { triggers: [buildTrigger("prune", "nightly", schedule)] },
       false,
     );
+    assert.isTrue(disabled.isOff);
+    assert.strictEqual(disabled.mark, "paused");
+    assert.strictEqual(disabled.nextText, "Off");
+    assert.isNull(disabled.nextFireAt);
 
-    assert.isTrue(row.isOff);
-    assert.strictEqual(row.mark, "paused");
-    assert.strictEqual(row.nextText, "Off");
-    assert.isNull(row.nextFireAt);
-  });
-
-  it("marks a workflow whose every start trigger is paused as off, with Next Paused", () => {
-    const row = buildOneRow("Weekly", {
-      triggers: [buildTrigger("weekly", "mondays", SCHEDULE, { status: "paused" })],
+    const allPaused = buildOneRow("Weekly", {
+      triggers: [buildTrigger("weekly", "mondays", schedule, { status: "paused" })],
     });
+    assert.isTrue(allPaused.isOff);
+    assert.strictEqual(allPaused.nextText, "Paused");
 
-    assert.isTrue(row.isOff);
-    assert.strictEqual(row.nextText, "Paused");
-  });
-
-  it("keeps its group's mark for a workflow that is off but in another group", () => {
-    const row = buildOneRow(
+    const disabledFailed = buildOneRow(
       "Prune",
       { newestRuns: [buildRun("r1", "prune", 0, { status: "failed" })] },
       false,
     );
+    assert.isTrue(disabledFailed.isOff);
+    assert.strictEqual(disabledFailed.mark, "failed");
 
-    assert.isTrue(row.isOff);
-    assert.strictEqual(row.mark, "failed");
-  });
-
-  it("reads On demand for a workflow with no start trigger, which is never off for that", () => {
-    const row = buildOneRow("Deploy", {
+    const onDemand = buildOneRow("Deploy", {
       triggers: [
         buildTrigger("deploy", "approved", { kind: "approval.given" }, { kind: "signal" }),
       ],
     });
+    assert.isFalse(onDemand.isOff);
+    assert.deepStrictEqual(onDemand.startsOnTexts, ["On demand"]);
+    assert.deepStrictEqual(onDemand.startsOnIsCode, [false]);
+    assert.isNull(onDemand.startsOnFiresOn);
+    assert.strictEqual(onDemand.nextText, "On demand");
 
-    assert.isFalse(row.isOff);
-    assert.deepStrictEqual(row.startsOnTexts, ["On demand"]);
-    assert.deepStrictEqual(row.startsOnIsCode, [false]);
-    assert.isNull(row.startsOnFiresOn);
-    assert.strictEqual(row.nextText, "On demand");
-  });
-
-  it("gives the soonest next fire of the active start triggers as an instant", () => {
-    const row = buildOneRow("Ship", {
+    const soonest = buildOneRow("Ship", {
       triggers: [
-        buildTrigger("ship", "friday", SCHEDULE, { nextFireAt: "2026-10-02T14:00:00.000Z" }),
+        buildTrigger("ship", "friday", schedule, { nextFireAt: "2026-10-02T14:00:00.000Z" }),
         buildTrigger(
           "ship",
           "daily",
@@ -444,63 +404,48 @@ describe("buildWorkflowRows off and Next", () => {
         ),
       ],
     });
+    assert.strictEqual(soonest.nextFireAt, "2026-09-30T08:00:00.000Z");
+    assert.strictEqual(soonest.nextText, "");
 
-    assert.strictEqual(row.nextFireAt, "2026-09-30T08:00:00.000Z");
-    assert.strictEqual(row.nextText, "");
-  });
-
-  it("reads On event when no active start trigger has a next fire and one fires on events", () => {
-    const row = buildOneRow("Label", {
+    const onEvent = buildOneRow("Label", {
       triggers: [buildTrigger("label", "on_issue", { kind: "github.issue.opened" })],
     });
+    assert.strictEqual(onEvent.nextText, "On event");
+    assert.isNull(onEvent.nextFireAt);
 
-    assert.strictEqual(row.nextText, "On event");
-    assert.isNull(row.nextFireAt);
-  });
-});
-
-describe("buildWorkflowRows Starts on, the strip and Success", () => {
-  it("names each start trigger, schedules in words with their own time zone, events by kind", () => {
-    const row = buildOneRow("Ship", {
+    // Starts on formatting
+    const mixed = buildOneRow("Ship", {
       triggers: [
         buildTrigger("ship", "labeled", { kind: "github.issue.labeled" }),
         buildTrigger("ship", "friday", { schedule: "0 14 * * 5", timezone: "Europe/Amsterdam" }),
         buildTrigger("ship", "approved", { kind: "approval.given" }, { kind: "signal" }),
       ],
     });
-
-    assert.deepStrictEqual(row.startsOnTexts, [
+    assert.deepStrictEqual(mixed.startsOnTexts, [
       "github.issue.labeled",
       "Fridays at 14:00 (Europe/Amsterdam)",
     ]);
-    assert.strictEqual(row.startsOnFiresOn, "event");
-    assert.deepStrictEqual(row.startsOnIsCode, [false, false]);
-  });
+    assert.strictEqual(mixed.startsOnFiresOn, "event");
+    assert.deepStrictEqual(mixed.startsOnIsCode, [false, false]);
 
-  it("shows a schedule with no words as its cron expression, as code", () => {
-    const row = buildOneRow("Rotate", {
+    const cronOnly = buildOneRow("Rotate", {
       triggers: [buildTrigger("rotate", "quarterly", { schedule: "0 7 1 */3 *" })],
     });
+    assert.deepStrictEqual(cronOnly.startsOnTexts, ["0 7 1 */3 *"]);
+    assert.strictEqual(cronOnly.startsOnFiresOn, "schedule");
+    assert.deepStrictEqual(cronOnly.startsOnIsCode, [true]);
 
-    assert.deepStrictEqual(row.startsOnTexts, ["0 7 1 */3 *"]);
-    assert.strictEqual(row.startsOnFiresOn, "schedule");
-    assert.deepStrictEqual(row.startsOnIsCode, [true]);
-  });
-
-  it("shows only the schedule with no words as code, beside one in words", () => {
-    const row = buildOneRow("Rotate", {
+    const cronAndWords = buildOneRow("Rotate", {
       triggers: [
         buildTrigger("rotate", "quarterly", { schedule: "0 7 1 */3 *" }),
         buildTrigger("rotate", "daily", { schedule: "0 8 * * *" }),
       ],
     });
+    assert.deepStrictEqual(cronAndWords.startsOnTexts, ["0 7 1 */3 *", "Daily at 08:00"]);
+    assert.deepStrictEqual(cronAndWords.startsOnIsCode, [true, false]);
 
-    assert.deepStrictEqual(row.startsOnTexts, ["0 7 1 */3 *", "Daily at 08:00"]);
-    assert.deepStrictEqual(row.startsOnIsCode, [true, false]);
-  });
-
-  it("draws the strip oldest first with its run ids, a cancelled run with no mark", () => {
-    const row = buildOneRow("Ship", {
+    // Strip order and success percentage
+    const stripRow = buildOneRow("Ship", {
       newestRuns: [
         buildRun("r4", "ship", 40, { status: "running", activeStepIds: ["review"] }),
         buildRun("r3", "ship", 30, { status: "cancelled" }),
@@ -508,13 +453,10 @@ describe("buildWorkflowRows Starts on, the strip and Success", () => {
         buildRun("r1", "ship", 10, { status: "completed" }),
       ],
     });
+    assert.deepStrictEqual(stripRow.strip, ["done", "failed", "cancelled", "working"]);
+    assert.deepStrictEqual(stripRow.stripRunIds, ["r1", "r2", "r3", "r4"]);
 
-    assert.deepStrictEqual(row.strip, ["done", "failed", "cancelled", "working"]);
-    assert.deepStrictEqual(row.stripRunIds, ["r1", "r2", "r3", "r4"]);
-  });
-
-  it("gives completed runs out of completed and failed ones as a percentage", () => {
-    const strip = [
+    const successStrip = [
       ...Array.from({ length: 11 }, (_, index) =>
         buildRun(`c${String(index)}`, "ship", index, { status: "completed" }),
       ),
@@ -522,81 +464,61 @@ describe("buildWorkflowRows Starts on, the strip and Success", () => {
       buildRun("f2", "ship", 21, { status: "failed" }),
       buildRun("x1", "ship", 22, { status: "cancelled" }),
     ].toReversed();
-    const row = buildOneRow("Ship", { newestRuns: strip });
+    assert.strictEqual(buildOneRow("Ship", { newestRuns: successStrip }).successText, "85%");
+    assert.strictEqual(
+      buildOneRow("Ship", { newestRuns: [buildRun("x1", "ship", 0, { status: "cancelled" })] })
+        .successText,
+      "",
+    );
 
-    assert.strictEqual(row.successText, "85%");
-  });
-
-  it("leaves Success empty when no run completed or failed", () => {
-    const row = buildOneRow("Ship", {
-      newestRuns: [buildRun("x1", "ship", 0, { status: "cancelled" })],
-    });
-
-    assert.strictEqual(row.successText, "");
-  });
-
-  it("builds equal rows from equal reads, so a screen redraws no row that did not change", () => {
-    const run = buildRun("r1", "ship", 0, { status: "completed" });
-    const reads = buildReads({
+    const stableReads = buildReads({
       workflows: [buildWorkflow("Ship")],
-      newestRuns: [run],
+      newestRuns: [buildRun("r1", "ship", 0, { status: "completed" })],
     });
-
-    assert.deepStrictEqual(buildWorkflowRows(reads), buildWorkflowRows(reads));
+    assert.deepStrictEqual(buildWorkflowRows(stableReads), buildWorkflowRows(stableReads));
   });
 });
 
-/** The reads of a list with one workflow in each group, and two that are off. */
-const LIST_READS = (() => {
-  const waiting = buildRun("w1", "ship", 0, { status: "running" });
-  const live = buildRun("l1", "fix", 0, { status: "running", activeStepIds: ["fix"] });
-  return buildReads({
-    workflows: [
-      buildWorkflow("Ship"),
-      buildWorkflow("Backup", { description: "Copies the database offsite" }),
-      buildWorkflow("Fix"),
-      buildWorkflow("Audit"),
-      buildWorkflow("Prune", { enabled: false }),
-      buildWorkflow("Archive", { enabled: false }),
-    ],
-    triggers: [buildTrigger("audit", "monthly_audit", { schedule: "0 7 1 * *" })],
-    newestRuns: [buildRun("f1", "backup", 0, { status: "failed" })],
-    liveRuns: [waiting, live],
-    waitingRunSessions: listWaitingRunSessions([
-      buildWaitingSession("s1", "w1", "review", "git push"),
-    ]),
-  });
-})();
+describe("workflow list ordering, filtering, search, and focus fallback", () => {
+  const listReads = (() => {
+    const waiting = buildRun("w1", "ship", 0, { status: "running" });
+    const live = buildRun("l1", "fix", 0, { status: "running", activeStepIds: ["fix"] });
+    return buildReads({
+      workflows: [
+        buildWorkflow("Ship"),
+        buildWorkflow("Backup", { description: "Copies the database offsite" }),
+        buildWorkflow("Fix"),
+        buildWorkflow("Audit"),
+        buildWorkflow("Prune", { enabled: false }),
+        buildWorkflow("Archive", { enabled: false }),
+      ],
+      triggers: [buildTrigger("audit", "monthly_audit", { schedule: "0 7 1 * *" })],
+      newestRuns: [buildRun("f1", "backup", 0, { status: "failed" })],
+      liveRuns: [waiting, live],
+      waitingRunSessions: listWaitingRunSessions([
+        buildWaitingSession("s1", "w1", "review", "git push"),
+      ]),
+    });
+  })();
 
-describe("buildWorkflowRows order", () => {
-  it("sorts the rows by group, then by name", () => {
+  it("sorts rows, counts filter buckets, builds grouped items, filters, searches, and picks focus fallbacks", () => {
+    const rows = buildWorkflowRows(listReads);
     assert.deepStrictEqual(
-      buildWorkflowRows(LIST_READS).map((row) => row.name),
+      rows.map((row) => row.name),
       ["Ship", "Backup", "Fix", "Archive", "Audit", "Prune"],
     );
-  });
-});
 
-describe("countWorkflowsByFilter", () => {
-  it("counts each filter's rows, Off from every group", () => {
-    assert.deepStrictEqual(countWorkflowsByFilter(buildWorkflowRows(LIST_READS)), {
+    assert.deepStrictEqual(countWorkflowsByFilter(rows), {
       all: 6,
       needsYou: 1,
       failing: 1,
       running: 1,
       off: 2,
     });
-  });
-});
 
-describe("buildWorkflowListItems", () => {
-  const rows = buildWorkflowRows(LIST_READS);
-
-  it("leads each group's rows with its heading and count, and gives no heading to an empty group", () => {
-    const items = buildWorkflowListItems(rows, "all", "");
-
+    const all = buildWorkflowListItems(rows, "all", "");
     assert.deepStrictEqual(
-      items.map((item) =>
+      all.map((item) =>
         item.kind === "group-header" ? `${item.title} ${String(item.count)}` : item.row.name,
       ),
       [
@@ -612,52 +534,36 @@ describe("buildWorkflowListItems", () => {
         "Prune",
       ],
     );
-    assert.strictEqual(new Set(items.map((item) => item.key)).size, items.length);
-  });
+    assert.strictEqual(new Set(all.map((item) => item.key)).size, all.length);
 
-  it("keeps only the rows the filter keeps", () => {
-    const items = buildWorkflowListItems(rows, "off", "");
-
+    const offItems = buildWorkflowListItems(rows, "off", "");
     assert.deepStrictEqual(
-      items.map((item) => (item.kind === "group-header" ? item.title : item.row.name)),
+      offItems.map((item) => (item.kind === "group-header" ? item.title : item.row.name)),
       ["Everything else", "Archive", "Prune"],
     );
-  });
 
-  it("finds every word of the search, ignoring case, in the name, description, Starts on or a trigger id", () => {
-    const names = (search: string): ReadonlyArray<string> =>
+    const searchNames = (search: string): ReadonlyArray<string> =>
       buildWorkflowListItems(rows, "all", search).flatMap((item) =>
         item.kind === "workflow-row" ? [item.row.name] : [],
       );
-
-    assert.deepStrictEqual(names("SHIP"), ["Ship"]);
-    assert.deepStrictEqual(names("database offsite"), ["Backup"]);
-    assert.deepStrictEqual(names("monthly on"), ["Audit"]);
-    assert.deepStrictEqual(names("monthly_audit"), ["Audit"]);
-    assert.deepStrictEqual(names("database ship"), []);
-  });
-});
-
-describe("pickWorkflowFocusFallback", () => {
-  const rows = buildWorkflowRows(LIST_READS);
-  const all = buildWorkflowListItems(rows, "all", "");
-
-  it("moves focus to the heading of the group a hidden row was in", () => {
-    const after = buildWorkflowListItems(rows, "all", "audit");
+    assert.deepStrictEqual(searchNames("SHIP"), ["Ship"]);
+    assert.deepStrictEqual(searchNames("database offsite"), ["Backup"]);
+    assert.deepStrictEqual(searchNames("monthly on"), ["Audit"]);
+    assert.deepStrictEqual(searchNames("monthly_audit"), ["Audit"]);
+    assert.deepStrictEqual(searchNames("database ship"), []);
 
     assert.strictEqual(
-      pickWorkflowFocusFallback("workflow:archive", all, after),
+      pickWorkflowFocusFallback(
+        "workflow:archive",
+        all,
+        buildWorkflowListItems(rows, "all", "audit"),
+      ),
       "group:everythingElse",
     );
-  });
-
-  it("moves focus to the entry now in the gone entry's place when its group is gone", () => {
-    const after = buildWorkflowListItems(rows, "off", "");
-
-    assert.strictEqual(pickWorkflowFocusFallback("workflow:ship", all, after), "workflow:archive");
-  });
-
-  it("returns null when the list is now empty", () => {
+    assert.strictEqual(
+      pickWorkflowFocusFallback("workflow:ship", all, offItems),
+      "workflow:archive",
+    );
     assert.isNull(pickWorkflowFocusFallback("workflow:ship", all, []));
   });
 });

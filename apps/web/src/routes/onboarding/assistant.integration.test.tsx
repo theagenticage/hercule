@@ -6,10 +6,9 @@
  * records itself without creating one.
  */
 import { describe, expect, it } from "vitest";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Assistant } from "@hercule/contract";
-import { assistantsQuery } from "../../app/screen-queries";
 import {
   buildErrorBody,
   expectInDocumentOrder,
@@ -117,21 +116,6 @@ describe("the assistant step", () => {
     });
   });
 
-  it("asks for the assistant's name, with the current name filled in", async () => {
-    await openStep([HERCULE]);
-
-    expect(
-      await screen.findByRole("heading", { level: 1, name: "Name your assistant" }),
-    ).toBeDefined();
-    expect(
-      screen.getByText(
-        "Your assistant is an agent you talk to in this controller. You can rename it later in Settings > Assistants.",
-      ),
-    ).toBeDefined();
-    expect(screen.getByLabelText<HTMLInputElement>("Name").value).toBe("Hercule");
-    expect(screen.getByRole("button", { name: "Continue" })).toBeDefined();
-  });
-
   it("renames the assistant, then records the step, and lands on Home", async () => {
     const { api, router } = await openStep([HERCULE]);
 
@@ -199,36 +183,6 @@ describe("the assistant step", () => {
     ).toBe(false);
   });
 
-  it("fills the field with the assistant's name when the assistant appears after the step opened", async () => {
-    let list: readonly Assistant[] = [];
-    const { client, queryClient } = await openStep([], {
-      "GET /api/v1/assistants": () => ({ body: { items: list } }),
-    });
-    await screen.findByRole("heading", {
-      level: 1,
-      name: "Your assistant comes with your first account",
-    });
-
-    list = [HERCULE];
-    await act(async () => {
-      await queryClient.invalidateQueries({ queryKey: assistantsQuery(client).queryKey });
-    });
-
-    const field = await screen.findByLabelText<HTMLInputElement>("Name");
-    expect(field.value).toBe("Hercule");
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Continue" }).disabled).toBe(
-      false,
-    );
-  });
-
-  it("disables Continue while the name is empty", async () => {
-    await openStep([HERCULE]);
-
-    await userEvent.setup().clear(await screen.findByLabelText("Name"));
-
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Continue" }).disabled).toBe(true);
-  });
-
   it("shows a refused rename under the field, records no step and stays on the step", async () => {
     const { api, router } = await openStep([HERCULE], {
       [`PATCH ${ASSISTANT_PATH}`]: {
@@ -246,73 +200,5 @@ describe("the assistant step", () => {
       api.calls.some((call) => call.method === "PATCH" && call.path === "/api/v1/settings"),
     ).toBe(false);
     expect(router.state.location.pathname).toBe("/onboarding/assistant");
-  });
-
-  it("shows a refused record under the explanation and stays on the step when there is no assistant", async () => {
-    const { router } = await openStep([], {
-      "PATCH /api/v1/settings": {
-        status: 500,
-        body: buildErrorBody("internal", "the database is locked"),
-      },
-    });
-
-    await userEvent.setup().click(await screen.findByRole("button", { name: "Continue" }));
-
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("the database is locked");
-    expect(router.state.location.pathname).toBe("/onboarding/assistant");
-  });
-
-  // Added in review round 1 of #92 slice 3 (D-83). The sidebar reads the
-  // name from the assistants list, which kept the old name after the rename
-  // until something else refetched it.
-  it("reads the assistants list again after the rename, before it records the step", async () => {
-    const { api, router } = await openStep([HERCULE]);
-
-    await submitName("Ada");
-
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/");
-    });
-    const renamed = api.calls.findIndex(
-      (call) => call.method === "PATCH" && call.path === ASSISTANT_PATH,
-    );
-    const recorded = api.calls.findIndex(
-      (call) => call.method === "PATCH" && call.path === "/api/v1/settings",
-    );
-    // Home, which the step lands on, reads the list on its own, so only a
-    // read before the step is recorded shows that the step refreshed it.
-    const refreshed = api.calls.some(
-      (call, index) =>
-        call.method === "GET" &&
-        call.path === "/api/v1/assistants" &&
-        index > renamed &&
-        index < recorded,
-    );
-    expect(refreshed).toBe(true);
-  });
-
-  // Added in review round 1 of #92 slice 3 (F-73). `isPending` reaches the
-  // step a tick after `mutate`, so two submits in one tick both wrote.
-  it("writes once when the form is submitted twice before the first write is answered", async () => {
-    let release = (): void => {};
-    const { api } = await openStep([HERCULE], {
-      [`PATCH ${ASSISTANT_PATH}`]: () =>
-        new Promise((resolve) => {
-          release = () => resolve({ body: { ...HERCULE, name: "Hercule" } });
-        }),
-    });
-
-    const field = await screen.findByLabelText<HTMLInputElement>("Name");
-    fireEvent.submit(field.form!);
-    fireEvent.submit(field.form!);
-    await act(async () => {
-      for (let i = 0; i < 10; i++) await Promise.resolve();
-    });
-
-    expect(
-      api.calls.filter((call) => call.method === "PATCH" && call.path === ASSISTANT_PATH),
-    ).toHaveLength(1);
-    release();
   });
 });

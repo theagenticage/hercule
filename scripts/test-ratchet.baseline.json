@@ -1,0 +1,804 @@
+{
+  "apps/controller/src/attachments/attachments.integration.test.ts": {
+    "setTimeout": 3
+  },
+  "apps/controller/src/auth/service.test.ts": {
+    "wallClock": 2
+  },
+  "apps/controller/src/connections/device-setups.test.ts": {
+    "setInterval": 1
+  },
+  "apps/controller/src/connections/device.integration.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/controller/src/connections/oauth-created-client.integration.test.ts": {
+    "setTimeout": 2
+  },
+  "apps/controller/src/connections/service.test.ts": {
+    "setTimeout": 2
+  },
+  "apps/controller/src/daemon/discussions/discussion-inputs.integration.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/controller/src/daemon/ingest/claims.integration.test.ts": {
+    "effectSleep": 2
+  },
+  "apps/controller/src/daemon/ingest/entity-attention.integration.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/controller/src/daemon/provider-accounts/probing.test.ts": {
+    "effectSleep": 17
+  },
+  "apps/controller/src/daemon/runs/agent-steps.integration.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/controller/src/daemon/tasks/branch-links.integration.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/controller/src/daemon/tasks/merge.integration.test.ts": {
+    "effectSleep": 1
+  },
+  "apps/controller/src/daemon/text-generation/generate.integration.test.ts": {
+    "setTimeout": 2
+  },
+  "apps/controller/src/daemon/text-generation/generate.test.ts": {
+    "effectSleep": 11
+  },
+  "apps/controller/src/daemon/workspaces/archived-removal.integration.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/controller/src/daemon/workspaces/preparation-transport.integration.test.ts": {
+    "bunSleep": 1
+  },
+  "apps/controller/src/daemon/workspaces/provisioning.integration.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/controller/src/db/client.test.ts": {
+    "effectSleep": 11
+  },
+  "apps/controller/src/external-entities/handoffs.integration.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/controller/src/http/disconnect.integration.test.ts": {
+    "setTimeout": 2
+  },
+  "apps/controller/src/http/drain.integration.test.ts": {
+    "effectSleep": 2
+  },
+  "apps/controller/src/http/event.integration.test.ts": {
+    "setTimeout": 2
+  },
+  "apps/controller/src/http/mcp-antigravity.integration.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/controller/src/http/mcp.integration.test.ts": {
+    "setTimeout": 1,
+    "effectSleep": 1
+  },
+  "apps/controller/src/http/server.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/controller/src/http/task.integration.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/controller/src/live/live.integration.test.ts": {
+    "setTimeout": 2,
+    "effectSleep": 2
+  },
+  "apps/controller/src/live/publish.test.ts": {
+    "effectSleep": 1
+  },
+  "apps/controller/src/live/topics.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/controller/src/mcp-servers/authorization.test.ts": {
+    "setTimeout": 1,
+    "setInterval": 1,
+    "wallClock": 2
+  },
+  "apps/controller/src/mcp-servers/calls.integration.test.ts": {
+    "setTimeout": 2
+  },
+  "apps/controller/src/mcp-servers/checks.integration.test.ts": {
+    "setTimeout": 5
+  },
+  "apps/controller/src/mcp-servers/follower.test.ts": {
+    "effectSleep": 2
+  },
+  "apps/controller/src/mcp-servers/service.url.integration.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/controller/src/mcp-servers/url-servers.integration.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/controller/src/notifications/notifications.integration.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/controller/src/oauth/client.test.ts": {
+    "setTimeout": 1,
+    "setInterval": 1
+  },
+  "apps/controller/src/oauth/refresh.test.ts": {
+    "effectSleep": 2
+  },
+  "apps/controller/src/plugins/entity-refresh.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/controller/src/plugins/ingest.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/controller/src/promotion/transfer.integration.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/controller/src/provider-accounts/model-catalogs.test.ts": {
+    "effectSleep": 3
+  },
+  "apps/controller/src/provider-accounts/usage-read.test.ts": {
+    "effectSleep": 1
+  },
+  "apps/controller/src/runners/local.test.ts": {
+    "setTimeout": 2
+  },
+  "apps/controller/src/runners/socket.integration.test.ts": {
+    "setTimeout": 3,
+    "setInterval": 1
+  },
+  "apps/controller/src/runs/engine.cancel.integration.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/controller/src/runs/engine.surface.integration.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/controller/src/runs/engine.task.integration.test.ts": {
+    "effectSleep": 2
+  },
+  "apps/controller/src/runs/engine.text-generation.integration.test.ts": {
+    "effectSleep": 3
+  },
+  "apps/controller/src/runs/engine.workspace.integration.test.ts": {
+    "effectSleep": 3
+  },
+  "apps/controller/src/sessions/sessions.integration.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/controller/src/settings/service.test.ts": {
+    "effectSleep": 2
+  },
+  "apps/controller/src/setup/service.test.ts": {
+    "setTimeout": 1,
+    "effectSleep": 1
+  },
+  "apps/controller/src/signals/handoffs.integration.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/controller/src/signals/raises.test.ts": {
+    "effectSleep": 1
+  },
+  "apps/controller/src/skills/files.test.ts": {
+    "effectSleep": 2
+  },
+  "apps/controller/src/skills/skills.integration.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/controller/src/telemetry.test.ts": {
+    "effectSleep": 1
+  },
+  "apps/controller/src/workflows/workflows.integration.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/controller/src/workspaces/reaper.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/desktop/scripts/perf-measures.test.ts": {
+    "setInterval": 2
+  },
+  "apps/desktop/src/renderer/app/cleanup-store.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/desktop/src/renderer/app/controller-client.test.ts": {
+    "setTimeout": 1,
+    "setInterval": 1
+  },
+  "apps/desktop/src/renderer/app/live.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/desktop/src/renderer/app/motion/motion.test.ts": {
+    "wallClock": 2,
+    "classAssert": 3
+  },
+  "apps/desktop/src/renderer/app/motion/sidebar-flight.test.ts": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/app/queries.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/desktop/src/renderer/app/router.integration.test.tsx": {
+    "classAssert": 7
+  },
+  "apps/desktop/src/renderer/faces/face.test.tsx": {
+    "classAssert": 2
+  },
+  "apps/desktop/src/renderer/office/engine/overlay.test.ts": {
+    "classAssert": 3
+  },
+  "apps/desktop/src/renderer/office/engine/sim.test.ts": {
+    "wallClock": 1
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/-card-moves.test.tsx": {
+    "setTimeout": 1
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/-task-threads.test.tsx": {
+    "setTimeout": 4
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/assistants/$assistantId.integration.test.tsx": {
+    "classAssert": 6
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/discussions/discussions.integration.test.tsx": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/fleet/$runnerId.integration.test.tsx": {
+    "classAssert": 2
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/fleet/$runnerId_.activity.integration.test.tsx": {
+    "classAssert": 4
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/fleet/-clean-up-button.integration.test.tsx": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/fleet/-machine-recent.integration.test.tsx": {
+    "classAssert": 4
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/fleet/-machine-storage.integration.test.tsx": {
+    "classAssert": 7
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/fleet/-machine-updates.integration.test.tsx": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/fleet/-runner-saves.test.tsx": {
+    "setTimeout": 2
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/fleet/fleet-metrics.integration.test.tsx": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/inbox.held.integration.test.tsx": {
+    "setTimeout": 3
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/inbox.integration.test.tsx": {
+    "setTimeout": 2,
+    "classAssert": 3
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/inbox.linking.integration.test.tsx": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/inbox.moves.integration.test.tsx": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/inbox.pane.integration.test.tsx": {
+    "setTimeout": 1,
+    "classAssert": 2
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/inbox.thread.integration.test.tsx": {
+    "classAssert": 2
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/runs/$runId.integration.test.tsx": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/settings/-configure-connection-dialog.integration.test.tsx": {
+    "classAssert": 3
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/settings/appearance.integration.test.tsx": {
+    "classAssert": 2
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/settings/assistants/index.integration.test.tsx": {
+    "setTimeout": 1
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/settings/connections.integration.test.tsx": {
+    "classAssert": 21
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/settings/connections.setup-dialog.integration.test.tsx": {
+    "setTimeout": 3
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/settings/mcp-servers/route.integration.test.tsx": {
+    "classAssert": 3
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/settings/mcp-servers/server-page.integration.test.tsx": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/settings/permission-profiles/route.integration.test.tsx": {
+    "classAssert": 2
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/settings/providers.add-account.integration.test.tsx": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/settings/providers.integration.test.tsx": {
+    "classAssert": 11
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/settings/providers.model-browser.integration.test.tsx": {
+    "setTimeout": 1,
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/settings/providers.model-profile-menu.integration.test.tsx": {
+    "classAssert": 6
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/settings/providers.models.integration.test.tsx": {
+    "classAssert": 6
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/settings/providers.new-models.integration.test.tsx": {
+    "classAssert": 2
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/settings/providers.profiles.integration.test.tsx": {
+    "classAssert": 4
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/settings/route.integration.test.tsx": {
+    "classAssert": 5
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/settings/signals.integration.test.tsx": {
+    "classAssert": 6
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/settings/system.integration.test.tsx": {
+    "classAssert": 8
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/threads/$sessionId/changes.integration.test.tsx": {
+    "setTimeout": 4
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/threads/$sessionId/entity.integration.test.tsx": {
+    "setTimeout": 2
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/threads/$sessionId/index.integration.test.tsx": {
+    "setTimeout": 1,
+    "classAssert": 3
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/threads/$sessionId/route.integration.test.tsx": {
+    "setTimeout": 1
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/threads/$sessionId/side-pane-open.integration.test.tsx": {
+    "wallClock": 2
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/threads/$sessionId/side-pane.integration.test.tsx": {
+    "classAssert": 12
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/threads/$sessionId/subagents/$subagentId.integration.test.tsx": {
+    "setTimeout": 1,
+    "classAssert": 4
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/threads/$sessionId/thread-card.integration.test.tsx": {
+    "setTimeout": 1,
+    "classAssert": 13
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/wiki/wiki.integration.test.tsx": {
+    "setTimeout": 1
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/work.actions.integration.test.tsx": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/work.answers.integration.test.tsx": {
+    "setTimeout": 1
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/work.facts.integration.test.tsx": {
+    "setTimeout": 1,
+    "classAssert": 8
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/work.initiatives.integration.test.tsx": {
+    "classAssert": 4
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/work.integration.test.tsx": {
+    "setTimeout": 1,
+    "classAssert": 5
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/work.links.integration.test.tsx": {
+    "setTimeout": 3
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/work.stacks.integration.test.tsx": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/workflows/$workflowId.integration.test.tsx": {
+    "setTimeout": 1,
+    "classAssert": 2
+  },
+  "apps/desktop/src/renderer/routes/_connected/_shell/workflows/workflows.integration.test.tsx": {
+    "classAssert": 2
+  },
+  "apps/desktop/src/renderer/routes/_connected/palette.integration.test.tsx": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/routes/first-run/route.integration.test.tsx": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/screens/assistant/conversation.integration.test.tsx": {
+    "classAssert": 17
+  },
+  "apps/desktop/src/renderer/screens/attachments/attachment-shelf.test.tsx": {
+    "classAssert": 2
+  },
+  "apps/desktop/src/renderer/screens/attachments/image-lightbox.test.tsx": {
+    "classAssert": 2
+  },
+  "apps/desktop/src/renderer/screens/attachments/sent-images.test.tsx": {
+    "classAssert": 2
+  },
+  "apps/desktop/src/renderer/screens/changes/review-comments.integration.test.tsx": {
+    "classAssert": 2
+  },
+  "apps/desktop/src/renderer/screens/desk/undo-line.test.tsx": {
+    "classAssert": 4
+  },
+  "apps/desktop/src/renderer/screens/entity/entity-surface.integration.test.tsx": {
+    "classAssert": 2
+  },
+  "apps/desktop/src/renderer/screens/fleet/machine-page-instruments.test.tsx": {
+    "classAssert": 9
+  },
+  "apps/desktop/src/renderer/screens/fleet/sessions-drawing.test.tsx": {
+    "classAssert": 2
+  },
+  "apps/desktop/src/renderer/screens/inbox/inbox-answers.test.tsx": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/screens/inbox/inbox-ask-section.test.tsx": {
+    "classAssert": 2
+  },
+  "apps/desktop/src/renderer/screens/inbox/inbox-blocks.test.tsx": {
+    "classAssert": 3
+  },
+  "apps/desktop/src/renderer/screens/inbox/inbox-drag.test.tsx": {
+    "classAssert": 3
+  },
+  "apps/desktop/src/renderer/screens/inbox/inbox-frame.test.tsx": {
+    "classAssert": 5
+  },
+  "apps/desktop/src/renderer/screens/inbox/inbox-hand-off-motion.test.ts": {
+    "classAssert": 10
+  },
+  "apps/desktop/src/renderer/screens/inbox/inbox-list.test.tsx": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/screens/inbox/inbox-pane-thing.test.tsx": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/screens/inbox/inbox-search.test.tsx": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/screens/inbox/inbox-states.test.tsx": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/screens/new-thread/access-mode-menu.test.tsx": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/screens/new-thread/draft-screen.integration.test.tsx": {
+    "classAssert": 6
+  },
+  "apps/desktop/src/renderer/screens/new-thread/lip-menus.test.tsx": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/screens/new-thread/workspace-lifecycle.integration.test.tsx": {
+    "classAssert": 2
+  },
+  "apps/desktop/src/renderer/screens/office/office-room.test.tsx": {
+    "classAssert": 11
+  },
+  "apps/desktop/src/renderer/screens/provider-login/provider-login-dialog.integration.test.tsx": {
+    "classAssert": 3
+  },
+  "apps/desktop/src/renderer/screens/review/review-fold.test.tsx": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/screens/session/message-list.test.tsx": {
+    "setTimeout": 1
+  },
+  "apps/desktop/src/renderer/screens/session/use-session-live.test.tsx": {
+    "classAssert": 2
+  },
+  "apps/desktop/src/renderer/screens/step/step.test.tsx": {
+    "classAssert": 4
+  },
+  "apps/desktop/src/renderer/screens/subagents/brief-card.test.tsx": {
+    "classAssert": 2
+  },
+  "apps/desktop/src/renderer/screens/subagents/spawn-lines.test.tsx": {
+    "classAssert": 6
+  },
+  "apps/desktop/src/renderer/screens/subagents/status-card.test.tsx": {
+    "classAssert": 2
+  },
+  "apps/desktop/src/renderer/screens/subagents/subagent-header.test.tsx": {
+    "classAssert": 3
+  },
+  "apps/desktop/src/renderer/screens/thread/agent-page.integration.test.tsx": {
+    "classAssert": 12
+  },
+  "apps/desktop/src/renderer/screens/thread/agent-request-dock.test.tsx": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/screens/thread/composer.test.tsx": {
+    "classAssert": 5
+  },
+  "apps/desktop/src/renderer/screens/thread/model-menu.integration.test.tsx": {
+    "classAssert": 6
+  },
+  "apps/desktop/src/renderer/screens/thread/model-menu.test.tsx": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/screens/thread/plus-menu.held-import.integration.test.tsx": {
+    "classAssert": 7
+  },
+  "apps/desktop/src/renderer/screens/thread/plus-menu.integration.test.tsx": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/screens/thread/queued-inputs.test.tsx": {
+    "classAssert": 3
+  },
+  "apps/desktop/src/renderer/screens/thread/seen-tracker.integration.test.tsx": {
+    "classAssert": 2
+  },
+  "apps/desktop/src/renderer/screens/thread/tab-overflow-menu.test.tsx": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/screens/thread/thread-first-moments.test.tsx": {
+    "classAssert": 2
+  },
+  "apps/desktop/src/renderer/screens/thread/thread-servers.dialog.integration.test.tsx": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/screens/thread/thread-servers.integration.test.tsx": {
+    "classAssert": 4
+  },
+  "apps/desktop/src/renderer/screens/thread/transcript.test.tsx": {
+    "classAssert": 6
+  },
+  "apps/desktop/src/renderer/screens/thread/use-tab-overflow.test.tsx": {
+    "classAssert": 8
+  },
+  "apps/desktop/src/renderer/screens/use-popover-menu.test.tsx": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/screens/work/blocker-line.test.tsx": {
+    "classAssert": 5
+  },
+  "apps/desktop/src/renderer/screens/work/board-flights.test.ts": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/screens/work/initiative-row.test.tsx": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/screens/work/pane-anchor.test.ts": {
+    "classAssert": 1
+  },
+  "apps/desktop/src/renderer/screens/work/use-bead-slide.test.tsx": {
+    "classAssert": 2
+  },
+  "apps/desktop/src/renderer/screens/work/use-board-drag-initiative.test.tsx": {
+    "classAssert": 4
+  },
+  "apps/desktop/src/renderer/screens/work/use-board-drag.test.tsx": {
+    "classAssert": 16
+  },
+  "apps/desktop/src/renderer/screens/work/use-self-moves.test.tsx": {
+    "classAssert": 11
+  },
+  "apps/desktop/src/renderer/screens/work/use-view-motion.test.tsx": {
+    "classAssert": 6
+  },
+  "apps/desktop/src/renderer/screens/workflows/run-timeline-board.test.tsx": {
+    "classAssert": 5
+  },
+  "apps/desktop/src/renderer/screens/workflows/step-timeline.test.tsx": {
+    "classAssert": 9
+  },
+  "apps/desktop/src/renderer/shell/assistants-section.test.tsx": {
+    "classAssert": 7
+  },
+  "apps/desktop/src/renderer/shell/sidebar-snooze.integration.test.tsx": {
+    "setTimeout": 1,
+    "classAssert": 11
+  },
+  "apps/desktop/src/renderer/shell/sidebar-unread.integration.test.tsx": {
+    "setTimeout": 2,
+    "classAssert": 6
+  },
+  "apps/desktop/src/renderer/shell/sidebar.integration.test.tsx": {
+    "classAssert": 26
+  },
+  "apps/runner/src/attachments/index.test.ts": {
+    "setTimeout": 2
+  },
+  "apps/runner/src/credentials/socket.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/runner/src/daemon.test.ts": {
+    "setTimeout": 3
+  },
+  "apps/runner/src/disk-usage/measurements.test.ts": {
+    "setTimeout": 4
+  },
+  "apps/runner/src/folder-problems.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/runner/src/harnesses/antigravity/adapter.integration.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/runner/src/harnesses/antigravity/agy-files-watch.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/runner/src/harnesses/antigravity/session.integration.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/runner/src/harnesses/antigravity/session.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/runner/src/harnesses/claude-code-probe-seam.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/runner/src/harnesses/claude-code.integration.test.ts": {
+    "setTimeout": 4
+  },
+  "apps/runner/src/harnesses/pi/adapter-mcp.integration.test.ts": {
+    "setTimeout": 3
+  },
+  "apps/runner/src/harnesses/pi/adapter.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/runner/src/harnesses/pi/catalog-models.test.ts": {
+    "setTimeout": 2
+  },
+  "apps/runner/src/harnesses/pi/park.integration.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/runner/src/harnesses/pi/subagents.integration.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/runner/src/harnesses/pi/subagents.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/runner/src/harnesses/process.test.ts": {
+    "setTimeout": 4
+  },
+  "apps/runner/src/index.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/runner/src/local.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/runner/src/probe.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/runner/src/sessions/checkout-edits.test.ts": {
+    "setTimeout": 2
+  },
+  "apps/runner/src/sessions/edit-watch.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/runner/src/skills/inspection.test.ts": {
+    "setTimeout": 2
+  },
+  "apps/runner/src/socket.test.ts": {
+    "setTimeout": 2
+  },
+  "apps/runner/src/workspace-steps/steps.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/runner/src/workspaces/lifecycle.integration.test.ts": {
+    "bunSleep": 1
+  },
+  "apps/runner/src/workspaces/preparation.integration.test.ts": {
+    "bunSleep": 2
+  },
+  "apps/runner/src/workspaces/provision.test.ts": {
+    "setTimeout": 1
+  },
+  "apps/runner/src/workspaces/revisions.integration.test.ts": {
+    "bunSleep": 1
+  },
+  "apps/web/src/routes/_shell/settings/thread-card.integration.test.tsx": {
+    "setTimeout": 1
+  },
+  "apps/web/src/routes/_shell/threads/$sessionId/entity.integration.test.tsx": {
+    "setTimeout": 2,
+    "classAssert": 2
+  },
+  "apps/web/src/routes/_shell/threads/$sessionId/thread.integration.test.tsx": {
+    "wallClock": 1
+  },
+  "apps/web/src/screens/runs/run-graph-view.test.tsx": {
+    "classAssert": 2
+  },
+  "apps/web/src/screens/workflow-editor/text-editor/text-editor.test.tsx": {
+    "classAssert": 3
+  },
+  "apps/web/src/screens/workflow-editor/workflow-editor.test.tsx": {
+    "classAssert": 3
+  },
+  "e2e/api.test.ts": {
+    "setTimeout": 1
+  },
+  "e2e/desktop/composer-field.test.ts": {
+    "classAssert": 2
+  },
+  "e2e/desktop/conversation.test.ts": {
+    "classAssert": 2
+  },
+  "e2e/desktop/first-run-mac.test.ts": {
+    "classAssert": 1
+  },
+  "e2e/desktop/hang-log.test.ts": {
+    "setTimeout": 1
+  },
+  "e2e/desktop/inbox.test.ts": {
+    "classAssert": 1
+  },
+  "e2e/desktop/launch.test.ts": {
+    "setTimeout": 1,
+    "wallClock": 3
+  },
+  "e2e/desktop/security.test.ts": {
+    "setTimeout": 1
+  },
+  "e2e/desktop/settings-providers.test.ts": {
+    "classAssert": 1
+  },
+  "e2e/desktop/sidebar-layout.test.ts": {
+    "classAssert": 1
+  },
+  "e2e/desktop/sidebar.test.ts": {
+    "classAssert": 1
+  },
+  "e2e/desktop/thread.test.ts": {
+    "classAssert": 2
+  },
+  "e2e/desktop/workspace-lifecycle.test.ts": {
+    "setTimeout": 1
+  },
+  "e2e/edits-by-commands.test.ts": {
+    "bunSleep": 1
+  },
+  "e2e/entity-hand-off.test.ts": {
+    "bunSleep": 1
+  },
+  "e2e/github-push.test.ts": {
+    "bunSleep": 5
+  },
+  "e2e/live.test.ts": {
+    "setTimeout": 1
+  },
+  "e2e/mcp-url-servers.test.ts": {
+    "setTimeout": 1
+  },
+  "e2e/repository-skills-session.test.ts": {
+    "bunSleep": 1
+  },
+  "e2e/runner.test.ts": {
+    "bunSleep": 3
+  },
+  "e2e/session-tool.test.ts": {
+    "bunSleep": 3
+  },
+  "e2e/skill-library-session.test.ts": {
+    "bunSleep": 1
+  },
+  "e2e/skill-references-session.test.ts": {
+    "bunSleep": 3
+  },
+  "e2e/subscription-wake.test.ts": {
+    "bunSleep": 2
+  },
+  "e2e/text-generation-step.test.ts": {
+    "bunSleep": 2
+  },
+  "e2e/workspace-steps.test.ts": {
+    "bunSleep": 2
+  },
+  "e2e/workspace.test.ts": {
+    "bunSleep": 3
+  },
+  "packages/client-core/src/changes/file-diff-reads.test.ts": {
+    "setTimeout": 1
+  },
+  "packages/client-core/src/changes/review-comments.test.ts": {
+    "wallClock": 2
+  },
+  "packages/protocol/src/skill-reference.test.ts": {
+    "wallClock": 2
+  },
+  "packages/ui/src/marks/marks.test.tsx": {
+    "classAssert": 2
+  }
+}

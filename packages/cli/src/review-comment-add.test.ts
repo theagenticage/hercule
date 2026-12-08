@@ -170,50 +170,53 @@ describe("hercule review-comment add", () => {
     });
   });
 
-  it.each([
-    ["lines outside every hunk", PATCH, ["--lines", "40"], "not all in a hunk"],
-    ["a file whose patch is left out", null, ["--lines", "11"], "left out"],
-    ["one empty line", `@@ -1,1 +1,2 @@\n line\n+`, ["--lines", "2"], "is empty"],
-  ])("creates nothing for %s, and says why", async (_name, patch, flags, reason) => {
-    const { run, fetch, io } = createCli(patch);
+  it("creates nothing when lines cannot be quoted or the command line is invalid", async () => {
+    const patchCases: ReadonlyArray<
+      readonly [string, string | null, ReadonlyArray<string>, string]
+    > = [
+      ["lines outside every hunk", PATCH, ["--lines", "40"], "not all in a hunk"],
+      ["a file whose patch is left out", null, ["--lines", "11"], "left out"],
+      ["one empty line", `@@ -1,1 +1,2 @@\n line\n+`, ["--lines", "2"], "is empty"],
+    ];
+    for (const [label, patch, flags, reason] of patchCases) {
+      const { run, fetch, io } = createCli(patch);
+      const code = await run(
+        "review-comment",
+        "add",
+        SESSION_ID,
+        "--checkout",
+        CHECKOUT_ID,
+        "--path",
+        "src/cart.ts",
+        ...flags,
+      );
+      expect(code, label).toBe(2);
+      expect(readCreated(fetch.calls), label).toBeUndefined();
+      expect(io.stderr.join("\n"), label).toContain(reason);
+    }
 
-    const code = await run(
-      "review-comment",
-      "add",
-      SESSION_ID,
-      "--checkout",
-      CHECKOUT_ID,
-      "--path",
-      "src/cart.ts",
-      ...flags,
-    );
-
-    expect(code).toBe(2);
-    expect(readCreated(fetch.calls)).toBeUndefined();
-    expect(io.stderr.join("\n")).toContain(reason);
-  });
-
-  it.each([
-    [["--path", "src/cart.ts", "--lines", "11"], "--checkout or --entity is required"],
-    [
-      ["--checkout", "c4ec0a17", "--entity", ENTITY_ID, "--path", "src/cart.ts", "--lines", "11"],
-      "give --checkout or --entity, not both",
-    ],
-    [["--checkout", "c4ec0a17", "--path", "src/cart.ts", "--lines", "12-11"], "--lines takes"],
-    [
-      ["--checkout", "c4ec0a17", "--path", "src/cart.ts", "--lines", "11", "--side", "both"],
-      "--side takes old or new",
-    ],
-    [
-      ["--checkout", "00000000", "--path", "src/cart.ts", "--lines", "11"],
-      "is no checkout of the session's workspace",
-    ],
-  ])("refuses a bad command line before it creates anything: %j", async (flags, message) => {
-    const { run, fetch, io } = createCli();
-
-    expect(await run("review-comment", "add", SESSION_ID, ...flags)).toBe(2);
-    expect(readCreated(fetch.calls)).toBeUndefined();
-    expect(io.stderr.join("\n")).toContain(message);
+    const cliCases: ReadonlyArray<readonly [ReadonlyArray<string>, string]> = [
+      [["--path", "src/cart.ts", "--lines", "11"], "--checkout or --entity is required"],
+      [
+        ["--checkout", "c4ec0a17", "--entity", ENTITY_ID, "--path", "src/cart.ts", "--lines", "11"],
+        "give --checkout or --entity, not both",
+      ],
+      [["--checkout", "c4ec0a17", "--path", "src/cart.ts", "--lines", "12-11"], "--lines takes"],
+      [
+        ["--checkout", "c4ec0a17", "--path", "src/cart.ts", "--lines", "11", "--side", "both"],
+        "--side takes old or new",
+      ],
+      [
+        ["--checkout", "00000000", "--path", "src/cart.ts", "--lines", "11"],
+        "is no checkout of the session's workspace",
+      ],
+    ];
+    for (const [flags, message] of cliCases) {
+      const { run, fetch, io } = createCli();
+      expect(await run("review-comment", "add", SESSION_ID, ...flags), flags.join(" ")).toBe(2);
+      expect(readCreated(fetch.calls), flags.join(" ")).toBeUndefined();
+      expect(io.stderr.join("\n"), flags.join(" ")).toContain(message);
+    }
   });
 
   it("shows the whole command line, its own flags too, when the body would be read from a terminal", async () => {
@@ -392,40 +395,41 @@ describe("hercule review-comment add --entity", () => {
     expect(cursors()).toEqual([null, "2", null, "2"]);
   });
 
-  it.each([
-    [
-      "a path in no page",
-      [{ head: HEAD, paths: ["src/a.ts"], truncated: true }],
-      "is not in the change's diff, as far as the source lists its files",
-    ],
-    [
-      "a file whose patch is left out",
-      [{ head: HEAD, paths: ["src/cart.ts"], patch: null }],
-      "left out (too large to send)",
-    ],
-    [
-      "a cursor that repeats",
-      [{ head: HEAD, paths: ["src/a.ts"], nextCursor: "2" }],
-      "did not stop paging its files",
-    ],
-    [
-      "a head that keeps moving",
+  it("creates nothing when the path is missing, patch omitted, cursor repeats, or head keeps moving", async () => {
+    const cases: ReadonlyArray<readonly [string, ReadonlyArray<Page>, string]> = [
       [
-        { head: HEAD, paths: [], nextCursor: "2" },
-        { head: NEWER_HEAD, paths: [], nextCursor: "2" },
-        { head: HEAD, paths: [], nextCursor: "2" },
-        { head: NEWER_HEAD, paths: [], nextCursor: "2" },
-        { head: HEAD, paths: [], nextCursor: "2" },
-        { head: NEWER_HEAD, paths: [] },
+        "a path in no page",
+        [{ head: HEAD, paths: ["src/a.ts"], truncated: true }],
+        "is not in the change's diff, as far as the source lists its files",
       ],
-      "moved to a new commit while its files were read, 3 times",
-    ],
-  ] as const)("creates nothing for %s, and says why", async (_name, pages, reason) => {
-    const { run, fetch, io } = createEntityCli(pages);
-
-    expect(await run("--path", "src/cart.ts", "--lines", "11")).toBe(2);
-
-    expect(readCreated(fetch.calls)).toBeUndefined();
-    expect(io.stderr.join("\n")).toContain(reason);
+      [
+        "a file whose patch is left out",
+        [{ head: HEAD, paths: ["src/cart.ts"], patch: null }],
+        "left out (too large to send)",
+      ],
+      [
+        "a cursor that repeats",
+        [{ head: HEAD, paths: ["src/a.ts"], nextCursor: "2" }],
+        "did not stop paging its files",
+      ],
+      [
+        "a head that keeps moving",
+        [
+          { head: HEAD, paths: [], nextCursor: "2" },
+          { head: NEWER_HEAD, paths: [], nextCursor: "2" },
+          { head: HEAD, paths: [], nextCursor: "2" },
+          { head: NEWER_HEAD, paths: [], nextCursor: "2" },
+          { head: HEAD, paths: [], nextCursor: "2" },
+          { head: NEWER_HEAD, paths: [] },
+        ],
+        "moved to a new commit while its files were read, 3 times",
+      ],
+    ];
+    for (const [label, pages, reason] of cases) {
+      const { run, fetch, io } = createEntityCli(pages);
+      expect(await run("--path", "src/cart.ts", "--lines", "11"), label).toBe(2);
+      expect(readCreated(fetch.calls), label).toBeUndefined();
+      expect(io.stderr.join("\n"), label).toContain(reason);
+    }
   });
 });

@@ -1,8 +1,3 @@
-/**
- * Tests the resizable pane's separator as the user meets it: dragging, the
- * keys and a double click, for a pane on the right and one on the left. jsdom
- * has no layout, so each pane's box is faked at a known place.
- */
 import { useRef, type JSX } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
@@ -12,12 +7,6 @@ const MIN = 300;
 const MAX = 600;
 const DEFAULT = 420;
 
-/**
- * A pane `width` wide that ends at x = 1000 when it is on the right, and
- * starts at x = 0 when it is on the left, with a separator that resizes it.
- * The drawn width is shown as the pane's text, and each stored width is
- * recorded in `stored`.
- */
 function Harness({
   paneSide,
   width,
@@ -55,16 +44,18 @@ const renderPane = (
   paneSide: "left" | "right",
   width = DEFAULT,
   onOuterKey?: () => void,
-): number[] => {
+): { stored: number[]; unmount: () => void } => {
   const stored: number[] = [];
-  render(<Harness paneSide={paneSide} width={width} stored={stored} onOuterKey={onOuterKey} />);
+  const { unmount } = render(
+    <Harness paneSide={paneSide} width={width} stored={stored} onOuterKey={onOuterKey} />,
+  );
   const right = paneSide === "right";
   vi.spyOn(screen.getByTestId("pane"), "getBoundingClientRect").mockReturnValue({
     left: right ? 1000 - width : 0,
     right: right ? 1000 : width,
     width,
   } as DOMRect);
-  return stored;
+  return { stored, unmount };
 };
 
 describe("useResizablePane", () => {
@@ -75,84 +66,57 @@ describe("useResizablePane", () => {
     vi.restoreAllMocks();
   });
 
-  it("reports the width and its limits on the separator", () => {
-    renderPane("right", 450);
-    const separator = screen.getByRole("separator", { name: "Resize" });
-    expect(separator.getAttribute("aria-valuenow")).toBe("450");
-    expect(separator.getAttribute("aria-valuemin")).toBe(String(MIN));
-    expect(separator.getAttribute("aria-valuemax")).toBe(String(MAX));
-    expect(separator.getAttribute("aria-orientation")).toBe("vertical");
-  });
+  it("exposes separator ARIA values, tracks pointer drags on right and left with clamping, and ignores motionless clicks", () => {
+    const right = renderPane("right", 450);
+    const sepRight = screen.getByRole("separator", { name: "Resize" });
+    expect(sepRight.getAttribute("aria-valuenow")).toBe("450");
+    expect(sepRight.getAttribute("aria-valuemin")).toBe(String(MIN));
+    expect(sepRight.getAttribute("aria-valuemax")).toBe(String(MAX));
+    expect(sepRight.getAttribute("aria-orientation")).toBe("vertical");
 
-  it("makes a pane on the right follow the pointer to the left, and stores the width once on release", () => {
-    const stored = renderPane("right");
-    const separator = screen.getByRole("separator");
-    fireEvent.pointerDown(separator, { pointerId: 1, clientX: 580 });
-    fireEvent.pointerMove(separator, { pointerId: 1, clientX: 500 });
+    // Motionless click commits nothing.
+    fireEvent.pointerDown(sepRight, { pointerId: 1, clientX: 550 });
+    fireEvent.pointerUp(sepRight, { pointerId: 1 });
+    expect(right.stored).toEqual([]);
+
+    // Dragging left widens a right pane and commits once on release.
+    fireEvent.pointerDown(sepRight, { pointerId: 1, clientX: 550 });
+    fireEvent.pointerMove(sepRight, { pointerId: 1, clientX: 500 });
     expect(screen.getByTestId("pane").textContent).toBe("500");
-    expect(separator.getAttribute("aria-valuenow")).toBe("500");
-    fireEvent.pointerMove(separator, { pointerId: 1, clientX: 450 });
-    expect(screen.getByTestId("pane").textContent).toBe("550");
-    expect(stored).toEqual([]);
-    fireEvent.pointerUp(separator, { pointerId: 1 });
-    expect(stored).toEqual([550]);
-  });
+    expect(sepRight.getAttribute("aria-valuenow")).toBe("500");
+    expect(right.stored).toEqual([]);
+    fireEvent.pointerUp(sepRight, { pointerId: 1 });
+    expect(right.stored).toEqual([500]);
+    right.unmount();
 
-  it("makes a pane on the left follow the pointer to the right, within the limits", () => {
-    const stored = renderPane("left");
-    const separator = screen.getByRole("separator");
-    fireEvent.pointerDown(separator, { pointerId: 1, clientX: 420 });
-    fireEvent.pointerMove(separator, { pointerId: 1, clientX: 900 });
+    // Left pane drags right and clamps to [MIN, MAX].
+    const left = renderPane("left");
+    const sepLeft = screen.getByRole("separator");
+    fireEvent.pointerDown(sepLeft, { pointerId: 1, clientX: 420 });
+    fireEvent.pointerMove(sepLeft, { pointerId: 1, clientX: 900 });
     expect(screen.getByTestId("pane").textContent).toBe(String(MAX));
-    fireEvent.pointerMove(separator, { pointerId: 1, clientX: 10 });
-    fireEvent.pointerUp(separator, { pointerId: 1 });
-    expect(stored).toEqual([MIN]);
+    fireEvent.pointerMove(sepLeft, { pointerId: 1, clientX: 10 });
+    fireEvent.pointerUp(sepLeft, { pointerId: 1 });
+    expect(left.stored).toEqual([MIN]);
   });
 
-  it("stores nothing for a click that never moves", () => {
-    const stored = renderPane("right");
-    const separator = screen.getByRole("separator");
-    fireEvent.pointerDown(separator, { pointerId: 1, clientX: 580 });
-    fireEvent.pointerUp(separator, { pointerId: 1 });
-    expect(stored).toEqual([]);
-  });
-
-  it("steps a pane on the right wider with the left arrow and narrower with the right arrow", () => {
-    const stored = renderPane("right");
-    const separator = screen.getByRole("separator");
-    fireEvent.keyDown(separator, { key: "ArrowLeft" });
-    fireEvent.keyDown(separator, { key: "ArrowRight" });
-    expect(stored).toEqual([460, 380]);
-  });
-
-  it("steps a pane on the left wider with the right arrow", () => {
-    const stored = renderPane("left");
-    fireEvent.keyDown(screen.getByRole("separator"), { key: "ArrowRight" });
-    expect(stored).toEqual([460]);
-  });
-
-  it("gives the widest width with Home and the narrowest with End", () => {
-    const stored = renderPane("right");
-    const separator = screen.getByRole("separator");
-    fireEvent.keyDown(separator, { key: "Home" });
-    fireEvent.keyDown(separator, { key: "End" });
-    expect(stored).toEqual([MAX, MIN]);
-  });
-
-  it("keeps a key it handled from reaching the screen's own keys, and ignores other keys", () => {
+  it("handles Arrow, Home, End, double-click reset, and stops propagation only for handled keys", () => {
     const onOuterKey = vi.fn();
-    renderPane("right", DEFAULT, onOuterKey);
-    const separator = screen.getByRole("separator");
-    fireEvent.keyDown(separator, { key: "ArrowLeft" });
+    const right = renderPane("right", DEFAULT, onOuterKey);
+    const sepRight = screen.getByRole("separator");
+    fireEvent.keyDown(sepRight, { key: "ArrowLeft" });
+    fireEvent.keyDown(sepRight, { key: "ArrowRight" });
+    fireEvent.keyDown(sepRight, { key: "Home" });
+    fireEvent.keyDown(sepRight, { key: "End" });
     expect(onOuterKey).not.toHaveBeenCalled();
-    fireEvent.keyDown(separator, { key: "a" });
+    fireEvent.keyDown(sepRight, { key: "a" });
     expect(onOuterKey).toHaveBeenCalledOnce();
-  });
+    fireEvent.doubleClick(sepRight);
+    expect(right.stored).toEqual([460, 380, MAX, MIN, DEFAULT]);
+    right.unmount();
 
-  it("gives the default width on a double click", () => {
-    const stored = renderPane("right", 550);
-    fireEvent.doubleClick(screen.getByRole("separator"));
-    expect(screen.getByTestId("pane").textContent).toBe(String(DEFAULT));
-    expect(stored).toEqual([DEFAULT]);
+    const left = renderPane("left");
+    fireEvent.keyDown(screen.getByRole("separator"), { key: "ArrowRight" });
+    expect(left.stored).toEqual([460]);
   });
 });

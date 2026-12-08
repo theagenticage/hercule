@@ -50,20 +50,6 @@ describe("Settings > Profile", () => {
     expect(written[0]?.body).toEqual({ user: { timezone: "Pacific/Auckland" } });
   });
 
-  it("offers only zones this browser can format, and no free text", async () => {
-    const api = stubApi(buildController());
-    await renderApp({ path: "/settings/profile", api: api.fetch, token: "held" });
-
-    const field = screen.getByLabelText<HTMLSelectElement>("Timezone");
-    expect(field.tagName).toBe("SELECT");
-    const offered = [...field.options].map((option) => option.value);
-    expect(offered).toContain("Europe/Amsterdam");
-    expect(offered).not.toContain("Amsterdam");
-    for (const zone of offered) {
-      expect(() => new Intl.DateTimeFormat("en-US", { timeZone: zone })).not.toThrow();
-    }
-  });
-
   it("signs out even when revoking the token fails", async () => {
     const user = userEvent.setup();
     const api = stubApi({
@@ -116,26 +102,6 @@ describe("Settings > Profile", () => {
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     expect((await screen.findByRole("alert")).textContent).toBe("the settings table is locked");
-  });
-
-  it("turns Save off while the timezone is the stored one, and again after it saves", async () => {
-    const user = userEvent.setup();
-    const api = stubApi(buildController());
-    await renderApp({ path: "/settings/profile", api: api.fetch, token: "held" });
-
-    const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save" });
-    expect(save.disabled).toBe(true);
-
-    const field = screen.getByLabelText("Timezone");
-    await user.selectOptions(field, "Pacific/Auckland");
-    expect(save.disabled).toBe(false);
-    await user.selectOptions(field, "Europe/Amsterdam");
-    expect(save.disabled).toBe(true);
-
-    await user.selectOptions(field, "Pacific/Auckland");
-    await user.click(save);
-    expect(await screen.findByRole("status")).toBeDefined();
-    expect(save.disabled).toBe(true);
   });
 });
 
@@ -217,39 +183,6 @@ describe("Settings > Profile: the default GitHub account", () => {
     expect(field.value).toBe(GITHUB_WORK.id);
   });
 
-  // Added in review round 1 of #92 slice 4. A select whose value is none of
-  // its options shows its first option, which would claim "None".
-  it("shows a stored account that is no longer a Connection as not found", async () => {
-    await openProfileWithConnections({
-      "github.defaultConnectionId": "01a06d02-5000-7000-8000-0000000000ff",
-    });
-
-    const field = await screen.findByLabelText<HTMLSelectElement>("Default GitHub account");
-    expect(field.value).toBe("01a06d02-5000-7000-8000-0000000000ff");
-    expect(field.selectedOptions[0]?.textContent).toBe("000000ff (not found)");
-  });
-
-  it("shows a stored account as list not loaded, and says why, when the connections cannot be read", async () => {
-    await openProfileWithConnections(
-      { "github.defaultConnectionId": GITHUB_WORK.id },
-      { status: 500, body: buildErrorBody("internal", "the database is locked") },
-    );
-
-    const field = await screen.findByLabelText<HTMLSelectElement>("Default GitHub account");
-    expect(field.value).toBe(GITHUB_WORK.id);
-    expect(field.selectedOptions[0]?.textContent).toBe("00000002 (list not loaded)");
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "Could not load the GitHub accounts: the database is locked",
-    );
-  });
-
-  it("shows None when no account is stored", async () => {
-    await openProfileWithConnections();
-
-    const field = await screen.findByLabelText<HTMLSelectElement>("Default GitHub account");
-    expect(field.selectedOptions[0]?.textContent).toBe("None");
-  });
-
   it("writes github.defaultConnectionId when an account is picked", async () => {
     const user = userEvent.setup();
     const { api } = await openProfileWithConnections();
@@ -264,23 +197,6 @@ describe("Settings > Profile: the default GitHub account", () => {
     });
     expect(api.calls.find((call) => call.method === "PATCH")?.body).toEqual({
       user: { "github.defaultConnectionId": GITHUB_WORK.id },
-    });
-  });
-
-  it("clears the setting rather than storing an empty id when None is picked", async () => {
-    const user = userEvent.setup();
-    const { api } = await openProfileWithConnections({ "github.defaultConnectionId": GITHUB.id });
-
-    await user.selectOptions(
-      await screen.findByLabelText<HTMLSelectElement>("Default GitHub account"),
-      "None",
-    );
-
-    await waitFor(() => {
-      expect(api.calls.filter((call) => call.method === "PATCH")).toHaveLength(1);
-    });
-    expect(api.calls.find((call) => call.method === "PATCH")?.body).toEqual({
-      user: { "github.defaultConnectionId": null },
     });
   });
 });

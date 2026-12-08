@@ -132,7 +132,7 @@ const FAILURE = {
 } as const;
 
 describe("buildWorkCard", () => {
-  it("copies the place of the Task and leaves out every fact a Task without sessions or runs lacks", () => {
+  it("copies the place of the Task and leaves out projectId and facts when absent", () => {
     const card = buildWorkCard(TASK, NO_FACTS, NOT_BLOCKED);
 
     expect(card).toEqual({
@@ -152,76 +152,71 @@ describe("buildWorkCard", () => {
       blockedBy: [],
       blockedByCount: 0,
     });
-  });
-
-  it("leaves out the project of a Task that has none", () => {
     expect(
       buildWorkCard({ ...TASK, projectId: undefined }, NO_FACTS, NOT_BLOCKED),
     ).not.toHaveProperty("projectId");
   });
 
   describe("the open question", () => {
-    it.each([
-      [
-        "a question the Thread's own agent parked on",
-        buildSession({ openRequests: [askQuestion("q1", "Which refund window?")] }),
-        "Which refund window?",
-      ],
-      [
-        "a question a subagent inside the Thread asked",
-        buildSession({
-          openRequests: [askQuestion("q1", "Which refund window?", { subagentId: "explore-1" })],
-        }),
-        "Which refund window?",
-      ],
-      [
-        "an async question the agent does not wait on",
-        buildSession({
-          openRequests: [
-            {
-              ...askQuestion("q1", "Which refund window?"),
-              async: true,
-            } as unknown as SessionRequest,
-          ],
-        }),
-        "Which refund window?",
-      ],
-      [
-        "the question that follows an approval in the same Thread",
-        buildSession({
-          openRequests: [askApproval("a1"), askQuestion("q1", "Which refund window?")],
-        }),
-        "Which refund window?",
-      ],
-    ])("is set by %s", (_name, thread, text) => {
-      const card = buildWorkCard(TASK, { ...NO_FACTS, sessions: [thread] }, NOT_BLOCKED);
+    it("sets openQuestion from Thread questions, ignores approvals/non-Threads, picks oldest, and handles empty/long text", () => {
+      const positive = [
+        [
+          "a question the Thread's own agent parked on",
+          buildSession({ openRequests: [askQuestion("q1", "Which refund window?")] }),
+          "Which refund window?",
+        ],
+        [
+          "a question a subagent inside the Thread asked",
+          buildSession({
+            openRequests: [askQuestion("q1", "Which refund window?", { subagentId: "explore-1" })],
+          }),
+          "Which refund window?",
+        ],
+        [
+          "an async question the agent does not wait on",
+          buildSession({
+            openRequests: [
+              {
+                ...askQuestion("q1", "Which refund window?"),
+                async: true,
+              } as unknown as SessionRequest,
+            ],
+          }),
+          "Which refund window?",
+        ],
+        [
+          "the question that follows an approval in the same Thread",
+          buildSession({
+            openRequests: [askApproval("a1"), askQuestion("q1", "Which refund window?")],
+          }),
+          "Which refund window?",
+        ],
+      ] as const;
+      for (const [name, thread, text] of positive) {
+        const card = buildWorkCard(TASK, { ...NO_FACTS, sessions: [thread] }, NOT_BLOCKED);
+        expect(card.openQuestion, name).toEqual({ sessionId: thread.id, requestId: "q1", text });
+        expect(card.openSessionId, name).toBe(thread.id);
+      }
 
-      expect(card.openQuestion).toEqual({
-        sessionId: thread.id,
-        requestId: "q1",
-        text,
-      });
-      expect(card.openSessionId).toBe(thread.id);
-    });
+      const negative = [
+        ["an approval", buildSession({ openRequests: [askApproval("a1")] })],
+        [
+          "a question in a session of kind agent",
+          buildSession({ kind: "agent", openRequests: [askQuestion("q1", "Which?")] }),
+        ],
+        [
+          "a question in a session of kind run",
+          buildSession({ kind: "run", openRequests: [askQuestion("q1", "Which?")] }),
+        ],
+        ["a Thread with nothing open", buildSession()],
+      ] as const;
+      for (const [name, session] of negative) {
+        expect(
+          buildWorkCard(TASK, { ...NO_FACTS, sessions: [session] }, NOT_BLOCKED),
+          name,
+        ).not.toHaveProperty("openQuestion");
+      }
 
-    it.each([
-      ["an approval", buildSession({ openRequests: [askApproval("a1")] })],
-      [
-        "a question in a session of kind agent",
-        buildSession({ kind: "agent", openRequests: [askQuestion("q1", "Which?")] }),
-      ],
-      [
-        "a question in a session of kind run",
-        buildSession({ kind: "run", openRequests: [askQuestion("q1", "Which?")] }),
-      ],
-      ["a Thread with nothing open", buildSession()],
-    ])("is left unset by %s", (_name, session) => {
-      expect(
-        buildWorkCard(TASK, { ...NO_FACTS, sessions: [session] }, NOT_BLOCKED),
-      ).not.toHaveProperty("openQuestion");
-    });
-
-    it("picks the Thread opened first when several have a question, and its first question", () => {
       const first = buildSession({
         createdAt: "2026-10-20T09:00:00.000Z",
         openRequests: [askQuestion("q1", "First"), askQuestion("q2", "Second")],
@@ -230,112 +225,88 @@ describe("buildWorkCard", () => {
         createdAt: "2026-10-20T09:30:00.000Z",
         openRequests: [askQuestion("q3", "Third")],
       });
+      expect(
+        buildWorkCard(TASK, { ...NO_FACTS, sessions: [later, first] }, NOT_BLOCKED).openQuestion,
+      ).toMatchObject({ sessionId: first.id, requestId: "q1" });
 
-      const card = buildWorkCard(TASK, { ...NO_FACTS, sessions: [later, first] }, NOT_BLOCKED);
+      // Empty or whitespace-only questions stay on the card and decode cleanly.
+      for (const [name, text] of [
+        ["empty", ""],
+        ["only whitespace", "  \n "],
+      ] as const) {
+        const thread = buildSession({ openRequests: [askQuestion("q1", text)] });
+        const card = buildWorkCard(TASK, { ...NO_FACTS, sessions: [thread] }, NOT_BLOCKED);
+        expect(card.openQuestion, name).toEqual({ sessionId: thread.id, requestId: "q1", text });
+        expect(Schema.is(WorkCard)(card), name).toBe(true);
+      }
 
-      expect(card.openQuestion).toMatchObject({ sessionId: first.id, requestId: "q1" });
-    });
-
-    // The protocol lets an agent ask an empty question. One such Thread must not
-    // make the board unreadable for everyone, so the card keeps the question.
-    it.each([
-      ["empty", ""],
-      ["only whitespace", "  \n "],
-    ])("stays on the card, and decodes, when the question is %s", (_name, text) => {
-      const thread = buildSession({ openRequests: [askQuestion("q1", text)] });
-
-      const card = buildWorkCard(TASK, { ...NO_FACTS, sessions: [thread] }, NOT_BLOCKED);
-
-      expect(card.openQuestion).toEqual({ sessionId: thread.id, requestId: "q1", text });
-      expect(Schema.is(WorkCard)(card)).toBe(true);
-    });
-
-    it("cuts a long question to the bound, ellipsis included", () => {
-      const thread = buildSession({
+      const longThread = buildSession({
         openRequests: [askQuestion("q1", "Should the refund window be longer? ".repeat(30))],
       });
-
-      const text = buildWorkCard(TASK, { ...NO_FACTS, sessions: [thread] }, NOT_BLOCKED)
+      const longText = buildWorkCard(TASK, { ...NO_FACTS, sessions: [longThread] }, NOT_BLOCKED)
         .openQuestion!.text;
-
-      expect(text.length).toBeLessThanOrEqual(MAX_CARD_QUESTION);
-      expect(text.endsWith("…")).toBe(true);
+      expect(longText.length).toBeLessThanOrEqual(MAX_CARD_QUESTION);
+      expect(longText.endsWith("…")).toBe(true);
     });
 
-    it("keeps the Thread with the question as the session a click opens, though a newer Thread exists", () => {
+    it("chooses openSessionId: asking Thread > newest Thread > newest session of any kind > none", () => {
       const asking = buildSession({
         createdAt: "2026-10-20T09:00:00.000Z",
         openRequests: [askQuestion("q1", "Which?")],
       });
-      const newer = buildSession({ createdAt: "2026-10-20T11:00:00.000Z" });
+      const newerThread = buildSession({ createdAt: "2026-10-20T11:00:00.000Z" });
+      expect(
+        buildWorkCard(
+          TASK,
+          { ...NO_FACTS, sessions: [asking, newerThread], threadCount: 2 },
+          NOT_BLOCKED,
+        ).openSessionId,
+      ).toBe(asking.id);
 
-      const card = buildWorkCard(
+      const olderThread = buildSession({ createdAt: "2026-10-20T09:00:00.000Z" });
+      const newestThreadCard = buildWorkCard(
         TASK,
-        { ...NO_FACTS, sessions: [asking, newer], threadCount: 2 },
+        { ...NO_FACTS, sessions: [newerThread, olderThread], threadCount: 2 },
         NOT_BLOCKED,
       );
+      expect(newestThreadCard.openSessionId).toBe(newerThread.id);
+      expect(newestThreadCard.threadCount).toBe(2);
 
-      expect(card.openSessionId).toBe(asking.id);
-    });
+      const newerStep = buildSession({ kind: "run", createdAt: "2026-10-20T11:00:00.000Z" });
+      expect(
+        buildWorkCard(
+          TASK,
+          { ...NO_FACTS, sessions: [newerStep, olderThread], threadCount: 1 },
+          NOT_BLOCKED,
+        ).openSessionId,
+      ).toBe(olderThread.id);
 
-    it("opens the newest Thread when no Thread has a question", () => {
-      const older = buildSession({ createdAt: "2026-10-20T09:00:00.000Z" });
-      const newer = buildSession({ createdAt: "2026-10-20T11:00:00.000Z" });
-
-      const card = buildWorkCard(
-        TASK,
-        { ...NO_FACTS, sessions: [newer, older], threadCount: 2 },
-        NOT_BLOCKED,
-      );
-
-      expect(card.openSessionId).toBe(newer.id);
-      expect(card.threadCount).toBe(2);
-    });
-
-    it("opens the newest session of any kind when the Task has no Thread, and nothing when it has no session", () => {
-      const older = buildSession({
+      const olderRun = buildSession({
         kind: "run",
         status: "exited",
         createdAt: "2026-10-20T09:00:00.000Z",
       });
-      const newer = buildSession({
+      const newerAgent = buildSession({
         kind: "agent",
         status: "idle",
         createdAt: "2026-10-20T11:00:00.000Z",
       });
-
-      const card = buildWorkCard(TASK, { ...NO_FACTS, sessions: [newer, older] }, NOT_BLOCKED);
-
-      expect(card.openSessionId).toBe(newer.id);
+      expect(
+        buildWorkCard(TASK, { ...NO_FACTS, sessions: [newerAgent, olderRun] }, NOT_BLOCKED)
+          .openSessionId,
+      ).toBe(newerAgent.id);
       expect(buildWorkCard(TASK, NO_FACTS, NOT_BLOCKED)).not.toHaveProperty("openSessionId");
-    });
-
-    it("prefers a Thread to a newer session of another kind", () => {
-      const thread = buildSession({ createdAt: "2026-10-20T09:00:00.000Z" });
-      const step = buildSession({ kind: "run", createdAt: "2026-10-20T11:00:00.000Z" });
-
-      const card = buildWorkCard(
-        TASK,
-        { ...NO_FACTS, sessions: [step, thread], threadCount: 1 },
-        NOT_BLOCKED,
-      );
-
-      expect(card.openSessionId).toBe(thread.id);
     });
   });
 
   describe("the failure", () => {
-    it("shows the failed run with the workflow's name and the cause in words", () => {
-      const card = buildWorkCard(TASK, { ...NO_FACTS, failure: FAILURE }, NOT_BLOCKED);
-
-      expect(card.failure).toEqual({
+    it("formats failure cause, truncates long messages, coexists with questions/busy Threads, and omits when none", () => {
+      expect(buildWorkCard(TASK, { ...NO_FACTS, failure: FAILURE }, NOT_BLOCKED).failure).toEqual({
         runId: FAILURE.runId,
         workflowName: "Review pull request",
         cause: "permission denied on ops-db",
       });
-    });
 
-    it("explains a failure that recorded no message by its reason, and cuts a long message", () => {
       const withoutMessage = buildWorkCard(
         TASK,
         {
@@ -352,36 +323,24 @@ describe("buildWorkCard", () => {
         },
         NOT_BLOCKED,
       );
-
       expect(withoutMessage.failure?.cause).toBe("workspace failed");
       expect(longMessage.failure?.cause.length).toBeLessThanOrEqual(MAX_FAILURE_CAUSE);
       expect(Schema.is(WorkCard)(withoutMessage)).toBe(true);
       expect(Schema.is(WorkCard)(longMessage)).toBe(true);
-    });
 
-    it("shows beside an open question and a busy Thread, and hides neither of them", () => {
       const thread = buildSession({
         status: "busy",
         openRequests: [askQuestion("q1", "Which refund window?")],
       });
-
-      const card = buildWorkCard(
+      const combined = buildWorkCard(
         TASK,
-        {
-          ...NO_FACTS,
-          sessions: [thread],
-          threadCount: 1,
-          failure: FAILURE,
-        },
+        { ...NO_FACTS, sessions: [thread], threadCount: 1, failure: FAILURE },
         NOT_BLOCKED,
       );
+      expect(combined.failure).toMatchObject({ runId: FAILURE.runId });
+      expect(combined.openQuestion).toMatchObject({ sessionId: thread.id });
+      expect(combined.workingSessionId).toBe(thread.id);
 
-      expect(card.failure).toMatchObject({ runId: FAILURE.runId });
-      expect(card.openQuestion).toMatchObject({ sessionId: thread.id });
-      expect(card.workingSessionId).toBe(thread.id);
-    });
-
-    it("shows nothing for a Task whose runs finished, because only a stored failure shows", () => {
       expect(
         buildWorkCard(TASK, { ...NO_FACTS, lastRunEndedAt: RUN_ENDED }, NOT_BLOCKED),
       ).not.toHaveProperty("failure");
@@ -389,39 +348,34 @@ describe("buildWorkCard", () => {
   });
 
   describe("the working session", () => {
-    it.each(["queued", "starting", "busy"] as const)("is a session that is %s", (status) => {
-      const session = buildSession({ status });
+    it("tracks active statuses across all session kinds and carries workingMessage only while working", () => {
+      for (const status of ["queued", "starting", "busy"] as const) {
+        const session = buildSession({ status });
+        expect(
+          buildWorkCard(TASK, { ...NO_FACTS, sessions: [session] }, NOT_BLOCKED).workingSessionId,
+          status,
+        ).toBe(session.id);
+      }
+      for (const status of ["idle", "exited"] as const) {
+        const session = buildSession({ status });
+        expect(
+          buildWorkCard(TASK, { ...NO_FACTS, sessions: [session] }, NOT_BLOCKED),
+          status,
+        ).not.toHaveProperty("workingSessionId");
+      }
 
-      expect(
-        buildWorkCard(TASK, { ...NO_FACTS, sessions: [session] }, NOT_BLOCKED).workingSessionId,
-      ).toBe(session.id);
-    });
-
-    it.each(["idle", "exited"] as const)("is not a session that is %s", (status) => {
-      const session = buildSession({ status });
-
-      expect(
-        buildWorkCard(TASK, { ...NO_FACTS, sessions: [session] }, NOT_BLOCKED),
-      ).not.toHaveProperty("workingSessionId");
-    });
-
-    it("counts a session of any kind, so a run step draws the same head as a Thread", () => {
       const step = buildSession({ kind: "run", status: "busy" });
       const agent = buildSession({ kind: "agent", status: "starting" });
-
       expect(
         buildWorkCard(TASK, { ...NO_FACTS, sessions: [step] }, NOT_BLOCKED).workingSessionId,
       ).toBe(step.id);
       expect(
         buildWorkCard(TASK, { ...NO_FACTS, sessions: [agent] }, NOT_BLOCKED).workingSessionId,
       ).toBe(agent.id);
-    });
 
-    it("carries what the working session said last, and nothing once the work stops", () => {
       const said = { latestMessage: "Tests pass; now wiring the CLI row." };
       const working = buildSession({ status: "busy", ...said });
       const stopped = buildSession({ status: "idle", ...said });
-
       expect(
         buildWorkCard(TASK, { ...NO_FACTS, sessions: [working] }, NOT_BLOCKED).workingMessage,
       ).toBe(said.latestMessage);
@@ -431,41 +385,36 @@ describe("buildWorkCard", () => {
     });
   });
 
-  describe("the outside things", () => {
-    it("copies the marks and the context refs, and cuts them to what a card holds", () => {
+  describe("outside things and last activity", () => {
+    it("caps entityMarks and contextRefs, and computes lastActivityAt from creation, turn, and run", () => {
       const marks = ["a", "b", "c", "d"].map((kind) => ({ plugin: "acme", kind: `acme/${kind}` }));
       const refs = Array.from(
         { length: MAX_CARD_CONTEXTS + 1 },
         (_, n) => `acme:thing:${String(n)}`,
       );
-
       const card = buildWorkCard(
         TASK,
         { ...NO_FACTS, entityMarks: marks, contextRefs: refs },
         NOT_BLOCKED,
       );
-
       expect(card.entityMarks).toEqual(marks.slice(0, MAX_ENTITY_MARKS));
       expect(card.contextRefs).toEqual(refs.slice(0, MAX_CARD_CONTEXTS));
       expect(Schema.is(WorkCard)(card)).toBe(true);
-    });
-  });
 
-  describe("the last activity", () => {
-    it.each([
-      ["the creation of a Task with no turn and no run", undefined, undefined, AT],
-      ["the end of the last turn", TURN_ENDED, undefined, TURN_ENDED],
-      ["the end of the last run", undefined, RUN_ENDED, RUN_ENDED],
-      ["the later of the two, when a turn ended last", RUN_ENDED, TURN_ENDED, RUN_ENDED],
-      ["the later of the two, when a run ended last", TURN_ENDED, RUN_ENDED, RUN_ENDED],
-    ])("is %s", (_name, lastTurnEndedAt, lastRunEndedAt, expected) => {
-      const card = buildWorkCard(
-        TASK,
-        { ...NO_FACTS, lastTurnEndedAt, lastRunEndedAt },
-        NOT_BLOCKED,
-      );
-
-      expect(card.lastActivityAt).toBe(expected);
+      const activityCases = [
+        ["creation when no turn and no run", undefined, undefined, AT],
+        ["end of last turn", TURN_ENDED, undefined, TURN_ENDED],
+        ["end of last run", undefined, RUN_ENDED, RUN_ENDED],
+        ["later of two (turn last)", RUN_ENDED, TURN_ENDED, RUN_ENDED],
+        ["later of two (run last)", TURN_ENDED, RUN_ENDED, RUN_ENDED],
+      ] as const;
+      for (const [name, lastTurnEndedAt, lastRunEndedAt, expected] of activityCases) {
+        expect(
+          buildWorkCard(TASK, { ...NO_FACTS, lastTurnEndedAt, lastRunEndedAt }, NOT_BLOCKED)
+            .lastActivityAt,
+          name,
+        ).toBe(expected);
+      }
     });
   });
 });
@@ -533,7 +482,7 @@ describe("who may read the board", () => {
     return { result, asked };
   };
 
-  it("lets the user read it, and a session that holds the task, session and run read grants", async () => {
+  it("lets the user and a session with all three grants read it, and refuses a session lacking any grant before reading", async () => {
     for (const actor of [USER, buildSessionActor(["task.read", "session.read", "run.read"])]) {
       const { result, asked } = readBoardAs(actor);
       const exit = await result;
@@ -541,25 +490,21 @@ describe("who may read the board", () => {
       expect(exit._tag).toBe("Success");
       expect(asked).toHaveLength(1);
     }
-  });
 
-  it.each([
-    ["task.read alone", ["task.read"], "session.read"],
-    ["task.read and run.read, without session.read", ["task.read", "run.read"], "session.read"],
-    ["task.read and session.read, without run.read", ["task.read", "session.read"], "run.read"],
-    ["session.read and run.read, without task.read", ["session.read", "run.read"], "task.read"],
-  ] as const)(
-    "refuses a session that holds %s, names the grant it lacks, and reads nothing",
-    async (_name, grants, missing) => {
+    const missingCases = [
+      ["task.read alone", ["task.read"], "session.read"],
+      ["task.read and run.read, without session.read", ["task.read", "run.read"], "session.read"],
+      ["task.read and session.read, without run.read", ["task.read", "session.read"], "run.read"],
+      ["session.read and run.read, without task.read", ["session.read", "run.read"], "task.read"],
+    ] as const;
+    for (const [name, grants, missing] of missingCases) {
       const { result, asked } = readBoardAs(buildSessionActor(grants));
-
       const exit = await result;
-
-      expect(JSON.stringify(exit)).toContain(`"grant":"${missing}"`);
-      expect(JSON.stringify(exit)).toContain("forbidden");
-      expect(asked).toEqual([]);
-    },
-  );
+      expect(JSON.stringify(exit), name).toContain(`"grant":"${missing}"`);
+      expect(JSON.stringify(exit), name).toContain("forbidden");
+      expect(asked, name).toEqual([]);
+    }
+  });
 });
 
 /** Writes `count` Tasks, each with a busy Thread that has a question, a tenth of them failed. */
@@ -662,31 +607,25 @@ const countStatements = (count: number) =>
   );
 
 describe("the cost of the board read", () => {
-  it("sends the same number of statements for 10 cards and for 300, and reads no transcript", async () => {
+  it("sends the same number of statements for 10, 300, 400, 600, and 1,200 Tasks, and reads no transcript", async () => {
     const small = await countStatements(10);
-    const large = await countStatements(300);
+    const medium = await countStatements(300);
 
     expect(small.board.cards).toHaveLength(10);
-    expect(large.board.cards).toHaveLength(300);
+    expect(medium.board.cards).toHaveLength(300);
     expect(small.board.cards.filter((card) => card.failure !== undefined)).toHaveLength(1);
-    expect(large.board.cards.filter((card) => card.failure !== undefined)).toHaveLength(30);
+    expect(medium.board.cards.filter((card) => card.failure !== undefined)).toHaveLength(30);
     expect(small.board.cards.every((card) => card.openQuestion !== undefined)).toBe(true);
-    expect(large.statements).toHaveLength(small.statements.length);
-    expect(large.statements.some((text) => text.includes("session_stream"))).toBe(false);
-  });
+    expect(medium.statements).toHaveLength(small.statements.length);
+    expect(medium.statements.some((text) => text.includes("session_stream"))).toBe(false);
 
-  it.each([400, 600, 1200])(
-    "sends the same number of statements for %i Tasks as for 10, however many cards fit",
-    async (count) => {
-      const small = await countStatements(10);
+    for (const count of [400, 600, 1200]) {
       const large = await countStatements(count);
-
       // 1,200 Tasks are more than the board shows: it cuts at MAX_BOARD_CARDS.
-      expect(large.board.cards).toHaveLength(Math.min(count, MAX_BOARD_CARDS));
-      expect(large.statements).toHaveLength(small.statements.length);
-    },
-    30_000,
-  );
+      expect(large.board.cards, `count=${count}`).toHaveLength(Math.min(count, MAX_BOARD_CARDS));
+      expect(large.statements, `count=${count}`).toHaveLength(small.statements.length);
+    }
+  }, 60_000);
 });
 
 const PLUGIN = "acme-tracker";
@@ -944,44 +883,47 @@ describe("the context of the board", () => {
       tasks: [[ticketRef("one")]],
     };
 
-    it("is complete while a Connection reads the place", async () => {
-      expect((await readLinkedBoard(board)).contextComplete).toBe(true);
-    });
-
     /** Runs a change to the rows, in a transaction as a writer does. */
     const writeRows = (
       change: (sql: SqlClient.SqlClient) => Effect.Effect<unknown, unknown>,
     ): Effect.Effect<unknown, unknown, SqlClient.SqlClient> =>
       Effect.flatMap(SqlClient.SqlClient, (sql) => withTransaction(sql, change(sql)));
 
-    it.each([
-      [
-        "its only Connection is disabled",
-        writeRows((sql) => sql`UPDATE connections SET status = 'disabled'`),
-      ],
-      ["its plugin stopped", Effect.flatMap(Plugins, (plugins) => plugins.disable(PLUGIN))],
-      [
-        "every Connection that reads it is backing off",
-        writeRows(
-          (sql) =>
-            sql`UPDATE external_entity_observations SET next_attempt_at = '2999-01-01T00:00:00.000Z'
-                WHERE ref = ${PROJECT_A}`,
-        ),
-      ],
-      [
-        "no Connection can read it any more",
-        writeRows(
-          (sql) =>
-            sql`UPDATE external_entity_observations SET access = 'inaccessible'
-                WHERE ref = ${PROJECT_A}`,
-        ),
-      ],
-    ] as const)("is incomplete when %s", async (_name, change) => {
-      const read = await readLinkedBoard(board, change);
+    it("is complete while readable, and incomplete (keeping the place) when Connection is disabled, plugin stopped, backing off, or inaccessible", async () => {
+      expect((await readLinkedBoard(board)).contextComplete).toBe(true);
 
-      expect(read.contextComplete).toBe(false);
-      // The last-known place stays on the board.
-      expect(read.places.map((place) => place.ref)).toContain(PROJECT_A);
+      const cases = [
+        [
+          "its only Connection is disabled",
+          writeRows((sql) => sql`UPDATE connections SET status = 'disabled'`),
+        ],
+        ["its plugin stopped", Effect.flatMap(Plugins, (plugins) => plugins.disable(PLUGIN))],
+        [
+          "every Connection that reads it is backing off",
+          writeRows(
+            (sql) =>
+              sql`UPDATE external_entity_observations SET next_attempt_at = '2999-01-01T00:00:00.000Z'
+                  WHERE ref = ${PROJECT_A}`,
+          ),
+        ],
+        [
+          "no Connection can read it any more",
+          writeRows(
+            (sql) =>
+              sql`UPDATE external_entity_observations SET access = 'inaccessible'
+                  WHERE ref = ${PROJECT_A}`,
+          ),
+        ],
+      ] as const;
+
+      for (const [name, change] of cases) {
+        const read = await readLinkedBoard(board, change);
+        expect(read.contextComplete, name).toBe(false);
+        expect(
+          read.places.map((place) => place.ref),
+          name,
+        ).toContain(PROJECT_A);
+      }
     });
   });
 
@@ -1139,18 +1081,14 @@ describe("the size of the board", () => {
       }).pipe(Effect.provideService(CurrentActor, USER), Effect.provide(boardLayer())),
     );
 
-  it("returns every card and says nothing was left out when the board holds exactly the most it returns", async () => {
-    const board = await readBoardWithTasks(MAX_BOARD_CARDS);
+  it("sets truncated false at MAX_BOARD_CARDS and true above it", async () => {
+    const exact = await readBoardWithTasks(MAX_BOARD_CARDS);
+    expect(exact.cards).toHaveLength(MAX_BOARD_CARDS);
+    expect(exact.truncated).toBe(false);
 
-    expect(board.cards).toHaveLength(MAX_BOARD_CARDS);
-    expect(board.truncated).toBe(false);
-  });
-
-  it("returns the most it can and says Tasks were left out when the board holds more", async () => {
-    const board = await readBoardWithTasks(MAX_BOARD_CARDS + 1);
-
-    expect(board.cards).toHaveLength(MAX_BOARD_CARDS);
-    expect(board.truncated).toBe(true);
+    const over = await readBoardWithTasks(MAX_BOARD_CARDS + 1);
+    expect(over.cards).toHaveLength(MAX_BOARD_CARDS);
+    expect(over.truncated).toBe(true);
   });
 });
 
@@ -1276,35 +1214,38 @@ describe("the summary on a card", () => {
       }),
     );
 
-  it.each([
-    ["no row", () => Effect.void, undefined],
-    ["a row that was only marked dirty", markDirty, undefined],
-    [
-      "a written summary",
-      (taskId: string) => Effect.andThen(markDirty(taskId), write(taskId)),
-      { ...SUMMARY, generatedAt: WRITTEN_AT, stale: false },
-    ],
-    [
-      "a written summary and a change since",
-      (taskId: string) =>
-        Effect.andThen(Effect.andThen(markDirty(taskId), write(taskId)), markDirty(taskId)),
-      { ...SUMMARY, generatedAt: WRITTEN_AT, stale: true },
-    ],
-    [
-      "a written summary and a failed attempt since",
-      (taskId: string) =>
-        Effect.andThen(
+  it("shows summary and staleness for every summary row state without disturbing other card facts", async () => {
+    const cases = [
+      ["no row", () => Effect.void, undefined],
+      ["a row that was only marked dirty", markDirty, undefined],
+      [
+        "a written summary",
+        (taskId: string) => Effect.andThen(markDirty(taskId), write(taskId)),
+        { ...SUMMARY, generatedAt: WRITTEN_AT, stale: false },
+      ],
+      [
+        "a written summary and a change since",
+        (taskId: string) =>
           Effect.andThen(Effect.andThen(markDirty(taskId), write(taskId)), markDirty(taskId)),
-          fail(taskId),
-        ),
-      { ...SUMMARY, generatedAt: WRITTEN_AT, stale: true },
-    ],
-  ])("shows, for %s, the summary %j", async (_name, arrange, expected) => {
-    const card = await readCardAfter(arrange);
+        { ...SUMMARY, generatedAt: WRITTEN_AT, stale: true },
+      ],
+      [
+        "a written summary and a failed attempt since",
+        (taskId: string) =>
+          Effect.andThen(
+            Effect.andThen(Effect.andThen(markDirty(taskId), write(taskId)), markDirty(taskId)),
+            fail(taskId),
+          ),
+        { ...SUMMARY, generatedAt: WRITTEN_AT, stale: true },
+      ],
+    ] as const;
 
-    expect(card.summary).toEqual(expected);
-    // A summary is a description: the facts a card shows from real rows are unchanged.
-    expect(card).not.toHaveProperty("openQuestion");
-    expect(card).not.toHaveProperty("failure");
+    for (const [name, arrange, expected] of cases) {
+      const card = await readCardAfter(arrange);
+      expect(card.summary, name).toEqual(expected);
+      // A summary is a description: the facts a card shows from real rows are unchanged.
+      expect(card, name).not.toHaveProperty("openQuestion");
+      expect(card, name).not.toHaveProperty("failure");
+    }
   });
 });

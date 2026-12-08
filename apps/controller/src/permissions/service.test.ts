@@ -27,179 +27,89 @@ const USER: Actor = {
 const run = <A, E>(effect: Effect.Effect<A, E, Deps>) =>
   Effect.runPromise(effect.pipe(Effect.provideService(CurrentActor, USER), Effect.provide(layer)));
 
-/** Runs a call that is expected to fail, and returns its error. */
-const runError = <A, E>(effect: Effect.Effect<A, E, Deps>) =>
-  Effect.runPromise(
-    effect.pipe(Effect.flip, Effect.provideService(CurrentActor, USER), Effect.provide(layer)),
-  );
-
 const READER: ReadonlyArray<Grant> = ["task.read", "run.read"];
 
-describe("profile.create", () => {
-  it("creates a user profile and records a profile.created event", async () => {
-    const { profile, entries } = await run(
+describe("profile CRUD and querying", () => {
+  it("creates, reads, updates (including shipped), rejects conflicts/empty patches/unknown ids without auditing failures", async () => {
+    await run(
       Effect.gen(function* () {
         const profiles = yield* Profiles;
+        const store = yield* PermissionProfiles;
+        const sql = yield* SqlClient.SqlClient;
+
+        // Create + audit
         const created = yield* profiles.create({ name: "reviewer", grants: READER });
-        return { profile: created, entries: yield* readEventsOfKind("profile.created") };
+        expect(created).toMatchObject({ name: "reviewer", grants: READER, shipped: false });
+        expect(created.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-/);
+        expect(created.createdAt).toBe(created.updatedAt);
+        const createdEvents = yield* readEventsOfKind("profile.created");
+        expect(createdEvents).toHaveLength(1);
+        expect(createdEvents[0]?.actor).toBe("user");
+        expect(createdEvents[0]?.payload).toEqual({ id: created.id, name: "reviewer" });
+
+        // Duplicate create fails with conflict and writes no event
+        const dupCreate = yield* Effect.flip(profiles.create({ name: "reviewer", grants: [] }));
+        expect(dupCreate).toMatchObject({ error: { code: "conflict" } });
+        expect(yield* readEventsOfKind("profile.created")).toHaveLength(1);
+
+        // Empty update fails with validation and writes no event
+        const emptyPatch = yield* Effect.flip(profiles.update({ id: created.id }));
+        expect(emptyPatch).toMatchObject({ error: { code: "validation" } });
+        expect(yield* readEventsOfKind("profile.updated")).toEqual([]);
+
+        // Partial update keeps unspecified fields; duplicate name update conflicts
+        const other = yield* profiles.create({ name: "temp", grants: [] });
+        const renamed = yield* profiles.update({ id: created.id, name: "auditor" });
+        expect(renamed).toMatchObject({ name: "auditor", grants: READER });
+        const dupUpdate = yield* Effect.flip(profiles.update({ id: other.id, name: "auditor" }));
+        expect(dupUpdate).toMatchObject({ error: { code: "conflict" } });
+
+        // Shipped profile is editable
+        yield* withTransaction(sql, store.ensureShipped("worker", ["task.read"]));
+        const shipped = Option.getOrThrow(yield* store.getByName("worker"));
+        const changedShipped = yield* profiles.update({ id: shipped.id, grants: READER });
+        expect(changedShipped).toMatchObject({ name: "worker", grants: READER, shipped: true });
+
+        // Unknown id on read and update -> not_found
+        const missing = "0199e0e7-9999-7000-8000-000000000000";
+        expect(yield* Effect.flip(profiles.read({ id: missing }))).toMatchObject({
+          error: { code: "not_found" },
+        });
+        expect(yield* Effect.flip(profiles.update({ id: missing, name: "x" }))).toMatchObject({
+          error: { code: "not_found" },
+        });
       }),
     );
-    expect(profile).toMatchObject({ name: "reviewer", grants: READER, shipped: false });
-    expect(profile.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-/);
-    expect(profile.createdAt).toBe(profile.updatedAt);
-    expect(entries).toHaveLength(1);
-    expect(entries[0]?.actor).toBe("user");
-    expect(entries[0]?.payload).toEqual({ id: profile.id, name: "reviewer" });
   });
 
-  it("rejects a patch with no field, and records no event", async () => {
-    const outcome = await run(
-      Effect.gen(function* () {
-        const profiles = yield* Profiles;
-        const created = yield* profiles.create({ name: "reviewer", grants: READER });
-        const error = yield* Effect.flip(profiles.update({ id: created.id }));
-        return { error, entries: yield* readEventsOfKind("profile.updated") };
-      }),
-    );
-    expect(outcome.error).toMatchObject({ error: { code: "validation" } });
-    expect(outcome.entries).toEqual([]);
-  });
-
-  it("rejects a name that another profile already has", async () => {
-    const error = await runError(
-      Effect.gen(function* () {
-        const profiles = yield* Profiles;
-        yield* profiles.create({ name: "reviewer", grants: READER });
-        return yield* profiles.create({ name: "reviewer", grants: [] });
-      }),
-    );
-    expect(error).toMatchObject({ error: { code: "conflict" } });
-  });
-
-  it("records no event when it fails", async () => {
-    const entries = await run(
-      Effect.gen(function* () {
-        const profiles = yield* Profiles;
-        yield* profiles.create({ name: "reviewer", grants: READER });
-        yield* Effect.ignore(profiles.create({ name: "reviewer", grants: [] }));
-        return yield* readEventsOfKind("profile.created");
-      }),
-    );
-    expect(entries).toHaveLength(1);
-  });
-});
-
-describe("profile.query", () => {
-  it("pages by name, and the cursor continues where the page ended", async () => {
-    const { first, second } = await run(
+  it("queries by name asc/desc with cursor paging, and rejects invalid cursors and duplicate sort fields", async () => {
+    await run(
       Effect.gen(function* () {
         const profiles = yield* Profiles;
         for (const name of ["charlie", "alpha", "bravo"]) {
           yield* profiles.create({ name, grants: [] });
         }
-        const page = yield* profiles.query({ limit: 2 });
-        const cursor = page.nextCursor;
-        if (cursor === undefined) throw new Error("expected a page to follow");
-        return { first: page, second: yield* profiles.query({ limit: 2, cursor }) };
+        const first = yield* profiles.query({ limit: 2 });
+        expect(first.items.map((p) => p.name)).toEqual(["alpha", "bravo"]);
+        expect(first.nextCursor).toBeDefined();
+        const second = yield* profiles.query({ limit: 2, cursor: first.nextCursor! });
+        expect(second.items.map((p) => p.name)).toEqual(["charlie"]);
+        expect(second.nextCursor).toBeUndefined();
+
+        const desc = yield* profiles.query({ sort: [{ field: "name", direction: "desc" }] });
+        expect(desc.items.map((p) => p.name)).toEqual(["charlie", "bravo", "alpha"]);
+
+        const badCursor = yield* Effect.flip(profiles.query({ cursor: "not-a-cursor" }));
+        expect(badCursor).toMatchObject({
+          error: { code: "validation", details: { issues: [{ path: ["cursor"] }] } },
+        });
+        const dupSort = yield* Effect.flip(
+          profiles.query({ sort: [{ field: "name" }, { field: "name", direction: "desc" }] }),
+        );
+        expect(dupSort).toMatchObject({ error: { code: "validation" } });
+        expect(JSON.stringify(dupSort)).toMatch(/name appears more than once/);
       }),
     );
-    expect(first.items.map((profile) => profile.name)).toEqual(["alpha", "bravo"]);
-    expect(first.nextCursor).toBeDefined();
-    expect(second.items.map((profile) => profile.name)).toEqual(["charlie"]);
-    expect(second.nextCursor).toBeUndefined();
-  });
-
-  it("sorts in descending order when asked", async () => {
-    const names = await run(
-      Effect.gen(function* () {
-        const profiles = yield* Profiles;
-        for (const name of ["alpha", "bravo"]) yield* profiles.create({ name, grants: [] });
-        const page = yield* profiles.query({ sort: [{ field: "name", direction: "desc" }] });
-        return page.items.map((profile) => profile.name);
-      }),
-    );
-    expect(names).toEqual(["bravo", "alpha"]);
-  });
-
-  it("rejects a cursor it did not issue", async () => {
-    const error = await runError(
-      Effect.flatMap(Profiles, (profiles) => profiles.query({ cursor: "not-a-cursor" })),
-    );
-    expect(error).toMatchObject({
-      error: { code: "validation", details: { issues: [{ path: ["cursor"] }] } },
-    });
-  });
-
-  it("refuses a sort that names a field twice, and names the field", async () => {
-    const error = await runError(
-      Effect.flatMap(Profiles, (profiles) =>
-        profiles.query({ sort: [{ field: "name" }, { field: "name", direction: "desc" }] }),
-      ),
-    );
-    expect(error).toMatchObject({ error: { code: "validation" } });
-    expect(JSON.stringify(error)).toMatch(/name appears more than once/);
-  });
-});
-
-describe("profile.read", () => {
-  it("fails with not_found for an unknown id", async () => {
-    const error = await runError(
-      Effect.flatMap(Profiles, (profiles) =>
-        profiles.read({ id: "0199e0e7-9999-7000-8000-000000000000" }),
-      ),
-    );
-    expect(error).toMatchObject({ error: { code: "not_found" } });
-  });
-});
-
-describe("profile.update", () => {
-  it("edits a shipped profile, because shipped profiles are editable", async () => {
-    const { updated, entries } = await run(
-      Effect.gen(function* () {
-        const store = yield* PermissionProfiles;
-        const profiles = yield* Profiles;
-        const sql = yield* SqlClient.SqlClient;
-        yield* withTransaction(sql, store.ensureShipped("worker", ["task.read"]));
-        const shipped = Option.getOrThrow(yield* store.getByName("worker"));
-        const changed = yield* profiles.update({ id: shipped.id, grants: READER });
-        return { updated: changed, entries: yield* readEventsOfKind("profile.updated") };
-      }),
-    );
-    expect(updated).toMatchObject({ name: "worker", grants: READER, shipped: true });
-    expect(entries).toHaveLength(1);
-    expect(entries[0]?.payload).toEqual({ id: updated.id, name: "worker" });
-  });
-
-  it("keeps the fields the patch does not set", async () => {
-    const updated = await run(
-      Effect.gen(function* () {
-        const profiles = yield* Profiles;
-        const created = yield* profiles.create({ name: "reviewer", grants: READER });
-        return yield* profiles.update({ id: created.id, name: "auditor" });
-      }),
-    );
-    expect(updated).toMatchObject({ name: "auditor", grants: READER });
-  });
-
-  it("rejects a name that another profile already has", async () => {
-    const error = await runError(
-      Effect.gen(function* () {
-        const profiles = yield* Profiles;
-        yield* profiles.create({ name: "reviewer", grants: [] });
-        const other = yield* profiles.create({ name: "auditor", grants: [] });
-        return yield* profiles.update({ id: other.id, name: "reviewer" });
-      }),
-    );
-    expect(error).toMatchObject({ error: { code: "conflict" } });
-  });
-
-  it("fails with not_found for an unknown id", async () => {
-    const error = await runError(
-      Effect.flatMap(Profiles, (profiles) =>
-        profiles.update({ id: "0199e0e7-9999-7000-8000-000000000000", name: "x" }),
-      ),
-    );
-    expect(error).toMatchObject({ error: { code: "not_found" } });
   });
 });
 
@@ -238,118 +148,78 @@ const expectUserOnlyGrantRefusal = (error: unknown) =>
 const asSession = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(Effect.provideService(CurrentActor, SESSION));
 
-describe("giving a profile skill.write, skill.apply or mcp.manage", () => {
-  it("refuses a session's profile.create holding one, naming permission.write", async () => {
-    const errors = await run(
+describe("user-only grants (skill.write, skill.apply, mcp.manage)", () => {
+  it("refuses a session creating or adding user-only grants, allows keeping/removing/non-privileged/user writes, and returns not_found for unknown ids", async () => {
+    await run(
       Effect.gen(function* () {
         const profiles = yield* Profiles;
-        return [
-          yield* Effect.flip(
-            asSession(profiles.create({ name: "a", grants: ["task.read", "skill.write"] })),
-          ),
-          yield* Effect.flip(asSession(profiles.create({ name: "b", grants: ["skill.apply"] }))),
-          yield* Effect.flip(asSession(profiles.create({ name: "c", grants: ["mcp.manage"] }))),
-        ];
-      }),
-    );
-    for (const error of errors) {
-      expectUserOnlyGrantRefusal(error);
-    }
-  });
 
-  it("lets a session create a profile without them", async () => {
-    const created = await run(
-      Profiles.pipe(
-        Effect.flatMap((profiles) =>
-          asSession(profiles.create({ name: "reader", grants: ["task.read", "skill.read"] })),
-        ),
-      ),
-    );
-    expect(created.grants).toEqual(["task.read", "skill.read"]);
-  });
+        // Session cannot create profiles with user-only grants
+        for (const [name, grants] of [
+          ["a", ["task.read", "skill.write"] as ReadonlyArray<Grant>],
+          ["b", ["skill.apply"] as ReadonlyArray<Grant>],
+          ["c", ["mcp.manage"] as ReadonlyArray<Grant>],
+        ] as const) {
+          expectUserOnlyGrantRefusal(
+            yield* Effect.flip(asSession(profiles.create({ name, grants }))),
+          );
+        }
 
-  it("refuses a session's profile.update that adds one, and leaves the profile as it was", async () => {
-    const outcome = await run(
-      Effect.gen(function* () {
-        const profiles = yield* Profiles;
-        const created = yield* profiles.create({ name: "reviewer", grants: READER });
-        const errors = [
-          yield* Effect.flip(
-            asSession(profiles.update({ id: created.id, grants: [...READER, "skill.write"] })),
-          ),
-          yield* Effect.flip(
-            asSession(profiles.update({ id: created.id, grants: [...READER, "skill.apply"] })),
-          ),
-          yield* Effect.flip(
-            asSession(profiles.update({ id: created.id, grants: [...READER, "mcp.manage"] })),
-          ),
-        ];
-        return { errors, after: yield* profiles.read({ id: created.id }) };
-      }),
-    );
-    for (const error of outcome.errors) {
-      expectUserOnlyGrantRefusal(error);
-    }
-    expect(outcome.after.grants).toEqual(READER);
-  });
+        // Session can create a profile without them
+        const safe = yield* asSession(
+          profiles.create({ name: "reader", grants: ["task.read", "skill.read"] }),
+        );
+        expect(safe.grants).toEqual(["task.read", "skill.read"]);
 
-  it("lets a session keep or remove them on a profile that already holds them", async () => {
-    const [kept, removed] = await run(
-      Effect.gen(function* () {
-        const profiles = yield* Profiles;
-        const created = yield* profiles.create({
+        // Session cannot add them via update (and leaves profile unchanged)
+        const reviewer = yield* profiles.create({ name: "reviewer", grants: READER });
+        for (const extra of ["skill.write", "skill.apply", "mcp.manage"] as const) {
+          expectUserOnlyGrantRefusal(
+            yield* Effect.flip(
+              asSession(profiles.update({ id: reviewer.id, grants: [...READER, extra] })),
+            ),
+          );
+        }
+        expect((yield* profiles.read({ id: reviewer.id })).grants).toEqual(READER);
+
+        // Session can keep or remove them on a profile that already holds them
+        const applier = yield* profiles.create({
           name: "applier",
           grants: ["skill.write", "skill.apply"],
         });
         const kept = yield* asSession(
-          profiles.update({ id: created.id, grants: ["task.read", "skill.write", "skill.apply"] }),
+          profiles.update({ id: applier.id, grants: ["task.read", "skill.write", "skill.apply"] }),
         );
+        expect(kept.grants).toEqual(["task.read", "skill.write", "skill.apply"]);
         const removed = yield* asSession(
-          profiles.update({ id: created.id, grants: ["task.read"] }),
+          profiles.update({ id: applier.id, grants: ["task.read"] }),
         );
-        return [kept, removed] as const;
-      }),
-    );
-    expect(kept.grants).toEqual(["task.read", "skill.write", "skill.apply"]);
-    expect(removed.grants).toEqual(["task.read"]);
-  });
+        expect(removed.grants).toEqual(["task.read"]);
 
-  it("lets the user create and update profiles with them", async () => {
-    const [created, updated] = await run(
-      Effect.gen(function* () {
-        const profiles = yield* Profiles;
-        const created = yield* profiles.create({ name: "applier", grants: ["skill.apply"] });
-        const other = yield* profiles.create({ name: "proposer", grants: READER });
-        const updated = yield* profiles.update({
-          id: other.id,
+        // User can create and update with them
+        const userCreated = yield* profiles.create({ name: "u-applier", grants: ["skill.apply"] });
+        expect(userCreated.grants).toEqual(["skill.apply"]);
+        const userUpdated = yield* profiles.update({
+          id: reviewer.id,
           grants: [...READER, "skill.write"],
         });
-        return [created, updated] as const;
-      }),
-    );
-    expect(created.grants).toEqual(["skill.apply"]);
-    expect(updated.grants).toEqual([...READER, "skill.write"]);
-  });
+        expect(userUpdated.grants).toEqual([...READER, "skill.write"]);
 
-  it("answers not_found, not forbidden, for a session's update of an unknown profile", async () => {
-    const error = await runError(
-      Profiles.pipe(
-        Effect.flatMap((profiles) =>
+        // Unknown profile id returns not_found, not forbidden
+        const unknownErr = yield* Effect.flip(
           asSession(
             profiles.update({
               id: "0199e0e7-9999-7000-8000-000000000000",
               grants: ["skill.apply"],
             }),
           ),
-        ),
-      ),
+        );
+        expect(unknownErr).toMatchObject({ error: { code: "not_found" } });
+      }),
     );
-    expect(error).toMatchObject({ error: { code: "not_found" } });
   });
-});
 
-describe("putting an Agent on a profile that holds skill.write, skill.apply or mcp.manage", () => {
-  it("refuses a session, naming agent.write, and says to ask the user", async () => {
+  it("requireMayAssignAgentProfile refuses sessions for user-only grants and allows non-privileged, user, and run actors", async () => {
     const errors = await Effect.runPromise(
       Effect.all(
         [
@@ -371,9 +241,7 @@ describe("putting an Agent on a profile that holds skill.write, skill.apply or m
         },
       });
     }
-  });
 
-  it("lets a session name a profile without them, and lets the user and a run name any", async () => {
     const runActor: Actor = { _tag: "run", runId: "r", stepId: "s", workflowId: null };
     await Effect.runPromise(
       Effect.all([

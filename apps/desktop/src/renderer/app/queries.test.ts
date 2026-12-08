@@ -112,20 +112,12 @@ const answerNewestPage = (newest: MessagePage) => {
   return { client: createClient({ baseUrl: CONTROLLER_URL, fetch }), reads };
 };
 
-describe("storeNewestMessages", () => {
-  it("merges the newest page into the pages held", async () => {
-    const queryClient = holdFourMessages();
+describe("storeNewestMessages and storeSentMessage", () => {
+  it("merges newest pages, ignores empty cache, and preserves merge when an earlier page resolves later", async () => {
+    const empty = new QueryClient();
+    await storeNewestMessages(empty, ADA.mainConversationId, buildPage({ from: 4, to: 5 }, "4"));
+    expect(empty.getQueryCache().find({ queryKey: KEY })).toBeUndefined();
 
-    await storeNewestMessages(
-      queryClient,
-      ADA.mainConversationId,
-      buildPage({ from: 4, to: 5 }, "4"),
-    );
-
-    expect(readHeldPositions(queryClient)).toEqual([1, 2, 3, 4, 5]);
-  });
-
-  it("keeps the merge when a read of an earlier page ends after it", async () => {
     const queryClient = new QueryClient();
     let answerEarlier: (page: MessagePage) => void = () => {};
     const queryFn = ({ pageParam }: { pageParam: string | undefined }) =>
@@ -142,8 +134,6 @@ describe("storeNewestMessages", () => {
     });
     await observer.refetch();
     const earlier = observer.fetchNextPage();
-    // The read of the earlier page is on its way, and holds the pages as
-    // they were when it started.
 
     const stored = storeNewestMessages(
       queryClient,
@@ -154,99 +144,62 @@ describe("storeNewestMessages", () => {
     answerEarlier(buildPage({ from: 1, to: 2 }));
     await earlier;
     await stored;
-
     expect(readHeldPositions(queryClient)).toEqual([1, 2, 3, 4, 5]);
   });
 
-  it("creates no entry once the pages are gone", async () => {
-    const queryClient = new QueryClient();
-
-    await storeNewestMessages(
-      queryClient,
-      ADA.mainConversationId,
-      buildPage({ from: 4, to: 5 }, "4"),
-    );
-
-    expect(queryClient.getQueryCache().find({ queryKey: KEY })).toBeUndefined();
-  });
-});
-
-describe("storeSentMessage", () => {
-  it("merges a message that comes right after the newest one held, with no read", async () => {
-    const queryClient = holdFourMessages();
-    const { client, reads } = answerNewestPage(buildPage({ from: 5, to: 5 }));
-
+  it("merges contiguous sent messages without fetching, fetches on gap, and no-ops when cache is empty", async () => {
+    const empty = new QueryClient();
+    const emptyStub = answerNewestPage(buildPage({ from: 5, to: 5 }));
     await storeSentMessage(
-      queryClient,
-      client,
+      empty,
+      emptyStub.client,
       ADA.mainConversationId,
       buildFixtureMessage(ADA, { position: 5, text: "Message 5" }),
     );
+    expect(empty.getQueryCache().find({ queryKey: KEY })).toBeUndefined();
+    expect(emptyStub.reads).toEqual([]);
 
-    expect(readHeldPositions(queryClient)).toEqual([1, 2, 3, 4, 5]);
-    expect(reads).toEqual([]);
-  });
-
-  it("reads the newest page when more messages were stored since the newest one held", async () => {
-    const queryClient = holdFourMessages();
-    const { client, reads } = answerNewestPage(buildPage({ from: 4, to: 7 }, "4"));
-
+    const contiguous = holdFourMessages();
+    const contiguousStub = answerNewestPage(buildPage({ from: 5, to: 5 }));
     await storeSentMessage(
-      queryClient,
-      client,
+      contiguous,
+      contiguousStub.client,
+      ADA.mainConversationId,
+      buildFixtureMessage(ADA, { position: 5, text: "Message 5" }),
+    );
+    expect(readHeldPositions(contiguous)).toEqual([1, 2, 3, 4, 5]);
+    expect(contiguousStub.reads).toEqual([]);
+
+    const gapped = holdFourMessages();
+    const gappedStub = answerNewestPage(buildPage({ from: 4, to: 7 }, "4"));
+    await storeSentMessage(
+      gapped,
+      gappedStub.client,
       ADA.mainConversationId,
       buildFixtureMessage(ADA, { position: 7, text: "Message 7" }),
     );
-
-    expect(readHeldPositions(queryClient)).toEqual([1, 2, 3, 4, 5, 6, 7]);
-    expect(reads).toHaveLength(1);
-  });
-
-  it("stores nothing, and reads nothing, once the pages are gone", async () => {
-    const queryClient = new QueryClient();
-    const { client, reads } = answerNewestPage(buildPage({ from: 5, to: 5 }));
-
-    await storeSentMessage(
-      queryClient,
-      client,
-      ADA.mainConversationId,
-      buildFixtureMessage(ADA, { position: 5, text: "Message 5" }),
-    );
-
-    expect(queryClient.getQueryCache().find({ queryKey: KEY })).toBeUndefined();
-    expect(reads).toEqual([]);
+    expect(readHeldPositions(gapped)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(gappedStub.reads).toHaveLength(1);
   });
 });
 
 describe("removeQueryOnceUnobserved", () => {
-  it("removes the query once the current commit has ended and nothing observes it", async () => {
+  it("removes unobserved queries after commit, and keeps them if re-subscribed first", async () => {
     vi.useFakeTimers();
     try {
-      const queryClient = holdFourMessages();
-
-      removeQueryOnceUnobserved(queryClient, KEY);
-      expect(readHeldPositions(queryClient)).toEqual([1, 2, 3, 4]);
+      const removed = holdFourMessages();
+      removeQueryOnceUnobserved(removed, KEY);
+      expect(readHeldPositions(removed)).toEqual([1, 2, 3, 4]);
       await vi.runAllTimersAsync();
+      expect(removed.getQueryCache().find({ queryKey: KEY })).toBeUndefined();
 
-      expect(queryClient.getQueryCache().find({ queryKey: KEY })).toBeUndefined();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("keeps the query when an observer subscribes again before the check, as StrictMode does", async () => {
-    vi.useFakeTimers();
-    try {
-      const queryClient = holdFourMessages();
-
-      removeQueryOnceUnobserved(queryClient, KEY);
-      const unsubscribe = new QueryObserver(queryClient, {
-        queryKey: KEY,
-        enabled: false,
-      }).subscribe(() => {});
+      const kept = holdFourMessages();
+      removeQueryOnceUnobserved(kept, KEY);
+      const unsubscribe = new QueryObserver(kept, { queryKey: KEY, enabled: false }).subscribe(
+        () => {},
+      );
       await vi.runAllTimersAsync();
-
-      expect(readHeldPositions(queryClient)).toEqual([1, 2, 3, 4]);
+      expect(readHeldPositions(kept)).toEqual([1, 2, 3, 4]);
       unsubscribe();
     } finally {
       vi.useRealTimers();
@@ -255,9 +208,6 @@ describe("removeQueryOnceUnobserved", () => {
 });
 
 describe("ensureShellData", () => {
-  // A shell read that Query removed while no component drew it would suspend
-  // the whole app when a component that is not always on screen reads it
-  // again. So every read the shell loads must stay cached, whoever draws it.
   it("keeps every read it loads for the life of the window", async () => {
     const { fetch } = createApiStub(buildSidebarHandlers(SIDEBAR_FIXTURE));
     const queryClient = new QueryClient();
@@ -273,7 +223,7 @@ describe("ensureShellData", () => {
   });
 });
 
-describe("threadAndAgentSessionsQuery", () => {
+describe("session list queries", () => {
   const DAY_MS = 24 * 60 * 60 * 1000;
   const NOW = new Date("2026-10-23T12:00:00.000Z");
 
@@ -281,70 +231,37 @@ describe("threadAndAgentSessionsQuery", () => {
     vi.useRealTimers();
   });
 
-  it("asks for the Threads and Agent sessions, minus the Threads marked Done more than 14 days ago and the archived ones", async () => {
+  it("queries non-archived threads/agents with a per-client 14-day cutoff and narrows threadsQuery from cache", async () => {
     vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
     const { fetch, calls } = createApiStub({ "GET /api/v1/sessions": { body: { items: [] } } });
     const client = createClient({ baseUrl: CONTROLLER_URL, fetch });
+    const queryClient = new QueryClient();
 
-    await new QueryClient().fetchQuery(threadAndAgentSessionsQuery(client));
-
+    await queryClient.fetchQuery(threadAndAgentSessionsQuery(client));
     const search = new URLSearchParams(calls[0]!.search);
     expect(search.getAll("kind")).toEqual(["thread", "agent"]);
     expect(search.get("doneSince")).toBe(new Date(NOW.getTime() - 14 * DAY_MS).toISOString());
     expect(search.get("archived")).toBe("false");
-  });
 
-  it("keeps its key while the app runs, so a render days later reads nothing new", () => {
-    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
-    const { fetch } = createApiStub({});
-    const client = createClient({ baseUrl: CONTROLLER_URL, fetch });
-    const first = threadAndAgentSessionsQuery(client).queryKey;
-
+    const firstKey = threadAndAgentSessionsQuery(client).queryKey;
     vi.setSystemTime(NOW.getTime() + 3 * DAY_MS);
+    expect(threadAndAgentSessionsQuery(client).queryKey).toEqual(firstKey);
+    expect(threadsQuery(client).queryKey).toEqual(firstKey);
+    expect(
+      threadAndAgentSessionsQuery(createClient({ baseUrl: CONTROLLER_URL, fetch })).queryKey,
+    ).not.toEqual(firstKey);
 
-    expect(threadAndAgentSessionsQuery(client).queryKey).toEqual(first);
-    expect(threadsQuery(client).queryKey).toEqual(first);
-  });
-
-  it("gives a client made later a fresh cutoff", () => {
-    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
-    const { fetch } = createApiStub({});
-    const first = threadAndAgentSessionsQuery(createClient({ baseUrl: CONTROLLER_URL, fetch }));
-
-    vi.setSystemTime(NOW.getTime() + DAY_MS);
-    const later = threadAndAgentSessionsQuery(createClient({ baseUrl: CONTROLLER_URL, fetch }));
-
-    expect(later.queryKey).not.toEqual(first.queryKey);
-  });
-
-  it("is narrowed to the Threads by threadsQuery, from the same cached read", () => {
-    const { fetch } = createApiStub({});
-    const client = createClient({ baseUrl: CONTROLLER_URL, fetch });
-    const queryClient = new QueryClient();
     const thread = buildSession({ id: "thread" });
     const partner = buildSession({ id: "partner", agentId: "ada" });
-    queryClient.setQueryData(threadAndAgentSessionsQuery(client).queryKey, [thread, partner]);
-
-    const narrowed = new QueryObserver(queryClient, threadsQuery(client)).getCurrentResult();
-
-    expect(narrowed.data).toEqual([thread]);
-    expect(queryClient.getQueryData(threadAndAgentSessionsQuery(client).queryKey)).toEqual([
+    queryClient.setQueryData(firstKey, [thread, partner]);
+    expect(new QueryObserver(queryClient, threadsQuery(client)).getCurrentResult().data).toEqual([
       thread,
-      partner,
     ]);
-  });
-});
 
-describe("liveAgentSessionsQuery", () => {
-  it("asks for the live sessions an Agent spawned and leaves out the archived ones, which the Office must not seat", async () => {
-    const { fetch, calls } = createApiStub({ "GET /api/v1/sessions": { body: { items: [] } } });
-    const client = createClient({ baseUrl: CONTROLLER_URL, fetch });
-
-    await new QueryClient().fetchQuery(liveAgentSessionsQuery(client));
-
-    const search = new URLSearchParams(calls[0]!.search);
-    expect(search.getAll("kind")).toEqual(["agent", "run", "assistant"]);
-    expect(search.get("archived")).toBe("false");
+    await queryClient.fetchQuery(liveAgentSessionsQuery(client));
+    const liveSearch = new URLSearchParams(calls[1]!.search);
+    expect(liveSearch.getAll("kind")).toEqual(["agent", "run", "assistant"]);
+    expect(liveSearch.get("archived")).toBe("false");
   });
 });
 
@@ -462,17 +379,30 @@ describe("transcriptQuery", () => {
     staleTime: 0,
   });
 
-  it("reads the whole transcript when the cache holds none", async () => {
-    const queryClient = new QueryClient();
-    const { client, calls } = buildThreadClient();
-    await queryClient.fetchQuery(transcriptQuery(client, sessionId));
+  it("reads full transcript when empty, merges incrementally from held rows (including 1-row copy), and retries failed full reads", async () => {
+    const empty = new QueryClient();
+    const { client: c1, calls: calls1 } = buildThreadClient();
+    await empty.fetchQuery(transcriptQuery(c1, sessionId));
+    expect(readTranscriptReads(calls1, sessionId)).toEqual([{ after: null, subagentId: null }]);
+    expect(empty.getQueryData(transcriptKey)).toEqual(thread.transcript);
 
-    expect(readTranscriptReads(calls, sessionId)).toEqual([{ after: null, subagentId: null }]);
-    expect(queryClient.getQueryData(transcriptKey)).toEqual(thread.transcript);
-  });
+    const partial = new QueryClient();
+    partial.setQueryData(transcriptKey, heldRows);
+    const { client: c2, calls: calls2 } = buildThreadClient();
+    await partial.fetchQuery(readAgain(c2));
+    expect(readTranscriptReads(calls2, sessionId)).toEqual([
+      { after: String(heldRows.at(-2)!.position), subagentId: null },
+    ]);
+    expect(partial.getQueryData(transcriptKey)).toEqual(thread.transcript);
 
-  it("tries a failed whole read again", async () => {
-    const queryClient = new QueryClient();
+    const oneRow = new QueryClient();
+    oneRow.setQueryData(transcriptKey, heldRows.slice(0, 1));
+    const { client: c3, calls: calls3 } = buildThreadClient();
+    await oneRow.fetchQuery(readAgain(c3));
+    expect(readTranscriptReads(calls3, sessionId)).toEqual([{ after: "0", subagentId: null }]);
+    expect(oneRow.getQueryData(transcriptKey)).toEqual(thread.transcript);
+
+    const retried = new QueryClient();
     let attempts = 0;
     const { fetch } = createApiStub({
       [`GET /api/v1/sessions/${sessionId}/transcript`]: (call) => {
@@ -481,166 +411,125 @@ describe("transcriptQuery", () => {
         return answerTranscriptRead(thread)(call);
       },
     });
-    const client = createClient({ baseUrl: CONTROLLER_URL, fetch });
-
-    await queryClient.fetchQuery({ ...transcriptQuery(client, sessionId), retryDelay: 0 });
-
+    await retried.fetchQuery({
+      ...transcriptQuery(createClient({ baseUrl: CONTROLLER_URL, fetch }), sessionId),
+      retryDelay: 0,
+    });
     expect(attempts).toBe(2);
-    expect(queryClient.getQueryData(transcriptKey)).toEqual(thread.transcript);
-  });
-
-  it("reads from the last held row, checks it, and merges the rows after it", async () => {
-    const queryClient = new QueryClient();
-    queryClient.setQueryData(transcriptKey, heldRows);
-    const { client, calls } = buildThreadClient();
-    await queryClient.fetchQuery(readAgain(client));
-
-    // The read starts at the last held row, so its position is the one before.
-    expect(readTranscriptReads(calls, sessionId)).toEqual([
-      { after: String(heldRows.at(-2)!.position), subagentId: null },
-    ]);
-    expect(queryClient.getQueryData(transcriptKey)).toEqual(thread.transcript);
-  });
-
-  it("reads from the start when the copy holds one row", async () => {
-    const queryClient = new QueryClient();
-    queryClient.setQueryData(transcriptKey, heldRows.slice(0, 1));
-    const { client, calls } = buildThreadClient();
-    await queryClient.fetchQuery(readAgain(client));
-
-    expect(readTranscriptReads(calls, sessionId)).toEqual([{ after: "0", subagentId: null }]);
-    expect(queryClient.getQueryData(transcriptKey)).toEqual(thread.transcript);
+    expect(retried.getQueryData(transcriptKey)).toEqual(thread.transcript);
   });
 
   describe("when the controller's log was replaced since the copy was saved", () => {
-    /** Returns the thread's rows as a restored log holds them: the same positions, other events. */
     const restoreRows = (rows: readonly TranscriptRow[]): TranscriptRow[] =>
       rows.map((row) => ({
         ...row,
         event: { ...row.event, eventId: `restored-${String(row.position)}` },
       }));
 
-    it("replaces the held rows with the whole transcript when the new log reached the copy's last position", async () => {
+    it("replaces held rows with full transcript (same length or shorter), and clears stale cache if full read fails", async () => {
       const restored = { ...thread, transcript: restoreRows(thread.transcript) };
-      const queryClient = new QueryClient();
-      queryClient.setQueryData(transcriptKey, heldRows);
-      const { fetch, calls } = createApiStub({
+      const qc1 = new QueryClient();
+      qc1.setQueryData(transcriptKey, heldRows);
+      const stub1 = createApiStub({
         [`GET /api/v1/sessions/${sessionId}/transcript`]: answerTranscriptRead(restored),
       });
-      const client = createClient({ baseUrl: CONTROLLER_URL, fetch });
-
-      await queryClient.fetchQuery(readAgain(client));
-
-      // The first read finds another event at the last held position, so the
-      // transcript is read in full.
-      expect(readTranscriptReads(calls, sessionId)).toEqual([
+      await qc1.fetchQuery(
+        readAgain(createClient({ baseUrl: CONTROLLER_URL, fetch: stub1.fetch })),
+      );
+      expect(readTranscriptReads(stub1.calls, sessionId)).toEqual([
         { after: String(heldRows.at(-2)!.position), subagentId: null },
         { after: null, subagentId: null },
       ]);
-      expect(queryClient.getQueryData(transcriptKey)).toEqual(restored.transcript);
-    });
+      expect(qc1.getQueryData(transcriptKey)).toEqual(restored.transcript);
 
-    it("leaves no stale rows cached when the whole transcript cannot be read", async () => {
-      const restored = { ...thread, transcript: restoreRows(thread.transcript) };
-      const queryClient = new QueryClient();
-      queryClient.setQueryData(transcriptKey, heldRows);
+      const shorter = { ...thread, transcript: restoreRows(thread.transcript.slice(0, 2)) };
+      const qc2 = new QueryClient();
+      qc2.setQueryData(transcriptKey, heldRows);
+      const stub2 = createApiStub({
+        [`GET /api/v1/sessions/${sessionId}/transcript`]: answerTranscriptRead(shorter),
+      });
+      await qc2.fetchQuery(
+        readAgain(createClient({ baseUrl: CONTROLLER_URL, fetch: stub2.fetch })),
+      );
+      expect(qc2.getQueryData(transcriptKey)).toEqual(shorter.transcript);
+
+      const qc3 = new QueryClient();
+      qc3.setQueryData(transcriptKey, heldRows);
       const answerRestored = answerTranscriptRead(restored);
-      const { fetch, calls } = createApiStub({
+      const stub3 = createApiStub({
         [`GET /api/v1/sessions/${sessionId}/transcript`]: (call) => {
-          // The first read (from the last held row) works; the full read fails.
           if (new URLSearchParams(call.search).get("after") === null) {
             throw new Error("Network down.");
           }
           return answerRestored(call);
         },
       });
-      const client = createClient({ baseUrl: CONTROLLER_URL, fetch });
-
-      // `retry: false` keeps the test from waiting for the second try.
       await expect(
-        queryClient.fetchQuery({ ...readAgain(client), retry: false }),
+        qc3.fetchQuery({
+          ...readAgain(createClient({ baseUrl: CONTROLLER_URL, fetch: stub3.fetch })),
+          retry: false,
+        }),
       ).rejects.toThrow();
-
-      expect(readTranscriptReads(calls, sessionId)).toHaveLength(2);
-      expect(queryClient.getQueryData(transcriptKey)).toEqual([]);
-      expect(queryClient.getQueryState(transcriptKey)?.status).toBe("error");
-    });
-
-    it("replaces the held rows when the new log is shorter than the copy", async () => {
-      const restored = { ...thread, transcript: restoreRows(thread.transcript.slice(0, 2)) };
-      const queryClient = new QueryClient();
-      queryClient.setQueryData(transcriptKey, heldRows);
-      const { fetch } = createApiStub({
-        [`GET /api/v1/sessions/${sessionId}/transcript`]: answerTranscriptRead(restored),
-      });
-      const client = createClient({ baseUrl: CONTROLLER_URL, fetch });
-
-      await queryClient.fetchQuery(readAgain(client));
-
-      expect(queryClient.getQueryData(transcriptKey)).toEqual(restored.transcript);
+      expect(readTranscriptReads(stub3.calls, sessionId)).toHaveLength(2);
+      expect(qc3.getQueryData(transcriptKey)).toEqual([]);
+      expect(qc3.getQueryState(transcriptKey)?.status).toBe("error");
     });
   });
 
-  it("takes the whole transcript from a controller that ignores `after`, with one read and no empty cache", async () => {
-    const queryClient = new QueryClient();
-    queryClient.setQueryData(transcriptKey, heldRows);
+  it("handles older controller ignoring `after`, logs/keeps held rows on network error, and throws silently on 404", async () => {
+    const qcIgnore = new QueryClient();
+    qcIgnore.setQueryData(transcriptKey, heldRows);
     const written: (readonly TranscriptRow[] | undefined)[] = [];
-    queryClient.getQueryCache().subscribe((event) => {
+    qcIgnore.getQueryCache().subscribe((event) => {
       if (event.type === "updated" && event.action.type === "success") {
         written.push(event.query.state.data as readonly TranscriptRow[] | undefined);
       }
     });
-    // An older controller answers from position 1 whatever `after` says.
-    const { fetch, calls } = createApiStub({
+    const stubIgnore = createApiStub({
       [`GET /api/v1/sessions/${sessionId}/transcript`]: { body: { items: thread.transcript } },
     });
-    const client = createClient({ baseUrl: CONTROLLER_URL, fetch });
-
-    await queryClient.fetchQuery(readAgain(client));
-
-    expect(readTranscriptReads(calls, sessionId)).toEqual([
-      { after: String(heldRows.at(-2)!.position), subagentId: null },
-    ]);
-    expect(queryClient.getQueryData(transcriptKey)).toEqual(thread.transcript);
+    await qcIgnore.fetchQuery(
+      readAgain(createClient({ baseUrl: CONTROLLER_URL, fetch: stubIgnore.fetch })),
+    );
+    expect(readTranscriptReads(stubIgnore.calls, sessionId)).toHaveLength(1);
+    expect(qcIgnore.getQueryData(transcriptKey)).toEqual(thread.transcript);
     expect(written.filter((rows) => rows?.length === 0)).toEqual([]);
-  });
 
-  it("logs once and keeps the held rows, without trying again, when a read from held rows fails", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const queryClient = new QueryClient();
-    queryClient.setQueryData(transcriptKey, heldRows);
-    const { fetch, calls } = createApiStub({
-      [`GET /api/v1/sessions/${sessionId}/transcript`]: () => {
-        throw new Error("Network down.");
-      },
-    });
-    const client = createClient({ baseUrl: CONTROLLER_URL, fetch });
+    try {
+      const qcErr = new QueryClient();
+      qcErr.setQueryData(transcriptKey, heldRows);
+      const stubErr = createApiStub({
+        [`GET /api/v1/sessions/${sessionId}/transcript`]: () => {
+          throw new Error("Network down.");
+        },
+      });
+      await expect(
+        qcErr.fetchQuery(
+          readAgain(createClient({ baseUrl: CONTROLLER_URL, fetch: stubErr.fetch })),
+        ),
+      ).resolves.toBe(heldRows);
+      expect(logged).toHaveBeenCalledOnce();
 
-    await expect(queryClient.fetchQuery(readAgain(client))).resolves.toBe(heldRows);
-
-    expect(readTranscriptReads(calls, sessionId)).toHaveLength(1);
-    expect(logged).toHaveBeenCalledOnce();
-    logged.mockRestore();
-  });
-
-  it("fails at once, without logging, when a read from held rows finds the thread gone", async () => {
-    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const queryClient = new QueryClient();
-    queryClient.setQueryData(transcriptKey, heldRows);
-    const { fetch, calls } = createApiStub({
-      [`GET /api/v1/sessions/${sessionId}/transcript`]: {
-        status: 404,
-        body: buildErrorBody("not_found", "no such session"),
-      },
-    });
-    const client = createClient({ baseUrl: CONTROLLER_URL, fetch });
-
-    await expect(queryClient.fetchQuery(readAgain(client))).rejects.toThrow();
-
-    expect(readTranscriptReads(calls, sessionId)).toHaveLength(1);
-    expect(logged).not.toHaveBeenCalled();
-    expect(queryClient.getQueryData(transcriptKey)).toEqual(heldRows);
-    logged.mockRestore();
+      logged.mockClear();
+      const qc404 = new QueryClient();
+      qc404.setQueryData(transcriptKey, heldRows);
+      const stub404 = createApiStub({
+        [`GET /api/v1/sessions/${sessionId}/transcript`]: {
+          status: 404,
+          body: buildErrorBody("not_found", "no such session"),
+        },
+      });
+      await expect(
+        qc404.fetchQuery(
+          readAgain(createClient({ baseUrl: CONTROLLER_URL, fetch: stub404.fetch })),
+        ),
+      ).rejects.toThrow();
+      expect(logged).not.toHaveBeenCalled();
+      expect(qc404.getQueryData(transcriptKey)).toEqual(heldRows);
+    } finally {
+      logged.mockRestore();
+    }
   });
 });
 

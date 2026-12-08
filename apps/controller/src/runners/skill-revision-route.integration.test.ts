@@ -40,14 +40,14 @@ const buildArchivePath = (harness: ServerHarness, hash: string): string =>
   join(harness.home, "data", "skills", `${hash}.tar`);
 
 describe("GET RUNNER_SKILL_REVISIONS_PATH/:revisionHash", () => {
-  it("answers the archive's exact bytes, with headers that keep it private and untyped by guessing", async () => {
+  it("serves current and superseded archives with private headers, rejects invalid credentials with 401, and answers 404 for unknown, unapplied, or missing archives", async () => {
     await withServer(async (harness) => {
       const user = await completeSetup(harness.base);
       const credential = await joinRunner(harness);
-      const skill = await importTestSkill(harness.base, user, "teach");
+      const first = await importTestSkill(harness.base, user, "teach");
+      const hash = first.currentRevisionHash!;
 
-      const fetched = await fetchRevision(harness.base, skill.currentRevisionHash!, credential);
-
+      const fetched = await fetchRevision(harness.base, hash, credential);
       expect(fetched.status, await fetched.clone().text()).toBe(200);
       expect(fetched.headers.get("content-type")).toBe("application/x-tar");
       expect(fetched.headers.get("cache-control")).toBe("private, no-store");
@@ -55,50 +55,24 @@ describe("GET RUNNER_SKILL_REVISIONS_PATH/:revisionHash", () => {
       expect(new Uint8Array(await fetched.arrayBuffer())).toEqual(
         await buildTestSkillArchive("teach"),
       );
-    });
-  });
 
-  it("still answers a revision that was current before a newer one replaced it", async () => {
-    await withServer(async (harness) => {
-      const user = await completeSetup(harness.base);
-      const credential = await joinRunner(harness);
-      const first = await importTestSkill(harness.base, user, "teach");
       const second = await importTestSkill(harness.base, user, "teach", {
         body: "Revised",
         replace: true,
       });
-      expect(second.currentRevisionHash).not.toBe(first.currentRevisionHash);
-
-      const fetched = await fetchRevision(harness.base, first.currentRevisionHash!, credential);
-
-      expect(fetched.status, await fetched.clone().text()).toBe(200);
-      expect(new Uint8Array(await fetched.arrayBuffer())).toEqual(
+      expect(second.currentRevisionHash).not.toBe(hash);
+      const superseded = await fetchRevision(harness.base, hash, credential);
+      expect(superseded.status, await superseded.clone().text()).toBe(200);
+      expect(new Uint8Array(await superseded.arrayBuffer())).toEqual(
         await buildTestSkillArchive("teach"),
       );
-    });
-  });
 
-  it("answers 401 without a credential, with one no runner holds, and with a user's token", async () => {
-    await withServer(async (harness) => {
-      const user = await completeSetup(harness.base);
-      await joinRunner(harness);
-      const hash = (await importTestSkill(harness.base, user, "teach")).currentRevisionHash!;
-
-      for (const credential of [undefined, "a-made-up-credential", user]) {
-        const fetched = await fetchRevision(harness.base, hash, credential);
-        expect(fetched.status, String(credential)).toBe(401);
-        expect((await readErrorBody(fetched)).code).toBe("unauthenticated");
+      for (const badCredential of [undefined, "a-made-up-credential", user]) {
+        const unauth = await fetchRevision(harness.base, hash, badCredential);
+        expect(unauth.status, String(badCredential)).toBe(401);
+        expect((await readErrorBody(unauth)).code).toBe("unauthenticated");
       }
-    });
-  });
 
-  it("answers 404 for a malformed hash, an unknown hash, a revision never applied, and a missing archive", async () => {
-    await withServer(async (harness) => {
-      const user = await completeSetup(harness.base);
-      const credential = await joinRunner(harness);
-      const hash = (await importTestSkill(harness.base, user, "teach")).currentRevisionHash!;
-      // A proposed revision with an archive on disk: only the row's missing
-      // `applied_at` keeps a runner from fetching it.
       const proposed = "d".repeat(64);
       await Effect.runPromise(
         Effect.orDie(
@@ -115,13 +89,11 @@ describe("GET RUNNER_SKILL_REVISIONS_PATH/:revisionHash", () => {
       copyFileSync(buildArchivePath(harness, hash), buildArchivePath(harness, proposed));
 
       for (const unknown of ["not-a-hash", hash.toUpperCase(), "e".repeat(64), proposed]) {
-        const fetched = await fetchRevision(harness.base, unknown, credential);
-        expect(fetched.status, unknown).toBe(404);
-        expect((await readErrorBody(fetched)).code).toBe("not_found");
+        const notFound = await fetchRevision(harness.base, unknown, credential);
+        expect(notFound.status, unknown).toBe(404);
+        expect((await readErrorBody(notFound)).code).toBe("not_found");
       }
 
-      // An applied revision whose archive is gone, as after a backup restored
-      // without its `skills/` folder.
       rmSync(buildArchivePath(harness, hash));
       const missing = await fetchRevision(harness.base, hash, credential);
       expect(missing.status).toBe(404);

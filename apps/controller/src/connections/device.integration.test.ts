@@ -225,23 +225,17 @@ describe("POST /oauth/device/start", () => {
     });
   });
 
-  it("rejects a type that has no device flow", async () => {
-    await withDevice(async ({ base }, _registry, token, provider) => {
-      const response = await startDeviceFlow(base, token, { type: "pasted/pasted-type" });
-
-      expect(response.status).toBe(400);
-      const { error } = (await response.json()) as { error: { message: string } };
+  it("refuses types without a device flow and reconnects given label, topics or config before contacting the provider", async () => {
+    await withDevice(async ({ base, sql }, _registry, token, provider) => {
+      const noDevice = await startDeviceFlow(base, token, { type: "pasted/pasted-type" });
+      expect(noDevice.status).toBe(400);
+      const noDeviceBody = (await noDevice.json()) as { error: { message: string } };
       // The refusal names the operation that does set up this type.
-      expect(error.message).toBe(
+      expect(noDeviceBody.error.message).toBe(
         "the type pasted/pasted-type has no device flow, because its setup has no device step: " +
           "set it up with connection.create instead",
       );
-      expect(provider.codeRequests).toEqual([]);
-    });
-  });
 
-  it("refuses a reconnect given a label, topics or config, before it asks the provider", async () => {
-    await withDevice(async ({ base, sql }, _registry, token, provider) => {
       const created = await post(
         base,
         "/api/v1/connections",
@@ -251,24 +245,23 @@ describe("POST /oauth/device/start", () => {
       expect(created.status, await created.clone().text()).toBe(201);
       const { id } = (await created.json()) as ConnectionRecord;
 
-      const response = await startDeviceFlow(base, token, {
+      const reconnect = await startDeviceFlow(base, token, {
         connectionId: id,
         label: "renamed",
         labels: ["Inbox"],
         config: {},
       });
-
-      expect(response.status).toBe(400);
-      const { error } = (await response.json()) as {
+      expect(reconnect.status).toBe(400);
+      const reconnectBody = (await reconnect.json()) as {
         error: {
           code: string;
           message: string;
           details: { issues: ReadonlyArray<{ path: ReadonlyArray<string> }> };
         };
       };
-      expect(error.code).toBe("validation");
-      expect(error.message).toContain("connection.update");
-      expect(error.details.issues.map((issue) => issue.path)).toEqual([
+      expect(reconnectBody.error.code).toBe("validation");
+      expect(reconnectBody.error.message).toContain("connection.update");
+      expect(reconnectBody.error.details.issues.map((issue) => issue.path)).toEqual([
         ["label"],
         ["labels"],
         ["config"],
@@ -279,33 +272,7 @@ describe("POST /oauth/device/start", () => {
     });
   });
 
-  it("fails with invalid_state, and points to a pasted token, when device flow is turned off", async () => {
-    await withDevice(async ({ base }, _registry, token, provider) => {
-      provider.answers.code = () => buildJsonResponse({ error: "device_flow_disabled" });
-
-      const response = await startDeviceFlow(base, token);
-
-      expect(response.status).toBe(409);
-      const { error } = (await response.json()) as { error: { code: string; message: string } };
-      expect(error.code).toBe("invalid_state");
-      expect(error.message).toContain("device flow is turned off");
-      expect(error.message).toContain("paste a token instead");
-    });
-  });
-
-  it("fails with invalid_state, naming the provider's error, when the provider refuses for another reason", async () => {
-    await withDevice(async ({ base }, _registry, token, provider) => {
-      provider.answers.code = () => buildJsonResponse({ error: "unauthorized_client" }, 400);
-
-      const response = await startDeviceFlow(base, token);
-
-      expect(response.status).toBe(409);
-      const { error } = (await response.json()) as { error: { code: string; message: string } };
-      expect(error.message).toContain("unauthorized_client");
-    });
-  });
-
-  it("caps the flow's lifetime at 30 minutes", async () => {
+  it("caps the flow's lifetime at 30 minutes and rejects an interval that outlasts the code", async () => {
     await withDevice(async ({ base }, _registry, token, provider) => {
       provider.answers.code = () =>
         buildJsonResponse({
@@ -324,11 +291,7 @@ describe("POST /oauth/device/start", () => {
       const lifetime = Date.parse(started.expiresAt) - before;
       expect(lifetime).toBeGreaterThan(29 * 60 * 1000);
       expect(lifetime).toBeLessThanOrEqual(30 * 60 * 1000 + 1000);
-    });
-  });
 
-  it("fails with invalid_state when the first poll would come after the code expires", async () => {
-    await withDevice(async ({ base }, _registry, token, provider) => {
       provider.answers.code = () =>
         buildJsonResponse({
           device_code: DEVICE_CODE,
@@ -339,7 +302,6 @@ describe("POST /oauth/device/start", () => {
         });
 
       const response = await startDeviceFlow(base, token);
-
       expect(response.status).toBe(409);
       const { error } = (await response.json()) as { error: { code: string; message: string } };
       expect(error.code).toBe("invalid_state");
@@ -347,34 +309,42 @@ describe("POST /oauth/device/start", () => {
     });
   });
 
-  it("fails with invalid_state when the provider is rate limiting requests", async () => {
+  it("fails with invalid_state on provider errors (device_flow_disabled, other error, 429 rate limit, unreachable)", async () => {
     await withDevice(async ({ base }, _registry, token, provider) => {
+      provider.answers.code = () => buildJsonResponse({ error: "device_flow_disabled" });
+      const disabled = await startDeviceFlow(base, token);
+      expect(disabled.status).toBe(409);
+      const disabledErr = (await disabled.json()) as { error: { code: string; message: string } };
+      expect(disabledErr.error.code).toBe("invalid_state");
+      expect(disabledErr.error.message).toContain("device flow is turned off");
+      expect(disabledErr.error.message).toContain("paste a token instead");
+
+      provider.answers.code = () => buildJsonResponse({ error: "unauthorized_client" }, 400);
+      const unauthorized = await startDeviceFlow(base, token);
+      expect(unauthorized.status).toBe(409);
+      const unauthorizedErr = (await unauthorized.json()) as { error: { message: string } };
+      expect(unauthorizedErr.error.message).toContain("unauthorized_client");
+
       provider.answers.code = () => buildJsonResponse({ message: "API rate limit exceeded" }, 429);
+      const rateLimited = await startDeviceFlow(base, token);
+      expect(rateLimited.status).toBe(409);
+      const rateLimitedErr = (await rateLimited.json()) as {
+        error: { code: string; message: string };
+      };
+      expect(rateLimitedErr.error.code).toBe("invalid_state");
+      expect(rateLimitedErr.error.message).toContain("rate limiting");
 
-      const response = await startDeviceFlow(base, token);
-
-      expect(response.status).toBe(409);
-      const { error } = (await response.json()) as { error: { code: string; message: string } };
-      expect(error.code).toBe("invalid_state");
-      expect(error.message).toContain("rate limiting");
-    });
-  });
-
-  it("fails with invalid_state when the provider cannot be reached", async () => {
-    await withDevice(async ({ base }, _registry, token, provider) => {
       await provider.stop();
-
-      const response = await startDeviceFlow(base, token);
-
-      expect(response.status).toBe(409);
-      expect(await response.json()).toMatchObject({ error: { code: "invalid_state" } });
+      const unreachable = await startDeviceFlow(base, token);
+      expect(unreachable.status).toBe(409);
+      expect(await unreachable.json()).toMatchObject({ error: { code: "invalid_state" } });
     });
   });
 });
 
 describe("POST /oauth/device/poll", () => {
-  it("answers pending without asking the provider when the interval has not passed", async () => {
-    await withDevice(async ({ base }, _registry, token, provider) => {
+  it("answers pending before the interval passes, and polls with a standard device token request once allowed", async () => {
+    await withDevice(async ({ base, sql }, _registry, token, provider) => {
       const { setupId } = await startDeviceOrFail(base, token);
 
       expect(await pollDeviceFlow(base, token, setupId)).toEqual({
@@ -382,14 +352,8 @@ describe("POST /oauth/device/poll", () => {
         interval: 5,
       });
       expect(provider.tokenRequests).toEqual([]);
-    });
-  });
 
-  it("answers pending while the user has not approved, with a standard device token request", async () => {
-    await withDevice(async ({ base, sql }, _registry, token, provider) => {
-      const { setupId } = await startDeviceOrFail(base, token);
       await allowPoll(sql, setupId);
-
       expect(await pollDeviceFlow(base, token, setupId)).toEqual({
         status: "pending",
         interval: 5,
@@ -410,145 +374,103 @@ describe("POST /oauth/device/poll", () => {
     });
   });
 
-  it("stores the longer interval the provider asks for, and waits it out", async () => {
+  it("handles slow_down intervals (explicit, HTTP 429, minimum +5s, omitted, and failing when interval outlasts code)", async () => {
     await withDevice(async ({ base, sql }, _registry, token, provider) => {
-      const { setupId } = await startDeviceOrFail(base, token);
-      await allowPoll(sql, setupId);
+      // Explicit interval 10, stored and waited out
+      const first = await startDeviceOrFail(base, token);
+      await allowPoll(sql, first.setupId);
       provider.answers.token = () => buildJsonResponse({ error: "slow_down", interval: 10 });
-
-      expect(await pollDeviceFlow(base, token, setupId)).toEqual({
+      expect(await pollDeviceFlow(base, token, first.setupId)).toEqual({
         status: "slow-down",
         interval: 10,
       });
-      // The next poll comes too early for the new interval, and is answered
-      // from the stored one without asking the provider.
-      expect(await pollDeviceFlow(base, token, setupId)).toEqual({
+      expect(await pollDeviceFlow(base, token, first.setupId)).toEqual({
         status: "pending",
         interval: 10,
       });
       expect(provider.tokenRequests).toHaveLength(1);
-    });
-  });
 
-  it("reads slow_down as a slower interval when the provider sends it with HTTP 429", async () => {
-    await withDevice(async ({ base, sql }, _registry, token, provider) => {
-      const { setupId } = await startDeviceOrFail(base, token);
-      await allowPoll(sql, setupId);
-      provider.answers.token = () => buildJsonResponse({ error: "slow_down", interval: 10 }, 429);
+      // HTTP 429 with slow_down, shorter interval (6 -> clamped to +5 = 10), and omitted interval (+5 = 10)
+      for (const [label, answer] of [
+        ["HTTP 429", () => buildJsonResponse({ error: "slow_down", interval: 10 }, 429)],
+        ["shorter interval", () => buildJsonResponse({ error: "slow_down", interval: 6 })],
+        ["omitted interval", () => buildJsonResponse({ error: "slow_down" })],
+      ] as const) {
+        const { setupId } = await startDeviceOrFail(base, token);
+        await allowPoll(sql, setupId);
+        provider.answers.token = answer;
+        expect(await pollDeviceFlow(base, token, setupId), label).toEqual({
+          status: "slow-down",
+          interval: 10,
+        });
+      }
 
-      expect(await pollDeviceFlow(base, token, setupId)).toEqual({
-        status: "slow-down",
-        interval: 10,
-      });
-    });
-  });
-
-  it("adds at least five seconds, even when the provider names a shorter interval", async () => {
-    await withDevice(async ({ base, sql }, _registry, token, provider) => {
-      const { setupId } = await startDeviceOrFail(base, token);
-      await allowPoll(sql, setupId);
-      provider.answers.token = () => buildJsonResponse({ error: "slow_down", interval: 6 });
-
-      expect(await pollDeviceFlow(base, token, setupId)).toEqual({
-        status: "slow-down",
-        interval: 10,
-      });
-    });
-  });
-
-  it("ends the flow as failed when the longer interval would outlast the code", async () => {
-    await withDevice(async ({ base, sql }, _registry, token, provider) => {
-      const { setupId } = await startDeviceOrFail(base, token);
-      await allowPoll(sql, setupId);
+      // Interval that would outlast the code ends the flow as failed
+      const outlast = await startDeviceOrFail(base, token);
+      await allowPoll(sql, outlast.setupId);
       provider.answers.token = () => buildJsonResponse({ error: "slow_down", interval: 3600 });
-
-      const ended = await pollDeviceFlow(base, token, setupId);
+      const countBefore = provider.tokenRequests.length;
+      const ended = await pollDeviceFlow(base, token, outlast.setupId);
       expect(ended.status).toBe("failed");
       expect(ended["message"]).toContain("wait 3600 seconds");
-      // The flow ended, so the next poll finds no setup.
-      expect(await pollDeviceFlow(base, token, setupId)).toMatchObject({ status: "expired" });
-      expect(provider.tokenRequests).toHaveLength(1);
-    });
-  });
-
-  it("adds five seconds to the interval when the provider asks to slow down without naming one", async () => {
-    await withDevice(async ({ base, sql }, _registry, token, provider) => {
-      const { setupId } = await startDeviceOrFail(base, token);
-      await allowPoll(sql, setupId);
-      provider.answers.token = () => buildJsonResponse({ error: "slow_down" });
-
-      expect(await pollDeviceFlow(base, token, setupId)).toEqual({
-        status: "slow-down",
-        interval: 10,
+      expect(await pollDeviceFlow(base, token, outlast.setupId)).toMatchObject({
+        status: "expired",
       });
+      expect(provider.tokenRequests).toHaveLength(countBefore + 1);
     });
   });
 
-  it.each([
-    ["expired_token", "expired"],
-    ["access_denied", "denied"],
-    ["unsupported_grant_type", "failed"],
-  ])(
-    "ends the flow when the provider answers %s, and answers %s",
-    async (providerError, status) => {
-      await withDevice(async ({ base, sql }, _registry, token, provider) => {
+  it("ends the flow on terminal provider errors (expired_token, access_denied, unsupported_grant_type, device_flow_disabled)", async () => {
+    await withDevice(async ({ base, sql }, _registry, token, provider) => {
+      for (const [providerError, status, messageIncludes] of [
+        ["expired_token", "expired", undefined],
+        ["access_denied", "denied", undefined],
+        ["unsupported_grant_type", "failed", undefined],
+        ["device_flow_disabled", "failed", "paste a token instead"],
+      ] as const) {
         const { setupId } = await startDeviceOrFail(base, token);
         await allowPoll(sql, setupId);
         provider.answers.token = () => buildJsonResponse({ error: providerError });
+        const requestsBefore = provider.tokenRequests.length;
 
         const answer = await pollDeviceFlow(base, token, setupId);
-
-        expect(answer).toMatchObject({ status });
-        expect(typeof answer["message"]).toBe("string");
-        // The flow has ended, so polling again answers expired without asking
-        // the provider.
+        expect(answer, providerError).toMatchObject({ status });
+        expect(typeof answer["message"], providerError).toBe("string");
+        if (messageIncludes !== undefined) {
+          expect(answer["message"], providerError).toContain(messageIncludes);
+        }
+        // The flow has ended, so polling again answers expired without asking the provider.
         await allowPoll(sql, setupId);
-        expect(await pollDeviceFlow(base, token, setupId)).toMatchObject({ status: "expired" });
-        expect(provider.tokenRequests).toHaveLength(1);
-        expect(await listConnections(base, token)).toEqual([]);
-      });
-    },
-  );
-
-  it("ends the flow and points to a pasted token when device flow has been turned off", async () => {
-    await withDevice(async ({ base, sql }, _registry, token, provider) => {
-      const { setupId } = await startDeviceOrFail(base, token);
-      await allowPoll(sql, setupId);
-      provider.answers.token = () => buildJsonResponse({ error: "device_flow_disabled" });
-
-      const answer = await pollDeviceFlow(base, token, setupId);
-
-      expect(answer).toMatchObject({ status: "failed" });
-      expect(answer["message"]).toContain("paste a token instead");
+        expect(await pollDeviceFlow(base, token, setupId), providerError).toMatchObject({
+          status: "expired",
+        });
+        expect(provider.tokenRequests, providerError).toHaveLength(requestsBefore + 1);
+        expect(await listConnections(base, token), providerError).toEqual([]);
+      }
     });
   });
 
-  it.each([403, 429])(
-    "answers unreachable and keeps the flow open when the provider answers HTTP %i with no OAuth error",
-    async (status) => {
-      await withDevice(async ({ base, sql }, _registry, token, provider) => {
+  it("answers unreachable and keeps the flow open on HTTP 403/429 without an OAuth error or when the provider cannot be reached", async () => {
+    await withDevice(async ({ base, sql }, _registry, token, provider) => {
+      for (const status of [403, 429] as const) {
         const { setupId } = await startDeviceOrFail(base, token);
         await allowPoll(sql, setupId);
-        // GitHub's rate limit answer: a JSON body with a message, but no
-        // OAuth error code.
+        // GitHub's rate limit answer: a JSON body with a message, but no OAuth error code.
         provider.answers.token = () =>
           buildJsonResponse({ message: "API rate limit exceeded" }, status);
 
-        expect(await pollDeviceFlow(base, token, setupId)).toEqual({
+        expect(await pollDeviceFlow(base, token, setupId), `HTTP ${status}`).toEqual({
           status: "unreachable",
           interval: 5,
         });
-        // A rate limit says nothing about the approval, so a later poll may
-        // still collect the token.
+        // A rate limit says nothing about the approval, so a later poll may still collect the token.
         await allowPoll(sql, setupId);
         approve(provider);
-        expect(await pollDeviceFlow(base, token, setupId)).toMatchObject({ status: "done" });
-      });
-    },
-  );
+        expect(await pollDeviceFlow(base, token, setupId), `HTTP ${status} recovery`).toMatchObject(
+          { status: "done" },
+        );
+      }
 
-  it("answers unreachable and keeps the flow open when the provider cannot be reached", async () => {
-    await withDevice(async ({ base, sql }, _registry, token, provider) => {
       const { setupId } = await startDeviceOrFail(base, token);
       await allowPoll(sql, setupId);
       await provider.stop();
@@ -557,8 +479,6 @@ describe("POST /oauth/device/poll", () => {
         status: "unreachable",
         interval: 5,
       });
-      // A failure to reach the provider is not an answer from it, so the
-      // flow is still open and a later poll may succeed.
       const rows = await Effect.runPromise(
         Effect.orDie(sql`SELECT setup_id FROM device_setups WHERE setup_id = ${setupId}`),
       );
@@ -587,7 +507,7 @@ describe("POST /oauth/device/poll", () => {
     });
   });
 
-  it("creates the connection the start described once the user approves", async () => {
+  it("creates the connection once the user approves, with explicit label/topics or defaulting to the account name", async () => {
     await withDevice(async ({ base, sql }, registry, token, provider) => {
       const { setupId } = await startDeviceOrFail(base, token, {
         label: "work",
@@ -617,16 +537,11 @@ describe("POST /oauth/device/poll", () => {
       expect(
         await Effect.runPromise(readConnectionsSurface(registry.device).credentials(one.id)),
       ).toEqual({ accessToken: GOOD_TOKEN });
-    });
-  });
 
-  it("names a connection the start gave no label after its account, and gives it no topic", async () => {
-    await withDevice(async ({ base, sql }, _registry, token, provider) => {
-      const { setupId } = await startDeviceOrFail(base, token);
-      await allowPoll(sql, setupId);
+      const unlabeled = await startDeviceOrFail(base, token);
+      await allowPoll(sql, unlabeled.setupId);
       approve(provider);
-
-      expect(await pollDeviceFlow(base, token, setupId)).toMatchObject({
+      expect(await pollDeviceFlow(base, token, unlabeled.setupId)).toMatchObject({
         status: "done",
         connection: {
           label: buildAccountName(GOOD_TOKEN),
@@ -802,32 +717,31 @@ describe("ConnectionsRuntime.credentials", () => {
     return id;
   };
 
-  it("marks a connection that holds no credentials needs-reauth when its type can sign in again", async () => {
+  it("marks a connection without credentials needs-reauth only when its type has a sign-in flow", async () => {
     await withDevice(async ({ base, sql }, registry, token) => {
-      const id = await createConnectionWithoutSecrets(base, sql, token, DEVICE_TYPE);
-
-      const read = await Effect.runPromise(
-        Effect.flip(readConnectionsSurface(registry.device).credentials(id)),
+      const deviceId = await createConnectionWithoutSecrets(base, sql, token, DEVICE_TYPE);
+      const deviceRead = await Effect.runPromise(
+        Effect.flip(readConnectionsSurface(registry.device).credentials(deviceId)),
       );
+      expect(deviceRead.message).toBe(`the connection ${deviceId} holds no credentials`);
 
-      expect(read.message).toBe(`the connection ${id} holds no credentials`);
-      expect(await listConnections(base, token)).toMatchObject([
-        { id, status: "needs-reauth", statusDetail: `the connection ${id} holds no credentials` },
-      ]);
-    });
-  });
-
-  it("leaves a connection that holds no credentials alone when its type has no sign-in flow", async () => {
-    await withDevice(async ({ base, sql }, registry, token) => {
-      const id = await createConnectionWithoutSecrets(base, sql, token, "pasted/pasted-type");
-
-      const read = await Effect.runPromise(
-        Effect.flip(readConnectionsSurface(registry.pasted).credentials(id)),
+      const pastedId = await createConnectionWithoutSecrets(base, sql, token, "pasted/pasted-type");
+      const pastedRead = await Effect.runPromise(
+        Effect.flip(readConnectionsSurface(registry.pasted).credentials(pastedId)),
       );
+      expect(pastedRead.message).toBe(`the connection ${pastedId} holds no credentials`);
 
-      expect(read.message).toBe(`the connection ${id} holds no credentials`);
-      // No flow could sign this type in again, so its status stays as it is.
-      expect(await listConnections(base, token)).toMatchObject([{ id, status: "connected" }]);
+      const connections = await listConnections(base, token);
+      expect(connections.find((c) => c.id === deviceId)).toMatchObject({
+        id: deviceId,
+        status: "needs-reauth",
+        statusDetail: `the connection ${deviceId} holds no credentials`,
+      });
+      // No flow could sign the pasted type in again, so its status stays as it is.
+      expect(connections.find((c) => c.id === pastedId)).toMatchObject({
+        id: pastedId,
+        status: "connected",
+      });
     });
   });
 });
@@ -906,23 +820,22 @@ describe("the access token of a connection set up by a device flow", () => {
     });
   });
 
-  it.each([
-    { expiresIn: 15 * 60, refreshed: false },
-    { expiresIn: 5 * 60, refreshed: false },
-    { expiresIn: 0, refreshed: true },
-  ])(
-    "refreshes a token only when less than half its lifetime is left: a token just obtained that lives $expiresIn seconds, refreshed is $refreshed",
-    async ({ expiresIn, refreshed }) => {
+  it("refreshes a token only when less than half its lifetime is left", async () => {
+    for (const { expiresIn, refreshed } of [
+      { expiresIn: 15 * 60, refreshed: false },
+      { expiresIn: 5 * 60, refreshed: false },
+      { expiresIn: 0, refreshed: true },
+    ]) {
       await withDevice(async (harness, registry, token, provider) => {
         useRotatingRefreshToken(provider, expiresIn);
         const id = await signIn(harness, token, provider);
 
         await Effect.runPromise(readConnectionsSurface(registry.device).credentials(id));
 
-        expect(refreshRequests(provider)).toHaveLength(refreshed ? 1 : 0);
+        expect(refreshRequests(provider), `expiresIn=${expiresIn}`).toHaveLength(refreshed ? 1 : 0);
       });
-    },
-  );
+    }
+  });
 
   /** Makes every refresh answer with `REFRESHED_TOKEN`, valid for `expiresIn` seconds. */
   const answerRefreshesExpiring = (
@@ -938,34 +851,33 @@ describe("the access token of a connection set up by a device flow", () => {
       });
   };
 
-  it.each([
-    ["a fraction of a second", 3599.5],
-    ["a lifetime of 68 years", 2147483647],
-    ["a negative lifetime", -5],
-    ["text", "3600"],
-  ])(
-    "keeps a refresh answer whose expires_in is odd (%s): it stores the tokens and the connection stays connected",
-    async (_name, expiresIn) => {
+  it("keeps a refresh answer whose expires_in is odd (fraction, 68 years, negative, text): stores tokens and stays connected", async () => {
+    for (const [name, expiresIn] of [
+      ["a fraction of a second", 3599.5],
+      ["a lifetime of 68 years", 2147483647],
+      ["a negative lifetime", -5],
+      ["text", "3600"],
+    ] as const) {
       await withDevice(async (harness, registry, token, provider) => {
         useRotatingRefreshToken(provider, 0);
         const id = await signIn(harness, token, provider);
         const surface = readConnectionsSurface(registry.device);
         answerRefreshesExpiring(provider, expiresIn);
 
-        expect(await Effect.runPromise(surface.credentials(id))).toEqual({
+        expect(await Effect.runPromise(surface.credentials(id)), name).toEqual({
           accessToken: REFRESHED_TOKEN,
         });
         // The tokens were stored: the next call finds them good and does not refresh.
-        expect(await Effect.runPromise(surface.credentials(id))).toEqual({
+        expect(await Effect.runPromise(surface.credentials(id)), name).toEqual({
           accessToken: REFRESHED_TOKEN,
         });
-        expect(refreshRequests(provider)).toHaveLength(1);
-        expect(await listConnections(harness.base, token)).toMatchObject([
+        expect(refreshRequests(provider), name).toHaveLength(1);
+        expect(await listConnections(harness.base, token), name).toMatchObject([
           { id, status: "connected" },
         ]);
       });
-    },
-  );
+    }
+  });
 
   it("hands out a token that was already expired when the refresh issued it, once per use, and refreshes again for the next use", async () => {
     await withDevice(async (harness, registry, token, provider) => {
@@ -1006,41 +918,27 @@ describe("the access token of a connection set up by a device flow", () => {
     });
   });
 
-  it("fails, and marks the connection needs-reauth, when the provider refuses the refresh", async () => {
-    await withDevice(async (harness, registry, token, provider) => {
-      useRotatingRefreshToken(provider, 0);
-      const id = await signIn(harness, token, provider);
-      provider.answers.token = () => buildJsonResponse({ error: "invalid_grant" }, 400);
+  it("fails and marks the connection needs-reauth when the provider refuses the refresh (invalid_grant, empty body, or >64 KiB body)", async () => {
+    for (const [name, refusal] of [
+      ["invalid_grant", () => buildJsonResponse({ error: "invalid_grant" }, 400)],
+      ["has no body", () => new Response(null, { status: 400 })],
+      ["has a body over 64 KiB", () => new Response("x".repeat(64 * 1024 + 1), { status: 400 })],
+    ] as const) {
+      await withDevice(async (harness, registry, token, provider) => {
+        useRotatingRefreshToken(provider, 0);
+        const id = await signIn(harness, token, provider);
+        provider.answers.token = refusal;
 
-      const failure = await Effect.runPromise(
-        Effect.flip(readConnectionsSurface(registry.device).credentials(id)),
-      );
+        const failure = await Effect.runPromise(
+          Effect.flip(readConnectionsSurface(registry.device).credentials(id)),
+        );
 
-      expect(failure).toMatchObject({ _tag: "ConnectionUnavailable" });
-      expect(await listConnections(harness.base, token)).toMatchObject([
-        { id, status: "needs-reauth" },
-      ]);
-    });
-  });
-
-  it.each([
-    ["has no body", () => new Response(null, { status: 400 })],
-    ["has a body over 64 KiB", () => new Response("x".repeat(64 * 1024 + 1), { status: 400 })],
-  ])("marks the connection needs-reauth when the provider's refusal %s", async (_name, refusal) => {
-    await withDevice(async (harness, registry, token, provider) => {
-      useRotatingRefreshToken(provider, 0);
-      const id = await signIn(harness, token, provider);
-      provider.answers.token = refusal;
-
-      const failure = await Effect.runPromise(
-        Effect.flip(readConnectionsSurface(registry.device).credentials(id)),
-      );
-
-      expect(failure).toMatchObject({ _tag: "ConnectionUnavailable" });
-      expect(await listConnections(harness.base, token)).toMatchObject([
-        { id, status: "needs-reauth" },
-      ]);
-    });
+        expect(failure, name).toMatchObject({ _tag: "ConnectionUnavailable" });
+        expect(await listConnections(harness.base, token), name).toMatchObject([
+          { id, status: "needs-reauth" },
+        ]);
+      });
+    }
   });
 
   it("is never refreshed when the provider sent no expiry and no refresh token", async () => {

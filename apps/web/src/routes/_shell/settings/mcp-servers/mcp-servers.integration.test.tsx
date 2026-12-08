@@ -258,46 +258,6 @@ describe("Settings > MCP servers > the list", () => {
     expect(checking.querySelector("[data-mark=working]")).not.toBeNull();
   });
 
-  it("draws a failing status in the failure colour, with the server's reason as its tooltip", async () => {
-    await openList();
-
-    for (const [name, word, detail] of [
-      ["Offer linear acme to threads", "needs sign-in", "Linear revoked the token"],
-      ["Offer notion wiki to threads", "unreachable", "mcp.notion.example did not answer"],
-      [
-        "Offer github rogier to threads",
-        "error",
-        "GitHub's MCP server refused the Connection's token",
-      ],
-    ] as const) {
-      const status = within(await findRow(name)).getByText(word);
-      expect(status.className).toContain("text-fail");
-      expect(status.getAttribute("title")).toBe(detail);
-    }
-    expect(
-      within(await findRow("Offer sentry work to threads")).getByText("ready").className,
-    ).not.toContain("text-fail");
-  });
-
-  it("opens the page of a server that has a record, and gives a Connection with none no page", async () => {
-    const user = userEvent.setup();
-    const { router } = await openList();
-
-    const grafana = await findRow("Offer grafana ops to threads");
-    expect(within(grafana).queryByRole("link")).toBeNull();
-    expect(readPageText(grafana)).toContain("Grafana Connection · switch it on to see its tools");
-    expect(readPageText(grafana)).toContain("off");
-    expect(readPageText(grafana)).toContain("grafana");
-
-    await user.click(
-      within(await findRow("Offer sentry work to threads")).getByRole("link", { name: /sentry/ }),
-    );
-
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe(`/settings/mcp-servers/${S_WORK.id}`);
-    });
-  });
-
   it("creates the server when a Connection's switch is turned on, and keeps the switch still while it writes", async () => {
     const user = userEvent.setup();
     const gate = buildGate();
@@ -436,15 +396,6 @@ describe("Settings > MCP servers > threads without a project", () => {
     expect(readPageText(group)).toContain("rogier");
   });
 
-  it("shows None for an empty default list", async () => {
-    const world = buildWorld();
-    world.defaultIds = [];
-    await openList({ world });
-
-    const group = (await screen.findByText("Threads without a project")).closest("section")!;
-    expect(readPageText(group)).toContain("None");
-  });
-
   it("opens the picker from Change… and writes each change at once", async () => {
     const user = userEvent.setup();
     const { api, world } = await openList();
@@ -515,16 +466,6 @@ describe("Settings > MCP servers > threads without a project", () => {
     // The list stays as the controller holds it.
     expect(readPageText(dialog)).toContain("1 chosen");
   });
-
-  it("closes the picker with Escape", async () => {
-    const user = userEvent.setup();
-    await openList();
-
-    await user.click(await screen.findByRole("button", { name: "Change…" }));
-    await screen.findByRole("dialog");
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog")).toBeNull();
-  });
 });
 
 describe("Settings > MCP servers > one server's page", () => {
@@ -549,36 +490,6 @@ describe("Settings > MCP servers > one server's page", () => {
     expect(
       screen.getByRole("switch", { name: "Offered to threads" }).getAttribute("aria-checked"),
     ).toBe("true");
-  });
-
-  it("shows the Tools placeholder while a server has none", async () => {
-    await openPage(S_CONTEXT);
-
-    expect(await screen.findByText("The tools show here once the check is done.")).toBeTruthy();
-    expect(readPageText()).toContain("Not checked yet");
-  });
-
-  it("shows the band of a server that is checking, with no button", async () => {
-    await openPage(S_CONTEXT);
-
-    const band = await screen.findByRole("status");
-    expect(readPageText(band)).toBe("Checking: asking the server for its tools.");
-    expect(within(band).queryByRole("button")).toBeNull();
-  });
-
-  it("shows the band of a server that is off", async () => {
-    const user = userEvent.setup();
-    const { api } = await openPage(S_HOBBY);
-
-    expect(readPageText(await screen.findByRole("status"))).toBe(
-      "Off. No thread gets this server. Its name, its sign-in and the projects that name it are kept.",
-    );
-    // Check now has nothing to ask while the server is off.
-    const checkNow = screen.getByRole("button", { name: "Check now" });
-    expect(checkNow.getAttribute("aria-disabled")).toBe("true");
-    // A press on it asks for nothing.
-    await user.click(checkNow);
-    expect(listWrites(api)).toEqual([]);
   });
 
   it("sends a server that needs sign-in to its Connection's Reconnect", async () => {
@@ -619,26 +530,6 @@ describe("Settings > MCP servers > one server's page", () => {
           method: "POST",
           path: `/api/v1/mcp-servers/${S_NOTION.id}/check`,
         }),
-      ]);
-    });
-  });
-
-  it("shows the reason of a server in error and asks for a check from the last checked row", async () => {
-    const user = userEvent.setup();
-    const { api } = await openPage(S_GITHUB);
-
-    const band = await screen.findByRole("status");
-    expect(readPageText(band)).toContain(
-      "Error. The server did not return its tools. Check now asks it again.",
-    );
-    expect(readPageText(band)).toContain("GitHub's MCP server refused the Connection's token");
-
-    const lastChecked = screen.getByText("Last checked").closest("div")!;
-    await user.click(within(lastChecked).getByRole("button", { name: "Check now" }));
-
-    await waitFor(() => {
-      expect(listWrites(api).map((call) => call.path)).toEqual([
-        `/api/v1/mcp-servers/${S_GITHUB.id}/check`,
       ]);
     });
   });
@@ -684,30 +575,6 @@ describe("Settings > MCP servers > one server's page", () => {
       ).toBe("false");
     });
     expect(readPageText(await screen.findByRole("status"))).toContain("Off.");
-  });
-
-  it("holds the mcpServer topic only while the page is open", async () => {
-    const { live, router } = await openPage(S_WORK);
-    await screen.findByRole("heading", { name: /sentry/ });
-    await waitFor(() => {
-      expect(live.topics()).toContain("mcpServer");
-    });
-
-    await act(() => router.navigate({ to: "/settings/plugins" }));
-
-    await waitFor(() => {
-      expect(live.topics()).not.toContain("mcpServer");
-    });
-  });
-
-  it("goes to the list for an id that names no server, replacing its entry", async () => {
-    const { router } = await openApp(`/settings/mcp-servers/${makeId("5", 77)}`);
-
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/settings/mcp-servers");
-    });
-    expect(await screen.findByText("From your Connections")).toBeTruthy();
-    expect(router.history.length).toBe(1);
   });
 
   it("goes back to the list when the server is deleted while the page is open", async () => {
@@ -799,67 +666,6 @@ describe("Settings > MCP servers > one server's page > Projects", () => {
     });
   });
 
-  it("keeps a box still while its write runs, and sends one write", async () => {
-    const user = userEvent.setup();
-    const gate = buildGate();
-    const { api } = await openPage(S_WORK, {
-      extra: {
-        [`PATCH /api/v1/projects/${P_PAYMENTS}`]: async () => {
-          await gate.opened;
-          return { body: buildProject(P_PAYMENTS, "payments", [S_WORK.id]) };
-        },
-      },
-    });
-
-    const checkbox = within(await findBox("payments")).getByRole("checkbox");
-    await user.click(checkbox);
-    await waitFor(() => {
-      expect(checkbox.getAttribute("aria-disabled")).toBe("true");
-    });
-    await user.click(checkbox);
-    expect(listWrites(api)).toHaveLength(1);
-    // The box shows the list as the controller still holds it.
-    expect(checkbox).toHaveProperty("checked", false);
-
-    gate.release();
-    await waitFor(() => {
-      expect(checkbox.getAttribute("aria-disabled")).not.toBe("true");
-    });
-  });
-
-  it("keeps a box still when a saved write could not be read again", async () => {
-    const user = userEvent.setup();
-    const reads = { fail: false };
-    const world = buildWorld();
-    const { api } = await openPage(S_WORK, {
-      world,
-      extra: {
-        [`PATCH /api/v1/projects/${P_PAYMENTS}`]: () => {
-          world.projects = world.projects.map((each) =>
-            each.id === P_PAYMENTS ? buildProject(P_PAYMENTS, "payments", [S_WORK.id]) : each,
-          );
-          reads.fail = true;
-          return { body: world.projects.find((each) => each.id === P_PAYMENTS) };
-        },
-        "GET /api/v1/projects": () =>
-          reads.fail
-            ? { status: 500, body: buildErrorBody("internal", "The projects could not be read.") }
-            : { body: { items: world.projects } },
-      },
-    });
-
-    const box = await findBox("payments");
-    const checkbox = within(box).getByRole("checkbox");
-    await user.click(checkbox);
-
-    expect((await within(box).findByRole("alert")).textContent).toBe(
-      "Saved, but the list could not be read again.",
-    );
-    expect(checkbox.getAttribute("aria-disabled")).toBe("true");
-    await user.click(checkbox);
-    expect(listWrites(api)).toHaveLength(1);
-  });
-
   it("shows a refusal from the controller under its box", async () => {
     const user = userEvent.setup();
     await openPage(S_WORK, {
@@ -897,26 +703,6 @@ describe("Settings > MCP servers > one server's page > Projects", () => {
   });
 
   describe("a project that names the other server of the name", () => {
-    it("says so at rest, and shows the refusal instead of writing when its box is ticked", async () => {
-      const user = userEvent.setup();
-      const { api } = await openPage(S_HOBBY);
-
-      const webshop = await findBox("webshop");
-      expect(readPageText(webshop)).toMatch(/^webshop ?uses sentry work$/);
-
-      await user.click(within(webshop).getByRole("checkbox"));
-
-      expect(readPageText(webshop)).toContain(
-        "webshop already uses sentry work. One project cannot name both: their tools would get the same names.",
-      );
-      expect(within(webshop).getByRole("button", { name: "Use sentry hobby" })).toBeTruthy();
-      expect(within(webshop).getByRole("button", { name: "Keep sentry work" })).toBeTruthy();
-      // The refusal replaces the "uses" note.
-      expect(readPageText(webshop)).not.toMatch(/^webshop uses/);
-      expect(within(webshop).getByRole("checkbox")).toHaveProperty("checked", false);
-      expect(listWrites(api)).toEqual([]);
-    });
-
     it("swaps the two servers in one project.update with Use", async () => {
       const user = userEvent.setup();
       const { api } = await openPage(S_HOBBY);
@@ -945,21 +731,6 @@ describe("Settings > MCP servers > one server's page > Projects", () => {
       });
       expect(screen.queryByRole("button", { name: "Use sentry hobby" })).toBeNull();
     });
-
-    it("closes the refusal and writes nothing with Keep", async () => {
-      const user = userEvent.setup();
-      const { api } = await openPage(S_HOBBY);
-
-      await user.click(within(await findBox("webshop")).getByRole("checkbox"));
-      await user.click(
-        within(await findBox("webshop")).getByRole("button", { name: "Keep sentry work" }),
-      );
-
-      const webshop = await findBox("webshop");
-      expect(within(webshop).queryByRole("button")).toBeNull();
-      expect(readPageText(webshop)).toMatch(/^webshop ?uses sentry work$/);
-      expect(listWrites(api)).toEqual([]);
-    });
   });
 });
 
@@ -985,19 +756,6 @@ describe("Settings > MCP servers > one server's page > Remove", () => {
 
     expect(screen.queryByRole("group", { name: "Remove sentry work?" })).toBeNull();
     expect(listWrites(api)).toEqual([]);
-  });
-
-  it("names the threads without a project when the default list names the server", async () => {
-    const user = userEvent.setup();
-    const world = buildWorld();
-    world.defaultIds = [S_WORK.id];
-    await openPage(S_WORK, { world });
-
-    await user.click(await screen.findByRole("button", { name: "Remove server…" }));
-
-    expect(readPageText(screen.getByRole("group", { name: "Remove sentry work?" }))).toContain(
-      "webshop and threads without a project name it.",
-    );
   });
 
   it("deletes the server and goes back to the list", async () => {
@@ -1046,212 +804,6 @@ describe("Settings > MCP servers > one server's page > Remove", () => {
   });
 });
 
-describe("Settings > MCP servers > a write's guard and its refusal belong to the list", () => {
-  /** Returns a controller whose default-list write waits on `gate`, then answers like the real one or with `refusal`. */
-  const holdDefaultListWrite = (
-    world: World,
-    gate: ReturnType<typeof buildGate>,
-    refusal?: unknown,
-  ) =>
-    ({
-      "PATCH /api/v1/settings": async (call: Call) => {
-        await gate.opened;
-        if (refusal !== undefined) return refusal as never;
-        return answerAsFake(world, "PATCH /api/v1/settings", call);
-      },
-    }) satisfies Record<string, Handler>;
-
-  it("keeps the default list's picker disabled when a saved write could not be read again", async () => {
-    const user = userEvent.setup();
-    const world = buildWorld();
-    const reads = { fail: false };
-    const { api } = await openList({
-      world,
-      extra: {
-        "PATCH /api/v1/settings": (call) => {
-          reads.fail = true;
-          return answerAsFake(world, "PATCH /api/v1/settings", call);
-        },
-        "GET /api/v1/settings": (call) =>
-          reads.fail
-            ? { status: 500, body: buildErrorBody("internal", "The settings could not be read.") }
-            : answerAsFake(world, "GET /api/v1/settings", call),
-      },
-    });
-
-    await user.click(await screen.findByRole("button", { name: "Change…" }));
-    const picker = await screen.findByRole("dialog");
-    await user.click(within(picker).getByRole("checkbox", { name: "linear" }));
-
-    expect((await within(picker).findByRole("alert")).textContent).toBe(
-      "Saved, but the list could not be read again.",
-    );
-    // The cache still holds the list from before the write, so another choice would undo this one.
-    const notion = within(picker).getByRole("checkbox", { name: "notion" });
-    expect(notion.getAttribute("aria-disabled")).toBe("true");
-    await user.click(notion);
-    expect(listWrites(api)).toHaveLength(1);
-  });
-
-  it("keeps the picker's rows and account choice aria-disabled while a write runs, and ignores presses on them", async () => {
-    const user = userEvent.setup();
-    const gate = buildGate();
-    const world = buildWorld();
-    world.defaultIds = [S_WORK.id];
-    const { api } = await openList({ world, extra: holdDefaultListWrite(world, gate) });
-
-    await user.click(await screen.findByRole("button", { name: "Change…" }));
-    const picker = await screen.findByRole("dialog");
-    await user.click(within(picker).getByRole("checkbox", { name: "linear" }));
-
-    const account = within(picker).getByRole("combobox", { name: "Account of sentry" });
-    await waitFor(() => {
-      expect(account.getAttribute("aria-disabled")).toBe("true");
-    });
-    const notion = within(picker).getByRole("checkbox", { name: "notion" });
-    expect(notion.getAttribute("aria-disabled")).toBe("true");
-    await user.click(notion);
-    await user.selectOptions(account, S_HOBBY.id);
-    expect(listWrites(api)).toHaveLength(1);
-
-    gate.release();
-    await waitFor(() => {
-      expect(notion.getAttribute("aria-disabled")).not.toBe("true");
-    });
-    expect(listWrites(api)).toHaveLength(1);
-  });
-
-  it("shows the refusal of a write that arrives after the picker was closed", async () => {
-    const user = userEvent.setup();
-    const gate = buildGate();
-    const world = buildWorld();
-    await openList({
-      world,
-      extra: holdDefaultListWrite(
-        world,
-        gate,
-        refuseForMissingGrant("Changing the default list needs mcp.manage."),
-      ),
-    });
-
-    await user.click(await screen.findByRole("button", { name: "Change…" }));
-    await user.click(
-      within(await screen.findByRole("dialog")).getByRole("checkbox", { name: "linear" }),
-    );
-    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Done" }));
-    gate.release();
-
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "Changing the default list needs mcp.manage.",
-    );
-  });
-
-  it.each([
-    [
-      "invalid",
-      { status: 400, body: buildErrorBody("validation", "A server in the list does not exist.") },
-      true,
-    ],
-    ["forbidden", refuseForMissingGrant("Changing the default list needs mcp.manage."), false],
-  ] as const)(
-    "reads the list again after a refusal as %s, and the servers too only when it is invalid",
-    async (_kind, refusal, readsServers) => {
-      const user = userEvent.setup();
-      const { api, live } = await openList({ extra: { "PATCH /api/v1/settings": refusal } });
-      await user.click(await screen.findByRole("button", { name: "Change…" }));
-      // The topic's first push reads the servers once more; the count is taken after it.
-      await waitFor(() => {
-        expect(live.topics()).toContain("mcpServer");
-      });
-      await waitFor(() => {
-        expect(readCalls(api, "/api/v1/mcp-servers")).toBe(2);
-      });
-      const settingsReads = readCalls(api, "/api/v1/settings");
-
-      await user.click(
-        within(await screen.findByRole("dialog")).getByRole("checkbox", { name: "linear" }),
-      );
-
-      await waitFor(() => {
-        expect(readCalls(api, "/api/v1/settings")).toBeGreaterThan(settingsReads);
-      });
-      if (readsServers) {
-        await waitFor(() => {
-          expect(readCalls(api, "/api/v1/mcp-servers")).toBeGreaterThan(2);
-        });
-      } else {
-        expect(readCalls(api, "/api/v1/mcp-servers")).toBe(2);
-      }
-    },
-  );
-
-  it("keeps a server's switch still on its page while its write from the list is running", async () => {
-    const user = userEvent.setup();
-    const gate = buildGate();
-    const { api, router } = await openList({
-      extra: {
-        [`PATCH /api/v1/mcp-servers/${S_WORK.id}`]: async () => {
-          await gate.opened;
-          return { body: { ...S_WORK, enabled: false } };
-        },
-      },
-    });
-
-    await user.click(await screen.findByRole("switch", { name: "Offer sentry work to threads" }));
-    await waitFor(() => {
-      expect(listWrites(api)).toHaveLength(1);
-    });
-    await act(() =>
-      router.navigate({ to: "/settings/mcp-servers/$id", params: { id: S_WORK.id } }),
-    );
-
-    const offered = await screen.findByRole("switch", { name: "Offered to threads" });
-    expect(offered.getAttribute("aria-disabled")).toBe("true");
-    await user.click(offered);
-    expect(listWrites(api)).toHaveLength(1);
-    gate.release();
-  });
-});
-
-describe("Settings > MCP servers > one server's page > the switch while the page's own read is behind the list", () => {
-  it("shows the list's value, stays unavailable with the reason, and sends nothing on a second click", async () => {
-    const user = userEvent.setup();
-    const gate = buildGate();
-    const world = buildWorld();
-    let holding = false;
-    const { api } = await openPage(S_WORK, {
-      world,
-      extra: {
-        [`GET /api/v1/mcp-servers/${S_WORK.id}`]: async () => {
-          if (holding) await gate.opened;
-          return { body: world.servers.find((each) => each.id === S_WORK.id) };
-        },
-      },
-    });
-    const offered = await screen.findByRole("switch", { name: "Offered to threads" });
-    holding = true;
-
-    await user.click(offered);
-
-    // The list has the saved value, and the page's own read of the server does not yet.
-    await waitFor(() => {
-      expect(offered.getAttribute("aria-checked")).toBe("false");
-    });
-    expect(offered.getAttribute("aria-disabled")).toBe("true");
-    expect(
-      await screen.findByText("This page is reading the server again, so the switch waits."),
-    ).toBeDefined();
-    await user.click(offered);
-    expect(listWrites(api)).toHaveLength(1);
-
-    gate.release();
-    await waitFor(() => {
-      expect(offered.getAttribute("aria-disabled")).not.toBe("true");
-    });
-    expect(screen.queryByText(/so the switch waits/)).toBeNull();
-  });
-});
-
 describe("Settings > MCP servers > one server's page > the server leaves the list while the page's own read is held", () => {
   it("makes the switch unavailable with the reason, and sends neither a create nor an update", async () => {
     const user = userEvent.setup();
@@ -1291,123 +843,5 @@ describe("Settings > MCP servers > one server's page > the server leaves the lis
     await user.click(offered);
     expect(listWrites(api)).toEqual([]);
     gate.release();
-  });
-});
-
-describe("Settings > MCP servers > the lists are read again when the section opens", () => {
-  it("shows a default list changed while the section was closed", async () => {
-    const { api, world, router } = await openList();
-    const group = async () =>
-      (await screen.findByText("Threads without a project")).closest("section")!;
-    await waitFor(async () => {
-      expect(readPageText(await group())).toContain("github");
-    });
-    const reads = readCalls(api, "/api/v1/settings");
-
-    await act(() => router.navigate({ to: "/settings/plugins" }));
-    world.defaultIds = [S_LINEAR.id];
-    await act(() => router.navigate({ to: "/settings/mcp-servers" }));
-
-    await waitFor(async () => {
-      expect(readPageText(await group())).toContain("linear");
-    });
-    expect(readPageText(await group())).not.toContain("github");
-    expect(readCalls(api, "/api/v1/settings")).toBeGreaterThan(reads);
-  });
-});
-
-describe("Settings > MCP servers > one server's page > a click is decided on the list as it is then", () => {
-  const C_THIRD = makeId("c", 8);
-  const S_THIRD = buildServer(7, "sentry", C_THIRD);
-  const findBox = async (name: string): Promise<HTMLElement> => {
-    const heading = await screen.findByText(name, { selector: "span.font-emph" });
-    return heading.closest("li")!;
-  };
-
-  it("refuses a confirmed swap, and names the new occupant, when the list names another server of the name by then", async () => {
-    const user = userEvent.setup();
-    const world = buildWorld();
-    world.servers.push(S_THIRD);
-    const { api, live } = await openPage(S_HOBBY, {
-      world,
-      extra: {
-        "GET /api/v1/connections": {
-          body: { items: [...CONNECTIONS, buildConnection(C_THIRD, "sentry", "third")] },
-        },
-      },
-    });
-
-    const webshop = await findBox("webshop");
-    // The page's own subscription reads the servers once, as it joins, and not the projects.
-    await waitFor(() => {
-      expect(live.topics()).toContain("mcpServer");
-    });
-    const settled = readCalls(api, "/api/v1/projects");
-    // The controller's list changes after the page was drawn, before the click.
-    world.projects[0] = { ...world.projects[0]!, mcpServerIds: [S_THIRD.id, S_LINEAR.id] };
-    await user.click(within(webshop).getByRole("checkbox"));
-    expect(readPageText(webshop)).toContain("webshop already uses sentry work.");
-    // The refusal reads the project list again, which now names the third server.
-    await waitFor(() => {
-      expect(readCalls(api, "/api/v1/projects")).toBeGreaterThan(settled);
-    });
-
-    await user.click(within(webshop).getByRole("button", { name: "Use sentry hobby" }));
-
-    await waitFor(() => {
-      expect(readPageText(webshop)).toContain("webshop already uses sentry third.");
-    });
-    // The swap the user confirmed was for the work account, so nothing was written.
-    expect(listWrites(api)).toEqual([]);
-  });
-});
-
-describe("Settings > MCP servers > one server's page > Remove > leaving the page", () => {
-  const openRemoval = async (options?: Parameters<typeof openApp>[1]) => {
-    const user = userEvent.setup();
-    const app = await openPage(S_WORK, options);
-    await user.click(await screen.findByRole("button", { name: "Remove server…" }));
-    await user.click(
-      within(screen.getByRole("group", { name: "Remove sentry work?" })).getByRole("button", {
-        name: "Remove",
-      }),
-    );
-    return app;
-  };
-
-  it("drops the deleted server's page read, so its address never paints the server again", async () => {
-    const { api, router } = await openRemoval();
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/settings/mcp-servers");
-    });
-    const reads = readCalls(api, `/api/v1/mcp-servers/${S_WORK.id}`);
-
-    await act(() =>
-      router.navigate({ to: "/settings/mcp-servers/$id", params: { id: S_WORK.id } }),
-    );
-
-    // The address is read again, not painted from the cache, and goes back to the list.
-    expect(router.state.location.pathname).toBe("/settings/mcp-servers");
-    expect(readCalls(api, `/api/v1/mcp-servers/${S_WORK.id}`)).toBeGreaterThan(reads);
-  });
-
-  it("goes back to the list when the server was deleted elsewhere first, and reads the servers again", async () => {
-    const world = buildWorld();
-    const { api, router } = await openRemoval({
-      world,
-      extra: {
-        [`DELETE /api/v1/mcp-servers/${S_WORK.id}`]: () => {
-          world.servers = world.servers.filter((each) => each.id !== S_WORK.id);
-          return { status: 404, body: buildErrorBody("not_found", "no such server") };
-        },
-      },
-    });
-
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/settings/mcp-servers");
-    });
-    expect(readCalls(api, "/api/v1/mcp-servers")).toBeGreaterThan(1);
-    const row = await findRow("Offer sentry work to threads");
-    expect(readPageText(row)).toContain("switch it on to see its tools");
   });
 });

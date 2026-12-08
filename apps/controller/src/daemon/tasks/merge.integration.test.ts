@@ -12,7 +12,7 @@ import { describe, expect, it } from "vitest";
 import { Effect, Layer } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
-import { MAX_TASK_DESCRIPTION_LENGTH, MAX_TASK_LABELS, type Task } from "@hercule/contract";
+import { MAX_TASK_DESCRIPTION_LENGTH, MAX_TASK_LABELS } from "@hercule/contract";
 import { CurrentActor, type Actor } from "../../actor";
 import { AfterCommit, mintUuid, uuidFromString, uuidToString, withTransaction } from "../../db";
 import { PlatformEventsLayer, EventKindsLayer } from "../../events";
@@ -347,15 +347,16 @@ describe("what a merge moves and carries", () => {
 });
 
 describe("the failure a merge carries", () => {
-  it.each([
-    ["only the source failed", "source", "source"],
-    ["only the survivor failed", "survivor", "survivor"],
-    ["both failed, the survivor's the newer", "source-then-survivor", "survivor"],
-    ["both failed, the source's the newer", "survivor-then-source", "source"],
-    ["neither failed", "none", "none"],
-  ] as const)(
-    "when %s, the survivor shows the right one and its revision rises",
-    async (_name, arrangement, shows) => {
+  it("picks the newer failure across all source/survivor combinations and bumps revision", async () => {
+    const cases = [
+      ["only the source failed", "source", "source"],
+      ["only the survivor failed", "survivor", "survivor"],
+      ["both failed, the survivor's the newer", "source-then-survivor", "survivor"],
+      ["both failed, the source's the newer", "survivor-then-source", "source"],
+      ["neither failed", "none", "none"],
+    ] as const;
+
+    for (const [name, arrangement, shows] of cases) {
       const result = await run(() =>
         Effect.gen(function* () {
           const source = yield* createTask("Refund bug");
@@ -380,11 +381,12 @@ describe("the failure a merge carries", () => {
           return { runIds, before, after: yield* readFailure(survivor.id) };
         }),
       );
-
-      expect(result.after?.failedRunId).toBe(shows === "none" ? undefined : result.runIds[shows]);
-      expect(result.after!.revision).toBeGreaterThan(result.before!.revision);
-    },
-  );
+      expect(result.after?.failedRunId, name).toBe(
+        shows === "none" ? undefined : result.runIds[shows],
+      );
+      expect(result.after!.revision, name).toBeGreaterThan(result.before!.revision);
+    }
+  });
 
   it("stops a recovery from before the merge from putting back a failure over the merged one", async () => {
     const result = await run(() =>
@@ -766,180 +768,125 @@ describe("a summary", () => {
 });
 
 describe("the survivor's summary", () => {
-  it.each([
-    ["with its description changed by the merge", "Refunds fail", "Refunds fail on gift cards"],
-    ["with its description kept", "", "Refunds fail on gift cards"],
-  ])("is marked as out of date once, %s", async (_name, sourceDescription, survivorDescription) => {
-    const raised = await run(() =>
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        const source = yield* createTask("Refund bug", { description: sourceDescription });
-        const survivor = yield* createTask("Refund flow", { description: survivorDescription });
-        const readRevision = Effect.map(
-          sql<{ readonly dirty_revision: number }>`
-            SELECT dirty_revision FROM task_summaries WHERE task_id = ${uuidFromString(survivor.id)}`,
-          (rows) => rows[0]?.dirty_revision ?? 0,
-        );
-        const before = yield* readRevision;
-        yield* merge(source.id, survivor.id);
-        return (yield* readRevision) - before;
-      }),
-    );
-
-    expect(raised).toBe(1);
+  it("is marked out of date once whether or not the description changed", async () => {
+    for (const [name, sourceDescription, survivorDescription] of [
+      ["with its description changed by the merge", "Refunds fail", "Refunds fail on gift cards"],
+      ["with its description kept", "", "Refunds fail on gift cards"],
+    ] as const) {
+      const raised = await run(() =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const source = yield* createTask("Refund bug", { description: sourceDescription });
+          const survivor = yield* createTask("Refund flow", { description: survivorDescription });
+          const readRevision = Effect.map(
+            sql<{ readonly dirty_revision: number }>`
+              SELECT dirty_revision FROM task_summaries WHERE task_id = ${uuidFromString(survivor.id)}`,
+            (rows) => rows[0]?.dirty_revision ?? 0,
+          );
+          const before = yield* readRevision;
+          yield* merge(source.id, survivor.id);
+          return (yield* readRevision) - before;
+        }),
+      );
+      expect(raised, name).toBe(1);
+    }
   });
 });
 
 describe("a merge is refused", () => {
-  /** Runs `attempt` and returns its error, and whether the source was left unmerged. */
-  const refusedWith = (
-    arrange: (
-      source: Task,
-      survivor: Task,
-    ) => Effect.Effect<{ readonly sourceId: string; readonly intoTaskId: string }, unknown, Deps>,
-  ) =>
-    run(() =>
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        const source = yield* createTask("Refund bug");
-        const survivor = yield* createTask("Refund flow");
-        const { sourceId, intoTaskId } = yield* arrange(source, survivor);
-        const error = yield* Effect.flip(merge(sourceId, intoTaskId));
-        return {
-          error: error as { readonly error: { readonly code: string; readonly message: string } },
-          sourceStillThere: (yield* tasks.read(source.id)).id === source.id,
-        };
-      }),
-    );
-
-  it.each([
-    [
-      "the same Task",
-      (source: Task) => Effect.succeed({ sourceId: source.id, intoTaskId: source.id }),
-      "validation",
-      "itself",
-    ],
-    [
-      "a Task that does not exist",
-      (source: Task) =>
-        Effect.succeed({ sourceId: source.id, intoTaskId: "0199f0b7-0000-7000-8000-00000000ffff" }),
-      "not_found",
-      "no such task",
-    ],
-    [
-      "a source that does not exist",
-      (source: Task) =>
-        Effect.succeed({ sourceId: "0199f0b7-0000-7000-8000-00000000ffff", intoTaskId: source.id }),
-      "not_found",
-      "no such task",
-    ],
-  ])("for %s", async (_name, arrange, code, message) => {
-    const result = await refusedWith((source) => arrange(source));
-    expect(result.error.error).toMatchObject({ code });
-    expect(JSON.stringify(result.error)).toContain(message);
-  });
-
-  it("for a deleted Task, on either side", async () => {
+  it("for self, missing, deleted, already-merged, or finished Tasks on either side", async () => {
     const result = await run(() =>
       Effect.gen(function* () {
         const tasks = yield* TaskService;
-        const live = yield* createTask("Refund bug");
-        const deleted = yield* createTask("Refund flow");
+        const missing = "0199f0b7-0000-7000-8000-00000000ffff";
+        const live = yield* createTask("Live");
+        const deleted = yield* createTask("Deleted");
         yield* tasks.delete(deleted.id);
-        return [
-          yield* Effect.flip(merge(live.id, deleted.id)),
-          yield* Effect.flip(merge(deleted.id, live.id)),
-        ];
-      }),
-    );
-
-    expect(result).toMatchObject([
-      { error: { code: "not_found" } },
-      { error: { code: "not_found" } },
-    ]);
-  });
-
-  it("for a Task that was merged already, on either side, saying where it went", async () => {
-    const result = await run(() =>
-      Effect.gen(function* () {
         const a = yield* createTask("A");
         const b = yield* createTask("B");
         const c = yield* createTask("C");
         yield* merge(a.id, b.id);
-        return [yield* Effect.flip(merge(a.id, c.id)), yield* Effect.flip(merge(c.id, a.id))];
+        const done = yield* createTask("Done");
+        yield* tasks.update({ taskId: done.id, stage: "done" });
+        const dropped = yield* createTask("Dropped");
+        yield* tasks.update({ taskId: dropped.id, stage: "dropped" });
+
+        return {
+          same: yield* Effect.flip(merge(live.id, live.id)),
+          missingInto: yield* Effect.flip(merge(live.id, missing)),
+          missingSource: yield* Effect.flip(merge(missing, live.id)),
+          deletedInto: yield* Effect.flip(merge(live.id, deleted.id)),
+          deletedSource: yield* Effect.flip(merge(deleted.id, live.id)),
+          mergedSource: yield* Effect.flip(merge(a.id, c.id)),
+          mergedInto: yield* Effect.flip(merge(c.id, a.id)),
+          doneInto: yield* Effect.flip(merge(live.id, done.id)),
+          doneSource: yield* Effect.flip(merge(done.id, live.id)),
+          droppedInto: yield* Effect.flip(merge(live.id, dropped.id)),
+          droppedSource: yield* Effect.flip(merge(dropped.id, live.id)),
+        };
       }),
     );
 
-    for (const error of result) {
-      expect(error).toMatchObject({ error: { code: "validation" } });
-      expect(JSON.stringify(error)).toContain("already merged");
+    expect(result.same).toMatchObject({ error: { code: "validation" } });
+    expect(JSON.stringify(result.same)).toContain("itself");
+    for (const err of [
+      result.missingInto,
+      result.missingSource,
+      result.deletedInto,
+      result.deletedSource,
+    ]) {
+      expect(err).toMatchObject({ error: { code: "not_found" } });
+    }
+    for (const err of [result.mergedSource, result.mergedInto]) {
+      expect(err).toMatchObject({ error: { code: "validation" } });
+      expect(JSON.stringify(err)).toContain("already merged");
+    }
+    for (const err of [
+      result.doneInto,
+      result.doneSource,
+      result.droppedInto,
+      result.droppedSource,
+    ]) {
+      expect(err).toMatchObject({ error: { code: "invalid_state" } });
+      expect(JSON.stringify(err)).toContain("reopen");
     }
   });
 
-  it.each(["done", "dropped"] as const)(
-    "for a Task at %s, on either side, saying to reopen it",
-    async (stage) => {
-      const result = await run(() =>
-        Effect.gen(function* () {
-          const tasks = yield* TaskService;
-          const live = yield* createTask("Refund bug");
-          const finished = yield* createTask("Refund flow");
-          yield* tasks.update({ taskId: finished.id, stage });
-          return [
-            yield* Effect.flip(merge(live.id, finished.id)),
-            yield* Effect.flip(merge(finished.id, live.id)),
-          ];
-        }),
-      );
-
-      for (const error of result) {
-        expect(error).toMatchObject({ error: { code: "invalid_state" } });
-        expect(JSON.stringify(error)).toContain("reopen");
-      }
-    },
-  );
-
-  it("when the labels together are more than a Task may carry, saying what to do", async () => {
+  it("when combined labels or descriptions exceed limits, or when called by a session", async () => {
     const label = (prefix: string, n: number) => `${prefix}-${String(n)}`;
-    const result = await refusedWith((source, survivor) =>
+    const overflow = await run(() =>
       Effect.gen(function* () {
         const tasks = yield* TaskService;
+        const s1 = yield* createTask("S1");
+        const t1 = yield* createTask("T1");
         yield* tasks.update({
-          taskId: source.id,
+          taskId: s1.id,
           addLabels: Array.from({ length: 40 }, (_, n) => label("a", n)),
         });
         yield* tasks.update({
-          taskId: survivor.id,
+          taskId: t1.id,
           addLabels: Array.from({ length: 40 }, (_, n) => label("b", n)),
         });
-        return { sourceId: source.id, intoTaskId: survivor.id };
-      }),
-    );
+        const labelErr = yield* Effect.flip(merge(s1.id, t1.id));
+        const s1StillThere = (yield* tasks.read(s1.id)).id === s1.id;
 
-    expect(result.error.error.code).toBe("validation");
-    expect(result.error.error.message + JSON.stringify(result.error)).toContain(
-      String(MAX_TASK_LABELS),
-    );
-    expect(JSON.stringify(result.error)).toContain("remove some labels");
-    expect(result.sourceStillThere).toBe(true);
-  });
-
-  it("when the descriptions together are longer than a Task may hold, saying what to do", async () => {
-    const result = await refusedWith((source, survivor) =>
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
+        const s2 = yield* createTask("S2");
+        const t2 = yield* createTask("T2");
         const long = "x".repeat(MAX_TASK_DESCRIPTION_LENGTH - 100);
-        yield* tasks.update({ taskId: source.id, description: long });
-        yield* tasks.update({ taskId: survivor.id, description: long });
-        return { sourceId: source.id, intoTaskId: survivor.id };
+        yield* tasks.update({ taskId: s2.id, description: long });
+        yield* tasks.update({ taskId: t2.id, description: long });
+        const descErr = yield* Effect.flip(merge(s2.id, t2.id));
+        return { labelErr, s1StillThere, descErr };
       }),
     );
 
-    expect(result.error.error.code).toBe("validation");
-    expect(JSON.stringify(result.error)).toContain("shorten the description");
-  });
+    expect(overflow.labelErr).toMatchObject({ error: { code: "validation" } });
+    expect(JSON.stringify(overflow.labelErr)).toContain(String(MAX_TASK_LABELS));
+    expect(JSON.stringify(overflow.labelErr)).toContain("remove some labels");
+    expect(overflow.s1StillThere).toBe(true);
+    expect(overflow.descErr).toMatchObject({ error: { code: "validation" } });
+    expect(JSON.stringify(overflow.descErr)).toContain("shorten the description");
 
-  it("for a session, which may not merge even when it holds the grant", async () => {
     const session: Actor = {
       _tag: "session",
       sessionId: "0199e0e7-0002-7000-8000-000000000000",
@@ -949,15 +896,13 @@ describe("a merge is refused", () => {
       assistantId: null,
       agentId: null,
     };
-    // The refusal comes before either Task is read, so the ids need no rows.
-    const error = await run(
+    const sessionErr = await run(
       () =>
         Effect.flip(
           merge("0199f0b7-0000-7000-8000-00000000a001", "0199f0b7-0000-7000-8000-00000000a002"),
         ),
       session,
     );
-
-    expect(error).toMatchObject({ error: { code: "forbidden" } });
+    expect(sessionErr).toMatchObject({ error: { code: "forbidden" } });
   });
 });

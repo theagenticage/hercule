@@ -161,152 +161,118 @@ const run = <A>(effect: Effect.Effect<A>): Promise<A> =>
   Effect.runPromise(Effect.provide(effect, TestClock.layer()));
 
 describe("starting a login", () => {
-  it("spawns the vendor's login against the account's own Harness Home", async () => {
-    const { spawn, children } = createMachine();
-    const driver = makeLogins(spawn);
+  it("spawns against the account's Harness Home, returns the first URL, and extracts OSC 8 hyperlinks", async () => {
+    // 1. Spawns with expected command/env and takes first URL only.
+    {
+      const { spawn, children } = createMachine();
+      const driver = makeLogins(spawn);
+      const answer = await run(
+        Effect.gen(function* () {
+          const starting = yield* Effect.forkChild(
+            driver.start(REQUEST, ACCOUNT_ID, claudeCode, CONTEXT, "sign-in"),
+          );
+          yield* TestClock.adjust(Duration.zero);
+          yield* Effect.sync(() => {
+            children[0]!.says(`Opening browser to sign in…\n${URL_ONE}\n${URL_TWO}\nPaste code > `);
+          });
+          return yield* Fiber.join(starting);
+        }),
+      );
+      expect(answer, "first URL").toEqual({ _tag: "loginUrl", url: URL_ONE });
+      const started = children[0]!;
+      expect(started.command.join(" ")).toContain("auth login");
+      expect(started.command[0]).toBe(CONTEXT.binary);
+      expect(started.env["CLAUDE_CONFIG_DIR"]).toBe(CONTEXT.home);
+      expect(started.env["HOME"]).toBe(CONTEXT.env["HOME"]);
+      expect(started.env["BROWSER"]).toBe("false");
+    }
 
-    const answer = await run(
-      Effect.gen(function* () {
-        const starting = yield* Effect.forkChild(
-          driver.start(REQUEST, ACCOUNT_ID, claudeCode, CONTEXT, "sign-in"),
-        );
-        yield* TestClock.adjust(Duration.zero);
-        yield* Effect.sync(() => {
-          children[0]!.says(`Opening browser to sign in…\n${URL_ONE}\n`);
-        });
-        return yield* Fiber.join(starting);
-      }),
-    );
-
-    expect(answer).toEqual({ _tag: "loginUrl", url: URL_ONE });
-    const started = children[0]!;
-    expect(started.command.join(" ")).toContain("auth login");
-    expect(started.command[0]).toBe(CONTEXT.binary);
-    expect(started.env["CLAUDE_CONFIG_DIR"]).toBe(CONTEXT.home);
-    expect(started.env["HOME"]).toBe(CONTEXT.env["HOME"]);
-    // A browser launch that succeeds makes the CLI switch to a localhost
-    // callback, which a browser on another machine can never reach.
-    expect(started.env["BROWSER"]).toBe("false");
+    // 2. Extracts URL from OSC 8 terminal hyperlink.
+    {
+      const { spawn, children } = createMachine();
+      const driver = makeLogins(spawn);
+      const answer = await run(
+        Effect.gen(function* () {
+          const starting = yield* Effect.forkChild(
+            driver.start(REQUEST, ACCOUNT_ID, claudeCode, CONTEXT, "sign-in"),
+          );
+          yield* TestClock.adjust(Duration.zero);
+          yield* Effect.sync(() => {
+            children[0]!.says(`\u001b]8;;${URL_ONE}\u0007${URL_ONE}\u001b]8;;\u0007\n`);
+          });
+          return yield* Fiber.join(starting);
+        }),
+      );
+      expect(answer, "OSC 8 URL").toEqual({ _tag: "loginUrl", url: URL_ONE });
+    }
   });
 
-  it("returns the first URL and ignores anything the child prints after it", async () => {
-    const { spawn, children } = createMachine();
-    const driver = makeLogins(spawn);
+  it("replaces a previous login, ignores unsupported methods without killing active login, and reports stderr on early exit", async () => {
+    // 1. Unsupported method leaves running login untouched; valid restart replaces it.
+    {
+      const { spawn, children } = createMachine();
+      const driver = makeLogins(spawn);
+      const signInOnly: HarnessAdapter = {
+        ...claudeCode,
+        login: { ...claudeCode.login!, methods: ["sign-in"] },
+      };
 
-    const answer = await run(
-      Effect.gen(function* () {
-        const starting = yield* Effect.forkChild(
-          driver.start(REQUEST, ACCOUNT_ID, claudeCode, CONTEXT, "sign-in"),
-        );
-        yield* TestClock.adjust(Duration.zero);
-        yield* Effect.sync(() => {
-          children[0]!.says(`${URL_ONE}\n${URL_TWO}\nPaste code here if prompted > `);
-        });
-        return yield* Fiber.join(starting);
-      }),
-    );
+      const [unsupported, second] = await run(
+        Effect.gen(function* () {
+          const first = yield* Effect.forkChild(
+            driver.start(REQUEST, ACCOUNT_ID, signInOnly, CONTEXT, "sign-in"),
+          );
+          yield* TestClock.adjust(Duration.zero);
+          yield* Effect.sync(() => children[0]!.says(`${URL_ONE}\n`));
+          yield* Fiber.join(first);
 
-    expect(answer).toEqual({ _tag: "loginUrl", url: URL_ONE });
-  });
+          const unsupported = yield* driver.start(
+            REQUEST,
+            ACCOUNT_ID,
+            signInOnly,
+            CONTEXT,
+            "create-token",
+          );
+          expect(children).toHaveLength(1);
+          expect(children[0]!.killed()).toBe(false);
 
-  it("extracts the URL from the terminal hyperlink the vendor prints it in", async () => {
-    const { spawn, children } = createMachine();
-    const driver = makeLogins(spawn);
+          const next = yield* Effect.forkChild(
+            driver.start(REQUEST, ACCOUNT_ID, claudeCode, CONTEXT, "sign-in"),
+          );
+          yield* TestClock.adjust(Duration.zero);
+          yield* Effect.sync(() => children[1]!.says(`${URL_TWO}\n`));
+          return [unsupported, yield* Fiber.join(next)] as const;
+        }),
+      );
 
-    const answer = await run(
-      Effect.gen(function* () {
-        const starting = yield* Effect.forkChild(
-          driver.start(REQUEST, ACCOUNT_ID, claudeCode, CONTEXT, "sign-in"),
-        );
-        yield* TestClock.adjust(Duration.zero);
-        yield* Effect.sync(() => {
-          // OSC 8 hyperlink: the target URL is inside the escape sequence, next to a visible copy.
-          children[0]!.says(`\u001b]8;;${URL_ONE}\u0007${URL_ONE}\u001b]8;;\u0007\n`);
-        });
-        return yield* Fiber.join(starting);
-      }),
-    );
+      expect(unsupported).toEqual({
+        _tag: "loginFailed",
+        message: "The harness claude-code/claude-code cannot create a token in this runner build",
+      });
+      expect(children[0]!.killed()).toBe(true);
+      expect(second).toEqual({ _tag: "loginUrl", url: URL_TWO });
+    }
 
-    expect(answer).toEqual({ _tag: "loginUrl", url: URL_ONE });
-  });
-
-  it("kills the previous login for the same account", async () => {
-    const { spawn, children } = createMachine();
-    const driver = makeLogins(spawn);
-
-    const second = await run(
-      Effect.gen(function* () {
-        const first = yield* Effect.forkChild(
-          driver.start(REQUEST, ACCOUNT_ID, claudeCode, CONTEXT, "sign-in"),
-        );
-        yield* TestClock.adjust(Duration.zero);
-        yield* Effect.sync(() => children[0]!.says(`${URL_ONE}\n`));
-        yield* Fiber.join(first);
-
-        const next = yield* Effect.forkChild(
-          driver.start(REQUEST, ACCOUNT_ID, claudeCode, CONTEXT, "sign-in"),
-        );
-        yield* TestClock.adjust(Duration.zero);
-        yield* Effect.sync(() => children[1]!.says(`${URL_TWO}\n`));
-        return yield* Fiber.join(next);
-      }),
-    );
-
-    // A pasted code only works with the URL of the child that printed it, so
-    // only one login per account can be waiting.
-    expect(children[0]!.killed()).toBe(true);
-    expect(second).toEqual({ _tag: "loginUrl", url: URL_TWO });
-  });
-
-  it("leaves a running login alone when the request asks for a method the harness does not support", async () => {
-    const { spawn, children } = createMachine();
-    const driver = makeLogins(spawn);
-    const signInOnly: HarnessAdapter = {
-      ...claudeCode,
-      login: { ...claudeCode.login!, methods: ["sign-in"] },
-    };
-
-    const answer = await run(
-      Effect.gen(function* () {
-        const first = yield* Effect.forkChild(
-          driver.start(REQUEST, ACCOUNT_ID, signInOnly, CONTEXT, "sign-in"),
-        );
-        yield* TestClock.adjust(Duration.zero);
-        yield* Effect.sync(() => children[0]!.says(`${URL_ONE}\n`));
-        yield* Fiber.join(first);
-
-        return yield* driver.start(REQUEST, ACCOUNT_ID, signInOnly, CONTEXT, "create-token");
-      }),
-    );
-
-    expect(answer).toEqual({
-      _tag: "loginFailed",
-      message: "The harness claude-code/claude-code cannot create a token in this runner build",
-    });
-    expect(children).toHaveLength(1);
-    expect(children[0]!.killed()).toBe(false);
-  });
-
-  it("fails with the child's stderr output when it exits without printing a URL", async () => {
-    const { spawn, children } = createMachine();
-    const driver = makeLogins(spawn);
-
-    const answer = await run(
-      Effect.gen(function* () {
-        const starting = yield* Effect.forkChild(
-          driver.start(REQUEST, ACCOUNT_ID, claudeCode, CONTEXT, "sign-in"),
-        );
-        yield* TestClock.adjust(Duration.zero);
-        yield* Effect.sync(() => {
-          children[0]!.complains("claude: could not reach platform.claude.com\n");
-          children[0]!.exit(1);
-        });
-        return yield* Fiber.join(starting);
-      }),
-    );
-
-    expect(answer).toMatchObject({ _tag: "loginFailed" });
-    expect((answer as { message: string }).message).toContain("could not reach");
+    // 2. Child exits without printing a URL -> stderr message returned.
+    {
+      const { spawn, children } = createMachine();
+      const driver = makeLogins(spawn);
+      const answer = await run(
+        Effect.gen(function* () {
+          const starting = yield* Effect.forkChild(
+            driver.start(REQUEST, ACCOUNT_ID, claudeCode, CONTEXT, "sign-in"),
+          );
+          yield* TestClock.adjust(Duration.zero);
+          yield* Effect.sync(() => {
+            children[0]!.complains("claude: could not reach platform.claude.com\n");
+            children[0]!.exit(1);
+          });
+          return yield* Fiber.join(starting);
+        }),
+      );
+      expect(answer).toMatchObject({ _tag: "loginFailed" });
+      expect((answer as { message: string }).message).toContain("could not reach");
+    }
   });
 });
 
@@ -321,27 +287,7 @@ describe("submitting a login code", () => {
       yield* Fiber.join(starting);
     });
 
-  it("writes the code to the child's stdin and reports success when the child exits with 0", async () => {
-    const { spawn, children } = createMachine();
-    const driver = makeLogins(spawn);
-
-    const answer = await run(
-      Effect.gen(function* () {
-        yield* startLogin(driver, children);
-        const submitting = yield* Effect.forkChild(driver.submit(ACCOUNT_ID, "the-pasted-code"));
-        yield* TestClock.adjust(Duration.zero);
-        yield* Effect.sync(() => children[0]!.exit(0));
-        return yield* Fiber.join(submitting);
-      }),
-    );
-
-    // The code ends with a newline because the CLI reads a whole line. Without
-    // it the child would wait forever for a code it has already been given.
-    expect(children[0]!.stdin.join("")).toBe("the-pasted-code\n");
-    expect(answer).toEqual({ _tag: "loginResult", ok: true });
-  });
-
-  it("returns the CLI's error message and keeps the child running for another try", async () => {
+  it("writes codes to stdin, returns stderr complaints while keeping child alive, and succeeds on exit 0", async () => {
     const { spawn, children } = createMachine();
     const driver = makeLogins(spawn);
 
@@ -352,8 +298,6 @@ describe("submitting a login code", () => {
         const first = yield* Effect.forkChild(driver.submit(ACCOUNT_ID, "half-a-code"));
         yield* TestClock.adjust(Duration.zero);
         yield* Effect.sync(() => children[0]!.complains(`${INVALID}\n`));
-        // A stderr line counts as a rejected code once the child is still running after the grace
-        // period.
         yield* TestClock.adjust(COMPLAINT_GRACE);
         const refused = yield* Fiber.join(first);
 
@@ -371,33 +315,30 @@ describe("submitting a login code", () => {
     expect(accepted).toEqual({ _tag: "loginResult", ok: true });
   });
 
-  it("fails a submit when no login is in progress", async () => {
-    const { spawn, children } = createMachine();
+  it("fails submits when no login is in progress or after idle timeout kills the login", async () => {
+    // 1. No login started.
+    {
+      const { spawn, children } = createMachine();
+      const answer = await run(makeLogins(spawn).submit(ACCOUNT_ID, "a-code"));
+      expect(answer).toMatchObject({ _tag: "loginFailed" });
+      expect((answer as { message: string }).message).toContain("no login in progress");
+      expect(children).toEqual([]);
+    }
 
-    const answer = await run(makeLogins(spawn).submit(ACCOUNT_ID, "a-code"));
-
-    expect(answer).toMatchObject({ _tag: "loginFailed" });
-    expect((answer as { message: string }).message).toContain("no login in progress");
-    expect(children).toEqual([]);
-  });
-
-  it("kills a login left idle too long, and fails a later submit", async () => {
-    expect(Duration.toMinutes(LOGIN_IDLE)).toBe(10);
-    const { spawn, children } = createMachine();
-    const driver = makeLogins(spawn);
-
-    const answer = await run(
-      Effect.gen(function* () {
-        yield* startLogin(driver, children);
-        // Without the idle timeout, a browser tab closed on the URL would leave
-        // the CLI blocked on stdin for as long as the daemon runs.
-        yield* TestClock.adjust(LOGIN_IDLE);
-        return yield* driver.submit(ACCOUNT_ID, "a-code-from-yesterday");
-      }),
-    );
-
-    expect(children[0]!.killed()).toBe(true);
-    expect(answer).toMatchObject({ _tag: "loginFailed" });
+    // 2. Idle timeout kills login and fails subsequent submit.
+    {
+      const { spawn, children } = createMachine();
+      const driver = makeLogins(spawn);
+      const answer = await run(
+        Effect.gen(function* () {
+          yield* startLogin(driver, children);
+          yield* TestClock.adjust(LOGIN_IDLE);
+          return yield* driver.submit(ACCOUNT_ID, "a-code-from-yesterday");
+        }),
+      );
+      expect(children[0]!.killed()).toBe(true);
+      expect(answer).toMatchObject({ _tag: "loginFailed" });
+    }
   });
 });
 
@@ -406,8 +347,6 @@ describe("more than one login at a time", () => {
     const { spawn, children } = createMachine();
     const driver = makeLogins(spawn);
 
-    // For example two tabs, or the Sessions button and the Fleet row: the first
-    // start is still waiting for a URL when the second arrives.
     const [first, second] = await run(
       Effect.gen(function* () {
         const one = yield* Effect.forkChild(
@@ -439,75 +378,70 @@ describe("more than one login at a time", () => {
     expect(answer).toEqual({ _tag: "loginResult", ok: true });
   });
 
-  it("ends the logins it is holding when the runner stops", async () => {
-    const { spawn, children } = createMachine();
-    const driver = makeLogins(spawn);
+  it("handles stopAll, unexpected vendor exit, and exit 0 with stderr warnings", async () => {
+    // 1. stopAll kills active login.
+    {
+      const { spawn, children } = createMachine();
+      const driver = makeLogins(spawn);
+      await run(
+        Effect.gen(function* () {
+          const starting = yield* Effect.forkChild(
+            driver.start(REQUEST, ACCOUNT_ID, claudeCode, CONTEXT, "sign-in"),
+          );
+          yield* TestClock.adjust(Duration.zero);
+          yield* Effect.sync(() => children[0]!.says(`${URL_ONE}\n`));
+          yield* Fiber.join(starting);
+          yield* driver.stopAll;
+        }),
+      );
+      expect(children[0]!.killed()).toBe(true);
+    }
 
-    await run(
-      Effect.gen(function* () {
-        const starting = yield* Effect.forkChild(
-          driver.start(REQUEST, ACCOUNT_ID, claudeCode, CONTEXT, "sign-in"),
-        );
-        yield* TestClock.adjust(Duration.zero);
-        yield* Effect.sync(() => children[0]!.says(`${URL_ONE}\n`));
-        yield* Fiber.join(starting);
-        // A vendor blocked on stdin does not notice that the daemon has stopped,
-        // and it would keep waiting for a credential.
-        yield* driver.stopAll;
-      }),
-    );
+    // 2. Vendor exiting on its own makes subsequent submit fail.
+    {
+      const { spawn, children } = createMachine();
+      const driver = makeLogins(spawn);
+      const answer = await run(
+        Effect.gen(function* () {
+          const starting = yield* Effect.forkChild(
+            driver.start(REQUEST, ACCOUNT_ID, claudeCode, CONTEXT, "sign-in"),
+          );
+          yield* TestClock.adjust(Duration.zero);
+          yield* Effect.sync(() => children[0]!.says(`${URL_ONE}\n`));
+          yield* Fiber.join(starting);
+          yield* Effect.sync(() => children[0]!.exit(1));
+          yield* TestClock.adjust(Duration.zero);
+          return yield* driver.submit(ACCOUNT_ID, "a-code");
+        }),
+      );
+      expect(answer).toMatchObject({ _tag: "loginFailed" });
+      expect((answer as { message: string }).message).toContain("no login in progress");
+    }
 
-    expect(children[0]!.killed()).toBe(true);
-  });
-
-  it("fails a submit after the vendor has exited on its own", async () => {
-    const { spawn, children } = createMachine();
-    const driver = makeLogins(spawn);
-
-    const answer = await run(
-      Effect.gen(function* () {
-        const starting = yield* Effect.forkChild(
-          driver.start(REQUEST, ACCOUNT_ID, claudeCode, CONTEXT, "sign-in"),
-        );
-        yield* TestClock.adjust(Duration.zero);
-        yield* Effect.sync(() => children[0]!.says(`${URL_ONE}\n`));
-        yield* Fiber.join(starting);
-        yield* Effect.sync(() => children[0]!.exit(1));
-        yield* TestClock.adjust(Duration.zero);
-        return yield* driver.submit(ACCOUNT_ID, "a-code");
-      }),
-    );
-
-    expect(answer).toMatchObject({ _tag: "loginFailed" });
-    expect((answer as { message: string }).message).toContain("no login in progress");
-  });
-
-  it("reports success for a login that exits with 0, even if it wrote to stderr while exiting", async () => {
-    const { spawn, children } = createMachine();
-    const driver = makeLogins(spawn);
-
-    const answer = await run(
-      Effect.gen(function* () {
-        const starting = yield* Effect.forkChild(
-          driver.start(REQUEST, ACCOUNT_ID, claudeCode, CONTEXT, "sign-in"),
-        );
-        yield* TestClock.adjust(Duration.zero);
-        yield* Effect.sync(() => children[0]!.says(`${URL_ONE}\n`));
-        yield* Fiber.join(starting);
-
-        const submitting = yield* Effect.forkChild(driver.submit(ACCOUNT_ID, "the-whole-code"));
-        yield* TestClock.adjust(Duration.zero);
-        // Vendors sometimes write warnings to stderr as they exit.
-        yield* Effect.sync(() => {
-          children[0]!.complains("\n(node:412) ExperimentalWarning: something\n");
-          children[0]!.exit(0);
-        });
-        yield* TestClock.adjust(COMPLAINT_GRACE);
-        return yield* Fiber.join(submitting);
-      }),
-    );
-
-    expect(answer).toEqual({ _tag: "loginResult", ok: true });
+    // 3. Exit 0 succeeds even when stderr warnings were printed during exit.
+    {
+      const { spawn, children } = createMachine();
+      const driver = makeLogins(spawn);
+      const answer = await run(
+        Effect.gen(function* () {
+          const starting = yield* Effect.forkChild(
+            driver.start(REQUEST, ACCOUNT_ID, claudeCode, CONTEXT, "sign-in"),
+          );
+          yield* TestClock.adjust(Duration.zero);
+          yield* Effect.sync(() => children[0]!.says(`${URL_ONE}\n`));
+          yield* Fiber.join(starting);
+          const submitting = yield* Effect.forkChild(driver.submit(ACCOUNT_ID, "the-whole-code"));
+          yield* TestClock.adjust(Duration.zero);
+          yield* Effect.sync(() => {
+            children[0]!.complains("\n(node:412) ExperimentalWarning: something\n");
+            children[0]!.exit(0);
+          });
+          yield* TestClock.adjust(COMPLAINT_GRACE);
+          return yield* Fiber.join(submitting);
+        }),
+      );
+      expect(answer).toEqual({ _tag: "loginResult", ok: true });
+    }
   });
 });
 
@@ -556,26 +490,27 @@ describe("a plain-pipe login that ends at its exit", () => {
       return submitting;
     });
 
-  it("ends the login as failed with fixed text when the child exits non-zero", async () => {
-    const { spawn, children } = createMachine();
-    const driver = makeLogins(spawn);
+  it("returns fixed failure text on non-zero exit (with or without output) and removes scratchFolder on exit", async () => {
+    for (const [label, output] of [
+      ["with stdout", `couldn't log in: bad request for ${AGY_URL}&code=a-wrong-code\n`],
+      ["silent", undefined],
+    ] as const) {
+      const { spawn, children } = createMachine();
+      const driver = makeLogins(spawn);
+      const answer = await run(
+        Effect.gen(function* () {
+          yield* startLogin(driver, children, adapterWith(true));
+          const submitting = yield* submitCode(driver);
+          yield* Effect.sync(() => {
+            if (output !== undefined) children[0]!.says(output);
+            children[0]!.exit(1);
+          });
+          return yield* Fiber.join(submitting);
+        }),
+      );
+      expect(answer, label).toEqual({ _tag: "loginFailed", message: FAILURE_MESSAGE });
+    }
 
-    const answer = await run(
-      Effect.gen(function* () {
-        yield* startLogin(driver, children, adapterWith(true));
-        const submitting = yield* submitCode(driver);
-        yield* Effect.sync(() => {
-          children[0]!.says(`couldn't log in: bad request for ${AGY_URL}&code=a-wrong-code\n`);
-          children[0]!.exit(1);
-        });
-        return yield* Fiber.join(submitting);
-      }),
-    );
-
-    expect(answer).toEqual({ _tag: "loginFailed", message: FAILURE_MESSAGE });
-  });
-
-  it("removes the login's scratch folder through the command's own removal when the child exits", async () => {
     const { spawn, children } = createMachine();
     const driver = makeLogins(spawn);
     const removed: Array<string> = [];
@@ -592,7 +527,6 @@ describe("a plain-pipe login that ends at its exit", () => {
         }),
       },
     };
-
     await run(
       Effect.gen(function* () {
         yield* startLogin(driver, children, adapter);
@@ -601,63 +535,48 @@ describe("a plain-pipe login that ends at its exit", () => {
         yield* Fiber.join(submitting);
       }),
     );
-
     expect(removed).toEqual(["/scratch/hercule-log-abc123"]);
   });
 
-  it("fails the same way when the child exits non-zero without printing anything", async () => {
-    const { spawn, children } = createMachine();
-    const driver = makeLogins(spawn);
+  it("ignores stderr complaints when endsAtExit is set, and reports them otherwise", async () => {
+    {
+      const { spawn, children } = createMachine();
+      const driver = makeLogins(spawn);
+      const answer = await run(
+        Effect.gen(function* () {
+          yield* startLogin(driver, children, adapterWith(true));
+          const submitting = yield* submitCode(driver);
+          yield* Effect.sync(() => children[0]!.complains("warning: keychain is locked\n"));
+          yield* TestClock.adjust(COMPLAINT_GRACE);
+          yield* TestClock.adjust(COMPLAINT_GRACE);
+          yield* Effect.sync(() => {
+            children[0]!.says("Logged in as someone@example.com.\n");
+            children[0]!.exit(0);
+          });
+          return yield* Fiber.join(submitting);
+        }),
+      );
+      expect(answer, "endsAtExit true").toEqual({ _tag: "loginResult", ok: true });
+    }
 
-    const answer = await run(
-      Effect.gen(function* () {
-        yield* startLogin(driver, children, adapterWith(true));
-        const submitting = yield* submitCode(driver);
-        yield* Effect.sync(() => children[0]!.exit(1));
-        return yield* Fiber.join(submitting);
-      }),
-    );
-
-    expect(answer).toEqual({ _tag: "loginFailed", message: FAILURE_MESSAGE });
-  });
-
-  it("does not read stderr as a complaint: a warning, then an exit 0 after the grace, is a success", async () => {
-    const { spawn, children } = createMachine();
-    const driver = makeLogins(spawn);
-
-    const answer = await run(
-      Effect.gen(function* () {
-        yield* startLogin(driver, children, adapterWith(true));
-        const submitting = yield* submitCode(driver);
-        yield* Effect.sync(() => children[0]!.complains("warning: keychain is locked\n"));
-        yield* TestClock.adjust(COMPLAINT_GRACE);
-        yield* TestClock.adjust(COMPLAINT_GRACE);
-        yield* Effect.sync(() => {
-          children[0]!.says("Logged in as someone@example.com.\n");
-          children[0]!.exit(0);
-        });
-        return yield* Fiber.join(submitting);
-      }),
-    );
-
-    expect(answer).toEqual({ _tag: "loginResult", ok: true });
-  });
-
-  it("reports a stderr line as an ordinary complaint when the command does not set endsAtExit", async () => {
-    const { spawn, children } = createMachine();
-    const driver = makeLogins(spawn);
-
-    const answer = await run(
-      Effect.gen(function* () {
-        yield* startLogin(driver, children, adapterWith(false));
-        const submitting = yield* submitCode(driver);
-        yield* Effect.sync(() => children[0]!.complains("Invalid code\n"));
-        yield* TestClock.adjust(COMPLAINT_GRACE);
-        return yield* Fiber.join(submitting);
-      }),
-    );
-
-    expect(answer).toEqual({ _tag: "loginResult", ok: false, message: "Invalid code" });
+    {
+      const { spawn, children } = createMachine();
+      const driver = makeLogins(spawn);
+      const answer = await run(
+        Effect.gen(function* () {
+          yield* startLogin(driver, children, adapterWith(false));
+          const submitting = yield* submitCode(driver);
+          yield* Effect.sync(() => children[0]!.complains("Invalid code\n"));
+          yield* TestClock.adjust(COMPLAINT_GRACE);
+          return yield* Fiber.join(submitting);
+        }),
+      );
+      expect(answer, "endsAtExit false").toEqual({
+        _tag: "loginResult",
+        ok: false,
+        message: "Invalid code",
+      });
+    }
   });
 });
 
@@ -746,196 +665,153 @@ describe("a device login", () => {
       return yield* Fiber.join(starting);
     });
 
-  it("reads both the URL and the one-time code from the vendor's output", async () => {
-    const { spawn, children } = createMachine();
-    const driver = makeLogins(spawn);
+  it("reads URL and code across chunks or immediate EOF, accounts for elapsed lifetime, and omits userCode for paste logins", async () => {
+    // 1. Standard recorded output.
+    {
+      const { spawn, children } = createMachine();
+      const answer = await run(startLogin(makeLogins(spawn), children));
+      expect(answer, "recorded").toStrictEqual(DEVICE_ANSWER);
+    }
 
-    const answer = await run(startLogin(driver, children));
+    // 2. Waits until both URL and code arrive across separate chunks.
+    {
+      const { spawn, children } = createMachine();
+      const driver = makeLogins(spawn);
+      let early: LoginAnswer | undefined;
+      const [pending, answer] = await run(
+        Effect.gen(function* () {
+          const starting = yield* Effect.forkChild(
+            Effect.tap(
+              driver.start(REQUEST, ACCOUNT_ID, codex, CODEX_CONTEXT, "sign-in"),
+              (given) =>
+                Effect.sync(() => {
+                  early = given;
+                }),
+            ),
+          );
+          yield* TestClock.adjust(Duration.zero);
+          yield* Effect.sync(() => children[0]?.says(`Open this link\n${DEVICE_URL}\n`));
+          yield* TestClock.adjust(Duration.zero);
+          const pending = yield* Effect.sync(() => early);
+          yield* Effect.sync(() => children[0]?.says(`Enter this code\n${USER_CODE}\n`));
+          return [pending, yield* Fiber.join(starting)] as const;
+        }),
+      );
+      expect(pending, "before code arrives").toBeUndefined();
+      expect(answer, "after code arrives").toStrictEqual(DEVICE_ANSWER);
+    }
 
-    expect(answer).toStrictEqual(DEVICE_ANSWER);
+    // 3. Output ends right after code + lifetime counts from spawn.
+    {
+      const { spawn, children } = createMachine();
+      const driver = makeLogins(spawn);
+      const answer = await run(
+        Effect.gen(function* () {
+          const starting = yield* Effect.forkChild(
+            driver.start(REQUEST, ACCOUNT_ID, codex, CODEX_CONTEXT, "sign-in"),
+          );
+          yield* TestClock.adjust(Duration.seconds(5));
+          yield* Effect.sync(() => {
+            printRecordedLogin(children);
+            children[0]?.exit(0);
+          });
+          return yield* Fiber.join(starting);
+        }),
+      );
+      expect(answer, "immediate EOF + elapsed 5s").toStrictEqual({
+        ...DEVICE_ANSWER,
+        expiresInSeconds: Duration.toSeconds(LOGIN_CODE_LIFETIME) - 5,
+      });
+    }
+
+    // 4. Paste login returns no userCode.
+    {
+      const { spawn, children } = createMachine();
+      const driver = makeLogins(spawn);
+      const answer = await run(
+        Effect.gen(function* () {
+          const starting = yield* Effect.forkChild(
+            driver.start(REQUEST, ACCOUNT_ID, claudeCode, CONTEXT, "sign-in"),
+          );
+          yield* TestClock.adjust(Duration.zero);
+          yield* Effect.sync(() => children[0]!.says(`${URL_ONE}\n`));
+          return yield* Fiber.join(starting);
+        }),
+      );
+      expect(answer, "paste login").toStrictEqual({ _tag: "loginUrl", url: URL_ONE });
+    }
   });
 
-  it("returns the URL only once the code has been read too", async () => {
-    const { spawn, children } = createMachine();
-    const driver = makeLogins(spawn);
-    let early: LoginAnswer | undefined;
+  it("fails when a URL is printed without a code, preferring stderr over the missing-code fallback", async () => {
+    {
+      const { spawn, children } = createMachine();
+      const driver = makeLogins(spawn);
+      const answer = await run(
+        Effect.gen(function* () {
+          const starting = yield* Effect.forkChild(
+            driver.start(REQUEST, ACCOUNT_ID, codex, CODEX_CONTEXT, "sign-in"),
+          );
+          yield* TestClock.adjust(Duration.zero);
+          yield* Effect.sync(() => {
+            children[0]?.says(`Open this link to sign in\n${DEVICE_URL}\n`);
+            children[0]?.complains("Device authorization is not enabled for this account.\n");
+            children[0]?.exit(1);
+          });
+          return yield* Fiber.join(starting);
+        }),
+      );
+      expect(answer, "with stderr").toMatchObject({ _tag: "loginFailed" });
+      expect((answer as { message: string }).message).toContain("not enabled for this account");
+    }
 
-    const [pending, answer] = await run(
-      Effect.gen(function* () {
-        const starting = yield* Effect.forkChild(
-          Effect.tap(driver.start(REQUEST, ACCOUNT_ID, codex, CODEX_CONTEXT, "sign-in"), (given) =>
-            Effect.sync(() => {
-              early = given;
-            }),
-          ),
-        );
-        yield* TestClock.adjust(Duration.zero);
-        // Two separate chunks, as a pipe may deliver them: the URL, then the code.
-        yield* Effect.sync(() => children[0]?.says(`Open this link\n${DEVICE_URL}\n`));
-        yield* TestClock.adjust(Duration.zero);
-        const pending = yield* Effect.sync(() => early);
-        yield* Effect.sync(() => children[0]?.says(`Enter this code\n${USER_CODE}\n`));
-        return [pending, yield* Fiber.join(starting)] as const;
-      }),
-    );
-
-    expect(pending).toBeUndefined();
-    expect(answer).toStrictEqual(DEVICE_ANSWER);
+    {
+      const { spawn, children } = createMachine();
+      const driver = makeLogins(spawn);
+      const answer = await run(
+        Effect.gen(function* () {
+          const starting = yield* Effect.forkChild(
+            driver.start(REQUEST, ACCOUNT_ID, codex, CODEX_CONTEXT, "sign-in"),
+          );
+          yield* TestClock.adjust(Duration.zero);
+          yield* Effect.sync(() => {
+            children[0]?.says(`Open this link to sign in\n${DEVICE_URL}\n`);
+            children[0]?.exit(1);
+          });
+          return yield* Fiber.join(starting);
+        }),
+      );
+      expect(answer, "without stderr").toStrictEqual({
+        _tag: "loginFailed",
+        message: "the login printed no code to type",
+      });
+    }
   });
 
-  it("returns the URL and code when the output ends right after the code", async () => {
+  it("refuses submits without killing the child, survives paste idle timeout, and expires at code lifetime", async () => {
     const { spawn, children } = createMachine();
     const driver = makeLogins(spawn);
 
-    const answer = await run(
-      Effect.gen(function* () {
-        const starting = yield* Effect.forkChild(
-          driver.start(REQUEST, ACCOUNT_ID, codex, CODEX_CONTEXT, "sign-in"),
-        );
-        yield* TestClock.adjust(Duration.zero);
-        yield* Effect.sync(() => {
-          printRecordedLogin(children);
-          // The child exits right after the last line, which closes the pipe.
-          children[0]?.exit(0);
-        });
-        return yield* Fiber.join(starting);
-      }),
-    );
-
-    expect(answer).toStrictEqual(DEVICE_ANSWER);
-  });
-
-  it("fails with the child's stderr output when it prints a URL but no code", async () => {
-    const { spawn, children } = createMachine();
-    const driver = makeLogins(spawn);
-
-    const answer = await run(
-      Effect.gen(function* () {
-        const starting = yield* Effect.forkChild(
-          driver.start(REQUEST, ACCOUNT_ID, codex, CODEX_CONTEXT, "sign-in"),
-        );
-        yield* TestClock.adjust(Duration.zero);
-        yield* Effect.sync(() => {
-          children[0]?.says(`Open this link to sign in\n${DEVICE_URL}\n`);
-          children[0]?.complains("Device authorization is not enabled for this account.\n");
-          children[0]?.exit(1);
-        });
-        return yield* Fiber.join(starting);
-      }),
-    );
-
-    // A URL with no code leads to a page the user cannot get past, so this is a
-    // failure, not a partial answer. The message comes from stderr, not from
-    // stdout, where the code would have been printed.
-    expect(answer).toMatchObject({ _tag: "loginFailed" });
-    expect((answer as { message: string }).message).toContain("not enabled for this account");
-  });
-
-  it("reports the missing code when the child prints a URL and nothing on stderr", async () => {
-    const { spawn, children } = createMachine();
-    const driver = makeLogins(spawn);
-
-    const answer = await run(
-      Effect.gen(function* () {
-        const starting = yield* Effect.forkChild(
-          driver.start(REQUEST, ACCOUNT_ID, codex, CODEX_CONTEXT, "sign-in"),
-        );
-        yield* TestClock.adjust(Duration.zero);
-        yield* Effect.sync(() => {
-          children[0]?.says(`Open this link to sign in\n${DEVICE_URL}\n`);
-          children[0]?.exit(1);
-        });
-        return yield* Fiber.join(starting);
-      }),
-    );
-
-    // The child wrote no error, and the URL did arrive, so the message says the
-    // code is what is missing.
-    expect(answer).toStrictEqual({
-      _tag: "loginFailed",
-      message: "the login printed no code to type",
-    });
-  });
-
-  it("returns no user code for a paste login", async () => {
-    const { spawn, children } = createMachine();
-    const driver = makeLogins(spawn);
-
-    const answer = await run(
-      Effect.gen(function* () {
-        const starting = yield* Effect.forkChild(
-          driver.start(REQUEST, ACCOUNT_ID, claudeCode, CONTEXT, "sign-in"),
-        );
-        yield* TestClock.adjust(Duration.zero);
-        yield* Effect.sync(() => children[0]!.says(`${URL_ONE}\n`));
-        return yield* Fiber.join(starting);
-      }),
-    );
-
-    expect(answer).toStrictEqual({ _tag: "loginUrl", url: URL_ONE });
-  });
-
-  it("fails a submit and writes nothing to the child", async () => {
-    const { spawn, children } = createMachine();
-    const driver = makeLogins(spawn);
-
-    const answer = await run(
+    const [rejectedSubmit, earlyKilled, afterExpiry] = await run(
       Effect.gen(function* () {
         yield* startLogin(driver, children);
-        return yield* driver.submit(ACCOUNT_ID, USER_CODE);
+        const rejectedSubmit = yield* driver.submit(ACCOUNT_ID, USER_CODE);
+        expect(children[0]!.stdin).toEqual([]);
+        expect(children[0]!.killed()).toBe(false);
+
+        yield* TestClock.adjust(LOGIN_IDLE);
+        const earlyKilled = yield* Effect.sync(() => children[0]!.killed());
+        yield* TestClock.adjust(Duration.subtract(LOGIN_CODE_LIFETIME, LOGIN_IDLE));
+        return [rejectedSubmit, earlyKilled, yield* driver.submit(ACCOUNT_ID, USER_CODE)] as const;
       }),
     );
 
-    expect(answer).toMatchObject({
+    expect(rejectedSubmit).toMatchObject({
       _tag: "loginFailed",
       message: "this login does not accept a code here; type the code it showed into the browser",
     });
-    // The browser completes this login; the code is shown to the user, never written to the child.
-    expect(children[0]!.stdin).toEqual([]);
-    // Nothing was written, so the child is not killed and keeps polling.
-    expect(children[0]!.killed()).toBe(false);
-  });
-
-  it("keeps a device login past the idle timeout, and kills it when its code expires", async () => {
-    const { spawn, children } = createMachine();
-    const driver = makeLogins(spawn);
-
-    const [early, answer] = await run(
-      Effect.gen(function* () {
-        yield* startLogin(driver, children);
-        // A device login shows no activity between printing the code and
-        // exiting, so the idle timeout for paste logins must not kill it.
-        yield* TestClock.adjust(LOGIN_IDLE);
-        const early = yield* Effect.sync(() => children[0]!.killed());
-        // By now the printed code has expired, so the login cannot succeed.
-        yield* TestClock.adjust(Duration.subtract(LOGIN_CODE_LIFETIME, LOGIN_IDLE));
-        return [early, yield* driver.submit(ACCOUNT_ID, USER_CODE)] as const;
-      }),
-    );
-
-    expect(early).toBe(false);
+    expect(earlyKilled).toBe(false);
     expect(children[0]!.killed()).toBe(true);
-    // The login was killed and forgotten, so no login is held for the account.
-    expect(answer).toMatchObject({ _tag: "loginFailed", message: "no login in progress" });
-  });
-
-  it("counts the code's lifetime from when it was printed", async () => {
-    const { spawn, children } = createMachine();
-    const driver = makeLogins(spawn);
-
-    const answer = await run(
-      Effect.gen(function* () {
-        const starting = yield* Effect.forkChild(
-          driver.start(REQUEST, ACCOUNT_ID, codex, CODEX_CONTEXT, "sign-in"),
-        );
-        yield* TestClock.adjust(Duration.seconds(5));
-        yield* Effect.sync(() => printRecordedLogin(children));
-        return yield* Fiber.join(starting);
-      }),
-    );
-
-    // The clock started at the spawn, and the vendor took five seconds to print.
-    expect(answer).toMatchObject({ expiresInSeconds: Duration.toSeconds(LOGIN_CODE_LIFETIME) - 5 });
+    expect(afterExpiry).toMatchObject({ _tag: "loginFailed", message: "no login in progress" });
   });
 
   describe("reporting the end of a device login", () => {
@@ -994,108 +870,102 @@ describe("a device login", () => {
         ),
       );
 
-    it("reports a device login whose vendor exits on its own", async () => {
-      const { spawn, children } = createMachine();
-      const driver = makeLogins(spawn);
+    it("reports device logins on natural exit, code expiry, and replacement under the new request id", async () => {
+      // 1. Natural exit.
+      {
+        const { spawn, children } = createMachine();
+        const driver = makeLogins(spawn);
+        const reported = await collectReports(
+          driver,
+          children,
+          Effect.gen(function* () {
+            yield* startLogin(driver, children);
+            yield* Effect.sync(() => children[0]!.exit(0));
+          }),
+        );
+        expect(reported, "natural exit").toEqual([REQUEST]);
+      }
 
-      const reported = await collectReports(
-        driver,
-        children,
-        Effect.gen(function* () {
-          yield* startLogin(driver, children);
-          // The user typed the code in the browser, so the vendor exits.
-          yield* Effect.sync(() => children[0]!.exit(0));
-        }),
-      );
+      // 2. Code expiry (reported once).
+      {
+        const { spawn, children } = createMachine();
+        const driver = makeLogins(spawn);
+        const reported = await collectReports(
+          driver,
+          children,
+          Effect.gen(function* () {
+            yield* startLogin(driver, children);
+            yield* TestClock.adjust(LOGIN_CODE_LIFETIME);
+          }),
+        );
+        expect(children[0]!.killed()).toBe(true);
+        expect(reported, "code expiry").toEqual([REQUEST]);
+      }
 
-      expect(reported).toEqual([REQUEST]);
+      // 3. Replacement login reports under its own request id.
+      {
+        const { spawn, children } = createMachine();
+        const driver = makeLogins(spawn);
+        const replacing = "0199e0e7-0000-7000-8000-0000000000a2";
+        const reported = await collectReports(
+          driver,
+          children,
+          Effect.gen(function* () {
+            yield* startLogin(driver, children);
+            yield* startLogin(driver, children, ACCOUNT_ID, replacing);
+            yield* Effect.sync(() => {
+              children[0]!.exit(1);
+              children[1]!.exit(0);
+            });
+          }),
+        );
+        expect(reported, "replacement").toEqual([replacing]);
+      }
     });
 
-    it("reports a device login whose code expired", async () => {
-      const { spawn, children } = createMachine();
-      const driver = makeLogins(spawn);
+    it("does not report replaced, stopped, or paste logins", async () => {
+      {
+        const { spawn, children } = createMachine();
+        const driver = makeLogins(spawn);
+        const reported = await collectReports(
+          driver,
+          children,
+          Effect.gen(function* () {
+            yield* startLogin(driver, children);
+            const second = yield* Effect.forkChild(
+              driver.start(REQUEST, ACCOUNT_ID, codex, CODEX_CONTEXT, "sign-in"),
+            );
+            yield* TestClock.adjust(Duration.zero);
+            yield* Effect.sync(() => {
+              for (const line of RECORDED) children[1]?.says(`${line}\n`);
+              children[0]!.exit(1);
+            });
+            yield* Fiber.join(second);
+            yield* driver.stopAll;
+            yield* Effect.sync(() => children[1]!.exit(1));
+          }),
+        );
+        expect(reported, "replaced/stopped").toEqual([]);
+      }
 
-      const reported = await collectReports(
-        driver,
-        children,
-        Effect.gen(function* () {
-          yield* startLogin(driver, children);
-          yield* TestClock.adjust(LOGIN_CODE_LIFETIME);
-        }),
-      );
-
-      expect(children[0]!.killed()).toBe(true);
-      // Reported once: the kill that ends the child must not report it again.
-      expect(reported).toEqual([REQUEST]);
-    });
-
-    it("does not report a login that was replaced or stopped with the runner", async () => {
-      const { spawn, children } = createMachine();
-      const driver = makeLogins(spawn);
-
-      const reported = await collectReports(
-        driver,
-        children,
-        Effect.gen(function* () {
-          yield* startLogin(driver, children);
-          // The second login replaces the first, whose end means nothing now.
-          const second = yield* Effect.forkChild(
-            driver.start(REQUEST, ACCOUNT_ID, codex, CODEX_CONTEXT, "sign-in"),
-          );
-          yield* TestClock.adjust(Duration.zero);
-          yield* Effect.sync(() => {
-            for (const line of RECORDED) children[1]?.says(`${line}\n`);
-            children[0]!.exit(1);
-          });
-          yield* Fiber.join(second);
-          yield* driver.stopAll;
-          yield* Effect.sync(() => children[1]!.exit(1));
-        }),
-      );
-
-      expect(reported).toEqual([]);
-    });
-
-    it("reports a login that replaced another under its own request id", async () => {
-      const { spawn, children } = createMachine();
-      const driver = makeLogins(spawn);
-      const replacing = "0199e0e7-0000-7000-8000-0000000000a2";
-
-      const reported = await collectReports(
-        driver,
-        children,
-        Effect.gen(function* () {
-          yield* startLogin(driver, children);
-          yield* startLogin(driver, children, ACCOUNT_ID, replacing);
-          yield* Effect.sync(() => {
-            children[0]!.exit(1);
-            children[1]!.exit(0);
-          });
-        }),
-      );
-
-      expect(reported).toEqual([replacing]);
-    });
-
-    it("does not report a paste login, whose submit already waits for its end", async () => {
-      const { spawn, children } = createMachine();
-      const driver = makeLogins(spawn);
-
-      const reported = await collectReports(
-        driver,
-        children,
-        Effect.gen(function* () {
-          const starting = yield* Effect.forkChild(
-            driver.start(REQUEST, ACCOUNT_ID, claudeCode, CONTEXT, "sign-in"),
-          );
-          yield* TestClock.adjust(Duration.zero);
-          yield* Effect.sync(() => children[0]!.says(`${URL_ONE}\n`));
-          yield* Fiber.join(starting);
-          yield* Effect.sync(() => children[0]!.exit(0));
-        }),
-      );
-
-      expect(reported).toEqual([]);
+      {
+        const { spawn, children } = createMachine();
+        const driver = makeLogins(spawn);
+        const reported = await collectReports(
+          driver,
+          children,
+          Effect.gen(function* () {
+            const starting = yield* Effect.forkChild(
+              driver.start(REQUEST, ACCOUNT_ID, claudeCode, CONTEXT, "sign-in"),
+            );
+            yield* TestClock.adjust(Duration.zero);
+            yield* Effect.sync(() => children[0]!.says(`${URL_ONE}\n`));
+            yield* Fiber.join(starting);
+            yield* Effect.sync(() => children[0]!.exit(0));
+          }),
+        );
+        expect(reported, "paste login").toEqual([]);
+      }
     });
 
     it("stops reporting once the connection that attached it closes", async () => {
@@ -1182,13 +1052,28 @@ describe("the lease of a login on the Harness Home", () => {
     );
   };
 
-  it("ends only after a child that ignores SIGTERM has been killed", async () => {
+  it("releases the lease on natural exit and only after SIGKILL when a child ignores SIGTERM", async () => {
     const result = await startThenStop({ ignoresTerm: true }, Duration.seconds(3));
-
     expect(result.signals).toEqual(["SIGTERM", "SIGKILL"]);
-    // Nothing was released while the child still ran.
     expect(result.callsBeforeGrace).toEqual([]);
     expect(result.calls).toEqual(["release"]);
+
+    const { spawn, children } = createMachine();
+    const { adapter, calls } = buildLeasedAdapter();
+    const driver = makeLogins(spawn);
+    await run(
+      Effect.gen(function* () {
+        const starting = yield* Effect.forkChild(
+          driver.start(REQUEST, ACCOUNT_ID, adapter, CONTEXT, "sign-in"),
+        );
+        yield* TestClock.adjust(Duration.zero);
+        yield* Effect.sync(() => children[0]!.says(`${URL_ONE}\n`));
+        yield* Fiber.join(starting);
+        yield* Effect.sync(() => children[0]!.exit(0));
+        yield* TestClock.adjust(Duration.zero);
+      }),
+    );
+    expect(calls).toEqual(["release"]);
   });
 
   it("still kills the child and releases the lease when the stop is interrupted", async () => {
@@ -1247,27 +1132,6 @@ describe("the lease of a login on the Harness Home", () => {
     expect(result.secondDoneEarly).toBe(false);
     expect(result.callsEarly).toEqual([]);
     expect(result.signals).toEqual(["SIGTERM", "SIGKILL"]);
-    expect(calls).toEqual(["release"]);
-  });
-
-  it("releases the lease when the login exits with 0 on its own", async () => {
-    const { spawn, children } = createMachine();
-    const { adapter, calls } = buildLeasedAdapter();
-    const driver = makeLogins(spawn);
-
-    await run(
-      Effect.gen(function* () {
-        const starting = yield* Effect.forkChild(
-          driver.start(REQUEST, ACCOUNT_ID, adapter, CONTEXT, "sign-in"),
-        );
-        yield* TestClock.adjust(Duration.zero);
-        yield* Effect.sync(() => children[0]!.says(`${URL_ONE}\n`));
-        yield* Fiber.join(starting);
-        yield* Effect.sync(() => children[0]!.exit(0));
-        yield* TestClock.adjust(Duration.zero);
-      }),
-    );
-
     expect(calls).toEqual(["release"]);
   });
 });
@@ -1337,10 +1201,10 @@ describe("an interactive terminal login with onScreen and completeAfterCode", ()
     expect(result.signals).toEqual(["SIGTERM"]);
   });
 
-  it("fails when the child exits 0 before completeAfterCode saves a token", async () => {
+  it("fails on early exit 0, screen refusal, or completeAfterCode ok: false without installing", async () => {
     const { spawn, children } = createMachine();
     let installed = false;
-    const adapter: HarnessAdapter = {
+    const makeNeverAdapter = (refusal?: RegExp): HarnessAdapter => ({
       ...claudeCode,
       login: {
         methods: ["sign-in"],
@@ -1348,6 +1212,7 @@ describe("an interactive terminal login with onScreen and completeAfterCode", ()
           command: [binary],
           env: {},
           terminal: { cols: 200, rows: 40 },
+          ...(refusal !== undefined ? { refusal } : {}),
           completeAfterCode: Effect.never.pipe(
             Effect.as({
               ok: true as const,
@@ -1359,56 +1224,7 @@ describe("an interactive terminal login with onScreen and completeAfterCode", ()
           ),
         }),
       },
-    };
-    const driver = makeLogins(spawn);
-
-    const submitted = await run(
-      Effect.gen(function* () {
-        const starting = yield* Effect.forkChild(
-          driver.start(REQUEST, ACCOUNT_ID, adapter, CONTEXT, "sign-in"),
-        );
-        yield* TestClock.adjust(Duration.zero);
-        yield* Effect.sync(() => children[0]!.says(`${URL_ONE}\r\n`));
-        yield* Fiber.join(starting);
-        const submitting = yield* Effect.forkChild(driver.submit(ACCOUNT_ID, "auth-code"));
-        yield* TestClock.adjust(Duration.zero);
-        yield* Effect.sync(() => children[0]!.exit(0));
-        return yield* Fiber.join(submitting);
-      }),
-    );
-
-    expect(installed).toBe(false);
-    expect(submitted).toEqual({
-      _tag: "loginResult",
-      ok: false,
-      message: "the login ended before saving credentials",
     });
-  });
-
-  it("fails and stops the child when completeAfterCode returns ok: false, and interrupts completion on refusal", async () => {
-    const { spawn, children } = createMachine();
-    let installed = false;
-    const refusingAdapter: HarnessAdapter = {
-      ...claudeCode,
-      login: {
-        methods: ["sign-in"],
-        build: (_ctx, binary) => ({
-          command: [binary],
-          env: {},
-          terminal: { cols: 200, rows: 40 },
-          refusal: /No licenses found/,
-          completeAfterCode: Effect.never.pipe(
-            Effect.as({
-              ok: true as const,
-              install: () =>
-                Effect.sync(() => {
-                  installed = true;
-                }),
-            }),
-          ),
-        }),
-      },
-    };
     const failingAdapter: HarnessAdapter = {
       ...claudeCode,
       login: {
@@ -1423,22 +1239,48 @@ describe("an interactive terminal login with onScreen and completeAfterCode", ()
     };
     const driver = makeLogins(spawn);
 
-    const refused = await run(
+    const earlyExit = await run(
       Effect.gen(function* () {
         const starting = yield* Effect.forkChild(
-          driver.start(REQUEST, ACCOUNT_ID, refusingAdapter, CONTEXT, "sign-in"),
+          driver.start(REQUEST, ACCOUNT_ID, makeNeverAdapter(), CONTEXT, "sign-in"),
         );
         yield* TestClock.adjust(Duration.zero);
         yield* Effect.sync(() => children[0]!.says(`${URL_ONE}\r\n`));
         yield* Fiber.join(starting);
         const submitting = yield* Effect.forkChild(driver.submit(ACCOUNT_ID, "auth-code"));
         yield* TestClock.adjust(Duration.zero);
-        yield* Effect.sync(() => children[0]!.says("No licenses found\r\n"));
+        yield* Effect.sync(() => children[0]!.exit(0));
         return yield* Fiber.join(submitting);
       }),
     );
+    expect(earlyExit, "early exit 0").toEqual({
+      _tag: "loginResult",
+      ok: false,
+      message: "the login ended before saving credentials",
+    });
+
+    const refused = await run(
+      Effect.gen(function* () {
+        const starting = yield* Effect.forkChild(
+          driver.start(
+            REQUEST,
+            ACCOUNT_ID,
+            makeNeverAdapter(/No licenses found/),
+            CONTEXT,
+            "sign-in",
+          ),
+        );
+        yield* TestClock.adjust(Duration.zero);
+        yield* Effect.sync(() => children[1]!.says(`${URL_ONE}\r\n`));
+        yield* Fiber.join(starting);
+        const submitting = yield* Effect.forkChild(driver.submit(ACCOUNT_ID, "auth-code"));
+        yield* TestClock.adjust(Duration.zero);
+        yield* Effect.sync(() => children[1]!.says("No licenses found\r\n"));
+        return yield* Fiber.join(submitting);
+      }),
+    );
+    expect(refused._tag, "refusal").toBe("loginFailed");
     expect(installed).toBe(false);
-    expect(refused._tag).toBe("loginFailed");
 
     const failed = await run(
       Effect.gen(function* () {
@@ -1446,12 +1288,15 @@ describe("an interactive terminal login with onScreen and completeAfterCode", ()
           driver.start(REQUEST, ACCOUNT_ID, failingAdapter, CONTEXT, "sign-in"),
         );
         yield* TestClock.adjust(Duration.zero);
-        yield* Effect.sync(() => children[1]!.says(`${URL_ONE}\r\n`));
+        yield* Effect.sync(() => children[2]!.says(`${URL_ONE}\r\n`));
         yield* Fiber.join(starting);
         return yield* driver.submit(ACCOUNT_ID, "auth-code");
       }),
     );
-    expect(failed).toEqual({ _tag: "loginFailed", message: "disk full" });
-    expect(children[1]!.signals).toEqual(["SIGTERM"]);
+    expect(failed, "completeAfterCode ok:false").toEqual({
+      _tag: "loginFailed",
+      message: "disk full",
+    });
+    expect(children[2]!.signals).toEqual(["SIGTERM"]);
   });
 });

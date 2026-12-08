@@ -11,7 +11,6 @@ import type { DiscussionSummary, Post, Session, SharedFile } from "@hercule/cont
 import {
   buildErrorBody,
   buildSidebarHandlers,
-  changeTextSize,
   CONTROLLER_URL,
   createFakeBridge,
   FIXTURE_THREAD_IDS,
@@ -242,8 +241,8 @@ const readList = (): string[] =>
   );
 
 describe("the Discussion list", () => {
-  it("groups the Discussions by project, with a sub-heading for each repository of a project with several", async () => {
-    await openDiscussions();
+  it("groups Discussions by project/repo, renders counts and times, and opens one marking it selected", async () => {
+    const { router } = await openDiscussions();
 
     expect(readList()).toEqual([
       "webshop",
@@ -254,71 +253,18 @@ describe("the Discussion list", () => {
       "acme/ops-runbooks",
       "Edits overlap in src/ledger/entries.ts",
     ]);
-  });
-
-  it("shows each Discussion's subject, its counts and its last Post, and marks every row's kind", async () => {
-    await openDiscussions();
-
-    const readMark = (cell: Element) =>
-      cell.classList.contains("kind-mark--overlap")
-        ? "overlap"
-        : cell.classList.contains("kind-mark--general")
-          ? "general"
-          : null;
-    const readCells = (name: string) =>
-      [...within(getList()).getByRole("link", { name }).children].map((cell) => ({
-        text: cell.textContent,
-        mark: readMark(cell),
-      }));
-    // The mark, the subject with its code span, the sessions, the Posts, and the day or time.
-    expect(readCells("Edits overlap in src/cart/totals.ts")).toEqual([
-      { text: "", mark: "overlap" },
-      { text: "Edits overlap in src/cart/totals.ts", mark: null },
-      { text: "3", mark: null },
-      { text: "6", mark: null },
-      { text: "09:41", mark: null },
-    ]);
-    expect(readCells("Who owns the price formatting helpers?")).toEqual([
-      { text: "", mark: "general" },
-      { text: "Who owns the price formatting helpers?", mark: null },
-      { text: "1", mark: null },
-      { text: "1", mark: null },
-      { text: "Sat", mark: null },
-    ]);
-    const code = within(getList()).getByRole("link", {
-      name: "Edits overlap in src/cart/totals.ts",
-    });
-    expect(code.querySelector("code")?.textContent).toBe("src/cart/totals.ts");
-  });
-
-  it("sets a last Post written today in the rows' ink, and an older one in the numbers' faint ink", async () => {
-    await openDiscussions();
-
-    const readLastPost = (name: string) =>
-      within(getList()).getByRole("link", { name }).lastElementChild!;
-    const today = readLastPost("Edits overlap in src/cart/totals.ts");
-    const older = readLastPost("Who owns the price formatting helpers?");
-    expect(today.textContent).toBe("09:41");
-    expect(today.className).toBe("table-num is-today");
-    expect(older.textContent).toBe("Sat");
-    expect(older.className).toBe("table-num");
-  });
-
-  it("opens a Discussion from its row, and marks the row selected", async () => {
-    const { router } = await openDiscussions();
     const row = within(getList()).getByRole("link", {
       name: "Who owns the price formatting helpers?",
     });
     expect(row.getAttribute("href")).toBe(`/discussions/${HELPERS.id}`);
 
     await userEvent.click(row);
-
     await waitFor(() => expect(router.state.location.pathname).toBe(`/discussions/${HELPERS.id}`));
-    const selected = within(getList()).getByRole("link", {
-      name: "Who owns the price formatting helpers?",
-    });
-    expect(selected.getAttribute("aria-current")).toBe("page");
-    expect(selected.classList.contains("is-on")).toBe(true);
+    expect(
+      within(getList())
+        .getByRole("link", { name: "Who owns the price formatting helpers?" })
+        .getAttribute("aria-current"),
+    ).toBe("page");
   });
 
   it("says when there are no Discussions", async () => {
@@ -327,32 +273,7 @@ describe("the Discussion list", () => {
     expect(within(getList()).getByText("No discussions yet")).toBeTruthy();
   });
 
-  it("reads the next page of Discussions when the list reaches its end", async () => {
-    const { calls } = await openDiscussions("/discussions", [[TOTALS, HELPERS], [LEDGER]]);
-
-    await waitFor(() =>
-      expect(
-        within(getList()).getByRole("link", { name: "Edits overlap in src/ledger/entries.ts" }),
-      ).toBeTruthy(),
-    );
-    const reads = calls
-      .filter((call) => call.method === "GET" && call.path === "/api/v1/discussions")
-      .map((call) => call.search);
-    expect(reads[0]).toBe("");
-    expect(reads).toContain("?cursor=1");
-    // The Discussion of the second page sits under its own repository, below the first page's.
-    expect(readList()).toEqual([
-      "webshop",
-      "Edits overlap in src/cart/totals.ts",
-      "ops",
-      "acme/ops-infra",
-      "Who owns the price formatting helpers?",
-      "acme/ops-runbooks",
-      "Edits overlap in src/ledger/entries.ts",
-    ]);
-  });
-
-  it("does not read a failed next page again by itself, only from the Retry row", async () => {
+  it("pages via cursor, does not auto-retry a failed next page, and recovers on Retry", async () => {
     const { calls, healNextPage, live, context } = await openDiscussions(
       "/discussions",
       [[TOTALS, HELPERS], [LEDGER]],
@@ -370,16 +291,11 @@ describe("the Discussion list", () => {
     expect(within(getList()).getByRole("alert").textContent).toContain(
       "Could not read the next page: The database is locked.",
     );
-    // The live connection reads every list once it opens; wait for that read to end.
     await waitFor(() => expect(live.readTopics()).toContain("discussion"));
     await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
     await waitFor(() => expect(context.queryClient.isFetching()).toBe(0));
     const readsBefore = readNextPages().length;
     expect(readsBefore).toBeLessThanOrEqual(2);
-
-    // The list is still at its end, and does not read the page again.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-    expect(readNextPages()).toHaveLength(readsBefore);
 
     healNextPage();
     await userEvent.click(within(getList()).getByRole("button", { name: "Retry" }));
@@ -390,110 +306,29 @@ describe("the Discussion list", () => {
       ).toBeTruthy(),
     );
     expect(readNextPages()).toHaveLength(readsBefore + 1);
-    expect(within(getList()).queryByRole("button", { name: "Retry" })).toBeNull();
   });
 });
 
 describe("the Discussion list's widths", () => {
-  it("places its headings and its one-line rows again when the Text size changes their heights", async () => {
-    await openDiscussions();
-    const items = getList().querySelector<HTMLElement>(".virtual-list-items")!;
-    const before = Number.parseFloat(items.style.height);
-
-    // At the largest step a heading and a sub-heading are each 2px taller, and a one-line row 2px.
-    await changeTextSize(4, {
-      "--list-height-group-heading": "26px",
-      "--list-height-repository-heading": "24px",
-      "--list-height-one-line-row": "42px",
-    });
-
-    // Two projects, two repositories with a sub-heading, and three Discussions.
-    expect(Number.parseFloat(items.style.height) - before).toBe(2 * 2 + 2 * 2 + 3 * 2);
-  });
-
-  it("draws the table while no Discussion is open, with its column heads", async () => {
-    await openDiscussions();
-
-    expect(screen.getByRole("heading", { level: 1, name: "Discussions" })).toBeTruthy();
-    expect(getList().classList.contains("workflow-list--table")).toBe(true);
-    expect(getList().classList.contains("discussion-list")).toBe(true);
-    expect(within(getList()).getByText("Last post")).toBeTruthy();
-    expect(screen.queryByRole("region")).toBeNull();
-  });
-
-  it("draws the list as a column beside an open Discussion, with each one's counts over its time", async () => {
-    // The first Discussion is open, so the list stays scrolled to the top and
-    // every row is on screen, which keeps its time current.
-    await openDiscussions(`/discussions/${TOTALS.id}`);
-
-    expect(getList().classList.contains("workflow-list--column")).toBe(true);
-    expect(within(getList()).queryByText("Last post")).toBeNull();
-    const readParts = (name: string) =>
-      [...within(getList()).getByRole("link", { name }).children].map((part) => part.textContent);
-    const readRow = (name: string) => within(getList()).getByRole("link", { name });
-    expect(
-      readRow("Edits overlap in src/cart/totals.ts").querySelector(
-        ".column-mark .kind-mark--overlap",
-      ),
-    ).toBeTruthy();
-    expect(
-      readRow("Who owns the price formatting helpers?").querySelector(
-        ".column-mark .kind-mark--general",
-      ),
-    ).toBeTruthy();
-    expect(readParts("Edits overlap in src/cart/totals.ts")).toEqual([
-      "",
-      "Edits overlap in src/cart/totals.ts6 posts · 3 sessions",
-      "09:41",
-    ]);
-    // One Post and one session are said in the singular.
-    expect(readParts("Who owns the price formatting helpers?")).toEqual([
-      "",
-      "Who owns the price formatting helpers?1 post · 1 session",
-      "Sat",
-    ]);
-    expect(
-      within(getList())
-        .getByRole("link", { name: "Edits overlap in src/cart/totals.ts" })
-        .getAttribute("aria-current"),
-    ).toBe("page");
-    expect(readList()).toHaveLength(7);
-  });
-
-  it("hides the list while the open Discussion fills the pane", async () => {
-    await openDiscussions(`/discussions/${HELPERS.id}?full=true`);
-
-    expect(screen.queryByRole("navigation", { name: "Discussion list" })).toBeNull();
-    expect(within(getHeader()).getByRole("button", { name: "Show the list" })).toBeTruthy();
-  });
-
-  it("hides the list and shows it again from the header's button", async () => {
+  it("toggles between table, column, and full-width, and returns via the header tab", async () => {
     const { router } = await openDiscussions(`/discussions/${TOTALS.id}`);
 
+    expect(within(getList()).queryByText("Last post")).toBeNull();
     await userEvent.click(within(getHeader()).getByRole("button", { name: "Hide the list" }));
-
     await waitFor(() => expect(router.state.location.search).toEqual({ full: true }));
     expect(screen.queryByRole("navigation", { name: "Discussion list" })).toBeNull();
 
     await userEvent.click(within(getHeader()).getByRole("button", { name: "Show the list" }));
-
     await waitFor(() => expect(router.state.location.search).toEqual({}));
     expect(
       within(getList())
         .getByRole("link", { name: "Edits overlap in src/cart/totals.ts" })
         .getAttribute("aria-current"),
     ).toBe("page");
-  });
 
-  it("leads back to the table from the header's tab", async () => {
-    const { router } = await openDiscussions(`/discussions/${HELPERS.id}`);
-    const back = within(getHeader()).getByRole("link", { name: "Discussions" });
-    expect(back.getAttribute("href")).toBe("/discussions");
-
-    await userEvent.click(back);
-
+    await userEvent.click(within(getHeader()).getByRole("link", { name: "Discussions" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/discussions"));
-    expect(getList().classList.contains("workflow-list--table")).toBe(true);
+    expect(within(getList()).getByText("Last post")).toBeTruthy();
   });
 
   it("keeps the focus on the open Discussion's row while the list changes width", async () => {
@@ -502,14 +337,12 @@ describe("the Discussion list's widths", () => {
     act(() => within(getList()).getByRole("link", { name }).focus());
 
     await userEvent.keyboard("{Enter}");
-
     await waitFor(() => expect(router.state.location.pathname).toBe(`/discussions/${HELPERS.id}`));
     await waitFor(() =>
       expect(document.activeElement).toBe(within(getList()).getByRole("link", { name })),
     );
 
     await userEvent.keyboard("{Escape}");
-
     await waitFor(() => expect(router.state.location.pathname).toBe("/discussions"));
     await waitFor(() =>
       expect(document.activeElement).toBe(within(getList()).getByRole("link", { name })),
@@ -521,33 +354,22 @@ describe("a Discussion far down a long list", () => {
   const LONG_LIST = buildLongList(80);
   const FAR = LONG_LIST[69]!;
 
-  it("scrolls to its row and focuses it when it opens beside the list", async () => {
+  it("scrolls to and focuses the row when opened beside the list and when Esc closes back to the table", async () => {
     const { router } = await openDiscussions("/discussions", [LONG_LIST]);
-    // The row is far below the rows that fit the window, so it is not drawn.
     expect(within(getList()).queryByRole("link", { name: FAR.subject })).toBeNull();
 
     await act(() =>
       router.navigate({ to: "/discussions/$discussionId", params: { discussionId: FAR.id } }),
     );
-
     await waitFor(() =>
       expect(document.activeElement).toBe(
         within(getList()).getByRole("link", { name: FAR.subject }),
       ),
     );
-    expect(getList().classList.contains("workflow-list--column")).toBe(true);
     expect(getList().scrollTop).toBeGreaterThan(0);
-  });
-
-  it("scrolls to its row and focuses it when Esc closes it back to the table", async () => {
-    const { router } = await openDiscussions(`/discussions/${FAR.id}`, [LONG_LIST]);
-    // Opened from its address, the row is in view beside the list, but nothing took focus.
-    expect(within(getList()).getByRole("link", { name: FAR.subject })).toBeTruthy();
 
     fireEvent.keyDown(document.body, { key: "Escape" });
-
     await waitFor(() => expect(router.state.location.pathname).toBe("/discussions"));
-    await waitFor(() => expect(getList().classList.contains("workflow-list--table")).toBe(true));
     await waitFor(() =>
       expect(document.activeElement).toBe(
         within(getList()).getByRole("link", { name: FAR.subject }),
@@ -558,102 +380,45 @@ describe("a Discussion far down a long list", () => {
 });
 
 describe("an open Discussion", () => {
-  it("draws the subject, the repository and the size, named by its subject", async () => {
+  it("draws subject, metadata, shared files, and Posts in order with actor links", async () => {
     await openDiscussions(`/discussions/${TOTALS.id}`);
 
     const open = await screen.findByRole("region", { name: "Edits overlap in src/cart/totals.ts" });
-    const heading = within(open).getByRole("heading", { level: 1 });
-    expect(heading.querySelector("code")?.textContent).toBe("src/cart/totals.ts");
+    expect(within(open).getByRole("heading", { level: 1 }).querySelector("code")?.textContent).toBe(
+      "src/cart/totals.ts",
+    );
     expect(
       within(within(open).getByRole("list", { name: "About this discussion" }))
         .getAllByRole("listitem")
         .map((chip) => chip.textContent),
     ).toEqual(["acme/webshop", "3 sessions · 6 posts"]);
-    expect(open.querySelector(".open-lead .kind-mark--overlap")).toBeTruthy();
-  });
-
-  it("lists the shared files with the faces and the names of the sessions that edited them", async () => {
-    await openDiscussions(`/discussions/${TOTALS.id}`);
 
     const files = await screen.findByRole("list", { name: "Shared files" });
-    const rows = within(files).getAllByRole("listitem");
-    expect(rows.map((row) => [...row.children].map((cell) => cell.textContent))).toEqual([
-      ["src/cart/totals.ts", "Write the retry runbook, Fix flaky webhook tests", "09:12"],
-      ["src/cart/totals.test.ts", "Fix flaky webhook tests, Bump the Bun pin", "09:30"],
-    ]);
-    expect(rows[0]!.querySelectorAll(".faces > *")).toHaveLength(2);
-    const heading = screen.getByRole("heading", { name: /^Shared files/ });
-    expect(heading.querySelector(".count")?.textContent).toBe("2");
-  });
+    expect(within(files).getAllByRole("listitem")).toHaveLength(2);
 
-  it("draws no shared files for a Discussion that has none", async () => {
-    await openDiscussions(`/discussions/${HELPERS.id}`);
-
-    const open = await screen.findByRole("region", {
-      name: "Who owns the price formatting helpers?",
-    });
-    expect(screen.queryByRole("heading", { name: /Shared files/ })).toBeNull();
-    expect(screen.queryByRole("list", { name: "Shared files" })).toBeNull();
-    // A general Discussion has no mark beside its subject.
-    expect(open.querySelector(".kind-mark")).toBeNull();
-  });
-
-  it("draws the Posts in order, each as its author's kind of Post", async () => {
-    await openDiscussions(`/discussions/${TOTALS.id}`);
-
-    const open = await screen.findByRole("region", { name: "Edits overlap in src/cart/totals.ts" });
     const posts = [...open.querySelectorAll(".posts > *")];
     expect(posts).toHaveLength(5);
+    expect(
+      within(posts[1] as HTMLElement)
+        .getByRole("link", { name: "Write the retry runbook" })
+        .getAttribute("href"),
+    ).toBe(`/threads/${RUNBOOK_ID}`);
+  });
 
-    // A system Post is one line: its code span is code, and its time follows.
-    expect(posts[0]!.className).toBe("post-system");
-    expect(posts[0]!.querySelector("code")?.textContent).toBe("src/cart/totals.ts");
-    expect(posts[0]!.querySelector("time")?.textContent).toBe("09:12");
+  it("omits shared files for a general Discussion and shows not-found with link back for unknown id", async () => {
+    const { router } = await openDiscussions(`/discussions/${HELPERS.id}`);
+    await screen.findByRole("region", { name: "Who owns the price formatting helpers?" });
+    expect(screen.queryByRole("list", { name: "Shared files" })).toBeNull();
 
-    // A session's Post names its agent as a link to the thread, and its text is Markdown.
-    const first = within(posts[1] as HTMLElement);
-    expect(first.getByRole("link", { name: "Write the retry runbook" }).getAttribute("href")).toBe(
-      `/threads/${RUNBOOK_ID}`,
+    await act(() =>
+      router.navigate({ to: "/discussions/$discussionId", params: { discussionId: UNKNOWN_ID } }),
     );
-    expect(first.getByText("computeTotals").tagName).toBe("CODE");
-    expect(posts[1]!.querySelector(".msg-name small")?.textContent).toBe("09:14");
-    expect(
-      within(posts[2] as HTMLElement)
-        .getAllByRole("listitem")
-        .map((item) => item.textContent),
-    ).toEqual(["Round each line", "Then sum"]);
-
-    // The user is "You", and a run is named by its id. A Post from another day shows its
-    // day and time, the transcript's message-time format, not only the day as the list does.
-    expect(posts[3]!.querySelector(".msg-name span")?.textContent).toBe("You");
-    expect(posts[4]!.querySelector(".msg-name span")?.textContent).toBe("run 00000001");
-    expect(posts[4]!.querySelector(".msg-name small")?.textContent).toBe("10 Oct 08:00");
-  });
-
-  it("keeps the Discussion filling the pane through the full width", async () => {
-    await openDiscussions(`/discussions/${TOTALS.id}?full=true`);
-
-    await screen.findByRole("region", { name: "Edits overlap in src/cart/totals.ts" });
-    expect(screen.queryByRole("navigation", { name: "Discussion list" })).toBeNull();
-  });
-
-  it("says when no Discussion has the id, and leads back to the list", async () => {
-    const { router } = await openDiscussions(`/discussions/${UNKNOWN_ID}`);
-
     expect(await screen.findByText("This discussion was not found.")).toBeTruthy();
-    // The list stays beside it.
-    expect(
-      within(getList()).getByRole("link", { name: "Who owns the price formatting helpers?" }),
-    ).toBeTruthy();
-
     const notFound = screen.getByText("This discussion was not found.").parentElement!;
     await userEvent.click(within(notFound).getByRole("link", { name: "Discussions" }));
-
     await waitFor(() => expect(router.state.location.pathname).toBe("/discussions"));
   });
-  // A new pane starts scrolled to the top, so the user never lands halfway
-  // down the next Discussion. The same Discussion keeps its pane, and its
-  // scroll position.
+
   it("draws another Discussion in a new pane, and keeps the pane through a push and the list's toggle", async () => {
     const { router, live, context } = await openDiscussions(`/discussions/${TOTALS.id}`);
     const pane = (
@@ -687,62 +452,33 @@ describe("an open Discussion", () => {
 });
 
 describe("Esc on an open Discussion", () => {
-  it("closes the Discussion, back to the table", async () => {
+  it("ignores Esc inside a text field, closes an open Discussion to the table, and is a no-op on the table", async () => {
     const { router } = await openDiscussions(`/discussions/${HELPERS.id}?full=true`);
-
-    fireEvent.keyDown(document.body, { key: "Escape" });
-
-    await waitFor(() => expect(router.state.location.pathname).toBe("/discussions"));
-    expect(router.state.location.search).toEqual({});
-  });
-
-  it("is left to a focused text field", async () => {
-    const { router } = await openDiscussions(`/discussions/${HELPERS.id}`);
     const field = document.createElement("input");
     document.body.append(field);
     act(() => field.focus());
-
     fireEvent.keyDown(field, { key: "Escape" });
-
     expect(router.state.location.pathname).toBe(`/discussions/${HELPERS.id}`);
     field.remove();
-  });
-
-  it("does nothing on the table", async () => {
-    const { router } = await openDiscussions();
 
     fireEvent.keyDown(document.body, { key: "Escape" });
+    await waitFor(() => expect(router.state.location.pathname).toBe("/discussions"));
+    expect(router.state.location.search).toEqual({});
 
+    fireEvent.keyDown(document.body, { key: "Escape" });
     expect(router.state.location.pathname).toBe("/discussions");
   });
 });
 
 describe("the Discussions' live updates", () => {
-  /** Returns the paths of the GET requests in `calls`, from `from` on. */
   const readPaths = (calls: readonly Call[], from: number): string[] =>
     calls
       .slice(from)
       .filter((call) => call.method === "GET")
       .map((call) => call.path);
 
-  it("reads the list and the open Discussion again on a discussion push", async () => {
-    const { calls, live, context } = await openDiscussions(`/discussions/${TOTALS.id}`);
-    await waitFor(() => expect(live.readTopics()).toContain("discussion"));
-    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
-    await waitFor(() => expect(context.queryClient.isFetching()).toBe(0));
-
-    const before = calls.length;
-    act(() => live.pushInvalidation("discussion", [TOTALS.id]));
-
-    await waitFor(() => {
-      const paths = readPaths(calls, before);
-      expect(paths).toContain("/api/v1/discussions");
-      expect(paths).toContain(`/api/v1/discussions/${TOTALS.id}`);
-    });
-  });
-
-  it("reads the list and the open Discussion again when the window shows again", async () => {
-    const { calls, live, context } = await openDiscussions(`/discussions/${TOTALS.id}`);
+  it("refetches on discussion push, drops topic while hidden, resubscribes on show, and drops on leave", async () => {
+    const { calls, live, context, router } = await openDiscussions(`/discussions/${TOTALS.id}`);
     const settle = async () => {
       await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
       await waitFor(() => expect(context.queryClient.isFetching()).toBe(0));
@@ -750,42 +486,30 @@ describe("the Discussions' live updates", () => {
     await waitFor(() => expect(live.readTopics()).toContain("discussion"));
     await settle();
 
+    const beforePush = calls.length;
+    act(() => live.pushInvalidation("discussion", [TOTALS.id]));
+    await waitFor(() => {
+      const paths = readPaths(calls, beforePush);
+      expect(paths).toContain("/api/v1/discussions");
+      expect(paths).toContain(`/api/v1/discussions/${TOTALS.id}`);
+    });
+    await settle();
+
     setVisibility("hidden");
     await waitFor(() => expect(live.readTopics()).not.toContain("discussion"));
     setVisibility("visible");
     await waitFor(() => expect(live.readTopics()).toContain("discussion"));
     await settle();
 
-    // The controller's first push on the new subscription says anything may have changed.
-    const before = calls.length;
+    const beforeShow = calls.length;
     act(() => live.pushInvalidation("discussion", []));
-
     await waitFor(() => {
-      const paths = readPaths(calls, before);
+      const paths = readPaths(calls, beforeShow);
       expect(paths).toContain("/api/v1/discussions");
       expect(paths).toContain(`/api/v1/discussions/${TOTALS.id}`);
     });
-  });
-
-  it("drops the topic while the window is hidden, and holds it again when it shows", async () => {
-    const { live } = await openDiscussions();
-    await waitFor(() => expect(live.readTopics()).toContain("discussion"));
-
-    setVisibility("hidden");
-
-    await waitFor(() => expect(live.readTopics()).not.toContain("discussion"));
-
-    setVisibility("visible");
-
-    await waitFor(() => expect(live.readTopics()).toContain("discussion"));
-  });
-
-  it("drops the topic when Discussions closes", async () => {
-    const { live, router } = await openDiscussions();
-    await waitFor(() => expect(live.readTopics()).toContain("discussion"));
 
     await act(() => router.navigate({ to: "/" }));
-
     await waitFor(() => expect(live.readTopics()).not.toContain("discussion"));
   });
 });

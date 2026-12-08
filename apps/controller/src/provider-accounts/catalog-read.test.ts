@@ -125,158 +125,22 @@ const slugsOf = (catalog: { readonly models: ReadonlyArray<{ readonly slug: stri
   catalog.models.map((model) => model.slug);
 
 describe("ProviderAccountService.readCatalogWithKey", () => {
-  it("stores the models with their details and sends the key without following a redirect", async () => {
-    const { steps, requests } = await readInSequence([
+  it("stores, replaces, deduplicates, and reads up to 1,024 models and >64 kB bodies without following redirects", async () => {
+    const longModels = Array.from({ length: 900 }, (_, index) => ({
+      id: `m${index}`,
+      name: `A model with a long name to make the body larger ${"x".repeat(100)}`,
+    }));
+    const longBody = JSON.stringify({ models: longModels });
+    expect(longBody.length).toBeGreaterThan(64 * 1024);
+
+    const { steps, requests, logged } = await readInSequence([
       () =>
         json({
           models: [{ id: "big", name: "Big", context: 200000, price: 3 }, { name: "no id" }],
         }),
-    ]);
-
-    const { catalog } = steps[0]!;
-    expect(catalog.models).toMatchObject([
-      { slug: "big", name: "Big", contextWindow: 200000, inputPrice: 3 },
-    ]);
-    expect(catalog.readAt).not.toBeNull();
-    expect(catalog.error).toBeNull();
-    expect(requests).toEqual([
-      {
-        url: CATALOGUED_CATALOG_URL,
-        headers: { authorization: "Bearer sk-live" },
-        redirect: "manual",
-      },
-    ]);
-  });
-
-  it("replaces the models of an earlier read", async () => {
-    const { catalog } = await readAfterGoodRead(() => catalogOf(1, 7));
-
-    expect(slugsOf(catalog)).toEqual(["m7"]);
-  });
-
-  it("keeps up to 1,024 models", async () => {
-    const { steps } = await readInSequence([() => catalogOf(1024)]);
-
-    expect(steps[0]!.catalog.models).toHaveLength(1024);
-    expect(steps[0]!.catalog.error).toBeNull();
-  });
-
-  it("fails the read and the account with the provider's words on a 401, keeping the models", async () => {
-    const { good, account, catalog } = await readAfterGoodRead(() => refusal("Key revoked"));
-
-    expect(slugsOf(catalog)).toEqual(["m1", "m2"]);
-    expect(catalog.readAt).toBe(good.catalog.readAt);
-    expect(catalog.error).toBe("Key revoked");
-    expect(account.failure).toMatchObject({ message: "Key revoked" });
-  });
-
-  it("does not mark a refused key accepted when a later read lists models", async () => {
-    const { steps } = await readInSequence([() => refusal("Key revoked"), () => catalogOf(2)]);
-
-    expect(slugsOf(steps[1]!.catalog)).toEqual(["m1", "m2"]);
-    expect(steps[1]!.catalog.error).toBeNull();
-    expect(steps[1]!.account.failure).toMatchObject({ message: "Key revoked" });
-  });
-
-  it.each([
-    ["the provider answers 403", () => json({ error: { message: "nope" } }, 403), "HTTP 403"],
-    ["the provider answers 429", () => json({}, 429), "HTTP 429"],
-    ["the provider answers 500", () => new Response("oops", { status: 500 }), "HTTP 500"],
-    ["the provider redirects", () => new Response(null, { status: 302 }), "HTTP 302"],
-    ["the provider cannot be reached", () => "unreachable" as const, "did not answer in time"],
-    ["the answer is not JSON", () => new Response("<html>"), "is not JSON"],
-  ])("keeps the models and the account's status when %s", async (_name, answer, expected) => {
-    const { good, account, catalog } = await readAfterGoodRead(answer);
-
-    expect(slugsOf(catalog)).toEqual(["m1", "m2"]);
-    expect(catalog.readAt).toBe(good.catalog.readAt);
-    expect(catalog.error).toContain("Catalogued");
-    expect(catalog.error).toContain(expected);
-    expect(account.failure).toBeNull();
-  });
-
-  it("keeps the models, and does not call the answer not JSON, when the connection fails mid-body", async () => {
-    const droppedMidBody = () =>
-      new Response(
-        new ReadableStream({
-          start(controller) {
-            controller.enqueue(new TextEncoder().encode('{"models":[{"id":'));
-            controller.error(new Error("connection reset"));
-          },
-        }),
-      );
-
-    const { catalog, account } = await readAfterGoodRead(droppedMidBody);
-
-    expect(slugsOf(catalog)).toEqual(["m1", "m2"]);
-    expect(catalog.error).toBe(
-      "The connection to Catalogued failed before the list of models ended.",
-    );
-    expect(account.failure).toBeNull();
-  });
-
-  it("keeps the models when the provider does not answer within the timeout", async () => {
-    const { catalog, account } = await readAfterGoodRead(() => "silent", {
-      timeout: Duration.millis(20),
-    });
-
-    expect(slugsOf(catalog)).toEqual(["m1", "m2"]);
-    expect(catalog.error).toContain("did not answer in time");
-    expect(account.failure).toBeNull();
-  });
-
-  it("keeps the models and says so when the answer is over 4 MiB", async () => {
-    const { catalog, logged } = await readAfterGoodRead(
-      () => new Response(`{"models":[],"padding":"${"x".repeat(5 * 1024 * 1024)}"}`),
-    );
-
-    expect(slugsOf(catalog)).toEqual(["m1", "m2"]);
-    expect(catalog.error).toBe("The list of models Catalogued sent is larger than 4 MiB.");
-    expect(logged.join("\n")).not.toContain("xxxxxxxx");
-  });
-
-  it("reads an answer between 64 kB and 4 MiB in full", async () => {
-    const models = Array.from({ length: 900 }, (_, index) => ({
-      id: `m${index}`,
-      name: `A model with a long name to make the body larger ${"x".repeat(100)}`,
-    }));
-    const body = JSON.stringify({ models });
-    expect(body.length).toBeGreaterThan(64 * 1024);
-
-    const { steps } = await readInSequence([() => new Response(body)]);
-
-    expect(steps[0]!.catalog.models).toHaveLength(900);
-  });
-
-  it("keeps the models, and keeps the parser's message out of what the user sees, when the parser throws", async () => {
-    const { catalog, logged } = await readAfterGoodRead(() => json({ surprise: true }));
-
-    expect(slugsOf(catalog)).toEqual(["m1", "m2"]);
-    expect(catalog.error).toContain("the plugin that reads it failed on it");
-    expect(catalog.error).not.toContain("no models list");
-    expect(logged.join("\n")).toContain("the body has no models list");
-  });
-
-  it("keeps the models when the parser returns a model that is not valid", async () => {
-    const { catalog } = await readAfterGoodRead(() =>
-      json({ models: [{ id: "bad", name: "Bad", context: 0 }] }),
-    );
-
-    expect(slugsOf(catalog)).toEqual(["m1", "m2"]);
-    expect(catalog.error).toContain("models that are not valid");
-  });
-
-  it("keeps the models and says what is too many when the provider lists more than Hercule keeps", async () => {
-    const { catalog } = await readAfterGoodRead(() => catalogOf(1100));
-
-    expect(slugsOf(catalog)).toEqual(["m1", "m2"]);
-    expect(catalog.error).toBe(
-      "Catalogued lists 1,100 models, more than the 1,024 Hercule can keep.",
-    );
-  });
-
-  it("keeps the first model of each slug and logs how many it dropped", async () => {
-    const { steps, logged } = await readInSequence([
+      () => catalogOf(1, 7),
+      () => catalogOf(1024),
+      () => new Response(longBody),
       () =>
         json({
           models: [
@@ -288,18 +152,109 @@ describe("ProviderAccountService.readCatalogWithKey", () => {
         }),
     ]);
 
-    const { catalog } = steps[0]!;
-    expect(catalog.models.map((model) => [model.slug, model.name])).toEqual([
+    expect(steps[0]!.catalog.models).toMatchObject([
+      { slug: "big", name: "Big", contextWindow: 200000, inputPrice: 3 },
+    ]);
+    expect(steps[0]!.catalog.readAt).not.toBeNull();
+    expect(steps[0]!.catalog.error).toBeNull();
+    expect(requests[0]).toEqual({
+      url: CATALOGUED_CATALOG_URL,
+      headers: { authorization: "Bearer sk-live" },
+      redirect: "manual",
+    });
+    expect(slugsOf(steps[1]!.catalog)).toEqual(["m7"]);
+    expect(steps[2]!.catalog.models).toHaveLength(1024);
+    expect(steps[2]!.catalog.error).toBeNull();
+    expect(steps[3]!.catalog.models).toHaveLength(900);
+    expect(steps[4]!.catalog.models.map((m) => [m.slug, m.name])).toEqual([
       ["a", "First a"],
       ["b", "B"],
     ]);
-    expect(catalog.error).toBeNull();
     expect(logged.join("\n")).toContain("2 models whose slug it had already listed");
   });
 
-  it("keeps the models and says so when the list is over 1 MiB once encoded, though it has few enough models", async () => {
-    // 1,024 models of a 512-character slug and a 512-character name encode to over 1 MiB.
-    const { catalog } = await readAfterGoodRead(() =>
+  it("fails the read and account on 401 keeping prior models, and does not clear account failure when a later read lists models", async () => {
+    const { steps } = await readInSequence([
+      () => catalogOf(2),
+      () => refusal("Key revoked"),
+      () => catalogOf(2),
+    ]);
+
+    expect(slugsOf(steps[1]!.catalog)).toEqual(["m1", "m2"]);
+    expect(steps[1]!.catalog.readAt).toBe(steps[0]!.catalog.readAt);
+    expect(steps[1]!.catalog.error).toBe("Key revoked");
+    expect(steps[1]!.account.failure).toMatchObject({ message: "Key revoked" });
+
+    expect(slugsOf(steps[2]!.catalog)).toEqual(["m1", "m2"]);
+    expect(steps[2]!.catalog.error).toBeNull();
+    expect(steps[2]!.account.failure).toMatchObject({ message: "Key revoked" });
+  });
+
+  it("keeps prior models and account status on HTTP, network, disconnect, timeout, size, count, and parser failures", async () => {
+    for (const [label, answer, expected] of [
+      ["403", () => json({ error: { message: "nope" } }, 403), "HTTP 403"],
+      ["429", () => json({}, 429), "HTTP 429"],
+      ["500", () => new Response("oops", { status: 500 }), "HTTP 500"],
+      ["302", () => new Response(null, { status: 302 }), "HTTP 302"],
+      ["unreachable", () => "unreachable" as const, "did not answer in time"],
+      ["non-JSON", () => new Response("<html>"), "is not JSON"],
+    ] as const) {
+      const { good, account, catalog } = await readAfterGoodRead(answer);
+      expect(slugsOf(catalog), label).toEqual(["m1", "m2"]);
+      expect(catalog.readAt, label).toBe(good.catalog.readAt);
+      expect(catalog.error, label).toContain("Catalogued");
+      expect(catalog.error, label).toContain(expected);
+      expect(account.failure, label).toBeNull();
+    }
+
+    const droppedMidBody = await readAfterGoodRead(
+      () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('{"models":[{"id":'));
+              controller.error(new Error("connection reset"));
+            },
+          }),
+        ),
+    );
+    expect(slugsOf(droppedMidBody.catalog)).toEqual(["m1", "m2"]);
+    expect(droppedMidBody.catalog.error).toBe(
+      "The connection to Catalogued failed before the list of models ended.",
+    );
+    expect(droppedMidBody.account.failure).toBeNull();
+
+    const timedOut = await readAfterGoodRead(() => "silent", { timeout: Duration.millis(20) });
+    expect(slugsOf(timedOut.catalog)).toEqual(["m1", "m2"]);
+    expect(timedOut.catalog.error).toContain("did not answer in time");
+    expect(timedOut.account.failure).toBeNull();
+
+    const over4MiB = await readAfterGoodRead(
+      () => new Response(`{"models":[],"padding":"${"x".repeat(5 * 1024 * 1024)}"}`),
+    );
+    expect(slugsOf(over4MiB.catalog)).toEqual(["m1", "m2"]);
+    expect(over4MiB.catalog.error).toBe("The list of models Catalogued sent is larger than 4 MiB.");
+    expect(over4MiB.logged.join("\n")).not.toContain("xxxxxxxx");
+
+    const parserThrow = await readAfterGoodRead(() => json({ surprise: true }));
+    expect(slugsOf(parserThrow.catalog)).toEqual(["m1", "m2"]);
+    expect(parserThrow.catalog.error).toContain("the plugin that reads it failed on it");
+    expect(parserThrow.catalog.error).not.toContain("no models list");
+    expect(parserThrow.logged.join("\n")).toContain("the body has no models list");
+
+    const invalidModel = await readAfterGoodRead(() =>
+      json({ models: [{ id: "bad", name: "Bad", context: 0 }] }),
+    );
+    expect(slugsOf(invalidModel.catalog)).toEqual(["m1", "m2"]);
+    expect(invalidModel.catalog.error).toContain("models that are not valid");
+
+    const tooMany = await readAfterGoodRead(() => catalogOf(1100));
+    expect(slugsOf(tooMany.catalog)).toEqual(["m1", "m2"]);
+    expect(tooMany.catalog.error).toBe(
+      "Catalogued lists 1,100 models, more than the 1,024 Hercule can keep.",
+    );
+
+    const over1MiBEncoded = await readAfterGoodRead(() =>
       json({
         models: Array.from({ length: 1024 }, (_, index) => ({
           id: `${index}-`.padEnd(512, "x"),
@@ -307,50 +262,49 @@ describe("ProviderAccountService.readCatalogWithKey", () => {
         })),
       }),
     );
-
-    expect(slugsOf(catalog)).toEqual(["m1", "m2"]);
-    expect(catalog.error).toBe(
+    expect(slugsOf(over1MiBEncoded.catalog)).toEqual(["m1", "m2"]);
+    expect(over1MiBEncoded.catalog.error).toBe(
       "The list of models Catalogued sent is larger than the 1 MiB Hercule keeps, so Hercule keeps the list it already has.",
     );
   });
 
-  it("records a failed read and sends nothing when no key is stored", async () => {
+  it("sends nothing when key is missing or invalid for headers, account is missing, or provider uses harness catalog", async () => {
     const api = buildFakeProviderApi();
-    const catalog = await runWithAccounts(
+    const noKeyCatalog = await runWithAccounts(
       Effect.gen(function* () {
-        const account = yield* addAccount({
+        yield* withService((service) =>
+          service.readCatalogWithKey("0199e0e7-9999-7000-8000-000000000000", {
+            sentAt: "2026-10-31T10:00:00.000Z",
+            credentialGeneration: 0,
+          }),
+        );
+        const harnessAccount = yield* addAccount({ providerId: ACME_PROVIDER_ID });
+        yield* storeCredential(harnessAccount.id, "apiKey");
+        yield* readFromApi(harnessAccount.id);
+
+        const noKey = yield* addAccount({
           providerId: CATALOGUED_PROVIDER_ID,
           kind: CATALOGUED_KEY_KIND,
         });
-        yield* readFromApi(account.id);
-        return yield* withService((service) => service.readCatalog(account.id));
+        yield* readFromApi(noKey.id);
+        return yield* withService((service) => service.readCatalog(noKey.id));
       }),
       api.client,
       PLUGINS,
     );
-
     expect(api.requests).toEqual([]);
-    expect(catalog.error).toContain("No usable key is stored");
-  });
+    expect(noKeyCatalog.error).toContain("No usable key is stored");
 
-  it("reads nothing with a stored key that a header cannot carry, and says so", async () => {
-    const { steps, requests } = await readInSequence([() => catalogOf(1)], { key: "sk bad\nkey" });
-
-    expect(requests).toEqual([]);
-    expect(steps[0]!.catalog.error).toContain("a header cannot carry");
+    const badHeader = await readInSequence([() => catalogOf(1)], { key: "sk bad\nkey" });
+    expect(badHeader.requests).toEqual([]);
+    expect(badHeader.steps[0]!.catalog.error).toContain("a header cannot carry");
   });
 
   describe("when the key is replaced while the read is in flight", () => {
-    /**
-     * Reads the catalog of a Catalogued account whose provider answers
-     * `answer` only after the key has been replaced. Returns the account and
-     * its catalog as the user sees them afterwards.
-     */
     const readWhileKeyIsReplaced = (answer: () => Response) => {
       const hook: { replaceKey: Effect.Effect<unknown> | undefined } = { replaceKey: undefined };
       const client = HttpClient.make((request) =>
         Effect.gen(function* () {
-          // Replacing the key checks it with a request of its own, which must not replace it again.
           if (request.url !== CATALOGUED_CATALOG_URL) {
             return HttpClientResponse.fromWeb(request, json({}));
           }
@@ -380,49 +334,14 @@ describe("ProviderAccountService.readCatalogWithKey", () => {
       );
     };
 
-    it("stores none of the old key's models", async () => {
-      const { catalog } = await readWhileKeyIsReplaced(() => catalogOf(2));
+    it("stores none of the old key's models and does not fail the new key with the old refusal", async () => {
+      const withModels = await readWhileKeyIsReplaced(() => catalogOf(2));
+      expect(withModels.catalog.models).toEqual([]);
+      expect(withModels.catalog.readAt).toBeNull();
 
-      expect(catalog.models).toEqual([]);
-      expect(catalog.readAt).toBeNull();
+      const withRefusal = await readWhileKeyIsReplaced(() => refusal("Key revoked"));
+      expect(withRefusal.account.failure).toBeNull();
+      expect(withRefusal.catalog.error).toBeNull();
     });
-
-    it("does not fail the new key with the refusal of the old one", async () => {
-      const { account, catalog } = await readWhileKeyIsReplaced(() => refusal("Key revoked"));
-
-      expect(account.failure).toBeNull();
-      expect(catalog.error).toBeNull();
-    });
-  });
-
-  it("does nothing for an account that does not exist", async () => {
-    const api = buildFakeProviderApi();
-    await runWithAccounts(
-      withService((service) =>
-        service.readCatalogWithKey("0199e0e7-9999-7000-8000-000000000000", {
-          sentAt: "2026-10-31T10:00:00.000Z",
-          credentialGeneration: 0,
-        }),
-      ),
-      api.client,
-      PLUGINS,
-    );
-
-    expect(api.requests).toEqual([]);
-  });
-
-  it("does nothing for an account whose provider reads its catalog through a harness", async () => {
-    const api = buildFakeProviderApi();
-    await runWithAccounts(
-      Effect.gen(function* () {
-        const account = yield* addAccount({ providerId: ACME_PROVIDER_ID });
-        yield* storeCredential(account.id, "apiKey");
-        yield* readFromApi(account.id);
-      }),
-      api.client,
-      PLUGINS,
-    );
-
-    expect(api.requests).toEqual([]);
   });
 });

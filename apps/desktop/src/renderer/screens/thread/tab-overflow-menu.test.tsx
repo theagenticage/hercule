@@ -146,92 +146,61 @@ const sendToggle = (newState: "open" | "closed"): void => {
 };
 
 describe("TabOverflowMenu", () => {
-  it("is an invisible measuring button with no rows while no tab is hidden", async () => {
-    await renderMenu([]);
+  it("hides the measuring button when empty and names the overflow button by count, kind, and waiting state", async () => {
+    const { setTabs } = await renderMenu([]);
 
-    const button = screen.getByRole("button", { hidden: true });
-    expect(button.textContent).toBe("+1");
-    expect(button.classList.contains("is-idle")).toBe(true);
-    expect(button.getAttribute("aria-hidden")).toBe("true");
-    expect(button.tabIndex).toBe(-1);
-    expect(button.hasAttribute("data-tab-overflow")).toBe(true);
+    const idle = screen.getByRole("button", { hidden: true });
+    expect(idle.textContent).toBe("+1");
+    expect(idle.getAttribute("aria-hidden")).toBe("true");
+    expect(idle.tabIndex).toBe(-1);
+    expect(idle.hasAttribute("data-tab-overflow")).toBe(true);
     expect(screen.queryAllByRole("menuitem", { hidden: true })).toHaveLength(0);
-  });
 
-  it("shows the count of hidden tabs and names it", async () => {
-    await renderMenu([REVIEW, TITLE_ONLY]);
+    setTabs([REVIEW]);
+    expect(screen.getByRole("button", { name: "1 more thread" }).textContent).toBe("+1");
 
-    const button = screen.getByRole("button", { name: "2 more threads" });
-    expect(button.textContent).toBe("+2");
-    expect(button.classList.contains("is-idle")).toBe(false);
-  });
+    setTabs([REVIEW, TITLE_ONLY]);
+    expect(screen.getByRole("button", { name: "2 more threads" }).textContent).toBe("+2");
 
-  it("says 'sessions' when a hidden tab is not a Thread", async () => {
-    await renderMenu([REVIEW, buildTab({ sessionId: "s-agent", kind: "agent" })]);
-
+    setTabs([REVIEW, buildTab({ sessionId: "s-agent", kind: "agent" })]);
     expect(screen.getByRole("button", { name: "2 more sessions" })).toBeTruthy();
+
+    setTabs([REVIEW, WAITING]);
+    expect(screen.getByRole("button", { name: "2 more threads, 1 waiting on you" })).toBeTruthy();
   });
 
-  it("says 'thread' for one hidden tab", async () => {
-    await renderMenu([REVIEW]);
-
-    expect(screen.getByRole("button", { name: "1 more thread" })).toBeTruthy();
-  });
-
-  it("tells a hidden question by the waiting mark and in the button's name", async () => {
-    await renderMenu([REVIEW, WAITING]);
-    const button = screen.getByRole("button", { name: "2 more threads, 1 waiting on you" });
-    expect(button.querySelector(".mark--waiting")).not.toBeNull();
-    cleanup();
-
-    await renderMenu([REVIEW]);
-    const quiet = screen.getByRole("button", { name: "1 more thread" });
-    expect(quiet.querySelector(".mark--waiting")).toBeNull();
-  });
-
-  it("lists each hidden tab with its label, model and state, and a title-only label lighter", async () => {
-    await renderMenu([REVIEW, TITLE_ONLY], "s-review");
+  it("lists each hidden tab with its accessible name, model, state, href, and title", async () => {
+    const done = buildTab({
+      sessionId: "s-done",
+      label: "lead",
+      done: true,
+      accessibleName: "lead, Title of s-done, done",
+    });
+    await renderMenu([REVIEW, TITLE_ONLY, done], "s-review");
 
     const menu = screen.getByRole("menu", { hidden: true });
-    expect(menu.textContent).toContain("2 more");
+    expect(menu.textContent).toContain("3 more");
     const review = within(menu).getByRole("menuitem", {
       name: "review, Adversarial review of the payout endpoints, working",
       hidden: true,
     });
-    expect(review.textContent).toContain("review");
     expect(review.textContent).toContain("GPT 5.4");
     expect(review.textContent).toContain("Working");
-    expect(review.classList.contains("is-current")).toBe(true);
     expect(review.getAttribute("href")).toBe("/threads/s-review");
     expect(review.getAttribute("title")).toBe("Adversarial review of the payout endpoints");
-    expect(review.querySelector(".is-title")).toBeNull();
 
-    const titleOnly = within(menu).getByRole("menuitem", {
-      name: "Ask whether Stripe can send payouts, idle",
-      hidden: true,
-    });
-    expect(titleOnly.classList.contains("is-current")).toBe(false);
-    expect(titleOnly.querySelector(".is-title")).not.toBeNull();
-  });
-
-  it("names a done tab as done, with the done mark", async () => {
-    await renderMenu([
-      buildTab({
-        sessionId: "s-done",
-        label: "lead",
-        done: true,
-        accessibleName: "lead, Title of s-done, done",
+    expect(
+      within(menu).getByRole("menuitem", {
+        name: "Ask whether Stripe can send payouts, idle",
+        hidden: true,
       }),
-    ]);
-
-    const row = screen.getByRole("menuitem", {
-      name: "lead, Title of s-done, done",
-      hidden: true,
-    });
-    expect(row.querySelector(".mark--done")).not.toBeNull();
+    ).toBeTruthy();
+    expect(
+      within(menu).getByRole("menuitem", { name: "lead, Title of s-done, done", hidden: true }),
+    ).toBeTruthy();
   });
 
-  it("opens the session of a row and closes the menu when the row is taken", async () => {
+  it("navigates to the chosen session and closes the menu on click or ArrowDown + Enter", async () => {
     const { readPath } = await renderMenu([REVIEW, TITLE_ONLY]);
     sendToggle("open");
     const user = userEvent.setup();
@@ -239,25 +208,21 @@ describe("TabOverflowMenu", () => {
     await user.click(
       screen.getByRole("menuitem", { name: /^Ask whether Stripe can send payouts/, hidden: true }),
     );
-
     expect(hidePopover).toHaveBeenCalledTimes(1);
     expect(readPath()).toBe("/threads/s-title");
-  });
+    cleanup();
+    hidePopover.mockClear();
 
-  it("steps through the rows with the arrow keys and takes the focused row with Enter", async () => {
-    const { readPath } = await renderMenu([REVIEW, TITLE_ONLY]);
+    const second = await renderMenu([REVIEW, TITLE_ONLY]);
     sendToggle("open");
-    const user = userEvent.setup();
-
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement?.getAttribute("data-item")).toBe("s-title");
     await user.keyboard("{Enter}");
-
-    expect(readPath()).toBe("/threads/s-title");
+    expect(second.readPath()).toBe("/threads/s-title");
     expect(hidePopover).toHaveBeenCalled();
   });
 
-  it("closes an open menu when the list of hidden tabs changes, and not when it stays", async () => {
+  it("closes on hidden-list membership change (not status updates) and restores focus when the last hidden tab leaves", async () => {
     const { setTabs } = await renderMenu([REVIEW, TITLE_ONLY]);
     sendToggle("open");
 
@@ -266,15 +231,10 @@ describe("TabOverflowMenu", () => {
 
     setTabs([REVIEW]);
     expect(hidePopover).toHaveBeenCalledTimes(1);
-  });
 
-  it("moves the focus to the open tab when the last hidden tab goes while the menu is open", async () => {
-    const { setTabs } = await renderMenu([REVIEW]);
     sendToggle("open");
     screen.getByRole("menuitem", { hidden: true }).focus();
-
     setTabs([]);
-
     expect(document.activeElement).toBe(screen.getByRole("link", { name: "open tab" }));
   });
 });

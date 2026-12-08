@@ -76,52 +76,51 @@ describe("requestGithub", () => {
     );
   });
 
-  it.each([
-    [502, true],
-    [200, false],
-  ])("keeps the status and headers of a %s whose body breaks off: %s", async (status, kept) => {
-    // A body whose connection resets before it is read.
-    const broken = new ReadableStream({
-      pull: (controller) => controller.error(new Error("connection reset")),
-    });
-    const stub = stubHttpClient((request) =>
-      Effect.succeed(
-        HttpClientResponse.fromWeb(
-          request,
-          new Response(broken, {
-            status,
-            headers: { "x-github-request-id": "0400:1A2B:3C4D", "retry-after": "30" },
-          }),
+  it("keeps status and headers of 5xx responses whose body breaks off, and fails 200 responses", async () => {
+    for (const [status, kept] of [
+      [502, true],
+      [200, false],
+    ] as const) {
+      const broken = new ReadableStream({
+        pull: (controller) => controller.error(new Error("connection reset")),
+      });
+      const stub = stubHttpClient((request) =>
+        Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            new Response(broken, {
+              status,
+              headers: { "x-github-request-id": "0400:1A2B:3C4D", "retry-after": "30" },
+            }),
+          ),
         ),
-      ),
-    );
-
-    const outcome = await runAgainstStub(
-      requestGithub({ method: "POST", path: "/graphql", token: TEST_TOKEN }),
-      stub,
-    );
-
-    if (kept) {
-      expect(outcome).toEqual(
-        Result.succeed({
-          status,
-          body: null,
-          requestId: "0400:1A2B:3C4D",
-          retryAfterSeconds: 30,
-        }),
       );
-    } else {
-      expect(Result.isFailure(outcome) && outcome.failure._tag).toBe("GithubUnreachable");
+      const outcome = await runAgainstStub(
+        requestGithub({ method: "POST", path: "/graphql", token: TEST_TOKEN }),
+        stub,
+      );
+      if (kept) {
+        expect(outcome, String(status)).toEqual(
+          Result.succeed({
+            status,
+            body: null,
+            requestId: "0400:1A2B:3C4D",
+            retryAfterSeconds: 30,
+          }),
+        );
+      } else {
+        expect(Result.isFailure(outcome) && outcome.failure._tag, String(status)).toBe(
+          "GithubUnreachable",
+        );
+      }
     }
   });
 
-  it.each([
-    [503, true],
-    [200, false],
-  ])(
-    "keeps the status and headers of a %s whose body stalls past the time limit: %s",
-    async (status, kept) => {
-      // A body that never arrives.
+  it("keeps status and headers of 5xx responses whose body stalls past the timeout, and fails 200 responses", async () => {
+    for (const [status, kept] of [
+      [503, true],
+      [200, false],
+    ] as const) {
       const stalled = new ReadableStream({ pull: () => new Promise<void>(() => {}) });
       const stub = stubHttpClient((request) =>
         Effect.succeed(
@@ -134,7 +133,6 @@ describe("requestGithub", () => {
           ),
         ),
       );
-
       const outcome = await Effect.runPromise(
         Effect.gen(function* () {
           const running = yield* Effect.forkChild(
@@ -144,9 +142,8 @@ describe("requestGithub", () => {
           return yield* Fiber.join(running);
         }).pipe(Effect.provide(stub.layer), Effect.provide(TestClock.layer())),
       );
-
       if (kept) {
-        expect(outcome).toEqual(
+        expect(outcome, String(status)).toEqual(
           Result.succeed({
             status,
             body: null,
@@ -155,12 +152,12 @@ describe("requestGithub", () => {
           }),
         );
       } else {
-        expect(Result.isFailure(outcome) && outcome.failure.message).toContain(
+        expect(Result.isFailure(outcome) && outcome.failure.message, String(status)).toContain(
           "did not answer POST /graphql within 30 seconds",
         );
       }
-    },
-  );
+    }
+  });
 
   it("returns an empty successful body as null", async () => {
     const outcome = await runAgainstStub(
@@ -369,29 +366,32 @@ describe("computeRateLimitWaitSeconds", () => {
 describe("parseRetryAfter", () => {
   const NOW = Date.parse("2026-11-02T09:00:00Z");
 
-  it.each([
-    ["seconds", "120", 120],
-    ["the preferred date", "Mon, 02 Nov 2026 09:01:30 GMT", 90],
-    ["the RFC 850 date", "Monday, 02-Nov-26 09:01:30 GMT", 90],
-    ["the asctime date", "Mon Nov  2 09:01:30 2026", 90],
-    ["the asctime date with a two-digit day", "Mon Nov 02 09:01:30 2026", 90],
-    ["an asctime date already past", "Sat Feb 07 09:00:00 2026", 0],
-    ["a date already past", "Mon, 02 Nov 2026 08:00:00 GMT", 0],
-  ])("reads %s", (_, value, seconds) => {
-    expect(parseRetryAfter(value, NOW)).toBe(seconds);
-  });
+  it("parses valid seconds and HTTP date formats, and ignores invalid values", () => {
+    const valid: ReadonlyArray<readonly [string, string, number]> = [
+      ["seconds", "120", 120],
+      ["the preferred date", "Mon, 02 Nov 2026 09:01:30 GMT", 90],
+      ["the RFC 850 date", "Monday, 02-Nov-26 09:01:30 GMT", 90],
+      ["the asctime date", "Mon Nov  2 09:01:30 2026", 90],
+      ["the asctime date with a two-digit day", "Mon Nov 02 09:01:30 2026", 90],
+      ["an asctime date already past", "Sat Feb 07 09:00:00 2026", 0],
+      ["a date already past", "Mon, 02 Nov 2026 08:00:00 GMT", 0],
+    ];
+    for (const [label, value, seconds] of valid) {
+      expect(parseRetryAfter(value, NOW), label).toBe(seconds);
+    }
 
-  it.each([
-    "1.5",
-    "-1",
-    "soon",
-    "2026-11-02T09:01:30Z",
-    "",
-    "99999999999999999999",
-    "Tue, 31 Feb 2026 09:00:00 GMT",
-    "Sat Feb  28 09:00:00 2026",
-    "Sat Feb 7 09:00:00 2026",
-  ])("ignores %j, which is neither seconds nor an HTTP date", (value) => {
-    expect(parseRetryAfter(value, NOW)).toBeUndefined();
+    for (const value of [
+      "1.5",
+      "-1",
+      "soon",
+      "2026-11-02T09:01:30Z",
+      "",
+      "99999999999999999999",
+      "Tue, 31 Feb 2026 09:00:00 GMT",
+      "Sat Feb  28 09:00:00 2026",
+      "Sat Feb 7 09:00:00 2026",
+    ]) {
+      expect(parseRetryAfter(value, NOW), JSON.stringify(value)).toBeUndefined();
+    }
   });
 });

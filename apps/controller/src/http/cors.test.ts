@@ -49,76 +49,66 @@ const PREFLIGHT_HEADERS = {
 };
 
 describe("withCors", () => {
-  it("names the desktop app's origin on a response to it", async () => {
-    const { response, reached } = await sendThroughCors("GET", { origin: DESKTOP_APP_ORIGIN });
+  it("sets desktop origin header, omits it for other/no origin, and merges Vary: origin without duplication", async () => {
+    const desktop = await sendThroughCors("GET", { origin: DESKTOP_APP_ORIGIN });
+    expect(desktop.reached).toBe(true);
+    expect(desktop.response.status).toBe(200);
+    expect(desktop.response.headers["x-from-app"]).toBe("yes");
+    expect(desktop.response.headers["access-control-allow-origin"]).toBe(DESKTOP_APP_ORIGIN);
+    expect(listCorsHeaders(desktop.response)).toEqual(["access-control-allow-origin"]);
+    expect(desktop.response.headers.vary).toBe("origin");
 
-    expect(reached).toBe(true);
-    expect(response.status).toBe(200);
-    expect(response.headers["x-from-app"]).toBe("yes");
-    expect(response.headers["access-control-allow-origin"]).toBe(DESKTOP_APP_ORIGIN);
-    expect(listCorsHeaders(response)).toEqual(["access-control-allow-origin"]);
-    expect(response.headers.vary).toBe("origin");
-  });
-
-  it("adds no CORS header for another origin, or for no origin, but still varies on the origin", async () => {
     for (const headers of [{ origin: "https://evil.example" }, { origin: "null" }, {}]) {
       const { response, reached } = await sendThroughCors("GET", headers);
-
       expect(reached).toBe(true);
       expect(response.status).toBe(200);
       expect(response.headers["x-from-app"]).toBe("yes");
       expect(listCorsHeaders(response), JSON.stringify(headers)).toEqual([]);
       expect(response.headers.vary).toBe("origin");
     }
-  });
 
-  it("adds origin to the app's own vary header, and never twice", async () => {
     for (const headers of [{ origin: DESKTOP_APP_ORIGIN }, {}]) {
       const merged = await sendThroughCors("GET", headers, { vary: "accept-encoding" });
       expect(merged.response.headers.vary, JSON.stringify(headers)).toBe("accept-encoding, origin");
-
       const listed = await sendThroughCors("GET", headers, { vary: "Accept-Encoding, Origin" });
       expect(listed.response.headers.vary, JSON.stringify(headers)).toBe("Accept-Encoding, Origin");
     }
   });
 
-  it("answers a preflight from the desktop app itself, with exactly the four headers", async () => {
-    const { response, reached } = await sendThroughCors("OPTIONS", {
+  it("answers desktop preflight with 204 and passes non-desktop or non-preflight OPTIONS to the app", async () => {
+    const preflight = await sendThroughCors("OPTIONS", {
       origin: DESKTOP_APP_ORIGIN,
       ...PREFLIGHT_HEADERS,
     });
-
-    expect(reached).toBe(false);
-    expect(response.status).toBe(204);
-    expect(response.body._tag).toBe("Empty");
-    expect(listCorsHeaders(response)).toEqual([
+    expect(preflight.reached).toBe(false);
+    expect(preflight.response.status).toBe(204);
+    expect(preflight.response.body._tag).toBe("Empty");
+    expect(listCorsHeaders(preflight.response)).toEqual([
       "access-control-allow-headers",
       "access-control-allow-methods",
       "access-control-allow-origin",
       "access-control-max-age",
     ]);
-    expect(response.headers["access-control-allow-origin"]).toBe(DESKTOP_APP_ORIGIN);
-    expect(response.headers["access-control-allow-methods"]).toBe("DELETE, GET, PATCH, POST, PUT");
-    expect(response.headers["access-control-allow-headers"]).toBe("authorization, content-type");
-    expect(response.headers["access-control-max-age"]).toBe("7200");
-  });
+    expect(preflight.response.headers["access-control-allow-origin"]).toBe(DESKTOP_APP_ORIGIN);
+    expect(preflight.response.headers["access-control-allow-methods"]).toBe(
+      "DELETE, GET, PATCH, POST, PUT",
+    );
+    expect(preflight.response.headers["access-control-allow-headers"]).toBe(
+      "authorization, content-type",
+    );
+    expect(preflight.response.headers["access-control-max-age"]).toBe("7200");
 
-  it("passes a preflight from another origin to the app, which decides what it gets", async () => {
-    const { response, reached } = await sendThroughCors("OPTIONS", {
+    const evilPreflight = await sendThroughCors("OPTIONS", {
       origin: "https://evil.example",
       ...PREFLIGHT_HEADERS,
     });
+    expect(evilPreflight.reached).toBe(true);
+    expect(evilPreflight.response.headers["x-from-app"]).toBe("yes");
+    expect(listCorsHeaders(evilPreflight.response)).toEqual([]);
 
-    expect(reached).toBe(true);
-    expect(response.headers["x-from-app"]).toBe("yes");
-    expect(listCorsHeaders(response)).toEqual([]);
-  });
-
-  it("passes an OPTIONS request that is not a preflight to the app, even from the desktop app", async () => {
-    const { response, reached } = await sendThroughCors("OPTIONS", { origin: DESKTOP_APP_ORIGIN });
-
-    expect(reached).toBe(true);
-    expect(response.headers["access-control-allow-origin"]).toBe(DESKTOP_APP_ORIGIN);
-    expect(listCorsHeaders(response)).toEqual(["access-control-allow-origin"]);
+    const plainOptions = await sendThroughCors("OPTIONS", { origin: DESKTOP_APP_ORIGIN });
+    expect(plainOptions.reached).toBe(true);
+    expect(plainOptions.response.headers["access-control-allow-origin"]).toBe(DESKTOP_APP_ORIGIN);
+    expect(listCorsHeaders(plainOptions.response)).toEqual(["access-control-allow-origin"]);
   });
 });

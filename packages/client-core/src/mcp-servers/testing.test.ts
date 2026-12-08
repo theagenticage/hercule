@@ -59,140 +59,119 @@ const readRefusal = (answer: Answer) => {
 const SERVERS = "/api/v1/mcp-servers";
 
 describe("mcpServer.create", () => {
-  it("refuses an address that is another spelling of a server's address, naming that server", async () => {
-    const { send } = open([buildUrlServer(URL_ID, TOKEN_URL)]);
-
-    const answer = await send(`POST ${SERVERS}`, {
+  it("validates URL normalization, duplicates, path case, invalid URLs, tokens, and plugin connections", async () => {
+    const dup = open([buildUrlServer(URL_ID, TOKEN_URL)]);
+    const dupAnswer = await dup.send(`POST ${SERVERS}`, {
       source: { kind: "url", url: "HTTPS://Docs.Acme.Example.:443/mcp/" },
     });
-
-    expect(readRefusal(answer)).toMatchObject({
+    expect(readRefusal(dupAnswer)).toMatchObject({
       status: 409,
       code: "conflict",
       reason: "mcp-server-exists",
     });
-    expect((answer.body as { error: { details: { mcpServerId: string } } }).error.details).toEqual({
-      reason: "mcp-server-exists",
-      mcpServerId: URL_ID,
-    });
-  });
+    expect(
+      (dupAnswer.body as { error: { details: { mcpServerId: string } } }).error.details,
+    ).toEqual({ reason: "mcp-server-exists", mcpServerId: URL_ID });
 
-  it("does not take two addresses that differ in the case of the path for one", async () => {
-    const { send, world } = open([buildUrlServer(URL_ID, TOKEN_URL)]);
-
-    const answer = await send(`POST ${SERVERS}`, {
+    const caseAnswer = await dup.send(`POST ${SERVERS}`, {
       source: { kind: "url", url: "https://docs.acme.example/MCP", name: "other" },
     });
+    expect(caseAnswer.status).toBeUndefined();
+    expect(dup.world.servers.map((server) => server.id)).toEqual([URL_ID, CREATED_ID]);
 
-    expect(answer.status).toBeUndefined();
-    expect(world.servers.map((server) => server.id)).toEqual([URL_ID, CREATED_ID]);
-  });
+    const badUrls: Array<[string, string]> = [
+      ["is no address", "docs.acme.example"],
+      ["is not http", "ftp://docs.acme.example/mcp"],
+      ["holds a password", "https://me:secret@docs.acme.example/mcp"],
+      ["holds a fragment", "https://docs.acme.example/mcp#top"],
+    ];
+    for (const [label, url] of badUrls) {
+      const { send } = open([]);
+      expect(
+        readRefusal(await send(`POST ${SERVERS}`, { source: { kind: "url", url } })),
+        label,
+      ).toMatchObject({
+        status: 400,
+        code: "validation",
+        paths: ["source.url"],
+      });
+    }
 
-  it.each([
-    ["is no address", "docs.acme.example", "source.url"],
-    ["is not http", "ftp://docs.acme.example/mcp", "source.url"],
-    ["holds a password", "https://me:secret@docs.acme.example/mcp", "source.url"],
-    ["holds a fragment", "https://docs.acme.example/mcp#top", "source.url"],
-  ])("refuses an address that %s, on source.url", async (_what, url, path) => {
-    const { send } = open([]);
-
-    const refusal = readRefusal(await send(`POST ${SERVERS}`, { source: { kind: "url", url } }));
-
-    expect(refusal).toMatchObject({ status: 400, code: "validation", paths: [path] });
-  });
-
-  it("stores the address as the URL parser writes it, and names the server after its host", async () => {
-    const { send } = open([]);
-
-    const answer = await send(`POST ${SERVERS}`, {
+    const created = await open([]).send(`POST ${SERVERS}`, {
       source: { kind: "url", url: "HTTPS://MCP.Notion.com:443/mcp" },
     });
-
-    expect(answer.body).toMatchObject({
+    expect(created.body).toMatchObject({
       id: CREATED_ID,
       name: "notion",
       source: { kind: "url", url: "https://mcp.notion.com/mcp", signIn: "none" },
     });
-  });
 
-  it("refuses a token that is too short or has a space, and stores a good one as the sign-in", async () => {
-    const { send, world } = open([]);
-    const create = (token: string) =>
-      send(`POST ${SERVERS}`, { source: { kind: "url", url: TOKEN_URL, token } });
-
-    expect(readRefusal(await create("short"))).toMatchObject({
+    const tokenWorld = open([]);
+    const createWithToken = (token: string) =>
+      tokenWorld.send(`POST ${SERVERS}`, { source: { kind: "url", url: TOKEN_URL, token } });
+    expect(readRefusal(await createWithToken("short"))).toMatchObject({
       status: 400,
       paths: ["source.token"],
     });
-    expect(readRefusal(await create("two words here"))).toMatchObject({ status: 400 });
-    expect((await create("good-token-1")).body).toMatchObject({
+    expect(readRefusal(await createWithToken("two words here"))).toMatchObject({ status: 400 });
+    expect((await createWithToken("good-token-1")).body).toMatchObject({
       source: { signIn: "token" },
     });
-    expect(world.tokens).toEqual([{ id: CREATED_ID, token: "good-token-1" }]);
-  });
+    expect(tokenWorld.world.tokens).toEqual([{ id: CREATED_ID, token: "good-token-1" }]);
 
-  it("refuses a second server of one contribution and Connection, and a Connection of another type", async () => {
-    const { send } = open([SENTRY_WORK]);
-
-    const second = await send(`POST ${SERVERS}`, {
-      source: { kind: "plugin", contributionId: "sentry/sentry", connectionId: "c-work" },
-    });
-    const wrongType = await send(`POST ${SERVERS}`, {
-      source: { kind: "plugin", contributionId: "sentry/sentry", connectionId: "c-linear" },
-    });
-    const unknown = await send(`POST ${SERVERS}`, {
-      source: { kind: "plugin", contributionId: "sentry/sentry", connectionId: "c-gone" },
-    });
-
-    expect(readRefusal(second)).toMatchObject({ status: 409, reason: "mcp-server-exists" });
-    expect(readRefusal(wrongType)).toMatchObject({
-      status: 400,
-      paths: ["source.connectionId"],
-    });
-    expect(readRefusal(unknown)).toMatchObject({ status: 400, paths: ["source.connectionId"] });
+    const pluginWorld = open([SENTRY_WORK]);
+    expect(
+      readRefusal(
+        await pluginWorld.send(`POST ${SERVERS}`, {
+          source: { kind: "plugin", contributionId: "sentry/sentry", connectionId: "c-work" },
+        }),
+      ),
+    ).toMatchObject({ status: 409, reason: "mcp-server-exists" });
+    expect(
+      readRefusal(
+        await pluginWorld.send(`POST ${SERVERS}`, {
+          source: { kind: "plugin", contributionId: "sentry/sentry", connectionId: "c-linear" },
+        }),
+      ),
+    ).toMatchObject({ status: 400, paths: ["source.connectionId"] });
+    expect(
+      readRefusal(
+        await pluginWorld.send(`POST ${SERVERS}`, {
+          source: { kind: "plugin", contributionId: "sentry/sentry", connectionId: "c-gone" },
+        }),
+      ),
+    ).toMatchObject({ status: 400, paths: ["source.connectionId"] });
   });
 });
 
-describe("mcpServer.update", () => {
+describe("mcpServer.update and mcpServer.setToken", () => {
   const SENTRY_ADDRESS = "https://mcp.sentry.example/mcp";
   const onWork = {
     source: { kind: "plugin", contributionId: "sentry/sentry", connectionId: "c-work" },
   };
 
-  it("refuses a payload with no field", async () => {
-    const { send } = open([SENTRY_WORK]);
+  it("handles empty payload, enable/disable transitions, URL-to-plugin migration, and update refusals", async () => {
+    expect(
+      readRefusal(await open([SENTRY_WORK]).send(`PATCH ${SERVERS}/${SENTRY_WORK.id}`, {})),
+    ).toMatchObject({ status: 400, code: "validation" });
 
-    expect(readRefusal(await send(`PATCH ${SERVERS}/${SENTRY_WORK.id}`, {}))).toMatchObject({
-      status: 400,
-      code: "validation",
-    });
-  });
+    const toggleWorld = open([{ ...SENTRY_WORK, enabled: false }]);
+    expect(
+      (await toggleWorld.send(`PATCH ${SERVERS}/${SENTRY_WORK.id}`, { enabled: true })).body,
+    ).toMatchObject({ enabled: true, status: "checking", statusDetail: null });
+    expect(
+      (await toggleWorld.send(`PATCH ${SERVERS}/${SENTRY_WORK.id}`, { enabled: false })).body,
+    ).toMatchObject({ enabled: false, status: "checking" });
 
-  it("puts the status back to checking when it switches a server on, and leaves it when it switches off", async () => {
-    const { send } = open([{ ...SENTRY_WORK, enabled: false }]);
-
-    const on = await send(`PATCH ${SERVERS}/${SENTRY_WORK.id}`, { enabled: true });
-    const off = await send(`PATCH ${SERVERS}/${SENTRY_WORK.id}`, { enabled: false });
-
-    expect(on.body).toMatchObject({ enabled: true, status: "checking", statusDetail: null });
-    expect(off.body).toMatchObject({ enabled: false, status: "checking" });
-  });
-
-  it("moves a server added by URL onto the plugin's Connection, keeping its id, name and tools", async () => {
     const tools = [{ name: "search", description: "Searches." }];
-    const { send, world } = open([
-      buildUrlServer(URL_ID, SENTRY_ADDRESS, { status: "ready", tools }),
-    ]);
-    world.signIns.set(URL_ID, {
+    const migrateWorld = open([buildUrlServer(URL_ID, SENTRY_ADDRESS, { status: "ready", tools })]);
+    migrateWorld.world.signIns.set(URL_ID, {
       state: "s",
       redirectUri: REDIRECT,
       authorizationUrl: "x",
       expiresAtMillis: Infinity,
     });
-
-    const answer = await send(`PATCH ${SERVERS}/${URL_ID}`, onWork);
-
-    expect(answer.body).toMatchObject({
+    expect((await migrateWorld.send(`PATCH ${SERVERS}/${URL_ID}`, onWork)).body).toMatchObject({
       id: URL_ID,
       name: "docs",
       tools,
@@ -200,55 +179,51 @@ describe("mcpServer.update", () => {
       statusDetail: null,
       source: { kind: "plugin", contributionId: "sentry/sentry", connectionId: "c-work" },
     });
-    expect(world.signIns.size).toBe(0);
-  });
+    expect(migrateWorld.world.signIns.size).toBe(0);
 
-  it("refuses a plugin server, an address off the contribution's origin, a second server and an unknown contribution", async () => {
-    const { send } = open([
+    const refusalWorld = open([
       SENTRY_WORK,
       buildUrlServer(URL_ID, SENTRY_ADDRESS),
       buildUrlServer(OTHER_ID, TOKEN_URL),
     ]);
-
-    const fromPlugin = await send(`PATCH ${SERVERS}/${SENTRY_WORK.id}`, onWork);
-    const offOrigin = await send(`PATCH ${SERVERS}/${OTHER_ID}`, {
-      source: { kind: "plugin", contributionId: "sentry/sentry", connectionId: "c-hobby" },
-    });
-    const second = await send(`PATCH ${SERVERS}/${URL_ID}`, onWork);
-    const unknown = await send(`PATCH ${SERVERS}/${URL_ID}`, {
-      source: { kind: "plugin", contributionId: "nobody/nobody", connectionId: "c-work" },
-    });
-
-    expect(readRefusal(fromPlugin)).toMatchObject({ status: 409, code: "invalid_state" });
-    expect(readRefusal(offOrigin)).toMatchObject({
-      status: 400,
-      paths: ["source.contributionId"],
-    });
-    expect(readRefusal(second)).toMatchObject({ status: 409, reason: "mcp-server-exists" });
-    expect(readRefusal(unknown)).toMatchObject({ status: 400, paths: ["source.contributionId"] });
-  });
-});
-
-describe("mcpServer.setToken", () => {
-  it("refuses a token the contract refuses, and a plugin server", async () => {
-    const { send } = open([SENTRY_WORK, buildUrlServer(URL_ID, TOKEN_URL)]);
-
     expect(
-      readRefusal(await send(`POST ${SERVERS}/${URL_ID}/token`, { token: "short" })),
+      readRefusal(await refusalWorld.send(`PATCH ${SERVERS}/${SENTRY_WORK.id}`, onWork)),
+    ).toMatchObject({ status: 409, code: "invalid_state" });
+    expect(
+      readRefusal(
+        await refusalWorld.send(`PATCH ${SERVERS}/${OTHER_ID}`, {
+          source: { kind: "plugin", contributionId: "sentry/sentry", connectionId: "c-hobby" },
+        }),
+      ),
+    ).toMatchObject({ status: 400, paths: ["source.contributionId"] });
+    expect(
+      readRefusal(await refusalWorld.send(`PATCH ${SERVERS}/${URL_ID}`, onWork)),
+    ).toMatchObject({ status: 409, reason: "mcp-server-exists" });
+    expect(
+      readRefusal(
+        await refusalWorld.send(`PATCH ${SERVERS}/${URL_ID}`, {
+          source: { kind: "plugin", contributionId: "nobody/nobody", connectionId: "c-work" },
+        }),
+      ),
+    ).toMatchObject({ status: 400, paths: ["source.contributionId"] });
+  });
+
+  it("validates and records tokens, cancelling any in-flight browser sign-in", async () => {
+    const refusalWorld = open([SENTRY_WORK, buildUrlServer(URL_ID, TOKEN_URL)]);
+    expect(
+      readRefusal(await refusalWorld.send(`POST ${SERVERS}/${URL_ID}/token`, { token: "short" })),
     ).toMatchObject({ status: 400, paths: ["token"] });
     expect(
       readRefusal(
-        await send(`POST ${SERVERS}/${SENTRY_WORK.id}/token`, { token: "long-enough-1" }),
+        await refusalWorld.send(`POST ${SERVERS}/${SENTRY_WORK.id}/token`, {
+          token: "long-enough-1",
+        }),
       ),
     ).toMatchObject({ status: 409, code: "invalid_state" });
-  });
 
-  it("records the token, ends a waiting browser sign-in, and sets the sign-in to token", async () => {
     const { send, world } = open([buildUrlServer(URL_ID, TOKEN_URL, { status: "needs-sign-in" })]);
     await send(`POST ${SERVERS}/${URL_ID}/sign-in`, { redirectUri: REDIRECT });
-
     const answer = await send(`POST ${SERVERS}/${URL_ID}/token`, { token: "long-enough-1" });
-
     expect(answer.body).toMatchObject({
       status: "checking",
       statusDetail: null,
@@ -267,12 +242,10 @@ describe("the browser sign-in", () => {
   const finish = (send: ReturnType<typeof open>["send"], callbackQuery: string, id = URL_ID) =>
     send(`POST ${SERVERS}/${id}/sign-in/finish`, { callbackQuery });
 
-  it("starts with an authorization address that carries the state, and expires in ten minutes", async () => {
-    const { send, world } = open([buildUrlServer(URL_ID, TOKEN_URL)]);
+  it("starts sign-in with 10-minute expiry, enforces start refusals, and finishes with query or full callback URL", async () => {
+    const started = open([buildUrlServer(URL_ID, TOKEN_URL)]);
     const before = Date.now();
-
-    const { answer, attempt } = await start(send, world);
-
+    const { answer, attempt } = await start(started.send, started.world);
     const { authorizationUrl, expiresAt } = answer.body as {
       authorizationUrl: string;
       expiresAt: string;
@@ -281,10 +254,8 @@ describe("the browser sign-in", () => {
     expect(new URL(authorizationUrl).host).toBe("auth.docs.acme.example");
     expect(Date.parse(expiresAt) - before).toBeGreaterThanOrEqual(10 * 60 * 1000);
     expect(Date.parse(expiresAt) - before).toBeLessThan(10 * 60 * 1000 + 5000);
-  });
 
-  it("refuses a bad redirect address, a plugin server, and a server that offers only a token", async () => {
-    const { send } = open([
+    const refusalWorld = open([
       SENTRY_WORK,
       buildUrlServer(URL_ID, TOKEN_URL),
       buildUrlServer(OTHER_ID, "https://tokens.example/mcp", {
@@ -297,8 +268,7 @@ describe("the browser sign-in", () => {
       }),
     ]);
     const startOn = (id: string, redirectUri = REDIRECT) =>
-      send(`POST ${SERVERS}/${id}/sign-in`, { redirectUri });
-
+      refusalWorld.send(`POST ${SERVERS}/${id}/sign-in`, { redirectUri });
     expect(readRefusal(await startOn(URL_ID, "http://localhost:1/callback"))).toMatchObject({
       status: 400,
       paths: ["redirectUri"],
@@ -311,9 +281,7 @@ describe("the browser sign-in", () => {
       status: 409,
       reason: "sign-in-unsupported",
     });
-  });
 
-  it("finishes with the state of the attempt, as a query or as the whole address, and signs the server in", async () => {
     for (const build of [
       (state: string) => `code=c&state=${state}`,
       (state: string) => `${REDIRECT}?code=c&state=${state}#done`,
@@ -321,11 +289,8 @@ describe("the browser sign-in", () => {
       const { send, world } = open([
         buildUrlServer(URL_ID, TOKEN_URL, { status: "needs-sign-in" }),
       ]);
-      const { attempt } = await start(send, world);
-
-      const answer = await finish(send, build(attempt.state));
-
-      expect(answer.body).toMatchObject({
+      const { attempt: run } = await start(send, world);
+      expect((await finish(send, build(run.state))).body).toMatchObject({
         status: "checking",
         statusDetail: null,
         source: { signIn: "oauth", signInOffered: "oauth" },
@@ -334,57 +299,45 @@ describe("the browser sign-in", () => {
     }
   });
 
-  it("answers sign-in-expired for another state, for an attempt that ran out, for a second answer and for a replaced attempt", async () => {
+  it("handles expired/replaced/reused attempts, invalid callback queries, and authorization server errors", async () => {
     const { send, world } = open([buildUrlServer(URL_ID, TOKEN_URL)]);
-    const expired = (answer: Answer) => readRefusal(answer);
-
     const { attempt: first } = await start(send, world);
-    expect(expired(await finish(send, "code=c&state=another"))).toMatchObject({
+    expect(readRefusal(await finish(send, "code=c&state=another"))).toMatchObject({
       status: 409,
       reason: "sign-in-expired",
     });
 
     world.signIns.set(URL_ID, { ...first, expiresAtMillis: Date.now() - 1 });
-    expect(expired(await finish(send, `code=c&state=${first.state}`))).toMatchObject({
+    expect(readRefusal(await finish(send, `code=c&state=${first.state}`))).toMatchObject({
       reason: "sign-in-expired",
     });
 
     const { attempt: second } = await start(send, world);
     const { attempt: third } = await start(send, world);
     expect(second.state).not.toBe(third.state);
-    expect(expired(await finish(send, `code=c&state=${second.state}`))).toMatchObject({
+    expect(readRefusal(await finish(send, `code=c&state=${second.state}`))).toMatchObject({
       reason: "sign-in-expired",
     });
     expect((await finish(send, `code=c&state=${third.state}`)).status).toBeUndefined();
-    expect(expired(await finish(send, `code=c&state=${third.state}`))).toMatchObject({
+    expect(readRefusal(await finish(send, `code=c&state=${third.state}`))).toMatchObject({
       reason: "sign-in-expired",
     });
-  });
 
-  it("refuses text that is not a redirect answer, and an address that is not the redirect address, and keeps the attempt", async () => {
-    const { send, world } = open([buildUrlServer(URL_ID, TOKEN_URL)]);
-    const { attempt } = await start(send, world);
-
+    const { attempt: fourth } = await start(send, world);
     expect(readRefusal(await finish(send, "code=c"))).toMatchObject({
       status: 400,
       paths: ["callbackQuery"],
     });
     expect(
       readRefusal(
-        await finish(send, `http://127.0.0.1:9999/callback?code=c&state=${attempt.state}`),
+        await finish(send, `http://127.0.0.1:9999/callback?code=c&state=${fourth.state}`),
       ),
     ).toMatchObject({ status: 400, paths: ["callbackQuery"] });
-    expect(world.signIns.get(URL_ID)).toBe(attempt);
-  });
+    expect(world.signIns.get(URL_ID)).toBe(fourth);
 
-  it("answers sign-in-refused for an error from the authorization server, and uses the attempt up", async () => {
-    const { send, world } = open([buildUrlServer(URL_ID, TOKEN_URL)]);
-    const { attempt } = await start(send, world);
-
-    const refusal = readRefusal(await finish(send, `error=access_denied&state=${attempt.state}`));
-
-    expect(refusal).toMatchObject({ status: 409, reason: "sign-in-refused" });
-    expect(refusal.message).toContain("(access_denied)");
+    const denied = readRefusal(await finish(send, `error=access_denied&state=${fourth.state}`));
+    expect(denied).toMatchObject({ status: 409, reason: "sign-in-refused" });
+    expect(denied.message).toContain("(access_denied)");
     expect(world.signIns.size).toBe(0);
   });
 });

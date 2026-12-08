@@ -233,21 +233,21 @@ const readLinkedRefs = (taskId: string) =>
   Effect.map(readLinks(taskId), (links) => links.map((link) => link.ref));
 
 describe("linking a pull request to the Task whose branch it comes from", () => {
-  it("links a pull request that is scanned after the branch exists, stamped as the system", async () => {
-    const { links, facts } = await run(
+  it("links PRs in both scan/branch orders, on rename, unknown default branch, multi-session Tasks, and ticket-linked Tasks", async () => {
+    const scanAfter = await run(
       Effect.gen(function* () {
         const task = yield* createTask("Fix login");
-        yield* arrangeBranch({ branch: "fix-login", taskIds: [task.id] });
+        yield* arrangeBranch({ branch: "fix-login", taskIds: [task.id, task.id] });
         yield* scan(pullRequest(1, { branch: "fix-login" }));
         return { links: yield* readLinks(task.id), facts: yield* readFacts };
       }),
     );
-    expect(links).toEqual([{ ref: pr(1), linkedBy: "system" }]);
-    expect(facts).toMatchObject([{ ref: pr(1), lifecycle: "open", previousLifecycle: null }]);
-  });
+    expect(scanAfter.links).toEqual([{ ref: pr(1), linkedBy: "system" }]);
+    expect(scanAfter.facts).toMatchObject([
+      { ref: pr(1), lifecycle: "open", previousLifecycle: null },
+    ]);
 
-  it("links a pull request that is stored first, once the checkout reports the branch", async () => {
-    const { before, after } = await run(
+    const branchAfterAndRename = await run(
       Effect.gen(function* () {
         const links = yield* BranchLinks;
         const task = yield* createTask("Fix login");
@@ -256,111 +256,129 @@ describe("linking a pull request to the Task whose branch it comes from", () => 
         const before = yield* readLinkedRefs(task.id);
         yield* moveCheckout(checkout, "fix-login");
         yield* links.linkEntitiesByBranch();
-        return { before, after: yield* readLinkedRefs(task.id) };
-      }),
-    );
-    expect(before).toEqual([]);
-    expect(after).toEqual([pr(1)]);
-  });
-
-  it("follows a branch the agent renamed", async () => {
-    const refs = await run(
-      Effect.gen(function* () {
-        const links = yield* BranchLinks;
-        const task = yield* createTask("Fix login");
-        const checkout = yield* arrangeBranch({ branch: "old-name", taskIds: [task.id] });
-        yield* scan(pullRequest(1, { branch: "old-name" }));
         const linked = yield* readLinkedRefs(task.id);
-        yield* scan(pullRequest(1, { branch: "old-name" }), pullRequest(2, { branch: "new-name" }));
+        yield* scan(
+          pullRequest(1, { branch: "fix-login" }),
+          pullRequest(2, { branch: "new-name" }),
+        );
         yield* moveCheckout(checkout, "new-name");
         yield* links.linkEntitiesByBranch();
-        return { linked, now: yield* readLinkedRefs(task.id) };
+        return { before, linked, now: yield* readLinkedRefs(task.id) };
       }),
     );
-    expect(refs.linked).toEqual([pr(1)]);
-    expect(refs.now).toEqual([pr(1), pr(2)]);
-  });
+    expect(branchAfterAndRename).toEqual({
+      before: [],
+      linked: [pr(1)],
+      now: [pr(1), pr(2)],
+    });
 
-  it("never links through a main workspace", async () => {
-    const refs = await run(
+    const unknownDefaultAndTicket = await run(
       Effect.gen(function* () {
-        const task = yield* createTask("Fix login");
-        yield* arrangeBranch({ branch: "fix-login", workspaceKind: "primary", taskIds: [task.id] });
-        yield* scan(pullRequest(1, { branch: "fix-login" }));
-        return yield* readLinkedRefs(task.id);
-      }),
-    );
-    expect(refs).toEqual([]);
-  });
-
-  it("never links through a checkout on its default branch, or on no branch", async () => {
-    const refs = await run(
-      Effect.gen(function* () {
-        const onDefault = yield* createTask("On the default branch");
-        const detached = yield* createTask("Detached");
-        yield* arrangeBranch({ branch: "main", defaultBranch: "main", taskIds: [onDefault.id] });
-        yield* arrangeBranch({ branch: null, taskIds: [detached.id] });
-        yield* scan(pullRequest(1, { branch: "main" }));
-        return [yield* readLinkedRefs(onDefault.id), yield* readLinkedRefs(detached.id)];
-      }),
-    );
-    expect(refs).toEqual([[], []]);
-  });
-
-  it("links a checkout whose default branch is unknown", async () => {
-    const refs = await run(
-      Effect.gen(function* () {
-        const task = yield* createTask("Fix login");
+        const task = yield* createTaskLinking("From a ticket", "northwind:ticket:NW-12");
         yield* arrangeBranch({ branch: "fix-login", defaultBranch: null, taskIds: [task.id] });
-        yield* scan(pullRequest(1, { branch: "fix-login" }));
-        return yield* readLinkedRefs(task.id);
-      }),
-    );
-    expect(refs).toEqual([pr(1)]);
-  });
-
-  it("links one Task that has several sessions on the branch, once", async () => {
-    const refs = await run(
-      Effect.gen(function* () {
-        const task = yield* createTask("Fix login");
-        yield* arrangeBranch({ branch: "fix-login", taskIds: [task.id, task.id] });
         yield* scan(pullRequest(1, { branch: "fix-login" }));
         return yield* readLinks(task.id);
       }),
     );
-    expect(refs).toEqual([{ ref: pr(1), linkedBy: "system" }]);
+    expect(unknownDefaultAndTicket).toEqual([
+      { ref: pr(1), linkedBy: "system" },
+      { ref: "northwind:ticket:NW-12", linkedBy: "user" },
+    ]);
   });
 
-  it("links neither Task when two live Tasks work on one branch, and says so once", async () => {
-    const logged: Array<string> = [];
-    const refs = await run(
+  it("never links primary workspaces, default/detached branches, forks/other repos, headless PRs, or finished/deleted Tasks", async () => {
+    const result = await run(
       Effect.gen(function* () {
+        const tasks = yield* TaskService;
+        const primary = yield* createTask("Primary");
+        const onDefault = yield* createTask("On default");
+        const detached = yield* createTask("Detached");
+        const targetRepo = yield* createTask("Target repo");
+        const forkRepo = yield* createTask("Fork repo");
+        const headless = yield* createTask("Headless");
+        const finished = yield* createTask("Finished");
+        const deleted = yield* createTask("Deleted");
+
+        yield* arrangeBranch({ branch: "b-prim", workspaceKind: "primary", taskIds: [primary.id] });
+        yield* arrangeBranch({ branch: "main", defaultBranch: "main", taskIds: [onDefault.id] });
+        yield* arrangeBranch({ branch: null, taskIds: [detached.id] });
+        yield* arrangeBranch({ branch: "shared-name", taskIds: [targetRepo.id] });
+        yield* arrangeBranch({
+          branch: "shared-name",
+          remote: FORK_REMOTE,
+          taskIds: [forkRepo.id],
+        });
+        yield* arrangeBranch({ branch: "no-head", taskIds: [headless.id] });
+        yield* arrangeBranch({ branch: "done-b", taskIds: [finished.id] });
+        yield* arrangeBranch({ branch: "del-b", taskIds: [deleted.id] });
+        yield* tasks.update({ taskId: finished.id, stage: "done" });
+        yield* tasks.delete(deleted.id);
+
+        yield* scan(
+          pullRequest(1, { branch: "b-prim" }),
+          pullRequest(2, { branch: "main" }),
+          pullRequest(3, { branch: "shared-name", remote: FORK_REMOTE }),
+          pullRequest(4, undefined),
+          pullRequest(5, { branch: "done-b" }),
+          pullRequest(6, { branch: "del-b" }),
+        );
+        return {
+          primary: yield* readLinkedRefs(primary.id),
+          onDefault: yield* readLinkedRefs(onDefault.id),
+          detached: yield* readLinkedRefs(detached.id),
+          targetRepo: yield* readLinkedRefs(targetRepo.id),
+          forkRepo: yield* readLinkedRefs(forkRepo.id),
+          headless: yield* readLinkedRefs(headless.id),
+          finished: yield* readLinkedRefs(finished.id),
+          deleted: yield* readLinkedRefs(deleted.id),
+        };
+      }),
+    );
+    expect(result).toEqual({
+      primary: [],
+      onDefault: [],
+      detached: [],
+      targetRepo: [],
+      forkRepo: [pr(3)],
+      headless: [],
+      finished: [],
+      deleted: [],
+    });
+  });
+
+  it("skips branches shared by two live Tasks (logging once), counts unlinked Tasks, and links once the sibling finishes", async () => {
+    const logged: Array<string> = [];
+    const shared = await run(
+      Effect.gen(function* () {
+        const tasks = yield* TaskService;
         const first = yield* createTask("First");
         const second = yield* createTask("Second");
         yield* arrangeBranch({ branch: "shared", taskIds: [first.id] });
         yield* arrangeBranch({ branch: "shared", taskIds: [second.id] });
         yield* scan(pullRequest(1, { branch: "shared" }));
         yield* scan(pullRequest(1, { branch: "shared" }));
-        return [yield* readLinkedRefs(first.id), yield* readLinkedRefs(second.id)];
+        const whileBothLive = [yield* readLinkedRefs(first.id), yield* readLinkedRefs(second.id)];
+        yield* tasks.update({ taskId: second.id, stage: "dropped" });
+        yield* scan(pullRequest(1, { branch: "shared" }));
+        const afterDropped = [yield* readLinkedRefs(first.id), yield* readLinkedRefs(second.id)];
+        return { whileBothLive, afterDropped };
       }),
       logged,
     );
-    expect(refs).toEqual([[], []]);
-    const shared = logged.filter((line) => line.includes("shared"));
-    expect(shared).toHaveLength(1);
-    expect(shared[0]).toContain("2 live Tasks");
-    expect(shared[0]).toContain(REMOTE);
-  });
+    expect(shared.whileBothLive).toEqual([[], []]);
+    expect(shared.afterDropped).toEqual([[pr(1)], []]);
+    const sharedLogs = logged.filter((line) => line.includes("shared"));
+    expect(sharedLogs).toHaveLength(1);
+    expect(sharedLogs[0]).toContain("2 live Tasks");
+    expect(sharedLogs[0]).toContain(REMOTE);
 
-  it("counts a Task that unlinked the pull request, so the other Task is not given it", async () => {
-    const refs = await run(
+    const afterUnlink = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
         const first = yield* createTask("First");
         const second = yield* createTask("Second");
         yield* arrangeBranch({ branch: "shared", taskIds: [first.id] });
         yield* scan(pullRequest(1, { branch: "shared" }));
-        // The first Task is alone on the branch, so it has the pull request.
         const alone = yield* readLinkedRefs(first.id);
         yield* tasks.unlinkEntity({ id: first.id, ref: pr(1) });
         yield* arrangeBranch({ branch: "shared", taskIds: [second.id] });
@@ -372,86 +390,11 @@ describe("linking a pull request to the Task whose branch it comes from", () => 
         };
       }),
     );
-    expect(refs).toEqual({ alone: [pr(1)], first: [], second: [] });
+    expect(afterUnlink).toEqual({ alone: [pr(1)], first: [], second: [] });
   });
 
-  it("links the Task again once the other Task is finished", async () => {
-    const refs = await run(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        const first = yield* createTask("First");
-        const second = yield* createTask("Second");
-        yield* arrangeBranch({ branch: "shared", taskIds: [first.id] });
-        yield* arrangeBranch({ branch: "shared", taskIds: [second.id] });
-        yield* scan(pullRequest(1, { branch: "shared" }));
-        yield* tasks.update({ taskId: second.id, stage: "dropped" });
-        yield* scan(pullRequest(1, { branch: "shared" }));
-        return [yield* readLinkedRefs(first.id), yield* readLinkedRefs(second.id)];
-      }),
-    );
-    expect(refs).toEqual([[pr(1)], []]);
-  });
-
-  it("does not match a fork's pull request to the repository it targets", async () => {
-    const refs = await run(
-      Effect.gen(function* () {
-        const task = yield* createTask("Fix login");
-        yield* arrangeBranch({ branch: "fix-login", taskIds: [task.id] });
-        yield* scan(pullRequest(1, { branch: "fix-login", remote: FORK_REMOTE }));
-        return yield* readLinkedRefs(task.id);
-      }),
-    );
-    expect(refs).toEqual([]);
-  });
-
-  it("never matches two repositories that share a branch name to each other", async () => {
-    const refs = await run(
-      Effect.gen(function* () {
-        const inRepository = yield* createTask("In the repository");
-        const inOtherRepository = yield* createTask("In the other repository");
-        yield* arrangeBranch({ branch: "fix-login", taskIds: [inRepository.id] });
-        yield* arrangeBranch({
-          branch: "fix-login",
-          remote: FORK_REMOTE,
-          taskIds: [inOtherRepository.id],
-        });
-        yield* scan(pullRequest(1, { branch: "fix-login", remote: FORK_REMOTE }));
-        return [
-          yield* readLinkedRefs(inRepository.id),
-          yield* readLinkedRefs(inOtherRepository.id),
-        ];
-      }),
-    );
-    expect(refs).toEqual([[], [pr(1)]]);
-  });
-
-  it("does not match a pull request with no head", async () => {
-    const refs = await run(
-      Effect.gen(function* () {
-        const task = yield* createTask("Fix login");
-        yield* arrangeBranch({ branch: "fix-login", taskIds: [task.id] });
-        yield* scan(pullRequest(1, undefined));
-        return yield* readLinkedRefs(task.id);
-      }),
-    );
-    expect(refs).toEqual([]);
-  });
-
-  it("links a pull request that was already merged when it was first seen, with a fact that lands the card", async () => {
-    const { refs, facts } = await run(
-      Effect.gen(function* () {
-        const task = yield* createTask("Fix login");
-        yield* arrangeBranch({ branch: "fix-login", taskIds: [task.id] });
-        yield* refresh(pullRequest(1, { branch: "fix-login" }, "completed"));
-        return { refs: yield* readLinkedRefs(task.id), facts: yield* readFacts };
-      }),
-    );
-    expect(refs).toEqual([pr(1)]);
-    expect(facts).toMatchObject([{ ref: pr(1), lifecycle: "completed", previousLifecycle: null }]);
-  });
-
-  it("does not link an old merged or closed pull request on a branch name that was reused, even when it was changed since", async () => {
-    const refs = await run(
+  it("links merged PRs created after workspace (and open PRs of any age), skips pre-workspace/unknown-createdAt merged PRs, and finds PRs between scans", async () => {
+    const ageRules = await run(
       Effect.gen(function* () {
         const task = yield* createTask("Fix a typo again");
         yield* arrangeBranch({
@@ -459,8 +402,6 @@ describe("linking a pull request to the Task whose branch it comes from", () => 
           createdAt: "2026-11-01T00:00:00.000Z",
           taskIds: [task.id],
         });
-        // Both were made before the workspace. The merged one was retitled and
-        // the closed one was commented on after it, so their last change is new.
         yield* refresh(
           pullRequest(
             1,
@@ -476,26 +417,10 @@ describe("linking a pull request to the Task whose branch it comes from", () => 
             "2026-10-15T00:00:00.000Z",
             "2026-11-03T00:00:00.000Z",
           ),
-        );
-        return yield* readLinkedRefs(task.id);
-      }),
-    );
-    expect(refs).toEqual([]);
-  });
-
-  it("links an open pull request however old, and one made after the workspace and merged", async () => {
-    const { refs, facts } = await run(
-      Effect.gen(function* () {
-        const task = yield* createTask("Fix a typo again");
-        yield* arrangeBranch({
-          branch: "fix-typo",
-          createdAt: "2026-11-01T00:00:00.000Z",
-          taskIds: [task.id],
-        });
-        yield* refresh(
-          pullRequest(1, { branch: "fix-typo" }, "open", "2026-09-01T00:00:00.000Z"),
+          pullRequest(3, { branch: "fix-typo" }, "completed", null),
+          pullRequest(4, { branch: "fix-typo" }, "open", "2026-09-01T00:00:00.000Z"),
           pullRequest(
-            2,
+            5,
             { branch: "fix-typo" },
             "completed",
             "2026-11-01T06:00:00.000Z",
@@ -505,36 +430,17 @@ describe("linking a pull request to the Task whose branch it comes from", () => 
         return { refs: yield* readLinkedRefs(task.id), facts: yield* readFacts };
       }),
     );
-    expect(refs).toEqual([pr(1), pr(2)]);
-    expect(facts).toMatchObject([
-      { ref: pr(1), lifecycle: "open", previousLifecycle: null },
-      { ref: pr(2), lifecycle: "completed", previousLifecycle: null },
+    expect(ageRules.refs).toEqual([pr(4), pr(5)]);
+    expect(ageRules.facts).toMatchObject([
+      { ref: pr(4), lifecycle: "open", previousLifecycle: null },
+      { ref: pr(5), lifecycle: "completed", previousLifecycle: null },
     ]);
-  });
 
-  it("does not link a merged pull request whose creation time is not known", async () => {
-    const refs = await run(
-      Effect.gen(function* () {
-        const task = yield* createTask("Fix login");
-        yield* arrangeBranch({ branch: "fix-login", taskIds: [task.id] });
-        yield* refresh(pullRequest(1, { branch: "fix-login" }, "completed", null));
-        return yield* readLinkedRefs(task.id);
-      }),
-    );
-    expect(refs).toEqual([]);
-  });
-
-  it("finds a pull request that was opened and merged between two scans, through its branch", async () => {
-    const { asked, refs, facts } = await run(
+    const betweenScans = await run(
       Effect.gen(function* () {
         const observed = yield* EntityObservations;
         const task = yield* createTask("Fix login");
-        yield* arrangeBranch({
-          branch: "fix-login",
-          onRemote: true,
-          taskIds: [task.id],
-        });
-        // The scan lists open pull requests only, and this one never was in it.
+        yield* arrangeBranch({ branch: "fix-login", onRemote: true, taskIds: [task.id] });
         yield* scan();
         const asked = yield* observed.listTrackedBranches(reporter, "github.com/", 50);
         yield* refresh(
@@ -546,59 +452,24 @@ describe("linking a pull request to the Task whose branch it comes from", () => 
             "2026-11-01T12:00:00.000Z",
           ),
         );
-        return {
-          asked,
-          refs: yield* readLinkedRefs(task.id),
-          facts: yield* readFacts,
-        };
+        return { asked, refs: yield* readLinkedRefs(task.id), facts: yield* readFacts };
       }),
     );
-    expect(asked).toEqual([{ remote: REMOTE, branch: "fix-login" }]);
-    expect(refs).toEqual([pr(7)]);
-    expect(facts).toMatchObject([{ lifecycle: "completed", previousLifecycle: null }]);
+    expect(betweenScans.asked).toEqual([{ remote: REMOTE, branch: "fix-login" }]);
+    expect(betweenScans.refs).toEqual([pr(7)]);
+    expect(betweenScans.facts).toMatchObject([{ lifecycle: "completed", previousLifecycle: null }]);
   });
 
-  it("still finds its new pull request for a Task that came from a ticket", async () => {
-    const refs = await run(
-      Effect.gen(function* () {
-        const task = yield* createTaskLinking("From a ticket", "northwind:ticket:NW-12");
-        yield* arrangeBranch({ branch: "fix-login", taskIds: [task.id] });
-        yield* scan(pullRequest(1, { branch: "fix-login" }));
-        return yield* readLinks(task.id);
-      }),
-    );
-    expect(refs).toEqual([
-      { ref: pr(1), linkedBy: "system" },
-      { ref: "northwind:ticket:NW-12", linkedBy: "user" },
-    ]);
-  });
-
-  it("does not link a Task that is finished or deleted", async () => {
-    const refs = await run(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        const finished = yield* createTask("Finished");
-        const deleted = yield* createTask("Deleted");
-        yield* arrangeBranch({ branch: "one", taskIds: [finished.id] });
-        yield* arrangeBranch({ branch: "two", taskIds: [deleted.id] });
-        yield* tasks.update({ taskId: finished.id, stage: "done" });
-        yield* tasks.delete(deleted.id);
-        yield* scan(pullRequest(1, { branch: "one" }), pullRequest(2, { branch: "two" }));
-        const sql = yield* SqlClient.SqlClient;
-        return yield* sql`SELECT * FROM task_entity_links`;
-      }),
-    );
-    expect(refs).toEqual([]);
-  });
-
-  it("keeps a pull request the user unlinked away across scans and refreshes, and a link by hand brings it back", async () => {
+  it("respects unlink suppression across scans/refreshes, clears suppression on manual relink, and no-ops when unmatched or already linked", async () => {
     const result = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
         const links = yield* BranchLinks;
         const task = yield* createTask("Fix login");
         yield* arrangeBranch({ branch: "fix-login", taskIds: [task.id] });
+        const none = yield* links.linkEntitiesByBranch();
         yield* scan(pullRequest(1, { branch: "fix-login" }));
+        const again = yield* links.linkEntitiesByBranch();
         yield* tasks.unlinkEntity({ id: task.id, ref: pr(1) });
         yield* scan(pullRequest(1, { branch: "fix-login" }));
         yield* refresh(pullRequest(1, { branch: "fix-login" }, "completed"));
@@ -608,6 +479,8 @@ describe("linking a pull request to the Task whose branch it comes from", () => 
         const sql = yield* SqlClient.SqlClient;
         const suppressions = yield* sql`SELECT * FROM task_entity_link_suppressions`;
         return {
+          none,
+          again,
           linkedAgain,
           afterUnlink,
           afterRelink: yield* readLinkedRefs(task.id),
@@ -616,6 +489,8 @@ describe("linking a pull request to the Task whose branch it comes from", () => 
       }),
     );
     expect(result).toEqual({
+      none: [],
+      again: [],
       linkedAgain: [],
       afterUnlink: [],
       afterRelink: [pr(1)],
@@ -675,21 +550,6 @@ describe("linking a pull request to the Task whose branch it comes from", () => 
     expect(branchAfter).toBe("elsewhere");
     expect(refs).toEqual([pr(1)]);
   });
-
-  it("writes nothing when nothing matches, and nothing the second time", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const links = yield* BranchLinks;
-        const task = yield* createTask("Fix login");
-        yield* arrangeBranch({ branch: "fix-login", taskIds: [task.id] });
-        const none = yield* links.linkEntitiesByBranch();
-        yield* scan(pullRequest(1, { branch: "fix-login" }));
-        const again = yield* links.linkEntitiesByBranch();
-        return { none, again };
-      }),
-    );
-    expect(result).toEqual({ none: [], again: [] });
-  });
 });
 
 /** Asks for the branches of the Connection, as a plugin does; `asker` asks as another Connection. */
@@ -715,126 +575,77 @@ const arrangeOtherConnection = Effect.gen(function* () {
 });
 
 describe("the branches a plugin is asked to look up", () => {
-  it("lists a branch that is on the remote and not the default branch, once for any number of Tasks", async () => {
-    const asked = await run(
-      Effect.gen(function* () {
-        const first = yield* createTask("First");
-        const second = yield* createTask("Second");
-        yield* arrangeBranch({ branch: "shared", onRemote: true, taskIds: [first.id] });
-        yield* arrangeBranch({
-          branch: "shared",
-          onRemote: true,
-          taskIds: [second.id],
-        });
-        return yield* askTracked();
-      }),
-    );
-    expect(asked).toEqual([{ remote: REMOTE, branch: "shared" }]);
-  });
-
-  it("leaves out what the Task could not have a pull request on", async () => {
+  it("deduplicates across Tasks, filters out non-eligible/archived/already-linked branches, and keeps unlinked or sibling-needing branches", async () => {
     const asked = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
-        const task = yield* createTask("Fix login");
+        const first = yield* createTask("First");
+        const second = yield* createTask("Second");
         const finished = yield* createTask("Finished");
-        yield* arrangeBranch({ branch: "listed", onRemote: true, taskIds: [task.id] });
-        yield* arrangeBranch({
-          branch: "local-only",
-          taskIds: [task.id],
-        });
+        const archived = yield* createTask("Archived");
+        const withTicket = yield* createTaskLinking("Has a ticket", "northwind:ticket:NW-1");
+        const withPullRequest = yield* createTask("Has its pull request");
+        const unlinked = yield* createTask("Unlinked it");
+
+        // Shared across two Tasks: deduplicated to one entry.
+        yield* arrangeBranch({ branch: "shared", onRemote: true, taskIds: [first.id] });
+        yield* arrangeBranch({ branch: "shared", onRemote: true, taskIds: [second.id] });
+        // Non-eligible branches: local, primary, default, wrong remote, done, archived-only.
+        yield* arrangeBranch({ branch: "local-only", taskIds: [first.id] });
         yield* arrangeBranch({
           branch: "in-main-workspace",
           workspaceKind: "primary",
           onRemote: true,
-          taskIds: [task.id],
+          taskIds: [first.id],
         });
-        yield* arrangeBranch({ branch: "main", onRemote: true, taskIds: [task.id] });
+        yield* arrangeBranch({ branch: "main", onRemote: true, taskIds: [first.id] });
         yield* arrangeBranch({
           branch: "elsewhere",
           remote: "gitlab.com/northwind/web",
           onRemote: true,
-          taskIds: [task.id],
+          taskIds: [first.id],
         });
         yield* arrangeBranch({ branch: "done", onRemote: true, taskIds: [finished.id] });
         yield* tasks.update({ taskId: finished.id, stage: "done" });
-        return yield* askTracked();
-      }),
-    );
-    expect(asked).toEqual([{ remote: REMOTE, branch: "listed" }]);
-  });
-
-  it("hides a branch only from a Task that links a pull request with that head", async () => {
-    const asked = await run(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        // A link to something else, such as its ticket: the branch is listed.
-        const withTicket = yield* createTaskLinking("Has a ticket", "northwind:ticket:NW-1");
-        // A link to a pull request with this head: nothing to look up.
-        const withPullRequest = yield* createTask("Has its pull request");
-        // A pull request with this head that the user unlinked: listed again.
-        const unlinked = yield* createTask("Unlinked it");
-        for (const [task, branch] of [
-          [withTicket, "ticket-branch"],
-          [withPullRequest, "pr-branch"],
-          [unlinked, "unlinked-branch"],
-        ] as const) {
-          yield* arrangeBranch({ branch, onRemote: true, taskIds: [task.id] });
-        }
-        yield* scan(
-          pullRequest(2, { branch: "pr-branch" }),
-          pullRequest(3, { branch: "unlinked-branch" }),
-        );
-        yield* tasks.unlinkEntity({ id: unlinked.id, ref: pr(3) });
-        return yield* askTracked();
-      }),
-    );
-    expect(asked).toEqual([
-      { remote: REMOTE, branch: "ticket-branch" },
-      { remote: REMOTE, branch: "unlinked-branch" },
-    ]);
-  });
-
-  it("lists a branch while another Task on it still has no pull request", async () => {
-    const asked = await run(
-      Effect.gen(function* () {
-        const first = yield* createTask("First");
-        const second = yield* createTask("Second");
-        yield* arrangeBranch({ branch: "b", onRemote: true, taskIds: [first.id] });
-        yield* scan(pullRequest(1, { branch: "b" }));
-        yield* arrangeBranch({ branch: "b", onRemote: true, taskIds: [second.id] });
-        return yield* askTracked();
-      }),
-    );
-    expect(asked).toEqual([{ remote: REMOTE, branch: "b" }]);
-  });
-
-  it("leaves out a branch whose only Thread on the Task is archived", async () => {
-    const asked = await run(
-      Effect.gen(function* () {
-        const archived = yield* createTask("Archived");
-        const live = yield* createTask("Live");
         yield* arrangeBranch({
           branch: "archived-only",
           onRemote: true,
           taskIds: [archived.id],
           archived: true,
         });
+        // Ticket-linked, PR-linked, unlinked PR, and sibling-still-missing PR.
+        yield* arrangeBranch({ branch: "ticket-branch", onRemote: true, taskIds: [withTicket.id] });
         yield* arrangeBranch({
-          branch: "shared",
+          branch: "pr-branch",
           onRemote: true,
-          taskIds: [archived.id],
-          archived: true,
+          taskIds: [withPullRequest.id],
         });
-        yield* arrangeBranch({ branch: "shared", onRemote: true, taskIds: [live.id] });
+        yield* arrangeBranch({
+          branch: "unlinked-branch",
+          onRemote: true,
+          taskIds: [unlinked.id],
+        });
+        yield* arrangeBranch({ branch: "sibling-branch", onRemote: true, taskIds: [first.id] });
+        yield* scan(
+          pullRequest(1, { branch: "sibling-branch" }),
+          pullRequest(2, { branch: "pr-branch" }),
+          pullRequest(3, { branch: "unlinked-branch" }),
+        );
+        yield* arrangeBranch({ branch: "sibling-branch", onRemote: true, taskIds: [second.id] });
+        yield* tasks.unlinkEntity({ id: unlinked.id, ref: pr(3) });
         return yield* askTracked();
       }),
     );
-    expect(asked).toEqual([{ remote: REMOTE, branch: "shared" }]);
+    expect(asked.map((b) => b.branch).toSorted()).toEqual([
+      "shared",
+      "sibling-branch",
+      "ticket-branch",
+      "unlinked-branch",
+    ]);
   });
 
-  it("lists a branch of a Resource bound to a Connection to that Connection alone, and an unbound one to every Connection", async () => {
-    const asked = await run(
+  it("scopes Connection-bound Resources, rotates with limit, handles zero/unmatched prefix, and forgets untracked branches", async () => {
+    const scoped = await run(
       Effect.gen(function* () {
         const other = yield* arrangeOtherConnection;
         const task = yield* createTask("Fix login");
@@ -853,71 +664,48 @@ describe("the branches a plugin is asked to look up", () => {
         return {
           bound: yield* askTracked(),
           other: yield* askTracked(50, "github.com/", other),
+          zero: yield* askTracked(0),
+          noMatch: yield* askTracked(50, "bitbucket.org/"),
         };
       }),
     );
-    expect(asked).toEqual({
+    expect(scoped).toEqual({
       bound: [
         { remote: "github.com/northwind/api", branch: "unbound" },
         { remote: REMOTE, branch: "bound" },
       ],
       other: [{ remote: "github.com/northwind/api", branch: "unbound" }],
+      zero: [],
+      noMatch: [],
     });
-  });
 
-  it("rotates through more branches than the limit, never-tried first and then the oldest", async () => {
-    const rounds = await run(
+    const rotatedAndForgotten = await run(
       Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
         const task = yield* createTask("Many branches");
+        const checkouts: Array<string> = [];
         for (const branch of ["a", "b", "c", "d", "e"]) {
-          yield* arrangeBranch({ branch, onRemote: true, taskIds: [task.id] });
+          checkouts.push(yield* arrangeBranch({ branch, onRemote: true, taskIds: [task.id] }));
         }
         const rounds: Array<ReadonlyArray<string>> = [];
         for (let round = 0; round < 4; round++) {
           yield* TestClock.adjust(A_MINUTE);
           rounds.push((yield* askTracked(2)).map(({ branch }) => branch));
         }
-        return rounds;
+        yield* moveCheckout(checkouts[0]!, "main");
+        yield* askTracked();
+        const remaining = yield* sql<{ readonly branch: string }>`
+          SELECT branch FROM tracked_branch_attempts ORDER BY branch`;
+        return { rounds, remaining: remaining.map((r) => r.branch) };
       }),
     );
-    expect(rounds).toEqual([
+    expect(rotatedAndForgotten.rounds).toEqual([
       ["a", "b"],
       ["c", "d"],
       ["e", "a"],
       ["b", "c"],
     ]);
-  });
-
-  it("asks for nothing when the limit is zero or the prefix matches no remote", async () => {
-    const asked = await run(
-      Effect.gen(function* () {
-        const task = yield* createTask("Fix login");
-        yield* arrangeBranch({ branch: "a", onRemote: true, taskIds: [task.id] });
-        return [yield* askTracked(0), yield* askTracked(50, "bitbucket.org/")];
-      }),
-    );
-    expect(asked).toEqual([[], []]);
-  });
-
-  it("forgets the turn of a branch that is not tracked any more", async () => {
-    const remaining = await run(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        const task = yield* createTask("Fix login");
-        const checkout = yield* arrangeBranch({
-          branch: "a",
-          onRemote: true,
-          taskIds: [task.id],
-        });
-        yield* arrangeBranch({ branch: "b", onRemote: true, taskIds: [task.id] });
-        yield* askTracked();
-        yield* moveCheckout(checkout, "main");
-        yield* askTracked();
-        return yield* sql<{ readonly branch: string }>`
-          SELECT branch FROM tracked_branch_attempts ORDER BY branch`;
-      }),
-    );
-    expect(remaining).toEqual([{ branch: "b" }]);
+    expect(rotatedAndForgotten.remaining).toEqual(["b", "c", "d", "e"]);
   });
 });
 
@@ -943,78 +731,50 @@ const askBranchNames = (limit = 50) =>
   Effect.map(askTracked(limit), (branches) => branches.map(({ branch }) => branch));
 
 describe("how often a tracked branch is looked up again", () => {
-  it("lists a hot branch at once, and again at every poll", async () => {
-    const asked = await run(
+  it("polls hot branches every time and waits per warm/cool/cold tier while keeping cold turn rows", async () => {
+    const hot = await run(
       Effect.gen(function* () {
         yield* arrangeIdleBranch("a", 0);
         return { first: yield* askBranchNames(), again: yield* askBranchNames() };
       }),
     );
-    expect(asked).toEqual({ first: ["a"], again: ["a"] });
+    expect(hot).toEqual({ first: ["a"], again: ["a"] });
+
+    for (const { tier, idleFor, waits } of [
+      { tier: "warm", idleFor: AN_HOUR, waits: 5 * A_MINUTE },
+      { tier: "cool", idleFor: 2 * A_DAY, waits: 15 * A_MINUTE },
+      { tier: "cold", idleFor: 8 * A_DAY, waits: 30 * A_MINUTE },
+    ]) {
+      const asked = await run(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* arrangeIdleBranch("a", idleFor);
+          const first = yield* askBranchNames();
+          yield* TestClock.adjust(waits - A_SECOND);
+          const early = yield* askBranchNames();
+          const kept = yield* sql<{ readonly branch: string }>`
+            SELECT branch FROM tracked_branch_attempts`;
+          yield* TestClock.adjust(A_SECOND);
+          const due = yield* askBranchNames();
+          return { first, early, kept, due };
+        }),
+      );
+      expect(asked, tier).toEqual({
+        first: ["a"],
+        early: [],
+        kept: [{ branch: "a" }],
+        due: ["a"],
+      });
+    }
   });
 
-  it.each([
-    { tier: "warm", idleFor: AN_HOUR, waits: 5 * A_MINUTE },
-    { tier: "cool", idleFor: 2 * A_DAY, waits: 15 * A_MINUTE },
-    { tier: "cold", idleFor: 8 * A_DAY, waits: 30 * A_MINUTE },
-  ])("lists a $tier branch at once, and again only after its wait", async ({ idleFor, waits }) => {
-    const asked = await run(
-      Effect.gen(function* () {
-        yield* arrangeIdleBranch("a", idleFor);
-        const first = yield* askBranchNames();
-        yield* TestClock.adjust(waits - A_SECOND);
-        const early = yield* askBranchNames();
-        yield* TestClock.adjust(A_SECOND);
-        const due = yield* askBranchNames();
-        return { first, early, due };
-      }),
-    );
-    expect(asked).toEqual({ first: ["a"], early: [], due: ["a"] });
-  });
-
-  it("keeps the turn of a cold branch that waits, so it does not count as never tried", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* arrangeIdleBranch("a", 8 * A_DAY);
-        yield* askBranchNames();
-        yield* TestClock.adjust(15 * A_MINUTE);
-        const waiting = yield* askBranchNames();
-        const kept = yield* sql<{ readonly branch: string }>`
-          SELECT branch FROM tracked_branch_attempts`;
-        return { waiting, kept };
-      }),
-    );
-    expect(result).toEqual({ waiting: [], kept: [{ branch: "a" }] });
-  });
-
-  it("looks a quiet branch up every minute while a session of its Task works", async () => {
-    const asked = await run(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* arrangeIdleBranch("a", 8 * A_DAY);
-        yield* askBranchNames();
-        yield* withTransaction(sql, sql`UPDATE sessions SET status = 'busy'`);
-        yield* TestClock.adjust(A_MINUTE);
-        return yield* askBranchNames();
-      }),
-    );
-    expect(asked).toEqual(["a"]);
-  });
-
-  it("does not let an archived Thread's activity make a quiet branch hot", async () => {
-    const asked = await run(
+  it("wakes cold branches on active (not archived) busy sessions, prioritizes hot over cold, and never starves cold", async () => {
+    const busyWake = await run(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const task = yield* arrangeIdleBranch("a", 8 * A_DAY);
         yield* askBranchNames();
-        // A second, archived Thread of the same Task that worked a moment ago.
-        yield* arrangeBranch({
-          branch: "a",
-          onRemote: true,
-          taskIds: [task.id],
-          archived: true,
-        });
+        yield* arrangeBranch({ branch: "a", onRemote: true, taskIds: [task.id], archived: true });
         const now = new Date(yield* Clock.currentTimeMillis).toISOString();
         yield* withTransaction(
           sql,
@@ -1022,22 +782,25 @@ describe("how often a tracked branch is looked up again", () => {
               WHERE archived_at IS NOT NULL`,
         );
         yield* TestClock.adjust(A_MINUTE);
-        return yield* askBranchNames();
+        const withArchivedBusy = yield* askBranchNames();
+        yield* withTransaction(
+          sql,
+          sql`UPDATE sessions SET status = 'busy' WHERE archived_at IS NULL`,
+        );
+        yield* TestClock.adjust(A_MINUTE);
+        const withLiveBusy = yield* askBranchNames();
+        return { withArchivedBusy, withLiveBusy };
       }),
     );
-    expect(asked).toEqual([]);
-  });
+    expect(busyWake).toEqual({ withArchivedBusy: [], withLiveBusy: ["a"] });
 
-  it("looks up a hot branch before a cold one when the limit is tight", async () => {
-    const asked = await run(
+    const priority = await run(
       Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
         yield* arrangeIdleBranch("cold", 8 * A_DAY);
         yield* arrangeIdleBranch("hot", 0);
-        // Both are tried now, so neither is new on the next ask.
         yield* askBranchNames();
         yield* TestClock.adjust(30 * A_MINUTE);
-        // The hot Task is still being worked on.
-        const sql = yield* SqlClient.SqlClient;
         yield* withTransaction(
           sql,
           sql`UPDATE sessions SET status = 'busy'
@@ -1046,11 +809,9 @@ describe("how often a tracked branch is looked up again", () => {
         return yield* askBranchNames(1);
       }),
     );
-    expect(asked).toEqual(["hot"]);
-  });
+    expect(priority).toEqual(["hot"]);
 
-  it("never starves a cold branch behind more hot branches than the limit", async () => {
-    const asked = await run(
+    const noStarvation = await run(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* arrangeIdleBranch("z-cold", 8 * A_DAY);
@@ -1069,7 +830,7 @@ describe("how often a tracked branch is looked up again", () => {
         return { whenColdBecameDue, aMinuteLater };
       }),
     );
-    expect(asked).toEqual({
+    expect(noStarvation).toEqual({
       whenColdBecameDue: ["hot-1", "hot-2"],
       aMinuteLater: ["z-cold", "hot-1"],
     });

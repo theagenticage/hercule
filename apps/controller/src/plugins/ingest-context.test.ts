@@ -167,85 +167,87 @@ describe("IngestContext.emit", () => {
     expect(rows.map((row): unknown => JSON.parse(row.payload))).toEqual([{ title: "Shipped" }]);
   });
 
-  it("refuses a kind the source did not declare, naming it", async () => {
-    const message = await runWithContext((context) =>
+  it("refuses undeclared kinds, bad payloads, malformed fields, and oversize payload/raw without writing", async () => {
+    const undeclared = await runWithContext((context) =>
       readEmitFailure(context, { ...THING_DONE, kind: "acme.thing.undone" }),
     );
+    expect(undeclared).toContain("acme.thing.undone");
 
-    expect(message).toContain("acme.thing.undone");
+    for (const [label, payload] of [
+      ["a missing field", {}],
+      ["a field the schema does not name", { title: "Shipped", extra: true }],
+    ] as const) {
+      const message = await runWithContext((context) =>
+        readEmitFailure(context, { ...THING_DONE, payload }),
+      );
+      expect(message, label).toContain("does not match the kind's schema");
+    }
+
+    for (const [label, change, field] of [
+      ["an empty dedup key", { dedupKey: "" }, "dedupKey"],
+      ["a malformed ref", { refs: ["not a ref"] }, "refs"],
+      ["a time without a time zone", { occurredAt: "2026-09-01T10:00:00" }, "occurredAt"],
+      ["a time that is not a time", { occurredAt: "yesterday" }, "occurredAt"],
+    ] as const) {
+      const message = await runWithContext((context) =>
+        readEmitFailure(context, { ...THING_DONE, ...change }),
+      );
+      expect(message, label).toContain(field);
+    }
+
+    for (const [label, change, field] of [
+      ["a payload", { payload: { title: "x".repeat(MAX_EMITTED_FIELD_BYTES) } }, "payload"],
+      ["a raw body", { raw: { body: "x".repeat(MAX_EMITTED_FIELD_BYTES) } }, "raw"],
+    ] as const) {
+      const { message, rows } = await runWithContext((context) =>
+        Effect.gen(function* () {
+          return {
+            message: yield* readEmitFailure(context, { ...THING_DONE, ...change }),
+            rows: yield* readFixtureEvents,
+          };
+        }),
+      );
+      expect(message, label).toContain(`the ${field} of a ${EVENT_SOURCE_FIXTURE.kind} event is`);
+      expect(rows, label).toEqual([]);
+    }
   });
 
-  it.each([
-    ["a missing field", {}],
-    ["a field the schema does not name", { title: "Shipped", extra: true }],
-  ])("refuses a payload with %s", async (_, payload) => {
-    const message = await runWithContext((context) =>
-      readEmitFailure(context, { ...THING_DONE, payload }),
-    );
-
-    expect(message).toContain("does not match the kind's schema");
-  });
-
-  it.each([
-    ["an empty dedup key", { dedupKey: "" }, "dedupKey"],
-    ["a malformed ref", { refs: ["not a ref"] }, "refs"],
-    ["a time without a time zone", { occurredAt: "2026-09-01T10:00:00" }, "occurredAt"],
-    ["a time that is not a time", { occurredAt: "yesterday" }, "occurredAt"],
-  ] as const)("refuses an event with %s", async (_, change, field) => {
-    const message = await runWithContext((context) =>
-      readEmitFailure(context, { ...THING_DONE, ...change }),
-    );
-
-    expect(message).toContain(field);
-  });
-
-  it.each([
-    ["a payload", { payload: { title: "x".repeat(MAX_EMITTED_FIELD_BYTES) } }, "payload"],
-    ["a raw body", { raw: { body: "x".repeat(MAX_EMITTED_FIELD_BYTES) } }, "raw"],
-  ] as const)("refuses %s larger than its limit, and writes nothing", async (_, change, field) => {
-    const { message, rows } = await runWithContext((context) =>
-      Effect.gen(function* () {
-        return {
-          message: yield* readEmitFailure(context, { ...THING_DONE, ...change }),
-          rows: yield* readFixtureEvents,
-        };
-      }),
-    );
-
-    expect(message).toContain(`the ${field} of a ${EVENT_SOURCE_FIXTURE.kind} event is`);
-    expect(rows).toEqual([]);
-  });
-
-  it.each([
-    [
-      "disabled",
-      (id: string) =>
-        inTransaction(
-          Effect.flatMap(connectionRepository, (connections) =>
-            Effect.flatMap(nowIso, (at) => connections.update(id, { status: "disabled" }, at)),
+  it("dies with ConnectionNotIngesting and writes nothing once the Connection is disabled or deleted", async () => {
+    const changes: ReadonlyArray<
+      readonly [string, (id: string) => Effect.Effect<unknown, unknown, SqlClient.SqlClient>]
+    > = [
+      [
+        "disabled",
+        (id: string) =>
+          inTransaction(
+            Effect.flatMap(connectionRepository, (connections) =>
+              Effect.flatMap(nowIso, (at) => connections.update(id, { status: "disabled" }, at)),
+            ),
           ),
-        ),
-    ],
-    [
-      "deleted",
-      (id: string) =>
-        inTransaction(
-          Effect.flatMap(connectionRepository, (connections) => connections.delete(id)),
-        ),
-    ],
-  ] as const)("dies and writes nothing once the Connection is %s", async (_, change) => {
-    const { exit, rows } = await runWithContext((context, connectionId) =>
-      Effect.gen(function* () {
-        yield* change(connectionId);
-        return {
-          exit: yield* Effect.exit(context.emit(THING_DONE)),
-          rows: yield* readFixtureEvents,
-        };
-      }),
-    );
-
-    expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBeInstanceOf(ConnectionNotIngesting);
-    expect(rows).toEqual([]);
+      ],
+      [
+        "deleted",
+        (id: string) =>
+          inTransaction(
+            Effect.flatMap(connectionRepository, (connections) => connections.delete(id)),
+          ),
+      ],
+    ];
+    for (const [label, change] of changes) {
+      const { exit, rows } = await runWithContext((context, connectionId) =>
+        Effect.gen(function* () {
+          yield* Effect.orDie(change(connectionId));
+          return {
+            exit: yield* Effect.exit(context.emit(THING_DONE)),
+            rows: yield* readFixtureEvents,
+          };
+        }),
+      );
+      expect(Exit.isFailure(exit) && Cause.squash(exit.cause), label).toBeInstanceOf(
+        ConnectionNotIngesting,
+      );
+      expect(rows, label).toEqual([]);
+    }
   });
 });
 

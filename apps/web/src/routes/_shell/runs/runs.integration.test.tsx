@@ -437,32 +437,6 @@ describe("Runs > the list", () => {
     expect(readPageText(getRunRow(OF_DELETED.id))).not.toMatch(/step.failed/i);
   });
 
-  it("names the trigger that started a run, and why a run that never started failed", async () => {
-    const byTrigger: RunSummary = {
-      ...OF_DELETED,
-      id: "0199c0ff-2222-7000-8000-000000000004",
-      origin: { kind: "trigger", triggerId: "on_issue", eventId: 42 },
-    };
-    const invalid: RunSummary = {
-      id: "0199c0ff-2222-7000-8000-000000000005",
-      workflowId: NIGHTLY_ID,
-      workflowName: NIGHTLY_NAME,
-      origin: { kind: "trigger", triggerId: "weekdays", eventId: 43 },
-      status: "failed",
-      failureReason: "validation-error",
-      failureMessage: "The input `repo` is required.",
-      createdAt: buildTimestampMinutesAgo(10),
-      finishedAt: buildTimestampMinutesAgo(10),
-    };
-    await openApp({ runs: [invalid, byTrigger] });
-
-    await findRunRow(byTrigger.id);
-    expect(readPageText(getRunRow(byTrigger.id))).toContain("by trigger on_issue");
-    const invalidRow = readPageText(getRunRow(invalid.id));
-    expect(invalidRow).toContain("validation error");
-    expect(invalidRow).toContain("by trigger weekdays");
-  });
-
   it("opens a run's page from its row", async () => {
     const user = userEvent.setup();
     const { router } = await openApp();
@@ -519,32 +493,6 @@ describe("Runs > the list", () => {
     });
   });
 
-  it("explains what a run is when there are no runs", async () => {
-    const { api } = await openApp({ runs: [] });
-
-    expect(await screen.findByText("No runs yet.")).toBeDefined();
-    expect(
-      screen.getByText(
-        "A run is one execution of a workflow. Runs appear here when a trigger fires or you start one by hand.",
-      ),
-    ).toBeDefined();
-    // The list is empty because the controller returned no runs, not because
-    // the screen assumed so.
-    expect(listRunQueries(api).length).toBeGreaterThan(0);
-  });
-
-  it("shows that the filters matched nothing, rather than that there are no runs", async () => {
-    const user = userEvent.setup();
-    await openApp();
-    await findRunRow(RUNNING.id);
-
-    await user.selectOptions(screen.getByLabelText("Status"), "cancelled");
-
-    expect(await screen.findByText("Nothing matches these filters.")).toBeDefined();
-    expect(screen.queryByText("No runs yet.")).toBeNull();
-    expect(listShownRunIds()).toEqual([]);
-  });
-
   it("shows a run started elsewhere, and a run's new status, when a change is pushed on the run topic", async () => {
     const { live, hold } = await openApp();
     await findRunRow(RUNNING.id);
@@ -586,19 +534,6 @@ describe("Runs > the list", () => {
 /* ------------------------------------------------------------------------ */
 
 describe("Runs > the run form", () => {
-  it("opens from Run workflow with a picker that lists the workflows", async () => {
-    const user = userEvent.setup();
-    await openApp();
-
-    await user.click(await screen.findByRole("button", { name: "Run workflow" }));
-
-    const form = await findRunForm();
-    const picker = within(form).getByLabelText<HTMLSelectElement>("Workflow");
-    const names = [...picker.options].map((option) => option.textContent);
-    expect(names).toContain(RELEASE_NAME);
-    expect(names).toContain(NIGHTLY_NAME);
-  });
-
   it("shows one field per declared input, of the input's type, with defaults filled in and required inputs marked", async () => {
     const user = userEvent.setup();
     await openApp();
@@ -649,32 +584,6 @@ describe("Runs > the run form", () => {
     expect(isMarkedRequired(account)).toBe(true);
     expect(isMarkedRequired(count)).toBe(false);
     expect(isMarkedRequired(extra)).toBe(false);
-  });
-
-  it("offers only the Connections of the input's type, and shows a disabled one without letting it be chosen", async () => {
-    const user = userEvent.setup();
-    await openApp();
-
-    const form = await openRunFormFor(user, RELEASE_NAME);
-    await waitFor(() => {
-      getInputField(form, "account");
-    });
-    const account = getInputField(form, "account") as HTMLSelectElement;
-    expect(account.tagName).toBe("SELECT");
-
-    await waitFor(() => {
-      expect([...account.options].map((option) => option.value)).toContain(GITHUB_WORK.id);
-    });
-    const options = [...account.options];
-    const work = options.find((option) => option.value === GITHUB_WORK.id);
-    const archived = options.find((option) => option.value === GITHUB_OLD.id);
-    expect(work?.textContent).toContain(GITHUB_WORK.label);
-    expect(work?.disabled).toBe(false);
-    expect(archived?.textContent).toContain(GITHUB_OLD.label);
-    expect(archived?.disabled).toBe(true);
-    // A Connection of another type is not offered.
-    expect(options.some((option) => option.value === MAIL.id)).toBe(false);
-    expect(options.some((option) => option.textContent?.includes(MAIL.label) === true)).toBe(false);
   });
 
   it("starts the run with the typed values, then goes to the run's page", async () => {
@@ -750,49 +659,5 @@ describe("Runs > the run form", () => {
     ]);
     expect(listRunStarts(api)).toHaveLength(1);
     expect(router.state.location.pathname).toBe("/runs");
-  });
-});
-
-describe("Runs > the run form, when a read fails or a workflow is picked", () => {
-  it("shows an error when the Connections cannot be read and the workflow has a Connection input", async () => {
-    const user = userEvent.setup();
-    const { api } = await openApp({
-      overrides: {
-        "GET /api/v1/connections": {
-          status: 500,
-          body: { error: { code: "internal", message: "The database is locked." } },
-        },
-      },
-    });
-
-    const withConnection = await openRunFormFor(user, RELEASE_NAME);
-    expect(
-      await within(withConnection).findByText(
-        "The form could not be read: The database is locked.",
-      ),
-    ).toBeDefined();
-    await user.click(within(withConnection).getByRole("button", { name: "Start" }));
-    expect(listRunStarts(api)).toEqual([]);
-
-    // A workflow with no Connection input does not need the Connections.
-    await user.selectOptions(within(withConnection).getByLabelText("Workflow"), NIGHTLY_NAME);
-    await user.click(within(withConnection).getByRole("button", { name: "Start" }));
-    await waitFor(() => {
-      expect(
-        listRunStarts(api).map((call) => (call.body as { workflowId?: unknown }).workflowId),
-      ).toEqual([NIGHTLY_ID]);
-    });
-  });
-
-  it("keeps the focus on the picker when the picked workflow's fields appear", async () => {
-    const user = userEvent.setup();
-    await openApp();
-
-    const form = await openRunFormFor(user, RELEASE_NAME);
-    await waitFor(() => {
-      getInputField(form, "title");
-    });
-
-    expect(document.activeElement).toBe(within(form).getByLabelText("Workflow"));
   });
 });

@@ -4,7 +4,9 @@
  */
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { MAX_ATTACHMENT_BYTES, type ToolResultImage } from "@hercule/protocol";
 import type { AttachmentUploader } from "../attachments";
@@ -74,45 +76,46 @@ const readContent = (sdk: SDKMessage): unknown =>
   (sdk as { message: { content: Array<{ content: unknown }> } }).message.content[0]?.content;
 
 describe("replacing the images in a tool result", () => {
-  it("replaces each image block with the reference to the uploaded image", async () => {
-    const uploader = createRecordingUploader();
+  it("replaces image blocks in content and structured output shapes, deduplicating identical images", async () => {
     const text = { type: "text", text: "the screenshot" };
-    const replaced = await replace(
-      uploader,
+
+    // Multiple images in content alongside text.
+    const u1 = createRecordingUploader();
+    const multi = await replace(
+      u1,
       buildToolResult([text, buildImageBlock(PNG), buildImageBlock(OTHER)]),
     );
+    expect(readContent(multi), "multiple content images").toEqual([
+      text,
+      buildStored(PNG),
+      buildStored(OTHER),
+    ]);
+    expect(u1.uploads.toSorted()).toEqual([PNG, OTHER].toSorted());
 
-    expect(readContent(replaced)).toEqual([text, buildStored(PNG), buildStored(OTHER)]);
-    expect(uploader.uploads.toSorted()).toEqual([PNG, OTHER].toSorted());
-  });
-
-  it("replaces the image's base64 in the tool's structured output, uploading it only once", async () => {
-    const uploader = createRecordingUploader();
-    const replaced = await replace(
-      uploader,
+    // Deduplicated across content and structured image output, keeping non-image base64.
+    const u2 = createRecordingUploader();
+    const dedup = await replace(
+      u2,
       buildToolResult([buildImageBlock(PNG), buildImageBlock(PNG)], {
         type: "image",
         file: { base64: PNG, type: "image/png", originalSize: 70 },
-        // Base64 of something that is not one of the images, such as a PDF, stays.
         documents: [{ base64: "JVBERi0=" }],
       }),
     );
-
-    expect(replaced).toMatchObject({
+    expect(dedup, "structured image file").toMatchObject({
       tool_use_result: {
         type: "image",
         file: { base64: buildStored(PNG), type: "image/png", originalSize: 70 },
         documents: [{ base64: "JVBERi0=" }],
       },
     });
-    expect(readContent(replaced)).toEqual([buildStored(PNG), buildStored(PNG)]);
-    expect(uploader.uploads).toEqual([PNG]);
-  });
+    expect(readContent(dedup)).toEqual([buildStored(PNG), buildStored(PNG)]);
+    expect(u2.uploads).toEqual([PNG]);
 
-  it("replaces a notebook cell output's image in the tool's structured output", async () => {
-    const uploader = createRecordingUploader();
-    const replaced = await replace(
-      uploader,
+    // Notebook cell output image.
+    const u3 = createRecordingUploader();
+    const notebook = await replace(
+      u3,
       buildToolResult([buildImageBlock(PNG)], {
         type: "notebook",
         file: {
@@ -121,156 +124,222 @@ describe("replacing the images in a tool result", () => {
         },
       }),
     );
-
-    expect(replaced).toMatchObject({
+    expect(notebook, "notebook cell image").toMatchObject({
       tool_use_result: {
         file: { cells: [{ outputs: [{ image: { image_data: buildStored(PNG) } }] }] },
       },
     });
-    expect(JSON.stringify(replaced)).not.toContain(PNG);
-    expect(uploader.uploads).toEqual([PNG]);
-  });
+    expect(JSON.stringify(notebook)).not.toContain(PNG);
+    expect(u3.uploads).toEqual([PNG]);
 
-  it("uploads at most four images of one message at once", async () => {
-    let inFlight = 0;
-    let mostInFlight = 0;
-    const uploader: AttachmentUploader = {
-      upload: () =>
-        Effect.acquireUseRelease(
-          Effect.sync(() => {
-            inFlight += 1;
-            mostInFlight = Math.max(mostInFlight, inFlight);
-          }),
-          () => Effect.as(Effect.sleep("1 millis"), buildStored(PNG)),
-          () => Effect.sync(() => (inFlight -= 1)),
-        ),
-    };
-    const images = Array.from({ length: 10 }, (_, i) =>
-      buildImageBlock(Buffer.concat([PNG_BYTES, Buffer.from([i])]).toString("base64")),
-    );
-    await replace(uploader, buildToolResult(images));
-
-    expect(mostInFlight).toBe(4);
-  });
-
-  it("replaces an image block the tool's structured output repeats, as an MCP tool's does", async () => {
-    const uploader = createRecordingUploader();
-    const text = { type: "text", text: "the screenshot" };
-    const replaced = await replace(
-      uploader,
+    // MCP repeated content block, MCP structuredContent block, and array structured output.
+    const u4 = createRecordingUploader();
+    const mcpContent = await replace(
+      u4,
       buildToolResult([text, buildImageBlock(PNG)], {
         content: [text, buildImageBlock(PNG)],
       }),
     );
+    expect(mcpContent, "MCP repeated content").toMatchObject({
+      tool_use_result: { content: [text, buildStored(PNG)] },
+    });
+    expect(JSON.stringify(mcpContent)).not.toContain(PNG);
+    expect(u4.uploads).toEqual([PNG]);
 
-    expect(replaced).toMatchObject({ tool_use_result: { content: [text, buildStored(PNG)] } });
-    expect(JSON.stringify(replaced)).not.toContain(PNG);
-    expect(uploader.uploads).toEqual([PNG]);
-  });
-
-  it("replaces an image in an MCP tool's structured content, in MCP's own block shape", async () => {
-    const uploader = createRecordingUploader();
-    const replaced = await replace(
-      uploader,
+    const u5 = createRecordingUploader();
+    const mcpStructured = await replace(
+      u5,
       buildToolResult([buildImageBlock(PNG)], {
         structuredContent: { screenshot: { type: "image", data: PNG, mimeType: "image/png" } },
       }),
     );
-
-    expect(replaced).toMatchObject({
+    expect(mcpStructured, "MCP structuredContent").toMatchObject({
       tool_use_result: { structuredContent: { screenshot: buildStored(PNG) } },
     });
-    expect(JSON.stringify(replaced)).not.toContain(PNG);
-    expect(uploader.uploads).toEqual([PNG]);
+    expect(JSON.stringify(mcpStructured)).not.toContain(PNG);
+    expect(u5.uploads).toEqual([PNG]);
+
+    const u6 = createRecordingUploader();
+    const arrayResult = await replace(
+      u6,
+      buildToolResult(
+        [buildImageBlock(PNG), buildImageBlock(OTHER)],
+        [buildImageBlock(OTHER), buildImageBlock(PNG)],
+      ),
+    );
+    expect(arrayResult, "array structured output").toMatchObject({
+      tool_use_result: [buildStored(OTHER), buildStored(PNG)],
+    });
+    expect(JSON.stringify(arrayResult)).not.toContain(PNG);
   });
 
-  it("uploads an image only the tool's structured output holds", async () => {
-    const uploader = createRecordingUploader();
+  it("uploads distinct images in structured-only, mixed content/structured, and nested record fields", async () => {
     const text = { type: "text", text: "took a screenshot" };
-    const replaced = await replace(
-      uploader,
+
+    // Image only in structured output.
+    const u1 = createRecordingUploader();
+    const structuredOnly = await replace(
+      u1,
       buildToolResult([text], {
         structuredContent: { screenshot: { type: "image", data: OTHER, mimeType: "image/png" } },
       }),
     );
-
-    expect(replaced).toMatchObject({
+    expect(structuredOnly, "structured-only image").toMatchObject({
       tool_use_result: { structuredContent: { screenshot: buildStored(OTHER) } },
     });
-    expect(readContent(replaced)).toEqual([text]);
-    expect(uploader.uploads).toEqual([OTHER]);
-  });
+    expect(readContent(structuredOnly)).toEqual([text]);
+    expect(u1.uploads).toEqual([OTHER]);
 
-  it("uploads each of two different images in the content and the structured output", async () => {
-    const uploader = createRecordingUploader();
-    const replaced = await replace(
-      uploader,
+    // Different images in content and structured output.
+    const u2 = createRecordingUploader();
+    const distinct = await replace(
+      u2,
       buildToolResult([buildImageBlock(PNG)], {
         type: "image",
         file: { base64: OTHER, type: "image/png" },
       }),
     );
+    expect(readContent(distinct), "distinct content image").toEqual([buildStored(PNG)]);
+    expect(distinct, "distinct structured image").toMatchObject({
+      tool_use_result: { file: { base64: buildStored(OTHER) } },
+    });
+    expect(u2.uploads.toSorted()).toEqual([PNG, OTHER].toSorted());
 
-    expect(readContent(replaced)).toEqual([buildStored(PNG)]);
-    expect(replaced).toMatchObject({ tool_use_result: { file: { base64: buildStored(OTHER) } } });
-    expect(uploader.uploads.toSorted()).toEqual([PNG, OTHER].toSorted());
+    // Keeps searching a record after an image in one of its fields.
+    const u3 = createRecordingUploader();
+    const nested = await replace(
+      u3,
+      buildToolResult([buildImageBlock(PNG)], {
+        type: "image",
+        file: {
+          base64: PNG,
+          type: "image/png",
+          thumbnail: { image_data: OTHER, media_type: "image/png" },
+        },
+      }),
+    );
+    expect(nested, "nested thumbnail field").toMatchObject({
+      tool_use_result: {
+        file: { base64: buildStored(PNG), thumbnail: { image_data: buildStored(OTHER) } },
+      },
+    });
+    expect(JSON.stringify(nested)).not.toContain(OTHER);
   });
 
-  it("replaces an MCP resource that embeds an image, and leaves one that embeds a PDF", async () => {
-    const uploader = createRecordingUploader();
-    const pdf = {
+  it("replaces MCP image resources (with or without media type) and leaves non-images, empty data, and non-tool-result messages untouched", async () => {
+    // MCP resource with media type.
+    const u1 = createRecordingUploader();
+    const pdfWithMime = {
       type: "resource",
       resource: { uri: "file:///a.pdf", mimeType: "application/pdf", blob: "JVBERi0=" },
     };
-    const replaced = await replace(
-      uploader,
+    const res1 = await replace(
+      u1,
       buildToolResult([
         { type: "resource", resource: { uri: "file:///a.png", mimeType: "image/png", blob: PNG } },
-        pdf,
+        pdfWithMime,
       ]),
     );
+    expect(readContent(res1), "MCP resource with mimeType").toEqual([
+      buildStored(PNG),
+      pdfWithMime,
+    ]);
+    expect(u1.uploads).toEqual([PNG]);
 
-    expect(readContent(replaced)).toEqual([buildStored(PNG), pdf]);
-    expect(uploader.uploads).toEqual([PNG]);
+    // MCP resource without media type (magic-byte sniffing).
+    const u2 = createRecordingUploader();
+    const pdfNoMime = {
+      type: "resource",
+      resource: { uri: "file:///a.pdf", blob: "JVBERi0xLjcK" },
+    };
+    const res2 = await replace(
+      u2,
+      buildToolResult([
+        { type: "resource", resource: { uri: "file:///a.png", blob: PNG } },
+        pdfNoMime,
+      ]),
+    );
+    expect(readContent(res2), "MCP resource without mimeType").toEqual([
+      buildStored(PNG),
+      pdfNoMime,
+    ]);
+    expect(u2.uploads).toEqual([PNG]);
+
+    // Uppercase media type.
+    const u3 = createRecordingUploader();
+    const upper = await replace(
+      u3,
+      buildToolResult([{ type: "image", data: PNG, mimeType: "IMAGE/PNG" }]),
+    );
+    expect(readContent(upper), "uppercase media type").toEqual([buildStored(PNG)]);
+
+    // Passthrough cases: non-image blocks, empty image data, plain text, non-tool-result user/assistant messages.
+    const u4 = createRecordingUploader();
+    const untouched: ReadonlyArray<readonly [string, SDKMessage]> = [
+      [
+        "PDF and audio",
+        buildToolResult([{ type: "audio", data: "UklGRg==", mimeType: "audio/wav" }], {
+          type: "pdf",
+          file: { base64: "JVBERi0=", type: "application/pdf" },
+        }),
+      ],
+      [
+        "empty image data",
+        buildToolResult([
+          { type: "image", data: "", mimeType: "image/png" },
+          { type: "text", text: "done" },
+        ]),
+      ],
+      ["plain text tool result", buildToolResult([{ type: "text", text: "no image here" }])],
+      [
+        "plain user prompt",
+        {
+          type: "user",
+          message: { role: "user", content: "a plain prompt" },
+          parent_tool_use_id: null,
+          session_id: "native",
+        },
+      ],
+      [
+        "assistant message with image",
+        {
+          type: "assistant",
+          message: { role: "assistant", content: [buildImageBlock(PNG)] },
+          parent_tool_use_id: null,
+          session_id: "native",
+        } as unknown as SDKMessage,
+      ],
+    ];
+    for (const [label, sdk] of untouched) {
+      expect(await replace(u4, sdk), label).toBe(sdk);
+    }
+    expect(u4.uploads).toEqual([]);
   });
 
-  it("leaves what is not an image: a PDF the tool read, and an MCP audio block", async () => {
-    const uploader = createRecordingUploader();
-    const sdk = buildToolResult([{ type: "audio", data: "UklGRg==", mimeType: "audio/wav" }], {
-      type: "pdf",
-      file: { base64: "JVBERi0=", type: "application/pdf" },
-    });
-    const replaced = await replace(uploader, sdk);
-
-    expect(replaced).toBe(sdk);
-    expect(uploader.uploads).toEqual([]);
-  });
-
-  it("scrubs the data URL a Bash command printed, and keeps stdout as text", async () => {
-    const uploader = createRecordingUploader();
-    const replaced = await replace(
-      uploader,
+  it("extracts and scrubs data URLs in stdout and text, including parameterized media types and pathological prefixes", async () => {
+    // Bash stdout data URL alongside content image.
+    const u1 = createRecordingUploader();
+    const bash = await replace(
+      u1,
       buildToolResult([buildImageBlock(PNG)], {
         stdout: `data:image/png;base64,${OTHER}`,
         stderr: "",
         isImage: true,
       }),
     );
-
-    expect(replaced).toMatchObject({
+    expect(bash, "bash stdout data URL").toMatchObject({
       tool_use_result: {
         stdout: `data:image/png;base64,[image ${buildStoredId(OTHER)}]`,
         isImage: true,
       },
     });
-    expect(readContent(replaced)).toEqual([buildStored(PNG)]);
-    expect(uploader.uploads.toSorted()).toEqual([PNG, OTHER].toSorted());
-  });
+    expect(readContent(bash)).toEqual([buildStored(PNG)]);
+    expect(u1.uploads.toSorted()).toEqual([PNG, OTHER].toSorted());
 
-  it("finds every data URL inside text, and keeps the text around each", async () => {
-    const uploader = createRecordingUploader();
-    const replaced = await replace(
-      uploader,
+    // Multiple data URLs inside surrounding text.
+    const u2 = createRecordingUploader();
+    const multiText = await replace(
+      u2,
       buildToolResult([
         {
           type: "text",
@@ -278,77 +347,76 @@ describe("replacing the images in a tool result", () => {
         },
       ]),
     );
-
-    expect(readContent(replaced)).toEqual([
+    expect(readContent(multiText), "multiple data URLs in text").toEqual([
       {
         type: "text",
         text: `Before: data:image/png;base64,[image ${buildStoredId(PNG)}]\nand data:image/png;base64,[image ${buildStoredId(OTHER)}]. Saved.`,
       },
     ]);
-    expect(uploader.uploads.toSorted()).toEqual([PNG, OTHER].toSorted());
-  });
+    expect(u2.uploads.toSorted()).toEqual([PNG, OTHER].toSorted());
 
-  it("finds an image whose media type is in capitals", async () => {
-    const uploader = createRecordingUploader();
-    const replaced = await replace(
-      uploader,
-      buildToolResult([{ type: "image", data: PNG, mimeType: "IMAGE/PNG" }]),
-    );
-
-    expect(readContent(replaced)).toEqual([buildStored(PNG)]);
-  });
-
-  it("finds a data URL whose media type has parameters", async () => {
-    const uploader = createRecordingUploader();
-    const replaced = await replace(
-      uploader,
+    // Parameterized media type in data URL.
+    const u3 = createRecordingUploader();
+    const parameterized = await replace(
+      u3,
       buildToolResult([
         { type: "text", text: `data:image/png;charset=utf-8;name=screen!shot~1.png;base64,${PNG}` },
       ]),
     );
-
-    expect(readContent(replaced)).toEqual([
+    expect(readContent(parameterized), "parameterized data URL").toEqual([
       {
         type: "text",
         text: `data:image/png;charset=utf-8;name=screen!shot~1.png;base64,[image ${buildStoredId(PNG)}]`,
       },
     ]);
+
+    // Pathological repeated prefix before a real data URL.
+    const u4 = createRecordingUploader();
+    const pathological = await replace(
+      u4,
+      buildToolResult([
+        { type: "text", text: `${"data:image/png;x=".repeat(4000)}! data:image/png;base64,${PNG}` },
+      ]),
+    );
+    expect(u4.uploads, "pathological prefix").toEqual([PNG]);
+    expect(JSON.stringify(pathological)).not.toContain(PNG);
   });
 
-  it("finds a data URL after text crafted to look like many unfinished ones", async () => {
-    const uploader = createRecordingUploader();
-    const text = `${"data:image/png;x=".repeat(4000)}! data:image/png;base64,${PNG}`;
-    const replaced = await replace(uploader, buildToolResult([{ type: "text", text }]));
-
-    expect(uploader.uploads).toEqual([PNG]);
-    expect(JSON.stringify(replaced)).not.toContain(PNG);
-  });
-
-  it("keeps both fields when two keys scrub to the same placeholder", async () => {
-    const replaced = await replace(
-      { upload: () => Effect.succeed({ type: "image", unavailable: "Not kept." }) },
-      buildToolResult([buildImageBlock(PNG), buildImageBlock(OTHER)], {
-        [PNG]: { caption: "first" },
-        [OTHER]: { caption: "second" },
+  it("scrubs raw base64 copies from text and object keys, handling prefix overlap and colliding placeholders", async () => {
+    // Scrubs copy of structured content repeated as JSON text.
+    const screenshot = { type: "image", data: PNG, mimeType: "image/png" };
+    const jsonCopy = await replace(
+      createRecordingUploader(),
+      buildToolResult([{ type: "text", text: JSON.stringify({ screenshot }) }], {
+        structuredContent: { screenshot },
       }),
     );
-
-    expect(replaced).toMatchObject({
-      tool_use_result: {
-        "[image not kept]": { caption: "first" },
-        "[image not kept] (2)": { caption: "second" },
+    expect(readContent(jsonCopy), "JSON text copy").toEqual([
+      {
+        type: "text",
+        text: JSON.stringify({
+          screenshot: { ...screenshot, data: `[image ${buildStoredId(PNG)}]` },
+        }),
       },
-    });
-  });
+    ]);
+    expect(JSON.stringify(jsonCopy)).not.toContain(PNG);
 
-  it("scrubs every copy of an image whose base64 begins with another image's", async () => {
-    // Bytes in multiples of three encode with no padding, so the shorter
-    // image's base64 is exactly the start of the longer one's.
+    // Scrubs base64 from an object key.
+    const keyScrub = await replace(
+      createRecordingUploader(),
+      buildToolResult([buildImageBlock(PNG)], { [PNG]: "screenshot" }),
+    );
+    expect(keyScrub, "object key scrub").toMatchObject({
+      tool_use_result: { [`[image ${buildStoredId(PNG)}]`]: "screenshot" },
+    });
+    expect(JSON.stringify(keyScrub)).not.toContain(PNG);
+
+    // Scrubs when one image's base64 is a prefix of another's.
     const shorter = PNG_BYTES.subarray(0, 66).toString("base64");
     const longer = Buffer.concat([PNG_BYTES.subarray(0, 66), Buffer.from([1, 2, 3])]).toString(
       "base64",
     );
-    const replaced = await replace(
+    const prefixOverlap = await replace(
       createRecordingUploader(),
       buildToolResult(
         [
@@ -359,211 +427,117 @@ describe("replacing the images in a tool result", () => {
         { [longer]: "screenshot" },
       ),
     );
-
-    expect(readContent(replaced)).toEqual([
+    expect(readContent(prefixOverlap), "prefix-overlapping base64 in text").toEqual([
       buildStored(shorter),
       buildStored(longer),
       { type: "text", text: `copy [image ${buildStoredId(longer)}]` },
     ]);
-    expect(replaced).toMatchObject({
+    expect(prefixOverlap, "prefix-overlapping base64 in key").toMatchObject({
       tool_use_result: { [`[image ${buildStoredId(longer)}]`]: "screenshot" },
     });
-  });
 
-  it("scrubs an image's base64 from an object key", async () => {
-    const uploader = createRecordingUploader();
-    const replaced = await replace(
-      uploader,
-      buildToolResult([buildImageBlock(PNG)], { [PNG]: "screenshot" }),
-    );
-
-    expect(replaced).toMatchObject({
-      tool_use_result: { [`[image ${buildStoredId(PNG)}]`]: "screenshot" },
-    });
-    expect(JSON.stringify(replaced)).not.toContain(PNG);
-  });
-
-  it("leaves an image block with empty data as it is, and scrubs no text for it", async () => {
-    const uploader = createRecordingUploader();
-    const sdk = buildToolResult([
-      { type: "image", data: "", mimeType: "image/png" },
-      { type: "text", text: "done" },
-    ]);
-    const replaced = await replace(uploader, sdk);
-
-    expect(replaced).toBe(sdk);
-    expect(uploader.uploads).toEqual([]);
-  });
-
-  it("scrubs a copy of an image no shape holds, such as structured content repeated as text", async () => {
-    const uploader = createRecordingUploader();
-    const screenshot = { type: "image", data: PNG, mimeType: "image/png" };
-    const replaced = await replace(
-      uploader,
-      buildToolResult([{ type: "text", text: JSON.stringify({ screenshot }) }], {
-        structuredContent: { screenshot },
-      }),
-    );
-
-    expect(readContent(replaced)).toEqual([
-      {
-        type: "text",
-        text: JSON.stringify({
-          screenshot: { ...screenshot, data: `[image ${buildStoredId(PNG)}]` },
-        }),
-      },
-    ]);
-    expect(JSON.stringify(replaced)).not.toContain(PNG);
-  });
-
-  it("names an image that was not kept in the placeholder that scrubs it", async () => {
+    // Uses "[image not kept]" placeholder and disambiguates colliding keys when unavailable.
     const unavailable: ToolResultImage = {
       type: "image",
       unavailable: "The image could not be kept.",
     };
-    const replaced = await replace(
+    const unavailableText = await replace(
       { upload: () => Effect.succeed(unavailable) },
       buildToolResult([buildImageBlock(PNG), { type: "text", text: `copy: ${PNG}` }]),
     );
-
-    expect(readContent(replaced)).toEqual([
+    expect(readContent(unavailableText), "unavailable text placeholder").toEqual([
       unavailable,
       { type: "text", text: "copy: [image not kept]" },
     ]);
-  });
 
-  it("tells an image from a PDF by its first bytes when a resource declares no media type", async () => {
-    const uploader = createRecordingUploader();
-    const pdf = { type: "resource", resource: { uri: "file:///a.pdf", blob: "JVBERi0xLjcK" } };
-    const replaced = await replace(
-      uploader,
-      buildToolResult([{ type: "resource", resource: { uri: "file:///a.png", blob: PNG } }, pdf]),
-    );
-
-    expect(readContent(replaced)).toEqual([buildStored(PNG), pdf]);
-    expect(uploader.uploads).toEqual([PNG]);
-  });
-
-  it("keeps searching a record after an image in one of its fields", async () => {
-    const uploader = createRecordingUploader();
-    const replaced = await replace(
-      uploader,
-      buildToolResult([buildImageBlock(PNG)], {
-        type: "image",
-        file: {
-          base64: PNG,
-          type: "image/png",
-          thumbnail: { image_data: OTHER, media_type: "image/png" },
-        },
+    const collidingKeys = await replace(
+      { upload: () => Effect.succeed({ type: "image", unavailable: "Not kept." }) },
+      buildToolResult([buildImageBlock(PNG), buildImageBlock(OTHER)], {
+        [PNG]: { caption: "first" },
+        [OTHER]: { caption: "second" },
       }),
     );
-
-    expect(replaced).toMatchObject({
+    expect(collidingKeys, "colliding unavailable keys").toMatchObject({
       tool_use_result: {
-        file: { base64: buildStored(PNG), thumbnail: { image_data: buildStored(OTHER) } },
+        "[image not kept]": { caption: "first" },
+        "[image not kept] (2)": { caption: "second" },
       },
     });
-    expect(JSON.stringify(replaced)).not.toContain(OTHER);
   });
 
-  it("replaces image blocks in a structured output that is an array of blocks", async () => {
-    const uploader = createRecordingUploader();
-    const replaced = await replace(
-      uploader,
-      buildToolResult(
-        [buildImageBlock(PNG), buildImageBlock(OTHER)],
-        [buildImageBlock(OTHER), buildImageBlock(PNG)],
-      ),
-    );
-
-    expect(replaced).toMatchObject({ tool_use_result: [buildStored(OTHER), buildStored(PNG)] });
-    expect(JSON.stringify(replaced)).not.toContain(PNG);
-  });
-
-  it("keeps no image larger than the controller stores, and does not upload it", async () => {
-    const uploader = createRecordingUploader();
+  it("enforces MAX_ATTACHMENT_BYTES boundary and preserves uploader unavailable outcomes without leaking bytes", async () => {
+    const uOver = createRecordingUploader();
     const large = Buffer.alloc(MAX_ATTACHMENT_BYTES + 1).toString("base64");
-    const replaced = await replace(uploader, buildToolResult([buildImageBlock(large)]));
-
-    expect(readContent(replaced)).toEqual([
+    const over = await replace(uOver, buildToolResult([buildImageBlock(large)]));
+    expect(readContent(over), "over MAX_ATTACHMENT_BYTES").toEqual([
       { type: "image", unavailable: expect.stringContaining("larger than 10 MB") as string },
     ]);
-    expect(uploader.uploads).toEqual([]);
-  });
+    expect(uOver.uploads).toEqual([]);
 
-  it("uploads an image of exactly the largest size the controller stores", async () => {
-    const uploader = createRecordingUploader();
+    const uExact = createRecordingUploader();
     const largest = Buffer.alloc(MAX_ATTACHMENT_BYTES).toString("base64");
-    await replace(uploader, buildToolResult([buildImageBlock(largest)]));
+    await replace(uExact, buildToolResult([buildImageBlock(largest)]));
+    expect(uExact.uploads, "at MAX_ATTACHMENT_BYTES").toHaveLength(1);
 
-    expect(uploader.uploads).toHaveLength(1);
-  });
-
-  it("keeps what the uploader returns for an image it could not keep, and none of the bytes", async () => {
     const unavailable: ToolResultImage = {
       type: "image",
       unavailable: "The image could not be kept: the controller could not be reached",
     };
-    const replaced = await replace(
+    const failed = await replace(
       { upload: () => Effect.succeed(unavailable) },
       buildToolResult([buildImageBlock(PNG)], {
         type: "image",
         file: { base64: PNG, type: "image/png" },
       }),
     );
-
-    expect(readContent(replaced)).toEqual([unavailable]);
-    expect(JSON.stringify(replaced)).not.toContain(PNG);
+    expect(readContent(failed), "uploader unavailable outcome").toEqual([unavailable]);
+    expect(JSON.stringify(failed)).not.toContain(PNG);
   });
 
-  it("starts no more uploads once the session stops, and keeps none of the bytes", async () => {
-    const stopping = new AbortController();
-    const started: Array<string> = [];
-    const uploader: AttachmentUploader = {
-      upload: (_sessionId, bytes) =>
-        Effect.sync(() => {
-          started.push(Buffer.from(bytes).toString("base64"));
-          // The session stops while the first uploads are in progress.
-          stopping.abort();
-          return buildStored(PNG);
-        }),
+  it("caps concurrent uploads at four and stops starting uploads on abort without leaking bytes", async () => {
+    let inFlight = 0;
+    let mostInFlight = 0;
+    const gate = Deferred.makeUnsafe<void>();
+    const cappedUploader: AttachmentUploader = {
+      upload: () =>
+        Effect.acquireUseRelease(
+          Effect.sync(() => {
+            inFlight += 1;
+            mostInFlight = Math.max(mostInFlight, inFlight);
+            if (inFlight === 4) {
+              Deferred.doneUnsafe(gate, Exit.void);
+            }
+          }),
+          () => Effect.as(Deferred.await(gate), buildStored(PNG)),
+          () => Effect.sync(() => (inFlight -= 1)),
+        ),
     };
     const images = Array.from({ length: 10 }, (_, i) =>
       Buffer.concat([PNG_BYTES, Buffer.from([i])]).toString("base64"),
     );
-    const replaced = await replace(
-      uploader,
+    await replace(cappedUploader, buildToolResult(images.map(buildImageBlock)));
+    expect(mostInFlight, "concurrency cap").toBe(4);
+
+    const stopping = new AbortController();
+    const started: Array<string> = [];
+    const abortUploader: AttachmentUploader = {
+      upload: (_sessionId, bytes) =>
+        Effect.sync(() => {
+          started.push(Buffer.from(bytes).toString("base64"));
+          stopping.abort();
+          return buildStored(PNG);
+        }),
+    };
+    const aborted = await replace(
+      abortUploader,
       buildToolResult(images.map(buildImageBlock)),
       stopping.signal,
     );
-
-    expect(started.length).toBeLessThanOrEqual(4);
-    expect(readContent(replaced)).toContainEqual({
+    expect(started.length, "uploads started before abort").toBeLessThanOrEqual(4);
+    expect(readContent(aborted), "aborted placeholder").toContainEqual({
       type: "image",
       unavailable: "The session stopped before the image was kept.",
     });
-    for (const data of images) expect(JSON.stringify(replaced)).not.toContain(data);
-  });
-
-  it("returns a message with no image in a tool result as the same object, without uploading", async () => {
-    const uploader = createRecordingUploader();
-    const messages: ReadonlyArray<SDKMessage> = [
-      buildToolResult([{ type: "text", text: "no image here" }]),
-      {
-        type: "user",
-        message: { role: "user", content: "a plain prompt" },
-        parent_tool_use_id: null,
-        session_id: "native",
-      },
-      {
-        type: "assistant",
-        message: { role: "assistant", content: [buildImageBlock(PNG)] },
-        parent_tool_use_id: null,
-        session_id: "native",
-      } as unknown as SDKMessage,
-    ];
-
-    for (const sdk of messages) expect(await replace(uploader, sdk)).toBe(sdk);
-    expect(uploader.uploads).toEqual([]);
+    for (const data of images) expect(JSON.stringify(aborted)).not.toContain(data);
   });
 });

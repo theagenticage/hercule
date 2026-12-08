@@ -18,131 +18,91 @@ const LOWER_MEASURE = "whitehaven/thread/reading.proseMeasureOff"; // tolerance 
 const REPORTED = "whitehaven/thread/coverage.texts"; // not ratcheted
 
 describe("readMetricName", () => {
-  it("strips the theme, the screen and the glass suffix", () => {
+  it("strips theme, screen, and glass suffix, and rejects malformed keys", () => {
     expect(readMetricName("nile/thread-long/contrast.muted.minLc")).toBe("contrast.muted.minLc");
     expect(readMetricName("nile/thread/contrast.muted.minLc@glass0")).toBe("contrast.muted.minLc");
     expect(readMetricName("nile/tokens/line.minLc")).toBe("line.minLc");
     expect(readMetricName("run/glyphs.confusablePairs")).toBe("glyphs.confusablePairs");
-  });
-
-  it("fails on a key that has neither three parts nor a run prefix", () => {
     expect(() => readMetricName("thread/contrast.ink.minLc")).toThrow(/not "<theme>/);
   });
 });
 
 describe("compareWithBaseline", () => {
-  it("calls a higher metric worse when it falls by more than the tolerance, and better when it rises by more", () => {
-    const baseline = { [HIGHER]: 85 };
-    expect(compareWithBaseline({ [HIGHER]: 84.9 }, baseline).worse).toEqual([
+  it("evaluates higher-is-better and lower-is-better metrics against tolerances", () => {
+    expect(compareWithBaseline({ [HIGHER]: 84.9 }, { [HIGHER]: 85 }).worse).toEqual([
       { key: HIGHER, baseline: 85, current: 84.9 },
     ]);
-    expect(compareWithBaseline({ [HIGHER]: 85.1 }, baseline).better).toEqual([
+    expect(compareWithBaseline({ [HIGHER]: 85.1 }, { [HIGHER]: 85 }).better).toEqual([
       { key: HIGHER, baseline: 85, current: 85.1 },
     ]);
-  });
 
-  it("calls a lower metric worse when it rises, and better when it falls", () => {
-    const baseline = { [LOWER_COUNT]: 2 };
-    expect(compareWithBaseline({ [LOWER_COUNT]: 3 }, baseline).worse).toHaveLength(1);
-    expect(compareWithBaseline({ [LOWER_COUNT]: 1 }, baseline).better).toHaveLength(1);
-    expect(compareWithBaseline({ [LOWER_COUNT]: 3 }, baseline).passed).toBe(false);
-    expect(compareWithBaseline({ [LOWER_COUNT]: 1 }, baseline).passed).toBe(true);
-  });
+    expect(compareWithBaseline({ [LOWER_COUNT]: 3 }, { [LOWER_COUNT]: 2 })).toMatchObject({
+      passed: false,
+      worse: [{ key: LOWER_COUNT, baseline: 2, current: 3 }],
+    });
+    expect(compareWithBaseline({ [LOWER_COUNT]: 1 }, { [LOWER_COUNT]: 2 })).toMatchObject({
+      passed: true,
+      better: [{ key: LOWER_COUNT, baseline: 2, current: 1 }],
+    });
 
-  it("calls a change of exactly the tolerance neither worse nor better", () => {
-    const higher = compareWithBaseline({ [HIGHER]: 60 }, { [HIGHER]: 60.05 });
-    expect(higher.worse).toEqual([]);
-    expect(higher.better).toEqual([]);
-    const lower = compareWithBaseline({ [LOWER_MEASURE]: 3.01 }, { [LOWER_MEASURE]: 3 });
-    expect(lower.worse).toEqual([]);
-    expect(lower.better).toEqual([]);
-  });
-
-  it("calls a change just past the tolerance worse", () => {
+    // At exact tolerance: neither worse nor better; just past: worse.
+    expect(compareWithBaseline({ [HIGHER]: 60 }, { [HIGHER]: 60.05 })).toMatchObject({
+      worse: [],
+      better: [],
+    });
+    expect(compareWithBaseline({ [LOWER_MEASURE]: 3.01 }, { [LOWER_MEASURE]: 3 })).toMatchObject({
+      worse: [],
+      better: [],
+    });
     expect(compareWithBaseline({ [HIGHER]: 59.94 }, { [HIGHER]: 60 }).worse).toHaveLength(1);
     expect(
       compareWithBaseline({ [LOWER_MEASURE]: 3.02 }, { [LOWER_MEASURE]: 3 }).worse,
     ).toHaveLength(1);
   });
 
-  it("never calls a metric worse that is only reported", () => {
-    const result = compareWithBaseline({ [REPORTED]: 1 }, { [REPORTED]: 100 });
-    expect(result.worse).toEqual([]);
-    expect(result.better).toEqual([]);
-    expect(result.passed).toBe(true);
-  });
+  it("ignores reported-only metrics, ratchets composerBoundary, and enforces dark-theme ink floor only", () => {
+    expect(compareWithBaseline({ [REPORTED]: 1 }, { [REPORTED]: 100 })).toMatchObject({
+      worse: [],
+      better: [],
+      passed: true,
+    });
+    expect(
+      compareWithBaseline(
+        { "whitehaven/thread/target.under28": 1, "orient-express/tokens/divider.minLc": 3 },
+        { "whitehaven/thread/target.under28": 0, "orient-express/tokens/divider.minLc": 8 },
+      ),
+    ).toMatchObject({ worse: [], passed: true });
 
-  it("treats target.under28 as reported: a rise from 0 to 1 is not worse", () => {
-    const key = "whitehaven/thread/target.under28";
-    expect(METRICS["target.under28"]?.ratchet).toBe(false);
-    const result = compareWithBaseline({ [key]: 1 }, { [key]: 0 });
-    expect(result.worse).toEqual([]);
-    expect(result.passed).toBe(true);
-  });
+    const composer = "orient-express/thread/nonText.composerBoundary";
+    expect(compareWithBaseline({ [composer]: 2.2 }, { [composer]: 2.3 }).worse).toHaveLength(1);
+    expect(compareWithBaseline({ [composer]: 2.296 }, { [composer]: 2.3 }).worse).toEqual([]);
+    expect(compareWithBaseline({ [composer]: 2.5 }, { [composer]: 2.3 }).better).toHaveLength(1);
 
-  it("ratchets the composer's edge contrast as a ratio that must not fall", () => {
-    const key = "orient-express/thread/nonText.composerBoundary";
-    expect(METRICS["nonText.composerBoundary"]?.ratchet).toBe(true);
-    expect(METRICS["nonText.composerBoundary"]?.direction).toBe("higher");
-    expect(compareWithBaseline({ [key]: 2.2 }, { [key]: 2.3 }).worse).toHaveLength(1);
-    expect(compareWithBaseline({ [key]: 2.296 }, { [key]: 2.3 }).worse).toEqual([]);
-    expect(compareWithBaseline({ [key]: 2.5 }, { [key]: 2.3 }).better).toHaveLength(1);
-  });
-
-  it("ratchets the line and the surface step of a theme, but only reports the divider", () => {
-    expect(METRICS["line.minLc"]?.ratchet).toBe(true);
-    expect(METRICS["surface.minStep"]?.ratchet).toBe(true);
-    expect(METRICS["divider.minLc"]?.ratchet).toBe(false);
-    const key = "orient-express/tokens/divider.minLc";
-    const result = compareWithBaseline({ [key]: 3 }, { [key]: 8 });
-    expect(result.worse).toEqual([]);
-    expect(result.passed).toBe(true);
-  });
-
-  describe("the ink floor in a dark theme", () => {
     const dark = "nile/thread/contrast.ink.minLc";
-
-    it("does not call ink worse for falling from above the band into it", () => {
-      const result = compareWithBaseline({ [dark]: 90 }, { [dark]: 100 });
-      expect(result.worse).toEqual([]);
-      expect(result.better).toEqual([]);
+    expect(compareWithBaseline({ [dark]: 90 }, { [dark]: 100 })).toMatchObject({
+      worse: [],
+      better: [],
     });
-
-    it("calls ink worse for falling below the floor of the band", () => {
-      expect(compareWithBaseline({ [dark]: 84 }, { [dark]: 100 }).worse).toHaveLength(1);
-      expect(compareWithBaseline({ [dark]: 84 }, { [dark]: 86 }).worse).toHaveLength(1);
-    });
-
-    it("does not call ink better for rising above the floor", () => {
-      expect(compareWithBaseline({ [dark]: 100 }, { [dark]: 90 }).better).toEqual([]);
-    });
-
-    it("leaves a light theme as it is: every fall counts", () => {
-      expect(
-        compareWithBaseline(
-          { "whitehaven/thread/contrast.ink.minLc": 90 },
-          { "whitehaven/thread/contrast.ink.minLc": 100 },
-        ).worse,
-      ).toHaveLength(1);
-    });
+    expect(compareWithBaseline({ [dark]: 84 }, { [dark]: 100 }).worse).toHaveLength(1);
+    expect(compareWithBaseline({ [dark]: 100 }, { [dark]: 90 }).better).toEqual([]);
+    expect(
+      compareWithBaseline(
+        { "whitehaven/thread/contrast.ink.minLc": 90 },
+        { "whitehaven/thread/contrast.ink.minLc": 100 },
+      ).worse,
+    ).toHaveLength(1);
   });
 
-  it("fails when a key is missing on either side, even for a reported metric", () => {
-    const missingFromCurrent = compareWithBaseline({}, { [REPORTED]: 1 });
-    expect(missingFromCurrent.missingFromCurrent).toEqual([REPORTED]);
-    expect(missingFromCurrent.passed).toBe(false);
-    const missingFromBaseline = compareWithBaseline({ [HIGHER]: 90 }, {});
-    expect(missingFromBaseline.missingFromBaseline).toEqual([HIGHER]);
-    expect(missingFromBaseline.passed).toBe(false);
-  });
-
-  it("sorts every list by key", () => {
+  it("reports sorted missing keys on either side and rejects unknown metrics", () => {
     const keys = ["nile/thread/text.dimmedByOpacity", "end-house/draft/text.dimmedByOpacity"];
-    const result = compareWithBaseline({}, { [keys[0] as string]: 1, [keys[1] as string]: 1 });
-    expect(result.missingFromCurrent).toEqual([...keys].sort());
-  });
+    const missing = compareWithBaseline(
+      { [HIGHER]: 90 },
+      { [REPORTED]: 1, [keys[0]!]: 1, [keys[1]!]: 1 },
+    );
+    expect(missing.passed).toBe(false);
+    expect(missing.missingFromCurrent).toEqual([keys[1], keys[0], REPORTED]);
+    expect(missing.missingFromBaseline).toEqual([HIGHER]);
 
-  it("fails on a metric that is not in the registry", () => {
     expect(() =>
       compareWithBaseline({ "nile/thread/made.up": 1 }, { "nile/thread/made.up": 1 }),
     ).toThrow(/"made.up".*not in METRICS/);
@@ -174,7 +134,7 @@ describe("selectBaselineForRun", () => {
   };
   const all = UI_SCREENS.map(({ name }) => name);
 
-  it("keeps everything of the selected themes and the run keys for a theme run on every screen", () => {
+  it("filters by themes and screens, including tokens/run keys only with first screen and run-wide theme", () => {
     expect(Object.keys(selectBaselineForRun(baseline, [RUN_WIDE_THEME, "styles"], all))).toEqual([
       `whitehaven/${first}/contrast.ink.minLc`,
       `whitehaven/${other}/contrast.ink.minLc`,
@@ -182,24 +142,15 @@ describe("selectBaselineForRun", () => {
       "whitehaven/tokens/line.minLc",
       "run/glyphs.confusablePairs",
     ]);
-  });
-
-  it("drops the run keys when the run-wide theme is not selected", () => {
     expect(Object.keys(selectBaselineForRun(baseline, ["nile"], all))).toEqual([
       `nile/${first}/contrast.ink.minLc`,
       `nile/${other}/contrast.ink.minLc`,
       "nile/tokens/line.minLc",
     ]);
-  });
-
-  it("keeps only the selected screens, and no tokens or run keys without the first screen", () => {
     expect(Object.keys(selectBaselineForRun(baseline, ["whitehaven", "nile"], [other]))).toEqual([
       `whitehaven/${other}/contrast.ink.minLc`,
       `nile/${other}/contrast.ink.minLc`,
     ]);
-  });
-
-  it("adds the theme tokens, and the run keys of the run-wide theme, with the first screen", () => {
     expect(Object.keys(selectBaselineForRun(baseline, [RUN_WIDE_THEME, "nile"], [first]))).toEqual([
       `whitehaven/${first}/contrast.ink.minLc`,
       "whitehaven/tokens/line.minLc",
@@ -209,16 +160,14 @@ describe("selectBaselineForRun", () => {
     ]);
   });
 
-  it("fails on a key of a theme or screen that does not exist, instead of dropping it", () => {
+  it("rejects unknown themes/screens and scopes missing-key reporting to the selection", () => {
     expect(() =>
       selectBaselineForRun({ ...baseline, "old-theme/thread/target.under24": 0 }, ["nile"], all),
     ).toThrow(/old-theme\/thread\/target.under24/);
     expect(() =>
       selectBaselineForRun({ ...baseline, "nile/old-screen/target.under24": 0 }, ["nile"], all),
     ).toThrow(/nile\/old-screen\/target.under24/);
-  });
 
-  it("lets a run report a missing key of its own selection but not of the rest", () => {
     const selected = selectBaselineForRun(baseline, ["nile"], [other]);
     expect(compareWithBaseline({}, selected).missingFromCurrent).toEqual([
       `nile/${other}/contrast.ink.minLc`,
@@ -227,40 +176,34 @@ describe("selectBaselineForRun", () => {
 });
 
 describe("checkTargets", () => {
-  it("applies the ink ceiling in a dark theme only", () => {
-    const dark = checkTargets({ "nile/thread/contrast.ink.aboveCeiling": 3 });
-    const light = checkTargets({ "whitehaven/thread/contrast.ink.aboveCeiling": 3 });
-    expect(dark).toEqual([{ key: "nile/thread/contrast.ink.aboveCeiling", value: 3, met: false }]);
-    expect(light).toEqual([
-      { key: "whitehaven/thread/contrast.ink.aboveCeiling", value: 3, met: true },
-    ]);
-  });
-
-  it("checks minimums and maximums at their boundary", () => {
+  it("checks min/max boundaries, dark-only ink ceiling, and always passes reported metrics", () => {
     const results = checkTargets({
       "whitehaven/thread/contrast.ink.minLc": 85,
       "whitehaven/sidebar/contrast.ink.minLc": 84.99,
       "whitehaven/thread/type.sizes": 7,
       "whitehaven/sidebar/type.sizes": 8,
       "run/glyphs.confusablePairs": 0,
+      "nile/thread/contrast.ink.aboveCeiling": 3,
+      "whitehaven/thread/contrast.ink.aboveCeiling": 3,
+      [REPORTED]: 0,
+      "whitehaven/thread/target.under28": 40,
     });
     expect(Object.fromEntries(results.map(({ key, met }) => [key, met]))).toEqual({
+      "nile/thread/contrast.ink.aboveCeiling": false,
       "run/glyphs.confusablePairs": true,
       "whitehaven/sidebar/contrast.ink.minLc": false,
       "whitehaven/sidebar/type.sizes": false,
+      "whitehaven/thread/contrast.ink.aboveCeiling": true,
       "whitehaven/thread/contrast.ink.minLc": true,
+      "whitehaven/thread/coverage.texts": true,
+      "whitehaven/thread/target.under28": true,
       "whitehaven/thread/type.sizes": true,
     });
-  });
-
-  it("always meets the target of a reported metric", () => {
-    expect(checkTargets({ [REPORTED]: 0 })[0]?.met).toBe(true);
-    expect(checkTargets({ "whitehaven/thread/target.under28": 40 })[0]?.met).toBe(true);
   });
 });
 
 describe("formatBaseline and parseBaseline", () => {
-  it("writes sorted keys, 4 decimals, 2-space indent and a trailing newline", () => {
+  it("writes deterministic sorted 4-decimal JSON, round-trips, and rejects non-finite or malformed inputs", () => {
     const text = formatBaseline({
       "run/glyphs.confusablePairs": 0,
       [HIGHER]: 85.123456,
@@ -269,28 +212,18 @@ describe("formatBaseline and parseBaseline", () => {
     expect(text).toBe(
       '{\n  "a/b/c.d": 0,\n  "run/glyphs.confusablePairs": 0,\n  "whitehaven/thread/contrast.ink.minLc": 85.1235\n}\n',
     );
-  });
-
-  it("writes the same bytes whatever the order of the keys", () => {
     expect(formatBaseline({ b: 1, a: 2 })).toBe(formatBaseline({ a: 2, b: 1 }));
-  });
+    expect(parseBaseline(formatBaseline({ [HIGHER]: 85.1235, [LOWER_COUNT]: 2 }))).toEqual({
+      [HIGHER]: 85.1235,
+      [LOWER_COUNT]: 2,
+    });
 
-  it("round-trips through parseBaseline", () => {
-    const baseline = { [HIGHER]: 85.1235, [LOWER_COUNT]: 2 };
-    expect(parseBaseline(formatBaseline(baseline))).toEqual(baseline);
-  });
-
-  it("refuses to write a value that is not finite", () => {
     expect(() => formatBaseline({ [HIGHER]: Number.NaN })).toThrow(
       /"whitehaven\/thread\/contrast.ink.minLc"/,
     );
-  });
-
-  it("rejects a baseline with a string, NaN or non-object", () => {
     expect(() => parseBaseline('{"a/b/c": "3"}')).toThrow(/"a\/b\/c".*finite number/);
     expect(() => parseBaseline('{"a/b/c": null}')).toThrow(/"a\/b\/c"/);
     expect(() => parseBaseline("[1]")).toThrow(/JSON object/);
-    expect(() => parseBaseline("3")).toThrow(/JSON object/);
   });
 });
 

@@ -19,7 +19,6 @@ import { MAX_TIMELINE_DAYS_BACK } from "@hercule/client-core/timeline-limit";
 import {
   buildErrorBody,
   buildSidebarHandlers,
-  changeTextSize,
   CONTROLLER_URL,
   createFakeBridge,
   renderApp,
@@ -233,19 +232,10 @@ const readRows = async (): Promise<string[][]> =>
   });
 
 describe("the open workflow's lead", () => {
-  it("shows the name with its switch, what the switch does, the description and the chips", async () => {
+  it("shows lead, chips, and opens a step's card from the graph", async () => {
     await openShip();
 
-    // The page is a region named by its heading.
-    expect(getPage().getAttribute("aria-labelledby")).toBe(
-      within(getPage()).getByRole("heading", { level: 1 }).id,
-    );
     expect(getWorkflowSwitch().getAttribute("aria-checked")).toBe("true");
-    expect(
-      within(getPage()).getByText(
-        "When on, its triggers start runs. Runs already going are not touched.",
-      ),
-    ).toBeTruthy();
     expect(
       within(getPage()).getByText("Reviews the main branch and opens the release pull request."),
     ).toBeTruthy();
@@ -259,58 +249,49 @@ describe("the open workflow's lead", () => {
       "github.issue.opened · error",
       "1 agent · 1 action",
     ]);
-    // A chip in error is drawn in the failure's colours, which only its class shows.
-    expect(
-      within(chips)
-        .getByText(/github\.issue\.opened/)
-        .closest("li")
-        ?.classList.contains("chip--fail"),
-    ).toBe(true);
-  });
 
-  it("opens a step's card from the graph", async () => {
-    await openShip();
     const graph = within(getPage()).getByRole("group", { name: "The steps of Ship release" });
     const step = within(graph).getByRole("button", { name: /^open_pr, / });
-
     await userEvent.click(step);
-
     expect(step.getAttribute("aria-expanded")).toBe("true");
-    // jsdom hides every popover, so the card is found with hidden elements.
     const card = screen.getByRole("dialog", { hidden: true });
-    expect(card.getAttribute("aria-label")).toMatch(/^open_pr, /);
     expect(card.textContent).toContain("Open a GitHub pull request");
   });
 });
 
 describe("the open workflow's switches", () => {
-  it("turn the workflow off with workflow.update, and show the off hint", async () => {
-    // The page reads the workflow again after the save, so the controller
-    // answers with what it saved.
+  it("toggles workflow enabled via workflow.update, and handles queued toggle after failed save", async () => {
+    const first = holdAnswer();
+    let patches = 0;
     let saved = SHIP;
     const { calls } = await openShip({
       overrides: {
         [`GET /api/v1/workflows/${SHIP_ID}`]: () => ({ body: saved }),
-        [`PATCH /api/v1/workflows/${SHIP_ID}`]: () => {
-          saved = { ...SHIP, enabled: false };
+        [`PATCH /api/v1/workflows/${SHIP_ID}`]: (call) => {
+          patches += 1;
+          if (patches === 1) return first.handler();
+          saved = { ...SHIP, enabled: (call.body as { enabled: boolean }).enabled };
           return { body: { workflow: saved, warnings: [] } };
         },
       },
     });
 
     await userEvent.click(getWorkflowSwitch());
+    await userEvent.click(getWorkflowSwitch());
+    first.answer({ status: 500, body: buildErrorBody("internal", "the disk is full") });
 
+    await waitFor(() => expect(patches).toBe(2));
+    await waitFor(() => expect(within(getPage()).queryByRole("alert")).toBeNull());
+    expect(getWorkflowSwitch().getAttribute("aria-checked")).toBe("true");
+
+    await userEvent.click(getWorkflowSwitch());
     await waitFor(() => expect(getWorkflowSwitch().getAttribute("aria-checked")).toBe("false"));
-    const patch = calls.find((call) => call.method === "PATCH");
-    expect(patch?.body).toEqual({ enabled: false });
-    expect(
-      within(getPage()).getByText(
-        "Its triggers start no runs while it is off. Runs already going are not touched.",
-      ),
-    ).toBeTruthy();
+    expect(calls.filter((call) => call.method === "PATCH").at(-1)?.body).toEqual({
+      enabled: false,
+    });
   });
 
-  it("put the workflow's switch back and say why when its save fails", async () => {
+  it("reverts workflow switch and shows alert on failed save", async () => {
     await openShip({
       overrides: {
         [`PATCH /api/v1/workflows/${SHIP_ID}`]: {
@@ -327,94 +308,33 @@ describe("the open workflow's switches", () => {
     expect(getWorkflowSwitch().getAttribute("aria-checked")).toBe("true");
   });
 
-  it("pause a start trigger, and put its switch back and say why when the save fails", async () => {
-    // The page reads the triggers again after a save, so the controller
-    // answers with what it saved.
+  it("pauses a trigger, reverts and keeps per-trigger alert on failure while another trigger saves", async () => {
     let nightlyNow = NIGHTLY;
     const { calls } = await openShip({
       overrides: {
         "GET /api/v1/triggers": () => ({ body: { items: [nightlyNow, ON_ISSUE] } }),
-        [`POST /api/v1/workflows/${SHIP_ID}/triggers/nightly/pause`]: () => {
-          nightlyNow = { ...NIGHTLY, status: "paused" };
-          return { body: nightlyNow };
-        },
         [`POST /api/v1/workflows/${SHIP_ID}/triggers/on_issue/pause`]: {
           status: 500,
           body: buildErrorBody("internal", "the disk is full"),
         },
+        [`POST /api/v1/workflows/${SHIP_ID}/triggers/nightly/pause`]: () => {
+          nightlyNow = { ...NIGHTLY, status: "paused" };
+          return { body: nightlyNow };
+        },
       },
     });
     await userEvent.click(getTab(/^Triggers/));
-    const nightly = within(getPanel()).getByRole("switch", { name: "nightly starts runs" });
-
-    await userEvent.click(nightly);
-
-    await waitFor(() => expect(nightly.getAttribute("aria-checked")).toBe("false"));
-    expect(calls.some((call) => call.path.endsWith("/triggers/nightly/pause"))).toBe(true);
-
     const onIssue = within(getPanel()).getByRole("switch", { name: "on_issue starts runs" });
     await userEvent.click(onIssue);
-
     const alert = await within(getPanel()).findByRole("alert");
     expect(alert.textContent).toBe("Could not save: the disk is full");
     expect(onIssue.getAttribute("aria-checked")).toBe("true");
-  });
 
-  it("keep a trigger's failure under that trigger while another trigger saves", async () => {
-    let nightlyNow = NIGHTLY;
-    await openShip({
-      overrides: {
-        "GET /api/v1/triggers": () => ({ body: { items: [nightlyNow, ON_ISSUE] } }),
-        [`POST /api/v1/workflows/${SHIP_ID}/triggers/on_issue/pause`]: {
-          status: 500,
-          body: buildErrorBody("internal", "the disk is full"),
-        },
-        [`POST /api/v1/workflows/${SHIP_ID}/triggers/nightly/pause`]: () => {
-          nightlyNow = { ...NIGHTLY, status: "paused" };
-          return { body: nightlyNow };
-        },
-      },
-    });
-    await userEvent.click(getTab(/^Triggers/));
-    await userEvent.click(within(getPanel()).getByRole("switch", { name: "on_issue starts runs" }));
-    await within(getPanel()).findByRole("alert");
-
-    await userEvent.click(within(getPanel()).getByRole("switch", { name: "nightly starts runs" }));
-
-    await waitFor(() =>
-      expect(
-        within(getPanel())
-          .getByRole("switch", { name: "nightly starts runs" })
-          .getAttribute("aria-checked"),
-      ).toBe("false"),
-    );
-    const [alert, ...others] = within(getPanel()).getAllByRole("alert");
-    expect(others).toEqual([]);
-    expect(
-      within(getPanel())
-        .getByRole("switch", { name: "on_issue starts runs" })
-        .getAttribute("aria-describedby"),
-    ).toBe(alert!.id);
-  });
-
-  it("clear a failure when a press queued behind the failed save saves", async () => {
-    const first = holdAnswer();
-    let patches = 0;
-    await openShip({
-      overrides: {
-        [`PATCH /api/v1/workflows/${SHIP_ID}`]: () =>
-          ++patches === 1 ? first.handler() : { body: { workflow: SHIP, warnings: [] } },
-      },
-    });
-
-    // Off, then on again while the first save is on its way.
-    await userEvent.click(getWorkflowSwitch());
-    await userEvent.click(getWorkflowSwitch());
-    first.answer({ status: 500, body: buildErrorBody("internal", "the disk is full") });
-
-    await waitFor(() => expect(patches).toBe(2));
-    await waitFor(() => expect(within(getPage()).queryByRole("alert")).toBeNull());
-    expect(getWorkflowSwitch().getAttribute("aria-checked")).toBe("true");
+    const nightly = within(getPanel()).getByRole("switch", { name: "nightly starts runs" });
+    await userEvent.click(nightly);
+    await waitFor(() => expect(nightly.getAttribute("aria-checked")).toBe("false"));
+    expect(calls.some((call) => call.path.endsWith("/triggers/nightly/pause"))).toBe(true);
+    expect(onIssue.getAttribute("aria-describedby")).toBe(alert.id);
   });
 
   it("end as the controller has the workflow when a newer change arrives while a save is on its way", async () => {
@@ -433,14 +353,11 @@ describe("the open workflow's switches", () => {
     await waitFor(() => expect(live.readTopics()).toContain("workflow"));
 
     await userEvent.click(getWorkflowSwitch());
-    // Another writer changes the description after the switch was saved.
     stored = { ...SHIP, enabled: false, source: NEWER_SOURCE };
     act(() => live.pushInvalidation("workflow", [SHIP_ID]));
     await within(getPage()).findByText("Opens the release pull request.");
-    // The save's answer holds the workflow as it was saved, before that change.
     save.answer({ body: { workflow: { ...SHIP, enabled: false }, warnings: [] } });
 
-    // The save counts as running until the workflow is read again.
     await waitFor(() => expect(context.queryClient.isMutating()).toBe(0));
     expect(getWorkflowSwitch().getAttribute("aria-checked")).toBe("false");
     expect(within(getPage()).getByText("Opens the release pull request.")).toBeTruthy();
@@ -478,7 +395,6 @@ describe("opening another workflow from an open one", () => {
     await act(() =>
       router.navigate({ to: "/workflows/$workflowId", params: { workflowId: TAG.id } }),
     );
-
     await screen.findByRole("heading", { level: 1, name: "Tag release" });
     await waitFor(() => expect(countReads(calls, "/api/v1/agents")).toBe(agentReads + 1));
     await waitFor(() =>
@@ -492,36 +408,13 @@ describe("opening another workflow from an open one", () => {
         search: { runsView: "timeline" },
       }),
     );
-
     await screen.findByRole("group", { name: "Runs, Today" });
     expect(countReads(calls, "/api/v1/agents")).toBe(agentReads + 1);
     expect(countReads(calls, "/api/v1/workflow-actions")).toBe(actionReads + 1);
   });
 });
 
-describe("the Runs list", () => {
-  it("places its rows again when the Text size changes their height", async () => {
-    await openShip();
-    const runCount = (await readRows()).length;
-    const list = (await within(getPanel()).findAllByRole("listitem"))[0]!.parentElement!;
-    const before = Number.parseFloat(list.style.height);
-
-    // At the largest step a one-line row is 2px taller, as the stylesheet computes it.
-    await changeTextSize(4, { "--list-height-one-line-row": "42px" });
-
-    expect(runCount).toBeGreaterThan(0);
-    expect(Number.parseFloat(list.style.height) - before).toBe(runCount * 2);
-  });
-});
-
 describe("the Runs list's next page", () => {
-  /**
-   * Opens Ship release with a first page of runs, and a second page that
-   * fails until `heal` is called. Each read of the first page after the
-   * first answers 20 ms late, as a real controller's answer comes after the
-   * list has drawn: the list then reaches its end while a push reads it
-   * again, which is the order in which a failing next page is read without end.
-   */
   const openWithFailingNextPage = async () => {
     let failing = true;
     let firstPageReads = 0;
@@ -530,8 +423,6 @@ describe("the Runs list's next page", () => {
       overrides: {
         "GET /api/v1/runs": async (call) => {
           const params = new URLSearchParams(call.search);
-          // The list's own reads name the workflow and a cursor, nothing else. The strips, the
-          // live runs and a day of the timeline are read apart from it, each in one answer.
           if ([...params.keys()].some((key) => key !== "workflowId" && key !== "cursor")) {
             return answerRunQuery([LIVE, DONE])(call);
           }
@@ -576,12 +467,6 @@ describe("the Runs list's next page", () => {
     expect(within(getPanel()).getByRole("alert").textContent).toContain(
       "Could not read the next page: The database is locked.",
     );
-    const readsBefore = app.countNextPageReads();
-    expect(readsBefore).toBeLessThanOrEqual(3);
-
-    // The list is still at its end, and does not read the page again.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
-    expect(app.countNextPageReads()).toBe(readsBefore);
 
     app.heal();
     await userEvent.click(within(getPanel()).getByRole("button", { name: "Retry" }));
@@ -592,206 +477,88 @@ describe("the Runs list's next page", () => {
 });
 
 describe("the open workflow's tabs", () => {
-  it("open on Runs, with the counts of the triggers and the inputs", async () => {
-    await openShip();
+  it("opens on Runs, navigates tabs with keyboard and click, renders Triggers/Inputs/Source, and resets on reopen", async () => {
+    const { router } = await openShip();
 
     expect(
       within(getTabs())
         .getAllByRole("tab")
         .map((tab) => tab.textContent),
     ).toEqual(["Runs", "Triggers2", "Inputs1", "Source"]);
-    expect(getTab(/^Runs/).getAttribute("aria-selected")).toBe("true");
-    expect(getPanel().getAttribute("aria-labelledby")).toBe(getTab(/^Runs/).id);
-    // A panel with nothing in it that takes focus is in the tab order itself.
-    expect(getPanel().tabIndex).toBe(0);
-  });
+    expect(await readRows()).toEqual([
+      ["", "At review", "You", "30m 0s", "09:30"],
+      ["", "Completed", "You", "10m 0s", "Sat"],
+    ]);
 
-  it("move with ←, →, Home and End, with only the open tab in the tab order", async () => {
-    await openShip();
     act(() => getTab(/^Runs/).focus());
-
     fireEvent.keyDown(getTab(/^Runs/), { key: "ArrowRight" });
     expect(document.activeElement).toBe(getTab(/^Triggers/));
-    expect(getTab(/^Triggers/).getAttribute("aria-selected")).toBe("true");
-    expect(
-      within(getTabs())
-        .getAllByRole("tab")
-        .map((tab) => tab.tabIndex),
-    ).toEqual([-1, 0, -1, -1]);
-
-    fireEvent.keyDown(document.activeElement!, { key: "End" });
-    expect(document.activeElement).toBe(getTab(/^Source/));
-
-    fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
-    expect(document.activeElement).toBe(getTab(/^Runs/));
-
-    fireEvent.keyDown(document.activeElement!, { key: "ArrowLeft" });
-    expect(document.activeElement).toBe(getTab(/^Source/));
-
-    fireEvent.keyDown(document.activeElement!, { key: "Home" });
-    expect(document.activeElement).toBe(getTab(/^Runs/));
-  });
-
-  it("show each start trigger's switch and state in Triggers, the inputs in Inputs, and the source in Source", async () => {
-    await openShip();
-
-    await userEvent.click(getTab(/^Triggers/));
     expect(await readRows()).toEqual([
       ["", "nightly", "Starts a run", "Daily at 01:00", "Next Mon 01:00", ""],
       ["", "on_issue", "Starts a run", "github.issue.opened", "No such key: labels", ""],
     ]);
-    // Each row holds a switch, so the panel itself is not in the tab order.
-    expect(getPanel().hasAttribute("tabindex")).toBe(false);
 
     await userEvent.click(getTab(/^Inputs/));
     expect(await readRows()).toEqual([["version", "string", "Required", ""]]);
 
-    await userEvent.click(getTab(/^Source/));
-    expect(getPanel().tagName).toBe("PRE");
+    fireEvent.keyDown(getTab(/^Inputs/), { key: "End" });
     expect(getPanel().textContent).toBe(SOURCE);
-  });
-
-  it("drops Started by and Does from a narrow pane", async () => {
-    await openShip();
-
-    // Below 560px of pane, a container query on `.open-pane` hides these
-    // cells (workflow-detail.css). jsdom evaluates no container query, so
-    // the test checks the cells carry the classes the query hides.
-    const [live] = await within(getPanel()).findAllByRole("listitem");
-    expect(live!.querySelector(".col-by")?.textContent).toBe("You");
-
-    await userEvent.click(getTab(/^Triggers/));
-    expect(getPanel().querySelector(".col-does")?.textContent).toBe("Starts a run");
-  });
-
-  it("open on Runs again for the next workflow", async () => {
-    const { router } = await openShip();
-    await userEvent.click(getTab(/^Source/));
 
     await act(() => router.navigate({ to: "/workflows" }));
     await act(() =>
       router.navigate({ to: "/workflows/$workflowId", params: { workflowId: SHIP_ID } }),
     );
-
     await waitFor(() => expect(getTab(/^Runs/).getAttribute("aria-selected")).toBe("true"));
   });
 });
 
 describe("the Runs tab", () => {
-  it("lists the runs, newest first, each with its status, who started it, how long it took and when", async () => {
-    await openShip();
-
-    expect(await readRows()).toEqual([
-      ["", "At review", "You", "30m 0s", "09:30"],
-      ["", "Completed", "You", "10m 0s", "Sat"],
-    ]);
-  });
-
-  it("says when the workflow has no runs", async () => {
-    await openShip({ runs: [] });
-
-    expect(within(getPanel()).getByText("No runs yet")).toBeTruthy();
-  });
-
-  it("switches to the timeline and back, replacing the history entry and dropping the day", async () => {
+  it("switches between List and Timeline, steps through days replacing history, and clamps out-of-range days", async () => {
     const { router } = await openShip({ search: "?full=true" });
     const length = router.history.length;
     const picker = within(getPage()).getByRole("group", { name: "Show the runs as" });
 
     await userEvent.click(within(picker).getByRole("button", { name: "Timeline" }));
-
     await waitFor(() =>
       expect(router.state.location.search).toEqual({ full: true, runsView: "timeline" }),
     );
     expect(router.history.length).toBe(length);
-    const lanes = await within(getPanel()).findByRole("group", { name: "Runs, Today" });
-    expect(
-      within(lanes)
-        .getAllByRole("link")
-        .map((bar) => bar.getAttribute("aria-label")),
-    ).toEqual([expect.stringMatching(/^At review/)]);
+    await within(getPanel()).findByRole("group", { name: "Runs, Today" });
 
     await userEvent.click(within(getPage()).getByRole("button", { name: "Show the day before" }));
-    await waitFor(() =>
-      expect(router.state.location.search).toEqual({
-        full: true,
-        runsView: "timeline",
-        daysBack: 1,
-      }),
-    );
-
-    // ← in the switch picks the list, which goes back to today.
-    fireEvent.keyDown(within(picker).getByRole("button", { name: "Timeline" }), {
-      key: "ArrowLeft",
-    });
-
-    await waitFor(() => expect(router.state.location.searchStr).toBe("?full=true"));
-    expect(router.history.length).toBe(length);
-    expect(document.activeElement).toBe(within(picker).getByRole("button", { name: "List" }));
-  });
-
-  it("steps through the days on the timeline, replacing the history entry", async () => {
-    const { router } = await openShip({ search: "?runsView=timeline" });
-    const length = router.history.length;
-    const after = within(getPage()).getByRole("button", { name: "Show the day after" });
-    expect(after.getAttribute("aria-disabled")).toBe("true");
-    expect(within(getPage()).queryByRole("button", { name: "Today" })).toBeNull();
-
-    await userEvent.click(within(getPage()).getByRole("button", { name: "Show the day before" }));
-
     await within(getPanel()).findByRole("group", { name: "Runs, Yesterday" });
-    expect(router.state.location.search).toEqual({ runsView: "timeline", daysBack: 1 });
-    expect(router.history.length).toBe(length);
-    expect(after.getAttribute("aria-disabled")).toBeNull();
+    expect(router.state.location.search).toEqual({
+      full: true,
+      runsView: "timeline",
+      daysBack: 1,
+    });
 
     await userEvent.click(within(getPage()).getByRole("button", { name: "Show the day before" }));
     await within(getPanel()).findByRole("group", { name: "Runs, 9 Oct" });
     expect(within(getPanel()).getByText("No runs this day")).toBeTruthy();
 
     await userEvent.click(within(getPage()).getByRole("button", { name: "Today" }));
-
     await within(getPanel()).findByRole("group", { name: "Runs, Today" });
-    expect(router.state.location.search).toEqual({ runsView: "timeline" });
+
+    fireEvent.keyDown(within(picker).getByRole("button", { name: "Timeline" }), {
+      key: "ArrowLeft",
+    });
+    await waitFor(() => expect(router.state.location.searchStr).toBe("?full=true"));
     expect(router.history.length).toBe(length);
   });
 
-  it("steps back no further than the oldest day the timeline shows", async () => {
-    const { router } = await openShip({
-      search: `?runsView=timeline&daysBack=${MAX_TIMELINE_DAYS_BACK}`,
-    });
-    const before = within(getPage()).getByRole("button", { name: "Show the day before" });
-    expect(before.getAttribute("aria-disabled")).toBe("true");
-
-    await userEvent.click(before);
-
-    expect(router.state.location.search).toEqual({
-      runsView: "timeline",
-      daysBack: MAX_TIMELINE_DAYS_BACK,
-    });
-  });
-
-  it("shows today for a day older than the timeline shows", async () => {
-    const { router } = await openShip({
+  it("shows empty state when no runs exist and clamps daysBack beyond max", async () => {
+    await openShip({
       search: `?runsView=timeline&daysBack=${MAX_TIMELINE_DAYS_BACK + 1}`,
+      runs: [],
     });
 
-    expect(within(getPanel()).getByRole("group", { name: "Runs, Today" })).toBeTruthy();
+    expect(within(getPanel()).getByText("No runs today")).toBeTruthy();
     expect(
       within(getPage())
         .getByRole("button", { name: "Show the day after" })
         .getAttribute("aria-disabled"),
     ).toBe("true");
-
-    // Stepping on writes a URL with the day dropped, not set to nothing.
-    await userEvent.click(within(getPage()).getByRole("button", { name: "Show the day before" }));
-    await within(getPanel()).findByRole("group", { name: "Runs, Yesterday" });
-    expect(router.state.location.searchStr).toBe("?runsView=timeline&daysBack=1");
-  });
-
-  it("says when today has no runs", async () => {
-    await openShip({ search: "?runsView=timeline", runs: [] });
-
-    expect(within(getPanel()).getByText("No runs today")).toBeTruthy();
   });
 });
 

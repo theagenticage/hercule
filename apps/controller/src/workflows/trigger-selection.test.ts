@@ -67,67 +67,61 @@ const buildCronTick = (fields: Partial<Event> = {}): Event =>
 const CRON_TRIGGER = buildTrigger({ triggerId: "nightly", eventKind: "cron.tick" });
 
 describe("admitsEvent", () => {
-  it("refuses an event of another kind", () => {
-    expect(admitsEvent(buildTrigger(), buildEvent({ kind: "github.issue.closed" }))).toBe(false);
-  });
-
-  it("admits an event of the trigger's kind through the Connection the trigger names", () => {
-    expect(admitsEvent(buildTrigger({ connectionId: CONNECTION_ID }), buildEvent())).toBe(true);
-  });
-
-  it("refuses an event through another Connection than the one the trigger names", () => {
+  it("matches event kind and Connection constraints", () => {
+    expect(
+      admitsEvent(buildTrigger(), buildEvent({ kind: "github.issue.closed" })),
+      "other kind",
+    ).toBe(false);
+    expect(
+      admitsEvent(buildTrigger({ connectionId: CONNECTION_ID }), buildEvent()),
+      "matching connection",
+    ).toBe(true);
     expect(
       admitsEvent(
         buildTrigger({ connectionId: CONNECTION_ID }),
         buildEvent({ connectionId: OTHER_CONNECTION_ID }),
       ),
+      "other connection",
     ).toBe(false);
-  });
-
-  it("refuses an event through no Connection when the trigger names one", () => {
     expect(
       admitsEvent(
         buildTrigger({ connectionId: CONNECTION_ID }),
         buildEvent({ connectionId: null }),
       ),
+      "no connection when trigger names one",
     ).toBe(false);
-  });
 
-  it("admits an event through any Connection, or none, when the trigger names no Connection or any", () => {
     for (const connectionId of [undefined, ANY_CONNECTION]) {
       const trigger = buildTrigger({ connectionId });
-      expect(admitsEvent(trigger, buildEvent())).toBe(true);
-      expect(admitsEvent(trigger, buildEvent({ connectionId: OTHER_CONNECTION_ID }))).toBe(true);
-      expect(admitsEvent(trigger, buildEvent({ connectionId: null }))).toBe(true);
+      expect(admitsEvent(trigger, buildEvent()), `connection=${String(connectionId)}`).toBe(true);
+      expect(
+        admitsEvent(trigger, buildEvent({ connectionId: OTHER_CONNECTION_ID })),
+        `other connection with ${String(connectionId)}`,
+      ).toBe(true);
+      expect(
+        admitsEvent(trigger, buildEvent({ connectionId: null })),
+        `null connection with ${String(connectionId)}`,
+      ).toBe(true);
     }
   });
 
-  it("admits a cron tick the Scheduler wrote for this trigger", () => {
-    expect(admitsEvent(CRON_TRIGGER, buildCronTick())).toBe(true);
-  });
-
-  it("refuses a cron tick that was not written by the Scheduler, even when its payload names this trigger", () => {
-    expect(admitsEvent(CRON_TRIGGER, buildCronTick({ source: "manual" }))).toBe(false);
-  });
-
-  it("refuses a cron tick for another trigger of the same workflow", () => {
+  it("admits only cron ticks written by the Scheduler for this exact workflow and trigger", () => {
     const tick = buildCronTick();
+    expect(admitsEvent(CRON_TRIGGER, tick), "matching cron tick").toBe(true);
+    expect(admitsEvent(CRON_TRIGGER, buildCronTick({ source: "manual" })), "non-cron source").toBe(
+      false,
+    );
     expect(
       admitsEvent(CRON_TRIGGER, { ...tick, payload: { ...tick.payload, triggerId: "hourly" } }),
+      "other triggerId",
     ).toBe(false);
-  });
-
-  it("refuses a cron tick for a trigger with the same id in another workflow", () => {
-    const tick = buildCronTick();
     expect(
       admitsEvent(CRON_TRIGGER, {
         ...tick,
         payload: { ...tick.payload, workflowId: OTHER_WORKFLOW_ID },
       }),
+      "other workflowId",
     ).toBe(false);
-  });
-
-  it("refuses a cron tick whose payload names no trigger", () => {
-    expect(admitsEvent(CRON_TRIGGER, buildCronTick({ payload: {} }))).toBe(false);
+    expect(admitsEvent(CRON_TRIGGER, buildCronTick({ payload: {} })), "empty payload").toBe(false);
   });
 });

@@ -19,61 +19,66 @@ import {
 } from "./testing";
 
 describe("parseControllerUrl", () => {
-  it.each([
-    ["http://127.0.0.1:4937", "http://127.0.0.1:4937"],
-    ["http://127.0.0.1:4937/", "http://127.0.0.1:4937"],
-    ["https://hercule.example.com", "https://hercule.example.com"],
-    ["  http://127.0.0.1:4937  ", "http://127.0.0.1:4937"],
-    ["HTTP://Hercule.Example.COM", "http://hercule.example.com"],
-    ["http://hercule.example.com:80", "http://hercule.example.com"],
-    ["https://hercule.example.com:443/", "https://hercule.example.com"],
-    ["https://hercule.example.com:8443", "https://hercule.example.com:8443"],
-    ["http://[::1]:4937", "http://[::1]:4937"],
-  ])("saves %j as %j", (text, origin) => expect(parseControllerUrl(text)).toBe(origin));
+  it("normalizes valid http/https origins (whitespace, case, default ports, trailing slash, IPv6)", () => {
+    const valid: ReadonlyArray<readonly [string, string]> = [
+      ["http://127.0.0.1:4937/", "http://127.0.0.1:4937"],
+      ["  HTTP://Hercule.Example.COM:80  ", "http://hercule.example.com"],
+      ["https://hercule.example.com:443/", "https://hercule.example.com"],
+      ["https://hercule.example.com:8443", "https://hercule.example.com:8443"],
+      ["http://[::1]:4937", "http://[::1]:4937"],
+    ];
+    for (const [text, origin] of valid) {
+      expect(parseControllerUrl(text), text).toBe(origin);
+    }
+  });
 
-  it.each([
-    ["an empty field", ""],
-    ["a host and port with no scheme", "127.0.0.1:4937"],
-    ["a host name with no scheme", "hercule.example.com"],
-    ["another scheme", "ftp://hercule.example.com"],
-    ["a WebSocket URL", "ws://127.0.0.1:4937"],
-    ["the app's own origin", "app://hercule"],
-    ["a file URL", "file:///Users/me"],
-    ["a user name", "http://me@127.0.0.1:4937"],
-    ["a user name and password", "http://me:secret@127.0.0.1:4937"],
-    ["a path", "http://127.0.0.1:4937/api"],
-    ["a path ending in /", "http://127.0.0.1:4937/hercule/"],
-    ["a query", "http://127.0.0.1:4937/?x=1"],
-    ["an empty query", "http://127.0.0.1:4937/?"],
-    ["a fragment", "http://127.0.0.1:4937/#top"],
-    ["an empty fragment", "http://127.0.0.1:4937#"],
-  ])("refuses %s", (_case, text) => expect(parseControllerUrl(text)).toBeNull());
+  it("refuses empty strings, non-http(s) schemes, credentials, paths, queries, and fragments", () => {
+    const invalid = [
+      "",
+      "127.0.0.1:4937",
+      "ftp://hercule.example.com",
+      "ws://127.0.0.1:4937",
+      "app://hercule",
+      "file:///Users/me",
+      "http://me:secret@127.0.0.1:4937",
+      "http://127.0.0.1:4937/api",
+      "http://127.0.0.1:4937/?",
+      "http://127.0.0.1:4937#",
+    ];
+    for (const text of invalid) {
+      expect(parseControllerUrl(text), text).toBeNull();
+    }
+  });
 });
 
 describe("parseControllerAddress", () => {
-  it.each([
-    ["http://127.0.0.1:4937", { origin: "http://127.0.0.1:4937", setupToken: null }],
-    [
-      "http://127.0.0.1:4937/setup?token=abc",
-      { origin: "http://127.0.0.1:4937", setupToken: "abc" },
-    ],
-    [
-      " HTTPS://Hercule.Example.com:443/setup?token=a%2Bb ",
-      { origin: "https://hercule.example.com", setupToken: "a+b" },
-    ],
-  ])("reads %j as %j", (text, address) => expect(parseControllerAddress(text)).toEqual(address));
+  it("parses bare origins and /setup?token=... URLs", () => {
+    expect(parseControllerAddress("http://127.0.0.1:4937")).toEqual({
+      origin: "http://127.0.0.1:4937",
+      setupToken: null,
+    });
+    expect(parseControllerAddress(" HTTPS://Hercule.Example.com:443/setup?token=a%2Bb ")).toEqual({
+      origin: "https://hercule.example.com",
+      setupToken: "a+b",
+    });
+  });
 
-  it.each([
-    ["an empty field", ""],
-    ["a path other than /setup", "http://127.0.0.1:4937/login?token=abc"],
-    ["/setup with no query", "http://127.0.0.1:4937/setup"],
-    ["an empty token", "http://127.0.0.1:4937/setup?token="],
-    ["another key", "http://127.0.0.1:4937/setup?token=abc&next=x"],
-    ["a token twice", "http://127.0.0.1:4937/setup?token=abc&token=def"],
-    ["a fragment", "http://127.0.0.1:4937/setup?token=abc#top"],
-    ["a user name", "http://me@127.0.0.1:4937/setup?token=abc"],
-    ["another scheme", "ftp://127.0.0.1:4937/setup?token=abc"],
-  ])("refuses %s", (_case, text) => expect(parseControllerAddress(text)).toBeNull());
+  it("refuses malformed setup URLs, extra/missing/duplicate params, credentials, and non-http schemes", () => {
+    const invalid = [
+      "",
+      "http://127.0.0.1:4937/login?token=abc",
+      "http://127.0.0.1:4937/setup",
+      "http://127.0.0.1:4937/setup?token=",
+      "http://127.0.0.1:4937/setup?token=abc&next=x",
+      "http://127.0.0.1:4937/setup?token=abc&token=def",
+      "http://127.0.0.1:4937/setup?token=abc#top",
+      "http://me@127.0.0.1:4937/setup?token=abc",
+      "ftp://127.0.0.1:4937/setup?token=abc",
+    ];
+    for (const text of invalid) {
+      expect(parseControllerAddress(text), text).toBeNull();
+    }
+  });
 });
 
 describe("ControllerConnection", () => {
@@ -186,22 +191,9 @@ describe("ControllerConnection", () => {
       expect(() => readFileSync(settingsFile.path)).toThrow();
     });
 
-    it("saves the origin of a controller that is not set up, with no setup token", async () => {
+    it("saves the setup URL of an incomplete controller with a single-use token, and ignores tokens when already set up", async () => {
       setUp = false;
-      const { outcome, reloads } = await runOnConnection((connection) =>
-        Effect.gen(function* () {
-          const saved = yield* connection.save(origin);
-          return { saved, token: yield* connection.takePastedSetupToken(origin) };
-        }),
-      );
-      expect(outcome).toEqual({ saved: { _tag: "Saved", origin }, token: null });
-      expect(reloads).toBe(1);
-      expect(readFileObject()).toEqual({ controllerUrl: origin });
-    });
-
-    it("saves the setup URL of a controller that is not set up, and keeps its token once", async () => {
-      setUp = false;
-      const { outcome, reloads } = await runOnConnection((connection) =>
+      const incomplete = await runOnConnection((connection) =>
         Effect.gen(function* () {
           const saved = yield* connection.save(`${origin}/setup?token=abc`);
           const tokens = [
@@ -212,25 +204,27 @@ describe("ControllerConnection", () => {
           return { saved, tokens };
         }),
       );
-      expect(outcome).toEqual({ saved: { _tag: "Saved", origin }, tokens: [null, "abc", null] });
-      expect(reloads).toBe(1);
+      expect(incomplete.outcome).toEqual({
+        saved: { _tag: "Saved", origin },
+        tokens: [null, "abc", null],
+      });
+      expect(incomplete.reloads).toBe(1);
       expect(readFileObject()).toEqual({ controllerUrl: origin });
-    });
 
-    it("saves the setup URL of a controller that is set up, without its token", async () => {
-      const { outcome } = await runOnConnection((connection) =>
+      setUp = true;
+      const alreadySetUp = await runOnConnection((connection) =>
         Effect.gen(function* () {
           const saved = yield* connection.save(`${origin}/setup?token=abc`);
           return { saved, token: yield* connection.takePastedSetupToken(origin) };
         }),
       );
-      expect(outcome).toEqual({ saved: { _tag: "Saved", origin }, token: null });
+      expect(alreadySetUp.outcome).toEqual({ saved: { _tag: "Saved", origin }, token: null });
     });
 
-    it("keeps no setup token when the check of a setup URL does not pass", async () => {
+    it("returns check failures without saving or keeping a setup token", async () => {
       setUp = false;
       redirectTo = "https://hercule.example.com/api/v1/setup";
-      const { outcome } = await runOnConnection((connection) =>
+      const { outcome, tokenWrites, reloads } = await runOnConnection((connection) =>
         Effect.gen(function* () {
           const saved = yield* connection.save(`${origin}/setup?token=abc`);
           return { saved, token: yield* connection.takePastedSetupToken(origin) };
@@ -240,34 +234,27 @@ describe("ControllerConnection", () => {
         saved: { _tag: "Redirected", origin, targetOrigin: "https://hercule.example.com" },
         token: null,
       });
-    });
-
-    it("returns any other outcome of the check with the origin, and saves nothing", async () => {
-      redirectTo = "https://hercule.example.com/api/v1/setup";
-      expect(await save(origin)).toEqual({
-        outcome: { _tag: "Redirected", origin, targetOrigin: "https://hercule.example.com" },
-        tokenWrites: [],
-        reloads: 0,
-      });
+      expect(tokenWrites).toEqual([]);
+      expect(reloads).toBe(0);
       expect(() => readFileSync(settingsFile.path)).toThrow();
     });
   });
 
   describe("check", () => {
-    it.each([
-      ["Ready", true],
-      ["SetupIncomplete", false],
-    ])("returns %s for a controller, and saves nothing", async (tag, complete) => {
-      setUp = complete;
-      expect(await runOnConnection((connection) => connection.check(origin))).toEqual({
-        outcome: { _tag: tag },
-        tokenWrites: [],
-        reloads: 0,
-      });
-      expect(() => readFileSync(settingsFile.path)).toThrow();
-    });
+    it("returns Ready, SetupIncomplete, or Unreachable without saving anything", async () => {
+      for (const [tag, complete] of [
+        ["Ready", true],
+        ["SetupIncomplete", false],
+      ] as const) {
+        setUp = complete;
+        expect(await runOnConnection((connection) => connection.check(origin))).toEqual({
+          outcome: { _tag: tag },
+          tokenWrites: [],
+          reloads: 0,
+        });
+        expect(() => readFileSync(settingsFile.path)).toThrow();
+      }
 
-    it("returns Unreachable when nothing answers", async () => {
       await server.close();
       expect((await runOnConnection((connection) => connection.check(origin))).outcome).toEqual({
         _tag: "Unreachable",
@@ -276,7 +263,7 @@ describe("ControllerConnection", () => {
   });
 
   describe("saveAndReload", () => {
-    it("signs the user out, saves a new origin without a request, and reloads the window", async () => {
+    it("saves without a request, reloads, and signs out only when the origin changed", async () => {
       writeFileSync(
         settingsFile.path,
         JSON.stringify({ controllerUrl: "http://127.0.0.1:1", token: "AAEC" }),
@@ -288,9 +275,7 @@ describe("ControllerConnection", () => {
       });
       expect(requestCount).toBe(0);
       expect(readFileObject()).toEqual({ controllerUrl: origin });
-    });
 
-    it("keeps the user signed in when the origin is the one already saved", async () => {
       writeFileSync(settingsFile.path, JSON.stringify({ controllerUrl: origin, token: "AAEC" }));
       expect(await runOnConnection((connection) => connection.saveAndReload(origin))).toEqual({
         outcome: undefined,

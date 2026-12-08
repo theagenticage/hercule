@@ -174,7 +174,7 @@ const byRef: EntityRecognition = {
 };
 
 describe("recognize", () => {
-  it("qualifies kinds, keeps an absent kind absent, and makes no call", async () => {
+  it("qualifies kinds without calling out, logs warnings when recognize throws, and lists only link-capable plugins", async () => {
     await runWith(["a"], (fake, lookups) =>
       Effect.gen(function* () {
         fake.recognitions = [
@@ -195,13 +195,10 @@ describe("recognize", () => {
           { pluginId: "tracker", recognition: scoped },
         ]);
         expect("kind" in (found[1]?.recognition ?? {})).toBe(false);
-        // `recognize` takes only the text, so a lookup has no way to read credentials or call out.
         expect(fake.calls).toEqual([]);
       }),
     );
-  });
 
-  it("recognizes nothing for a lookup that throws, and logs a warning that names the plugin", async () => {
     const logged: Array<string> = [];
     await runWith(["a"], (fake, lookups) =>
       Effect.gen(function* () {
@@ -219,9 +216,7 @@ describe("recognize", () => {
     );
     expect(logged.join("\n")).toContain("tracker");
     expect(logged.join("\n")).toContain("boom");
-  });
 
-  it("lists the plugins that can read links, and skips one with no lookup", async () => {
     await Effect.runPromise(
       Effect.gen(function* () {
         const host = yield* PluginHost;
@@ -237,60 +232,48 @@ describe("recognize", () => {
 });
 
 describe("resolve", () => {
-  it("gives one answer when two accounts see one thing in a scope", async () => {
-    const answer = await runWith(["a", "b"], (fake, lookups) => {
+  it("resolves scoped recognitions across agreement, ambiguity, failures, auth errors, and out-of-scope Connections", async () => {
+    const agreed = await runWith(["a", "b"], (fake, lookups) => {
       fake.resolve = () => Effect.succeed({ found: buildObservation("tracker:ticket:1") });
       return lookups.resolve("tracker", scoped);
     });
-    expect(answer).toMatchObject({ found: { observation: { ref: "tracker:ticket:1" } } });
-  });
+    expect(agreed).toMatchObject({ found: { observation: { ref: "tracker:ticket:1" } } });
 
-  it("is ambiguous, not the first match, when two scopes hold different things", async () => {
-    const answer = await runWith(["a", "b"], (fake, lookups) => {
+    const ambiguous = await runWith(["a", "b"], (fake, lookups) => {
       fake.resolve = (account) =>
         Effect.succeed({
           found: buildObservation(account === "a" ? "tracker:ticket:1" : "tracker:ticket:2"),
         });
       return lookups.resolve("tracker", scoped);
     });
-    expect(answer).toEqual({ ambiguous: ["tracker:ticket:1", "tracker:ticket:2"] });
-  });
+    expect(ambiguous).toEqual({ ambiguous: ["tracker:ticket:1", "tracker:ticket:2"] });
 
-  it("is incomplete when one Connection found it and another failed", async () => {
-    const answer = await runWith(["a", "b"], (fake, lookups) => {
-      fake.resolve = (account) =>
-        account === "a"
-          ? Effect.succeed({ found: buildObservation("tracker:ticket:1") })
-          : Effect.fail(new PluginError({ message: "boom" }));
-      return lookups.resolve("tracker", scoped);
-    });
-    expect(answer).toEqual({ incomplete: true });
-  });
+    for (const err of [
+      new PluginError({ message: "boom" }),
+      new AuthError({ message: "rejected" }),
+    ]) {
+      const incomplete = await runWith(["a", "b"], (fake, lookups) => {
+        fake.resolve = (account) =>
+          account === "a"
+            ? Effect.succeed({ found: buildObservation("tracker:ticket:1") })
+            : Effect.fail(err);
+        return lookups.resolve("tracker", scoped);
+      });
+      expect(incomplete, err._tag).toEqual({ incomplete: true });
+    }
 
-  it("counts a rejected credential as a failed Connection", async () => {
-    const answer = await runWith(["a", "b"], (fake, lookups) => {
-      fake.resolve = (account) =>
-        account === "a"
-          ? Effect.succeed({ found: buildObservation("tracker:ticket:1") })
-          : Effect.fail(new AuthError({ message: "rejected" }));
-      return lookups.resolve("tracker", scoped);
-    });
-    expect(answer).toEqual({ incomplete: true });
-  });
-
-  it("rules a Connection out when the scope is not its own", async () => {
-    const answer = await runWith(["a", "b"], (fake, lookups) => {
+    const ruledOut = await runWith(["a", "b"], (fake, lookups) => {
       fake.resolve = (account) =>
         account === "a"
           ? Effect.succeed({ found: buildObservation("tracker:ticket:1") })
           : Effect.succeed({ outOfScope: true });
       return lookups.resolve("tracker", scoped);
     });
-    expect(answer).toMatchObject({ found: { observation: { ref: "tracker:ticket:1" } } });
+    expect(ruledOut).toMatchObject({ found: { observation: { ref: "tracker:ticket:1" } } });
   });
 
-  it("asks a ref recognition in turn, oldest first, and stops at the first that finds it", async () => {
-    const { answer, calls, targets } = await runWith(["a", "b", "c"], (fake, lookups) =>
+  it("resolves ref recognitions oldest-first, picks firmest missing, reports incomplete on failure or limit of 8, and filters eligible Connections", async () => {
+    const firstMatch = await runWith(["a", "b", "c"], (fake, lookups) =>
       Effect.gen(function* () {
         fake.resolve = (account) =>
           account === "a"
@@ -300,103 +283,49 @@ describe("resolve", () => {
         return { answer, calls: fake.calls, targets: fake.targets };
       }),
     );
-    expect(answer).toMatchObject({ found: { observation: { ref: "tracker:ticket:1" } } });
-    expect(calls).toEqual(["a", "b"]);
-    // The plugin gets the kind as it wrote it, without the plugin id.
-    expect(targets[0]).toMatchObject({ kind: "ticket" });
-  });
+    expect(firstMatch.answer).toMatchObject({
+      found: { observation: { ref: "tracker:ticket:1" } },
+    });
+    expect(firstMatch.calls).toEqual(["a", "b"]);
+    expect(firstMatch.targets[0]).toMatchObject({ kind: "ticket" });
 
-  it("answers the firmest missing, and no title, for a link nobody can read", async () => {
-    const table: ReadonlyArray<
+    const missingTable: ReadonlyArray<
       readonly [Record<string, "inaccessible" | "unknown" | "not-found">, string]
     > = [
       [{ a: "not-found", b: "unknown", c: "inaccessible" }, "inaccessible"],
       [{ a: "not-found", b: "unknown", c: "not-found" }, "unknown"],
       [{ a: "not-found", b: "not-found", c: "not-found" }, "not-found"],
     ];
-    for (const [says, expected] of table) {
+    for (const [says, expected] of missingTable) {
       const answer = await runWith(["a", "b", "c"], (fake, lookups) => {
         fake.resolve = (account) => Effect.succeed({ missing: says[account] ?? "unknown" });
         return lookups.resolve("tracker", byRef);
       });
-      expect(answer).toEqual({ missing: expected });
+      expect(answer, expected).toEqual({ missing: expected });
     }
-  });
 
-  it("is incomplete, not missing, when a Connection failed and none found it", async () => {
-    const answer = await runWith(["a", "b"], (fake, lookups) => {
+    const failedAndMissing = await runWith(["a", "b"], (fake, lookups) => {
       fake.resolve = (account) =>
         account === "a"
           ? Effect.fail(new PluginError({ message: "boom" }))
           : Effect.succeed({ missing: "not-found" });
       return lookups.resolve("tracker", byRef);
     });
-    expect(answer).toEqual({ incomplete: true });
-  });
+    expect(failedAndMissing).toEqual({ incomplete: true });
 
-  it("is incomplete when eligible Connections were left out by the limit of 8", async () => {
-    const accounts = Array.from({ length: 9 }, (_, index) => `c${String(index)}`);
-    const { answer, calls } = await runWith(accounts, (fake, lookups) =>
+    const nineAccounts = Array.from({ length: 9 }, (_, index) => `c${String(index)}`);
+    const limited = await runWith(nineAccounts, (fake, lookups) =>
       Effect.gen(function* () {
         fake.resolve = () => Effect.succeed({ missing: "not-found" });
         const answer = yield* lookups.resolve("tracker", byRef);
         return { answer, calls: fake.calls };
       }),
     );
-    expect(answer).toEqual({ incomplete: true });
-    expect(calls).toHaveLength(8);
-    expect(calls).not.toContain("c8");
-  });
+    expect(limited.answer).toEqual({ incomplete: true });
+    expect(limited.calls).toHaveLength(8);
+    expect(limited.calls).not.toContain("c8");
 
-  it("asks no further Connection once 8 seconds have passed, and answers incomplete", async () => {
-    const { answer, calls } = await runWith(["a", "b", "c"], (fake, lookups) =>
-      Effect.gen(function* () {
-        fake.resolve = (account) =>
-          account === "a"
-            ? Effect.sleep("7 seconds").pipe(Effect.as({ missing: "not-found" } as const))
-            : Effect.sleep("2 seconds").pipe(Effect.as({ missing: "not-found" } as const));
-        const fiber = yield* Effect.forkChild(lookups.resolve("tracker", byRef));
-        yield* TestClock.adjust("20 seconds");
-        return { answer: yield* Fiber.join(fiber), calls: [...fake.calls] };
-      }),
-    );
-    // a takes 7 s, b starts at 7 s and ends at 9 s, and c would start after the 8 s are gone.
-    expect(calls).toEqual(["a", "b"]);
-    expect(answer).toEqual({ incomplete: true });
-  });
-
-  it("is incomplete, not unavailable, when the first Connection times out and the deadline leaves the others out", async () => {
-    const { answer, calls } = await runWith(["a", "b"], (fake, lookups) =>
-      Effect.gen(function* () {
-        // a hangs until its own 8 second timeout; b could read the ref but is never asked.
-        fake.resolve = (account) =>
-          account === "a"
-            ? Effect.never
-            : Effect.succeed({ found: buildObservation("tracker:ticket:1") });
-        const fiber = yield* Effect.forkChild(lookups.resolve("tracker", byRef));
-        yield* TestClock.adjust("20 seconds");
-        return { answer: yield* Fiber.join(fiber), calls: [...fake.calls] };
-      }),
-    );
-    expect(calls).toEqual(["a"]);
-    expect(answer).toEqual({ incomplete: true });
-  });
-
-  it("is incomplete, not unavailable, when every asked Connection times out but the limit of 8 left others out", async () => {
-    const accounts = Array.from({ length: 9 }, (_, index) => `c${String(index)}`);
-    const answer = await runWith(accounts, (fake, lookups) =>
-      Effect.gen(function* () {
-        fake.resolve = () => Effect.never;
-        const fiber = yield* Effect.forkChild(lookups.resolve("tracker", scoped));
-        yield* TestClock.adjust("8 seconds");
-        return yield* Fiber.join(fiber);
-      }),
-    );
-    expect(answer).toEqual({ incomplete: true });
-  });
-
-  it("asks only eligible Connections of the target plugin", async () => {
-    const answer = await Effect.runPromise(
+    const eligible = await Effect.runPromise(
       Effect.gen(function* () {
         const target = buildFakeLookup();
         const mentioner = buildFakeLookup();
@@ -416,37 +345,61 @@ describe("resolve", () => {
         return { answer, connection, asked: target.calls, askedOther: mentioner.calls };
       }).pipe(Effect.provide(layer), Effect.provide(TestClock.layer())),
     );
-    expect(answer.answer).toEqual({
+    expect(eligible.answer).toEqual({
       found: {
-        connectionId: answer.connection.id,
+        connectionId: eligible.connection.id,
         observation: buildObservation("tracker:ticket:1"),
       },
     });
-    expect(answer.asked).toEqual(["t-ok"]);
-    expect(answer.askedOther).toEqual([]);
-  });
+    expect(eligible.asked).toEqual(["t-ok"]);
+    expect(eligible.askedOther).toEqual([]);
 
-  it("asks a Connection in the error status", async () => {
-    const answer = await runWith([["a", "error"]], (fake, lookups) => {
-      fake.resolve = () => Effect.succeed({ missing: "not-found" });
-      return lookups.resolve("tracker", byRef);
-    });
-    expect(answer).toEqual({ missing: "not-found" });
-  });
+    expect(
+      await runWith([["a", "error"]], (fake, lookups) => {
+        fake.resolve = () => Effect.succeed({ missing: "not-found" });
+        return lookups.resolve("tracker", byRef);
+      }),
+    ).toEqual({ missing: "not-found" });
 
-  it("is unavailable with no eligible Connection, and for a plugin with no lookup", async () => {
     expect(
       await runWith([["a", "disabled"]], (_fake, lookups) => lookups.resolve("tracker", byRef)),
-    ).toEqual({
-      unavailable: true,
-    });
+    ).toEqual({ unavailable: true });
     expect(await runWith(["a"], (_fake, lookups) => lookups.resolve("unknown", byRef))).toEqual({
       unavailable: true,
     });
   });
 
-  it("is unavailable when every Connection times out after 8 seconds", async () => {
-    const answer = await runWith(["a", "b"], (fake, lookups) =>
+  it("enforces the 8-second deadline and distinguishes incomplete from unavailable on timeouts", async () => {
+    const budgetExceeded = await runWith(["a", "b", "c"], (fake, lookups) =>
+      Effect.gen(function* () {
+        fake.resolve = (account) =>
+          account === "a"
+            ? Effect.sleep("7 seconds").pipe(Effect.as({ missing: "not-found" } as const))
+            : Effect.sleep("2 seconds").pipe(Effect.as({ missing: "not-found" } as const));
+        const fiber = yield* Effect.forkChild(lookups.resolve("tracker", byRef));
+        yield* TestClock.adjust("20 seconds");
+        return { answer: yield* Fiber.join(fiber), calls: [...fake.calls] };
+      }),
+    );
+    expect(budgetExceeded.calls).toEqual(["a", "b"]);
+    expect(budgetExceeded.answer).toEqual({ incomplete: true });
+
+    const firstHung = await runWith(["a", "b"], (fake, lookups) =>
+      Effect.gen(function* () {
+        fake.resolve = (account) =>
+          account === "a"
+            ? Effect.never
+            : Effect.succeed({ found: buildObservation("tracker:ticket:1") });
+        const fiber = yield* Effect.forkChild(lookups.resolve("tracker", byRef));
+        yield* TestClock.adjust("20 seconds");
+        return { answer: yield* Fiber.join(fiber), calls: [...fake.calls] };
+      }),
+    );
+    expect(firstHung.calls).toEqual(["a"]);
+    expect(firstHung.answer).toEqual({ incomplete: true });
+
+    const nineAccounts = Array.from({ length: 9 }, (_, index) => `c${String(index)}`);
+    const allTimedOutWithNinth = await runWith(nineAccounts, (fake, lookups) =>
       Effect.gen(function* () {
         fake.resolve = () => Effect.never;
         const fiber = yield* Effect.forkChild(lookups.resolve("tracker", scoped));
@@ -454,15 +407,25 @@ describe("resolve", () => {
         return yield* Fiber.join(fiber);
       }),
     );
-    expect(answer).toEqual({ unavailable: true });
+    expect(allTimedOutWithNinth).toEqual({ incomplete: true });
+
+    const allTimedOut = await runWith(["a", "b"], (fake, lookups) =>
+      Effect.gen(function* () {
+        fake.resolve = () => Effect.never;
+        const fiber = yield* Effect.forkChild(lookups.resolve("tracker", scoped));
+        yield* TestClock.adjust("8 seconds");
+        return yield* Fiber.join(fiber);
+      }),
+    );
+    expect(allTimedOut).toEqual({ unavailable: true });
   });
 });
 
 describe("readBlocks", () => {
   const BLOCK: EntityBlockDraft = { type: "text", markdown: "hello" };
 
-  it("answers no blocks, and asks no Connection, for a plugin whose lookup has no readBlocks", async () => {
-    const { answer, calls } = await runWith(
+  it("handles absent hook, ordering by observer then oldest, failover, 3-connection cap, and 8s timeout", async () => {
+    const noHook = await runWith(
       ["a"],
       (fake, lookups) =>
         Effect.map(lookups.readBlocks("tracker", "tracker:ticket:1", []), (answer) => ({
@@ -471,12 +434,9 @@ describe("readBlocks", () => {
         })),
       false,
     );
-    expect(answer).toEqual({ blocks: [] });
-    expect(calls).toEqual([]);
-  });
+    expect(noHook).toEqual({ answer: { blocks: [] }, calls: [] });
 
-  it("reads from the first Connection that answers, oldest first, and an empty list is an answer", async () => {
-    const { answer, calls } = await runWith(["a", "b"], (fake, lookups) =>
+    const emptyFirst = await runWith(["a", "b"], (fake, lookups) =>
       Effect.gen(function* () {
         fake.readBlocks = (account) =>
           account === "a" ? Effect.succeed([]) : Effect.succeed([BLOCK]);
@@ -486,55 +446,38 @@ describe("readBlocks", () => {
         };
       }),
     );
-    expect(answer).toEqual({ blocks: [] });
-    expect(calls).toEqual(["a"]);
-  });
+    expect(emptyFirst).toEqual({ answer: { blocks: [] }, calls: ["a"] });
 
-  it("goes on to the next Connection when one fails, and never resolves the thing first", async () => {
-    const { answer, calls, resolved } = await runWith(["a", "b"], (fake, lookups) =>
+    const failover = await runWith(["a", "b"], (fake, lookups) =>
       Effect.gen(function* () {
         fake.readBlocks = (account) =>
           account === "a"
             ? Effect.fail(new AuthError({ message: "rejected" }))
             : Effect.succeed([BLOCK]);
-        const answer = yield* lookups.readBlocks("tracker", "tracker:ticket:1", []);
-        return { answer, calls: fake.calls, resolved: fake.targets };
+        return {
+          answer: yield* lookups.readBlocks("tracker", "tracker:ticket:1", []),
+          calls: fake.calls,
+          resolved: fake.targets,
+        };
       }),
     );
-    expect(answer).toEqual({ blocks: [BLOCK] });
-    expect(calls).toEqual(["a", "b"]);
-    expect(resolved).toEqual([]);
-  });
+    expect(failover).toEqual({ answer: { blocks: [BLOCK] }, calls: ["a", "b"], resolved: [] });
 
-  it("asks a Connection that observed the thing before an older one that did not", async () => {
-    const calls = await runWith(["a", "b"], (fake, lookups) =>
-      Effect.gen(function* () {
-        const connections = yield* connectionRepository;
-        const newer = (yield* Effect.orDie(connections.ofPlugin("tracker"))).find(
-          (connection) => connection.accountId === "b",
-        )!;
-        yield* lookups.readBlocks("tracker", "tracker:ticket:1", [newer.id]);
-        return fake.calls;
-      }),
-    );
-    expect(calls).toEqual(["b"]);
-  });
-
-  it("keeps the caller's order among the Connections that observed the thing", async () => {
-    const calls = await runWith(["a", "b"], (fake, lookups) =>
+    const observerOrder = await runWith(["a", "b"], (fake, lookups) =>
       Effect.gen(function* () {
         const connections = yield* connectionRepository;
         const all = yield* Effect.orDie(connections.ofPlugin("tracker"));
         const id = (account: string) => all.find((c) => c.accountId === account)!.id;
+        yield* lookups.readBlocks("tracker", "tracker:ticket:1", [id("b")]);
+        const first = [...fake.calls];
+        fake.calls.length = 0;
         yield* lookups.readBlocks("tracker", "tracker:ticket:1", [id("b"), id("a")]);
-        return fake.calls;
+        return { first, second: [...fake.calls] };
       }),
     );
-    expect(calls).toEqual(["b"]);
-  });
+    expect(observerOrder).toEqual({ first: ["b"], second: ["b"] });
 
-  it("is unreadable when every asked Connection fails, at most 3 of them, or none is eligible", async () => {
-    const { answer, calls } = await runWith(["a", "b", "c", "d"], (fake, lookups) =>
+    const capped = await runWith(["a", "b", "c", "d"], (fake, lookups) =>
       Effect.gen(function* () {
         fake.readBlocks = () => Effect.fail(new PluginError({ message: "boom" }));
         return {
@@ -543,17 +486,15 @@ describe("readBlocks", () => {
         };
       }),
     );
-    expect(answer).toEqual({ unreadable: true });
-    expect(calls).toEqual(["a", "b", "c"]);
+    expect(capped).toEqual({ answer: { unreadable: true }, calls: ["a", "b", "c"] });
+
     expect(
       await runWith([["a", "disabled"]], (_fake, lookups) =>
         lookups.readBlocks("tracker", "tracker:ticket:1", []),
       ),
     ).toEqual({ unreadable: true });
-  });
 
-  it("is unreadable when a Connection times out after 8 seconds", async () => {
-    const answer = await runWith(["a"], (fake, lookups) =>
+    const timedOut = await runWith(["a"], (fake, lookups) =>
       Effect.gen(function* () {
         fake.readBlocks = () => Effect.never;
         const fiber = yield* Effect.forkChild(
@@ -563,7 +504,7 @@ describe("readBlocks", () => {
         return yield* Fiber.join(fiber);
       }),
     );
-    expect(answer).toEqual({ unreadable: true });
+    expect(timedOut).toEqual({ unreadable: true });
   });
 });
 
@@ -578,15 +519,14 @@ describe("publishComment", () => {
   };
   const POSTED: PublishedComment = { url: "https://tracker.example/1#c1" };
 
-  /** Returns the id of the Connection of each account. */
   const readConnectionIds = Effect.gen(function* () {
     const connections = yield* connectionRepository;
     const all = yield* Effect.orDie(connections.ofPlugin("tracker"));
     return new Map(all.map((connection) => [connection.accountId, connection.id]));
   });
 
-  it("asks the default Connection and no other when the repository names none", async () => {
-    const { outcome, calls } = await runWith(["a", "b"], (fake, lookups) =>
+  it("selects repository Connection over default, never falls back when ineligible or deleted, and refuses plugins without changeReview", async () => {
+    const byDefault = await runWith(["a", "b"], (fake, lookups) =>
       Effect.gen(function* () {
         fake.publishComment = () => Effect.succeed(POSTED);
         const ids = yield* readConnectionIds;
@@ -601,12 +541,9 @@ describe("publishComment", () => {
         };
       }),
     );
-    expect(outcome).toEqual({ published: POSTED });
-    expect(calls).toEqual(["b"]);
-  });
+    expect(byDefault).toEqual({ outcome: { published: POSTED }, calls: ["b"] });
 
-  it("asks the repository's Connection over the user's default", async () => {
-    const { outcome, calls } = await runWith(["work", "personal"], (fake, lookups) =>
+    const byRepo = await runWith(["work", "personal"], (fake, lookups) =>
       Effect.gen(function* () {
         fake.publishComment = () => Effect.succeed(POSTED);
         const ids = yield* readConnectionIds;
@@ -621,12 +558,9 @@ describe("publishComment", () => {
         };
       }),
     );
-    expect(outcome).toEqual({ published: POSTED });
-    expect(calls).toEqual(["work"]);
-  });
+    expect(byRepo).toEqual({ outcome: { published: POSTED }, calls: ["work"] });
 
-  it("refuses a repository Connection that is not eligible, and never posts as the default", async () => {
-    const { outcome, calls } = await runWith([["work", "disabled"], "personal"], (fake, lookups) =>
+    const disabledRepo = await runWith([["work", "disabled"], "personal"], (fake, lookups) =>
       Effect.gen(function* () {
         fake.publishComment = () => Effect.succeed(POSTED);
         const ids = yield* readConnectionIds;
@@ -641,20 +575,18 @@ describe("publishComment", () => {
         };
       }),
     );
-    expect(outcome).toEqual({
+    expect(disabledRepo.outcome).toEqual({
       refused: expect.stringContaining(
         "The GitHub account of this pull request's repository cannot be used now",
       ) as unknown,
     });
-    expect(calls).toEqual([]);
-  });
+    expect(disabledRepo.calls).toEqual([]);
 
-  it("refuses a default that is not eligible, and refuses a default that is not eligible even when another Connection is", async () => {
-    const { disabled, calls } = await runWith(["a", ["b", "disabled"]], (fake, lookups) =>
+    const disabledDefault = await runWith(["a", ["b", "disabled"]], (fake, lookups) =>
       Effect.gen(function* () {
         const ids = yield* readConnectionIds;
         return {
-          disabled: yield* lookups.publishComment(
+          outcome: yield* lookups.publishComment(
             "tracker",
             { repositoryConnectionId: undefined, defaultConnectionId: ids.get("b") },
             "tracker:change:1",
@@ -664,14 +596,12 @@ describe("publishComment", () => {
         };
       }),
     );
-    expect(disabled).toEqual({
+    expect(disabledDefault.outcome).toEqual({
       refused: expect.stringContaining("Your default GitHub account cannot be used now") as unknown,
     });
-    expect(calls).toEqual([]);
-  });
+    expect(disabledDefault.calls).toEqual([]);
 
-  it("refuses a default that is no Connection of this plugin, such as a deleted one, and never posts as the only other account", async () => {
-    const { outcome, calls } = await runWith(["a"], (fake, lookups) =>
+    const deletedDefault = await runWith(["a"], (fake, lookups) =>
       Effect.gen(function* () {
         fake.publishComment = () => Effect.succeed(POSTED);
         return {
@@ -688,14 +618,29 @@ describe("publishComment", () => {
         };
       }),
     );
-    expect(outcome).toEqual({
+    expect(deletedDefault.outcome).toEqual({
       refused: expect.stringContaining("Your default GitHub account cannot be used now") as unknown,
     });
-    expect(calls).toEqual([]);
+    expect(deletedDefault.calls).toEqual([]);
+
+    const noChangeReview = await runWith(
+      ["a"],
+      (_fake, lookups) =>
+        lookups.publishComment(
+          "tracker",
+          { repositoryConnectionId: undefined, defaultConnectionId: undefined },
+          "tracker:change:1",
+          COMMENT,
+        ),
+      false,
+    );
+    expect(noChangeReview).toEqual({
+      refused: expect.stringContaining("cannot take a comment from Hercule") as unknown,
+    });
   });
 
-  it("keeps the refusal of the one Connection, naming its account, and never tries another", async () => {
-    const { outcome, calls } = await runWith(["a", "b"], (fake, lookups) =>
+  it("propagates plugin refusal, rate-limit retryAfterSeconds, and publish timeout without trying another Connection", async () => {
+    const refused = await runWith(["a", "b"], (fake, lookups) =>
       Effect.gen(function* () {
         fake.publishComment = (account) =>
           account === "a"
@@ -713,14 +658,12 @@ describe("publishComment", () => {
         };
       }),
     );
-    expect(outcome).toEqual({
-      refused: "Could not post as @a: line 4 is not in the diff",
+    expect(refused).toEqual({
+      outcome: { refused: "Could not post as @a: line 4 is not in the diff" },
+      calls: ["a"],
     });
-    expect(calls).toEqual(["a"]);
-  });
 
-  it("passes on how long a source that asked to wait wants to be left alone", async () => {
-    const outcome = await runWith(["a"], (fake, lookups) =>
+    const rateLimited = await runWith(["a"], (fake, lookups) =>
       Effect.gen(function* () {
         fake.publishComment = () =>
           Effect.fail(new SourceRateLimited({ message: "slow down", retryAfterSeconds: 30 }));
@@ -733,11 +676,9 @@ describe("publishComment", () => {
         );
       }),
     );
-    expect(outcome).toEqual({ unreadable: true, retryAfterSeconds: 30 });
-  });
+    expect(rateLimited).toEqual({ unreadable: true, retryAfterSeconds: 30 });
 
-  it("says the outcome is unknown when the call passes the timeout, without asking another Connection", async () => {
-    const { early, outcome, calls } = await runWith(["a", "b"], (fake, lookups) =>
+    const timedOut = await runWith(["a", "b"], (fake, lookups) =>
       Effect.gen(function* () {
         fake.publishComment = () => Effect.never;
         const ids = yield* readConnectionIds;
@@ -753,33 +694,13 @@ describe("publishComment", () => {
             () => Effect.sync(() => (early = true)),
           ),
         );
-        // A publish gets longer than a read's 8 seconds.
         yield* TestClock.adjust("10 seconds");
         const answeredEarly = early;
         yield* TestClock.adjust("10 seconds");
         return { early: answeredEarly, outcome: yield* Fiber.join(fiber), calls: [...fake.calls] };
       }),
     );
-    expect(early).toBe(false);
-    expect(outcome).toEqual({ timedOut: true });
-    expect(calls).toEqual(["a"]);
-  });
-
-  it("refuses for a plugin whose lookup has no changeReview", async () => {
-    const outcome = await runWith(
-      ["a"],
-      (_fake, lookups) =>
-        lookups.publishComment(
-          "tracker",
-          { repositoryConnectionId: undefined, defaultConnectionId: undefined },
-          "tracker:change:1",
-          COMMENT,
-        ),
-      false,
-    );
-    expect(outcome).toEqual({
-      refused: expect.stringContaining("cannot take a comment from Hercule") as unknown,
-    });
+    expect(timedOut).toEqual({ early: false, outcome: { timedOut: true }, calls: ["a"] });
   });
 });
 
@@ -793,8 +714,8 @@ describe("readFiles and readReviewThreads", () => {
     truncated: false,
   };
 
-  it("pass the ref and the cursor, and read from the first Connection that answers", async () => {
-    const { files, threads, calls, reads } = await runWith(["a", "b"], (fake, lookups) =>
+  it("passes ref and cursor, fails over, reports unreadable without changeReview, and returns shortest retryAfterSeconds", async () => {
+    const read = await runWith(["a", "b"], (fake, lookups) =>
       Effect.gen(function* () {
         fake.readFiles = (account) =>
           account === "a"
@@ -809,14 +730,12 @@ describe("readFiles and readReviewThreads", () => {
         };
       }),
     );
-    expect(files).toEqual({ read: PAGE });
-    expect(threads).toEqual({ read: { threads: [], truncated: false } });
-    expect(calls).toEqual(["a", "b", "a"]);
-    expect(reads).toEqual(["tracker:change:1 2", "tracker:change:1 2", "tracker:change:1"]);
-  });
+    expect(read.files).toEqual({ read: PAGE });
+    expect(read.threads).toEqual({ read: { threads: [], truncated: false } });
+    expect(read.calls).toEqual(["a", "b", "a"]);
+    expect(read.reads).toEqual(["tracker:change:1 2", "tracker:change:1 2", "tracker:change:1"]);
 
-  it("are unreadable, and ask no Connection, for a plugin whose lookup has no changeReview", async () => {
-    const { files, threads, calls } = await runWith(
+    const noChangeReview = await runWith(
       ["a"],
       (fake, lookups) =>
         Effect.gen(function* () {
@@ -828,13 +747,13 @@ describe("readFiles and readReviewThreads", () => {
         }),
       false,
     );
-    expect(files).toEqual({ unreadable: true });
-    expect(threads).toEqual({ unreadable: true });
-    expect(calls).toEqual([]);
-  });
+    expect(noChangeReview).toEqual({
+      files: { unreadable: true },
+      threads: { unreadable: true },
+      calls: [],
+    });
 
-  it("say the shortest wait when a source asked a Connection to wait", async () => {
-    const answer = await runWith(["a", "b", "c"], (fake, lookups) =>
+    const rateLimited = await runWith(["a", "b", "c"], (fake, lookups) =>
       Effect.gen(function* () {
         fake.readFiles = (account) =>
           account === "c"
@@ -848,7 +767,7 @@ describe("readFiles and readReviewThreads", () => {
         return yield* lookups.readFiles("tracker", "tracker:change:1", null, []);
       }),
     );
-    expect(answer).toEqual({ unreadable: true, retryAfterSeconds: 20 });
+    expect(rateLimited).toEqual({ unreadable: true, retryAfterSeconds: 20 });
   });
 });
 
@@ -951,8 +870,8 @@ describe("a Connection that stops being eligible while a lookup runs", () => {
 });
 
 describe("search", () => {
-  it("merges the results of Connections by ref, oldest first", async () => {
-    const outcome = await runWith(["a", "b"], (fake, lookups) => {
+  it("merges results by ref, enforces 4-connection cap, preserves partial results on failure, and handles timeouts and empty sources", async () => {
+    const merged = await runWith(["a", "b"], (fake, lookups) => {
       fake.search = (account) =>
         Effect.succeed(
           account === "a"
@@ -961,41 +880,35 @@ describe("search", () => {
         );
       return lookups.search("tracker", { text: "words", limit: 20 });
     });
-    expect(outcome.outcome).toBe("results");
-    expect(outcome.incomplete).toBe(false);
-    expect(outcome.observations.map(({ observation }) => observation.ref)).toEqual([
+    expect(merged.outcome).toBe("results");
+    expect(merged.incomplete).toBe(false);
+    expect(merged.observations.map(({ observation }) => observation.ref)).toEqual([
       "tracker:ticket:1",
       "tracker:ticket:2",
       "tracker:ticket:3",
     ]);
-  });
 
-  it("asks four Connections and sets incomplete when a fifth is eligible", async () => {
-    const { outcome, calls } = await runWith(["a", "b", "c", "d", "e"], (fake, lookups) =>
+    const capped = await runWith(["a", "b", "c", "d", "e"], (fake, lookups) =>
       Effect.gen(function* () {
         const outcome = yield* lookups.search("tracker", { text: "words", limit: 20 });
         return { outcome, calls: [...fake.calls] };
       }),
     );
-    expect(outcome.incomplete).toBe(true);
-    expect(outcome.outcome).toBe("results");
-    expect([...calls].sort()).toEqual(["a", "b", "c", "d"]);
-  });
+    expect(capped.outcome.incomplete).toBe(true);
+    expect(capped.outcome.outcome).toBe("results");
+    expect([...capped.calls].sort()).toEqual(["a", "b", "c", "d"]);
 
-  it("keeps the results of the other Connections when one fails, and says incomplete", async () => {
-    const outcome = await runWith(["a", "b"], (fake, lookups) => {
+    const partial = await runWith(["a", "b"], (fake, lookups) => {
       fake.search = (account) =>
         account === "a"
           ? Effect.fail(new AuthError({ message: "rejected" }))
           : Effect.succeed([buildObservation("tracker:ticket:1")]);
       return lookups.search("tracker", { text: "words", limit: 20 });
     });
-    expect(outcome.incomplete).toBe(true);
-    expect(outcome.observations).toHaveLength(1);
-  });
+    expect(partial.incomplete).toBe(true);
+    expect(partial.observations).toHaveLength(1);
 
-  it("returns no results, incomplete, when the four asked Connections time out and a fifth was left out", async () => {
-    const outcome = await runWith(["a", "b", "c", "d", "e"], (fake, lookups) =>
+    const timedOutWithFifth = await runWith(["a", "b", "c", "d", "e"], (fake, lookups) =>
       Effect.gen(function* () {
         fake.search = () => Effect.never;
         const fiber = yield* Effect.forkChild(lookups.search("tracker", { text: "x", limit: 20 }));
@@ -1003,11 +916,9 @@ describe("search", () => {
         return yield* Fiber.join(fiber);
       }),
     );
-    expect(outcome).toEqual({ observations: [], incomplete: true, outcome: "results" });
-  });
+    expect(timedOutWithFifth).toEqual({ observations: [], incomplete: true, outcome: "results" });
 
-  it("is source-unavailable when every Connection times out, and with no Connection", async () => {
-    const timedOut = await runWith(["a"], (fake, lookups) =>
+    const allTimedOut = await runWith(["a"], (fake, lookups) =>
       Effect.gen(function* () {
         fake.search = () => Effect.never;
         const fiber = yield* Effect.forkChild(lookups.search("tracker", { text: "x", limit: 20 }));
@@ -1015,11 +926,12 @@ describe("search", () => {
         return yield* Fiber.join(fiber);
       }),
     );
-    expect(timedOut).toEqual({
+    expect(allTimedOut).toEqual({
       observations: [],
       incomplete: false,
       outcome: "source-unavailable",
     });
+
     const none = await runWith([], (_fake, lookups) =>
       lookups.search("tracker", { text: "x", limit: 20 }),
     );

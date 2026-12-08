@@ -69,42 +69,77 @@ const startCredentialSocket = async (
 };
 
 describe("what the socket forwards", () => {
-  it("asks the controller for git's remote, with the session's token", async () => {
-    asked.length = 0;
-    const served = await startCredentialSocket(() =>
-      Promise.resolve(buildCredentialAnswer({ token: "the-token", username: "octocat" })),
-    );
+  it("forwards git credential requests with sessionToken or workspaceId and replies empty on denial, missing id, error, or newline injection", async () => {
+    // 1. Valid sessionToken & workspaceId + missing identity.
+    {
+      asked.length = 0;
+      const served = await startCredentialSocket(() =>
+        Promise.resolve(buildCredentialAnswer({ token: "the-token", username: "octocat" })),
+      );
+      try {
+        const bySession = await askOverSocket(served.path, {
+          protocol: "https",
+          host: "github.com",
+          path: "acme/web",
+          sessionToken: "the-session-token",
+        });
+        expect(asked, "session").toEqual([
+          { remote: "github.com/acme/web", sessionToken: "the-session-token" },
+        ]);
+        expect(JSON.parse(bySession.trim())).toEqual({
+          username: "octocat",
+          password: "the-token",
+        });
 
-    const reply = await askOverSocket(served.path, {
-      protocol: "https",
-      host: "github.com",
-      path: "acme/web",
-      sessionToken: "the-session-token",
-    });
+        asked.length = 0;
+        await askOverSocket(served.path, {
+          protocol: "https",
+          host: "github.com",
+          path: "acme/web",
+          workspaceId: "0199e0e7-0000-7000-8000-00000000000b",
+        });
+        expect(asked, "workspace").toEqual([
+          { remote: "github.com/acme/web", workspaceId: "0199e0e7-0000-7000-8000-00000000000b" },
+        ]);
 
-    // The controller normalizes the remote; the token identifies the session.
-    expect(asked).toEqual([{ remote: "github.com/acme/web", sessionToken: "the-session-token" }]);
-    expect(JSON.parse(reply.trim())).toEqual({ username: "octocat", password: "the-token" });
-    await served.close();
-  });
+        asked.length = 0;
+        const anonymous = await askOverSocket(served.path, {
+          protocol: "https",
+          host: "github.com",
+          path: "acme/web",
+        });
+        expect(asked, "anonymous").toEqual([]);
+        expect(JSON.parse(anonymous.trim())).toEqual({});
+      } finally {
+        await served.close();
+      }
+    }
 
-  it("sends a workspace id instead for the runner's own git while it provisions", async () => {
-    asked.length = 0;
-    const served = await startCredentialSocket(() =>
-      Promise.resolve(buildCredentialAnswer({ token: "the-token", username: "octocat" })),
-    );
-
-    await askOverSocket(served.path, {
-      protocol: "https",
-      host: "github.com",
-      path: "acme/web",
-      workspaceId: "0199e0e7-0000-7000-8000-00000000000b",
-    });
-
-    expect(asked).toEqual([
-      { remote: "github.com/acme/web", workspaceId: "0199e0e7-0000-7000-8000-00000000000b" },
-    ]);
-    await served.close();
+    // 2. Denied, unreachable, or newline-injected answers all reply empty `{}`.
+    for (const [label, handler] of [
+      ["denied", () => Promise.resolve(buildCredentialAnswer({ error: "unauthorized" }))],
+      ["unreachable", () => Promise.reject(new Error("the controller is disconnected"))],
+      [
+        "newline injection",
+        () =>
+          Promise.resolve(
+            buildCredentialAnswer({ token: "the-token\nquit=1", username: "octocat" }),
+          ),
+      ],
+    ] as const) {
+      const served = await startCredentialSocket(handler);
+      try {
+        const reply = await askOverSocket(served.path, {
+          protocol: "https",
+          host: "github.com",
+          path: "acme/web",
+          sessionToken: "the-session-token",
+        });
+        expect(JSON.parse(reply.trim()), label).toEqual({});
+      } finally {
+        await served.close();
+      }
+    }
   });
 });
 
@@ -112,143 +147,55 @@ describe("what the socket answers the gh shim", () => {
   const ask = (path: string, fields: Record<string, string> = { sessionToken: "the-session" }) =>
     askOverSocket(path, { kind: "githubToken", ...fields });
 
-  it("returns the token held for the session, and does not ask git's question", async () => {
+  it("answers githubToken requests, rejects missing tokens, and scrubs newline-bearing tokens or reasons", async () => {
     asked.length = 0;
     const read: Array<string> = [];
     const served = await startCredentialSocket(
       () => Promise.reject(new Error("git was not asked")),
       (sessionToken) => {
         read.push(sessionToken);
-        return Promise.resolve({ token: "ghs_the-token" });
+        return Promise.resolve(
+          sessionToken === "the-session"
+            ? { token: "ghs_the-token" }
+            : { reason: "this runner holds no GitHub token for this session" },
+        );
       },
     );
+    try {
+      expect(JSON.parse((await ask(served.path)).trim()), "valid token").toEqual({
+        token: "ghs_the-token",
+      });
+      expect(
+        JSON.parse((await ask(served.path, { sessionToken: "unknown-session" })).trim()),
+        "unknown session",
+      ).toEqual({ reason: "this runner holds no GitHub token for this session" });
+      expect(JSON.parse((await ask(served.path, {})).trim()), "missing session token").toEqual({
+        reason: "the request has no session token",
+      });
+      expect(read).toEqual(["the-session", "unknown-session"]);
+      expect(asked).toEqual([]);
+    } finally {
+      await served.close();
+    }
 
-    const reply = await ask(served.path);
-
-    expect(JSON.parse(reply.trim())).toEqual({ token: "ghs_the-token" });
-    expect(read).toEqual(["the-session"]);
-    expect(asked).toEqual([]);
-    await served.close();
-  });
-
-  it("returns the reason when there is no token, such as for a session it does not know", async () => {
-    const served = await startCredentialSocket(
-      () => Promise.reject(new Error("git was not asked")),
-      () => Promise.resolve({ reason: "this runner holds no GitHub token for this session" }),
-    );
-
-    const reply = await ask(served.path, { sessionToken: "unknown-session" });
-
-    expect(JSON.parse(reply.trim())).toEqual({
-      reason: "this runner holds no GitHub token for this session",
-    });
-    await served.close();
-  });
-
-  it("returns a reason, and reads nothing, when the request has no session token", async () => {
-    const read: Array<string> = [];
-    const served = await startCredentialSocket(
-      () => Promise.reject(new Error("git was not asked")),
-      (sessionToken) => {
-        read.push(sessionToken);
-        return Promise.resolve({ token: "ghs_the-token" });
-      },
-    );
-
-    const reply = await ask(served.path, {});
-
-    expect(JSON.parse(reply.trim())).toEqual({ reason: "the request has no session token" });
-    expect(read).toEqual([]);
-    await served.close();
-  });
-
-  it.each([
-    ["token", { token: "ghs_one\nGH_HOST=evil.example" }],
-    ["reason", { reason: "line one\nline two" }],
-  ])("never sends a %s with a line break, and gives a reason instead", async (_name, result) => {
-    const served = await startCredentialSocket(
-      () => Promise.reject(new Error("git was not asked")),
-      () => Promise.resolve(result),
-    );
-
-    const reply = await ask(served.path);
-
-    const answer = JSON.parse(reply.trim()) as Record<string, string>;
-    expect(Object.keys(answer)).toEqual(["reason"]);
-    expect(answer["reason"]).not.toMatch(/[\n\r]/);
-    expect(reply).not.toContain("ghs_one");
-    await served.close();
-  });
-});
-
-describe("when there is no credential", () => {
-  it("replies empty when the controller denies the request, so git tries the next helper", async () => {
-    const served = await startCredentialSocket(() =>
-      Promise.resolve(buildCredentialAnswer({ error: "unauthorized" })),
-    );
-
-    const reply = await askOverSocket(served.path, {
-      protocol: "https",
-      host: "github.com",
-      path: "acme/web",
-      sessionToken: "a-revoked-token",
-    });
-
-    expect(JSON.parse(reply.trim())).toEqual({});
-    await served.close();
-  });
-
-  it("replies empty and asks nothing when the request has no token or workspace id", async () => {
-    asked.length = 0;
-    const served = await startCredentialSocket(() =>
-      Promise.resolve(buildCredentialAnswer({ token: "the-token", username: "octocat" })),
-    );
-
-    const reply = await askOverSocket(served.path, {
-      protocol: "https",
-      host: "github.com",
-      path: "acme/web",
-    });
-
-    expect(asked).toEqual([]);
-    expect(JSON.parse(reply.trim())).toEqual({});
-    await served.close();
-  });
-
-  it("replies empty when the controller cannot be reached", async () => {
-    const served = await startCredentialSocket(() =>
-      Promise.reject(new Error("the controller is disconnected")),
-    );
-
-    const reply = await askOverSocket(served.path, {
-      protocol: "https",
-      host: "github.com",
-      path: "acme/web",
-      sessionToken: "the-session-token",
-    });
-
-    // A disconnected controller must not hang git or crash the daemon.
-    expect(JSON.parse(reply.trim())).toEqual({});
-    await served.close();
-  });
-});
-
-describe("an answer git would misread", () => {
-  it("is not passed on when a field contains a line break", async () => {
-    const served = await startCredentialSocket(() =>
-      // git reads every line, so the extra line would be read as part of the answer.
-      Promise.resolve(buildCredentialAnswer({ token: "the-token\nquit=1", username: "octocat" })),
-    );
-
-    const reply = await askOverSocket(served.path, {
-      protocol: "https",
-      host: "github.com",
-      path: "acme/web",
-      sessionToken: "the-session-token",
-    });
-
-    expect(JSON.parse(reply.trim())).toEqual({});
-    await served.close();
+    for (const [label, result] of [
+      ["token newline", { token: "ghs_one\nGH_HOST=evil.example" }],
+      ["reason newline", { reason: "line one\nline two" }],
+    ] as const) {
+      const newlineServer = await startCredentialSocket(
+        () => Promise.reject(new Error("git was not asked")),
+        () => Promise.resolve(result),
+      );
+      try {
+        const reply = await ask(newlineServer.path);
+        const answer = JSON.parse(reply.trim()) as Record<string, string>;
+        expect(Object.keys(answer), label).toEqual(["reason"]);
+        expect(answer["reason"], label).not.toMatch(/[\n\r]/);
+        expect(reply, label).not.toContain("ghs_one");
+      } finally {
+        await newlineServer.close();
+      }
+    }
   });
 });
 
@@ -289,24 +236,12 @@ describe("a peer that sends no request line", () => {
 });
 
 describe("the socket itself", () => {
-  it("can be opened only by this OS user", async () => {
+  it("uses 0600 permissions, rejects a second listener on the same path, and unlinks on close", async () => {
     const served = await startCredentialSocket(() =>
       Promise.resolve(buildCredentialAnswer({ error: "no_connection" })),
     );
-
-    // A process of the same user can already do anything the runner can, but
-    // no other OS user can open the socket.
     expect(statSync(served.path).mode & 0o777).toBe(0o600);
-    await served.close();
-  });
 
-  it("fails to start when another daemon is already listening on the socket", async () => {
-    const served = await startCredentialSocket(() =>
-      Promise.resolve(buildCredentialAnswer({ error: "no_connection" })),
-    );
-
-    // Two daemons on one Hercule Home could answer this machine's helpers with
-    // credentials from two different controllers.
     await expect(
       serveCredentialSocket({
         path: served.path,
@@ -314,19 +249,9 @@ describe("the socket itself", () => {
         readGithubToken: () => Promise.reject(new Error("never")),
       }),
     ).rejects.toThrow("already listening");
-
-    // The existing daemon's socket is left in place.
     expect(existsSync(served.path)).toBe(true);
-    await served.close();
-  });
-
-  it("removes the socket file when it is closed", async () => {
-    const served = await startCredentialSocket(() =>
-      Promise.resolve(buildCredentialAnswer({ error: "no_connection" })),
-    );
 
     await served.close();
-
     expect(existsSync(served.path)).toBe(false);
   });
 });

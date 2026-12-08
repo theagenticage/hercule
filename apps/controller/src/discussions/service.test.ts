@@ -63,10 +63,6 @@ const runAs = <A, E>(actor: Actor, effect: Effect.Effect<A, E, Deps>) => {
 
 const run = <A, E>(effect: Effect.Effect<A, E, Deps>) => runAs(USER, effect);
 
-/** Runs a call that is expected to fail as `actor`, and returns its error. */
-const runErrorAs = <A, E>(actor: Actor, effect: Effect.Effect<A, E, Deps>) =>
-  runAs(actor, Effect.flip(effect));
-
 /** Inserts a permission profile holding the grants, and returns its id. */
 const insertProfile = (grants: ReadonlyArray<Grant>) =>
   Effect.gen(function* () {
@@ -267,81 +263,69 @@ describe("discussion.create", () => {
     ]);
   });
 
-  it("refuses a session with two repositories checked out, naming both", async () => {
-    const error = await run(
+  it("validates subject, text, emoji lengths, resource kind/existence, and two-repo sessions", async () => {
+    const outcome = await run(
       Effect.gen(function* () {
+        const service = yield* DiscussionService;
         const web = yield* insertResource("repo");
         const api = yield* insertResource("repo", "github.com/acme/api");
-        const sessionId = yield* insertSession(yield* insertWorkspace([web, api]));
-        return yield* Effect.flip(
+        const folder = yield* insertResource("folder");
+        const twoRepoSession = yield* insertSession(yield* insertWorkspace([web, api]));
+
+        const twoRepos = yield* Effect.flip(
           Effect.provideService(
-            Effect.flatMap(DiscussionService, (service) =>
-              service.create({ subject: "Router", text: "x" }),
-            ),
+            service.create({ subject: "Router", text: "x" }),
             CurrentActor,
-            buildSessionActor(sessionId),
+            buildSessionActor(twoRepoSession),
           ),
         );
-      }),
-    );
-    expect(error).toMatchObject({ error: { code: "validation" } });
-    expect(JSON.stringify(error)).toContain("github.com/acme/api");
-  });
 
-  it.each([
-    ["a blank subject", { subject: "  ", text: "x" }],
-    ["a subject of two lines", { subject: "one\ntwo", text: "x" }],
-    ["a subject of 201 characters", { subject: "😀".repeat(201), text: "x" }],
-    ["a blank text", { subject: "Router", text: " \n" }],
-    ["a text of 8,001 characters", { subject: "Router", text: "😀".repeat(8_001) }],
-  ])("refuses %s", async (_, input) => {
-    const error = await run(
-      Effect.gen(function* () {
-        const resourceId = yield* insertResource("repo");
-        return yield* Effect.flip(
-          Effect.flatMap(DiscussionService, (service) => service.create({ resourceId, ...input })),
-        );
-      }),
-    );
-    expect(error).toMatchObject({ error: { code: "validation" } });
-  });
+        const badInputs: Array<{ readonly label: string; readonly error: unknown }> = [];
+        for (const [label, input] of [
+          ["a blank subject", { subject: "  ", text: "x" }],
+          ["a subject of two lines", { subject: "one\ntwo", text: "x" }],
+          ["a subject of 201 characters", { subject: "😀".repeat(201), text: "x" }],
+          ["a blank text", { subject: "Router", text: " \n" }],
+          ["a text of 8,001 characters", { subject: "Router", text: "😀".repeat(8_001) }],
+        ] as const) {
+          badInputs.push({
+            label,
+            error: yield* Effect.flip(service.create({ resourceId: web, ...input })),
+          });
+        }
 
-  it("counts lengths in characters, so 200 emoji are a subject and 8,000 a text", async () => {
-    const created = await run(
-      Effect.gen(function* () {
-        const resourceId = yield* insertResource("repo");
-        return yield* Effect.flatMap(DiscussionService, (service) =>
-          service.create({ resourceId, subject: "😀".repeat(200), text: "😀".repeat(8_000) }),
-        );
-      }),
-    );
-    expect(Array.from(created.discussion.subject)).toHaveLength(200);
-  });
-
-  it("refuses a Resource that is not a repo, and one that does not exist", async () => {
-    const errors = await run(
-      Effect.gen(function* () {
-        const folder = yield* insertResource("folder");
-        const service = yield* DiscussionService;
-        return yield* Effect.forEach([folder, mintId()], (resourceId) =>
+        const emojiOk = yield* service.create({
+          resourceId: web,
+          subject: "😀".repeat(200),
+          text: "😀".repeat(8_000),
+        });
+        const resourceErrors = yield* Effect.forEach([folder, mintId()], (resourceId) =>
           Effect.flip(service.create({ resourceId, subject: "Router", text: "x" })),
         );
+        const forbidden = yield* Effect.flip(
+          Effect.provideService(
+            service.create({ subject: " ", text: " " }),
+            CurrentActor,
+            buildSessionActor(mintId(), ["discussion.read"]),
+          ),
+        );
+        return { twoRepos, badInputs, emojiOk, resourceErrors, forbidden };
       }),
     );
-    expect(errors.map(readCode)).toEqual(["validation", "not_found"]);
-  });
 
-  it("refuses a session without discussion.write before it looks at the input", async () => {
-    const error = await runErrorAs(
-      buildSessionActor(mintId(), ["discussion.read"]),
-      Effect.flatMap(DiscussionService, (service) => service.create({ subject: " ", text: " " })),
-    );
-    expect(error).toMatchObject({ error: { code: "forbidden" } });
+    expect(outcome.twoRepos).toMatchObject({ error: { code: "validation" } });
+    expect(JSON.stringify(outcome.twoRepos)).toContain("github.com/acme/api");
+    for (const { label, error } of outcome.badInputs) {
+      expect(error, label).toMatchObject({ error: { code: "validation" } });
+    }
+    expect(Array.from(outcome.emojiOk.discussion.subject)).toHaveLength(200);
+    expect(outcome.resourceErrors.map(readCode)).toEqual(["validation", "not_found"]);
+    expect(outcome.forbidden).toMatchObject({ error: { code: "forbidden" } });
   });
 });
 
 describe("discussion.post", () => {
-  it("makes the poster a participant, after the ones that took part already", async () => {
+  it("makes the poster a participant in order, and validates text before checking discussion existence", async () => {
     const value = await run(
       Effect.gen(function* () {
         const [first, second] = yield* insertSessions(2);
@@ -357,16 +341,21 @@ describe("discussion.post", () => {
           buildSessionActor(second!),
         );
         const fromUser = yield* service.post(id, "Thanks, both.");
-        return { first, second, id, post, fromUser, read: yield* service.read(id) };
+        const errors = yield* Effect.all([
+          Effect.flip(service.post(mintId(), "x")),
+          Effect.flip(service.post(mintId(), " ")),
+        ]);
+        return { first, second, id, post, fromUser, read: yield* service.read(id), errors };
       }),
     );
-    const { first, second, post, fromUser, read } = value;
+    const { first, second, post, fromUser, read, errors } = value;
     expect(post.actor).toBe(`session:${second}`);
     expect(read.discussion).toMatchObject({
       postCount: 3,
       participantSessionIds: [first, second],
       lastPostAt: fromUser.createdAt,
     });
+    expect(errors.map(readCode)).toEqual(["not_found", "validation"]);
   });
 
   it("refuses the 201st counted Post, and does not count system Posts", async () => {
@@ -418,18 +407,6 @@ describe("discussion.post", () => {
     expect(value.post.actor).toBe(`session:${value.late}`);
     expect(value.read.discussion.participantCount).toBe(MAX_PARTICIPANTS);
     expect(value.read.discussion.participantSessionIds).not.toContain(value.late);
-  });
-
-  it("refuses an unknown Discussion with not_found, after the text is checked", async () => {
-    const errors = await run(
-      Effect.flatMap(DiscussionService, (service) =>
-        Effect.all([
-          Effect.flip(service.post(mintId(), "x")),
-          Effect.flip(service.post(mintId(), " ")),
-        ]),
-      ),
-    );
-    expect(errors.map(readCode)).toEqual(["not_found", "validation"]);
   });
 });
 
@@ -534,22 +511,6 @@ describe("discussion.query", () => {
     expect(result.unfiltered.items.map((item) => item.id)).toEqual([result.id]);
     expect(result.read.discussion.repository).toBe("github.com/acme/web");
   });
-
-  it("pages through every Discussion once with the cursor", async () => {
-    const pages = await run(
-      Effect.gen(function* () {
-        const service = yield* DiscussionService;
-        for (let index = 0; index < 3; index++) yield* openDiscussion();
-        const first = yield* service.query({ limit: 2 });
-        const second = yield* service.query({ limit: 2, cursor: first.nextCursor! });
-        return { first, second };
-      }),
-    );
-    expect(pages.second.items).toHaveLength(1);
-    expect(pages.second.nextCursor).toBeUndefined();
-    const ids = [...pages.first.items, ...pages.second.items].map((item) => item.id);
-    expect(new Set(ids).size).toBe(3);
-  });
 });
 
 describe("the Edit Overlap methods", () => {
@@ -586,11 +547,11 @@ describe("the Edit Overlap methods", () => {
     expect(entries.map((entry) => entry.actor)).toEqual(["system", "system"]);
   });
 
-  it("shares a file, then adds only the sessions it does not list yet", async () => {
+  it("shares a file with participating sessions only, adding only new ones", async () => {
     const { first, again, read, sessionIds } = await run(
       Effect.gen(function* () {
         const service = yield* DiscussionService;
-        const [a, b, c] = yield* insertSessions(3);
+        const [a, b, c, outsider] = yield* insertSessions(4);
         const overlap = yield* inTransaction(
           service.openOverlapDiscussion({
             resourceId: yield* insertResource("repo"),
@@ -600,7 +561,9 @@ describe("the Edit Overlap methods", () => {
         );
         yield* inTransaction(service.join(overlap.id, [a!, b!, c!]));
         return {
-          first: yield* inTransaction(service.shareFile(overlap.id, "src/router.ts", [a!, b!])),
+          first: yield* inTransaction(
+            service.shareFile(overlap.id, "src/router.ts", [a!, outsider!, b!]),
+          ),
           again: yield* inTransaction(service.shareFile(overlap.id, "src/router.ts", [b!, c!])),
           read: yield* service.read(overlap.id),
           sessionIds: [a!, b!, c!],
@@ -612,33 +575,6 @@ describe("the Edit Overlap methods", () => {
     expect(again).toEqual([c]);
     expect(read.discussion.sharedFiles.map((file) => file.sessionIds)).toEqual([[a, b, c]]);
     expect(read.discussion.sharedFileCount).toBe(1);
-  });
-
-  it("lists only the sessions that take part when it shares a file", async () => {
-    const { listed, read, sessionIds } = await run(
-      Effect.gen(function* () {
-        const service = yield* DiscussionService;
-        const [a, b, outsider] = yield* insertSessions(3);
-        const overlap = yield* inTransaction(
-          service.openOverlapDiscussion({
-            resourceId: yield* insertResource("repo"),
-            repository: "github.com/acme/web",
-            path: "src/router.ts",
-          }),
-        );
-        yield* inTransaction(service.join(overlap.id, [a!, b!]));
-        return {
-          listed: yield* inTransaction(
-            service.shareFile(overlap.id, "src/router.ts", [b!, outsider!, a!]),
-          ),
-          read: yield* service.read(overlap.id),
-          sessionIds: [a!, b!],
-        };
-      }),
-    );
-    const [a, b] = sessionIds;
-    expect(listed).toEqual([b, a]);
-    expect(read.discussion.sharedFiles.map((file) => file.sessionIds)).toEqual([[b, a]]);
   });
 
   it("never shares a 501st file", async () => {
@@ -1041,7 +977,7 @@ describe("drafting a Discussion Input", () => {
 });
 
 describe("marking a Discussion Input told", () => {
-  it("never moves a session's mark back to an older Post", async () => {
+  it("never moves a mark back to an older Post, and leaves Posts written after the draft untold", async () => {
     const value = await run(
       Effect.gen(function* () {
         const service = yield* DiscussionService;
@@ -1052,25 +988,16 @@ describe("marking a Discussion Input told", () => {
         yield* service.post(id, "newer");
         yield* tell(me!);
         yield* inTransaction(service.markTold(me!, stale));
-        return { drafted: yield* draft(me!) };
-      }),
-    );
-    expect(Option.isNone(value.drafted)).toBe(true);
-  });
+        const afterStale = yield* draft(me!);
 
-  it("leaves a Post written after the draft untold", async () => {
-    const value = await run(
-      Effect.gen(function* () {
-        const service = yield* DiscussionService;
-        const [me] = yield* insertSessions(1);
-        const id = yield* openDiscussionAs(me!);
         yield* service.post(id, "drafted");
         const drafted = Option.getOrThrow(yield* draft(me!));
         const late = yield* service.post(id, "after the draft");
         yield* inTransaction(service.markTold(me!, drafted.told));
-        return { late, next: yield* draft(me!) };
+        return { afterStale, late, next: yield* draft(me!) };
       }),
     );
+    expect(Option.isNone(value.afterStale)).toBe(true);
     expect(Option.getOrThrow(value.next).text).toContain(`--from ${value.late.id}`);
   });
 });

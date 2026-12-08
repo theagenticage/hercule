@@ -569,27 +569,30 @@ const seenPosts = (stub: ReturnType<typeof stubCommenting>) =>
   stub.requests.filter((request) => request.url.endsWith("/pulls/87/comments"));
 
 describe("publishing a comment on a pull request", () => {
-  it.each([
-    ["one line on the new side", comment(), { line: 12, side: "RIGHT" }],
-    [
-      "several lines on the old side",
-      comment({ side: "old", startLine: 8, endLine: 12 }),
-      { line: 12, side: "LEFT", start_line: 8, start_side: "LEFT" },
-    ],
-  ])("posts %s, with a range only when it spans lines", async (_name, input, expected) => {
-    const stub = stubCommenting({ status: 201, body: { html_url: POSTED_URL } });
-
-    const published = Result.getOrThrow(
-      await runAgainstStub(publishPullRequestComment(TEST_TOKEN, REF, input), stub),
-    );
-
-    expect(readJsonBody(seenPosts(stub)[0])).toEqual({
-      body: "Why not a Map?",
-      commit_id: HEAD,
-      path: "src/cart.ts",
-      ...expected,
-    });
-    expect(published).toEqual({ url: POSTED_URL });
+  it("posts single-line and multi-line comments with range fields only when spanning lines", async () => {
+    const cases: ReadonlyArray<
+      readonly [string, ReturnType<typeof comment>, Record<string, unknown>]
+    > = [
+      ["one line on the new side", comment(), { line: 12, side: "RIGHT" }],
+      [
+        "several lines on the old side",
+        comment({ side: "old", startLine: 8, endLine: 12 }),
+        { line: 12, side: "LEFT", start_line: 8, start_side: "LEFT" },
+      ],
+    ];
+    for (const [label, input, expected] of cases) {
+      const stub = stubCommenting({ status: 201, body: { html_url: POSTED_URL } });
+      const published = Result.getOrThrow(
+        await runAgainstStub(publishPullRequestComment(TEST_TOKEN, REF, input), stub),
+      );
+      expect(readJsonBody(seenPosts(stub)[0]), label).toEqual({
+        body: "Why not a Map?",
+        commit_id: HEAD,
+        path: "src/cart.ts",
+        ...expected,
+      });
+      expect(published, label).toEqual({ url: POSTED_URL });
+    }
   });
 
   it("returns the existing comment's address and posts nothing when the same comment is already there", async () => {

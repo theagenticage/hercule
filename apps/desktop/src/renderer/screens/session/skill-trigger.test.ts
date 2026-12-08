@@ -1,7 +1,6 @@
 import { Schema } from "@tiptap/pm/model";
 import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { describe, expect, it } from "vitest";
-
 import { readSkillTrigger } from "./skill-trigger";
 
 const schema = new Schema({
@@ -13,10 +12,7 @@ const schema = new Schema({
   },
 });
 
-/**
- * Builds the state of a field from a text where `|` marks the caret, a line
- * break starts a paragraph, and `{name}` is a skill chip.
- */
+/** Builds editor state where `|` marks the caret, `\n` splits paragraphs, and `{name}` is a chip. */
 const buildState = (marked: string): EditorState => {
   const paragraphs = marked.replace("|", "\u0000").split("\n");
   let position = 0;
@@ -44,7 +40,7 @@ const buildState = (marked: string): EditorState => {
 const readTriggerAt = (marked: string) => readSkillTrigger(buildState(marked));
 
 describe("readSkillTrigger", () => {
-  it("opens the skills list for a dollar sign and what follows it", () => {
+  it("recognizes $ skills and / commands triggers and rejects paths, numbers, and non-empty selections", () => {
     expect(readTriggerAt("$|")).toEqual({ kind: "skills", query: "", from: 1, to: 2 });
     expect(readTriggerAt("run $re|")).toEqual({ kind: "skills", query: "re", from: 5, to: 8 });
     expect(readTriggerAt("first\n$webshop:rel|")).toEqual({
@@ -53,56 +49,50 @@ describe("readSkillTrigger", () => {
       from: 8,
       to: 20,
     });
-  });
-
-  it("opens the commands list for a slash and leaves out a typed skill: prefix", () => {
+    expect(readTriggerAt("$webshop:3d|")).toMatchObject({ kind: "skills", query: "webshop:3d" });
     expect(readTriggerAt("/skill:re|")).toMatchObject({ kind: "commands", query: "re" });
     expect(readTriggerAt("/tmp/x|")).toBeNull();
-  });
 
-  it.each(["$2|", "$20|", "$3d|", "$1.5|", "x $3d-mod|"])("opens nothing for %j", (marked) => {
-    expect(readTriggerAt(marked)).toBeNull();
-  });
+    for (const numeric of ["$2|", "$20|", "$3d|", "$1.5|", "x $3d-mod|"]) {
+      expect(readTriggerAt(numeric)).toBeNull();
+    }
 
-  it("opens the list for a name that has a letter after a checkout", () => {
-    expect(readTriggerAt("$webshop:3d|")).toMatchObject({ kind: "skills", query: "webshop:3d" });
-  });
-
-  it.each([
-    "`$|",
-    "`example $re|`",
-    "``a ` $re|`` b",
-    "`a\n$re|`",
-    "```\n$re|",
-    "```\n$re|\n```",
-    "> ```\n> $re|",
-    "- ```\n  $re|\n  ```",
-    "    $re|",
-  ])("opens nothing in code: %j", (marked) => {
-    expect(readTriggerAt(marked)).toBeNull();
-  });
-
-  it.each([
-    "`a` $re|",
-    "`example $re|",
-    "```\n$a\n```\n$re|",
-    "a ` b\n\n$re| `",
-    "> ```\n> $a\n> ```\n> $re|",
-    "text\n    $re|",
-  ])("opens the list outside code: %j", (marked) => {
-    expect(readTriggerAt(marked)).toMatchObject({ kind: "skills", query: "re" });
-  });
-
-  it("counts a chip as text when it looks for code", () => {
-    expect(readTriggerAt("{review} `x $re|`")).toBeNull();
-    expect(readTriggerAt("{review} $re|")).toMatchObject({ kind: "skills", query: "re" });
-  });
-
-  it("opens nothing for a selection that is not empty", () => {
     const state = buildState("$re|");
     const selected = state.apply(
       state.tr.setSelection(TextSelection.create(state.doc, 1, state.selection.head)),
     );
     expect(readSkillTrigger(selected)).toBeNull();
+  });
+
+  it("ignores triggers inside inline, fenced, or indented code and opens them outside code (including after chips)", () => {
+    for (const inCode of [
+      "`$|",
+      "`example $re|`",
+      "``a ` $re|`` b",
+      "`a\n$re|`",
+      "```\n$re|",
+      "```\n$re|\n```",
+      "> ```\n> $re|",
+      "- ```\n  $re|\n  ```",
+      "    $re|",
+      "{review} `x $re|`",
+    ]) {
+      expect(readTriggerAt(inCode), inCode).toBeNull();
+    }
+
+    for (const outsideCode of [
+      "`a` $re|",
+      "`example $re|",
+      "```\n$a\n```\n$re|",
+      "a ` b\n\n$re| `",
+      "> ```\n> $a\n> ```\n> $re|",
+      "text\n    $re|",
+      "{review} $re|",
+    ]) {
+      expect(readTriggerAt(outsideCode), outsideCode).toMatchObject({
+        kind: "skills",
+        query: "re",
+      });
+    }
   });
 });

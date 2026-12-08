@@ -2,167 +2,115 @@
 import { assert, describe, it } from "vitest";
 import { buildExcerptMarks } from "./index";
 
-/** Returns the marked pieces of the text a row would draw, in order. */
-function readMarked(excerpt: string, query: string): readonly string[] {
+const readMarked = (excerpt: string, query: string): readonly string[] => {
   const { text, ranges } = buildExcerptMarks(excerpt, query);
   return ranges.map(([start, end]) => text.slice(start, end));
-}
+};
 
-describe("marking words", () => {
-  it("marks the start of each word that starts with a query word, as long as the query word", () => {
+describe("buildExcerptMarks", () => {
+  it("marks word-start prefixes ignoring case, accents, combining marks, and punctuation, with whole-word rules for single letters", () => {
     const excerpt = "We rotated the billing webhooks and then billed twice.";
-
     assert.deepEqual(readMarked(excerpt, "bill web"), ["bill", "web", "bill"]);
     assert.equal(buildExcerptMarks(excerpt, "bill web").text, excerpt);
-  });
 
-  it("ignores case and accents in both the query and the excerpt", () => {
     assert.deepEqual(readMarked("Meet at the Café near the station", "cafe"), ["Café"]);
     assert.deepEqual(readMarked("Meet at the cafe near the station", "CAFÉ"), ["cafe"]);
-  });
-
-  it("marks a word whose accent is a separate combining mark, covering the mark", () => {
     const decomposed = "Meet at the café near the station";
-
     assert.deepEqual(readMarked(decomposed, "cafe"), ["café"]);
     assert.deepEqual(readMarked(decomposed, "café"), ["café"]);
-  });
 
-  it("marks words next to punctuation without the punctuation", () => {
     assert.deepEqual(readMarked('See (billing), then "billing-run" and billing.', "billing"), [
       "billing",
       "billing",
       "billing",
     ]);
-  });
 
-  it("marks only the starts of words: no letters in the middle, no initials, no gaps", () => {
     assert.deepEqual(readMarked("The catalog of lost keys", "log"), []);
     assert.deepEqual(readMarked("The catalog of lost keys", "tclk"), []);
     assert.deepEqual(readMarked("The catalog of lost keys", "ctlg"), []);
-  });
-
-  it("does not split a word at a capital letter, as the controller's search does not", () => {
     assert.deepEqual(readMarked("call getUserName first", "user"), []);
     assert.deepEqual(readMarked("call getUserName first", "get"), ["get"]);
-  });
 
-  it("marks a query word of one letter only as a whole word", () => {
     assert.deepEqual(readMarked("Plan a trip, then add an apple and a b", "a"), ["a", "a"]);
     assert.deepEqual(readMarked("Plan A trip, then add an apple", "a"), ["A"]);
     assert.deepEqual(readMarked("run 7 jobs, then 70 more", "7"), ["7"]);
-  });
-
-  it("counts a Hangul syllable as one letter, so a one-syllable query marks only a whole word", () => {
     assert.deepEqual(readMarked("가나다 가 라마", "가"), ["가"]);
     assert.deepEqual(readMarked("가나다 가 라마", "가나"), ["가나"]);
-  });
 
-  it("returns the excerpt unmarked when no word of it starts with a query word", () => {
-    const excerpt = "…the retry runbook says to wait…";
-
-    assert.deepEqual(buildExcerptMarks(excerpt, "billing"), { text: excerpt, ranges: [] });
-  });
-
-  it("returns the excerpt unmarked for a query with no word", () => {
+    const miss = "…the retry runbook says to wait…";
+    assert.deepEqual(buildExcerptMarks(miss, "billing"), { text: miss, ranges: [] });
     assert.deepEqual(buildExcerptMarks("Some text", "  "), { text: "Some text", ranges: [] });
     assert.deepEqual(buildExcerptMarks("Some text", ">"), { text: "Some text", ranges: [] });
-  });
-
-  it("marks only the words the excerpt holds, when the query has more", () => {
     assert.deepEqual(readMarked("the billing run failed", "billing zebra"), ["billing"]);
   });
-});
 
-describe("clipping", () => {
-  const LONG =
-    "…started by looking at the nightly export job, which sends the invoices to the accountant, " +
-    "and the billing webhooks fail at the end…";
-
-  it("starts three words before the first mark, with a leading ellipsis", () => {
-    const { text, ranges } = buildExcerptMarks(LONG, "billing");
-
-    assert.equal(text, "…accountant, and the billing webhooks fail at the end…");
+  it("clips long excerpts before the first mark, respecting word count, character budget, accents, and leading punctuation", () => {
+    const long =
+      "…started by looking at the nightly export job, which sends the invoices to the accountant, " +
+      "and the billing webhooks fail at the end…";
+    const clippedLong = buildExcerptMarks(long, "billing");
+    assert.equal(clippedLong.text, "…accountant, and the billing webhooks fail at the end…");
     assert.deepEqual(
-      ranges.map(([start, end]) => text.slice(start, end)),
+      clippedLong.ranges.map(([s, e]) => clippedLong.text.slice(s, e)),
       ["billing"],
     );
-  });
 
-  it("keeps the excerpt as it is when the first mark is within the first words", () => {
-    const excerpt = "…the billing webhooks fail at the end of the month, every month…";
+    const early = "…the billing webhooks fail at the end of the month, every month…";
+    assert.deepEqual(buildExcerptMarks(early, "billing"), { text: early, ranges: [[5, 12]] });
 
-    assert.deepEqual(buildExcerptMarks(excerpt, "billing"), {
-      text: excerpt,
-      ranges: [[5, 12]],
-    });
-  });
-
-  it("clips at the first mark and keeps a mark that lies far after it", () => {
-    const text = "one two three four five billing six seven eight nine ten eleven zebra";
-    const clipped = buildExcerptMarks(text, "billing zebra");
-
-    assert.equal(clipped.text, "…three four five billing six seven eight nine ten eleven zebra");
+    const twoMarks = buildExcerptMarks(
+      "one two three four five billing six seven eight nine ten eleven zebra",
+      "billing zebra",
+    );
+    assert.equal(twoMarks.text, "…three four five billing six seven eight nine ten eleven zebra");
     assert.deepEqual(
-      clipped.ranges.map(([start, end]) => clipped.text.slice(start, end)),
+      twoMarks.ranges.map(([s, e]) => twoMarks.text.slice(s, e)),
       ["billing", "zebra"],
     );
-  });
 
-  it("clips an excerpt with accents and decomposed marks before the first mark", () => {
-    const text = "un deux trois quatre cinq café six sept";
-    const clipped = buildExcerptMarks(text, "café");
-
-    assert.equal(clipped.text, "…trois quatre cinq café six sept");
+    const accented = buildExcerptMarks("un deux trois quatre cinq café six sept", "café");
+    assert.equal(accented.text, "…trois quatre cinq café six sept");
     assert.deepEqual(
-      clipped.ranges.map(([start, end]) => clipped.text.slice(start, end)),
+      accented.ranges.map(([s, e]) => accented.text.slice(s, e)),
       ["café"],
     );
-  });
 
-  it("starts later than three words before the mark when those words are too long to leave it in view", () => {
-    const text =
-      "see ConnectionRefusedErrorHandlerFactoryImplementation and then billing webhooks failed";
-    const clipped = buildExcerptMarks(text, "billing");
-
-    assert.equal(clipped.text, "…and then billing webhooks failed");
+    const longLeadWord = buildExcerptMarks(
+      "see ConnectionRefusedErrorHandlerFactoryImplementation and then billing webhooks failed",
+      "billing",
+    );
+    assert.equal(longLeadWord.text, "…and then billing webhooks failed");
     assert.deepEqual(
-      clipped.ranges.map(([start, end]) => clipped.text.slice(start, end)),
+      longLeadWord.ranges.map(([s, e]) => longLeadWord.text.slice(s, e)),
       ["billing"],
     );
-  });
 
-  it("clips a mark that is among the first three words when a long word stands before it", () => {
-    const text = "ConnectionRefusedErrorHandlerFactoryImplementationBean billing webhooks";
-    const clipped = buildExcerptMarks(text, "billing");
-
-    assert.equal(clipped.text, "…billing webhooks");
+    const firstWordLong = buildExcerptMarks(
+      "ConnectionRefusedErrorHandlerFactoryImplementationBean billing webhooks",
+      "billing",
+    );
+    assert.equal(firstWordLong.text, "…billing webhooks");
     assert.deepEqual(
-      clipped.ranges.map(([start, end]) => clipped.text.slice(start, end)),
+      firstWordLong.ranges.map(([s, e]) => firstWordLong.text.slice(s, e)),
       ["billing"],
     );
-  });
 
-  it("starts at the marked word when the word before it alone is too long", () => {
-    const text = "one two three " + "x".repeat(60) + " billing webhooks";
-    const clipped = buildExcerptMarks(text, "billing");
+    assert.equal(
+      buildExcerptMarks("one two three " + "x".repeat(60) + " billing webhooks", "billing").text,
+      "…billing webhooks",
+    );
 
-    assert.equal(clipped.text, "…billing webhooks");
-  });
-
-  it("counts the characters before the mark from the start of the text, leading punctuation included", () => {
-    const clipped = buildExcerptMarks("-".repeat(60) + " billing webhooks", "billing");
-
-    assert.equal(clipped.text, "…billing webhooks");
+    const longPunct = buildExcerptMarks("-".repeat(60) + " billing webhooks", "billing");
+    assert.equal(longPunct.text, "…billing webhooks");
     assert.deepEqual(
-      clipped.ranges.map(([start, end]) => clipped.text.slice(start, end)),
+      longPunct.ranges.map(([s, e]) => longPunct.text.slice(s, e)),
       ["billing"],
     );
-  });
 
-  it("keeps leading punctuation that leaves the mark in view", () => {
-    const excerpt = "-".repeat(20) + " billing webhooks";
-
-    assert.deepEqual(buildExcerptMarks(excerpt, "billing"), { text: excerpt, ranges: [[21, 28]] });
+    const shortPunct = "-".repeat(20) + " billing webhooks";
+    assert.deepEqual(buildExcerptMarks(shortPunct, "billing"), {
+      text: shortPunct,
+      ranges: [[21, 28]],
+    });
   });
 });

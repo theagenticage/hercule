@@ -573,21 +573,22 @@ describe("the skills folder of a session", () => {
     );
   });
 
-  it.each(["new", "resume"] as const)(
-    "records the conversation id for the hook before the first prompt, on a %s session",
-    (kind) =>
-      run(
+  it("records the conversation id for the hook before the first prompt on both new and resume sessions", async () => {
+    for (const kind of ["new", "resume"] as const) {
+      await run(
         (h) =>
           Effect.gen(function* () {
             const binding = yield* h.start(kind === "resume" ? RESUME : undefined);
-
             const rules = decodeHookRules(h.fake.spawns[0]!.env["HERCULE_AGY_HOOK_RULES"] ?? "");
-            expect(h.received("session/prompt")).toHaveLength(0);
-            expect(readFileSync(rules!.conversationIdFile, "utf8")).toBe(binding.nativeSessionId);
+            expect(h.received("session/prompt"), kind).toHaveLength(0);
+            expect(readFileSync(rules!.conversationIdFile, "utf8"), kind).toBe(
+              binding.nativeSessionId,
+            );
           }),
         kind === "resume" ? { fake: withConversation } : {},
-      ),
-  );
+      );
+    }
+  });
 
   it("is passed resolved when it is reached through a link, as the pointer lines name resolved paths", () => {
     const skills = createSessionSkills({ library: ["review"] });
@@ -664,16 +665,14 @@ describe("the instructions of a session", () => {
     `Orientation.\n\nPersona.\n\n${user}\n\nSkill.\n\nCoordination.\n\nMemory.`;
   const expectedMeta = (append: string) => ({ antigravity: { systemPrompt: { append } } });
 
-  it.each(["new", "resume"] as const)(
-    "hold the orientation, persona, user's instructions, skill, coordination and memory, in that order, on a %s start",
-    (kind) =>
-      run(
+  it("orders orientation, persona, user instructions, skill, coordination and memory on new and resume, warns on truncation, and excludes user files without User Material", async () => {
+    for (const kind of ["new", "resume"] as const) {
+      await run(
         (h) =>
           Effect.gen(function* () {
             yield* h.start(kind === "resume" ? { ...PARTS, ...RESUME } : PARTS);
-
             const method = kind === "resume" ? "session/resume" : "session/new";
-            expect(h.received(method)[0]?.params).toMatchObject({
+            expect(h.received(method)[0]?.params, kind).toMatchObject({
               _meta: expectedMeta(ALL_PARTS("User.")),
             });
           }),
@@ -683,33 +682,28 @@ describe("the instructions of a session", () => {
           fake: withConversation,
           context: () => ({ userMaterial: { ...NO_USER_MATERIAL, instructions: "User." } }),
         },
-      ),
-  );
+      );
+    }
 
-  it("tells the thread after session.started what the user's instructions lost", () => {
     const warning = "Cut /Users/someone/.gemini/AGENTS.md in the Thread's instructions";
-    return run(
+    await run(
       (h) =>
         Effect.gen(function* () {
           yield* h.start(PARTS);
-
           const tags = h.seen.map((event) => event._tag);
           expect(h.tags("runtime.warning")).toMatchObject([{ message: warning }]);
           expect(tags.indexOf("runtime.warning")).toBeGreaterThan(tags.indexOf("session.started"));
         }),
       { context: () => ({ userMaterial: { ...NO_USER_MATERIAL, warnings: [warning] } }) },
     );
-  });
 
-  it("hold nothing of the user's own files when the session has no User Material", () => {
     const userHome = createScratchHome("agy-user-home");
     mkdirSync(join(userHome, ".gemini"));
     writeFileSync(join(userHome, ".gemini", "GEMINI.md"), "The user's marker.");
-    return run(
+    await run(
       (h) =>
         Effect.gen(function* () {
           yield* h.start(PARTS);
-
           const params = JSON.stringify(h.received("session/new")[0]?.params);
           expect(params).toContain("Persona.");
           expect(params).not.toContain("The user's marker.");
@@ -802,54 +796,51 @@ describe("the MCP servers of a session", () => {
       ),
     ));
 
-  it("fail the start, and spawn nothing, when the session has no token", () =>
-    run(
+  it("fails the start without spawning when session token, MCP server list, or HTTP MCP capability is invalid", async () => {
+    await run(
       (h) =>
         Effect.gen(function* () {
           const failure = yield* Effect.flip(h.start());
-
           expect(failure._tag).toBe("AdapterFailed");
           expect(failure.message).toContain("no session token");
           expect(h.fake.spawns).toHaveLength(0);
         }),
       { mcpServers: [GATEWAY], env: { PATH: "/usr/bin" } },
-    ));
+    );
 
-  it.each([
-    ["none", [], "none"],
-    ["one that has another name", [{ name: "other", url: GATEWAY.url }], '"other"'],
-    [
-      "the Hercule tools and another server",
-      [GATEWAY, { name: "other", url: GATEWAY.url }],
-      '"tools", "other"',
-    ],
-    ["the Hercule tools twice", [GATEWAY, GATEWAY], '"tools", "tools"'],
-  ])("fail the start, and spawn nothing, when the session was given %s", (_name, servers, given) =>
-    run(
+    for (const [label, servers, given] of [
+      ["none", [], "none"],
+      ["one that has another name", [{ name: "other", url: GATEWAY.url }], '"other"'],
+      [
+        "the Hercule tools and another server",
+        [GATEWAY, { name: "other", url: GATEWAY.url }],
+        '"tools", "other"',
+      ],
+      ["the Hercule tools twice", [GATEWAY, GATEWAY], '"tools", "tools"'],
+    ] as const) {
+      await run(
+        (h) =>
+          Effect.gen(function* () {
+            const failure = yield* Effect.flip(h.start());
+            expect(failure._tag, label).toBe("AdapterFailed");
+            expect(failure.message, label).toContain(`it was given ${given}`);
+            expect(h.fake.spawns, label).toHaveLength(0);
+          }),
+        { mcpServers: [...servers], env: { PATH: "/usr/bin", HERCULE_TOKEN: TOKEN } },
+      );
+    }
+
+    await run(
       (h) =>
         Effect.gen(function* () {
           const failure = yield* Effect.flip(h.start());
-
-          expect(failure._tag).toBe("AdapterFailed");
-          expect(failure.message).toContain(`it was given ${given}`);
-          expect(h.fake.spawns).toHaveLength(0);
-        }),
-      { mcpServers: servers, env: { PATH: "/usr/bin", HERCULE_TOKEN: TOKEN } },
-    ),
-  );
-
-  it("fail the start when agy takes no MCP server over HTTP", () =>
-    run(
-      (h) =>
-        Effect.gen(function* () {
-          const failure = yield* Effect.flip(h.start());
-
           expect(failure._tag).toBe("AdapterFailed");
           expect(failure.message).toContain("MCP servers over HTTP");
           expect(h.received("authenticate")).toHaveLength(0);
         }),
       { ...withGateway, fake: { withoutHttpMcpCapability: true } },
-    ));
+    );
+  });
 
   it("hides the token in what agy wrote on stderr when its start fails", () =>
     run(
@@ -1028,14 +1019,13 @@ describe("the model and level of a start", () => {
       }),
     ));
 
-  it("fail the start, naming the model, when agy refuses the model", () =>
-    run(
+  it("fails the start when agy refuses the model, refuses the level, or times out", async () => {
+    await run(
       (h) =>
         Effect.gen(function* () {
           const failure = yield* Effect.flip(
             h.start({ modelSelection: { model: "no-such-model", options: {} } }),
           );
-
           expect(failure._tag).toBe("AdapterFailed");
           expect(failure.message).toContain("the model no-such-model");
           expect(h.received("session/prompt")).toHaveLength(0);
@@ -1049,10 +1039,9 @@ describe("the model and level of a start", () => {
           },
         },
       },
-    ));
+    );
 
-  it("fail the start, naming the level, when agy refuses the level", () =>
-    run(
+    await run(
       (h) =>
         Effect.gen(function* () {
           const failure = yield* Effect.flip(
@@ -1060,16 +1049,14 @@ describe("the model and level of a start", () => {
               modelSelection: { model: "gemini-4-hydrogen", options: { effort: "ultra" } },
             }),
           );
-
           expect(failure._tag).toBe("AdapterFailed");
           expect(failure.message).toContain("the level ultra");
           expect(h.tags("session.started")).toHaveLength(0);
         }),
       { fake: { scripts: { "session/set_config_option": refuse(-32602, "Unknown level") } } },
-    ));
+    );
 
-  it("fail the start when agy does not answer in time", () =>
-    run(
+    await run(
       (h) =>
         Effect.gen(function* () {
           const starting = yield* startInFiber(h, {
@@ -1077,13 +1064,13 @@ describe("the model and level of a start", () => {
           });
           yield* h.untilReceived("session/set_config_option");
           yield* TestClock.adjust(Duration.seconds(3));
-
           const failed = yield* Fiber.join(starting);
           expect(failed._tag).toBe("AdapterFailed");
           expect(failed.message).toContain("did not answer");
         }),
       { fake: { scripts: { "session/set_config_option": noAnswer } } },
-    ));
+    );
+  });
 });
 
 describe("the confirmation of a model or level", () => {

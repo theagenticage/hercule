@@ -46,55 +46,56 @@ describe("buildRendererFileTable", () => {
 });
 
 describe("findRendererFile", () => {
-  it.each([
-    ["app://hercule/", "index.html", "text/html; charset=utf-8"],
-    ["app://hercule/index.html", "index.html", "text/html; charset=utf-8"],
-    ["app://hercule/theme-init.js", "theme-init.js", "text/javascript; charset=utf-8"],
-    [
-      "app://hercule/assets/index-D6RJyTLH.js?import",
-      "assets/index-D6RJyTLH.js",
-      "text/javascript; charset=utf-8",
-    ],
-    [
-      "app://hercule/assets/index-DcKzHjTh.css",
-      "assets/index-DcKzHjTh.css",
-      "text/css; charset=utf-8",
-    ],
-    [
-      "app://hercule/assets/bricolage-grotesque-latin-C5Lc8Qmc.woff2",
-      "assets/bricolage-grotesque-latin-C5Lc8Qmc.woff2",
-      "font/woff2",
-    ],
-  ])("serves %s", (url, file, contentType) => {
-    expect(findRendererFile(table, url)).toEqual({ path: join(build, file), contentType });
+  it("serves allowed build files with expected content types", () => {
+    const served: ReadonlyArray<readonly [string, string, string]> = [
+      ["app://hercule/", "index.html", "text/html; charset=utf-8"],
+      ["app://hercule/index.html", "index.html", "text/html; charset=utf-8"],
+      ["app://hercule/theme-init.js", "theme-init.js", "text/javascript; charset=utf-8"],
+      [
+        "app://hercule/assets/index-D6RJyTLH.js?import",
+        "assets/index-D6RJyTLH.js",
+        "text/javascript; charset=utf-8",
+      ],
+      [
+        "app://hercule/assets/index-DcKzHjTh.css",
+        "assets/index-DcKzHjTh.css",
+        "text/css; charset=utf-8",
+      ],
+      [
+        "app://hercule/assets/bricolage-grotesque-latin-C5Lc8Qmc.woff2",
+        "assets/bricolage-grotesque-latin-C5Lc8Qmc.woff2",
+        "font/woff2",
+      ],
+    ];
+    for (const [url, file, contentType] of served) {
+      expect(findRendererFile(table, url), url).toEqual({ path: join(build, file), contentType });
+    }
   });
 
-  // Each of these paths is not in the table, so it is answered with 404
-  // whatever the disk holds.
-  it.each([
-    ["another host", "app://elsewhere/index.html"],
-    ["another scheme", "file:///etc/passwd"],
-    ["a file that does not exist", "app://hercule/assets/missing.js"],
-    ["a folder", "app://hercule/assets"],
-    ["a folder with a file's name", "app://hercule/folder.js"],
-    ["a trailing slash", "app://hercule/assets/"],
-    ["a kind of file the build does not produce", "app://hercule/notes.txt"],
-    ["a path through a file", "app://hercule/index.html/x.js"],
-    [
-      "dot segments, which the URL resolves inside the origin",
+  it("answers null (404) for foreign origins, traversal/encoding tricks, symlinks, folders, and unlisted files", () => {
+    const rejected = [
+      "app://elsewhere/index.html",
+      "file:///etc/passwd",
+      "app://hercule/assets/missing.js",
+      "app://hercule/assets",
+      "app://hercule/folder.js",
+      "app://hercule/assets/",
+      "app://hercule/notes.txt",
+      "app://hercule/index.html/x.js",
       "app://hercule/assets/../../secret.js",
-    ],
-    ["encoded dot segments", "app://hercule/%2e%2e/secret.js"],
-    ["an encoded slash", "app://hercule/..%2fsecret.js"],
-    ["an encoded dot and slash", "app://hercule/assets/%2e%2e%2f%2e%2e%2fsecret.js"],
-    ["a doubly encoded dot", "app://hercule/%252e%252e/secret.js"],
-    ["a backslash", "app://hercule/..\\secret.js"],
-    ["an encoded backslash", "app://hercule/..%5csecret.js"],
-    ["a null byte", "app://hercule/index.html%00.js"],
-    ["an absolute path in the path", "app://hercule//etc/passwd.js"],
-    ["a symbolic link to a file outside", "app://hercule/link.js"],
-    ["a file under a symbolic link to a folder outside", "app://hercule/linked/app.js"],
-  ])("answers 404 for %s", (_case, url) => {
-    expect(findRendererFile(table, url)).toBeNull();
+      "app://hercule/%2e%2e/secret.js",
+      "app://hercule/..%2fsecret.js",
+      "app://hercule/assets/%2e%2e%2f%2e%2e%2fsecret.js",
+      "app://hercule/%252e%252e/secret.js",
+      "app://hercule/..\\secret.js",
+      "app://hercule/..%5csecret.js",
+      "app://hercule/index.html%00.js",
+      "app://hercule//etc/passwd.js",
+      "app://hercule/link.js",
+      "app://hercule/linked/app.js",
+    ];
+    for (const url of rejected) {
+      expect(findRendererFile(table, url), url).toBeNull();
+    }
   });
 });

@@ -248,16 +248,18 @@ describe("readIssueBlocks", () => {
       expect(findFieldRows(blocks)["Browser"]).toBe("Safari 19 · 61%");
     });
 
-    it.each([
-      ["a total of zero", 0, 0],
-      ["a count above the total", 10, 11],
-    ])("has no Browser row for %s", async (_name, totalValues, count) => {
-      const blocks = await readOk(
-        buildFakeIssue("7", {
-          browserTag: { totalValues, topValues: [{ name: "Safari", count }] },
-        }),
-      );
-      expect(findFieldRows(blocks)).not.toHaveProperty("Browser");
+    it("omits the Browser row for zero totals or counts exceeding totals", async () => {
+      for (const [label, totalValues, count] of [
+        ["a total of zero", 0, 0],
+        ["a count above the total", 10, 11],
+      ] as const) {
+        const blocks = await readOk(
+          buildFakeIssue("7", {
+            browserTag: { totalValues, topValues: [{ name: "Safari", count }] },
+          }),
+        );
+        expect(findFieldRows(blocks), label).not.toHaveProperty("Browser");
+      }
     });
 
     it("leaves out the Severity row when Sentry sends an empty level", async () => {
@@ -276,19 +278,22 @@ describe("readIssueBlocks", () => {
   });
 
   describe("time since", () => {
-    it.each([
-      [4 * MINUTE, "4 minutes ago"],
-      [HOUR, "1 hour ago"],
-      [24 * HOUR, "yesterday"],
-      [6 * DAY, "6 days ago"],
-      [14 * DAY, "2 weeks ago"],
-      [60 * DAY, "2 months ago"],
-      [364 * DAY, "11 months ago"],
-      [365 * DAY, "1 year ago"],
-      [800 * DAY, "2 years ago"],
-    ])("describes %i milliseconds ago as %s", async (elapsed, expected) => {
-      const blocks = await readOk(buildFakeIssue("7", { lastSeen: ago(elapsed) }));
-      expect(findFieldRows(blocks)["Last seen"]).toBe(expected);
+    it("formats relative Last seen durations from minutes to years", async () => {
+      const cases = [
+        [4 * MINUTE, "4 minutes ago"],
+        [HOUR, "1 hour ago"],
+        [24 * HOUR, "yesterday"],
+        [6 * DAY, "6 days ago"],
+        [14 * DAY, "2 weeks ago"],
+        [60 * DAY, "2 months ago"],
+        [364 * DAY, "11 months ago"],
+        [365 * DAY, "1 year ago"],
+        [800 * DAY, "2 years ago"],
+      ] as const;
+      for (const [elapsed, expected] of cases) {
+        const blocks = await readOk(buildFakeIssue("7", { lastSeen: ago(elapsed) }));
+        expect(findFieldRows(blocks)["Last seen"], expected).toBe(expected);
+      }
     });
   });
 

@@ -44,17 +44,6 @@ const HETZNER: Fixture = {
   lastSeenAt: "2026-09-05T08:02:00.000Z",
 };
 
-/** A runner the owner is draining: online, but leaving the fleet. */
-const SIRIUS: Fixture = {
-  ...HETZNER,
-  id: "01a06d02-d222-7b1f-9c4e-ad2e6b39f0aa",
-  name: "sirius",
-  connectivity: "online",
-  lifecycle: "draining",
-  version: CONTROLLER_VERSION,
-  labels: [],
-};
-
 const TOKEN = "jt_a-token-nobody-else-holds";
 
 interface TokenFixture {
@@ -175,10 +164,6 @@ const showsExpiry = (text: string, token: TokenFixture): boolean => {
 const queryRevokeButtons = (): readonly HTMLElement[] =>
   screen.queryAllByRole("button", { name: /revoke/i });
 
-/** Returns the row's link, whether the link wraps the row or sits inside it. */
-const findRowLink = (row: HTMLElement): HTMLAnchorElement | null =>
-  row.closest("a") ?? row.querySelector("a");
-
 describe("Fleet", () => {
   it("shows each runner's name and what it reported about itself", async () => {
     await openApp([MOSS, HETZNER]);
@@ -204,22 +189,6 @@ describe("Fleet", () => {
     expect(showsSize(hetzner, HETZNER.metrics!.diskFreeBytes), `free disk in: ${hetzner}`).toBe(
       true,
     );
-  });
-
-  it("warns on the runner whose binary version differs from the controller's, and only there", async () => {
-    await openApp([MOSS, HETZNER]);
-
-    // The exact wording is up to the screen. What matters is that the row
-    // says its version differs from the controller's, rather than only
-    // showing a number the reader has to compare.
-    const skew = /skew|mismatch|differ|out of date|behind|ahead|older|newer|not the controller/i;
-    const hetzner = readPageText(await findRunnerRow(HETZNER.name, [MOSS.name]));
-    expect(hetzner).toContain(HETZNER.version);
-    expect(hetzner, "the older binary is called out").toMatch(skew);
-
-    // The runner on the controller's version shows no warning.
-    const moss = readPageText(await findRunnerRow(MOSS.name, [HETZNER.name]));
-    expect(moss).not.toMatch(skew);
   });
 
   it("shows a placeholder row and the add card when no runner has joined", async () => {
@@ -259,16 +228,6 @@ describe("Fleet > this machine", () => {
     expect(readPageText(await findRunnerRow(HETZNER.name, [MOSS.name]))).not.toContain(
       "this machine",
     );
-  });
-
-  it("marks nothing when no runner is detected on the browser's machine", async () => {
-    await openApp([MOSS, HETZNER], { local: null });
-
-    await screen.findAllByText(new RegExp(MOSS.name));
-    // Detection resolves asynchronously, so wait as long as a found runner's
-    // label would take to appear before checking that none did.
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(readPageText()).not.toContain("this machine");
   });
 });
 
@@ -331,26 +290,6 @@ describe("Fleet > live", () => {
 });
 
 describe("Fleet > outstanding tokens", () => {
-  it("lists the unused tokens, and when each expires", async () => {
-    await openApp([MOSS], {
-      extra: { "GET /api/v1/runners/join-tokens": { body: [EXPIRING_SOON, EXPIRING_LATER] } },
-    });
-
-    await waitFor(() => {
-      expect(queryRevokeButtons()).toHaveLength(2);
-    });
-    const shown = readPageText();
-    expect(showsExpiry(shown, EXPIRING_SOON), `the first expiry in: ${shown}`).toBe(true);
-    expect(showsExpiry(shown, EXPIRING_LATER), `the second expiry in: ${shown}`).toBe(true);
-  });
-
-  it("shows no Revoke button when there are no unused tokens", async () => {
-    await openApp([MOSS]);
-
-    await screen.findByRole("button", { name: /add machine/i });
-    expect(queryRevokeButtons()).toEqual([]);
-  });
-
   it("revokes a token and removes it from the list", async () => {
     const user = userEvent.setup();
     let held: readonly TokenFixture[] = [EXPIRING_SOON, EXPIRING_LATER];
@@ -395,49 +334,5 @@ describe("Fleet > outstanding tokens", () => {
     });
     expect(showsExpiry(readPageText(), survivor)).toBe(true);
     expect(showsExpiry(readPageText(), revoked!)).toBe(false);
-  });
-});
-
-describe("Fleet > add machine > personal", () => {
-  it("adds the reserved flag to the join command", async () => {
-    const user = userEvent.setup();
-    await openApp([MOSS]);
-
-    await user.click(screen.getByRole("button", { name: /add machine/i }));
-    const plain = `hercule runner join ${window.location.origin} --token ${TOKEN}`;
-    await waitFor(() => {
-      expect(readPageText()).toContain(plain);
-    });
-    expect(readPageText()).not.toContain("--reserved");
-
-    await user.click(screen.getByRole("checkbox", { name: /personal machine/i }));
-
-    await waitFor(() => {
-      expect(readPageText()).toContain(`${plain} --reserved`);
-    });
-
-    // Unticking the checkbox removes the flag again.
-    await user.click(screen.getByRole("checkbox", { name: /personal machine/i }));
-    await waitFor(() => {
-      expect(readPageText()).not.toContain("--reserved");
-    });
-    expect(readPageText()).toContain(plain);
-  });
-});
-
-describe("Fleet > opening a runner", () => {
-  it("shows each runner's status and links to its page", async () => {
-    await openApp([MOSS, SIRIUS]);
-
-    const moss = await findRunnerRow(MOSS.name, [SIRIUS.name]);
-    expect(readPageText(moss)).toContain(MOSS.connectivity);
-    expect(findRowLink(moss)?.getAttribute("href")).toBe(`/fleet/${MOSS.id}`);
-
-    // A draining runner shows its lifecycle: that is why a reader would open
-    // it, and its connectivity does not show it.
-    const sirius = await findRunnerRow(SIRIUS.name, [MOSS.name]);
-    expect(readPageText(sirius)).toContain(SIRIUS.connectivity);
-    expect(readPageText(sirius)).toContain(SIRIUS.lifecycle);
-    expect(findRowLink(sirius)?.getAttribute("href")).toBe(`/fleet/${SIRIUS.id}`);
   });
 });

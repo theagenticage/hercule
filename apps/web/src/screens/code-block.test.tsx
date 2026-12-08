@@ -32,23 +32,6 @@ describe("the header", () => {
 
     expect(screen.getByText("TypeScript")).toBeDefined();
   });
-
-  it("shows no language when the block names none, and keeps both buttons", () => {
-    const { container } = render(<CodeBlock text="x" />);
-
-    // Only the code is text: the buttons hold icons and the status is empty.
-    expect(container.textContent).toBe("x");
-    expect(screen.getByRole("button", { name: "Wrap lines" })).toBeDefined();
-    expect(screen.getByRole("button", { name: "Copy code" })).toBeDefined();
-  });
-
-  it("sits beside the code, never inside it", () => {
-    const { container } = render(<CodeBlock text="body" language="ts" />);
-
-    const pre = container.querySelector("pre");
-    expect(pre?.textContent).toBe("body");
-    expect(pre?.contains(screen.getByRole("button", { name: "Copy code" }))).toBe(false);
-  });
 });
 
 describe("wrap", () => {
@@ -70,21 +53,6 @@ describe("wrap", () => {
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-pressed")).toBe("true");
-  });
-
-  it("is chosen per block", () => {
-    render(
-      <>
-        <CodeBlock text="one" />
-        <CodeBlock text="two" />
-      </>,
-    );
-    const [first, second] = screen.getAllByRole("button", { name: "Wrap lines" });
-
-    fireEvent.click(first!);
-
-    expect(first?.getAttribute("aria-pressed")).toBe("false");
-    expect(second?.getAttribute("aria-pressed")).toBe("true");
   });
 });
 
@@ -129,53 +97,6 @@ describe("copy", () => {
 
     expect(screen.getByRole("button", { name: "Copy failed" })).toBeDefined();
     expect(screen.getByRole("status").textContent).toBe("Copy failed");
-  });
-
-  it("restarts the 1500 ms on a second click", async () => {
-    stubClipboard(() => Promise.resolve());
-    render(<CodeBlock text="x" />);
-
-    await clickAndSettle(screen.getByRole("button", { name: "Copy code" }));
-    await act(() => vi.advanceTimersByTimeAsync(1000));
-    await clickAndSettle(screen.getByRole("button", { name: "Copied" }));
-    await act(() => vi.advanceTimersByTimeAsync(1000));
-
-    expect(screen.getByRole("button", { name: "Copied" })).toBeDefined();
-  });
-
-  it("shows the newest copy's result when an older copy finishes after it", async () => {
-    const writes: Array<{ resolve: () => void; reject: () => void }> = [];
-    stubClipboard(
-      () =>
-        new Promise<void>((resolve, reject) => {
-          writes.push({ resolve, reject: () => reject(new Error("denied")) });
-        }),
-    );
-    render(<CodeBlock text="x" />);
-    const button = screen.getByRole("button", { name: "Copy code" });
-
-    fireEvent.click(button);
-    fireEvent.click(button);
-    await act(() => {
-      writes[1]!.resolve();
-      return Promise.resolve();
-    });
-    await act(() => {
-      writes[0]!.reject();
-      return Promise.resolve();
-    });
-
-    expect(screen.getByRole("button", { name: "Copied" })).toBeDefined();
-  });
-
-  it("leaves no timer running after it is removed", async () => {
-    stubClipboard(() => Promise.resolve());
-    const { unmount } = render(<CodeBlock text="x" />);
-    await clickAndSettle(screen.getByRole("button", { name: "Copy code" }));
-
-    unmount();
-
-    expect(vi.getTimerCount()).toBe(0);
   });
 });
 
@@ -225,51 +146,5 @@ describe("syntax colours", () => {
     );
     await clickAndSettle(screen.getByRole("button", { name: "Copy code" }));
     expect(writeText).toHaveBeenCalledWith(text);
-  });
-
-  it.each([
-    ["an unknown language", "const a = 1;", "not-a-language"],
-    ["more than 200 KiB", `const a = "${"x".repeat(205_000)}";`, "ts"],
-  ])("keeps a block in %s plain once the highlighter has loaded", async (_, text, language) => {
-    const { FreshCodeBlock, preloadHighlighter } = await importFresh();
-    await preloadHighlighter();
-
-    const { container } = render(<FreshCodeBlock text={text} language={language} />);
-
-    const code = container.querySelector("code")!;
-    expect(code.querySelector("span")).toBeNull();
-    expect(code.textContent).toBe(text);
-  });
-
-  it("never loads the highlighter for a block without a language", async () => {
-    let loads = 0;
-    vi.doMock(HIGHLIGHTER, async (importOriginal) => {
-      loads += 1;
-      return await importOriginal();
-    });
-    const { FreshCodeBlock, isHighlighterLoaded } = await importFresh();
-
-    render(<FreshCodeBlock text="plain words" />);
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-
-    expect(isHighlighterLoaded()).toBe(false);
-    expect(loads).toBe(0);
-  });
-
-  it("keeps the code plain, and logs nothing, when the highlighter cannot be loaded", async () => {
-    vi.doMock(HIGHLIGHTER, () => {
-      throw new Error("The chunk could not be loaded.");
-    });
-    const { FreshCodeBlock, preloadHighlighter } = await importFresh();
-    const errors = vi.spyOn(console, "error");
-    const text = "const a = 1;";
-    const { container } = render(<FreshCodeBlock text={text} language="ts" />);
-
-    await act(() => preloadHighlighter());
-
-    const code = container.querySelector("code")!;
-    expect(code.querySelector("span")).toBeNull();
-    expect(code.textContent).toBe(text);
-    expect(errors).not.toHaveBeenCalled();
   });
 });

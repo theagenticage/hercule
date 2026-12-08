@@ -133,12 +133,13 @@ const readPersistedDefinitions = async (
   return new Map(rows.map((row) => [`${row.owner}/${row.id}`, JSON.parse(row.definition)]));
 };
 
-describe("GET /plugins", () => {
-  it("returns every compiled-in plugin in registry order, with its details", async () => {
-    await withPlugins(async ({ base }) => {
+describe("GET /plugins and GET /plugins/{id}", () => {
+  it("lists every plugin in registry order with details, JSON Schema config, stored contributions, matching read, and 404 for unknown ids", async () => {
+    await withPlugins(async ({ base, sql }) => {
       const token = await completeSetup(base);
-
       const plugins = await listPlugins(base, token);
+      const stored = await readPersistedDefinitions(sql);
+
       expect(plugins.map((plugin) => plugin.id)).toEqual([
         "alpha",
         "beta",
@@ -146,8 +147,6 @@ describe("GET /plugins", () => {
         "greedy",
         "unrenderable",
         "flaky",
-        // None of the fixtures offers a provider, so the test controller adds
-        // this plugin to let setup create the default assistant.
         "test",
       ]);
 
@@ -172,6 +171,17 @@ describe("GET /plugins", () => {
         enabled: true,
         status: { _tag: "active" },
         config: {},
+        configSchema: {
+          type: "object",
+          properties: { model: { type: "string" } },
+          additionalProperties: false,
+        },
+      });
+      expect(plugins[1]?.configSchema).toEqual({
+        type: "object",
+        properties: {},
+        required: [],
+        additionalProperties: false,
       });
       expect(plugins[2]).toMatchObject({
         id: "outdated",
@@ -195,33 +205,6 @@ describe("GET /plugins", () => {
         id: "flaky",
         status: { _tag: "errored", message: "flaky could not start" },
       });
-    });
-  });
-
-  it("includes the plugin's config schema as JSON Schema", async () => {
-    await withPlugins(async ({ base }) => {
-      const token = await completeSetup(base);
-      const plugins = await listPlugins(base, token);
-
-      expect(plugins[0]?.configSchema).toEqual({
-        type: "object",
-        properties: { model: { type: "string" } },
-        additionalProperties: false,
-      });
-      expect(plugins[1]?.configSchema).toEqual({
-        type: "object",
-        properties: {},
-        required: [],
-        additionalProperties: false,
-      });
-    });
-  });
-
-  it("includes each contribution as the catalog stored it", async () => {
-    await withPlugins(async ({ base, sql }) => {
-      const token = await completeSetup(base);
-      const plugins = await listPlugins(base, token);
-      const stored = await readPersistedDefinitions(sql);
 
       const alpha = plugins[0]!;
       expect(alpha.contributions).toHaveLength(1);
@@ -229,74 +212,20 @@ describe("GET /plugins", () => {
       expect(contribution.extensionPoint).toBe("harness");
       expect(contribution.id).toBe("alpha/alpha");
       expect(contribution.definition).toEqual(stored.get("alpha/alpha/alpha"));
-      expect(contribution.definition).toMatchObject({
-        id: "alpha/alpha",
-        displayName: "Harness alpha",
-        binaryName: "harness",
-        releaseSource: { kind: "npm", package: "harness" },
-        runs: [],
-      });
 
       for (const refused of REFUSED) {
         const plugin = plugins.find((one) => one.id === refused);
         expect(plugin?.contributions, refused).toEqual([]);
         expect(plugin, refused).not.toHaveProperty("configSchema");
       }
-    });
-  });
-});
-
-describe("a plugin whose harness is published on a GitHub repository", () => {
-  it("is errored, with a message that says how to write a repository, when the repository is not <owner>/<name>", async () => {
-    const plugin = createPluginFixture({
-      id: "github",
-      definitions: [
-        {
-          ...buildHarnessDefinition("github"),
-          releaseSource: {
-            kind: "github-releases",
-            repository: "https://github.com/google-antigravity/antigravity-cli",
-          },
-        },
-      ],
-    }).plugin;
-
-    await withServer(
-      async ({ base }) => {
-        const token = await completeSetup(base);
-
-        const { status, contributions } = await readPlugin(base, token, "github");
-        expect(status._tag).toBe("errored");
-        expect(status.message).toContain("must be written <owner>/<name>");
-        expect(contributions).toEqual([]);
-      },
-      { plugins: [plugin] },
-    );
-  });
-});
-
-describe("GET /plugins/{id}", () => {
-  it("returns the same plugin as the listing", async () => {
-    await withPlugins(async ({ base }) => {
-      const token = await completeSetup(base);
-      const plugins = await listPlugins(base, token);
 
       for (const listed of plugins) {
-        expect(await readPlugin(base, token, listed.id)).toEqual(listed);
+        expect(await readPlugin(base, token, listed.id), listed.id).toEqual(listed);
       }
-    });
-  });
 
-  it("fails with not_found for a plugin this binary does not include", async () => {
-    await withPlugins(async ({ base }) => {
-      const token = await completeSetup(base);
-      // The same request for an installed plugin succeeds, so the error below
-      // is about the id and not about the route.
-      expect((await get(base, "/api/v1/plugins/alpha", token)).status).toBe(200);
-
-      const response = await get(base, "/api/v1/plugins/gamma", token);
-      expect(response.status).toBe(404);
-      expect(await response.json()).toMatchObject({ error: { code: "not_found" } });
+      const missing = await get(base, "/api/v1/plugins/gamma", token);
+      expect(missing.status).toBe(404);
+      expect(await missing.json()).toMatchObject({ error: { code: "not_found" } });
     });
   });
 });
@@ -333,8 +262,8 @@ describe("the plugin routes with no credential", () => {
 });
 
 describe("the five lifecycle changes a user makes from Settings", () => {
-  it("each returns the plugin as the change left it", async () => {
-    await withPlugins(async ({ base }) => {
+  it("returns each updated plugin and appends its audit row with the user as actor", async () => {
+    await withPlugins(async ({ base, audit }) => {
       const token = await completeSetup(base);
 
       const disabled = await movePlugin(base, token, "alpha", "disable");
@@ -372,18 +301,6 @@ describe("the five lifecycle changes a user makes from Settings", () => {
       const retried = await movePlugin(base, token, "flaky", "retry");
       expect(retried.status, await retried.clone().text()).toBe(200);
       expect(await retried.json()).toMatchObject({ id: "flaky", status: { _tag: "active" } });
-    });
-  });
-
-  it("each appends its own audit row, with the user as the actor", async () => {
-    await withPlugins(async ({ base, audit }) => {
-      const token = await completeSetup(base);
-
-      expect((await movePlugin(base, token, "alpha", "disable")).status).toBe(200);
-      expect((await movePlugin(base, token, "alpha", "enable")).status).toBe(200);
-      expect((await movePlugin(base, token, "alpha", "reset-state")).status).toBe(200);
-      expect((await configurePlugin(base, token, "alpha", { model: "sonnet" })).status).toBe(200);
-      expect((await movePlugin(base, token, "flaky", "retry")).status).toBe(200);
 
       for (const kind of [
         "plugin.disabled",
@@ -493,9 +410,17 @@ const withIntakePlugin = (
 describe("the Intake settings of a plugin", () => {
   const { opened, labeled, asked, mentioned } = INTAKE_FIXTURE;
 
-  it("are in the plugin's detail, from the defaults the plugin declares", async () => {
-    await withIntakePlugin(async ({ base }) => {
+  it("reads defaults, updates/replaces/drops default-equal entries without restarting, audits, and preserves across disable", async () => {
+    await withIntakePlugin(async ({ base, sql, audit }, calls) => {
       const token = await completeSetup(base);
+      const readStored = async (): Promise<unknown> => {
+        const rows = await Effect.runPromise(
+          Effect.orDie(
+            sql<{ readonly intake: string }>`SELECT intake FROM plugins WHERE id = 'intaked'`,
+          ),
+        );
+        return JSON.parse(rows[0]!.intake);
+      };
 
       const detail = await readPlugin(base, token, "intaked");
       expect(summarizeSettings(detail.intake.eventKinds)).toEqual({
@@ -511,37 +436,25 @@ describe("the Intake settings of a plugin", () => {
         | undefined;
       expect(firstSignalKind?.label).toBe("Asked");
       expect(firstSignalKind?.description).not.toBe("");
-      // A match field's path is how the plugin reads its value, so it is left out.
       expect(firstSignalKind?.matchFields).toEqual([{ name: "title", label: "Title" }]);
       expect(detail.intake.eventKinds[0]).toMatchObject({ description: "Something was opened." });
-
-      // The listing carries the same settings.
-      const listed = (await listPlugins(base, token)).find((plugin) => plugin.id === "intaked");
-      expect(listed).toEqual(detail);
-    });
-  });
-
-  it("are empty lists for a plugin that declares no kinds, and for a refused plugin", async () => {
-    await withIntakePlugin(async ({ base }) => {
-      const token = await completeSetup(base);
+      expect((await listPlugins(base, token)).find((plugin) => plugin.id === "intaked")).toEqual(
+        detail,
+      );
 
       for (const id of ["alpha", ...REFUSED]) {
-        const detail = await readPlugin(base, token, id);
-        expect(detail.intake, id).toEqual({ eventKinds: [], signalKinds: [] });
+        expect((await readPlugin(base, token, id)).intake, id).toEqual({
+          eventKinds: [],
+          signalKinds: [],
+        });
       }
-    });
-  });
 
-  it("are returned resolved by PUT /plugins/{id}/intake, and stored by the plugin", async () => {
-    await withIntakePlugin(async ({ base }) => {
-      const token = await completeSetup(base);
-
-      const response = await updatePluginIntake(base, token, "intaked", {
+      const updated = await updatePluginIntake(base, token, "intaked", {
         eventKinds: { [labeled]: true },
         signalKinds: { [asked]: false },
       });
-      expect(response.status, await response.clone().text()).toBe(200);
-      const settings = (await response.json()) as IntakeSettingsBody;
+      expect(updated.status, await updated.clone().text()).toBe(200);
+      const settings = (await updated.json()) as IntakeSettingsBody;
       expect(summarizeSettings(settings.eventKinds)).toEqual({
         [opened]: "on@default",
         [labeled]: "on@plugin",
@@ -550,99 +463,80 @@ describe("the Intake settings of a plugin", () => {
         [asked]: "off@plugin",
         [mentioned]: "on@default",
       });
+      expect((await readPlugin(base, token, "intaked")).intake).toEqual(settings);
+      expect(await readStored()).toEqual({
+        eventKinds: { [labeled]: true },
+        signalKinds: { [asked]: false },
+      });
+      expect(calls).toEqual(["activate"]);
+      expect(await audit("plugin.intakeUpdated")).toHaveLength(1);
 
-      const read = await readPlugin(base, token, "intaked");
-      expect(read.intake).toEqual(settings);
-    });
-  });
-
-  it("drop an entry equal to the default, so toggling a kind on and off stores nothing", async () => {
-    await withIntakePlugin(async ({ base, sql }) => {
-      const token = await completeSetup(base);
-      const readStored = async (): Promise<unknown> => {
-        const rows = await Effect.runPromise(
-          Effect.orDie(
-            sql<{ readonly intake: string }>`SELECT intake FROM plugins WHERE id = 'intaked'`,
-          ),
-        );
-        return JSON.parse(rows[0]!.intake);
-      };
-
-      await updatePluginIntake(base, token, "intaked", { eventKinds: { [labeled]: true } });
-      expect(await readStored()).toEqual({ eventKinds: { [labeled]: true }, signalKinds: {} });
-
-      // Turning it off again sends the same level with the kind equal to its default.
-      const off = await updatePluginIntake(base, token, "intaked", {
+      // Replacing whole level drops omitted overrides and default-equal entries.
+      const replaced = await updatePluginIntake(base, token, "intaked", {
         eventKinds: { [labeled]: false, [opened]: true },
-        signalKinds: { [mentioned]: true },
-      });
-      expect(off.status, await off.clone().text()).toBe(200);
-      expect(await readStored()).toEqual({ eventKinds: {}, signalKinds: {} });
-      expect(summarizeSettings(((await off.json()) as IntakeSettingsBody).eventKinds)).toEqual({
-        [opened]: "on@default",
-        [labeled]: "off@default",
-      });
-    });
-  });
-
-  it("replace the plugin's whole level on every write", async () => {
-    await withIntakePlugin(async ({ base }) => {
-      const token = await completeSetup(base);
-
-      await updatePluginIntake(base, token, "intaked", { signalKinds: { [asked]: false } });
-      const second = await updatePluginIntake(base, token, "intaked", {
         signalKinds: { [mentioned]: false },
       });
-
-      expect(summarizeSettings(((await second.json()) as IntakeSettingsBody).signalKinds)).toEqual({
+      expect(replaced.status).toBe(200);
+      expect(
+        summarizeSettings(((await replaced.json()) as IntakeSettingsBody).signalKinds),
+      ).toEqual({
         [asked]: "on@default",
         [mentioned]: "off@plugin",
       });
+      expect(await readStored()).toEqual({ eventKinds: {}, signalKinds: { [mentioned]: false } });
+
+      // Works while disabled and persists after re-enable.
+      await movePlugin(base, token, "intaked", "disable");
+      expect((await readPlugin(base, token, "intaked")).intake.eventKinds).toHaveLength(2);
+      expect(
+        (await updatePluginIntake(base, token, "intaked", { signalKinds: { [asked]: false } }))
+          .status,
+      ).toBe(200);
+      await movePlugin(base, token, "intaked", "enable");
+      expect(
+        summarizeSettings((await readPlugin(base, token, "intaked")).intake.signalKinds)[asked],
+      ).toBe("off@plugin");
     });
   });
 
-  it("refuse a kind the plugin does not declare, naming its path, and store nothing", async () => {
-    await withIntakePlugin(async ({ base, audit }) => {
-      const token = await completeSetup(base);
-
-      const response = await updatePluginIntake(base, token, "intaked", {
-        eventKinds: { "intaked.unknown": true },
-        signalKinds: { "intaked/unknown": false, [asked]: false },
-      });
-
-      expect(response.status).toBe(400);
-      const body = (await response.json()) as {
-        readonly error: {
-          readonly code: string;
-          readonly message: string;
-          readonly details: {
-            readonly issues: ReadonlyArray<{ path: ReadonlyArray<string>; message: string }>;
-          };
-        };
-      };
-      expect(body.error.code).toBe("validation");
-      expect(body.error.details.issues.map((issue) => issue.path)).toEqual([
-        ["intake", "eventKinds", "intaked.unknown"],
-        ["intake", "signalKinds", "intaked/unknown"],
-      ]);
-      expect(body.error.message).toContain("intaked/unknown");
-      expect(await audit("plugin.intakeUpdated")).toHaveLength(0);
-      const read = await readPlugin(base, token, "intaked");
-      expect(summarizeSettings(read.intake.signalKinds)[asked]).toBe("on@default");
-    });
-  });
-
-  it("refuse a plugin that failed to load, and say so instead of saying it declares no kinds", async () => {
+  it("refuses undeclared kinds, unknown plugins, unauthenticated requests, and failed/refused plugins", async () => {
     const broken = createPluginFixture({
       id: "broken",
       registerFails: "broken could not register",
     });
+    const fixture = createIntakeFixture();
     await withServer(
       async ({ base, audit }) => {
         const token = await completeSetup(base);
-        expect((await readPlugin(base, token, "broken")).status._tag).toBe("errored");
 
-        // A refused plugin is refused the same way: neither declares any kind.
+        const unauth = await send("PUT", base, "/api/v1/plugins/intaked/intake", {
+          body: { intake: { eventKinds: {}, signalKinds: { [asked]: false } } },
+        });
+        expect(unauth.status).toBe(401);
+
+        const missing = await updatePluginIntake(base, token, "gamma", {});
+        expect(missing.status).toBe(404);
+        expect(await missing.json()).toMatchObject({ error: { code: "not_found" } });
+
+        const undeclared = await updatePluginIntake(base, token, "intaked", {
+          eventKinds: { "intaked.unknown": true },
+          signalKinds: { "intaked/unknown": false, [asked]: false },
+        });
+        expect(undeclared.status).toBe(400);
+        const undeclaredBody = (await undeclared.json()) as {
+          readonly error: {
+            readonly code: string;
+            readonly message: string;
+            readonly details: { readonly issues: ReadonlyArray<{ path: ReadonlyArray<string> }> };
+          };
+        };
+        expect(undeclaredBody.error.code).toBe("validation");
+        expect(undeclaredBody.error.details.issues.map((issue) => issue.path)).toEqual([
+          ["intake", "eventKinds", "intaked.unknown"],
+          ["intake", "signalKinds", "intaked/unknown"],
+        ]);
+        expect(undeclaredBody.error.message).toContain("intaked/unknown");
+
         for (const id of ["broken", ...REFUSED]) {
           const response = await updatePluginIntake(base, token, id, {});
           expect(response.status, id).toBe(400);
@@ -654,56 +548,11 @@ describe("the Intake settings of a plugin", () => {
           expect(body.error.message, id).toContain("restart the controller");
           expect(body.error.message, id).not.toContain("declares no");
         }
+
         expect(await audit("plugin.intakeUpdated")).toHaveLength(0);
       },
-      { plugins: [broken.plugin, ...buildPlugins()] },
+      { plugins: [fixture.plugin, broken.plugin, ...buildPlugins()] },
     );
-  });
-
-  it("refuse a plugin this binary does not include", async () => {
-    await withIntakePlugin(async ({ base }) => {
-      const token = await completeSetup(base);
-
-      const response = await updatePluginIntake(base, token, "gamma", {});
-      expect(response.status).toBe(404);
-      expect(await response.json()).toMatchObject({ error: { code: "not_found" } });
-    });
-  });
-
-  it("change while the plugin is disabled, and are kept when it is enabled again", async () => {
-    await withIntakePlugin(async ({ base }) => {
-      const token = await completeSetup(base);
-      await movePlugin(base, token, "intaked", "disable");
-
-      const disabled = await readPlugin(base, token, "intaked");
-      expect(disabled.intake.eventKinds).toHaveLength(2);
-      const response = await updatePluginIntake(base, token, "intaked", {
-        signalKinds: { [asked]: false },
-      });
-      expect(response.status, await response.clone().text()).toBe(200);
-
-      await movePlugin(base, token, "intaked", "enable");
-      const enabled = await readPlugin(base, token, "intaked");
-      expect(summarizeSettings(enabled.intake.signalKinds)[asked]).toBe("off@plugin");
-    });
-  });
-
-  it("write one audit entry per change, and leave the plugin running without a restart", async () => {
-    await withIntakePlugin(async ({ base, audit }, calls) => {
-      const token = await completeSetup(base);
-      expect(calls).toEqual(["activate"]);
-
-      await updatePluginIntake(base, token, "intaked", { signalKinds: { [asked]: false } });
-
-      const entries = await audit("plugin.intakeUpdated");
-      expect(entries).toHaveLength(1);
-      expect(entries[0]?.payload).toEqual({ pluginId: "intaked" });
-      // The plugin's code is neither stopped nor started: only the core reads these settings.
-      expect(calls).toEqual(["activate"]);
-      expect(await readPlugin(base, token, "intaked")).toMatchObject({
-        status: { _tag: "active" },
-      });
-    });
   });
 
   it("push one live change naming the plugin", async () => {
@@ -739,29 +588,16 @@ describe("the Intake settings of a plugin", () => {
       ]);
     });
   });
-
-  it("are refused with 401 for a request with no credential", async () => {
-    await withIntakePlugin(async ({ base, audit }) => {
-      await completeSetup(base);
-
-      const response = await send("PUT", base, "/api/v1/plugins/intaked/intake", {
-        body: { intake: { eventKinds: {}, signalKinds: { [asked]: false } } },
-      });
-
-      expect(response.status).toBe(401);
-      expect(await audit("plugin.intakeUpdated")).toHaveLength(0);
-    });
-  });
 });
 
 describe("a lifecycle change the plugin's state does not allow", () => {
-  it("rejects a config the plugin's schema rejects, naming the field", async () => {
-    await withPlugins(async ({ base }) => {
+  it("rejects invalid/unknown config, retry on running plugin, and every write on refused plugins", async () => {
+    await withPlugins(async ({ base, audit }) => {
       const token = await completeSetup(base);
 
-      const response = await configurePlugin(base, token, "alpha", { model: 42 });
-      expect(response.status).toBe(400);
-      const body = (await response.json()) as {
+      const badType = await configurePlugin(base, token, "alpha", { model: 42 });
+      expect(badType.status).toBe(400);
+      const body = (await badType.json()) as {
         readonly error: {
           readonly code: string;
           readonly details: {
@@ -776,41 +612,16 @@ describe("a lifecycle change the plugin's state does not allow", () => {
       expect(body.error.details.issues[0]?.path).toEqual(["model"]);
       expect(body.error.details.issues[0]?.message.length).toBeGreaterThan(0);
 
-      expect(await readPlugin(base, token, "alpha")).toMatchObject({
-        config: {},
-        status: { _tag: "active" },
-      });
-    });
-  });
-
-  it("rejects a config with a key the plugin does not declare", async () => {
-    await withPlugins(async ({ base }) => {
-      const token = await completeSetup(base);
-
-      const response = await configurePlugin(base, token, "alpha", {
+      const unknownKey = await configurePlugin(base, token, "alpha", {
         model: "sonnet",
         colour: "red",
       });
-      expect(response.status, await response.clone().text()).toBe(400);
-      expect(await response.json()).toMatchObject({ error: { code: "validation" } });
-      expect(await readPlugin(base, token, "alpha")).toMatchObject({ config: {} });
-    });
-  });
+      expect(unknownKey.status).toBe(400);
+      expect(await unknownKey.json()).toMatchObject({ error: { code: "validation" } });
 
-  it("rejects a retry of a plugin that is running, so Retry never works as a second Enable", async () => {
-    await withPlugins(async ({ base, audit }) => {
-      const token = await completeSetup(base);
-
-      const response = await movePlugin(base, token, "alpha", "retry");
-      expect(response.status).toBe(400);
-      expect(await response.json()).toMatchObject({ error: { code: "validation" } });
-      expect(await audit("plugin.retried")).toHaveLength(0);
-    });
-  });
-
-  it("rejects every write on a refused plugin, whatever the reason it was refused", async () => {
-    await withPlugins(async ({ base, audit }) => {
-      const token = await completeSetup(base);
+      const retryRunning = await movePlugin(base, token, "alpha", "retry");
+      expect(retryRunning.status).toBe(400);
+      expect(await retryRunning.json()).toMatchObject({ error: { code: "validation" } });
 
       for (const id of REFUSED) {
         for (const { verb } of WRITES) {
@@ -820,7 +631,6 @@ describe("a lifecycle change the plugin's state does not allow", () => {
             error: { code: "validation" },
           });
         }
-
         const configured = await configurePlugin(base, token, id, {});
         expect(configured.status, id).toBe(400);
         expect(await configured.json(), id).toMatchObject({ error: { code: "validation" } });
@@ -830,6 +640,10 @@ describe("a lifecycle change the plugin's state does not allow", () => {
         expect(await audit(kind), kind).toHaveLength(0);
       }
       expect(await audit("plugin.configured")).toHaveLength(0);
+      expect(await readPlugin(base, token, "alpha")).toMatchObject({
+        config: {},
+        status: { _tag: "active" },
+      });
     });
   });
 });

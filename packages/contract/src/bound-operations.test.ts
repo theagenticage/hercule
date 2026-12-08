@@ -86,40 +86,41 @@ describe("the operations an answer may run", () => {
 
   // An answer runs as the user, without checking the producer's grants, so it
   // must never reach credentials, secrets, the infrastructure, permissions or
-  // the management of Connections.
+  // the management of Connections, nor delete/purge wholesale.
   //
   // `permission.decide` is exempt from the `permission` family by name, and
   // only it: it is how the user answers a Permission Request, and the core
   // refuses it from every producer but itself, so no producer can make a
   // click grant something the answer does not show.
-  it.each(ANSWER_OPERATIONS)("do not let %s touch a guarded area", (op) => {
-    const requirement = readRequirement(op);
-    const guarded =
-      op === "permission.decide"
-        ? /^(credential|secret|infra)\./
-        : /^(credential|secret|infra|permission)\./;
-    expect(requirement).not.toMatch(guarded);
-    expect(requirement).not.toBe("connection.manage");
-  });
-
-  // One click must never destroy anything wholesale.
-  it.each(ANSWER_OPERATIONS)("do not let %s delete or purge", (op) => {
-    expect(op).not.toMatch(/\.(delete|purge)$/);
+  it("never lets an answer operation touch a guarded area or delete/purge", () => {
+    for (const op of ANSWER_OPERATIONS) {
+      const requirement = readRequirement(op);
+      const guarded =
+        op === "permission.decide"
+          ? /^(credential|secret|infra)\./
+          : /^(credential|secret|infra|permission)\./;
+      expect(requirement, op).not.toMatch(guarded);
+      expect(requirement, op).not.toBe("connection.manage");
+      expect(op, op).not.toMatch(/\.(delete|purge)$/);
+    }
   });
 
   // `notification.act` and `signal.act` return the operation's own error when
   // it fails, so each endpoint must declare every error that the endpoint of
   // an operation usable in its place declares.
-  it.each([
-    ...NOTIFICATION_OPERATIONS.map((op) => ["notification.act", op] as const),
-    ...SIGNAL_OPERATIONS.map((op) => ["signal.act", op] as const),
-  ])("fail %s only with errors its endpoint declares, for %s", (act, op) => {
+  it("declares every delegated operation error on notification.act and signal.act", () => {
     const errors = listEndpointErrors();
-    const actErrors = errors.get(act) ?? new Set();
-    const opErrors = errors.get(op) ?? new Set();
-    expect(opErrors.size).toBeGreaterThan(0);
-    for (const error of opErrors) {
-      expect(actErrors.has(error), `an error of ${op} is missing from ${act}`).toBe(true);
+    const pairs = [
+      ...NOTIFICATION_OPERATIONS.map((op) => ["notification.act", op] as const),
+      ...SIGNAL_OPERATIONS.map((op) => ["signal.act", op] as const),
+    ];
+    for (const [act, op] of pairs) {
+      const actErrors = errors.get(act) ?? new Set();
+      const opErrors = errors.get(op) ?? new Set();
+      expect(opErrors.size, `${act} -> ${op}`).toBeGreaterThan(0);
+      for (const error of opErrors) {
+        expect(actErrors.has(error), `an error of ${op} is missing from ${act}`).toBe(true);
+      }
     }
   });
 });
@@ -262,16 +263,18 @@ describe("the notification create examples", () => {
 
   // The core replaces the own-session alias with the calling session before
   // it checks an answer, so the test does the same.
-  it.each(actions)("bind an answer the core accepts: %j", (action) => {
-    const decoded = Schema.decodeUnknownSync(NotificationCreateInput)({
-      kind: "triage.unsure",
-      title: "A question",
-      actions: [action],
-    });
-    const operation = decoded.actions?.[0]?.operation;
-    if (operation === null || operation === undefined) return;
-    const input = { ...(operation.input as Record<string, unknown>) };
-    if (input.sessionId === OWN_SESSION_ALIAS) input.sessionId = SESSION_ID;
-    expect(Exit.isSuccess(check(operation.op, input))).toBe(true);
+  it("bind only answers the core accepts", () => {
+    for (const action of actions) {
+      const decoded = Schema.decodeUnknownSync(NotificationCreateInput)({
+        kind: "triage.unsure",
+        title: "A question",
+        actions: [action],
+      });
+      const operation = decoded.actions?.[0]?.operation;
+      if (operation === null || operation === undefined) continue;
+      const input = { ...(operation.input as Record<string, unknown>) };
+      if (input.sessionId === OWN_SESSION_ALIAS) input.sessionId = SESSION_ID;
+      expect(Exit.isSuccess(check(operation.op, input)), JSON.stringify(action)).toBe(true);
+    }
   });
 });

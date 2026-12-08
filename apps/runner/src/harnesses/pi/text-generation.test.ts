@@ -126,9 +126,10 @@ const readFlagValue = (argv: ReadonlyArray<string>, flag: string): string | unde
   argv[argv.indexOf(flag) + 1];
 
 describe("a text generation on pi", () => {
-  it("returns the submitted value and the usage when the value matches the schema", async () => {
+  it("sends the input prompt, ignores notify UI requests, and returns the submitted value and usage", async () => {
     const { outcome, child } = await startGeneration();
 
+    child.push({ type: "extension_ui_request", id: "ui-2", method: "notify", message: "hello" });
     answerWith(child, ANSWER);
 
     await expect(outcome).resolves.toEqual({
@@ -142,59 +143,48 @@ describe("a text generation on pi", () => {
         costUsd: 0.0000263,
       },
     });
-  });
-
-  it("sends the input as the one prompt", async () => {
-    const { outcome, child } = await startGeneration();
-
-    answerWith(child, ANSWER);
-    await outcome;
-
     expect(child.sent.filter((one) => one.type === "prompt").map((one) => one.command)).toEqual([
       expect.objectContaining({ message: SPEC.input }),
     ]);
   });
 
-  it("reports invalid output when the submitted value does not match the schema", async () => {
-    const { outcome, child } = await startGeneration();
+  it("reports invalid-output for schema mismatch, missing submission, and repeated rejected submissions", async () => {
+    const badSchema = await startGeneration();
+    answerWith(badSchema.child, { title: 42, needsRefinement: false });
+    const badResult = await badSchema.outcome;
+    expect(badResult.outcome, "schema mismatch").toBe("invalid-output");
+    expect(badResult.outcome === "invalid-output" && badResult.reason, "schema mismatch").toContain(
+      "title",
+    );
 
-    answerWith(child, { title: 42, needsRefinement: false });
-
-    const result = await outcome;
-
-    expect(result.outcome).toBe("invalid-output");
-    expect(result.outcome === "invalid-output" && result.reason).toContain("title");
-  });
-
-  it("reports invalid output, without asking again, when pi settles with no submission", async () => {
-    const { outcome, child } = await startGeneration();
-
-    child.push({ type: "agent_start" });
-    child.push({
+    const noSubmit = await startGeneration();
+    noSubmit.child.push({ type: "agent_start" });
+    noSubmit.child.push({
       type: "turn_end",
       message: { role: "assistant", stopReason: "stop", usage: USAGE },
     });
-    child.push({ type: "agent_settled" });
+    noSubmit.child.push({ type: "agent_settled" });
+    const noSubmitResult = await noSubmit.outcome;
+    expect(noSubmitResult.outcome, "no submission").toBe("invalid-output");
+    expect(
+      noSubmitResult.outcome === "invalid-output" && noSubmitResult.reason,
+      "no submission",
+    ).toContain(SUBMIT_RESULT_TOOL);
+    expect(
+      noSubmit.child.sent.filter((one) => one.type === "prompt"),
+      "no submission",
+    ).toHaveLength(1);
 
-    const result = await outcome;
-
-    expect(result.outcome).toBe("invalid-output");
-    expect(result.outcome === "invalid-output" && result.reason).toContain(SUBMIT_RESULT_TOOL);
-    expect(child.sent.filter((one) => one.type === "prompt")).toHaveLength(1);
-  });
-
-  it("stops a model that keeps sending values the schema rejects, and reports invalid output", async () => {
-    const { outcome, child } = await startGeneration();
-
-    child.push({ type: "agent_start" });
+    const repeated = await startGeneration();
+    repeated.child.push({ type: "agent_start" });
     for (const callId of ["call-1", "call-2", "call-3"]) {
-      child.push({
+      repeated.child.push({
         type: "tool_execution_start",
         toolCallId: callId,
         toolName: SUBMIT_RESULT_TOOL,
         args: { title: 1 },
       });
-      child.push({
+      repeated.child.push({
         type: "tool_execution_end",
         toolCallId: callId,
         toolName: SUBMIT_RESULT_TOOL,
@@ -202,66 +192,66 @@ describe("a text generation on pi", () => {
         result: { content: [{ type: "text", text: "Validation failed" }] },
       });
     }
-    await waitUntil("asked pi to abort", () => child.sent.some((one) => one.type === "abort"));
-    child.push({ type: "agent_settled" });
-
-    await expect(outcome).resolves.toMatchObject({ outcome: "invalid-output" });
+    await waitUntil("asked pi to abort", () =>
+      repeated.child.sent.some((one) => one.type === "abort"),
+    );
+    repeated.child.push({ type: "agent_settled" });
+    await expect(repeated.outcome).resolves.toMatchObject({ outcome: "invalid-output" });
   });
 
-  it("reports a failure with pi's error when the model call ends in an error", async () => {
-    const { outcome, child } = await startGeneration();
-
-    child.push({ type: "agent_start" });
-    child.push({
+  it("reports failures for model error, crash (without stderr leak), read error, startup failure, held stderr, and prompt refusal", async () => {
+    const modelErr = await startGeneration();
+    modelErr.child.push({ type: "agent_start" });
+    modelErr.child.push({
       type: "turn_end",
       message: { role: "assistant", stopReason: "error", errorMessage: "401 invalid api key" },
     });
-    child.push({ type: "agent_end", messages: [], willRetry: false });
-    child.push({ type: "agent_settled" });
+    modelErr.child.push({ type: "agent_end", messages: [], willRetry: false });
+    modelErr.child.push({ type: "agent_settled" });
+    await expect(modelErr.outcome).resolves.toEqual({
+      outcome: "failed",
+      message: "401 invalid api key",
+    });
 
-    await expect(outcome).resolves.toEqual({ outcome: "failed", message: "401 invalid api key" });
-  });
-
-  it("reports a failure without pi's error output when pi exits before it answers", async () => {
-    const { outcome, child } = await startGeneration();
-
-    // The message is stored and shown, and error output can hold a credential.
-    child.crash("pi: Z.ai rejected the key zai-secret-123");
-
-    await expect(outcome).resolves.toEqual({
+    const crashed = await startGeneration();
+    crashed.child.crash("pi: Z.ai rejected the key zai-secret-123");
+    await expect(crashed.outcome).resolves.toEqual({
       outcome: "failed",
       message: "pi exited before it answered",
     });
-  });
 
-  it("reports a failure with the cause when pi's output cannot be read", async () => {
-    const { outcome, child } = await startGeneration();
-
-    // The cause is Hercule's own text, unlike pi's error output, so it can be shown.
-    child.failRead("A line is longer than 10 characters, the limit for one line.");
-
-    await expect(outcome).resolves.toEqual({
+    const readFailed = await startGeneration();
+    readFailed.child.failRead("A line is longer than 10 characters, the limit for one line.");
+    await expect(readFailed.outcome).resolves.toEqual({
       outcome: "failed",
       message:
         "reading pi's output failed: A line is longer than 10 characters, the limit for one line.",
     });
-    expect(child.kills()).toBeGreaterThan(0);
-  });
+    expect(readFailed.child.kills()).toBeGreaterThan(0);
 
-  it("reports a failure when pi will not start", async () => {
-    const { seam } = buildFakePiSeam({ dies: true });
+    const wontStart = await Effect.runPromise(
+      generate(makePiAdapter(buildFakePiSeam({ dies: true }).seam)),
+    );
+    expect(wontStart, "wontStart").toEqual({
+      outcome: "failed",
+      message: "pi exited before it answered",
+    });
 
-    const outcome = await Effect.runPromise(generate(makePiAdapter(seam)));
+    const heldStderr = await Effect.runPromise(
+      generate(makePiAdapter(buildFakePiSeam({ dies: true, holdsStderr: true }).seam)),
+    );
+    expect(heldStderr, "heldStderr").toEqual({
+      outcome: "failed",
+      message: "pi exited before it answered",
+    });
 
-    expect(outcome).toEqual({ outcome: "failed", message: "pi exited before it answered" });
-  });
-
-  it("reports a failure without waiting for a stderr a descendant of pi holds open", async () => {
-    const { seam } = buildFakePiSeam({ dies: true, holdsStderr: true });
-
-    const outcome = await Effect.runPromise(generate(makePiAdapter(seam)));
-
-    expect(outcome).toEqual({ outcome: "failed", message: "pi exited before it answered" });
+    const refused = await startGeneration({
+      answers: { prompt: () => ({ success: false, error: "No API key found for zai" }) },
+    });
+    await expect(refused.outcome).resolves.toEqual({
+      outcome: "failed",
+      message: "No API key found for zai",
+    });
   });
 
   it("waits past the deadline of a running pi for pi to take the prompt, then returns the answer", async () => {
@@ -294,57 +284,35 @@ describe("a text generation on pi", () => {
     expect(outcome).toMatchObject({ outcome: "ok", value: ANSWER });
   });
 
-  it("reports a failure when pi refuses the prompt", async () => {
-    const { outcome } = await startGeneration({
-      answers: { prompt: () => ({ success: false, error: "No API key found for zai" }) },
-    });
-
-    await expect(outcome).resolves.toEqual({
-      outcome: "failed",
-      message: "No API key found for zai",
-    });
-  });
-
-  it("fails at once, without waiting for the turn, when the model calls another tool", async () => {
-    const { outcome, child } = await startGeneration();
-
-    child.push({ type: "agent_start" });
-    child.push({
+  it("fails immediately and kills pi on forbidden tools (without echoing tool name) or approval requests", async () => {
+    const otherTool = await startGeneration();
+    otherTool.child.push({ type: "agent_start" });
+    otherTool.child.push({
       type: "tool_execution_start",
       toolCallId: "call-bash-1",
       toolName: "bash",
       args: { command: "ls" },
     });
-
-    await expect(outcome).resolves.toEqual({
+    await expect(otherTool.outcome).resolves.toEqual({
       outcome: "failed",
       message: `the model tried to use a tool other than ${SUBMIT_RESULT_TOOL}, and a text generation allows only ${SUBMIT_RESULT_TOOL}`,
     });
-    expect(child.kills()).toBe(1);
-  });
+    expect(otherTool.child.kills()).toBe(1);
 
-  it("keeps the name of a tool the model chose out of the failure message", async () => {
-    const { outcome, child } = await startGeneration();
     const modelChosenName = "PRIVATE_CUSTOMER_KEY_73dbfa";
-
-    // pi reports the start of a call to a tool that does not exist before it
-    // finds out that the tool does not exist, so the name is the model's text.
-    child.push({
+    const secretTool = await startGeneration();
+    secretTool.child.push({
       type: "tool_execution_start",
       toolCallId: "call-made-up-1",
       toolName: modelChosenName,
       args: {},
     });
-
-    const settled = await outcome;
+    const settled = await secretTool.outcome;
     expect(settled.outcome).toBe("failed");
     expect(JSON.stringify(settled)).not.toContain(modelChosenName);
-  });
 
-  it("fails, and does not judge a later answer, when pi asks for an approval", async () => {
-    const { outcome, child } = await startGeneration();
-
-    child.push({
+    const approval = await startGeneration();
+    approval.child.push({
       type: "extension_ui_request",
       id: "ui-1",
       method: "confirm",
@@ -352,42 +320,52 @@ describe("a text generation on pi", () => {
       message: JSON.stringify({ toolCallId: "call-write-1", command: "", path: "/etc/hosts" }),
     });
     // A valid answer after the request must not count.
-    answerWith(child, ANSWER);
-
-    await expect(outcome).resolves.toEqual({
+    answerWith(approval.child, ANSWER);
+    await expect(approval.outcome).resolves.toEqual({
       outcome: "failed",
       message: `pi asked for approval, and a text generation allows only ${SUBMIT_RESULT_TOOL} and has nobody to ask`,
     });
-    expect(child.kills()).toBe(1);
-  });
-
-  it("does not fail the call for pi's notifications, which need no answer", async () => {
-    const { outcome, child } = await startGeneration();
-
-    child.push({ type: "extension_ui_request", id: "ui-2", method: "notify", message: "hello" });
-    answerWith(child, ANSWER);
-
-    await expect(outcome).resolves.toMatchObject({ outcome: "ok", value: ANSWER });
+    expect(approval.child.kills()).toBe(1);
   });
 });
 
 describe("launching pi for a text generation", () => {
-  it("keeps no session and has only the submit_result tool", async () => {
-    const { outcome, child } = await startGeneration();
+  it("launches pi in an isolated scratch dir with submit_result only, instructions file, schema/approval env, and leaves Harness Home untouched", async () => {
+    const { seam, spawns } = buildFakePiSeam();
+    const home = createPiHome();
+    const outcome = Effect.runPromise(generate(makePiAdapter(seam), home));
+    await waitUntil("launched a pi", () => spawns.length === 1);
+    const child = spawns[0]!;
     const argv = child.command;
+    const scratch = child.cwd!;
 
     expect(argv).toContain("--no-session");
     expect(argv).toContain("--no-builtin-tools");
-    // `--no-tools` would also remove the extension's `submit_result`.
     expect(argv).not.toContain("--no-tools");
-    // The extension always registers `bash`, which `--no-builtin-tools` keeps.
     expect(readFlagValue(argv, "--exclude-tools")).toBe("bash");
     expect(argv).not.toContain("--session-dir");
     expect(readFlagValue(argv, "--model")).toBe("zai/glm-5.3-flash");
     expect(readFlagValue(argv, "--thinking")).toBe("off");
 
+    expect(child.env[OUTPUT_SCHEMA_VARIABLE]).toBe(JSON.stringify(OUTPUT_SCHEMA));
+    expect(child.env[ACCESS_MODE_VARIABLE]).toBe("approval-required");
+    expect(child.env[SUBAGENTS_VARIABLE]).toBeUndefined();
+
+    const promptPath = readFlagValue(argv, "--system-prompt")!;
+    expect(readFileSync(promptPath, "utf8")).toBe(INSTRUCTIONS);
+    expect(argv).not.toContain(INSTRUCTIONS);
+
+    expect(child.env["PI_CODING_AGENT_DIR"]).toBe(scratch);
+    expect(existsSync(join(scratch, "extension.ts"))).toBe(true);
+    expect(promptPath.startsWith(scratch)).toBe(true);
+    expect(readFlagValue(argv, "-e")!.startsWith(scratch)).toBe(true);
+    expect(existsSync(join(scratch, "models-store.json"))).toBe(false);
+    expect(existsSync(join(scratch, "models.json"))).toBe(false);
+
     answerWith(child, ANSWER);
-    await outcome;
+    await expect(outcome).resolves.toMatchObject({ outcome: "ok" });
+    expect(child.kills()).toBe(1);
+    expect(readdirSync(home)).toEqual([]);
   });
 
   it("loads none of pi's MCP, and removes a gateway address the runner inherited", async () => {
@@ -405,81 +383,27 @@ describe("launching pi for a text generation", () => {
     await outcome;
   });
 
-  it("gives pi the schema and the approval hook, and none of a session's other settings", async () => {
-    const { outcome, child } = await startGeneration();
-
-    expect(child.env[OUTPUT_SCHEMA_VARIABLE]).toBe(JSON.stringify(OUTPUT_SCHEMA));
-    // Never full access: a tool pi kept by mistake would then run unasked.
-    expect(child.env[ACCESS_MODE_VARIABLE]).toBe("approval-required");
-    expect(child.env[SUBAGENTS_VARIABLE]).toBeUndefined();
-
-    answerWith(child, ANSWER);
-    await outcome;
-  });
-
-  it("passes the instructions as a file path, not as text", async () => {
-    const { outcome, child } = await startGeneration();
-
-    const path = readFlagValue(child.command, "--system-prompt")!;
-    expect(readFileSync(path, "utf8")).toBe(INSTRUCTIONS);
-    expect(child.command).not.toContain(INSTRUCTIONS);
-
-    answerWith(child, ANSWER);
-    await outcome;
-  });
-
-  it("runs pi in the scratch directory of the call, and keeps pi's files in it", async () => {
-    const { outcome, child } = await startGeneration();
-    const scratch = child.cwd!;
-    // pi's agent directory is the scratch directory too, so the files pi
-    // writes there go when the runner removes it.
-    expect(child.env["PI_CODING_AGENT_DIR"]).toBe(scratch);
-    expect(existsSync(join(scratch, "extension.ts"))).toBe(true);
-    expect(readFlagValue(child.command, "--system-prompt")!.startsWith(scratch)).toBe(true);
-    expect(readFlagValue(child.command, "-e")!.startsWith(scratch)).toBe(true);
-
-    answerWith(child, ANSWER);
-    await outcome;
-
-    expect(child.kills()).toBe(1);
-  });
-
-  it("gives pi the model catalog the probe stored in the Harness Home", async () => {
-    const { seam, spawns } = buildFakePiSeam();
+  it("copies models-store.json (0600) and models.json from Harness Home into scratch without modifying Home", async () => {
     const home = createPiHome();
     const catalog = '{"models":["a-model-newer-than-pi"]}';
+    const originalModels = JSON.stringify({
+      providers: { zai: { baseUrl: "http://127.0.0.1:9" } },
+    });
     writeFileSync(join(home, "models-store.json"), catalog, { mode: 0o600 });
+    writeFileSync(join(home, "models.json"), originalModels);
+    const { seam, spawns } = buildFakePiSeam();
     const outcome = Effect.runPromise(generate(makePiAdapter(seam), home));
     await waitUntil("launched a pi", () => spawns.length === 1);
     const child = spawns[0]!;
 
-    const copy = join(child.cwd!, "models-store.json");
-    expect(readFileSync(copy, "utf8")).toBe(catalog);
-    expect(statSync(copy).mode & 0o777).toBe(0o600);
+    const storeCopy = join(child.cwd!, "models-store.json");
+    expect(readFileSync(storeCopy, "utf8")).toBe(catalog);
+    expect(statSync(storeCopy).mode & 0o777).toBe(0o600);
+    expect(readFileSync(join(child.cwd!, "models.json"), "utf8")).toBe(originalModels);
 
     answerWith(child, ANSWER);
     await outcome;
-  });
-
-  it("starts pi when the Harness Home holds no stored model catalog", async () => {
-    const { outcome, child } = await startGeneration();
-
-    expect(existsSync(join(child.cwd!, "models-store.json"))).toBe(false);
-
-    answerWith(child, ANSWER);
-    await expect(outcome).resolves.toMatchObject({ outcome: "ok" });
-  });
-
-  it("writes nothing into the Harness Home", async () => {
-    const { seam, spawns } = buildFakePiSeam();
-    const home = createPiHome();
-    const outcome = Effect.runPromise(generate(makePiAdapter(seam), home));
-    await waitUntil("launched a pi", () => spawns.length === 1);
-
-    answerWith(spawns[0]!, ANSWER);
-    await outcome;
-
-    expect(readdirSync(home)).toEqual([]);
+    expect(readFileSync(join(home, "models.json"), "utf8")).toBe(originalModels);
   });
 
   it("declares the request's catalog models that pi lacks in the scratch directory, never in the Harness Home", async () => {
@@ -574,30 +498,6 @@ describe("launching pi for a text generation", () => {
       message: expect.stringContaining("could not list the models it ships") as unknown,
     });
     expect(listAgentSpawns(spawns)).toEqual([]);
-  });
-
-  it("writes no models file when the request carries no catalog models", async () => {
-    const { outcome, child } = await startGeneration();
-
-    expect(existsSync(join(child.cwd!, "models.json"))).toBe(false);
-
-    answerWith(child, ANSWER);
-    await outcome;
-  });
-
-  it("gives pi a copy of the Harness Home's models.json, so a provider's own settings apply", async () => {
-    const home = createPiHome();
-    const original = JSON.stringify({ providers: { zai: { baseUrl: "http://127.0.0.1:9" } } });
-    writeFileSync(join(home, "models.json"), original);
-    const { seam, spawns } = buildFakePiSeam();
-    const outcome = Effect.runPromise(generate(makePiAdapter(seam), home));
-    await waitUntil("launched a pi", () => spawns.length === 1);
-
-    expect(readFileSync(join(spawns[0]!.cwd!, "models.json"), "utf8")).toBe(original);
-
-    answerWith(spawns[0]!, ANSWER);
-    await outcome;
-    expect(readFileSync(join(home, "models.json"), "utf8")).toBe(original);
   });
 
   it("fails without prompting when pi picked a similar model instead of the one asked for", async () => {

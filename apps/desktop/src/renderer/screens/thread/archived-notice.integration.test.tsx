@@ -33,51 +33,33 @@ const ARCHIVED_THREAD = {
   },
 } as const;
 
-/** Opens the archived thread, which the sidebar's read leaves out, as it leaves out every archived one. */
-const openArchivedThread = async () => {
-  stubElementSize(800, 800);
-  vi.stubEnv("TZ", "Europe/Amsterdam");
-  stubApi({
-    ...buildSidebarHandlers({
-      ...SIDEBAR_FIXTURE,
-      threads: SIDEBAR_FIXTURE.threads.filter((each) => each.id !== FINISHED.session.id),
-    }),
-    ...buildThreadHandlers(ARCHIVED_THREAD),
-  });
-  const app = await renderApp(
-    createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }),
-    { path: `/threads/${FINISHED.session.id}` },
-  );
-  await screen.findByText("This thread is archived. Start a new thread to carry on.");
-  return app;
-};
-
 describe("the page of an archived thread", () => {
-  it("draws a line with a New thread button in the composer's place", async () => {
-    await openArchivedThread();
+  it("hides the composer and sidebar row, and New thread opens a draft in the project without the workspace", async () => {
+    const user = userEvent.setup();
+    stubElementSize(800, 800);
+    vi.stubEnv("TZ", "Europe/Amsterdam");
+    stubApi({
+      ...buildSidebarHandlers({
+        ...SIDEBAR_FIXTURE,
+        threads: SIDEBAR_FIXTURE.threads.filter((each) => each.id !== FINISHED.session.id),
+      }),
+      ...buildThreadHandlers(ARCHIVED_THREAD),
+    });
+    const { router } = await renderApp(
+      createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }),
+      { path: `/threads/${FINISHED.session.id}` },
+    );
+    await screen.findByText("This thread is archived. Start a new thread to carry on.");
 
     expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull();
-    const frame = document.querySelector(".composer-wrap .composer")!;
-    expect(within(frame as HTMLElement).getByRole("link", { name: "New thread" })).toBeTruthy();
-  });
-
-  it("opens a Draft Thread in the thread's project, not its workspace, when New thread is pressed", async () => {
-    const user = userEvent.setup();
-    const { router } = await openArchivedThread();
+    const nav = screen.getByRole("navigation", { name: "Threads" });
+    expect(within(nav).queryByText(FINISHED.session.title)).toBeNull();
 
     await user.click(screen.getByRole("link", { name: "New thread" }));
-
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/");
     });
     // The workspace is not carried over: archiving it was final.
     expect(router.state.location.search).toEqual({ project: ARCHIVED_THREAD.session.projectId });
-  });
-
-  it("gives the open archived thread no row in the sidebar", async () => {
-    await openArchivedThread();
-
-    const nav = screen.getByRole("navigation", { name: "Threads" });
-    expect(within(nav).queryByText(FINISHED.session.title)).toBeNull();
   });
 });

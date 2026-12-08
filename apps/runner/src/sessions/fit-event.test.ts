@@ -72,94 +72,114 @@ const expectWarning = (event: HarnessEvent | undefined): Warning => {
 };
 
 describe("fitting an event into one frame", () => {
-  it("returns an event that fits alone and unchanged", () => {
-    const event = buildDelta("hello", { raw: { source: "x", payload: { small: true } } });
-    expect(fitAndCheck(event)).toEqual([event]);
+  it("returns fitting events unchanged, and strips raw/detail in order for oversized items", () => {
+    const small = buildDelta("hello", { raw: { source: "x", payload: { small: true } } });
+    expect(fitAndCheck(small), "small event unchanged").toEqual([small]);
+
+    // 1. Raw-only drop preserves detail and attributes warning to subagent + turn.
+    {
+      const event = buildItemCompleted({
+        subagentId: "agent-1",
+        detail: { content: "ok" },
+        raw: RAW,
+      });
+      const [item, warning, ...rest] = fitAndCheck(event);
+      expect(rest).toEqual([]);
+      expect(item).not.toHaveProperty("raw");
+      expect(item).toEqual({ ...event, raw: undefined });
+      expect(expectWarning(warning)).toMatchObject({
+        sessionId: SESSION,
+        subagentId: "agent-1",
+        turnId: "t-1",
+        at,
+      });
+      expect(warning?.eventId).not.toBe(event.eventId);
+      expect((warning as Warning).message).toBe(
+        "A tool call result was 2.01 MiB, too large to send (the limit is 2 MiB), so its raw data was left out. Item toolu_01.",
+      );
+    }
+
+    // 2. Both detail and raw dropped.
+    {
+      const event = buildItemCompleted({
+        detail: { content: buildText(MAX_FRAME_BYTES) },
+        raw: RAW,
+      });
+      const [item, warning, ...rest] = fitAndCheck(event);
+      expect(rest).toEqual([]);
+      expect(item).not.toHaveProperty("detail");
+      expect(item).not.toHaveProperty("raw");
+      expect(item).toMatchObject({
+        _tag: "item.completed",
+        itemId: "toolu_01",
+        status: "completed",
+      });
+      expect(expectWarning(warning).message).toMatch(
+        /^A tool call result was 4\.\d\d MiB, too large to send \(the limit is 2 MiB\), so its output and raw data were left out\. Item toolu_01\.$/,
+      );
+    }
+
+    // 3. Detail-only, item.started, item.updated, vowel article ("An"), and subagent parent routing.
+    {
+      const [, detailOnly] = fitAndCheck(
+        buildItemCompleted({ detail: { content: buildText(MAX_FRAME_BYTES) } }),
+      );
+      expect(expectWarning(detailOnly).message).toMatch(
+        /, so its output was left out\. Item toolu_01\.$/,
+      );
+
+      const [started, startedWarn] = fitAndCheck(
+        buildItemCompleted({
+          _tag: "item.started",
+          detail: { input: buildText(MAX_FRAME_BYTES) },
+          raw: RAW,
+        }),
+      );
+      expect(started).not.toHaveProperty("detail");
+      expect(expectWarning(startedWarn).message).toMatch(
+        /^A tool call input was 4\.\d\d MiB, .*, so its details and raw data were left out\. Item toolu_01\.$/,
+      );
+
+      const [updated, updatedWarn, ...rest] = fitAndCheck(
+        buildItemCompleted({
+          _tag: "item.updated",
+          kind: "todo_list",
+          detail: { steps: [{ text: buildText(MAX_FRAME_BYTES), status: "pending" }] },
+        }),
+      );
+      expect(rest).toEqual([]);
+      expect(updated).toMatchObject({
+        _tag: "item.updated",
+        kind: "todo_list",
+        itemId: "toolu_01",
+      });
+      expect(updated).not.toHaveProperty("detail");
+      expect(expectWarning(updatedWarn).message).toMatch(
+        /^A todo list update was 2\.\d\d MiB, .*, so its details were left out\. Item toolu_01\.$/,
+      );
+
+      const [, vowelWarn] = fitAndCheck(
+        buildItemCompleted({ kind: "assistant_message", raw: RAW }),
+      );
+      expect(expectWarning(vowelWarn).message).toMatch(/^An assistant message result was /);
+
+      const [, subWarn] = fitAndCheck({
+        _tag: "subagent.started",
+        eventId: "e-sub",
+        sessionId: SESSION,
+        at,
+        subagentId: "child",
+        parentSubagentId: "parent",
+        raw: RAW,
+      });
+      expect(expectWarning(subWarn).subagentId).toBe("parent");
+    }
   });
 
-  it("drops only the raw payload when that is enough, and says so on the event's agent and turn", () => {
-    const event = buildItemCompleted({
-      subagentId: "agent-1",
-      detail: { content: "ok" },
-      raw: RAW,
-    });
-    const [item, warning, ...rest] = fitAndCheck(event);
-
-    expect(rest).toEqual([]);
-    expect(item).not.toHaveProperty("raw");
-    expect(item).toEqual({ ...event, raw: undefined });
-    expect(expectWarning(warning)).toMatchObject({
-      sessionId: SESSION,
-      subagentId: "agent-1",
-      turnId: "t-1",
-      at,
-    });
-    expect(warning?.eventId).not.toBe(event.eventId);
-    expect((warning as Warning).message).toBe(
-      "A tool call result was 2.01 MiB, too large to send (the limit is 2 MiB), so its raw data was left out. Item toolu_01.",
-    );
-  });
-
-  it("drops the detail of an item as well when the raw payload alone is not enough", () => {
-    const event = buildItemCompleted({
-      detail: { content: buildText(MAX_FRAME_BYTES) },
-      raw: RAW,
-    });
-    const [item, warning, ...rest] = fitAndCheck(event);
-
-    expect(rest).toEqual([]);
-    expect(item).not.toHaveProperty("detail");
-    expect(item).not.toHaveProperty("raw");
-    expect(item).toMatchObject({ _tag: "item.completed", itemId: "toolu_01", status: "completed" });
-    expect(expectWarning(warning).message).toMatch(
-      /^A tool call result was 4\.\d\d MiB, too large to send \(the limit is 2 MiB\), so its output and raw data were left out\. Item toolu_01\.$/,
-    );
-  });
-
-  it("names only the detail when the item had no raw payload", () => {
-    const event = buildItemCompleted({ detail: { content: buildText(MAX_FRAME_BYTES) } });
-    const [, warning] = fitAndCheck(event);
-    expect(expectWarning(warning).message).toMatch(
-      /, so its output was left out\. Item toolu_01\.$/,
-    );
-  });
-
-  it("calls an item's detail its details when the item has only started", () => {
-    const event = buildItemCompleted({
-      _tag: "item.started",
-      detail: { input: buildText(MAX_FRAME_BYTES) },
-      raw: RAW,
-    });
-    const [item, warning] = fitAndCheck(event);
-    expect(item).not.toHaveProperty("detail");
-    expect(expectWarning(warning).message).toMatch(
-      /^A tool call input was 4\.\d\d MiB, .*, so its details and raw data were left out\. Item toolu_01\.$/,
-    );
-  });
-
-  it("drops the detail of an oversized item update and calls it an update", () => {
-    const event = buildItemCompleted({
-      _tag: "item.updated",
-      kind: "todo_list",
-      detail: { steps: [{ text: buildText(MAX_FRAME_BYTES), status: "pending" }] },
-    });
-    const [item, warning, ...rest] = fitAndCheck(event);
-
-    expect(rest).toEqual([]);
-    expect(item).toMatchObject({ _tag: "item.updated", kind: "todo_list", itemId: "toolu_01" });
-    expect(item).not.toHaveProperty("detail");
-    expect(expectWarning(warning).message).toMatch(
-      /^A todo list update was 2\.\d\d MiB, .*, so its details were left out\. Item toolu_01\.$/,
-    );
-  });
-
-  it("splits a long delta into consecutive deltas with the same text and no warning", () => {
-    // Each control character takes six bytes of JSON, the most one code unit
-    // can take, so this is the worst case for the size of a piece.
+  it("splits oversized deltas without breaking surrogate pairs and warns after pieces if raw was dropped", () => {
     const text = "\u0001".repeat(MAX_FRAME_BYTES / 2);
     const event = buildDelta(text);
     const pieces = fitAndCheck(event) as ReadonlyArray<Delta>;
-
     expect(pieces.length).toBeGreaterThan(1);
     expect(pieces.every((piece) => piece._tag === "content.delta")).toBe(true);
     expect(pieces.map((piece) => piece.delta).join("")).toBe(text);
@@ -168,32 +188,29 @@ describe("fitting an event into one frame", () => {
     for (const piece of pieces) {
       expect(piece).toMatchObject({ subagentId: "agent-1", turnId: "t-1", itemId: "i-1" });
     }
-  });
 
-  it("never cuts a delta between the two halves of a character", () => {
-    // Two strings with the pairs at opposite offsets, so whichever cut the
-    // piece size gives, one of them puts it inside a pair.
-    for (const text of ["😀".repeat(MAX_FRAME_BYTES), `a${"😀".repeat(MAX_FRAME_BYTES)}`]) {
-      const pieces = fitAndCheck(buildDelta(text)) as ReadonlyArray<Delta>;
-      expect(pieces.length).toBeGreaterThan(1);
-      expect(pieces.map((piece) => piece.delta).join("")).toBe(text);
-      for (const piece of pieces) {
+    for (const surrogateText of [
+      "😀".repeat(MAX_FRAME_BYTES),
+      `a${"😀".repeat(MAX_FRAME_BYTES)}`,
+    ]) {
+      const split = fitAndCheck(buildDelta(surrogateText)) as ReadonlyArray<Delta>;
+      expect(split.length).toBeGreaterThan(1);
+      expect(split.map((piece) => piece.delta).join("")).toBe(surrogateText);
+      for (const piece of split) {
         expect(piece.delta, "a piece ends in half a character").not.toMatch(/[\ud800-\udbff]$/);
         expect(piece.delta, "a piece starts with half a character").not.toMatch(/^[\udc00-\udfff]/);
       }
     }
-  });
 
-  it("warns after the pieces of a split delta whose raw payload was dropped", () => {
-    const fitted = fitAndCheck(buildDelta(buildText(MAX_FRAME_BYTES), { raw: RAW }));
-    const warning = expectWarning(fitted.at(-1));
-    expect(fitted.slice(0, -1).every((event) => event._tag === "content.delta")).toBe(true);
+    const withRaw = fitAndCheck(buildDelta(buildText(MAX_FRAME_BYTES), { raw: RAW }));
+    const warning = expectWarning(withRaw.at(-1));
+    expect(withRaw.slice(0, -1).every((e) => e._tag === "content.delta")).toBe(true);
     expect(warning.message).toMatch(
       /^A piece of streamed text was 4\.\d\d MiB, .*, so its raw data was left out\. Item i-1\.$/,
     );
   });
 
-  it("replaces an ok structured result with a schema failure, so the turn still ends", () => {
+  it("replaces oversized structured results with schema-failure and drops native ids last", () => {
     const event: HarnessEvent = {
       _tag: "turn.completed",
       eventId: "e-turn",
@@ -207,12 +224,10 @@ describe("fitting an event into one frame", () => {
       raw: RAW,
     };
     const [turn, warning, ...rest] = fitAndCheck(event);
-
     expect(rest).toEqual([]);
     const { structuredResult, ...turnWithoutResult } = turn as TurnCompleted;
     expect(turnWithoutResult).toEqual({ ...event, raw: undefined, structuredResult: undefined });
     expect(structuredResult?.outcome).toBe("schema-failure");
-    // The result's size is given without the raw data, which is not part of it.
     expect(structuredResult?.outcome === "schema-failure" && structuredResult.reason).toBe(
       "The turn's structured result was 2.01 MiB, too large to send (the limit is 2 MiB).",
     );
@@ -220,10 +235,8 @@ describe("fitting an event into one frame", () => {
     expect((warning as Warning).message).toMatch(
       /^The end of a turn was 4\.\d\d MiB, too large to send \(the limit is 2 MiB\), so its structured result was replaced by a failure, and its raw data was left out\.$/,
     );
-  });
 
-  it("drops native ids last, so a turn's end and a session's end are never dropped", () => {
-    const turnEnd: HarnessEvent = {
+    const [turnRefs, turnRefsWarn] = fitAndCheck({
       _tag: "turn.completed",
       eventId: "e-turn",
       sessionId: SESSION,
@@ -232,24 +245,21 @@ describe("fitting an event into one frame", () => {
       state: "completed",
       structuredResult: { outcome: "ok", value: { text: buildText(MAX_FRAME_BYTES) } },
       harnessRefs: MANY_REFS,
-    };
-    const sessionEnd: HarnessEvent = {
+    });
+    expect(turnRefs).toMatchObject({ _tag: "turn.completed", turnId: "t-1" });
+    expect(turnRefs).not.toHaveProperty("harnessRefs");
+    expect(expectWarning(turnRefsWarn).message).toMatch(
+      /, so its structured result was replaced by a failure, and its native ids were left out\.$/,
+    );
+
+    const [exit, exitWarning] = fitAndCheck({
       _tag: "session.exited",
       eventId: "e-exit",
       sessionId: SESSION,
       at,
       reason: "crash",
       harnessRefs: MANY_REFS,
-    };
-
-    const [turn, turnWarning] = fitAndCheck(turnEnd);
-    expect(turn).toMatchObject({ _tag: "turn.completed", turnId: "t-1" });
-    expect(turn).not.toHaveProperty("harnessRefs");
-    expect(expectWarning(turnWarning).message).toMatch(
-      /, so its structured result was replaced by a failure, and its native ids were left out\.$/,
-    );
-
-    const [exit, exitWarning] = fitAndCheck(sessionEnd);
+    });
     expect(exit).toMatchObject({ _tag: "session.exited", reason: "crash" });
     expect(expectWarning(exitWarning).message).toMatch(
       /^The session's end was 2\.\d\d MiB, .*, so its native ids were left out\.$/,
@@ -257,7 +267,6 @@ describe("fitting an event into one frame", () => {
   });
 
   it("replaces an event that cannot be shrunk enough with the warning alone", () => {
-    // A request's list of paths has no bound, and no step shortens it.
     const event: HarnessEvent = {
       _tag: "request.opened",
       eventId: "e-request",
@@ -279,26 +288,6 @@ describe("fitting an event into one frame", () => {
     expect((warning as Warning).message).toMatch(
       /^A request was 2\.\d+ MiB, too large to send \(the limit is 2 MiB\), so it was left out\.$/,
     );
-  });
-
-  it("writes An before a kind that starts with a vowel", () => {
-    const event = buildItemCompleted({ kind: "assistant_message", raw: RAW });
-    const [, warning] = fitAndCheck(event);
-    expect(expectWarning(warning).message).toMatch(/^An assistant message result was /);
-  });
-
-  it("puts the warning about a subagent's introduction on the agent that started it", () => {
-    const event: HarnessEvent = {
-      _tag: "subagent.started",
-      eventId: "e-sub",
-      sessionId: SESSION,
-      at,
-      subagentId: "child",
-      parentSubagentId: "parent",
-      raw: RAW,
-    };
-    const [, warning] = fitAndCheck(event);
-    expect(expectWarning(warning).subagentId).toBe("parent");
   });
 });
 

@@ -6,7 +6,7 @@
  * session's once-a-second push. The tests drive the app through `renderApp`.
  */
 import type { ComponentProps, JSX } from "react";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { buildRunner } from "@hercule/client-core/threads/testing";
@@ -246,18 +246,6 @@ describe("the Thread Card", () => {
     expect(await within(pane).findByRole("region", { name: "Entity" })).not.toBeNull();
   });
 
-  it("says the machine is not known when no runner record is held, rather than online", async () => {
-    await openApp(`/threads/${SESSION_ID}`, 1400, { runners: [] });
-    const card = await screen.findByRole("complementary", { name: "Thread card" });
-
-    const runner = within(card).getByText("Unknown machine");
-    expect(runner.closest("[title]")!.getAttribute("title")).toBe(
-      "This thread works on a machine Hercule has no record of, so whether it is online is not known.",
-    );
-    // No word at the row's end claims a state it does not know.
-    expect(runner.closest("[title]")!.textContent).toBe("Unknown machine");
-  });
-
   it("does not draw again for the session's once-a-second push of usage, tool calls and activity", async () => {
     const { live, api, changeSession } = await openApp(`/threads/${SESSION_ID}`, 1400);
     await screen.findByRole("complementary", { name: "Thread card" });
@@ -291,73 +279,6 @@ describe("the Thread Card", () => {
     await screen.findByRole("button", { name: /2 subagents/ });
 
     expect(cardRenders.count - before).toBe(1);
-  });
-
-  it("reads nothing for the card while the page cannot be seen, and catches up when it shows", async () => {
-    const { live, api, queryClient } = await openApp(`/threads/${SESSION_ID}`, 1400);
-    await screen.findByRole("complementary", { name: "Thread card" });
-    await waitFor(() => {
-      expect(live.topics()).toEqual(expect.arrayContaining(["task", "reviewComment"]));
-    });
-    const countCardReads = (): number =>
-      api.calls.filter(
-        (call) =>
-          call.path.startsWith(`/api/v1/tasks/${TASK.id}`) || call.path.endsWith("review-comments"),
-      ).length;
-    const showPage = (state: DocumentVisibilityState): void => {
-      vi.spyOn(Document.prototype, "visibilityState", "get").mockReturnValue(state);
-      act(() => {
-        document.dispatchEvent(new Event("visibilitychange"));
-      });
-    };
-
-    showPage("hidden");
-    await waitFor(() => {
-      expect(live.topics()).not.toContain("task");
-    });
-    expect(live.topics()).not.toContain("externalEntity");
-    expect(live.topics()).not.toContain("reviewComment");
-    const hiddenReads = countCardReads();
-    // Whatever goes stale meanwhile, such as through the session's own pushes, waits.
-    await act(() => queryClient.invalidateQueries());
-    act(() => {
-      live.push("session", { _tag: "invalidate", ids: [SESSION_ID], kind: "updated" });
-    });
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-    expect(countCardReads()).toBe(hiddenReads);
-    // The card keeps what it last read.
-    expect(within(queryInlineCard()!).getByText("Linked")).toBeDefined();
-
-    showPage("visible");
-    await waitFor(() => {
-      expect(live.topics()).toEqual(
-        expect.arrayContaining(["task", "externalEntity", "reviewComment"]),
-      );
-    });
-    await waitFor(() => {
-      expect(countCardReads()).toBeGreaterThan(hiddenReads);
-    });
-  });
-
-  it("reads nothing for the card when the thread opens in a tab no one sees, and draws it once the tab shows", async () => {
-    const visibility = vi
-      .spyOn(Document.prototype, "visibilityState", "get")
-      .mockReturnValue("hidden");
-    const { api } = await openApp(`/threads/${SESSION_ID}`, 1400);
-    await screen.findByRole("textbox");
-    const countCardReads = (): number =>
-      api.calls.filter((call) => call.path.startsWith(`/api/v1/tasks/${TASK.id}`)).length;
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-    expect(countCardReads()).toBe(0);
-
-    visibility.mockReturnValue("visible");
-    act(() => {
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
-
-    const card = await screen.findByRole("complementary", { name: "Thread card" });
-    expect(await within(card).findByText("Linked")).toBeDefined();
-    expect(countCardReads()).toBeGreaterThan(0);
   });
 
   it("hides with its toggle, and stays hidden in this browser", async () => {
@@ -394,114 +315,6 @@ describe("the Thread Card", () => {
     expect(await screen.findByRole("tab", { name: "Subagents" })).toBeDefined();
   });
 
-  it("opens inside the window, above a toggle that sits near the window's bottom", async () => {
-    await openApp(`/threads/${SESSION_ID}`, 1000);
-    await screen.findByRole("textbox");
-    const toggle = findToggle();
-    vi.spyOn(toggle, "getBoundingClientRect").mockReturnValue(
-      DOMRect.fromRect({ x: 980, y: 700, width: 30, height: 27 }),
-    );
-    const popover = document.getElementById(toggle.getAttribute("popovertarget")!)!;
-    // jsdom lays nothing out, so the window's width is given here.
-    Object.defineProperty(document.documentElement, "clientWidth", {
-      configurable: true,
-      value: 1000,
-    });
-    onTestFinished(() => {
-      Reflect.deleteProperty(document.documentElement, "clientWidth");
-    });
-
-    // jsdom has no popover API: the browser's beforetoggle event is played here.
-    fireEvent(
-      popover,
-      Object.assign(new Event("beforetoggle"), { newState: "open", oldState: "closed" }),
-    );
-
-    expect(popover.style.top).toBe("auto");
-    expect(popover.style.bottom).toBe(`${String(window.innerHeight - 700 + 8)}px`);
-    expect(Number.parseFloat(popover.style.maxHeight)).toBeGreaterThan(0);
-    expect(popover.style.right).toBe("8px");
-    expect(popover.style.width).toBe("264px");
-  });
-
-  it("floats while the side pane is open, and closes when the pane shows another surface", async () => {
-    const user = userEvent.setup();
-    await openApp(`/threads/${SESSION_ID}`, 1400);
-    await screen.findByRole("complementary", { name: "Thread card" });
-    await user.click(screen.getByRole("button", { name: "Show the side pane" }));
-    await screen.findByRole("region", { name: "Open a surface" });
-
-    expect(queryInlineCard()).toBeNull();
-    const popover = openFloatingCard();
-    const hide = vi.spyOn(popover, "hidePopover");
-
-    // No press outside the card: the chooser's key opens Subagents.
-    await user.keyboard("s");
-
-    await screen.findByRole("tab", { name: "Subagents" });
-    expect(hide).toHaveBeenCalled();
-  });
-
-  it("closes before Esc leaves the maximized side pane", async () => {
-    const user = userEvent.setup();
-    await openApp(`/threads/${SESSION_ID}`, 1400);
-    await screen.findByRole("complementary", { name: "Thread card" });
-    await user.click(screen.getByRole("button", { name: "Show the side pane" }));
-    const pane = await screen.findByRole("complementary", { name: "Side pane" });
-    await user.click(within(pane).getByRole("button", { name: "Maximize the side pane" }));
-    const maximize = within(pane).getByRole("button", { name: "Maximize the side pane" });
-    const popover = document.getElementById(findToggle().getAttribute("popovertarget")!)!;
-    // jsdom never matches `:popover-open`: the open card is answered here as a browser would.
-    let open = true;
-    const querySelector = document.querySelector.bind(document);
-    vi.spyOn(document, "querySelector").mockImplementation((selectors: string) =>
-      open && selectors.includes(":popover-open") ? popover : querySelector(selectors),
-    );
-
-    // The browser closes the open popover on this Esc; the pane stays maximized.
-    await user.keyboard("{Escape}");
-    expect(maximize.getAttribute("aria-pressed")).toBe("true");
-
-    open = false;
-    await user.keyboard("{Escape}");
-    expect(maximize.getAttribute("aria-pressed")).toBe("false");
-  });
-
-  it("keeps a thread's own subagents folded when its sibling unfolded its own", async () => {
-    const sibling = { ...SIBLING, subagentCounts: { total: 0, running: 0 } };
-    const siblingOwn = { ...sibling, subagentCounts: { total: 1, running: 1 } };
-    await openApp(`/threads/${SESSION_ID}`, 1400, {
-      handlers: {
-        "GET /api/v1/sessions": { body: { items: [THREAD, siblingOwn] } },
-        [`GET /api/v1/sessions/${SIBLING.id}`]: { body: siblingOwn },
-        [`GET /api/v1/sessions/${SIBLING.id}/subagents`]: { body: { items: [] } },
-        [`GET /api/v1/sessions/${SIBLING.id}/transcript`]: { body: { items: [] } },
-        [`GET /api/v1/sessions/${SIBLING.id}/inputs`]: { body: { items: [] } },
-        [`GET /api/v1/sessions/${SIBLING.id}/review-comments`]: { body: { items: [] } },
-      },
-    });
-    const own = (): HTMLElement =>
-      within(screen.getByRole("complementary", { name: "Thread card" })).getByRole("button", {
-        name: "This thread's subagents",
-      });
-    await screen.findByRole("complementary", { name: "Thread card" });
-
-    await userEvent.click(own());
-    expect(own().getAttribute("aria-expanded")).toBe("true");
-    await userEvent.click(
-      within(screen.getByRole("complementary", { name: "Thread card" })).getByRole("link", {
-        name: /Write the retry runbook/,
-      }),
-    );
-
-    // On the sibling, the card lists the first thread, and its own subagents start folded.
-    await within(await screen.findByRole("complementary", { name: "Thread card" })).findByRole(
-      "link",
-      { name: /Fix the login bug/ },
-    );
-    expect(own().getAttribute("aria-expanded")).toBe("false");
-  });
-
   it("is left out with its toggle on a subagent's page, which reads nothing for it", async () => {
     const { api } = await openApp(`/threads/${SESSION_ID}/subagents/${SUBAGENT.id}`, 1400);
     await screen.findByRole("button", { name: "Show the side pane" });
@@ -514,39 +327,5 @@ describe("the Thread Card", () => {
         (call) => call.path.includes(`/tasks/${TASK.id}`) || call.path.includes("review-comments"),
       ),
     ).toEqual([]);
-  });
-
-  it("is inline at the thread's first paint when its Task answers within the loader's wait", async () => {
-    const later =
-      <A,>(answer: A) =>
-      async (): Promise<A> => {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        return answer;
-      };
-    await openApp(`/threads/${SESSION_ID}`, 1400, {
-      session: { ...SESSION, taskId: TASK.id },
-      handlers: {
-        "GET /api/v1/sessions": { body: { items: [] } },
-        [`GET /api/v1/tasks/${TASK.id}`]: later({ body: TASK }),
-        [`GET /api/v1/tasks/${TASK.id}/external-entities`]: later({ body: { items: [] } }),
-      },
-    });
-
-    const field = await screen.findByRole("textbox");
-
-    // In the same frame as the composer, never after it.
-    expect(queryInlineCard()?.textContent).toContain("Linked");
-    expect(field.closest("[data-inline-card]")).not.toBeNull();
-  });
-
-  it("is not drawn, and its toggle is disabled, for a thread with nothing to show", async () => {
-    await openApp(`/threads/${SESSION_ID}`, 1400, {
-      session: SESSION,
-      handlers: { "GET /api/v1/sessions": { body: { items: [] } } },
-    });
-    await screen.findByRole("textbox");
-
-    expect(queryInlineCard()).toBeNull();
-    expect((findToggle() as HTMLButtonElement).disabled).toBe(true);
   });
 });

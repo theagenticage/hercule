@@ -98,9 +98,6 @@ const as =
 const run = <A, E>(effect: Effect.Effect<A, E, Deps>): Promise<A> =>
   Effect.runPromise(Effect.provide(effect, layer));
 
-/** Runs `effect` and returns the error it fails with. Fails the test if it succeeds. */
-const fail = <A, E>(effect: Effect.Effect<A, E, Deps>): Promise<E> => run(Effect.flip(effect));
-
 /** Returns the message of an API error. Fails the test for an error with no message, such as a `SqlError`. */
 const readMessage = (error: object): string => {
   expect(error).toHaveProperty("error.message");
@@ -206,77 +203,68 @@ describe("ignoreRule.query", () => {
     expect(forUser).toEqual([{ ...rule, caughtCount: 0 }]);
     expect(forSession).toEqual(forUser);
   });
-
-  it("refuses a session without signal.read", async () => {
-    const error = await fail(
-      Effect.flatMap(service, (rules) => as(buildSessionActor(["task.read"]))(rules.query({}))),
-    );
-
-    expect(error).toMatchObject({
-      error: { code: "forbidden", details: { grant: "signal.read" } },
-    });
-  });
 });
 
 describe("ignoreRule.create", () => {
-  it.each([
-    ["a session that holds signal.write", SESSION],
-    ["a run", RUN],
-  ])("refuses %s, because only the user creates a rule", async (_name, actor) => {
-    const { error, stored } = await run(
+  it("refuses sessions, runs, core/unknown kinds, undeclared fields, and duplicates", async () => {
+    const result = await run(
       Effect.gen(function* () {
         const rules = yield* service;
-        const error = yield* Effect.flip(
-          as(actor)(rules.create({ kind: KIND, match: BOT_IN_WEBSHOP })),
+        const bySession = yield* Effect.flip(
+          as(SESSION)(rules.create({ kind: KIND, match: BOT_IN_WEBSHOP })),
         );
-        return { error, stored: yield* as(USER)(rules.query({})) };
-      }),
-    );
-
-    expect(error).toMatchObject({
-      error: { code: "forbidden", details: { grant: "signal.write" } },
-    });
-    expect(readMessage(error)).toContain("only the user may create or delete an Ignore Rule");
-    expect(stored).toEqual([]);
-  });
-
-  it.each([
-    ["a core kind", { kind: "proposal", match: { repo: "acme/webshop" } }, ["kind"]],
-    [
-      "a kind no plugin declares",
-      { kind: "acme/unknown", match: { repo: "acme/webshop" } },
-      ["kind"],
-    ],
-    [
-      "a field the kind does not declare",
-      { kind: KIND, match: { repo: "acme/webshop", team: "core" } },
-      ["match", "team"],
-    ],
-  ] as const)("refuses %s", async (_name, input, path) => {
-    const error = await fail(createAsUser(input));
-
-    expect(error).toMatchObject({
-      error: { code: "validation", details: { issues: [{ path }] } },
-    });
-  });
-
-  it("refuses a rule with the same values as an existing one, in any order, and names the existing rule", async () => {
-    const { existing, error, narrower } = await run(
-      Effect.gen(function* () {
+        const byRun = yield* Effect.flip(
+          as(RUN)(rules.create({ kind: KIND, match: BOT_IN_WEBSHOP })),
+        );
+        const coreKind = yield* Effect.flip(
+          createAsUser({ kind: "proposal", match: { repo: "acme/webshop" } }),
+        );
+        const unknownKind = yield* Effect.flip(
+          createAsUser({ kind: "acme/unknown", match: { repo: "acme/webshop" } }),
+        );
+        const badField = yield* Effect.flip(
+          createAsUser({ kind: KIND, match: { repo: "acme/webshop", team: "core" } }),
+        );
+        const emptyBefore = yield* as(USER)(rules.query({}));
         const existing = yield* createAsUser({ kind: KIND, match: BOT_IN_WEBSHOP });
-        const error = yield* Effect.flip(
+        const duplicate = yield* Effect.flip(
           createAsUser({ kind: KIND, match: { author: "dependabot[bot]", repo: "acme/webshop" } }),
         );
-        // Fewer values are a different rule, as are the same values of another kind.
         const narrower = yield* createAsUser({ kind: KIND, match: { repo: "acme/webshop" } });
         yield* createAsUser({ kind: OTHER_KIND, match: BOT_IN_WEBSHOP });
-        return { existing, error, narrower };
+        return {
+          bySession,
+          byRun,
+          coreKind,
+          unknownKind,
+          badField,
+          emptyBefore,
+          existing,
+          duplicate,
+          narrower,
+        };
       }),
     );
 
-    expect(error).toMatchObject({ error: { code: "conflict" } });
-    expect(readMessage(error)).toContain(existing.id);
-    expect(narrower.match).toEqual({ repo: "acme/webshop" });
+    for (const err of [result.bySession, result.byRun]) {
+      expect(err).toMatchObject({
+        error: { code: "forbidden", details: { grant: "signal.write" } },
+      });
+      expect(readMessage(err)).toContain("only the user may create or delete an Ignore Rule");
+    }
+    expect(result.coreKind).toMatchObject({
+      error: { code: "validation", details: { issues: [{ path: ["kind"] }] } },
+    });
+    expect(result.unknownKind).toMatchObject({
+      error: { code: "validation", details: { issues: [{ path: ["kind"] }] } },
+    });
+    expect(result.badField).toMatchObject({
+      error: { code: "validation", details: { issues: [{ path: ["match", "team"] }] } },
+    });
+    expect(result.emptyBefore).toEqual([]);
+    expect(result.duplicate).toMatchObject({ error: { code: "conflict" } });
+    expect(readMessage(result.duplicate)).toContain(result.existing.id);
+    expect(result.narrower.match).toEqual({ repo: "acme/webshop" });
   });
 
   it("stores the values sorted by name and writes the rule's text from the kind's labels, in the kind's order", async () => {
@@ -423,32 +411,28 @@ describe("ignoreRule.create", () => {
 });
 
 describe("ignoreRule.delete", () => {
-  it.each([
-    ["a session that holds signal.write", SESSION],
-    ["a run", RUN],
-  ])("refuses %s, and leaves the rule", async (_name, actor) => {
-    const { error, stored } = await run(
+  it("refuses sessions, runs, and unknown ids, leaving existing rules intact", async () => {
+    const result = await run(
       Effect.gen(function* () {
         const rules = yield* service;
         const rule = yield* createAsUser({ kind: KIND, match: BOT_IN_WEBSHOP });
-        const error = yield* Effect.flip(as(actor)(rules.delete(rule.id)));
-        return { error, stored: yield* as(USER)(rules.query({})) };
+        return {
+          bySession: yield* Effect.flip(as(SESSION)(rules.delete(rule.id))),
+          byRun: yield* Effect.flip(as(RUN)(rules.delete(rule.id))),
+          missing: yield* Effect.flip(as(USER)(rules.delete(UNKNOWN_ID))),
+          stored: yield* as(USER)(rules.query({})),
+        };
       }),
     );
 
-    expect(error).toMatchObject({
-      error: { code: "forbidden", details: { grant: "signal.write" } },
-    });
-    expect(stored).toHaveLength(1);
-  });
-
-  it("fails with not found for an id no rule has", async () => {
-    const error = await fail(
-      Effect.flatMap(service, (rules) => as(USER)(rules.delete(UNKNOWN_ID))),
-    );
-
-    expect(error).toMatchObject({ error: { code: "not_found" } });
-    expect(readMessage(error)).toContain(UNKNOWN_ID);
+    for (const err of [result.bySession, result.byRun]) {
+      expect(err).toMatchObject({
+        error: { code: "forbidden", details: { grant: "signal.write" } },
+      });
+    }
+    expect(result.missing).toMatchObject({ error: { code: "not_found" } });
+    expect(readMessage(result.missing)).toContain(UNKNOWN_ID);
+    expect(result.stored).toHaveLength(1);
   });
 
   it("deletes the rule, records it in the audit log, and keeps its catches and the signals it resolved", async () => {

@@ -127,11 +127,15 @@ describe("parseQuotaBody", () => {
     ).toEqual({ readings: [] });
   });
 
-  it.each([
-    [1000, "Authentication Failed"],
-    [1003, "Authentication Token expired, please regenerate/obtain"],
-  ])("refuses with Z.ai's words on the documented key failure code %s", (code, msg) => {
-    expect(parseQuotaBody({ code, msg, success: false }, TAKEN_AT)).toEqual({ refused: msg });
+  it("refuses with Z.ai's words on documented key failure codes", () => {
+    for (const [code, msg] of [
+      [1000, "Authentication Failed"],
+      [1003, "Authentication Token expired, please regenerate/obtain"],
+    ] as const) {
+      expect(parseQuotaBody({ code, msg, success: false }, TAKEN_AT), String(code)).toEqual({
+        refused: msg,
+      });
+    }
   });
 
   // Recorded live on 2026-10-31 with a bogus key: HTTP 200 and this body, whether
@@ -172,15 +176,18 @@ describe("parseQuotaBody", () => {
     ).toThrow("code 1305: Too many requests");
   });
 
-  it.each([
-    ["a string", "nope"],
-    ["null", null],
-    ["a body without success", { code: 200, data: { limits: [] } }],
-    ["a success without data", { code: 200, msg: "ok", success: true }],
-    ["limits that are not a list", { code: 200, success: true, data: { limits: {} } }],
-    ["a limit without a type", answerWith([{ unit: 3, number: 5, percentage: 1 }])],
-    ["a percentage that is text", answerWith([{ ...FIVE_HOUR, percentage: "37" }])],
-  ])("throws on %s, which is a defect of the plugin or of Z.ai", (_name, body) => {
-    expect(() => parseQuotaBody(body, TAKEN_AT)).toThrow();
+  it("throws on malformed response bodies", () => {
+    const malformed: ReadonlyArray<readonly [string, unknown]> = [
+      ["a string", "nope"],
+      ["null", null],
+      ["a body without success", { code: 200, data: { limits: [] } }],
+      ["a success without data", { code: 200, msg: "ok", success: true }],
+      ["limits that are not a list", { code: 200, success: true, data: { limits: {} } }],
+      ["a limit without a type", answerWith([{ unit: 3, number: 5, percentage: 1 }])],
+      ["a percentage that is text", answerWith([{ ...FIVE_HOUR, percentage: "37" }])],
+    ];
+    for (const [label, body] of malformed) {
+      expect(() => parseQuotaBody(body, TAKEN_AT), label).toThrow();
+    }
   });
 });

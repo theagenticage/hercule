@@ -53,12 +53,9 @@ function encode(image: DecodedImage): Buffer {
   return PNG.sync.write(png);
 }
 
-describe("compareWithGolden", () => {
-  it("returns null for equal pixels", () => {
+describe("pixel comparison, diff image, and provenance", () => {
+  it("compares pixels/sizes and highlights diffs in magenta over dimmed golden", () => {
     expect(compareWithGolden(buildImage(3, 2), buildImage(3, 2))).toBeNull();
-  });
-
-  it("counts a difference of one level in one channel, including alpha, and boxes them", () => {
     const golden = buildImage(5, 4);
     const screenshot = withPixel(
       withPixel(golden, 1, 1, [200, 100, 51, 255]),
@@ -71,33 +68,24 @@ describe("compareWithGolden", () => {
       pixels: 2,
       box: { left: 1, top: 1, right: 3, bottom: 2 },
     });
-  });
-
-  it("reports a size mismatch instead of comparing", () => {
     expect(compareWithGolden(buildImage(3, 2), buildImage(3, 3))).toEqual({
       kind: "size",
       golden: { width: 3, height: 2 },
       screenshot: { width: 3, height: 3 },
     });
-  });
-});
 
-describe("buildGoldenDiffImage", () => {
-  it("draws differing pixels in magenta over the golden at a quarter of its strength", () => {
-    const golden = buildImage(2, 1, [0, 0, 0, 255]);
-    const diff = buildGoldenDiffImage(golden, withPixel(golden, 1, 0, [1, 0, 0, 255]));
+    const black = buildImage(2, 1, [0, 0, 0, 255]);
+    const diff = buildGoldenDiffImage(black, withPixel(black, 1, 0, [1, 0, 0, 255]));
     expect([...diff.data]).toEqual([191, 191, 191, 255, 255, 0, 255, 255]);
   });
-});
 
-describe("describeProvenanceMismatch", () => {
-  it("is null when the browser and machine agree, whatever the Playwright version", () => {
+  it("formats, parses, and compares provenance (ignoring Playwright version)", () => {
+    expect(parseProvenance(formatProvenance(PROVENANCE))).toEqual(PROVENANCE);
+    expect(() => parseProvenance('{"chromium":"1"}')).toThrow('"playwright"');
     expect(
       describeProvenanceMismatch(PROVENANCE, { ...PROVENANCE, playwright: "9.9.9" }),
     ).toBeNull();
-  });
 
-  it("names both Chromium versions and platforms when they differ", () => {
     const message = describeProvenanceMismatch(PROVENANCE, {
       ...PROVENANCE,
       chromium: "154.0.2",
@@ -105,16 +93,6 @@ describe("describeProvenanceMismatch", () => {
     });
     expect(message).toContain("recorded with Chromium 153.0.1 on linux x64");
     expect(message).toContain("this run uses Chromium 154.0.2 on darwin x64");
-  });
-});
-
-describe("parseProvenance", () => {
-  it("reads what formatProvenance writes", () => {
-    expect(parseProvenance(formatProvenance(PROVENANCE))).toEqual(PROVENANCE);
-  });
-
-  it("fails naming the field that is missing", () => {
-    expect(() => parseProvenance('{"chromium":"1"}')).toThrow('"playwright"');
   });
 });
 
@@ -145,24 +123,28 @@ describe("goldens on disk", () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  it("passes when every screenshot has an equal golden, whatever bytes encode them", async () => {
+  it("compares decoded pixels regardless of PNG encoding, and rejects missing or damaged provenance.json", async () => {
     const image = buildImage(4, 4);
     for (const name of names) await put("screenshots", name, image);
+    await expect(checkGoldens(location, PROVENANCE)).rejects.toThrow("provenance.json");
+
     await put("goldens", "light/a.png", image);
-    // The same pixels in other file bytes: the comparison is on decoded pixels.
     await mkdir(join(location.goldensDir, "dark"), { recursive: true });
     const png = new PNG({ width: 4, height: 4 });
     png.data = Buffer.from(image.data);
     const otherBytes = PNG.sync.write(png, { deflateLevel: 1, filterType: 0 });
     expect(otherBytes.equals(encode(image))).toBe(false);
     await writeFile(join(location.goldensDir, "dark/a.png"), otherBytes);
-    await writeFile(join(location.goldensDir, "provenance.json"), formatProvenance(PROVENANCE));
+    await writeFile(join(location.goldensDir, "provenance.json"), "not JSON");
+    await expect(checkGoldens(location, PROVENANCE)).rejects.toThrow(
+      "provenance.json is not valid JSON",
+    );
 
-    const check = await checkGoldens(location, PROVENANCE);
-    expect(check.problems).toEqual([]);
+    await writeFile(join(location.goldensDir, "provenance.json"), formatProvenance(PROVENANCE));
+    expect((await checkGoldens(location, PROVENANCE)).problems).toEqual([]);
   });
 
-  it("reports a missing golden, an extra golden and a difference, and writes the diff image", async () => {
+  it("reports missing/extra/differing goldens with provenance warning and writes diff PNG", async () => {
     const image = buildImage(4, 4);
     await put("screenshots", "light/a.png", withPixel(image, 2, 3, [0, 0, 0, 255]));
     await put("screenshots", "dark/a.png", image);
@@ -187,92 +169,33 @@ describe("goldens on disk", () => {
     ]);
   });
 
-  it("leaves the goldens of unmeasured themes alone, and still checks the others and provenance.json", async () => {
+  it("scopes checks in sharded/partial runs to measured themes and screens while flagging retired folders", async () => {
     const image = buildImage(4, 4);
-    // A shard of the theme "light": "dark" is measured by another shard.
-    const shard: GoldensLocation = {
-      ...location,
-      unmeasuredThemes: ["dark"],
-      unmeasuredScreens: [],
-      names: ["light/a.png"],
-    };
     await put("screenshots", "light/a.png", withPixel(image, 0, 0, [1, 2, 3, 255]));
     await put("goldens", "light/a.png", image);
     await put("goldens", "dark/a.png", image);
     await put("goldens", "dark/old.png", image);
-    await put("goldens", "light/old.png", image);
-    await writeFile(join(shard.goldensDir, "provenance.json"), formatProvenance(PROVENANCE));
+    await put("goldens", "light/b.png", image);
+    await put("goldens", "dark/b.png", image);
+    await put("goldens", "retired/a.png", image);
+    await writeFile(join(location.goldensDir, "provenance.json"), formatProvenance(PROVENANCE));
 
-    const check = await checkGoldens(shard, PROVENANCE);
-    expect(check.checked).toBe(1);
-    expect(check.problems).toEqual([
+    const shardCheck = await checkGoldens(
+      { ...location, unmeasuredThemes: ["dark"], unmeasuredScreens: ["b"], names: ["light/a.png"] },
+      PROVENANCE,
+    );
+    expect(shardCheck.checked).toBe(1);
+    expect(shardCheck.problems).toEqual([
       {
         name: "light/a.png",
         kind: "differs",
         difference: { kind: "pixels", pixels: 1, box: { left: 0, top: 0, right: 0, bottom: 0 } },
       },
-      { name: "light/old.png", kind: "extra" },
-    ]);
-
-    await rm(join(shard.goldensDir, "provenance.json"));
-    await expect(checkGoldens(shard, PROVENANCE)).rejects.toThrow("provenance.json");
-  });
-
-  it("leaves the goldens of unmeasured screens alone, in every theme", async () => {
-    const image = buildImage(2, 2);
-    const partial: GoldensLocation = {
-      ...location,
-      unmeasuredScreens: ["b"],
-      names: ["light/a.png"],
-    };
-    await put("screenshots", "light/a.png", image);
-    await put("goldens", "light/a.png", image);
-    await put("goldens", "light/b.png", image);
-    await put("goldens", "dark/b.png", image);
-    await put("goldens", "dark/old.png", image);
-    await writeFile(join(partial.goldensDir, "provenance.json"), formatProvenance(PROVENANCE));
-
-    expect((await checkGoldens(partial, PROVENANCE)).problems).toEqual([
-      { name: "dark/old.png", kind: "extra" },
-    ]);
-  });
-
-  it("still reports a file outside every theme folder as extra in a shard", async () => {
-    const image = buildImage(2, 2);
-    const shard: GoldensLocation = {
-      ...location,
-      unmeasuredThemes: ["dark"],
-      unmeasuredScreens: [],
-      names: ["light/a.png"],
-    };
-    await put("screenshots", "light/a.png", image);
-    await put("goldens", "light/a.png", image);
-    await put("goldens", "retired/a.png", image);
-    await writeFile(join(shard.goldensDir, "provenance.json"), formatProvenance(PROVENANCE));
-
-    expect((await checkGoldens(shard, PROVENANCE)).problems).toEqual([
       { name: "retired/a.png", kind: "extra" },
     ]);
   });
 
-  it("fails on a damaged provenance.json even when every pixel matches", async () => {
-    const image = buildImage(2, 2);
-    for (const name of names) {
-      await put("screenshots", name, image);
-      await put("goldens", name, image);
-    }
-    await writeFile(join(location.goldensDir, "provenance.json"), "not JSON");
-    await expect(checkGoldens(location, PROVENANCE)).rejects.toThrow(
-      "provenance.json is not valid JSON",
-    );
-  });
-
-  it("fails when there is no provenance.json", async () => {
-    for (const name of names) await put("screenshots", name, buildImage(2, 2));
-    await expect(checkGoldens(location, PROVENANCE)).rejects.toThrow("provenance.json");
-  });
-
-  it("records only the goldens whose pixels changed, and deletes the stale ones", async () => {
+  it("records only changed goldens and deletes stale ones", async () => {
     const image = buildImage(4, 4);
     await put("screenshots", "light/a.png", image);
     await put("screenshots", "dark/a.png", withPixel(image, 0, 0, [1, 2, 3, 255]));

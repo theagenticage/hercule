@@ -141,56 +141,53 @@ const describeTree = (tree: DownloadedSkillTree | undefined) =>
 describe("readUpstreamCommit", () => {
   const commitUrl = `https://api.github.com/repos/${REPO}/commits/feature/new%20skill`;
 
-  it("returns the branch's commit, asking GitHub for the bare commit id", async () => {
-    const github = fakeGithub({ [commitUrl]: () => new Response(`${COMMIT}\n`) });
-    const commit = await runAgainst(github, (sources) =>
-      sources.readUpstreamCommit(REPO, "feature/new skill"),
-    );
-    expect(commit).toBe(COMMIT);
-    expect(github.requests[0]!.headers).toHaveProperty("accept", "application/vnd.github.sha");
-    expect(github.requests[0]!.headers).toHaveProperty("user-agent");
-  });
-
-  it("reads the default branch as HEAD", async () => {
+  it("reads named and default branches with bare-sha accept header, and formats 404, rate-limit, and non-sha errors", async () => {
     const github = fakeGithub({
+      [commitUrl]: () => new Response(`${COMMIT}\n`),
       [`https://api.github.com/repos/${REPO}/commits/HEAD`]: () => new Response(COMMIT),
     });
-    await expect(
-      runAgainst(github, (sources) => sources.readUpstreamCommit(REPO, null)),
-    ).resolves.toBe(COMMIT);
-  });
-
-  it.each([
-    {
-      case: "a missing or private repository",
-      response: () => new Response("Not Found", { status: 404 }),
-      message:
-        "GitHub has no branch `feature/new skill` in `acme/skills`, or the repository is private. Only public repositories can be checked; check the repository and branch in the Skill Source.",
-    },
-    {
-      case: "the rate limit for requests without a token",
-      response: () =>
-        new Response("rate limited", {
-          status: 403,
-          headers: {
-            "x-ratelimit-remaining": "0",
-            "x-ratelimit-reset": String(Date.UTC(2026, 9, 18, 14, 5) / 1000),
-          },
-        }),
-      message:
-        "GitHub's limit on requests without a sign-in ran out for this controller's address. It resets at 14:05 UTC. The next check tries again.",
-    },
-    {
-      case: "a body that is not a commit id",
-      response: () => new Response("<html>hello</html>"),
-      message:
-        "GitHub returned something other than a commit id for `acme/skills`. The next check tries again.",
-    },
-  ])("fails with a message for the user on $case", async ({ response, message }) => {
-    const error = await runAgainst(fakeGithub({ [commitUrl]: response }), (sources) =>
-      Effect.flip(sources.readUpstreamCommit(REPO, "feature/new skill")),
+    expect(
+      await runAgainst(github, (sources) => sources.readUpstreamCommit(REPO, "feature/new skill")),
+    ).toBe(COMMIT);
+    expect(github.requests[0]!.headers).toHaveProperty("accept", "application/vnd.github.sha");
+    expect(github.requests[0]!.headers).toHaveProperty("user-agent");
+    expect(await runAgainst(github, (sources) => sources.readUpstreamCommit(REPO, null))).toBe(
+      COMMIT,
     );
-    expect(error.message).toBe(message);
+
+    const failureCases = [
+      {
+        case: "a missing or private repository",
+        response: () => new Response("Not Found", { status: 404 }),
+        message:
+          "GitHub has no branch `feature/new skill` in `acme/skills`, or the repository is private. Only public repositories can be checked; check the repository and branch in the Skill Source.",
+      },
+      {
+        case: "the rate limit for requests without a token",
+        response: () =>
+          new Response("rate limited", {
+            status: 403,
+            headers: {
+              "x-ratelimit-remaining": "0",
+              "x-ratelimit-reset": String(Date.UTC(2026, 9, 18, 14, 5) / 1000),
+            },
+          }),
+        message:
+          "GitHub's limit on requests without a sign-in ran out for this controller's address. It resets at 14:05 UTC. The next check tries again.",
+      },
+      {
+        case: "a body that is not a commit id",
+        response: () => new Response("<html>hello</html>"),
+        message:
+          "GitHub returned something other than a commit id for `acme/skills`. The next check tries again.",
+      },
+    ];
+    for (const { case: label, response, message } of failureCases) {
+      const error = await runAgainst(fakeGithub({ [commitUrl]: response }), (sources) =>
+        Effect.flip(sources.readUpstreamCommit(REPO, "feature/new skill")),
+      );
+      expect(error.message, label).toBe(message);
+    }
   });
 });
 
@@ -352,7 +349,7 @@ describe("downloadSkillTrees", () => {
     );
   });
 
-  it("follows a redirect to another GitHub host", async () => {
+  it("follows redirects to GitHub hosts and fails on off-GitHub redirects, invalid gzip, or oversized downloads", async () => {
     const archive = await buildCodeloadArchive([{ path: `${TOP}skills/a/SKILL.md`, content: "a" }]);
     const mirror = `https://github.com/${REPO}/archive/${COMMIT}.tar.gz`;
     const github = fakeGithub({
@@ -362,31 +359,35 @@ describe("downloadSkillTrees", () => {
     expect(describeTree((await downloadTrees(github, ["skills/a"])).get("skills/a"))).toEqual([
       "SKILL.md file 644 a",
     ]);
-  });
 
-  it.each([
-    {
-      case: "a redirect away from GitHub",
-      response: () =>
-        new Response(null, { status: 302, headers: { location: "https://evil.example/x.tar.gz" } }),
-      message:
-        "GitHub redirected the request to evil.example, which is not a GitHub address, so the check stopped.",
-    },
-    {
-      case: "a body that is not gzip",
-      response: () => new Response("this is not gzip at all"),
-      message:
-        "The download of `acme/skills` from GitHub is not a valid gzip file. The next check tries again.",
-    },
-    {
-      case: "a download past the compressed cap",
-      response: () => new Response(streamEndlessGzip()),
-      message:
-        "The download of `acme/skills` from GitHub is over 64 MiB, more than a check reads. Skills in a repository this large cannot be checked for updates.",
-    },
-  ])("fails with a message for the user on $case", async ({ response, message }) => {
-    const error = await downloadFailure(fakeGithub({ [ARCHIVE_URL]: response }));
-    expect(error.message).toBe(message);
+    const cases = [
+      {
+        case: "a redirect away from GitHub",
+        response: () =>
+          new Response(null, {
+            status: 302,
+            headers: { location: "https://evil.example/x.tar.gz" },
+          }),
+        message:
+          "GitHub redirected the request to evil.example, which is not a GitHub address, so the check stopped.",
+      },
+      {
+        case: "a body that is not gzip",
+        response: () => new Response("this is not gzip at all"),
+        message:
+          "The download of `acme/skills` from GitHub is not a valid gzip file. The next check tries again.",
+      },
+      {
+        case: "a download past the compressed cap",
+        response: () => new Response(streamEndlessGzip()),
+        message:
+          "The download of `acme/skills` from GitHub is over 64 MiB, more than a check reads. Skills in a repository this large cannot be checked for updates.",
+      },
+    ];
+    for (const { case: label, response, message } of cases) {
+      const error = await downloadFailure(fakeGithub({ [ARCHIVE_URL]: response }));
+      expect(error.message, label).toBe(message);
+    }
   });
 });
 

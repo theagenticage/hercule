@@ -43,7 +43,7 @@ const openMenu = (): void => {
 };
 
 describe("the + menu's rows", () => {
-  it("attaches from the attach row, and does nothing from one that is off", () => {
+  it("handles enabled and disabled states for Attach and MCP servers rows", () => {
     const onAttach = vi.fn();
     const { rerender } = render(
       renderMenu({ attach: { off: false, title: "Attach images", onAttach }, serversOff: null }),
@@ -56,31 +56,19 @@ describe("the + menu's rows", () => {
     rerender(
       renderMenu({
         attach: { off: true, title: "An answer takes text only", onAttach },
-        serversOff: null,
-      }),
-    );
-    const off = screen.getByRole("menuitem", { name: "Attach an image", hidden: true });
-    fireEvent.click(off);
-
-    expect(off.getAttribute("aria-disabled")).toBe("true");
-    expect(off.title).toBe("An answer takes text only");
-    expect(onAttach).toHaveBeenCalledTimes(1);
-  });
-
-  it("draws the MCP servers row off with its reason, and opens no submenu from it", () => {
-    render(
-      renderMenu({
-        attach: { off: false, title: "Attach images", onAttach: () => undefined },
         serversOff: "Not while answering a question",
       }),
     );
-    openMenu();
+    const offAttach = screen.getByRole("menuitem", { name: "Attach an image", hidden: true });
+    fireEvent.click(offAttach);
+    expect(offAttach.getAttribute("aria-disabled")).toBe("true");
+    expect(offAttach.title).toBe("An answer takes text only");
+    expect(onAttach).toHaveBeenCalledTimes(1);
 
-    const row = screen.getByRole("menuitem", { name: /^MCP servers/, hidden: true });
-    fireEvent.click(row);
-
-    expect(row.getAttribute("aria-disabled")).toBe("true");
-    expect(row.title).toBe("Not while answering a question");
+    const offServers = screen.getByRole("menuitem", { name: /^MCP servers/, hidden: true });
+    fireEvent.click(offServers);
+    expect(offServers.getAttribute("aria-disabled")).toBe("true");
+    expect(offServers.title).toBe("Not while answering a question");
     expect(
       screen.queryByRole("group", { name: "Servers of this thread", hidden: true }),
     ).toBeNull();

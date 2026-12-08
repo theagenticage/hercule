@@ -19,11 +19,6 @@ const at = (ms: number): string => new Date(Date.parse(START) + ms).toISOString(
 const RUN_ID = "01a06d02-c111-7a0e-8b3d-9c1f1f3a9c2e";
 const REVIEW_SESSION_ID = "01a06d02-c111-7a0e-8b3d-9c1f00005e55";
 
-/**
- * A release: an issue label or the Friday schedule starts `build`, then
- * `review` drives an Agent's session, and `ship` ends the run. It declares
- * two inputs, `version` before `dryRun`.
- */
 const PLAN: Run["plan"] = {
   name: "Release",
   inputs: [
@@ -45,12 +40,10 @@ const PLAN: Run["plan"] = {
   ],
 };
 
-/** The fields of a run that these tests set the same way. */
 const RUN_FIELDS = {
   id: RUN_ID,
   workflowId: null,
   plan: PLAN,
-  // `extra` is not declared, and `dryRun` comes before `version`.
   inputs: { extra: { channel: "beta" }, dryRun: false, version: "2.14.0" },
   origin: { kind: "trigger", triggerId: "labeled", eventId: 1 },
   subscriptions: [],
@@ -58,7 +51,6 @@ const RUN_FIELDS = {
   edgeTraversals: [1, 0],
 } as const;
 
-/** Returns a completed record of `stepId`, which ran from `from` to `to` milliseconds after the start. */
 const complete = (stepId: string, from: number, to: number): StepRecord => ({
   stepId,
   iteration: 1,
@@ -68,7 +60,6 @@ const complete = (stepId: string, from: number, to: number): StepRecord => ({
   output: { ok: true },
 });
 
-/** `build` took 20 seconds; `review` has run since 25 seconds in; `ship` has not run. */
 const RUNNING: Run = {
   ...RUN_FIELDS,
   status: "running",
@@ -85,7 +76,6 @@ const RUNNING: Run = {
   ],
 };
 
-/** The run, completed a minute in with a string output. */
 const COMPLETED: Run = {
   ...RUN_FIELDS,
   status: "completed",
@@ -108,7 +98,6 @@ const COMMAND_REQUEST: OpenRequest = {
   detail: { command: "npm audit fix --force" },
 };
 
-/** The session of `review`, which asks the user to approve a command. */
 const ASKING: Session = buildSession({
   id: REVIEW_SESSION_ID,
   agentId: "a-review",
@@ -117,11 +106,10 @@ const ASKING: Session = buildSession({
   openRequests: [COMMAND_REQUEST],
 });
 
-/** The session of `review` with nothing to ask. */
 const QUIET: Session = { ...ASKING, openRequests: [] };
 
-describe("buildRunLead", () => {
-  it("leads a running run with its state, its trigger and its inputs in the plan's order", () => {
+describe("buildRunLead and run status helpers", () => {
+  it("builds lead state, asks, outputs, origins, and marks for live, completed, and cancelled runs", () => {
     assert.deepStrictEqual(buildRunLead(RUNNING, [QUIET]), {
       mark: "working",
       stateText: "Running",
@@ -135,70 +123,43 @@ describe("buildRunLead", () => {
       ],
       output: undefined,
     });
-  });
 
-  it("asks what the run's waiting session asks, and names its step", () => {
-    const lead = buildRunLead(RUNNING, [ASKING]);
-    assert.strictEqual(lead.mark, "waiting");
-    assert.strictEqual(lead.stateText, "Waiting on you");
-    assert.deepStrictEqual(lead.ask, {
+    const waitingLead = buildRunLead(RUNNING, [ASKING]);
+    assert.strictEqual(waitingLead.mark, "waiting");
+    assert.strictEqual(waitingLead.stateText, "Waiting on you");
+    assert.deepStrictEqual(waitingLead.ask, {
       question: "review asks: Run npm audit fix --force?",
       sessionId: REVIEW_SESSION_ID,
     });
-  });
 
-  it("ignores a session of another run that asks", () => {
-    const other = { ...ASKING, runId: "01a06d02-c111-7a0e-8b3d-9c1f1f3a0000" };
-    assert.strictEqual(buildRunLead(RUNNING, [other]).mark, "working");
-  });
+    assert.strictEqual(
+      buildRunLead(RUNNING, [{ ...ASKING, runId: "01a06d02-c111-7a0e-8b3d-9c1f1f3a0000" }]).mark,
+      "working",
+    );
 
-  it("asks nothing once the run has ended, though a session still has a Request open", () => {
-    const cancelled: Run = {
-      ...RUN_FIELDS,
-      status: "cancelled",
-      startedAt: START,
-      finishedAt: at(30_000),
-      steps: RUNNING.steps,
-    };
-    const lead = buildRunLead(cancelled, [ASKING]);
-    assert.strictEqual(lead.mark, "cancelled");
-    assert.strictEqual(lead.stateText, "Cancelled");
-    assert.isUndefined(lead.ask);
-    assert.isUndefined(lead.failure);
-  });
+    const cancelledLead = buildRunLead(
+      {
+        ...RUN_FIELDS,
+        status: "cancelled",
+        startedAt: START,
+        finishedAt: at(30_000),
+        steps: RUNNING.steps,
+      },
+      [ASKING],
+    );
+    assert.strictEqual(cancelledLead.mark, "cancelled");
+    assert.strictEqual(cancelledLead.stateText, "Cancelled");
+    assert.isUndefined(cancelledLead.ask);
+    assert.isUndefined(cancelledLead.failure);
 
-  it("says only what is missing for a run no machine could take, because its step never ran", () => {
-    const message = "No runner can run git.commit; update a runner to this version.";
-    const failed: Run = {
-      ...RUN_FIELDS,
-      status: "failed",
-      failureReason: "no-runner",
-      failedStepId: "build",
-      startedAt: START,
-      finishedAt: START,
-      steps: [
-        {
-          stepId: "build",
-          iteration: 1,
-          status: "failed",
-          startedAt: START,
-          finishedAt: START,
-          error: { code: "no_runner", message },
-        },
-      ],
-    };
-    assert.strictEqual(buildRunLead(failed, []).failure, message);
-  });
+    const pendingLead = buildRunLead({ ...RUN_FIELDS, status: "pending", steps: [] }, []);
+    assert.strictEqual(pendingLead.mark, "starting");
+    assert.strictEqual(pendingLead.stateText, "Starting");
+    assert.strictEqual(
+      buildRunLead({ ...RUN_FIELDS, status: "running", startedAt: START, steps: [] }, []).mark,
+      "starting",
+    );
 
-  it("is starting while pending, and while running with no step started yet", () => {
-    const pending: Run = { ...RUN_FIELDS, status: "pending", steps: [] };
-    assert.strictEqual(buildRunLead(pending, []).mark, "starting");
-    assert.strictEqual(buildRunLead(pending, []).stateText, "Starting");
-    const between: Run = { ...RUN_FIELDS, status: "running", startedAt: START, steps: [] };
-    assert.strictEqual(buildRunLead(between, []).mark, "starting");
-  });
-
-  it("is working while the run waits for a signal", () => {
     const listening: Run = {
       ...RUNNING,
       plan: {
@@ -216,188 +177,187 @@ describe("buildRunLead", () => {
       steps: [complete("build", 0, 20_000)],
     };
     assert.strictEqual(buildRunLead(listening, []).mark, "working");
-  });
 
-  it("shows a completed run's output, as words for a string and as JSON otherwise", () => {
-    const lead = buildRunLead(COMPLETED, []);
-    assert.strictEqual(lead.mark, "done");
-    assert.strictEqual(lead.stateText, "Completed");
-    assert.deepStrictEqual(lead.output, { name: "Output", value: "2.14.0 shipped" });
+    const completedLead = buildRunLead(COMPLETED, []);
+    assert.strictEqual(completedLead.mark, "done");
+    assert.strictEqual(completedLead.stateText, "Completed");
+    assert.deepStrictEqual(completedLead.output, { name: "Output", value: "2.14.0 shipped" });
     assert.deepStrictEqual(buildRunLead({ ...COMPLETED, output: { pr: 12 } }, []).output, {
       name: "Output",
       value: '{"pr":12}',
     });
-  });
 
-  it("says why a run failed at a step, with the step's error", () => {
-    const failed: Run = {
-      ...RUN_FIELDS,
-      status: "failed",
-      failureReason: "step-failed",
-      failedStepId: "ship",
-      startedAt: START,
-      finishedAt: at(60_000),
-      steps: [
-        ...COMPLETED.steps.slice(0, 2),
+    // Origins
+    assert.deepStrictEqual(
+      buildRunLead({ ...RUNNING, origin: { kind: "trigger", triggerId: "friday", eventId: 2 } }, [])
+        .startedBy,
+      { text: "friday", firesOn: "schedule" },
+    );
+    assert.deepStrictEqual(
+      buildRunLead({ ...RUNNING, origin: { kind: "manual", actor: "user" } }, []).startedBy,
+      { text: "you", firesOn: null },
+    );
+    assert.deepStrictEqual(
+      buildRunLead({ ...RUNNING, origin: { kind: "trigger", triggerId: "gone", eventId: 3 } }, [])
+        .startedBy,
+      { text: "gone", firesOn: null },
+    );
+    assert.deepStrictEqual(
+      buildRunLead(
         {
-          stepId: "ship",
-          iteration: 1,
-          status: "failed",
-          startedAt: at(52_000),
-          finishedAt: at(60_000),
-          error: { code: "push_rejected", message: "The remote rejected the push." },
+          ...RUNNING,
+          triggerEvent: {
+            id: 1,
+            source: "github",
+            connectionId: null,
+            system: "github",
+            kind: "github.issue.labeled",
+            occurredAt: START,
+            receivedAt: START,
+            dedupKey: "delivery-1",
+            refs: [],
+            url: null,
+            payload: {},
+            title: "Ship 2.14",
+            author: null,
+            actor: null,
+          },
         },
-      ],
-    };
-    const lead = buildRunLead(failed, []);
-    assert.strictEqual(lead.mark, "failed");
-    assert.strictEqual(lead.stateText, "Failed");
-    assert.strictEqual(lead.failure, "Step failed at ship. The remote rejected the push.");
-    assert.isUndefined(lead.output);
+        [],
+      ).startedBy,
+      { text: "labeled", firesOn: "event" },
+    );
+    assert.deepStrictEqual(
+      buildRunLead({ ...RUNNING, origin: { kind: "api", actor: "user" } }, []).startedBy,
+      { text: "you through the API", firesOn: null },
+    );
   });
 
-  it("says why a run failed at an edge, with the edge's message", () => {
-    const failed: Run = {
-      ...RUN_FIELDS,
-      status: "failed",
-      failureReason: "iteration-limit",
-      failedStepId: "review",
-      failedEdge: { index: 1, message: "The run would follow review → ship a fourth time." },
-      startedAt: START,
-      finishedAt: at(60_000),
-      steps: COMPLETED.steps.slice(0, 2),
-    };
+  it("formats failure messages and describes workflow linkage, marks, states, and version drift", () => {
+    const noRunnerMsg = "No runner can run git.commit; update a runner to this version.";
     assert.strictEqual(
-      buildRunLead(failed, []).failure,
+      buildRunLead(
+        {
+          ...RUN_FIELDS,
+          status: "failed",
+          failureReason: "no-runner",
+          failedStepId: "build",
+          startedAt: START,
+          finishedAt: START,
+          steps: [
+            {
+              stepId: "build",
+              iteration: 1,
+              status: "failed",
+              startedAt: START,
+              finishedAt: START,
+              error: { code: "no_runner", message: noRunnerMsg },
+            },
+          ],
+        },
+        [],
+      ).failure,
+      noRunnerMsg,
+    );
+
+    const stepFailed = buildRunLead(
+      {
+        ...RUN_FIELDS,
+        status: "failed",
+        failureReason: "step-failed",
+        failedStepId: "ship",
+        startedAt: START,
+        finishedAt: at(60_000),
+        steps: [
+          ...COMPLETED.steps.slice(0, 2),
+          {
+            stepId: "ship",
+            iteration: 1,
+            status: "failed",
+            startedAt: at(52_000),
+            finishedAt: at(60_000),
+            error: { code: "push_rejected", message: "The remote rejected the push." },
+          },
+        ],
+      },
+      [],
+    );
+    assert.strictEqual(stepFailed.mark, "failed");
+    assert.strictEqual(stepFailed.stateText, "Failed");
+    assert.strictEqual(stepFailed.failure, "Step failed at ship. The remote rejected the push.");
+    assert.isUndefined(stepFailed.output);
+
+    assert.strictEqual(
+      buildRunLead(
+        {
+          ...RUN_FIELDS,
+          status: "failed",
+          failureReason: "iteration-limit",
+          failedStepId: "review",
+          failedEdge: { index: 1, message: "The run would follow review → ship a fourth time." },
+          startedAt: START,
+          finishedAt: at(60_000),
+          steps: COMPLETED.steps.slice(0, 2),
+        },
+        [],
+      ).failure,
       "Iteration limit at review. The run would follow review → ship a fourth time.",
     );
-  });
 
-  it("says why a run did not validate, and gives the reason alone when nothing says more", () => {
-    const invalid: Run = {
-      ...RUN_FIELDS,
-      status: "failed",
-      failureReason: "validation-error",
-      failureMessage: "The input version is required.",
-      finishedAt: START,
-      steps: [],
-    };
     assert.strictEqual(
-      buildRunLead(invalid, []).failure,
+      buildRunLead(
+        {
+          ...RUN_FIELDS,
+          status: "failed",
+          failureReason: "validation-error",
+          failureMessage: "The input version is required.",
+          finishedAt: START,
+          steps: [],
+        },
+        [],
+      ).failure,
       "Validation error. The input version is required.",
     );
-    const broken: Run = {
-      ...RUN_FIELDS,
-      status: "failed",
-      failureReason: "controller-error",
-      finishedAt: START,
-      steps: [],
-    };
-    assert.strictEqual(buildRunLead(broken, []).failure, "Controller error");
-  });
+    assert.strictEqual(
+      buildRunLead(
+        {
+          ...RUN_FIELDS,
+          status: "failed",
+          failureReason: "controller-error",
+          finishedAt: START,
+          steps: [],
+        },
+        [],
+      ).failure,
+      "Controller error",
+    );
 
-  it("names a schedule trigger, the actor who started a run by hand, and a removed trigger", () => {
-    const friday: Run = {
-      ...RUNNING,
-      origin: { kind: "trigger", triggerId: "friday", eventId: 2 },
-    };
-    assert.deepStrictEqual(buildRunLead(friday, []).startedBy, {
-      text: "friday",
-      firesOn: "schedule",
-    });
-    const manual: Run = { ...RUNNING, origin: { kind: "manual", actor: "user" } };
-    assert.deepStrictEqual(buildRunLead(manual, []).startedBy, { text: "you", firesOn: null });
-    const removed: Run = {
-      ...RUNNING,
-      origin: { kind: "trigger", triggerId: "gone", eventId: 3 },
-    };
-    assert.deepStrictEqual(buildRunLead(removed, []).startedBy, { text: "gone", firesOn: null });
-  });
-
-  it("names a trigger by its id alone, and says how an actor started the run", () => {
-    const labeled: Run = {
-      ...RUNNING,
-      triggerEvent: {
-        id: 1,
-        source: "github",
-        connectionId: null,
-        system: "github",
-        kind: "github.issue.labeled",
-        occurredAt: START,
-        receivedAt: START,
-        dedupKey: "delivery-1",
-        refs: [],
-        url: null,
-        payload: {},
-        title: "Ship 2.14",
-        author: null,
-        actor: null,
-      },
-    };
-    assert.deepStrictEqual(buildRunLead(labeled, []).startedBy, {
-      text: "labeled",
-      firesOn: "event",
-    });
-    const api: Run = { ...RUNNING, origin: { kind: "api", actor: "user" } };
-    assert.deepStrictEqual(buildRunLead(api, []).startedBy, {
-      text: "you through the API",
-      firesOn: null,
-    });
-  });
-});
-
-describe("describeRunWorkflow", () => {
-  it("names the run's workflow by its plan, linked while the workflow exists", () => {
     assert.deepStrictEqual(describeRunWorkflow({ ...RUNNING, workflowId: "w-1" }, false), {
       kind: "saved",
       workflowId: "w-1",
       name: "Release",
     });
-  });
-
-  it("says a deleted workflow is deleted, and still names it from the plan", () => {
     assert.deepStrictEqual(describeRunWorkflow({ ...RUNNING, workflowId: "w-1" }, true), {
       kind: "gone",
       name: "Release",
       reason: "deleted",
     });
-  });
-
-  it("says a workflow that was sent with the run was never saved", () => {
     assert.deepStrictEqual(describeRunWorkflow({ ...RUNNING, workflowId: null }, false), {
       kind: "gone",
       name: "Release",
       reason: "not saved",
     });
-  });
-});
 
-describe("decideRunMark", () => {
-  it("is waiting while a live run's session asks the user", () => {
     assert.strictEqual(decideRunMark(RUNNING, [ASKING]), "waiting");
-  });
-
-  it("follows the run's state when no session of it asks", () => {
     assert.strictEqual(decideRunMark(RUNNING, [QUIET]), "working");
     assert.strictEqual(decideRunMark(COMPLETED, [ASKING]), "done");
-  });
-
-  it("ignores a session of another run that asks", () => {
     assert.strictEqual(decideRunMark(RUNNING, [{ ...ASKING, runId: "other-run" }]), "working");
-  });
-});
 
-describe("describeRunState", () => {
-  it("says each mark in the words the run's lead leads with", () => {
     assert.strictEqual(describeRunState("waiting"), "Waiting on you");
     assert.strictEqual(describeRunState("working"), "Running");
     assert.strictEqual(describeRunState("done"), "Completed");
     assert.strictEqual(describeRunState("cancelled"), "Cancelled");
-  });
-});
 
-describe("ranOnEarlierVersion", () => {
-  it("is true only when the workflow changed after the run was created", () => {
     const run = { createdAt: START };
     assert.isTrue(ranOnEarlierVersion(run, { updatedAt: at(1) }));
     assert.isFalse(ranOnEarlierVersion(run, { updatedAt: START }));
@@ -406,13 +366,12 @@ describe("ranOnEarlierVersion", () => {
 });
 
 describe("buildStepTimeline", () => {
-  /** An axis wide enough that only the most ticks an axis has limits the step. */
   const WIDE = 100;
   const nowAt = (ms: number): number => Date.parse(START) + ms;
   const listLabels = (timeline: StepTimeline): ReadonlyArray<string> =>
     timeline.ticks.map((tick) => tick.label);
 
-  it("ends a live run's axis at the first tick after now, and leaves the running bar's end to the screen", () => {
+  it("builds live timelines with stable tick boundaries, narrow-axis spacing, and waiting state", () => {
     const timeline = buildStepTimeline(RUNNING, [QUIET], nowAt(43_000), WIDE);
     assert.strictEqual(timeline.originAt, START);
     assert.strictEqual(timeline.spanMs, 50_000);
@@ -459,9 +418,9 @@ describe("buildStepTimeline", () => {
       },
     ]);
     assert.strictEqual(new Set(timeline.rows.map((row) => row.key)).size, 3);
-  });
+    assert.strictEqual(countStepTimelineRows(RUNNING), timeline.rows.length);
+    assert.strictEqual(countStepTimelineRows(RUNNING), 3);
 
-  it("stays the same while a live run's labels stay the same, and moves on when they change", () => {
     const early = buildStepTimeline(RUNNING, [QUIET], nowAt(41_000), WIDE);
     const late = buildStepTimeline(RUNNING, [QUIET], nowAt(49_999), WIDE);
     assert.deepStrictEqual(late, early);
@@ -469,11 +428,7 @@ describe("buildStepTimeline", () => {
     assert.strictEqual(later.spanMs, 60_000);
     assert.deepStrictEqual(listLabels(later), ["0", "10s", "20s", "30s", "40s", "50s", "1m"]);
     assert.deepStrictEqual(later.rows[0]?.bar, { start: 0, end: 20 / 60 });
-  });
 
-  it("ends a live run's timeline where its axis ends, and builds the same timeline there as at now", () => {
-    // 16 characters fit a tick every 15 seconds; 1 character fits no second
-    // tick, so the axis is as long as the longest step it could use.
     for (const width of [WIDE, 16, 1]) {
       const end = computeStepTimelineEnd(RUNNING, nowAt(43_000), width);
       const atNow = buildStepTimeline(RUNNING, [QUIET], nowAt(43_000), width);
@@ -481,49 +436,34 @@ describe("buildStepTimeline", () => {
       assert.deepStrictEqual(buildStepTimeline(RUNNING, [QUIET], end, width), atNow);
     }
     assert.strictEqual(computeStepTimelineEnd(RUNNING, nowAt(49_999), WIDE), nowAt(50_000));
+
+    const narrow = buildStepTimeline(RUNNING, [QUIET], nowAt(43_000), 16);
+    assert.strictEqual(narrow.spanMs, 45_000);
+    assert.deepStrictEqual(listLabels(narrow), ["0", "15s", "30s", "45s"]);
+
+    assert.strictEqual(
+      buildStepTimeline(RUNNING, [ASKING], nowAt(43_000), WIDE).rows[1]?.state,
+      "waiting",
+    );
   });
 
-  it("ends an ended run's timeline where the run ended, whatever now is", () => {
+  it("builds ended, failed, queued, skipped, and pending timelines", () => {
     assert.strictEqual(
       computeStepTimelineEnd(COMPLETED, nowAt(3_600_000), WIDE),
       Date.parse(COMPLETED.finishedAt),
     );
-  });
-
-  it("counts a row per step record and per plan step the run has not reached", () => {
-    const timeline = buildStepTimeline(RUNNING, [QUIET], nowAt(43_000), WIDE);
-    assert.strictEqual(countStepTimelineRows(RUNNING), timeline.rows.length);
-    assert.strictEqual(countStepTimelineRows(RUNNING), 3);
-  });
-
-  it("keeps a live run's labels apart on a narrow axis", () => {
-    // On 16 characters, a tick every 10 seconds would put labels 3.2
-    // characters apart; a tick every 15 seconds puts them 5.3 apart.
-    const narrow = buildStepTimeline(RUNNING, [QUIET], nowAt(43_000), 16);
-    assert.strictEqual(narrow.spanMs, 45_000);
-    assert.deepStrictEqual(listLabels(narrow), ["0", "15s", "30s", "45s"]);
-  });
-
-  it("marks the row of a running step whose session asks as waiting", () => {
-    const timeline = buildStepTimeline(RUNNING, [ASKING], nowAt(43_000), WIDE);
-    assert.strictEqual(timeline.rows[1]?.state, "waiting");
-  });
-
-  it("ends an ended run's axis where the run ended, with every bar's end", () => {
-    const timeline = buildStepTimeline(COMPLETED, [], nowAt(3_600_000), WIDE);
-    assert.strictEqual(timeline.spanMs, 60_000);
-    assert.deepStrictEqual(listLabels(timeline), ["0", "10s", "20s", "30s", "40s", "50s", "1m"]);
+    const ended = buildStepTimeline(COMPLETED, [], nowAt(3_600_000), WIDE);
+    assert.strictEqual(ended.spanMs, 60_000);
+    assert.deepStrictEqual(listLabels(ended), ["0", "10s", "20s", "30s", "40s", "50s", "1m"]);
     assert.deepStrictEqual(
-      timeline.rows.map((row) => [row.stepId, row.state, row.bar?.start, row.bar?.end]),
+      ended.rows.map((row) => [row.stepId, row.state, row.bar?.start, row.bar?.end]),
       [
         ["build", "done", 0, 20 / 60],
         ["review", "done", 25 / 60, 50 / 60],
         ["ship", "done", 52 / 60, 1],
       ],
     );
-  });
 
-  it("leaves a step an ended run did not reach without a note, and gives a failed step's error", () => {
     const failed: Run = {
       ...RUN_FIELDS,
       status: "failed",
@@ -544,18 +484,20 @@ describe("buildStepTimeline", () => {
         },
       ],
     };
-    const timeline = buildStepTimeline(failed, [], nowAt(90_000), WIDE);
     assert.deepStrictEqual(
-      timeline.rows.map((row) => [row.stepId, row.state, row.errorText, row.note]),
+      buildStepTimeline(failed, [], nowAt(90_000), WIDE).rows.map((row) => [
+        row.stepId,
+        row.state,
+        row.errorText,
+        row.note,
+      ]),
       [
         ["build", "done", undefined, undefined],
         ["review", "failed", "The session exited.", undefined],
         ["ship", "unreached", undefined, undefined],
       ],
     );
-  });
 
-  it("notes a queued step as waiting to start, and a skipped one as skipped", () => {
     const queued: Run = {
       ...RUNNING,
       steps: [
@@ -564,21 +506,22 @@ describe("buildStepTimeline", () => {
         { stepId: "ship", iteration: 1, status: "skipped", finishedAt: at(30_000) },
       ],
     };
-    const timeline = buildStepTimeline(queued, [], nowAt(43_000), WIDE);
     assert.deepStrictEqual(
-      timeline.rows.map((row) => [row.stepId, row.bar === undefined, row.note]),
+      buildStepTimeline(queued, [], nowAt(43_000), WIDE).rows.map((row) => [
+        row.stepId,
+        row.bar === undefined,
+        row.note,
+      ]),
       [
         ["build", false, undefined],
         ["review", true, "Waiting to start"],
         ["ship", true, "skipped"],
       ],
     );
-  });
 
-  it("starts the axis of a run that never started where it was created", () => {
     const pending: Run = { ...RUN_FIELDS, status: "pending", steps: [] };
-    const timeline = buildStepTimeline(pending, [], nowAt(3_000), WIDE);
-    assert.strictEqual(timeline.originAt, START);
-    assert.strictEqual(timeline.spanMs, 3_000);
+    const pendingTimeline = buildStepTimeline(pending, [], nowAt(3_000), WIDE);
+    assert.strictEqual(pendingTimeline.originAt, START);
+    assert.strictEqual(pendingTimeline.spanMs, 3_000);
   });
 });

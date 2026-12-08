@@ -109,143 +109,65 @@ describe("fetchWithTimeout", () => {
     vi.unstubAllGlobals();
   });
 
-  it("gives up after 5 seconds when the headers do not arrive", async () => {
-    const failure = sendUnanswered("/api/v1/setup");
-
-    await vi.advanceTimersByTimeAsync(4999);
-    expect(failure()).toBeUndefined();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(failure()).toBe("TimeoutError: the controller did not answer within 5 s");
-  });
-
-  it("reads a body that takes 20 seconds to arrive, as long as it keeps arriving", async () => {
-    stubFetch((signal) => Promise.resolve(new Response(buildTrickleBody(signal, 4000, 5))));
-    const response = await fetchWithTimeout(SETUP_URL);
-    const text = response.text();
-
-    await vi.advanceTimersByTimeAsync(20_000);
-    await expect(text).resolves.toBe("     ");
-  });
-
-  it.each([
-    ["a steer", "/api/v1/sessions/s-1/inputs/i-1/steer"],
-    ["a message sent to a session", "/api/v1/sessions/s-1/input"],
-  ])(
-    "gives %s, which waits on the runner, 2 minutes and 15 seconds for the headers",
-    async (_case, path) => {
-      const failure = sendUnanswered(path, "POST");
-
-      // The controller waits up to 2 minutes and 10 seconds for an input with
-      // images; the limit sits 5 seconds above it.
-      await vi.advanceTimersByTimeAsync(134_999);
-      expect(failure()).toBeUndefined();
+  it("applies per-endpoint header timeouts (5s default, 15s runner reads, 120s uploads, 135s inputs, 365s install)", async () => {
+    const cases: ReadonlyArray<readonly [string, string, number]> = [
+      ["/api/v1/setup", "GET", 5],
+      [
+        api.groups.input.endpoints.steer.path.replace(":id", "s-1").replace(":inputId", "i-1"),
+        "GET",
+        5,
+      ],
+      [api.groups.attachment.endpoints.readContent.path.replace(":id", "a-1"), "GET", 5],
+      ["/api/v1/resources/r-1/branches?runnerId=n-1", "GET", 15],
+      ["/api/v1/runners/n-1/refresh-facts", "POST", 15],
+      [api.groups.workspace.endpoints.readChanges.path.replace(":id", "w-1"), "GET", 15],
+      [api.groups.workspace.endpoints.readFileDiff.path.replace(":id", "w-1"), "GET", 15],
+      [api.groups.workspace.endpoints.readFileDiffs.path.replace(":id", "w-1"), "POST", 15],
+      ["/api/v1/attachments", "POST", 120],
+      ["/api/v1/skills/import", "POST", 120],
+      ["/api/v1/sessions/s-1/inputs/i-1/steer", "POST", 135],
+      ["/api/v1/sessions/s-1/input", "POST", 135],
+      ["/api/v1/runners/n-1/install-harness", "POST", 365],
+    ];
+    for (const [path, method, seconds] of cases) {
+      const failure = sendUnanswered(path, method);
+      await vi.advanceTimersByTimeAsync(seconds * 1000 - 1);
+      expect(failure(), `${method} ${path} before limit`).toBeUndefined();
       await vi.advanceTimersByTimeAsync(1);
-      expect(failure()).toBe("TimeoutError: the controller did not answer within 135 s");
-    },
-  );
-
-  it.each([
-    ["an image's upload", "/api/v1/attachments"],
-    ["a skill's import", "/api/v1/skills/import"],
-  ])("gives %s 120 seconds for the headers", async (_case, path) => {
-    const failure = sendUnanswered(path, "POST");
-
-    await vi.advanceTimersByTimeAsync(119_999);
-    expect(failure()).toBeUndefined();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(failure()).toBe("TimeoutError: the controller did not answer within 120 s");
+      expect(failure(), `${method} ${path} at limit`).toBe(
+        `TimeoutError: the controller did not answer within ${seconds} s`,
+      );
+    }
   });
 
-  it("gives a branch listing, which waits on the runner, 15 seconds for the headers", async () => {
-    const failure = sendUnanswered("/api/v1/resources/r-1/branches?runnerId=n-1");
+  it("streams trickling bodies past 5s, times out stalled slow-op bodies at 5s, and cleans up on caller abort", async () => {
+    stubFetch((signal) => Promise.resolve(new Response(buildTrickleBody(signal, 4000, 5))));
+    const trickle = await fetchWithTimeout(SETUP_URL);
+    const trickleText = trickle.text();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await expect(trickleText).resolves.toBe("     ");
 
-    // The controller waits up to 10 seconds for the runner.
-    await vi.advanceTimersByTimeAsync(14_999);
-    expect(failure()).toBeUndefined();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(failure()).toBe("TimeoutError: the controller did not answer within 15 s");
-  });
-
-  it("gives a harness install, which waits up to 6 minutes on the runner, 6 minutes and 5 seconds for the headers", async () => {
-    const failure = sendUnanswered("/api/v1/runners/n-1/install-harness", "POST");
-
-    await vi.advanceTimersByTimeAsync(364_999);
-    expect(failure()).toBeUndefined();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(failure()).toBe("TimeoutError: the controller did not answer within 365 s");
-  });
-
-  it("gives a facts refresh, which waits up to 10 seconds on the runner, 15 seconds for the headers", async () => {
-    const failure = sendUnanswered("/api/v1/runners/n-1/refresh-facts", "POST");
-
-    await vi.advanceTimersByTimeAsync(14_999);
-    expect(failure()).toBeUndefined();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(failure()).toBe("TimeoutError: the controller did not answer within 15 s");
-  });
-
-  it("gives a slow operation's body the usual 5 seconds of silence", async () => {
     stubFetch((signal) => Promise.resolve(new Response(buildStalledBody(signal))));
-    const failure = readBodyFailure(
+    const stalledFailure = readBodyFailure(
       await fetchWithTimeout("http://127.0.0.1:4937/api/v1/attachments", { method: "POST" }),
     );
-
     await vi.advanceTimersByTimeAsync(5000);
-    expect(failure()).toBe("TimeoutError: the controller stopped sending its answer for 5 s");
-  });
-
-  it.each([
-    ["the file list", api.groups.workspace.endpoints.readChanges, "GET"],
-    ["one file's diff", api.groups.workspace.endpoints.readFileDiff, "GET"],
-    ["several files' diffs", api.groups.workspace.endpoints.readFileDiffs, "POST"],
-  ])(
-    "gives a read of %s, which waits up to 10 seconds on the runner, 15 seconds for the headers",
-    async (_case, operation, method) => {
-      const failure = sendUnanswered(operation.path.replace(":id", "w-1"), method);
-
-      await vi.advanceTimersByTimeAsync(14_999);
-      expect(failure()).toBeUndefined();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(failure()).toBe("TimeoutError: the controller did not answer within 15 s");
-    },
-  );
-
-  it("gives the steer's path with another method 5 seconds", async () => {
-    const steer = api.groups.input.endpoints.steer;
-    expect(steer.method).toBe("POST");
-    const failure = sendUnanswered(steer.path.replace(":id", "s-1").replace(":inputId", "i-1"));
-
-    await vi.advanceTimersByTimeAsync(5000);
-    expect(failure()).toBe("TimeoutError: the controller did not answer within 5 s");
-  });
-
-  it("gives an image's download, which sends its headers at once, 5 seconds", async () => {
-    const failure = sendUnanswered(
-      api.groups.attachment.endpoints.readContent.path.replace(":id", "a-1"),
+    expect(stalledFailure()).toBe(
+      "TimeoutError: the controller stopped sending its answer for 5 s",
     );
 
-    await vi.advanceTimersByTimeAsync(5000);
-    expect(failure()).toBe("TimeoutError: the controller did not answer within 5 s");
-  });
-
-  it("fails a body the caller aborted with the caller's reason, and stops the timer", async () => {
     stubFetch((signal) => Promise.resolve(new Response(buildStalledBody(signal))));
     const caller = new AbortController();
-    // The first byte arrives and waits in the body: nobody reads it yet.
-    const response = await fetchWithTimeout(SETUP_URL, { signal: caller.signal });
+    const aborted = await fetchWithTimeout(SETUP_URL, { signal: caller.signal });
     await vi.advanceTimersByTimeAsync(0);
-
     const reason = new Error("a newer search replaced this one");
     caller.abort(reason);
     await vi.advanceTimersByTimeAsync(0);
-
     expect(vi.getTimerCount()).toBe(0);
-    await expect(response.text()).rejects.toBe(reason);
+    await expect(aborted.text()).rejects.toBe(reason);
   });
 
-  it("starts no timer for a chunk that is written after the caller aborted", async () => {
-    // Two chunks wait: the first fills the body's queue, the second waits
-    // behind it and is written only once the first is read.
+  it("starts no timer for chunks written after caller abort and leaves no timer when requests finish", async () => {
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(new TextEncoder().encode("{"));
@@ -256,62 +178,45 @@ describe("fetchWithTimeout", () => {
     const caller = new AbortController();
     const response = await fetchWithTimeout(SETUP_URL, { signal: caller.signal });
     await vi.advanceTimersByTimeAsync(0);
-
     caller.abort(new Error("a newer search replaced this one"));
-    const reader = response.body!.getReader();
-    await reader.read();
+    await response.body!.getReader().read();
     await vi.advanceTimersByTimeAsync(0);
-
     expect(vi.getTimerCount()).toBe(0);
-  });
 
-  it.each<[string, () => Promise<void>]>([
-    [
-      "the body has been read to the end",
+    const finishers: Array<() => Promise<void>> = [
       async () => {
         stubFetch(() => Promise.resolve(new Response('{"complete":true}')));
-        const response = await fetchWithTimeout(SETUP_URL);
+        const r = await fetchWithTimeout(SETUP_URL);
         expect(vi.getTimerCount()).toBeGreaterThan(0);
-        await response.text();
+        await r.text();
       },
-    ],
-    [
-      "the answer has no body",
       async () => {
         stubFetch(() => Promise.resolve(new Response(null, { status: 204 })));
         await fetchWithTimeout(SETUP_URL);
       },
-    ],
-    [
-      "the request fails",
       async () => {
         stubFetch(() => Promise.reject(new TypeError("Failed to fetch")));
         await expect(fetchWithTimeout(SETUP_URL)).rejects.toThrow("Failed to fetch");
       },
-    ],
-    [
-      "the body is cancelled",
       async () => {
         stubFetch((signal) => Promise.resolve(new Response(buildStalledBody(signal))));
-        const response = await fetchWithTimeout(SETUP_URL);
-        await response.body?.cancel();
+        const r = await fetchWithTimeout(SETUP_URL);
+        await r.body?.cancel();
       },
-    ],
-    [
-      "the body fails",
       async () => {
         const reset = new AbortController();
         stubFetch(() => Promise.resolve(new Response(buildStalledBody(reset.signal))));
-        const response = await fetchWithTimeout(SETUP_URL);
-        const read = response.text();
+        const r = await fetchWithTimeout(SETUP_URL);
+        const read = r.text();
         reset.abort();
         await expect(read).rejects.toThrow("Failed to fetch");
       },
-    ],
-  ])("leaves no timer once %s", async (_case, finishRequest) => {
-    await finishRequest();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(vi.getTimerCount()).toBe(0);
+    ];
+    for (const finish of finishers) {
+      await finish();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(0);
+    }
   });
 });
 

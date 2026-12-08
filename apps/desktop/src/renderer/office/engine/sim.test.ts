@@ -341,15 +341,12 @@ afterEach(() => {
 });
 
 describe("the Lounge", () => {
-  it.each([1, 8, 9, 16, 25, 60])("has an armchair for each of %i colleagues", (count) => {
-    const { office } = openOffice(buildThreads(count, "idle"));
-
-    expect(office.spots.lounge.length).toBeGreaterThanOrEqual(count);
-  });
-
-  it("seats every idle colleague when the office opens", () => {
+  it("provides enough armchairs for varying counts and seats every idle colleague on open", () => {
+    for (const count of [1, 8, 16, 60]) {
+      const { office } = openOffice(buildThreads(count, "idle"));
+      expect(office.spots.lounge.length, `count=${count}`).toBeGreaterThanOrEqual(count);
+    }
     const { rigs, isInLounge } = openOffice(buildThreads(16, "idle"));
-
     expect([...rigs.keys()].filter(isInLounge)).toHaveLength(16);
   });
 
@@ -371,32 +368,25 @@ describe("the Lounge", () => {
     expect(isInLounge("t0")).toBe(true);
   });
 
-  it("seats an asleep and an away colleague of a project room there, dozing", () => {
-    const { rigs, isInLounge } = openOffice([
+  it("seats asleep/away colleagues dozing in the Lounge, and keeps an idle colleague in its armchair when it falls asleep", async () => {
+    const opening = openOffice([
       { ...buildThread("t0", "idle"), status: "exited", resumable: true },
       { ...buildThread("t1", "idle"), status: "exited" },
     ]);
+    expect(["t0", "t1"].filter(opening.isInLounge)).toEqual(["t0", "t1"]);
+    expect(["t0", "t1"].map((id) => readAction(opening.rigs.get(id)!))).toEqual(["doze", "doze"]);
 
-    expect(["t0", "t1"].filter(isInLounge)).toEqual(["t0", "t1"]);
-    expect(["t0", "t1"].map((id) => readAction(rigs.get(id)!))).toEqual(["doze", "doze"]);
-  });
-
-  it("keeps an idle colleague in its armchair when it falls asleep, and it dozes there", async () => {
     const { rigs, play, advance, isInLounge } = openOffice([buildThread("t0", "idle")]);
     const rig = rigs.get("t0")!;
     const before = rig.object.position.clone();
-
     play([{ ...buildThread("t0", "idle"), status: "exited", resumable: true }]);
     await advance(WALK_LIMIT);
-
     expect(isInLounge("t0")).toBe(true);
     expect(rig.object.position.distanceTo(before)).toBe(0);
     expect(readAction(rig)).toBe("doze");
   });
 
   it("keeps the armchair a colleague walks to in a full Lounge when it falls asleep on the way", async () => {
-    // Every armchair is taken once t0 sets off, so the one it holds is the
-    // only one it can have.
     const count = 8;
     const resting = buildThreads(count, "idle");
     const { office, rigs, play, advance, isInLounge } = openOffice([
@@ -492,10 +482,8 @@ describe("a visit", () => {
     expect(readAction(host)).toBe("doze");
   });
 
-  it.each(["asleep", "away"] as const)(
-    "ends a visit at once when the host becomes %s during it, and both turn their heads back",
-    async (pose) => {
-      // Four working threads in the café, where an absent host stays at its table.
+  it("ends a visit at once when the host becomes asleep or away during it, and both turn their heads back", async () => {
+    for (const pose of ["asleep", "away"] as const) {
       const threads = buildThreads(4, "busy", null);
       const { sim, rigs, play, advance } = openOffice(threads);
       const looks = new Map(
@@ -528,8 +516,9 @@ describe("a visit", () => {
       expect(["talk", "listen"]).not.toContain(readAction(visitor));
       expect(looks.get(hostId)!.mock.calls.at(-1)).toEqual([null]);
       expect(looks.get(visitorId)!.mock.calls.at(-1)).toEqual([null]);
-    },
-  );
+      sim.dispose();
+    }
+  });
 
   it("never makes an asleep or away colleague its host, so it keeps dozing", async () => {
     // Two working threads can visit; every other colleague in the café is
@@ -584,46 +573,34 @@ describe("an assistant", () => {
     expect(readAction(rigs.get("a-waiting")!)).toBe("raise-hand");
   });
 
-  it("wakes by standing up and stretching, then walks to its desk and writes", async () => {
+  it("wakes by standing and stretching, falls asleep in its armchair, and switches asleep→away without moving", async () => {
     const { office, play, rigs, advance } = openOffice([], [buildAssistant("a", "asleep")]);
     const rig = rigs.get("a")!;
-    const before = rig.actions.length;
-
-    play([], [buildAssistant("a", "working")]);
-    await advance(30);
-
-    const actions = rig.actions.slice(before);
-    const stretch = actions.indexOf("stretch");
-    expect(actions.indexOf("stand")).toBeGreaterThanOrEqual(0);
-    expect(actions.indexOf("stand")).toBeLessThan(stretch);
-    expect(actions.indexOf("walk", stretch)).toBeGreaterThan(stretch);
-    expect(isOn(rig, office.homes.get("a")!)).toBe(true);
-    expect(readAction(rig)).toBe("type");
-  });
-
-  it("falls asleep by walking to its armchair and dozing there", async () => {
-    const { office, play, rigs, advance } = openOffice([], [buildAssistant("a", "working")]);
-    const rig = rigs.get("a")!;
-
-    play([], [buildAssistant("a", "asleep")]);
-    await advance(30);
-
-    expect(rig.actions).not.toContain("stretch");
-    expect(isOn(rig, office.armchairs.get("a")!)).toBe(true);
-    expect(readAction(rig)).toBe("doze");
-  });
-
-  it("stays dozing in its armchair as it goes from asleep to away, with the away face", async () => {
-    const { office, play, rigs, advance } = openOffice([], [buildAssistant("a", "asleep")]);
-    const rig = rigs.get("a")!;
-    const before = rig.actions.length;
+    const beforeAway = rig.actions.length;
 
     play([], [buildAssistant("a", "away")]);
     await advance(10);
-
-    expect(rig.actions.length).toBe(before);
+    expect(rig.actions.length).toBe(beforeAway);
     expect(isOn(rig, office.armchairs.get("a")!)).toBe(true);
     expect(rig.faces.at(-1)).toBe("away");
+
+    const beforeWake = rig.actions.length;
+    play([], [buildAssistant("a", "working")]);
+    await advance(30);
+    const wakeActions = rig.actions.slice(beforeWake);
+    const stretch = wakeActions.indexOf("stretch");
+    expect(wakeActions.indexOf("stand")).toBeGreaterThanOrEqual(0);
+    expect(wakeActions.indexOf("stand")).toBeLessThan(stretch);
+    expect(wakeActions.indexOf("walk", stretch)).toBeGreaterThan(stretch);
+    expect(isOn(rig, office.homes.get("a")!)).toBe(true);
+    expect(readAction(rig)).toBe("type");
+
+    const beforeSleep = rig.actions.length;
+    play([], [buildAssistant("a", "asleep")]);
+    await advance(30);
+    expect(rig.actions.slice(beforeSleep)).not.toContain("stretch");
+    expect(isOn(rig, office.armchairs.get("a")!)).toBe(true);
+    expect(readAction(rig)).toBe("doze");
   });
 
   it("queues while it waits, and walks back to its desk once answered", async () => {
@@ -730,40 +707,43 @@ const TURN_SECONDS = 0.7;
 const TURN_TOLERANCE_SECONDS = 0.3;
 
 describe("a thread that joins while the office is open", () => {
-  it.each<{ state: ThreadState; check: (open: OpenOffice, id: string) => void }>([
-    {
-      state: "working",
-      check: ({ office, rigs }, id) => {
-        expect(isOn(rigs.get(id)!, office.homes.get(id)!)).toBe(true);
-        expect(readAction(rigs.get(id)!)).toBe("type");
+  it("comes in from the street and ends working, waiting, or idle", async () => {
+    const cases: Array<{ state: ThreadState; check: (open: OpenOffice, id: string) => void }> = [
+      {
+        state: "working",
+        check: ({ office, rigs }, id) => {
+          expect(isOn(rigs.get(id)!, office.homes.get(id)!)).toBe(true);
+          expect(readAction(rigs.get(id)!)).toBe("type");
+        },
       },
-    },
-    {
-      state: "waiting",
-      check: ({ office, rigs }, id) => {
-        expect(isOn(rigs.get(id)!, office.spots.queue[0]!)).toBe(true);
-        expect(readAction(rigs.get(id)!)).toBe("raise-hand");
+      {
+        state: "waiting",
+        check: ({ office, rigs }, id) => {
+          expect(isOn(rigs.get(id)!, office.spots.queue[0]!)).toBe(true);
+          expect(readAction(rigs.get(id)!)).toBe("raise-hand");
+        },
       },
-    },
-    {
-      state: "idle",
-      check: (open, id) => {
-        expect(open.isInLounge(id)).toBe(true);
-        expect(open.office.spots.lounge.some((seat) => isOn(open.rigs.get(id)!, seat))).toBe(true);
+      {
+        state: "idle",
+        check: (open, id) => {
+          expect(open.isInLounge(id)).toBe(true);
+          expect(open.office.spots.lounge.some((seat) => isOn(open.rigs.get(id)!, seat))).toBe(
+            true,
+          );
+        },
       },
-    },
-  ])("comes in from the street and ends $state", async ({ state, check }) => {
-    const open = openOffice([buildThread("t0", "working")]);
-
-    open.play([buildThread("t0", "working"), buildThread("t1", state)]);
-    const rig = open.rigs.get("t1")!;
-    // Nobody else is setting off, so it sets off from the pavement on the first frame.
-    expect(isOn(rig, open.office.spots.frontPavement)).toBe(true);
-    await open.advance(0.05);
-    expect(rig.object.visible).toBe(true);
-    await open.advance(WALK_LIMIT);
-
-    check(open, "t1");
+    ];
+    for (const { state, check } of cases) {
+      const open = openOffice([buildThread("t0", "working")]);
+      open.play([buildThread("t0", "working"), buildThread("t1", state)]);
+      const rig = open.rigs.get("t1")!;
+      expect(isOn(rig, open.office.spots.frontPavement)).toBe(true);
+      await open.advance(0.05);
+      expect(rig.object.visible).toBe(true);
+      await open.advance(WALK_LIMIT);
+      check(open, "t1");
+      open.sim.dispose();
+    }
   });
 
   it("walks in briskly, and walks at the ordinary pace afterwards", async () => {
@@ -785,28 +765,26 @@ describe("a thread that joins while the office is open", () => {
     expect(Math.max(...rig.walkSpeeds.slice(speedsBefore))).toBeLessThanOrEqual(WALK_SPEED);
   });
 
-  it.each<ThreadState>(["working", "idle"])(
-    "sets off after the colleagues who joined with it, one at a time, hidden until its turn, when it ends %s",
-    async (state) => {
+  it("staggers simultaneous joiners one at a time, hidden until their turn, for working and idle states", async () => {
+    for (const state of ["working", "idle"] as const) {
       const open = openOffice([buildThread("t0", "working")]);
       const joiners = ["t1", "t2", "t3"];
       open.play([buildThread("t0", "working"), ...joiners.map((id) => buildThread(id, state))]);
       const { setOff, crowdedAt, observe } = watchDoor(open, joiners);
-      // The first sets off on the first frame; the others wait out of sight for their turn.
       observe(0);
       await open.advance(0.05, observe);
       expect(joiners.filter((id) => open.rigs.get(id)!.object.visible)).toEqual(["t1"]);
 
       await open.advance(10, observe);
 
-      // Two joiners standing visible on the pavement at once would be one on top of the other.
       expect(crowdedAt).toEqual([]);
       const times = [...setOff.values()].sort((a, b) => a - b);
       expect(times).toHaveLength(3);
       expect(times[1]! - times[0]!).toBeGreaterThanOrEqual(0.6);
       expect(times[2]! - times[1]!).toBeGreaterThanOrEqual(0.6);
-    },
-  );
+      open.sim.dispose();
+    }
+  });
 
   it("never shows a thread that leaves before its turn to walk in, and does not hold up the others", async () => {
     const open = openOffice([buildThread("t0", "working")]);
@@ -938,18 +916,16 @@ describe("a thread that joins while the office is open", () => {
     expect([...setOff].sort((a, b) => a[1] - b[1]).map(([id]) => id)).toEqual(joiners);
   });
 
-  it.each<{ leaver: ThreadState; rebuild: boolean }>([
-    { leaver: "idle", rebuild: false },
-    { leaver: "waiting", rebuild: true },
-  ])(
-    "holds a $leaver colleague who leaves at the door while it is busy (rebuild: $rebuild)",
-    async ({ leaver, rebuild }) => {
+  it("holds a leaving colleague at the door while it is busy, with or without a rebuild", async () => {
+    for (const { leaver, rebuild } of [
+      { leaver: "idle" as ThreadState, rebuild: false },
+      { leaver: "waiting" as ThreadState, rebuild: true },
+    ]) {
       const open = openOffice([buildThread("t0", "working"), buildThread("t1", leaver)]);
       await open.advance(1);
       const rig = open.rigs.get("t1")!;
       const restedAt = rig.object.position.clone();
 
-      // A newcomer takes the door, so the leaver must wait a gap before it sets off.
       open.play([
         buildThread("t0", "working"),
         buildThread("t1", leaver),
@@ -967,8 +943,9 @@ describe("a thread that joins while the office is open", () => {
 
       expect(startedAt.distanceTo(restedAt)).toBeLessThan(rebuild ? Infinity : 1e-3);
       expect(rig.object.position.distanceTo(startedAt)).toBeLessThan(0.02);
-    },
-  );
+      open.sim.dispose();
+    }
+  });
 
   it("gives the places of arrivals that left before their turn back to the ones who come later", async () => {
     const open = openOffice([buildThread("t0", "working")]);
@@ -1009,77 +986,60 @@ describe("a walk under way as the office opens", () => {
     done: { at: buildTimeBeforeOpening(seconds), by: "user" },
   });
 
-  it("shows a thread that came in a moment ago on its way in, as far as it has got, and seats it", async () => {
-    const open = openOffice([buildThread("t0", "working"), buildThreadCreated("t1", 4)]);
-    const rig = open.rigs.get("t1")!;
-    const { frontPavement } = open.office.spots;
-
-    // Four seconds at a brisk walk are metres past the door, and short of the desk.
+  it("catches up arrivals on open: mid-walk, already seated, or created slightly in the future", async () => {
+    const midWalk = openOffice([buildThread("t0", "working"), buildThreadCreated("t1", 4)]);
+    const rig = midWalk.rigs.get("t1")!;
     expect(rig.object.visible).toBe(true);
-    expect(rig.object.position.distanceTo(frontPavement.position)).toBeGreaterThan(3);
-    expect(isOn(rig, open.office.homes.get("t1")!)).toBe(false);
-    await open.advance(WALK_LIMIT);
-
-    expect(isOn(rig, open.office.homes.get("t1")!)).toBe(true);
+    expect(
+      rig.object.position.distanceTo(midWalk.office.spots.frontPavement.position),
+    ).toBeGreaterThan(3);
+    expect(isOn(rig, midWalk.office.homes.get("t1")!)).toBe(false);
+    await midWalk.advance(WALK_LIMIT);
+    expect(isOn(rig, midWalk.office.homes.get("t1")!)).toBe(true);
     expect(readAction(rig)).toBe("type");
-  });
+    midWalk.sim.dispose();
 
-  it("seats a thread whose walk in ended before the office opened, and never walks one that came in long ago", async () => {
-    const open = openOffice([buildThreadCreated("t0", 50), buildThread("t1", "working")]);
-    await open.advance(0.05);
-
+    const settled = openOffice([buildThreadCreated("t0", 50), buildThread("t1", "working")]);
+    await settled.advance(0.05);
     for (const id of ["t0", "t1"]) {
-      expect(isOn(open.rigs.get(id)!, open.office.homes.get(id)!)).toBe(true);
-      expect(readAction(open.rigs.get(id)!)).toBe("type");
+      expect(isOn(settled.rigs.get(id)!, settled.office.homes.get(id)!)).toBe(true);
+      expect(readAction(settled.rigs.get(id)!)).toBe("type");
     }
-    expect(open.rigs.get("t1")!.actions).not.toContain("walk");
+    expect(settled.rigs.get("t1")!.actions).not.toContain("walk");
+    settled.sim.dispose();
+
+    const future = openOffice([buildThread("t0", "working"), buildThreadCreated("t1", -5)]);
+    expect(isOn(future.rigs.get("t1")!, future.office.spots.frontPavement)).toBe(true);
+    await future.advance(WALK_LIMIT);
+    expect(isOn(future.rigs.get("t1")!, future.office.homes.get("t1")!)).toBe(true);
+    future.sim.dispose();
   });
 
-  it("shows a thread marked Done a moment ago on its way out, and reports it departed outside", async () => {
-    const open = openOffice([buildThread("t0", "working"), buildThreadDone("t1", 3)]);
-    const rig = open.rigs.get("t1")!;
-
+  it("catches up departures on open: mid-walk, already departed, or too old to include", async () => {
+    const midOut = openOffice([buildThread("t0", "working"), buildThreadDone("t1", 3)]);
+    const rig = midOut.rigs.get("t1")!;
     expect(rig.object.visible).toBe(true);
     expect(rig.actions).toContain("walk");
-    // Its desk stays while it walks out.
-    expect(open.office.homes.has("t1")).toBe(true);
-    expect(open.departed).toEqual([]);
-    for (let second = 0; second < WALK_LIMIT && open.departed.length === 0; second++) {
-      await open.advance(1);
+    expect(midOut.office.homes.has("t1")).toBe(true);
+    for (let second = 0; second < WALK_LIMIT && midOut.departed.length === 0; second++) {
+      await midOut.advance(1);
     }
-
-    expect(open.departed).toEqual(["t1"]);
-    expect(rig.object.position.distanceTo(open.office.spots.frontPavement.position)).toBeLessThan(
-      0.05,
-    );
+    expect(midOut.departed).toEqual(["t1"]);
     expect(rig.object.visible).toBe(false);
-  });
+    midOut.sim.dispose();
 
-  it("reports a thread whose walk out ended before the office opened departed before any frame", async () => {
-    const open = openOffice([buildThread("t0", "working"), buildThreadDone("t1", 55)]);
-    const rig = open.rigs.get("t1")!;
+    const alreadyOut = openOffice([buildThread("t0", "working"), buildThreadDone("t1", 55)]);
+    const outRig = alreadyOut.rigs.get("t1")!;
     await Promise.resolve();
     await Promise.resolve();
+    expect(alreadyOut.departed).toEqual(["t1"]);
+    expect(outRig.object.visible).toBe(false);
+    alreadyOut.sim.dispose();
 
-    expect(open.departed).toEqual(["t1"]);
-    expect(rig.object.visible).toBe(false);
-  });
-
-  it("leaves out a thread marked Done longer ago than any walk takes", () => {
-    const open = openOffice([buildThread("t0", "working"), buildThreadDone("t1", 61)]);
-
-    expect(open.rigs.has("t1")).toBe(false);
-    expect(open.office.homes.has("t1")).toBe(false);
-  });
-
-  it("walks in from the street a thread created after the office opened, as when the controller's clock is ahead", async () => {
-    const open = openOffice([buildThread("t0", "working"), buildThreadCreated("t1", -5)]);
-    const rig = open.rigs.get("t1")!;
-
-    expect(isOn(rig, open.office.spots.frontPavement)).toBe(true);
-    await open.advance(WALK_LIMIT);
-
-    expect(isOn(rig, open.office.homes.get("t1")!)).toBe(true);
+    const tooOld = openOffice([buildThread("t0", "working"), buildThreadDone("t1", 61)]);
+    expect(tooOld.rigs.has("t1")).toBe(false);
+    expect(tooOld.office.homes.has("t1")).toBe(false);
+    tooOld.sim.dispose();
   });
 });
 

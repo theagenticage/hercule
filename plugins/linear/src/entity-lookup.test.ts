@@ -88,8 +88,10 @@ describe("recognizing Linear text", () => {
     },
   ];
 
-  it.each(cases)("recognizes $name", ({ text, expected }) => {
-    expect(recognizeLinearIssues(text)).toEqual(expected);
+  it("recognizes valid Linear issue keys and URLs and ignores non-issues", () => {
+    for (const { name, text, expected } of cases) {
+      expect(recognizeLinearIssues(text), name).toEqual(expected);
+    }
   });
 
   it("returns at most 20 recognitions", () => {
@@ -128,38 +130,38 @@ describe("searching Linear", () => {
     expect(fake.requests[0]?.variables).toMatchObject({ term: "checkout", first: 2 });
   });
 
-  it.each([
-    {
-      scope: `linear:team:${TEST_ORGANIZATION.id}/team-ops`,
-      filter: { team: { id: { eq: "team-ops" } } },
-    },
-    {
-      scope: `linear:project:${TEST_ORGANIZATION.id}/project-checkout`,
-      filter: { project: { id: { eq: "project-checkout" } } },
-    },
-    {
-      scope: `linear:initiative:${TEST_ORGANIZATION.id}/init-1`,
-      filter: { project: { initiatives: { some: { id: { eq: "init-1" } } } } },
-    },
-  ])("narrows the search to $scope", async ({ scope, filter }) => {
-    // The fake cannot judge an initiative filter, so this only reads what was sent.
-    const stub = stubLinear(() => ({
-      status: 200,
-      body: {
-        data: {
-          searchIssues: { nodes: [] },
-          viewer: { id: "user-ada" },
-          organization: { id: TEST_ORGANIZATION.id, urlKey: "acme" },
-        },
+  it("narrows the search to team, project, and initiative scopes", async () => {
+    const scopes = [
+      {
+        scope: `linear:team:${TEST_ORGANIZATION.id}/team-ops`,
+        filter: { team: { id: { eq: "team-ops" } } },
       },
-    }));
-
-    await runAgainstStub(
-      searchIssues(TEST_API_KEY, { text: "checkout", scopeRef: scope, limit: 10 }),
-      stub,
-    );
-
-    expect(stub.requests[0]?.variables["filter"]).toEqual(filter);
+      {
+        scope: `linear:project:${TEST_ORGANIZATION.id}/project-checkout`,
+        filter: { project: { id: { eq: "project-checkout" } } },
+      },
+      {
+        scope: `linear:initiative:${TEST_ORGANIZATION.id}/init-1`,
+        filter: { project: { initiatives: { some: { id: { eq: "init-1" } } } } },
+      },
+    ];
+    for (const { scope, filter } of scopes) {
+      const stub = stubLinear(() => ({
+        status: 200,
+        body: {
+          data: {
+            searchIssues: { nodes: [] },
+            viewer: { id: "user-ada" },
+            organization: { id: TEST_ORGANIZATION.id, urlKey: "acme" },
+          },
+        },
+      }));
+      await runAgainstStub(
+        searchIssues(TEST_API_KEY, { text: "checkout", scopeRef: scope, limit: 10 }),
+        stub,
+      );
+      expect(stub.requests[0]?.variables["filter"], scope).toEqual(filter);
+    }
   });
 
   it("finds only the issues of the team of the scope", async () => {

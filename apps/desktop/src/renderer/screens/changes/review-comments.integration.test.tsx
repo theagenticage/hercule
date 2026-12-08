@@ -253,7 +253,7 @@ const renderSurface = async ({
   await act(async () => {
     await Promise.all(
       [SIBLING.id, ELSEWHERE.id].map((id) =>
-        rendered.queryClient.fetchQuery(sessionQuery(rendered.client, id)),
+        rendered.queryClient.fetchQuery({ ...sessionQuery(rendered.client, id), gcTime: Infinity }),
       ),
     );
   });

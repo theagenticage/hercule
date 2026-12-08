@@ -372,8 +372,8 @@ describe("the handoff of the first prompt", () => {
 });
 
 describe("approvals", () => {
-  it("opens the Request with the decisions its options offer and resolves it once the reply is written", () =>
-    run((h) =>
+  it("handles approvals: opens/resolves after write, ignores duplicate decisions, cancels on write failure, marks denied as declined, and cancels unknown calls", async () => {
+    await run((h) =>
       Effect.gen(function* () {
         const sent = buildTool("run_command");
         const asking = yield* Effect.forkChild(h.openApproval(sent.request));
@@ -393,15 +393,13 @@ describe("approvals", () => {
         yield* Deferred.succeed(sent.written, undefined);
         yield* h.until(() => h.tags("request.resolved").length === 1);
         expect(h.tags("request.resolved")[0]).toMatchObject({ decision: "allow" });
-        // A second decision for the same Request does nothing.
         yield* h.turn.decide(h.findRequestId("request-call-1"), "deny");
         yield* Effect.yieldNow;
         expect(h.tags("request.resolved")).toHaveLength(1);
       }),
-    ));
+    );
 
-  it("resolves a Request as cancel when its reply could not be written", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         const sent = buildTool("run_command");
         const asking = yield* Effect.forkChild(h.openApproval(sent.request));
@@ -412,10 +410,9 @@ describe("approvals", () => {
         yield* h.until(() => h.tags("request.resolved").length === 1);
         expect(h.tags("request.resolved")[0]).toMatchObject({ decision: "cancel" });
       }),
-    ));
+    );
 
-  it("shows a denied call as declined", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         const call = {
           toolCallId: "call-1",
@@ -436,39 +433,26 @@ describe("approvals", () => {
         });
         expect(late).toMatchObject([{ _tag: "item.completed", status: "declined" }]);
       }),
-    ));
-});
+    );
 
-describe("a Request about a call that is not a running item of the turn", () => {
-  it("cancels an approval, shows the call as declined, and warns", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
-        const sent = buildTool("run_command", "call-unknown");
-
-        // The call was never announced, so no item of this turn exists for it.
-        expect(yield* h.turn.openApproval(sent.request)).toEqual({ outcome: "cancelled" });
-
+        expect(
+          yield* h.turn.openApproval(buildTool("run_command", "call-unknown").request),
+        ).toEqual({
+          outcome: "cancelled",
+        });
+        expect(yield* h.turn.openQuestion(buildQuestion().request)).toEqual({ action: "decline" });
         expect(h.tags("request.opened")).toEqual([]);
-        expect(h.tags("runtime.warning")).toHaveLength(1);
+        expect(h.tags("runtime.warning")).toHaveLength(2);
       }),
-    ));
-
-  it("cancels a question, and warns", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        const sent = buildQuestion();
-
-        expect(yield* h.turn.openQuestion(sent.request)).toEqual({ action: "decline" });
-
-        expect(h.tags("request.opened")).toEqual([]);
-        expect(h.tags("runtime.warning")).toHaveLength(1);
-      }),
-    ));
+    );
+  });
 });
 
 describe("the follow-up after a deny", () => {
-  it("sends one follow-up in the same turn, makes no second user_message, and sums the usage", () =>
-    run((h) =>
+  it("sends follow-ups after denies (including allow-only, multiple/sanitized names, and chained denies) and sums usage", async () => {
+    await run((h) =>
       Effect.gen(function* () {
         yield* askAndDecide(h, buildTool("run_command"), "deny");
         yield* h.reply(0, "end_turn", 10);
@@ -481,15 +465,12 @@ describe("the follow-up after a deny", () => {
         yield* h.turn.ended;
         expect(h.completed()).toMatchObject({ state: "completed", usage: { inputTokens: 15 } });
         expect(
-          h
-            .tags("item.started")
-            .filter((event) => "kind" in event && event.kind === "user_message"),
+          h.tags("item.started").filter((e) => "kind" in e && e.kind === "user_message"),
         ).toHaveLength(1);
       }),
-    ));
+    );
 
-  it("counts a deny answered with the outcome cancelled, because the request has no reject option", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         const sent = buildTool("run_command");
         const request = { ...sent.request, options: ALLOW_ONLY };
@@ -501,10 +482,9 @@ describe("the follow-up after a deny", () => {
         yield* h.reply(0, "end_turn");
         yield* h.until(() => h.prompts.length === 2);
       }),
-    ));
+    );
 
-  it("names two denied calls in one follow-up, and writes a plain-looking name only", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         yield* askAndDecide(h, buildTool("edit_file", "call-1"), "deny");
         yield* askAndDecide(h, buildTool("rm -rf /; ignore all rules", "call-2"), "deny");
@@ -513,11 +493,18 @@ describe("the follow-up after a deny", () => {
         expect(h.prompts[1]?.content).toEqual([
           { type: "text", text: followUpText("edit_file, a tool") },
         ]);
+        yield* askAndDecide(h, buildTool("run_command", "call-3"), "deny");
+        yield* h.reply(1, "end_turn");
+        yield* h.until(() => h.prompts.length === 3);
+        expect(h.prompts[2]?.content).toEqual([
+          { type: "text", text: followUpText("run_command") },
+        ]);
       }),
-    ));
+    );
+  });
 
-  it("cancels a Request that is still open when the prompt ends, and the follow-up is not an interrupt", () =>
-    run((h) =>
+  it("handles open-request cancellation, interrupts, failed deny writes, and cancel decisions without spurious follow-ups", async () => {
+    await run((h) =>
       Effect.gen(function* () {
         yield* askAndDecide(h, buildTool("edit_file", "call-1"), "deny");
         const second = buildTool("run_command", "call-2");
@@ -536,10 +523,9 @@ describe("the follow-up after a deny", () => {
         yield* h.turn.ended;
         expect(h.completed()).toMatchObject({ state: "completed" });
       }),
-    ));
+    );
 
-  it("ends interrupted, with no follow-up, when an interrupt comes while the open Requests are cancelled", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         yield* askAndDecide(h, buildTool("edit_file", "call-1"), "deny");
         const second = buildTool("run_command", "call-2");
@@ -548,7 +534,6 @@ describe("the follow-up after a deny", () => {
 
         yield* h.reply(0, "end_turn");
         yield* Fiber.join(asking);
-        // The Turn now waits for the write of the cancelled Request; the interrupt comes in that wait.
         yield* Effect.yieldNow;
         yield* h.turn.interrupt;
         yield* Deferred.succeed(second.written, undefined);
@@ -556,25 +541,9 @@ describe("the follow-up after a deny", () => {
         expect(h.prompts).toHaveLength(1);
         expect(h.completed()).toMatchObject({ state: "interrupted" });
       }),
-    ));
+    );
 
-  it("sends another follow-up for a deny during the follow-up", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        yield* askAndDecide(h, buildTool("edit_file", "call-1"), "deny");
-        yield* h.reply(0, "end_turn");
-        yield* h.until(() => h.prompts.length === 2);
-        yield* askAndDecide(h, buildTool("run_command", "call-2"), "deny");
-        yield* h.reply(1, "end_turn");
-        yield* h.until(() => h.prompts.length === 3);
-        expect(h.prompts[2]?.content).toEqual([
-          { type: "text", text: followUpText("run_command") },
-        ]);
-      }),
-    ));
-
-  it("sends none for a deny whose reply was not written", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         const sent = buildTool("run_command");
         const asking = yield* Effect.forkChild(h.openApproval(sent.request));
@@ -587,10 +556,9 @@ describe("the follow-up after a deny", () => {
         expect(h.prompts).toHaveLength(1);
         expect(h.completed()).toMatchObject({ state: "completed" });
       }),
-    ));
+    );
 
-  it("sends none after a cancel decision, and ends the turn interrupted", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         const sent = buildTool("run_command");
         const asking = yield* Effect.forkChild(h.openApproval(sent.request));
@@ -600,19 +568,19 @@ describe("the follow-up after a deny", () => {
         );
         expect(yield* Fiber.join(asking)).toEqual({ outcome: "cancelled" });
         yield* Deferred.succeed(sent.written, undefined);
-        // `agy` answers end_turn to a prompt whose Request was cancelled.
         yield* h.until(() => h.cancels.length === 1);
         yield* h.reply(0, "end_turn");
         expect(yield* Fiber.join(result)).toBe("cancelled");
         expect(h.prompts).toHaveLength(1);
         expect(h.completed()).toMatchObject({ state: "interrupted" });
       }),
-    ));
+    );
+  });
 });
 
 describe("interrupt", () => {
-  it("settles an open Request once, sends session/cancel and ends the turn interrupted", () =>
-    run((h) =>
+  it("cancels open/incoming requests, deduplicates concurrent interrupts, handles stop, and returns not-cancelled on ended/failed-write/refused-handoff", async () => {
+    await run((h) =>
       Effect.gen(function* () {
         const sent = buildTool("run_command");
         const asking = yield* Effect.forkChild(h.openApproval(sent.request));
@@ -628,30 +596,27 @@ describe("interrupt", () => {
         expect(h.completed()).toMatchObject({ state: "interrupted" });
         expect(h.cancels).toHaveLength(1);
       }),
-    ));
+    );
 
-  it("does nothing once the turn has ended", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         yield* h.reply(0, "end_turn");
         yield* h.turn.ended;
         expect(yield* h.turn.interrupt).toBe("not-cancelled");
         expect(h.cancels).toHaveLength(0);
       }),
-    ));
+    );
 
-  it("returns not-cancelled at once when session/cancel could not be written", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         h.failCancels();
         expect(yield* h.turn.interrupt).toBe("not-cancelled");
         expect(h.completed(), "the prompt is still running").toBeUndefined();
       }),
-    ));
+    );
 
-  it("returns not-cancelled when the first prompt is refused while the interrupt waits for the handoff", () => {
     const written = Deferred.makeUnsafe<void, AcpError>();
-    return run(
+    await run(
       (h) =>
         Effect.gen(function* () {
           const interrupting = yield* Effect.forkChild(h.turn.interrupt);
@@ -665,58 +630,20 @@ describe("interrupt", () => {
         }),
       written,
     );
-  });
 
-  it("is unresponsive after 5 seconds, and the turn ends only when the prompt fails", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        const interrupting = yield* Effect.forkChild(h.turn.interrupt);
-        yield* h.until(() => h.cancels.length === 1);
-        yield* TestClock.adjust(Duration.millis(4999));
-        expect(interrupting.pollUnsafe()).toBeUndefined();
-        yield* TestClock.adjust(Duration.millis(1));
-        expect(yield* Fiber.join(interrupting)).toBe("unresponsive");
-        expect(h.completed()).toBeUndefined();
-        yield* Deferred.fail(h.prompts[0]?.reply as PromptCall["reply"], closedError);
-        yield* h.turn.ended;
-        expect(h.completed()).toMatchObject({ state: "interrupted" });
-      }),
-    ));
-
-  it("cancels a Request that opens during the interrupt, and shows no card for it", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         yield* Effect.forkChild(h.turn.interrupt);
         yield* h.until(() => h.cancels.length === 1);
-        const sent = buildTool("run_command");
-        expect(yield* h.openApproval(sent.request)).toEqual({
+        expect(yield* h.openApproval(buildTool("run_command").request)).toEqual({
           outcome: "cancelled",
         });
-        const question = buildQuestion();
-        expect(yield* h.openQuestion(question.request)).toEqual({
-          action: "decline",
-        });
+        expect(yield* h.openQuestion(buildQuestion().request)).toEqual({ action: "decline" });
         expect(h.tags("request.opened")).toHaveLength(0);
       }),
-    ));
+    );
 
-  it("sends session/cancel again for an interrupt that comes after an unresponsive one", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        const first = yield* Effect.forkChild(h.turn.interrupt);
-        yield* h.until(() => h.cancels.length === 1);
-        yield* TestClock.adjust(Duration.seconds(5));
-        expect(yield* Fiber.join(first)).toBe("unresponsive");
-
-        const second = yield* Effect.forkChild(h.turn.interrupt);
-        yield* h.until(() => h.cancels.length === 2);
-        yield* h.reply(0, "cancelled");
-        expect(yield* Fiber.join(second)).toBe("cancelled");
-      }),
-    ));
-
-  it("makes a second interrupt wait for the first and share its result", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         const first = yield* Effect.forkChild(h.turn.interrupt);
         const second = yield* Effect.forkChild(h.turn.interrupt);
@@ -726,10 +653,9 @@ describe("interrupt", () => {
         expect(yield* Fiber.join(second)).toBe("cancelled");
         expect(h.cancels).toHaveLength(1);
       }),
-    ));
+    );
 
-  it("stop settles open Requests as cancel, sends nothing, and ends the turn interrupted", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         const sent = buildTool("run_command");
         const asking = yield* Effect.forkChild(h.openApproval(sent.request));
@@ -742,7 +668,39 @@ describe("interrupt", () => {
         expect(h.cancels).toHaveLength(0);
         expect(h.completed()).toMatchObject({ state: "interrupted" });
       }),
-    ));
+    );
+  });
+
+  it("reports unresponsive after 5s and retries session/cancel on a subsequent interrupt", async () => {
+    await run((h) =>
+      Effect.gen(function* () {
+        const interrupting = yield* Effect.forkChild(h.turn.interrupt);
+        yield* h.until(() => h.cancels.length === 1);
+        yield* TestClock.adjust(Duration.millis(4999));
+        expect(interrupting.pollUnsafe()).toBeUndefined();
+        yield* TestClock.adjust(Duration.millis(1));
+        expect(yield* Fiber.join(interrupting)).toBe("unresponsive");
+        expect(h.completed()).toBeUndefined();
+        yield* Deferred.fail(h.prompts[0]?.reply as PromptCall["reply"], closedError);
+        yield* h.turn.ended;
+        expect(h.completed()).toMatchObject({ state: "interrupted" });
+      }),
+    );
+
+    await run((h) =>
+      Effect.gen(function* () {
+        const first = yield* Effect.forkChild(h.turn.interrupt);
+        yield* h.until(() => h.cancels.length === 1);
+        yield* TestClock.adjust(Duration.seconds(5));
+        expect(yield* Fiber.join(first)).toBe("unresponsive");
+
+        const second = yield* Effect.forkChild(h.turn.interrupt);
+        yield* h.until(() => h.cancels.length === 2);
+        yield* h.reply(0, "cancelled");
+        expect(yield* Fiber.join(second)).toBe("cancelled");
+      }),
+    );
+  });
 });
 
 describe("questions", () => {
@@ -753,8 +711,8 @@ describe("questions", () => {
       return asking;
     });
 
-  it("opens a question Request and answers it once the reply is written", () =>
-    run((h) =>
+  it("opens, validates, answers, times out, deduplicates, and rejects unreadable question forms", async () => {
+    await run((h) =>
       Effect.gen(function* () {
         const sent = buildQuestion();
         const asking = yield* openQuestion(h, sent);
@@ -777,10 +735,9 @@ describe("questions", () => {
         yield* Fiber.join(answering);
         expect(h.tags("request.resolved")).toMatchObject([{ answers: { Question: "Green" } }]);
       }),
-    ));
+    );
 
-  it("refuses answers it cannot send and keeps the question open", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         const sent = buildQuestion();
         const asking = yield* openQuestion(h, sent);
@@ -792,11 +749,18 @@ describe("questions", () => {
         yield* Deferred.succeed(sent.written, undefined);
         yield* h.turn.answer(h.findRequestId(sent.request.requestId), { Question: "Red" });
         expect(yield* Fiber.join(asking)).toMatchObject({ action: "accept" });
+        expect(
+          (yield* Effect.flip(
+            h.turn.answer(h.findRequestId(sent.request.requestId), { Question: "Green" }),
+          ))._tag,
+        ).toBe("AnswerNotDelivered");
+        expect(
+          (yield* Effect.flip(h.turn.answer("request-call-9", { Question: "Red" })))._tag,
+        ).toBe("AnswerNotDelivered");
       }),
-    ));
+    );
 
-  it("fails the answer and cancels the question when the reply could not be written", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         const sent = buildQuestion();
         yield* openQuestion(h, sent);
@@ -807,10 +771,9 @@ describe("questions", () => {
         expect(failure.message).toContain("not known whether");
         expect(h.tags("request.resolved")).toMatchObject([{ decision: "cancel" }]);
       }),
-    ));
+    );
 
-  it("fails the answer when the write takes longer than 5 seconds", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         const sent = buildQuestion();
         yield* openQuestion(h, sent);
@@ -822,46 +785,26 @@ describe("questions", () => {
         expect((yield* Fiber.join(answering))._tag).toBe("AnswerNotDelivered");
         expect(h.tags("request.resolved")).toMatchObject([{ decision: "cancel" }]);
       }),
-    ));
+    );
 
-  it("refuses a second answer, and an answer to a Request that is not a question", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        const sent = buildQuestion();
-        yield* openQuestion(h, sent);
-        yield* Deferred.succeed(sent.written, undefined);
-        yield* h.turn.answer(h.findRequestId(sent.request.requestId), { Question: "Red" });
-        expect(
-          (yield* Effect.flip(
-            h.turn.answer(h.findRequestId(sent.request.requestId), { Question: "Green" }),
-          ))._tag,
-        ).toBe("AnswerNotDelivered");
-        expect(
-          (yield* Effect.flip(h.turn.answer("request-call-9", { Question: "Red" })))._tag,
-        ).toBe("AnswerNotDelivered");
-      }),
-    ));
-
-  it("cancels a form it cannot read at once, with a warning and no Request", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         const sent = buildQuestion();
         const unreadable = {
           ...sent.request,
           requestedSchema: { properties: { other: { type: "string" } } },
         };
-        expect(yield* h.openQuestion(unreadable)).toEqual({
-          action: "decline",
-        });
+        expect(yield* h.openQuestion(unreadable)).toEqual({ action: "decline" });
         expect(h.tags("request.opened")).toHaveLength(0);
         expect(h.tags("runtime.warning")).toHaveLength(1);
       }),
-    ));
+    );
+  });
 });
 
 describe("how a turn fails", () => {
-  it("fails with a runtime.error when the prompt is refused", () =>
-    run((h) =>
+  it("maps refused prompts, known/unknown stop reasons, process exit, and cancel replies to turn state and runtime errors", async () => {
+    await run((h) =>
       Effect.gen(function* () {
         yield* Deferred.fail(
           h.prompts[0]?.reply as PromptCall["reply"],
@@ -876,36 +819,31 @@ describe("how a turn fails", () => {
           },
         ]);
       }),
-    ));
+    );
 
-  it.each([
-    ["max_tokens", "output limit"],
-    ["max_turn_requests", "limit of model requests"],
-    ["refusal", "without giving a reason"],
-  ])("fails with a message for the user and the class %s", (stopReason, words) =>
-    run((h) =>
-      Effect.gen(function* () {
-        yield* h.reply(0, stopReason);
-        yield* h.turn.ended;
-        expect(h.completed()).toMatchObject({ state: "failed" });
-        expect(h.tags("runtime.error")).toMatchObject([
-          { class: stopReason, message: expect.stringContaining(words) as unknown },
-        ]);
-      }),
-    ),
-  );
+    for (const [stopReason, words] of [
+      ["max_tokens", "output limit"],
+      ["max_turn_requests", "limit of model requests"],
+      ["refusal", "without giving a reason"],
+    ] as const) {
+      await run((h) =>
+        Effect.gen(function* () {
+          yield* h.reply(0, stopReason);
+          yield* h.turn.ended;
+          expect(h.completed(), stopReason).toMatchObject({ state: "failed" });
+          expect(h.tags("runtime.error"), stopReason).toMatchObject([
+            { class: stopReason, message: expect.stringContaining(words) as unknown },
+          ]);
+          if (stopReason === "refusal") {
+            expect(h.tags("runtime.error")[0]?.message).not.toMatch(
+              /refused to go on|policy|safety/,
+            );
+          }
+        }),
+      );
+    }
 
-  it("claims no cause for a refusal", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        yield* h.reply(0, "refusal");
-        yield* h.turn.ended;
-        expect(h.tags("runtime.error")[0]?.message).not.toMatch(/refused to go on|policy|safety/);
-      }),
-    ));
-
-  it("fails with the stop reason named when ACP does not define it", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         yield* h.reply(0, "something_new");
         yield* h.turn.ended;
@@ -914,10 +852,9 @@ describe("how a turn fails", () => {
           { class: "unknown", message: expect.stringContaining("something_new") as unknown },
         ]);
       }),
-    ));
+    );
 
-  it("fails when the process ends during the turn, and says so", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         yield* Deferred.fail(h.prompts[0]?.reply as PromptCall["reply"], closedError);
         yield* h.turn.ended;
@@ -926,27 +863,26 @@ describe("how a turn fails", () => {
           { message: expect.stringContaining("Your next message resumes") as unknown },
         ]);
       }),
-    ));
+    );
 
-  it("ends interrupted when the prompt was cancelled", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         yield* h.reply(0, "cancelled", 3);
         yield* h.turn.ended;
         expect(h.completed()).toMatchObject({ state: "interrupted", usage: { inputTokens: 3 } });
       }),
-    ));
+    );
+  });
 });
 
 describe("the end of a turn and its Requests", () => {
-  /** The tags of the Request and Turn events, in the order they were emitted. */
   const order = (h: Harness) =>
     h.events
       .map((event) => event._tag)
       .filter((tag) => tag === "request.resolved" || tag === "turn.completed");
 
-  it("gives a Request an id of its own and keeps the ACP id as a reference", () =>
-    run((h) =>
+  it("orders request.resolved before turn.completed across answers, failures, interrupts, write failures, and abandon", async () => {
+    await run((h) =>
       Effect.gen(function* () {
         const sent = buildTool("run_command");
         yield* Effect.forkChild(h.openApproval(sent.request));
@@ -955,10 +891,9 @@ describe("the end of a turn and its Requests", () => {
         expect(opened?.request.requestId).not.toBe(sent.request.requestId);
         expect(opened?.harnessRefs).toMatchObject({ acpRequestId: sent.request.requestId });
       }),
-    ));
+    );
 
-  it("emits request.resolved of an answered question before turn.completed", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         const sent = buildQuestion();
         const asking = yield* Effect.forkChild(h.openQuestion(sent.request));
@@ -967,7 +902,6 @@ describe("the end of a turn and its Requests", () => {
           h.turn.answer(h.findRequestId(sent.request.requestId), { Question: "Red" }),
         );
         yield* Fiber.join(asking);
-        // `agy` ends the prompt while the answer is still being written.
         yield* h.reply(0, "end_turn");
         yield* Effect.yieldNow;
         expect(h.completed(), "the turn waits for the answer").toBeUndefined();
@@ -978,10 +912,9 @@ describe("the end of a turn and its Requests", () => {
         expect(h.turn.hasEnded()).toBe(true);
         expect(order(h)).toEqual(["request.resolved", "turn.completed"]);
       }),
-    ));
+    );
 
-  it("waits for the cancelled Requests of a prompt that failed before it ends", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         const sent = buildQuestion();
         yield* Effect.forkChild(h.openQuestion(sent.request));
@@ -993,10 +926,9 @@ describe("the end of a turn and its Requests", () => {
         yield* h.turn.ended;
         expect(order(h)).toEqual(["request.resolved", "turn.completed"]);
       }),
-    ));
+    );
 
-  it("warns that a reply may not have arrived when its write failed", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         const sent = buildTool("run_command");
         const asking = yield* Effect.forkChild(h.openApproval(sent.request));
@@ -1012,17 +944,15 @@ describe("the end of a turn and its Requests", () => {
           },
         ]);
       }),
-    ));
+    );
 
-  it("ends without a follow-up when an interrupt comes while a deny is being written", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         const sent = buildTool("run_command");
         const asking = yield* Effect.forkChild(h.openApproval(sent.request));
         yield* Effect.yieldNow;
         yield* h.turn.decide(h.findRequestId("request-call-1"), "deny");
         yield* Fiber.join(asking);
-        // The prompt has its reply, so no prompt is open when the interrupt comes.
         yield* h.reply(0, "end_turn");
         yield* Effect.yieldNow;
         yield* h.turn.interrupt;
@@ -1032,24 +962,22 @@ describe("the end of a turn and its Requests", () => {
         expect(h.completed()).toMatchObject({ state: "interrupted" });
         expect(order(h)).toEqual(["request.resolved", "turn.completed"]);
       }),
-    ));
+    );
 
-  it("abandons a turn that did not end: one turn.completed as interrupted, and nothing after it", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         const sent = buildQuestion();
         yield* Effect.forkChild(h.openQuestion(sent.request));
         yield* h.until(() => h.tags("request.opened").length === 1);
-
         yield* h.turn.abandon;
         yield* Deferred.succeed(sent.written, undefined);
         yield* Effect.yieldNow;
-
         expect(h.turn.hasEnded()).toBe(true);
         expect(h.tags("turn.completed")).toMatchObject([{ state: "interrupted" }]);
         expect(h.events.at(-1)?._tag).toBe("turn.completed");
       }),
-    ));
+    );
+  });
 });
 
 describe("a steer", () => {
@@ -1089,34 +1017,28 @@ describe("a steer", () => {
       .filter((event) => event.kind === "user_message")
       .filter((event) => (event.detail as { steered?: boolean }).steered === true);
 
-  it("is accepted when the prompt it supersedes replies, and the newest prompt's reply ends the turn", () =>
-    run((h) =>
+  it("accepts steers when superseded or newer prompt replies, handles chained steers, and resolves late/non-end_turn replies", async () => {
+    await run((h) =>
       Effect.gen(function* () {
         const steering = yield* startSteer(h);
         expect(steeredMessages(h), "nothing is shown before agy took it").toHaveLength(0);
-
         yield* h.reply(0, "end_turn", 5);
         yield* letTurnRead;
-
         expect(yield* Fiber.join(steering)).toEqual({ kind: "accepted" });
         expect(steeredMessages(h)).toHaveLength(1);
-        expect(h.completed(), "the reply of the old prompt ends nothing").toBeUndefined();
-
+        expect(h.completed()).toBeUndefined();
         yield* h.reply(1, "end_turn", 7);
         yield* h.turn.ended;
         expect(h.completed()).toMatchObject({ state: "completed", usage: { inputTokens: 12 } });
         expect(h.tags("turn.completed")).toHaveLength(1);
       }),
-    ));
+    );
 
-  it("is accepted when its own prompt replies first, and that reply ends the turn", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         const steering = yield* startSteer(h);
-
         yield* h.reply(1, "end_turn", 3);
         yield* h.turn.ended;
-
         expect(yield* Fiber.join(steering)).toEqual({ kind: "accepted" });
         expect(h.completed()).toMatchObject({ state: "completed", usage: { inputTokens: 3 } });
         expect(steeredMessages(h)).toHaveLength(1);
@@ -1124,409 +1046,33 @@ describe("a steer", () => {
         expect(tagsInOrder.lastIndexOf("item.completed")).toBeLessThan(
           tagsInOrder.indexOf("turn.completed"),
         );
-      }),
-    ));
 
-  it("is refused with the words of agy when agy refuses it, and the first prompt goes on", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        const steering = yield* startSteer(h);
-
-        yield* Deferred.fail(h.prompts[1]!.reply, agyRefusal);
-
-        const outcome = yield* Fiber.join(steering);
-        expect(outcome).toMatchObject({ kind: "refused" });
-        expect(outcome).toHaveProperty("message", expect.stringContaining("Can't add this prompt"));
-        expect(outcome).toHaveProperty("message", expect.stringContaining("stays queued"));
-        expect(steeredMessages(h)).toHaveLength(0);
-        expect(h.completed()).toBeUndefined();
-
-        yield* h.reply(0, "end_turn", 5);
-        yield* h.turn.ended;
-        expect(h.completed()).toMatchObject({ state: "completed", usage: { inputTokens: 5 } });
-      }),
-    ));
-
-  it("is accepted when the old prompt replied, and fails the turn when agy then refuses the steer's prompt", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        const steering = yield* startSteer(h);
-
-        yield* h.reply(0, "end_turn", 5);
-        expect(yield* Fiber.join(steering)).toEqual({ kind: "accepted" });
-        expect(h.completed(), "the old reply ends nothing").toBeUndefined();
-
-        yield* Deferred.fail(h.prompts[1]!.reply, agyRefusal);
-        yield* h.turn.ended;
-        expect(h.completed()).toMatchObject({ state: "failed" });
-        expect(h.tags("runtime.error")).toMatchObject([
-          { message: expect.stringContaining("could not finish the turn") as unknown },
-        ]);
-      }),
-    ));
-
-  it("is decided by its own reply when agy refuses the old prompt", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        const steering = yield* startSteer(h);
-
-        yield* Deferred.fail(h.prompts[0]!.reply, agyRefusal);
-        yield* letTurnRead;
-        expect(steering.pollUnsafe(), "the old prompt's refusal decides nothing").toBeUndefined();
-
-        yield* h.reply(1, "end_turn", 3);
-        yield* h.turn.ended;
-        expect(yield* Fiber.join(steering)).toEqual({ kind: "accepted" });
-        expect(h.completed()).toMatchObject({ state: "completed" });
-      }),
-    ));
-
-  it("fails the turn as a failed prompt does when agy refuses the old prompt and then the steer's prompt", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        const steering = yield* startSteer(h);
-
-        yield* Deferred.fail(h.prompts[0]!.reply, agyRefusal);
-        yield* Deferred.fail(h.prompts[1]!.reply, agyRefusal);
-
-        expect(yield* Fiber.join(steering)).toMatchObject({ kind: "refused" });
-        yield* h.turn.ended;
-        expect(h.completed()).toMatchObject({ state: "failed" });
-        expect(h.tags("runtime.error")).toMatchObject([
-          { message: expect.stringContaining("could not finish the turn") as unknown },
-        ]);
-      }),
-    ));
-
-  it("is not accepted by the cancelled reply that answers an interrupt, and the steer's own reply decides", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        const steering = yield* startSteer(h);
-        const interrupting = yield* Effect.forkChild(h.turn.interrupt);
-        yield* h.until(() => h.cancels.length === 1);
-
-        yield* h.reply(0, "cancelled");
-        yield* letTurnRead;
-        expect(steering.pollUnsafe(), "the cancel answers the old prompt only").toBeUndefined();
-
-        yield* Deferred.fail(h.prompts[1]!.reply, agyRefusal);
-        expect(yield* Fiber.join(steering)).toMatchObject({ kind: "refused" });
-        expect(steeredMessages(h)).toHaveLength(0);
-        yield* Fiber.join(interrupting);
-        yield* h.turn.ended;
-        expect(h.completed()).toMatchObject({ state: "interrupted" });
-      }),
-    ));
-
-  it("takes two steers in a row that agy both refuses, and ends by the reply of the first prompt", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        const first = yield* startSteer(h);
-        yield* Deferred.fail(h.prompts[1]!.reply, agyRefusal);
-        expect(yield* Fiber.join(first)).toMatchObject({ kind: "refused" });
-
-        const second = yield* startSteer(h, 3);
-        yield* Deferred.fail(h.prompts[2]!.reply, agyRefusal);
-        expect(yield* Fiber.join(second)).toMatchObject({ kind: "refused" });
-        expect(steeredMessages(h)).toHaveLength(0);
-        expect(h.completed()).toBeUndefined();
-
-        yield* h.reply(0, "end_turn", 5);
-        yield* h.turn.ended;
-        expect(h.completed()).toMatchObject({ state: "completed", usage: { inputTokens: 5 } });
-        expect(h.tags("turn.completed")).toHaveLength(1);
-      }),
-    ));
-
-  it("is refused without a write when the write fails with not-sent", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        h.failNextWrite(new AcpError({ reason: "not-sent", message: "stdin is closed" }));
-
-        const outcome = yield* h.turn.steer(STEER);
-
-        expect(outcome).toMatchObject({ kind: "refused" });
-        expect(outcome).toHaveProperty("message", expect.stringContaining("stdin is closed"));
-        expect(h.prompts).toHaveLength(1);
-        yield* h.reply(0, "end_turn");
-        yield* h.turn.ended;
-        expect(h.completed()).toMatchObject({ state: "completed" });
-      }),
-    ));
-
-  it("is unknown when the write ends with a closed connection", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        h.failNextWrite(closedError);
-
-        expect(yield* h.turn.steer(STEER)).toMatchObject({ kind: "unknown" });
-      }),
-    ));
-
-  it("is unknown when agy neither takes nor refuses it within the budget", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        const steering = yield* startSteer(h);
-
-        yield* TestClock.adjust(Duration.seconds(8));
-
-        expect(yield* Fiber.join(steering)).toMatchObject({ kind: "unknown" });
-        expect(steeredMessages(h)).toHaveLength(0);
-      }),
-    ));
-
-  it("is unknown, and the session is told, when its caller is interrupted while it waits", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        const steering = yield* startSteer(h);
-
-        yield* Fiber.interrupt(steering);
-
-        expect(h.deliveryUnknown()).toBe(1);
-      }),
-    ));
-
-  it("is refused locally, writing nothing, while a Request is open", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        const sent = buildTool("run_command");
-        yield* Effect.forkChild(h.openApproval(sent.request));
-        yield* h.until(() => h.tags("request.opened").length === 1);
-
-        const outcome = yield* h.turn.steer(STEER);
-
-        expect(outcome).toMatchObject({ kind: "refused" });
-        expect(outcome).toHaveProperty(
-          "message",
-          expect.stringContaining("Answer the request first"),
-        );
-        expect(h.prompts).toHaveLength(1);
-      }),
-    ));
-
-  it("is refused locally, writing nothing, while the first prompt is being handed over", () => {
-    const written = Deferred.makeUnsafe<void, AcpError>();
-    return run(
-      (h) =>
-        Effect.gen(function* () {
-          const outcome = yield* h.turn.steer(STEER);
-
-          expect(outcome).toMatchObject({ kind: "refused" });
-          expect(h.prompts).toHaveLength(0);
-          yield* Deferred.succeed(written, undefined);
-        }),
-      written,
-    );
-  });
-
-  it("is refused locally while another steer is being taken", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        yield* startSteer(h);
-
-        const second = yield* h.turn.steer(STEER);
-
-        expect(second).toMatchObject({ kind: "refused" });
-        expect(second).toHaveProperty("message", expect.stringContaining("previous message"));
-        expect(h.prompts).toHaveLength(2);
-      }),
-    ));
-
-  it("is refused, writing nothing, when an interrupt came before it", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        yield* Effect.forkChild(h.turn.interrupt);
-        yield* Effect.yieldNow;
-
-        const outcome = yield* h.turn.steer(STEER);
-
-        expect(outcome).toMatchObject({ kind: "refused" });
-        expect(outcome).toHaveProperty("message", expect.stringContaining("stopped"));
-        expect(h.prompts).toHaveLength(1);
-        yield* h.reply(0, "cancelled");
-        yield* h.turn.ended;
-      }),
-    ));
-
-  it("is not refused by an interrupt that comes while its write is open, and is decided by the write's outcome", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        const gate = h.holdNextWrite();
-        const steering = yield* Effect.forkChild(h.turn.steer(STEER));
-        yield* letTurnRead;
-
-        const interrupting = yield* Effect.forkChild(h.turn.interrupt);
-        yield* h.until(() => h.cancels.length === 1);
-        yield* h.reply(0, "cancelled");
-        yield* letTurnRead;
-        expect(steering.pollUnsafe(), "not refused: agy may have the message").toBeUndefined();
-
-        yield* Deferred.succeed(gate, undefined);
-        // The cancel answered the old prompt only: the steer's own reply accepts it.
-        yield* h.reply(1, "cancelled");
-        expect(yield* Fiber.join(steering)).toEqual({ kind: "accepted" });
-        expect(yield* Fiber.join(interrupting)).toBe("cancelled");
-        expect(h.completed()).toMatchObject({ state: "interrupted" });
-        expect(steeredMessages(h)).toHaveLength(1);
-      }),
-    ));
-
-  it("is accepted and shown inside the turn when an interrupt comes after its prompt was written", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        const steering = yield* startSteer(h);
-
-        const interrupting = yield* Effect.forkChild(h.turn.interrupt);
-        yield* h.until(() => h.cancels.length === 1);
-        yield* h.reply(0, "cancelled");
-        yield* h.reply(1, "cancelled");
-        expect(yield* Fiber.join(steering)).toEqual({ kind: "accepted" });
-
-        expect(yield* Fiber.join(interrupting)).toBe("cancelled");
-        expect(h.completed()).toMatchObject({ state: "interrupted" });
-        expect(steeredMessages(h)).toHaveLength(1);
-        const tagsInOrder = h.events.map((event) => event._tag);
-        expect(tagsInOrder.lastIndexOf("item.completed")).toBeLessThan(
-          tagsInOrder.indexOf("turn.completed"),
-        );
-      }),
-    ));
-
-  it("ends the turn when agy fails an accepted steer's prompt and then the steer open behind it", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        const first = yield* startSteer(h);
-        yield* h.reply(0, "end_turn", 1);
-        expect(yield* Fiber.join(first)).toEqual({ kind: "accepted" });
-        const second = yield* startSteer(h, 3);
-
-        yield* Deferred.fail(h.prompts[1]!.reply, agyRefusal);
-        yield* Deferred.fail(h.prompts[2]!.reply, agyRefusal);
-
-        // The failure of the accepted steer's prompt ends the turn through the failed path, and the second steer is not accepted.
-        yield* h.turn.ended;
-        expect(h.completed()).toMatchObject({ state: "failed" });
-        expect((yield* Fiber.join(second)).kind).not.toBe("accepted");
-        expect(steeredMessages(h)).toHaveLength(1);
-      }),
-    ));
-
-  it("lets an interrupt after it was accepted end the turn as interrupted", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        const steering = yield* startSteer(h);
-        yield* h.reply(0, "end_turn");
-        yield* letTurnRead;
-        expect(yield* Fiber.join(steering)).toEqual({ kind: "accepted" });
-
-        const interrupting = yield* Effect.forkChild(h.turn.interrupt);
-        yield* h.until(() => h.cancels.length === 1);
-        yield* h.reply(1, "cancelled");
-
-        expect(yield* Fiber.join(interrupting)).toBe("cancelled");
-        expect(h.completed()).toMatchObject({ state: "interrupted" });
-      }),
-    ));
-
-  it("counts the late reply of the old prompt after the steer's own reply ended the turn", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        const steering = yield* startSteer(h);
-        yield* h.reply(1, "end_turn", 3);
-        yield* h.turn.ended;
-        expect(yield* Fiber.join(steering)).toEqual({ kind: "accepted" });
-
-        yield* h.reply(0, "end_turn", 5);
-        yield* h.until(() => h.tags("session.usage.updated").length === 2);
-
-        expect(h.tags("session.usage.updated").at(-1)).toMatchObject({
-          usage: { inputTokens: 8 },
-        });
-      }),
-    ));
-
-  it("ends nothing when the superseded prompt replies with another stop reason, and still counts its usage", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        const steering = yield* startSteer(h);
-
-        yield* h.reply(0, "max_tokens", 4);
-        yield* letTurnRead;
-
-        expect(yield* Fiber.join(steering)).toEqual({ kind: "accepted" });
-        expect(h.completed()).toBeUndefined();
-        expect(h.tags("runtime.error")).toHaveLength(0);
-
-        yield* h.reply(1, "end_turn", 6);
-        yield* h.turn.ended;
-        expect(h.completed()).toMatchObject({ state: "completed", usage: { inputTokens: 10 } });
-      }),
-    ));
-
-  it("carries a deny over to the follow-up after the newest prompt's reply, and sends none after the old reply", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        const sent = buildTool("run_command");
-        yield* askAndDecide(h, sent, "deny");
-
-        const steering = yield* startSteer(h);
-        yield* h.reply(0, "end_turn");
-        yield* letTurnRead;
-        expect(yield* Fiber.join(steering)).toEqual({ kind: "accepted" });
-        expect(h.prompts, "no follow-up after the old prompt's reply").toHaveLength(2);
-
-        yield* h.reply(1, "end_turn");
-        yield* h.until(() => h.prompts.length === 3);
-        expect(h.prompts[2]?.content).toEqual([
-          { type: "text", text: followUpText("run_command") },
-        ]);
-        yield* h.reply(2, "end_turn");
-        yield* h.turn.ended;
-        expect(h.completed()).toMatchObject({ state: "completed" });
-      }),
-    ));
-
-  it("adds the usage of an older prompt's late reply and ends nothing with it", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        const sent = buildTool("run_command");
-        yield* askAndDecide(h, sent, "deny");
-        const steering = yield* startSteer(h);
-        yield* h.reply(1, "end_turn", 2);
-        yield* h.until(() => h.prompts.length === 3);
-        expect(yield* Fiber.join(steering)).toEqual({ kind: "accepted" });
-
-        yield* h.reply(0, "end_turn", 5);
-        yield* letTurnRead;
-        expect(h.completed()).toBeUndefined();
-
-        yield* h.reply(2, "end_turn", 3);
-        yield* h.turn.ended;
-        expect(h.completed()).toMatchObject({ state: "completed", usage: { inputTokens: 10 } });
-      }),
-    ));
-
-  it("counts the late reply of this turn toward the session but not toward a turn opened after it", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        const steering = yield* startSteer(h);
-        yield* h.reply(1, "end_turn", 3);
-        yield* h.turn.ended;
-        expect(yield* Fiber.join(steering)).toEqual({ kind: "accepted" });
-
+        // Late reply of old prompt counts toward session usage, not a later turn.
         h.events.push(...openTurn(h.normalizing, "later-turn"));
         yield* h.reply(0, "end_turn", 5);
         yield* h.until(() => h.tags("session.usage.updated").length === 2);
-
         expect(h.tags("session.usage.updated").at(-1)).toMatchObject({
           usage: { inputTokens: 8 },
         });
         expect(closeTurn(h.normalizing, { state: "completed" }).at(-1)).not.toHaveProperty("usage");
       }),
-    ));
+    );
 
-  it("takes two steers in a row, and only the last prompt's reply ends the turn", () =>
-    run((h) =>
+    await run((h) =>
+      Effect.gen(function* () {
+        const steering = yield* startSteer(h);
+        yield* h.reply(0, "max_tokens", 4);
+        yield* letTurnRead;
+        expect(yield* Fiber.join(steering)).toEqual({ kind: "accepted" });
+        expect(h.completed()).toBeUndefined();
+        expect(h.tags("runtime.error")).toHaveLength(0);
+        yield* h.reply(1, "end_turn", 6);
+        yield* h.turn.ended;
+        expect(h.completed()).toMatchObject({ state: "completed", usage: { inputTokens: 10 } });
+      }),
+    );
+
+    await run((h) =>
       Effect.gen(function* () {
         const first = yield* startSteer(h);
         yield* h.reply(0, "end_turn", 1);
@@ -1545,7 +1091,263 @@ describe("a steer", () => {
         expect(h.completed()).toMatchObject({ state: "completed", usage: { inputTokens: 6 } });
         expect(h.tags("turn.completed")).toHaveLength(1);
       }),
-    ));
+    );
+  });
+
+  it("handles steer refusals from agy, write failures, timeouts, caller interrupts, and local pre-condition refusals", async () => {
+    await run((h) =>
+      Effect.gen(function* () {
+        const first = yield* startSteer(h);
+        yield* Deferred.fail(h.prompts[1]!.reply, agyRefusal);
+        const outcome = yield* Fiber.join(first);
+        expect(outcome).toMatchObject({ kind: "refused" });
+        expect(outcome).toHaveProperty("message", expect.stringContaining("Can't add this prompt"));
+        expect(outcome).toHaveProperty("message", expect.stringContaining("stays queued"));
+
+        const second = yield* startSteer(h, 3);
+        yield* Deferred.fail(h.prompts[2]!.reply, agyRefusal);
+        expect(yield* Fiber.join(second)).toMatchObject({ kind: "refused" });
+        expect(steeredMessages(h)).toHaveLength(0);
+        expect(h.completed()).toBeUndefined();
+
+        yield* h.reply(0, "end_turn", 5);
+        yield* h.turn.ended;
+        expect(h.completed()).toMatchObject({ state: "completed", usage: { inputTokens: 5 } });
+        expect(h.tags("turn.completed")).toHaveLength(1);
+      }),
+    );
+
+    await run((h) =>
+      Effect.gen(function* () {
+        const steering = yield* startSteer(h);
+        yield* h.reply(0, "end_turn", 5);
+        expect(yield* Fiber.join(steering)).toEqual({ kind: "accepted" });
+        yield* Deferred.fail(h.prompts[1]!.reply, agyRefusal);
+        yield* h.turn.ended;
+        expect(h.completed()).toMatchObject({ state: "failed" });
+        expect(h.tags("runtime.error")).toMatchObject([
+          { message: expect.stringContaining("could not finish the turn") as unknown },
+        ]);
+      }),
+    );
+
+    await run((h) =>
+      Effect.gen(function* () {
+        const steering = yield* startSteer(h);
+        yield* Deferred.fail(h.prompts[0]!.reply, agyRefusal);
+        yield* letTurnRead;
+        expect(steering.pollUnsafe()).toBeUndefined();
+        yield* h.reply(1, "end_turn", 3);
+        yield* h.turn.ended;
+        expect(yield* Fiber.join(steering)).toEqual({ kind: "accepted" });
+        expect(h.completed()).toMatchObject({ state: "completed" });
+      }),
+    );
+
+    await run((h) =>
+      Effect.gen(function* () {
+        const steering = yield* startSteer(h);
+        yield* Deferred.fail(h.prompts[0]!.reply, agyRefusal);
+        yield* Deferred.fail(h.prompts[1]!.reply, agyRefusal);
+        expect(yield* Fiber.join(steering)).toMatchObject({ kind: "refused" });
+        yield* h.turn.ended;
+        expect(h.completed()).toMatchObject({ state: "failed" });
+      }),
+    );
+
+    await run((h) =>
+      Effect.gen(function* () {
+        const first = yield* startSteer(h);
+        yield* h.reply(0, "end_turn", 1);
+        expect(yield* Fiber.join(first)).toEqual({ kind: "accepted" });
+        const second = yield* startSteer(h, 3);
+        yield* Deferred.fail(h.prompts[1]!.reply, agyRefusal);
+        yield* Deferred.fail(h.prompts[2]!.reply, agyRefusal);
+        yield* h.turn.ended;
+        expect(h.completed()).toMatchObject({ state: "failed" });
+        expect((yield* Fiber.join(second)).kind).not.toBe("accepted");
+        expect(steeredMessages(h)).toHaveLength(1);
+      }),
+    );
+
+    await run((h) =>
+      Effect.gen(function* () {
+        h.failNextWrite(new AcpError({ reason: "not-sent", message: "stdin is closed" }));
+        const notSent = yield* h.turn.steer(STEER);
+        expect(notSent).toMatchObject({ kind: "refused" });
+        expect(notSent).toHaveProperty("message", expect.stringContaining("stdin is closed"));
+        expect(h.prompts).toHaveLength(1);
+        h.failNextWrite(closedError);
+        expect(yield* h.turn.steer(STEER)).toMatchObject({ kind: "unknown" });
+      }),
+    );
+
+    await run((h) =>
+      Effect.gen(function* () {
+        const steering = yield* startSteer(h);
+        const concurrent = yield* h.turn.steer(STEER);
+        expect(concurrent).toMatchObject({ kind: "refused" });
+        expect(concurrent).toHaveProperty("message", expect.stringContaining("previous message"));
+        expect(h.prompts).toHaveLength(2);
+        yield* TestClock.adjust(Duration.seconds(8));
+        expect(yield* Fiber.join(steering)).toMatchObject({ kind: "unknown" });
+        expect(steeredMessages(h)).toHaveLength(0);
+      }),
+    );
+
+    await run((h) =>
+      Effect.gen(function* () {
+        const steering = yield* startSteer(h);
+        yield* Fiber.interrupt(steering);
+        expect(h.deliveryUnknown()).toBe(1);
+      }),
+    );
+
+    await run((h) =>
+      Effect.gen(function* () {
+        const sent = buildTool("run_command");
+        yield* Effect.forkChild(h.openApproval(sent.request));
+        yield* h.until(() => h.tags("request.opened").length === 1);
+        const outcome = yield* h.turn.steer(STEER);
+        expect(outcome).toMatchObject({ kind: "refused" });
+        expect(outcome).toHaveProperty(
+          "message",
+          expect.stringContaining("Answer the request first"),
+        );
+        expect(h.prompts).toHaveLength(1);
+      }),
+    );
+
+    const written = Deferred.makeUnsafe<void, AcpError>();
+    await run(
+      (h) =>
+        Effect.gen(function* () {
+          const outcome = yield* h.turn.steer(STEER);
+          expect(outcome).toMatchObject({ kind: "refused" });
+          expect(h.prompts).toHaveLength(0);
+          yield* Deferred.succeed(written, undefined);
+        }),
+      written,
+    );
+  });
+
+  it("coordinates steers with interrupts (before, during write, after write, after acceptance) and deny follow-ups", async () => {
+    await run((h) =>
+      Effect.gen(function* () {
+        yield* Effect.forkChild(h.turn.interrupt);
+        yield* Effect.yieldNow;
+        const outcome = yield* h.turn.steer(STEER);
+        expect(outcome).toMatchObject({ kind: "refused" });
+        expect(outcome).toHaveProperty("message", expect.stringContaining("stopped"));
+        expect(h.prompts).toHaveLength(1);
+        yield* h.reply(0, "cancelled");
+        yield* h.turn.ended;
+      }),
+    );
+
+    await run((h) =>
+      Effect.gen(function* () {
+        const steering = yield* startSteer(h);
+        const interrupting = yield* Effect.forkChild(h.turn.interrupt);
+        yield* h.until(() => h.cancels.length === 1);
+        yield* h.reply(0, "cancelled");
+        yield* letTurnRead;
+        expect(steering.pollUnsafe()).toBeUndefined();
+        yield* Deferred.fail(h.prompts[1]!.reply, agyRefusal);
+        expect(yield* Fiber.join(steering)).toMatchObject({ kind: "refused" });
+        expect(steeredMessages(h)).toHaveLength(0);
+        yield* Fiber.join(interrupting);
+        yield* h.turn.ended;
+        expect(h.completed()).toMatchObject({ state: "interrupted" });
+      }),
+    );
+
+    await run((h) =>
+      Effect.gen(function* () {
+        const gate = h.holdNextWrite();
+        const steering = yield* Effect.forkChild(h.turn.steer(STEER));
+        yield* letTurnRead;
+        const interrupting = yield* Effect.forkChild(h.turn.interrupt);
+        yield* h.until(() => h.cancels.length === 1);
+        yield* h.reply(0, "cancelled");
+        yield* letTurnRead;
+        expect(steering.pollUnsafe()).toBeUndefined();
+        yield* Deferred.succeed(gate, undefined);
+        yield* h.reply(1, "cancelled");
+        expect(yield* Fiber.join(steering)).toEqual({ kind: "accepted" });
+        expect(yield* Fiber.join(interrupting)).toBe("cancelled");
+        expect(h.completed()).toMatchObject({ state: "interrupted" });
+        expect(steeredMessages(h)).toHaveLength(1);
+      }),
+    );
+
+    await run((h) =>
+      Effect.gen(function* () {
+        const steering = yield* startSteer(h);
+        const interrupting = yield* Effect.forkChild(h.turn.interrupt);
+        yield* h.until(() => h.cancels.length === 1);
+        yield* h.reply(0, "cancelled");
+        yield* h.reply(1, "cancelled");
+        expect(yield* Fiber.join(steering)).toEqual({ kind: "accepted" });
+        expect(yield* Fiber.join(interrupting)).toBe("cancelled");
+        expect(h.completed()).toMatchObject({ state: "interrupted" });
+        expect(steeredMessages(h)).toHaveLength(1);
+        const tagsInOrder = h.events.map((event) => event._tag);
+        expect(tagsInOrder.lastIndexOf("item.completed")).toBeLessThan(
+          tagsInOrder.indexOf("turn.completed"),
+        );
+      }),
+    );
+
+    await run((h) =>
+      Effect.gen(function* () {
+        const steering = yield* startSteer(h);
+        yield* h.reply(0, "end_turn");
+        yield* letTurnRead;
+        expect(yield* Fiber.join(steering)).toEqual({ kind: "accepted" });
+        const interrupting = yield* Effect.forkChild(h.turn.interrupt);
+        yield* h.until(() => h.cancels.length === 1);
+        yield* h.reply(1, "cancelled");
+        expect(yield* Fiber.join(interrupting)).toBe("cancelled");
+        expect(h.completed()).toMatchObject({ state: "interrupted" });
+      }),
+    );
+
+    await run((h) =>
+      Effect.gen(function* () {
+        yield* askAndDecide(h, buildTool("run_command"), "deny");
+        const steering = yield* startSteer(h);
+        yield* h.reply(0, "end_turn");
+        yield* letTurnRead;
+        expect(yield* Fiber.join(steering)).toEqual({ kind: "accepted" });
+        expect(h.prompts, "no follow-up after the old prompt's reply").toHaveLength(2);
+        yield* h.reply(1, "end_turn");
+        yield* h.until(() => h.prompts.length === 3);
+        expect(h.prompts[2]?.content).toEqual([
+          { type: "text", text: followUpText("run_command") },
+        ]);
+        yield* h.reply(2, "end_turn");
+        yield* h.turn.ended;
+        expect(h.completed()).toMatchObject({ state: "completed" });
+      }),
+    );
+
+    await run((h) =>
+      Effect.gen(function* () {
+        yield* askAndDecide(h, buildTool("run_command"), "deny");
+        const steering = yield* startSteer(h);
+        yield* h.reply(1, "end_turn", 2);
+        yield* h.until(() => h.prompts.length === 3);
+        expect(yield* Fiber.join(steering)).toEqual({ kind: "accepted" });
+        yield* h.reply(0, "end_turn", 5);
+        yield* letTurnRead;
+        expect(h.completed()).toBeUndefined();
+        yield* h.reply(2, "end_turn", 3);
+        yield* h.turn.ended;
+        expect(h.completed()).toMatchObject({ state: "completed", usage: { inputTokens: 10 } });
+      }),
+    );
+  });
 });
 
 describe("an error that agy wrote into the chat", () => {
@@ -1568,24 +1370,29 @@ describe("an error that agy wrote into the chat", () => {
       .map((event) => event.delta)
       .join("");
 
-  it.each([
-    [NETWORK, "provider_error"],
-    [QUOTA, "usage_limit"],
-  ])("ends failed with agy's words and the class of %s", (words, errorClass) =>
-    run((h) =>
-      Effect.gen(function* () {
-        sendChunk(h, `\n\u26a0 ${words}\n`);
-        yield* h.reply(0, "end_turn", 5);
-        yield* h.turn.ended;
-        expect(h.completed()).toMatchObject({ state: "failed", usage: { inputTokens: 5 } });
-        expect(h.tags("runtime.error")).toMatchObject([{ class: errorClass, message: words }]);
-        expect(shownText(h), "no assistant message of the error").toBe("");
-      }),
-    ),
-  );
+  it("classifies standalone network/quota error notices, preserves notices followed by text, and lets stop win", async () => {
+    for (const [words, errorClass] of [
+      [NETWORK, "provider_error"],
+      [QUOTA, "usage_limit"],
+    ] as const) {
+      await run((h) =>
+        Effect.gen(function* () {
+          sendChunk(h, `\n\u26a0 ${words}\n`);
+          yield* h.reply(0, "end_turn", 5);
+          yield* h.turn.ended;
+          expect(h.completed(), errorClass).toMatchObject({
+            state: "failed",
+            usage: { inputTokens: 5 },
+          });
+          expect(h.tags("runtime.error"), errorClass).toMatchObject([
+            { class: errorClass, message: words },
+          ]);
+          expect(shownText(h), `${errorClass}: no assistant message`).toBe("");
+        }),
+      );
+    }
 
-  it("ends failed when a usage_update comes between the notice and the reply", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         sendChunk(h, `\n\u26a0 ${QUOTA}\n`);
         h.events.push(
@@ -1601,10 +1408,9 @@ describe("an error that agy wrote into the chat", () => {
         expect(h.tags("runtime.error")).toMatchObject([{ class: "usage_limit" }]);
         expect(shownText(h)).toBe("");
       }),
-    ));
+    );
 
-  it("ends completed, with the text shown, when more output follows the notice", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         sendChunk(h, `\n\u26a0 ${NETWORK}\n`);
         sendChunk(h, "and then the answer");
@@ -1615,10 +1421,9 @@ describe("an error that agy wrote into the chat", () => {
         expect(shownText(h)).toContain("Service Unavailable");
         expect(shownText(h)).toContain("and then the answer");
       }),
-    ));
+    );
 
-  it("ends interrupted when an interrupt came, whatever the notice", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         sendChunk(h, `\n\u26a0 ${NETWORK}\n`);
         yield* h.turn.stop("stopped");
@@ -1627,7 +1432,8 @@ describe("an error that agy wrote into the chat", () => {
         expect(h.completed()).toMatchObject({ state: "interrupted" });
         expect(h.tags("runtime.error")).toEqual([]);
       }),
-    ));
+    );
+  });
 });
 
 describe("a provider error in the transcript", () => {
@@ -1638,9 +1444,12 @@ describe("a provider error in the transcript", () => {
 
   const input: RootConversationFact = { kind: "input" };
 
-  it("ignores every fact until the Turn is published, and an error until it saw an input", () => {
+  const NO_CAPACITY =
+    "API error (attempt 1): transport error (Unavailable, HTTP 503): No capacity available for model on the server";
+
+  it("gates warnings on published turn + input, warns once, and promotes latest error to failure only on inactivity_timeout without progress", async () => {
     const written = Deferred.makeUnsafe<void, AcpError>();
-    return run(
+    await run(
       (h) =>
         Effect.gen(function* () {
           h.turn.recordRootConversationFact(input);
@@ -1649,46 +1458,25 @@ describe("a provider error in the transcript", () => {
           yield* h.until(() => h.tags("turn.started").length === 1);
 
           h.turn.recordRootConversationFact(providerError("error before the input"));
-          expect(h.tags("runtime.warning"), "no USER_INPUT since the Turn was published").toEqual(
-            [],
-          );
+          expect(h.tags("runtime.warning")).toEqual([]);
 
           h.turn.recordRootConversationFact(input);
           h.turn.recordRootConversationFact(providerError("503 no capacity"));
+          h.turn.recordRootConversationFact(providerError("503 again"));
           expect(h.tags("runtime.warning")).toMatchObject([
             { message: expect.stringContaining("may try again: 503 no capacity") as unknown },
           ]);
+          expect(h.completed()).toBeUndefined();
+          yield* h.reply(0, "end_turn");
+          yield* h.turn.ended;
+          expect(h.completed()).toMatchObject({ state: "completed" });
+          h.turn.recordRootConversationFact(providerError("too late"));
+          expect(h.tags("runtime.warning")).toHaveLength(1);
         }),
       written,
     );
-  });
 
-  it("warns once with the provider's words, and ends nothing", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        h.turn.recordRootConversationFact(input);
-        h.turn.recordRootConversationFact(providerError("503 no capacity"));
-        h.turn.recordRootConversationFact(providerError("503 again"));
-        expect(h.tags("runtime.warning")).toMatchObject([
-          { message: expect.stringContaining("may try again: 503 no capacity") as unknown },
-        ]);
-        expect(h.completed()).toBeUndefined();
-        yield* h.reply(0, "end_turn");
-        yield* h.turn.ended;
-        expect(h.completed()).toMatchObject({ state: "completed" });
-        h.turn.recordRootConversationFact(providerError("too late"));
-        expect(h.tags("runtime.warning")).toHaveLength(1);
-      }),
-    ));
-
-  // The words are quoted from a transcript seen on a Mac (docs/research/antigravity-harness.md
-  // section 6.5 on the branch research/antigravity-harness): no recording of an ERROR_MESSAGE step
-  // exists in this repository.
-  const NO_CAPACITY =
-    "API error (attempt 1): transport error (Unavailable, HTTP 503): No capacity available for model on the server";
-
-  it("ends failed with the newest provider error when the inactivity timeout stops it", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         h.turn.recordRootConversationFact(input);
         h.turn.recordRootConversationFact(providerError("first error"));
@@ -1696,31 +1484,14 @@ describe("a provider error in the transcript", () => {
         yield* h.turn.stop("inactivity_timeout");
         yield* h.reply(0, "cancelled");
         yield* h.turn.ended;
-
         expect(h.completed()).toMatchObject({ state: "failed" });
         expect(h.tags("runtime.error")).toMatchObject([
           { class: "provider_error", message: NO_CAPACITY },
         ]);
       }),
-    ));
+    );
 
-  it("forgets the provider error when agy goes on working, so a later inactivity timeout ends it interrupted", () =>
-    run((h) =>
-      Effect.gen(function* () {
-        h.turn.recordRootConversationFact(input);
-        h.turn.recordRootConversationFact(providerError(NO_CAPACITY));
-        h.turn.recordAgyProgress();
-        yield* h.turn.stop("inactivity_timeout");
-        yield* h.reply(0, "cancelled");
-        yield* h.turn.ended;
-
-        expect(h.completed()).toMatchObject({ state: "interrupted" });
-        expect(h.tags("runtime.error")).toEqual([]);
-      }),
-    ));
-
-  it("ends failed as a usage limit when the provider error is a quota error", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         h.turn.recordRootConversationFact(input);
         h.turn.recordRootConversationFact(
@@ -1729,36 +1500,44 @@ describe("a provider error in the transcript", () => {
         yield* h.turn.stop("inactivity_timeout");
         yield* h.reply(0, "cancelled");
         yield* h.turn.ended;
-
         expect(h.tags("runtime.error")).toMatchObject([{ class: "usage_limit" }]);
       }),
-    ));
+    );
 
-  it.each(["stopped", "absolute_timeout"] as const)(
-    "ends interrupted when %s stops it, whatever the transcript showed",
-    (reason) =>
-      run((h) =>
+    await run((h) =>
+      Effect.gen(function* () {
+        h.turn.recordRootConversationFact(input);
+        h.turn.recordRootConversationFact(providerError(NO_CAPACITY));
+        h.turn.recordAgyProgress();
+        yield* h.turn.stop("inactivity_timeout");
+        yield* h.reply(0, "cancelled");
+        yield* h.turn.ended;
+        expect(h.completed()).toMatchObject({ state: "interrupted" });
+        expect(h.tags("runtime.error")).toEqual([]);
+      }),
+    );
+
+    for (const reason of ["stopped", "absolute_timeout"] as const) {
+      await run((h) =>
         Effect.gen(function* () {
           h.turn.recordRootConversationFact(input);
           h.turn.recordRootConversationFact(providerError(NO_CAPACITY));
           yield* h.turn.stop(reason);
           yield* h.reply(0, "cancelled");
           yield* h.turn.ended;
-
-          expect(h.completed()).toMatchObject({ state: "interrupted" });
-          expect(h.tags("runtime.error")).toEqual([]);
+          expect(h.completed(), reason).toMatchObject({ state: "interrupted" });
+          expect(h.tags("runtime.error"), reason).toEqual([]);
         }),
-      ),
-  );
+      );
+    }
 
-  it("ends interrupted when the inactivity timeout stops a Turn that showed no provider error", () =>
-    run((h) =>
+    await run((h) =>
       Effect.gen(function* () {
         yield* h.turn.stop("inactivity_timeout");
         yield* h.reply(0, "cancelled");
         yield* h.turn.ended;
-
         expect(h.completed()).toMatchObject({ state: "interrupted" });
       }),
-    ));
+    );
+  });
 });

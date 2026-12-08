@@ -173,6 +173,9 @@ const isolatedTests = findTestsThatReplaceModulesOrGlobals();
  */
 const HANG_LIMIT_MS = 60_000;
 
+/** Runtime anti-flake trap that rejects real-time waits in non-legacy test files. */
+const timerTrapSetup = "scripts/test-timer-trap.ts";
+
 /** Migrates the database every controller test copies, once per test run. */
 const templateDatabaseSetup = "apps/controller/src/db/template.global-setup.ts";
 
@@ -190,6 +193,7 @@ export default defineConfig({
           testTimeout: HANG_LIMIT_MS,
           hookTimeout: HANG_LIMIT_MS,
           isolate: false,
+          setupFiles: [timerTrapSetup],
           globalSetup: [templateDatabaseSetup],
           include: ["**/*.test.{ts,tsx}"],
           exclude: [...nodeExclude, ...isolatedTests],
@@ -201,6 +205,7 @@ export default defineConfig({
           environment: "node",
           testTimeout: HANG_LIMIT_MS,
           hookTimeout: HANG_LIMIT_MS,
+          setupFiles: [timerTrapSetup],
           globalSetup: [templateDatabaseSetup],
           include: isolatedTests,
           exclude: nodeExclude,
@@ -212,7 +217,7 @@ export default defineConfig({
           ...reactOnJsdom,
           testTimeout: HANG_LIMIT_MS,
           hookTimeout: HANG_LIMIT_MS,
-          setupFiles: ["packages/ui/src/test-setup.ts"],
+          setupFiles: [timerTrapSetup, "packages/ui/src/test-setup.ts"],
           include: [
             ...reactSources.map((folder) => `${folder}/**/*.test.{ts,tsx}`),
             ...bothEngineTests,
@@ -225,6 +230,7 @@ export default defineConfig({
           environment: "node",
           testTimeout: HANG_LIMIT_MS,
           hookTimeout: HANG_LIMIT_MS,
+          setupFiles: [timerTrapSetup],
           // A tested module must not import `electron`: under plain Node the
           // package's main export is the path to the Electron binary, so
           // `import { app } from "electron"` is undefined. Keep the logic

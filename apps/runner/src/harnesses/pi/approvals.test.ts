@@ -137,43 +137,43 @@ describe("the request kind of a held call", () => {
     ["mcp__jira__create", { summary: "ship it" }, "tool_approval"],
   ];
 
-  for (const [toolName, args, kind] of CARDS) {
-    it(`opens a ${kind} for ${toolName}`, async () => {
+  it("opens the matching approval request kind for every built-in and MCP tool", async () => {
+    for (const [toolName, args, kind] of CARDS) {
       const run = await parkOnTool(toolName, args);
-
-      expect((await awaitOpenedRequest(run)).request.kind).toBe(kind);
-    });
-  }
+      expect((await awaitOpenedRequest(run)).request.kind, toolName).toBe(kind);
+    }
+  });
 });
 
 describe("the paths on a parked file call", () => {
-  it("shows the path a read is about", async () => {
-    const run = await parkOnTool("read", { path: "src/main.ts" });
-
-    expect((await awaitOpenedRequest(run)).request.detail).toEqual({ paths: ["src/main.ts"] });
-  });
-
-  // pi converts the model's arguments before the call runs, so a path sent as
-  // the number 42 writes the file "42". The card must name that file.
-  it("shows the path pi validated, not the argument the model sent", async () => {
-    const run = await parkOnTool("write", { path: 42, content: "b" }, { path: "42", content: "b" });
-
-    expect((await awaitOpenedRequest(run)).request.detail).toEqual({ paths: ["42"] });
-  });
-
-  // The protocol refuses an empty path, and a frame it refuses is lost, which
-  // would leave pi holding the call with no card for the user to answer.
-  for (const [toolName, args] of [
-    ["ls", {}],
-    ["find", { pattern: "*.ts", path: "" }],
-    ["write", { content: "b" }],
-  ] as const) {
-    it(`shows no paths when a held ${toolName} call has no path`, async () => {
-      const run = await parkOnTool(toolName, args);
-
-      expect((await awaitOpenedRequest(run)).request.detail).toEqual({ paths: [] });
+  it("shows validated paths and omits missing or empty paths", async () => {
+    const readRun = await parkOnTool("read", { path: "src/main.ts" });
+    expect((await awaitOpenedRequest(readRun)).request.detail, "read").toEqual({
+      paths: ["src/main.ts"],
     });
-  }
+
+    // pi converts the model's arguments before the call runs, so a path sent as
+    // the number 42 writes the file "42". The card must name that file.
+    const writeRun = await parkOnTool(
+      "write",
+      { path: 42, content: "b" },
+      { path: "42", content: "b" },
+    );
+    expect((await awaitOpenedRequest(writeRun)).request.detail, "validated write").toEqual({
+      paths: ["42"],
+    });
+
+    // The protocol refuses an empty path, and a frame it refuses is lost, which
+    // would leave pi holding the call with no card for the user to answer.
+    for (const [toolName, args] of [
+      ["ls", {}],
+      ["find", { pattern: "*.ts", path: "" }],
+      ["write", { content: "b" }],
+    ] as const) {
+      const run = await parkOnTool(toolName, args);
+      expect((await awaitOpenedRequest(run)).request.detail, toolName).toEqual({ paths: [] });
+    }
+  });
 });
 
 describe("the request for a parked shell command", () => {

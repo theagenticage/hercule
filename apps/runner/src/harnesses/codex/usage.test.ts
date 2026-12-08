@@ -38,8 +38,8 @@ const PLUS = buildSnapshot({
 });
 
 describe("the readings of a snapshot", () => {
-  it("reads the five-hour and weekly windows of a Plus account, with their reset times", () => {
-    expect(buildUsageReadings(PLUS, TAKEN_AT)).toEqual([
+  it("reads five-hour, weekly, monthly, and sparse windows with epoch-second reset times", () => {
+    expect(buildUsageReadings(PLUS, TAKEN_AT), "five-hour and weekly").toEqual([
       {
         kind: "window",
         window: "five-hour",
@@ -57,26 +57,24 @@ describe("the readings of a snapshot", () => {
         takenAt: TAKEN_AT,
       },
     ]);
-  });
 
-  it("reads reset times as epoch seconds", () => {
-    const [reading] = buildUsageReadings(
+    const [epochReading] = buildUsageReadings(
       buildSnapshot({
         primary: { usedPercent: 1, windowDurationMins: 300, resetsAt: 1_700_000_000 },
       }),
       TAKEN_AT,
     );
-    expect(reading).toMatchObject({ resetsAt: "2023-11-14T22:13:20.000Z" });
-  });
+    expect(epochReading, "epoch seconds").toMatchObject({ resetsAt: "2023-11-14T22:13:20.000Z" });
 
-  it("reads the monthly window of an account whose primary window is a month", () => {
-    const readings = buildUsageReadings(
-      buildSnapshot({
-        primary: { usedPercent: 10, windowDurationMins: 43_200, resetsAt: null },
-      }),
-      TAKEN_AT,
-    );
-    expect(readings).toEqual([
+    expect(
+      buildUsageReadings(
+        buildSnapshot({
+          primary: { usedPercent: 10, windowDurationMins: 43_200, resetsAt: null },
+        }),
+        TAKEN_AT,
+      ),
+      "monthly window",
+    ).toEqual([
       {
         kind: "window",
         window: "monthly",
@@ -86,100 +84,101 @@ describe("the readings of a snapshot", () => {
         takenAt: TAKEN_AT,
       },
     ]);
-  });
 
-  it("gives readings only for the windows a sparse update carries", () => {
-    const readings = buildUsageReadings(
+    const sparse = buildUsageReadings(
       buildSnapshot({
         limitId: null,
         primary: { usedPercent: 55, windowDurationMins: 300, resetsAt: FIVE_HOUR_RESET },
       }),
       TAKEN_AT,
     );
-    expect(readings.map((reading) => reading.kind === "window" && reading.window)).toEqual([
-      "five-hour",
-    ]);
+    expect(
+      sparse.map((reading) => reading.kind === "window" && reading.window),
+      "sparse update",
+    ).toEqual(["five-hour"]);
   });
 
-  it("gives no reading for a snapshot that carries nothing", () => {
-    expect(buildUsageReadings(buildSnapshot(), TAKEN_AT)).toEqual([]);
-  });
+  it("drops empty, unreadable, or unknown-length windows, clamps percentages, and only marks full windows hit", () => {
+    expect(buildUsageReadings(buildSnapshot(), TAKEN_AT), "empty snapshot").toEqual([]);
 
-  it("gives no reading for a window with no used percentage, instead of reading it as 0", () => {
     const unreadable = { usedPercent: null, windowDurationMins: 300, resetsAt: null };
-    const readings = buildUsageReadings(
-      buildSnapshot({ primary: unreadable as unknown as RateLimitSnapshot["primary"] }),
-      TAKEN_AT,
-    );
-    expect(readings).toEqual([]);
-  });
+    expect(
+      buildUsageReadings(
+        buildSnapshot({ primary: unreadable as unknown as RateLimitSnapshot["primary"] }),
+        TAKEN_AT,
+      ),
+      "missing usedPercent",
+    ).toEqual([]);
 
-  it("drops a window of an unknown or missing length", () => {
-    const readings = buildUsageReadings(
-      buildSnapshot({
-        primary: { usedPercent: 20, windowDurationMins: 60, resetsAt: FIVE_HOUR_RESET },
-        secondary: { usedPercent: 30, windowDurationMins: null, resetsAt: WEEKLY_RESET },
-      }),
-      TAKEN_AT,
-    );
-    expect(readings).toEqual([]);
-  });
+    expect(
+      buildUsageReadings(
+        buildSnapshot({
+          primary: { usedPercent: 20, windowDurationMins: 60, resetsAt: FIVE_HOUR_RESET },
+          secondary: { usedPercent: 30, windowDurationMins: null, resetsAt: WEEKLY_RESET },
+        }),
+        TAKEN_AT,
+      ),
+      "unknown or missing length",
+    ).toEqual([]);
 
-  it("clamps the used percentage to 0-100 and marks a full window as hit", () => {
-    const readings = buildUsageReadings(
-      buildSnapshot({
-        primary: { usedPercent: 130, windowDurationMins: 300, resetsAt: FIVE_HOUR_RESET },
-        secondary: { usedPercent: 99.5, windowDurationMins: 10_080, resetsAt: WEEKLY_RESET },
-      }),
-      TAKEN_AT,
-    );
-    expect(readings).toMatchObject([
+    expect(
+      buildUsageReadings(
+        buildSnapshot({
+          primary: { usedPercent: 130, windowDurationMins: 300, resetsAt: FIVE_HOUR_RESET },
+          secondary: { usedPercent: 99.5, windowDurationMins: 10_080, resetsAt: WEEKLY_RESET },
+        }),
+        TAKEN_AT,
+      ),
+      "clamping and hit",
+    ).toMatchObject([
       { window: "five-hour", usedPercent: 100, hit: true },
       { window: "weekly", usedPercent: 99.5, hit: false },
     ]);
-  });
 
-  it("does not take a window as hit from the snapshot's reached type alone", () => {
-    const readings = buildUsageReadings(
-      buildSnapshot({
-        primary: { usedPercent: 80, windowDurationMins: 300, resetsAt: FIVE_HOUR_RESET },
-        rateLimitReachedType: "rate_limit_reached",
-      }),
-      TAKEN_AT,
-    );
-    expect(readings).toMatchObject([{ window: "five-hour", hit: false }]);
-  });
-
-  it("reads the credit balance of an account with limited credits", () => {
-    const readings = buildUsageReadings(
-      buildSnapshot({ credits: { hasCredits: true, unlimited: false, balance: "12.5" } }),
-      TAKEN_AT,
-    );
-    expect(readings).toEqual([{ kind: "credit", remaining: 12.5, limit: null, takenAt: TAKEN_AT }]);
-  });
-
-  it.each([
-    ["with credits", true],
-    ["without credits", false],
-  ])(
-    "reads a zero balance as a reading for an account %s, so a stored balance does not outlive it",
-    (_name, hasCredits) => {
-      const readings = buildUsageReadings(
-        buildSnapshot({ credits: { hasCredits, unlimited: false, balance: "0" } }),
+    expect(
+      buildUsageReadings(
+        buildSnapshot({
+          primary: { usedPercent: 80, windowDurationMins: 300, resetsAt: FIVE_HOUR_RESET },
+          rateLimitReachedType: "rate_limit_reached",
+        }),
         TAKEN_AT,
-      );
-      expect(readings).toEqual([{ kind: "credit", remaining: 0, limit: null, takenAt: TAKEN_AT }]);
-    },
-  );
+      ),
+      "reached type alone does not mark hit",
+    ).toMatchObject([{ window: "five-hour", hit: false }]);
+  });
 
-  it.each([
-    ["unlimited credits", { hasCredits: true, unlimited: true, balance: "100" }],
-    ["a negative balance", { hasCredits: true, unlimited: false, balance: "-1" }],
-    ["no balance", { hasCredits: true, unlimited: false, balance: null }],
-    ["a balance that is not a number", { hasCredits: true, unlimited: false, balance: "n/a" }],
-    ["an empty balance", { hasCredits: true, unlimited: false, balance: "" }],
-  ])("gives no credit reading for %s", (_name, credits) => {
-    expect(buildUsageReadings(buildSnapshot({ credits }), TAKEN_AT)).toEqual([]);
+  it("reads finite non-negative limited credit balances (including zero) and ignores invalid or unlimited credits", () => {
+    expect(
+      buildUsageReadings(
+        buildSnapshot({ credits: { hasCredits: true, unlimited: false, balance: "12.5" } }),
+        TAKEN_AT,
+      ),
+      "positive balance",
+    ).toEqual([{ kind: "credit", remaining: 12.5, limit: null, takenAt: TAKEN_AT }]);
+
+    for (const [label, hasCredits] of [
+      ["with credits", true],
+      ["without credits", false],
+    ] as const) {
+      expect(
+        buildUsageReadings(
+          buildSnapshot({ credits: { hasCredits, unlimited: false, balance: "0" } }),
+          TAKEN_AT,
+        ),
+        `zero balance ${label}`,
+      ).toEqual([{ kind: "credit", remaining: 0, limit: null, takenAt: TAKEN_AT }]);
+    }
+
+    const ignored: ReadonlyArray<readonly [string, RateLimitSnapshot["credits"]]> = [
+      ["unlimited credits", { hasCredits: true, unlimited: true, balance: "100" }],
+      ["a negative balance", { hasCredits: true, unlimited: false, balance: "-1" }],
+      ["no balance", { hasCredits: true, unlimited: false, balance: null }],
+      ["a balance that is not a number", { hasCredits: true, unlimited: false, balance: "n/a" }],
+      ["an empty balance", { hasCredits: true, unlimited: false, balance: "" }],
+    ];
+    for (const [label, credits] of ignored) {
+      expect(buildUsageReadings(buildSnapshot({ credits }), TAKEN_AT), label).toEqual([]);
+    }
   });
 });
 
@@ -219,35 +218,38 @@ describe("which snapshot is the account's Codex limit", () => {
     ...overrides,
   });
 
-  it("prefers the codex entry of the multi-limit view", () => {
+  it("selects the codex or unnamed snapshot from multi-limit and single views, ignoring other limits", () => {
     const named = buildSnapshot({
       primary: { usedPercent: 1, windowDurationMins: 300, resetsAt: null },
     });
-    const response = buildResponse({
-      rateLimits: OTHER,
-      rateLimitsByLimitId: { codex: named, codex_other: OTHER },
-    });
-    expect(pickCodexSnapshot(response)).toBe(named);
-  });
+    expect(
+      pickCodexSnapshot(
+        buildResponse({
+          rateLimits: OTHER,
+          rateLimitsByLimitId: { codex: named, codex_other: OTHER },
+        }),
+      ),
+      "prefers codex entry in multi-limit view",
+    ).toBe(named);
 
-  it("falls back to the single view when it is the codex limit or names no limit", () => {
-    expect(pickCodexSnapshot(buildResponse({}))).toBe(PLUS);
+    expect(pickCodexSnapshot(buildResponse({})), "single view codex").toBe(PLUS);
     const unnamed = buildSnapshot({ limitId: null });
-    expect(pickCodexSnapshot(buildResponse({ rateLimits: unnamed }))).toBe(unnamed);
-  });
+    expect(pickCodexSnapshot(buildResponse({ rateLimits: unnamed })), "single view unnamed").toBe(
+      unnamed,
+    );
 
-  it("gives nothing when the single view is another limit and there is no codex entry", () => {
-    const response = buildResponse({
-      rateLimits: OTHER,
-      rateLimitsByLimitId: { codex_other: OTHER },
-    });
-    expect(pickCodexSnapshot(response)).toBeUndefined();
-  });
+    expect(
+      pickCodexSnapshot(
+        buildResponse({
+          rateLimits: OTHER,
+          rateLimitsByLimitId: { codex_other: OTHER },
+        }),
+      ),
+      "other limit only",
+    ).toBeUndefined();
 
-  it("takes an update for the codex limit or for no named limit, and nothing else", () => {
-    expect(pickUpdatedSnapshot({ rateLimits: PLUS })).toBe(PLUS);
-    const unnamed = buildSnapshot({ limitId: null });
-    expect(pickUpdatedSnapshot({ rateLimits: unnamed })).toBe(unnamed);
-    expect(pickUpdatedSnapshot({ rateLimits: OTHER })).toBeUndefined();
+    expect(pickUpdatedSnapshot({ rateLimits: PLUS }), "updated codex").toBe(PLUS);
+    expect(pickUpdatedSnapshot({ rateLimits: unnamed }), "updated unnamed").toBe(unnamed);
+    expect(pickUpdatedSnapshot({ rateLimits: OTHER }), "updated other").toBeUndefined();
   });
 });

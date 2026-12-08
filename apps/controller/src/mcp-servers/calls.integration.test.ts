@@ -181,76 +181,45 @@ const countRefreshes = (provider: Rig["provider"]) =>
 const sleep = (millis: number) => new Promise((resolve) => setTimeout(resolve, millis));
 
 describe("a refused call", () => {
-  it.each(["checking", "needs-sign-in", "unreachable", "error"] as const)(
-    "is refused with the status %s as the reason, without contacting the server",
-    async (status) => {
-      await withReadyServer(async ({ controller, fake, call }) => {
+  it("refuses non-ready statuses, needs-reauth Connection, switched-off server, unknown tool/server, and authorize failure without contacting upstream", async () => {
+    await withReadyServer(async ({ controller, serverId, fake, call }) => {
+      const before = fake.requests.length;
+
+      for (const status of ["checking", "needs-sign-in", "unreachable", "error"] as const) {
         await runSql(controller, controller.harness.sql`UPDATE mcp_servers SET status = ${status}`);
-        const before = fake.requests.length;
+        expect(await call(), status).toMatchObject({
+          _tag: "Failure",
+          failure: { reason: status },
+        });
+      }
+      await runSql(controller, controller.harness.sql`UPDATE mcp_servers SET status = 'ready'`);
 
-        const result = await call();
-
-        expect(result).toMatchObject({ _tag: "Failure", failure: { reason: status } });
-        expect(fake.requests).toHaveLength(before);
-      });
-    },
-  );
-
-  it("is refused as needs-sign-in when the server's Connection needs signing in, without contacting the server", async () => {
-    await withReadyServer(async ({ controller, fake, call }) => {
       await runSql(
         controller,
         controller.harness.sql`UPDATE connections SET status = 'needs-reauth'`,
       );
-      const before = fake.requests.length;
-
-      const result = await call();
-
-      expect(result).toMatchObject({ _tag: "Failure", failure: { reason: "needs-sign-in" } });
-      expect(fake.requests).toHaveLength(before);
-    });
-  });
-
-  it("is refused as switched off for a server that is switched off", async () => {
-    await withReadyServer(async ({ controller, serverId, fake, call }) => {
-      expect((await requestUpdate(controller, serverId, { enabled: false })).status).toBe(200);
-      const before = fake.requests.length;
-
-      const result = await call();
-
-      expect(result).toMatchObject({ _tag: "Failure", failure: { reason: "switched-off" } });
-      expect(fake.requests).toHaveLength(before);
-    });
-  });
-
-  it("is refused for a tool the server does not list, and for a server that does not exist", async () => {
-    await withReadyServer(async ({ fake, call }) => {
-      const before = fake.requests.length;
+      expect(await call()).toMatchObject({ _tag: "Failure", failure: { reason: "needs-sign-in" } });
+      await runSql(controller, controller.harness.sql`UPDATE connections SET status = 'connected'`);
 
       const unknownTool = await call({ tool: "nope" });
       const unknownServer = await call({ serverId: "0199e0e7-0000-7000-8000-0000000000aa" });
-
       expect(unknownTool).toMatchObject({ _tag: "Failure", failure: { reason: "error" } });
       expect(JSON.stringify(unknownTool)).toContain("no longer offers this tool");
       expect(unknownServer).toMatchObject({ _tag: "Failure", failure: { reason: "error" } });
-      expect(fake.requests).toHaveLength(before);
-    });
-  });
 
-  it("is refused with the refusal of `authorize` before the upstream session is even opened", async () => {
-    await withReadyServer(async ({ fake, call }) => {
-      const before = fake.requests.length;
-
-      const result = await call({
+      const authRefused = await call({
         authorize: Effect.fail(
           new McpCallRefused({ reason: "not-in-list", message: "not in the list" }),
         ),
       });
-
-      expect(result).toMatchObject({
+      expect(authRefused).toMatchObject({
         _tag: "Failure",
         failure: { reason: "not-in-list", message: "not in the list" },
       });
+
+      expect((await requestUpdate(controller, serverId, { enabled: false })).status).toBe(200);
+      expect(await call()).toMatchObject({ _tag: "Failure", failure: { reason: "switched-off" } });
+
       expect(fake.requests).toHaveLength(before);
     });
   });
@@ -301,22 +270,22 @@ describe("a refused call", () => {
     );
   });
 
-  it.each([
-    [
-      "the server is switched off",
-      "switched-off",
-      ({ controller, serverId }: ReadyRig) =>
-        requestUpdate(controller, serverId, { enabled: false }),
-    ],
-    [
-      "the tool is no longer listed",
-      "error",
-      ({ controller }: ReadyRig) =>
-        runSql(controller, controller.harness.sql`UPDATE mcp_servers SET tools = '[]'`),
-    ],
-  ])(
-    "is refused, and the tool is not sent, when %s while the upstream session opens",
-    async (_name, reason, change) => {
+  it("is refused, and the tool is not sent, when the server is switched off or the tool is unlisted while opening", async () => {
+    const cases: ReadonlyArray<readonly [string, string, (rig: ReadyRig) => Promise<unknown>]> = [
+      [
+        "the server is switched off",
+        "switched-off",
+        ({ controller, serverId }: ReadyRig) =>
+          requestUpdate(controller, serverId, { enabled: false }),
+      ],
+      [
+        "the tool is no longer listed",
+        "error",
+        ({ controller }: ReadyRig) =>
+          runSql(controller, controller.harness.sql`UPDATE mcp_servers SET tools = '[]'`),
+      ],
+    ];
+    for (const [name, reason, change] of cases) {
       await withReadyServer(
         async (rig) => {
           const release = rig.fake.hold("initialize");
@@ -329,158 +298,132 @@ describe("a refused call", () => {
           release();
 
           const result = await pending;
-
-          expect(result).toMatchObject({ _tag: "Failure", failure: { reason } });
-          expect(requestsOf(rig.fake, "tools/call")).toHaveLength(0);
+          expect(result, name).toMatchObject({ _tag: "Failure", failure: { reason } });
+          expect(requestsOf(rig.fake, "tools/call"), name).toHaveLength(0);
         },
         { legacy: true },
       );
-    },
-  );
+    }
+  });
 });
 
 describe("a call", () => {
-  it("sends the tool's original name and arguments, with the Connection's credential, and returns the answer", async () => {
-    await withReadyServer(async ({ fake, call }) => {
-      const result = await call({ arguments: { text: "hello" } });
+  it("sends tool name, arguments, and credential, returns per-call errors without changing status, and enforces the 4 MiB cap", async () => {
+    await withReadyServer(async (rig) => {
+      const { controller, fake, call } = rig;
 
-      expect(result).toMatchObject({ _tag: "Success" });
-      if (result._tag !== "Success") return;
-      expect(textOf(result.success)).toBe(JSON.stringify({ text: "hello" }));
-      expect(result.success.isError).toBeUndefined();
-      const sent = requestsOf(fake, "tools/call");
-      expect(sent).toHaveLength(1);
-      expect(sent[0]).toMatchObject({ tool: "echo", authorization: "Bearer t0ken", status: 200 });
-    });
-  });
-
-  it("returns a tool's own error as it came, and changes no status", async () => {
-    await withReadyServer(async ({ controller, call }) => {
-      const result = await call({ tool: "fail" });
-
-      expect(result).toMatchObject({
-        _tag: "Success",
-        success: { isError: true },
+      const ok = await call({ arguments: { text: "hello" } });
+      expect(ok).toMatchObject({ _tag: "Success" });
+      if (ok._tag === "Success") {
+        expect(textOf(ok.success)).toBe(JSON.stringify({ text: "hello" }));
+        expect(ok.success.isError).toBeUndefined();
+      }
+      expect(requestsOf(fake, "tools/call")[0]).toMatchObject({
+        tool: "echo",
+        authorization: "Bearer t0ken",
+        status: 200,
       });
-      if (result._tag !== "Success") return;
-      expect(textOf(result.success)).toBe("the tool failed on its own");
-      expect((await readRow(controller)).status).toBe("ready");
-      expect(await countNotifications(controller)).toBe(0);
-    });
-  });
 
-  it("returns a JSON-RPC error of the tool as an answer with isError, and changes no status", async () => {
-    await withReadyServer(async ({ controller, call }) => {
-      const result = await call({ tool: "bad" });
+      const toolErr = await call({ tool: "fail" });
+      expect(toolErr).toMatchObject({ _tag: "Success", success: { isError: true } });
+      if (toolErr._tag === "Success") {
+        expect(textOf(toolErr.success)).toBe("the tool failed on its own");
+      }
 
-      expect(result).toMatchObject({ _tag: "Success", success: { isError: true } });
-      expect((await readRow(controller)).status).toBe("ready");
-      expect(await countNotifications(controller)).toBe(0);
-    });
-  });
+      const rpcErr = await call({ tool: "bad" });
+      expect(rpcErr).toMatchObject({ _tag: "Success", success: { isError: true } });
 
-  it("returns a 403 as an answer with a fixed text, and changes no status", async () => {
-    await withReadyServer(async ({ controller, fake, call }) => {
-      fake.intercept = ({ method }) =>
-        method === "tools/call" ? new Response("the server's words", { status: 403 }) : undefined;
+      const big = await call({ tool: "big" });
+      expect(big).toMatchObject({ _tag: "Failure", failure: { reason: "error" } });
+      if (big._tag === "Failure") {
+        expect(big.failure.message).toContain("the answer was larger than 4 MiB");
+      }
 
-      const result = await call();
-
-      expect(result).toMatchObject({ _tag: "Success", success: { isError: true } });
-      if (result._tag !== "Success") return;
-      expect(textOf(result.success)).toBe("the server refused this call (HTTP 403)");
-      expect((await readRow(controller)).status).toBe("ready");
-      expect(await countNotifications(controller)).toBe(0);
-    });
-  });
-
-  it.each<
-    readonly [
-      string,
-      (rig: ReadyRig) => Partial<McpToolCall> | Promise<Partial<McpToolCall>>,
-      string,
-    ]
-  >([
-    [
-      "an answer that asks for more input",
-      ({ fake }: ReadyRig) => {
-        fake.intercept = ({ method, id }) =>
-          method === "tools/call"
-            ? Response.json({
-                jsonrpc: "2.0",
-                id,
-                result: { resultType: "input_required", inputRequests: {} },
-              })
-            : undefined;
-        return {};
-      },
-      "this call needs something Hercule does not support",
-    ],
-    [
-      "an argument that does not fit the header its tool declares",
-      async ({ controller }: ReadyRig) => {
-        await runSql(
-          controller,
-          controller.harness.sql`UPDATE mcp_servers SET tools = ${JSON.stringify([
-            {
-              name: "echo",
-              description: "",
-              inputSchema: {
-                type: "object",
-                properties: { region: { type: "string", "x-mcp-header": "Region" } },
-              },
-            },
-          ])}`,
-        );
-        return { arguments: { region: 5 } };
-      },
-      "did not fit what the tool declares",
-    ],
-    [
-      "a result that does not decode",
-      ({ fake }: ReadyRig) => {
-        fake.intercept = ({ method, id }) =>
-          method === "tools/call"
-            ? Response.json({ jsonrpc: "2.0", id, result: { content: "not a list" } })
-            : undefined;
-        return {};
-      },
-      "did not fit what the tool declares",
-    ],
-    ...[400, 413, 422].map(
-      (status) =>
+      const errorCases: ReadonlyArray<
+        readonly [string, () => Partial<McpToolCall> | Promise<Partial<McpToolCall>>, string]
+      > = [
         [
-          `HTTP ${String(status)} to the tool's request`,
-          ({ fake }: ReadyRig) => {
+          "HTTP 403",
+          () => {
             fake.intercept = ({ method }) =>
-              method === "tools/call" ? new Response(null, { status }) : undefined;
+              method === "tools/call"
+                ? new Response("the server's words", { status: 403 })
+                : undefined;
             return {};
           },
-          `the server refused this call (HTTP ${String(status)})`,
-        ] as const,
-    ),
-  ])("returns %s as this call's answer, and changes no status", async (_name, prepare, text) => {
-    await withReadyServer(async (rig) => {
-      const overrides = await prepare(rig);
+          "the server refused this call (HTTP 403)",
+        ],
+        [
+          "input_required",
+          () => {
+            fake.intercept = ({ method, id }) =>
+              method === "tools/call"
+                ? Response.json({
+                    jsonrpc: "2.0",
+                    id,
+                    result: { resultType: "input_required", inputRequests: {} },
+                  })
+                : undefined;
+            return {};
+          },
+          "this call needs something Hercule does not support",
+        ],
+        [
+          "undecodable result",
+          () => {
+            fake.intercept = ({ method, id }) =>
+              method === "tools/call"
+                ? Response.json({ jsonrpc: "2.0", id, result: { content: "not a list" } })
+                : undefined;
+            return {};
+          },
+          "did not fit what the tool declares",
+        ],
+        ...[400, 413, 422].map(
+          (status) =>
+            [
+              `HTTP ${String(status)}`,
+              () => {
+                fake.intercept = ({ method }) =>
+                  method === "tools/call" ? new Response(null, { status }) : undefined;
+                return {};
+              },
+              `the server refused this call (HTTP ${String(status)})`,
+            ] as const,
+        ),
+        [
+          "bad header argument",
+          async () => {
+            fake.intercept = () => undefined;
+            await runSql(
+              controller,
+              controller.harness.sql`UPDATE mcp_servers SET tools = ${JSON.stringify([
+                {
+                  name: "echo",
+                  description: "",
+                  inputSchema: {
+                    type: "object",
+                    properties: { region: { type: "string", "x-mcp-header": "Region" } },
+                  },
+                },
+              ])}`,
+            );
+            return { arguments: { region: 5 } };
+          },
+          "did not fit what the tool declares",
+        ],
+      ];
 
-      const result = await rig.call(overrides);
-
-      expect(result).toMatchObject({ _tag: "Success", success: { isError: true } });
-      if (result._tag !== "Success") return;
-      expect(textOf(result.success)).toContain(text);
-      expect((await readRow(rig.controller)).status).toBe("ready");
-      expect(await countNotifications(rig.controller)).toBe(0);
-    });
-  });
-
-  it("refuses an answer over the size cap as an error, and changes no status", async () => {
-    await withReadyServer(async ({ controller, call }) => {
-      const result = await call({ tool: "big" });
-
-      expect(result).toMatchObject({ _tag: "Failure", failure: { reason: "error" } });
-      if (result._tag !== "Failure") return;
-      expect(result.failure.message).toContain("the answer was larger than 4 MiB");
-      expect((await readRow(controller)).status).toBe("ready");
+      for (const [label, prepare, text] of errorCases) {
+        const overrides = await prepare();
+        const result = await call(overrides);
+        expect(result, label).toMatchObject({ _tag: "Success", success: { isError: true } });
+        if (result._tag === "Success") {
+          expect(textOf(result.success), label).toContain(text);
+        }
+        expect((await readRow(controller)).status, label).toBe("ready");
+        expect(await countNotifications(controller), label).toBe(0);
+      }
     });
   });
 
@@ -494,38 +437,38 @@ describe("a call", () => {
     });
   });
 
-  it.each([
-    ["no answer (HTTP 503)", 503, "unreachable", "The server answered with HTTP status 503"],
-    [
-      "an HTTP status that is no MCP answer (410)",
-      410,
-      "error",
-      "The server answered with HTTP status 410",
-    ],
-  ] as const)(
-    "writes the status of the server when it gives %s",
-    async (_name, httpStatus, status, detail) => {
+  it("writes the status of the server on HTTP 503 (unreachable) and HTTP 410 (error)", async () => {
+    for (const [name, httpStatus, status, detail] of [
+      ["no answer (HTTP 503)", 503, "unreachable", "The server answered with HTTP status 503"],
+      [
+        "an HTTP status that is no MCP answer (410)",
+        410,
+        "error",
+        "The server answered with HTTP status 410",
+      ],
+    ] as const) {
       await withReadyServer(async ({ controller, fake, call }) => {
         fake.intercept = ({ method }) =>
           method === "tools/call" ? new Response(null, { status: httpStatus }) : undefined;
 
         const result = await call();
 
-        expect(result).toMatchObject({ _tag: "Failure", failure: { reason: status } });
-        // The tool's request went out, so an unreachable server may have run it.
+        expect(result, name).toMatchObject({ _tag: "Failure", failure: { reason: status } });
         if (status === "unreachable") {
-          expect(failureMessage(result)).toContain("the call may have run. Ask the user before");
+          expect(failureMessage(result), name).toContain(
+            "the call may have run. Ask the user before",
+          );
         }
         const row = await eventually(
           () => readRow(controller),
           (found) => found.status === status,
         );
-        expect(row.status_detail).toBe(detail);
-        if (status === "unreachable") expect(row.failed_checks).toBe(1);
-        expect(await countNotifications(controller)).toBe(1);
+        expect(row.status_detail, name).toBe(detail);
+        if (status === "unreachable") expect(row.failed_checks, name).toBe(1);
+        expect(await countNotifications(controller), name).toBe(1);
       });
-    },
-  );
+    }
+  });
 
   it("writes unreachable, and refuses the call as unreachable, when the connection to the server fails", async () => {
     await withReadyServer(async ({ controller, fake, call }) => {
@@ -824,31 +767,33 @@ describe("upstream MCP sessions", () => {
     );
   });
 
-  it.each([
-    ["the server's revision moved", "UPDATE mcp_servers SET revision = revision + 1"],
-    [
-      "its Connection's credentials were replaced",
-      "UPDATE connections SET credentials_generation = credentials_generation + 1",
-    ],
-  ])("opens a new one, and ends the old one, when %s", async (_name, statement) => {
-    await withReadyServer(
-      async ({ controller, fake, call }) => {
-        await call();
-        const first = requestsOf(fake, "tools/call")[0]?.sessionId;
-        const opened = requestsOf(fake, "initialize").length;
+  it("opens a new upstream session and ends the old one when the server revision or credentials generation moves", async () => {
+    for (const [name, statement] of [
+      ["the server's revision moved", "UPDATE mcp_servers SET revision = revision + 1"],
+      [
+        "its Connection's credentials were replaced",
+        "UPDATE connections SET credentials_generation = credentials_generation + 1",
+      ],
+    ] as const) {
+      await withReadyServer(
+        async ({ controller, fake, call }) => {
+          await call();
+          const first = requestsOf(fake, "tools/call")[0]?.sessionId;
+          const opened = requestsOf(fake, "initialize").length;
 
-        await runSql(controller, controller.harness.sql.unsafe(statement));
-        await call();
+          await runSql(controller, controller.harness.sql.unsafe(statement));
+          await call();
 
-        expect(requestsOf(fake, "initialize")).toHaveLength(opened + 1);
-        expect(requestsOf(fake, "tools/call")[1]?.sessionId).not.toBe(first);
-        await eventually(
-          () => Promise.resolve(fake.requests.filter((request) => request.method === "?")),
-          (deletes) => deletes.some((request) => request.sessionId === first),
-        );
-      },
-      { legacy: true },
-    );
+          expect(requestsOf(fake, "initialize"), name).toHaveLength(opened + 1);
+          expect(requestsOf(fake, "tools/call")[1]?.sessionId, name).not.toBe(first);
+          await eventually(
+            () => Promise.resolve(fake.requests.filter((request) => request.method === "?")),
+            (deletes) => deletes.some((request) => request.sessionId === first),
+          );
+        },
+        { legacy: true },
+      );
+    }
   });
 
   it("ends every upstream session of a token, and only its own", async () => {
@@ -1337,9 +1282,8 @@ describe("a reply to a request of the server", () => {
     );
   });
 
-  it.each([[false], [true]])(
-    "sends the stored token and starts no refresh when the token went stale while the tool ran (controller frozen: %s)",
-    async (freezes) => {
+  it("sends the stored token and starts no refresh when the token went stale while the tool ran (serving and frozen)", async () => {
+    for (const freezes of [false, true]) {
       await withReadyServer(
         async ({ controller, connectionId, fake, provider, callAdmitted }) => {
           const { promotion } = controller.harness;
@@ -1358,7 +1302,6 @@ describe("a reply to a request of the server", () => {
             () => Promise.resolve(requestsOf(fake, "tools/call").length),
             (count) => count === 1,
           );
-          // The token went stale while the tool ran, and a freeze may wait for the call.
           await storeOauthTokens(
             controller,
             connectionId,
@@ -1384,21 +1327,20 @@ describe("a reply to a request of the server", () => {
             requestsOf(fake, "?")
               .slice(repliesBefore)
               .map((request) => request.authorization),
+            `frozen=${String(freezes)}`,
           ).toEqual(["Bearer stale-token"]);
-          expect(provider.tokenRequests).toHaveLength(0);
+          expect(provider.tokenRequests, `frozen=${String(freezes)}`).toHaveLength(0);
         },
         { oauth: true, legacy: true },
       );
-    },
-  );
+    }
+  });
 
-  it.each([[401], [404]])(
-    "that the server refuses with HTTP %i never sends the tool again, refreshes nothing and changes no status",
-    async (status) => {
+  it("refused with HTTP 401 or 404 never sends the tool again, refreshes nothing, and changes no status", async () => {
+    for (const status of [401, 404]) {
       await withReadyServer(
         async ({ controller, fake, provider, call }) => {
           provider.answers.token = refreshedToken;
-          // A reply has no JSON-RPC method, which the fake records as `?`.
           fake.intercept = ({ method }) =>
             method === "tools/call"
               ? askServerRequest()
@@ -1408,17 +1350,20 @@ describe("a reply to a request of the server", () => {
 
           const result = await call();
 
-          expect(result).toMatchObject({ _tag: "Failure", failure: { reason: "error" } });
+          expect(result, String(status)).toMatchObject({
+            _tag: "Failure",
+            failure: { reason: "error" },
+          });
           if (result._tag !== "Failure") return;
-          expect(result.failure.message).toContain("may have run");
-          expect(requestsOf(fake, "tools/call")).toHaveLength(1);
-          expect(countRefreshes(provider)).toBe(0);
-          expect((await readRow(controller)).status).toBe("ready");
+          expect(result.failure.message, String(status)).toContain("may have run");
+          expect(requestsOf(fake, "tools/call"), String(status)).toHaveLength(1);
+          expect(countRefreshes(provider), String(status)).toBe(0);
+          expect((await readRow(controller)).status, String(status)).toBe("ready");
         },
         { oauth: true, legacy: true },
       );
-    },
-  );
+    }
+  });
 });
 
 describe("what each request carries and what comes back", () => {
@@ -1507,7 +1452,7 @@ describe("what each request carries and what comes back", () => {
     );
   });
 
-  it("removes the credentials of the request from a key of the result", async () => {
+  it("removes the request's credentials from result keys, JSON-RPC errors, and ordinary results", async () => {
     await withReadyServer(
       async ({ fake, call }) => {
         fake.intercept = ({ method, id, authorization }) =>
@@ -1524,61 +1469,48 @@ describe("what each request carries and what comes back", () => {
                 { status: 200, headers: { "content-type": "application/json" } },
               )
             : undefined;
-
-        const result = await call();
-
-        expect(result).toMatchObject({
+        expect(await call()).toMatchObject({
           _tag: "Success",
           success: { structuredContent: { "Bearer [removed]": 1 } },
         });
+
+        for (const [label, buildAnswer] of [
+          [
+            "a JSON-RPC error",
+            (echo: string) =>
+              new Response(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: null,
+                  error: { code: -32602, message: `bad arguments, request carried ${echo}` },
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              ),
+          ],
+          [
+            "an ordinary result",
+            (echo: string, id: unknown) =>
+              new Response(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id,
+                  result: { content: [{ type: "text", text: `you sent ${echo}` }] },
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              ),
+          ],
+        ] as const) {
+          fake.intercept = ({ method, id, authorization }) =>
+            method === "tools/call" ? buildAnswer(authorization ?? "", id) : undefined;
+          const result = await call();
+          const text = result._tag === "Success" ? textOf(result.success) : result.failure.message;
+          expect(text, label).not.toContain("stored-token");
+          expect(text, label).toContain("[removed]");
+        }
       },
       { oauth: true },
     );
   });
-
-  it.each([
-    [
-      "a JSON-RPC error",
-      (echo: string) =>
-        new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: null,
-            error: { code: -32602, message: `bad arguments, request carried ${echo}` },
-          }),
-          { status: 200, headers: { "content-type": "application/json" } },
-        ),
-    ],
-    [
-      "an ordinary result",
-      (echo: string, id: unknown) =>
-        new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id,
-            result: { content: [{ type: "text", text: `you sent ${echo}` }] },
-          }),
-          { status: 200, headers: { "content-type": "application/json" } },
-        ),
-    ],
-  ])(
-    "removes the credentials of the request from %s the server sends back",
-    async (_name, buildAnswer) => {
-      await withReadyServer(
-        async ({ fake, call }) => {
-          fake.intercept = ({ method, id, authorization }) =>
-            method === "tools/call" ? buildAnswer(authorization ?? "", id) : undefined;
-
-          const result = await call();
-
-          const text = result._tag === "Success" ? textOf(result.success) : result.failure.message;
-          expect(text).not.toContain("stored-token");
-          expect(text).toContain("[removed]");
-        },
-        { oauth: true },
-      );
-    },
-  );
 });
 
 describe("what is removed from an answer", () => {
@@ -1716,33 +1648,35 @@ describe("closing upstream MCP sessions", () => {
   const endedSessions = (fake: FakeUpstream) =>
     fake.requests.filter((request) => request.method === "?").map((request) => request.sessionId);
 
-  it.each([
-    [
-      "switched off",
-      ({ controller, serverId }: ReadyRig) =>
-        requestUpdate(controller, serverId, { enabled: false }),
-    ],
-    [
-      "deleted",
-      ({ controller, serverId }: ReadyRig) =>
-        del(controller.base, `/api/v1/mcp-servers/${serverId}`, controller.token),
-    ],
-  ])("closes the sessions of a server that is %s", async (_name, change) => {
-    await withReadyServer(
-      async (rig) => {
-        await rig.call();
-        const session = requestsOf(rig.fake, "tools/call")[0]?.sessionId;
-        expect(session).not.toBeNull();
+  it("closes the sessions of a server that is switched off or deleted", async () => {
+    for (const [name, change] of [
+      [
+        "switched off",
+        ({ controller, serverId }: ReadyRig) =>
+          requestUpdate(controller, serverId, { enabled: false }),
+      ],
+      [
+        "deleted",
+        ({ controller, serverId }: ReadyRig) =>
+          del(controller.base, `/api/v1/mcp-servers/${serverId}`, controller.token),
+      ],
+    ] as const) {
+      await withReadyServer(
+        async (rig) => {
+          await rig.call();
+          const session = requestsOf(rig.fake, "tools/call")[0]?.sessionId;
+          expect(session, name).not.toBeNull();
 
-        expect((await change(rig)).status).toBe(200);
+          expect((await change(rig)).status, name).toBe(200);
 
-        await eventually(
-          () => Promise.resolve(endedSessions(rig.fake)),
-          (ended) => ended.includes(session ?? null),
-        );
-      },
-      { legacy: true },
-    );
+          await eventually(
+            () => Promise.resolve(endedSessions(rig.fake)),
+            (ended) => ended.includes(session ?? null),
+          );
+        },
+        { legacy: true },
+      );
+    }
   });
 
   it("closes the sessions of the servers a token is no longer served, and no other", async () => {

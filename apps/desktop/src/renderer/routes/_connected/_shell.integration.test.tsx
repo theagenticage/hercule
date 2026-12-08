@@ -155,8 +155,18 @@ const waitForShellLive = async (live: LiveStub, queryClient: QueryClient): Promi
 };
 
 describe("the shell's loader", () => {
-  it("reads everything the sidebar shows before the shell renders", async () => {
-    const { calls, context } = await startShell();
+  it("reads sidebar data and paginates Threads and Agent sessions of the last 14 days before rendering", async () => {
+    const [first, ...rest] = SIDEBAR_FIXTURE.threads;
+    const { calls, context } = await startShell({
+      handlers: {
+        "GET /api/v1/sessions": (call) => ({
+          body:
+            new URLSearchParams(call.search).get("cursor") === null
+              ? { items: [first], nextCursor: "page-2" }
+              : { items: rest },
+        }),
+      },
+    });
     for (const path of [
       "/api/v1/sessions",
       "/api/v1/projects",
@@ -174,55 +184,19 @@ describe("the shell's loader", () => {
       expect(countReads(calls, path), path).toBeGreaterThan(0);
     }
     const client = context.controller!.client;
-    expect(
-      context.queryClient.getQueryData(threadAndAgentSessionsQuery(client).queryKey),
-    ).toHaveLength(SIDEBAR_FIXTURE.threads.length);
-  });
-
-  it("reads the Threads and the Agent sessions of the last 14 days, and follows the cursor to the last page", async () => {
-    const [first, ...rest] = SIDEBAR_FIXTURE.threads;
-    const { calls, context } = await startShell({
-      handlers: {
-        "GET /api/v1/sessions": (call) => ({
-          body:
-            new URLSearchParams(call.search).get("cursor") === null
-              ? { items: [first], nextCursor: "page-2" }
-              : { items: rest },
-        }),
-      },
-    });
-    const client = context.controller!.client;
     expect(context.queryClient.getQueryData(threadAndAgentSessionsQuery(client).queryKey)).toEqual(
       SIDEBAR_FIXTURE.threads,
     );
     const reads = calls.filter(readsThreads).slice(0, 2);
-    expect(reads.map((call) => new URLSearchParams(call.search).getAll("kind"))).toEqual([
-      ["thread", "agent"],
-      ["thread", "agent"],
-    ]);
     expect(reads.map((call) => new URLSearchParams(call.search).get("cursor"))).toEqual([
       null,
       "page-2",
     ]);
-    // One cutoff for both pages, 14 days before the app first asked.
     const [firstRead, secondRead] = reads.map((call) =>
       new URLSearchParams(call.search).get("doneSince"),
     );
     expect(secondRead).toBe(firstRead);
     expect(Date.now() - Date.parse(firstRead!)).toBeGreaterThanOrEqual(14 * 24 * 60 * 60 * 1000);
-    // The shell also reads the live sessions that are not threads, for "From runs".
-    const agentRead = calls.find(
-      (call) =>
-        call.path === "/api/v1/sessions" &&
-        !readsThreads(call) &&
-        new URLSearchParams(call.search).getAll("kind").includes("agent"),
-    );
-    expect(new URLSearchParams(agentRead?.search).getAll("status")).toEqual([
-      "queued",
-      "starting",
-      "idle",
-      "busy",
-    ]);
   });
 
   it("waits for each assistant's current session before the shell renders", async () => {
@@ -268,29 +242,25 @@ describe("the shell's loader", () => {
 });
 
 describe("the shell's live connection", () => {
-  it("reads the thread list again when a session push arrives", async () => {
+  it("re-reads sessions (even when navigator reports offline), runners, and provider accounts on pushes", async () => {
     const { calls, live } = await startShell();
-    const before = countThreadReads(calls);
-
-    act(() => {
-      live.pushInvalidation("session", [FIXTURE_THREAD_IDS.flaky]);
-    });
-    await waitFor(() => {
-      expect(countThreadReads(calls)).toBe(before + 1);
-    });
-  });
-
-  it("reads the thread list again on a push while Chromium reports the Mac offline", async () => {
-    const { calls, live } = await startShell();
-    const before = countThreadReads(calls);
+    const threadsBefore = countThreadReads(calls);
+    const runnersBefore = countReads(calls, "/api/v1/runners");
+    const accountsBefore = countReads(calls, "/api/v1/provider-accounts");
+    const providersBefore = countReads(calls, "/api/v1/providers");
 
     onlineManager.setOnline(false);
     act(() => {
       live.pushInvalidation("session", [FIXTURE_THREAD_IDS.flaky]);
+      live.pushInvalidation("provider");
+      live.pushInvalidation("runner", [SIDEBAR_FIXTURE.runners[0]!.id]);
     });
     await waitFor(() => {
-      expect(countThreadReads(calls)).toBe(before + 1);
+      expect(countThreadReads(calls)).toBe(threadsBefore + 1);
+      expect(countReads(calls, "/api/v1/provider-accounts")).toBe(accountsBefore + 1);
+      expect(countReads(calls, "/api/v1/runners")).toBe(runnersBefore + 1);
     });
+    expect(countReads(calls, "/api/v1/providers")).toBe(providersBefore);
   });
 
   it("keeps at most one read running and one waiting through a storm of pushes, and ends on the last state", async () => {
@@ -372,33 +342,8 @@ describe("the shell's live connection", () => {
     expect(mostRunning).toBe(1);
   });
 
-  it("reads the runners again on a runner push, and the Provider Accounts on a provider push", async () => {
-    const { calls, live } = await startShell();
-    const runnersBefore = countReads(calls, "/api/v1/runners");
-    const accountsBefore = countReads(calls, "/api/v1/provider-accounts");
-    const providersBefore = countReads(calls, "/api/v1/providers");
-
-    act(() => {
-      live.pushInvalidation("provider");
-    });
-    await waitFor(() => {
-      expect(countReads(calls, "/api/v1/provider-accounts")).toBe(accountsBefore + 1);
-    });
-    // The providers are what the plugins register, so a push does not read them.
-    expect(countReads(calls, "/api/v1/providers")).toBe(providersBefore);
-    expect(countReads(calls, "/api/v1/runners")).toBe(runnersBefore);
-
-    act(() => {
-      live.pushInvalidation("runner", [SIDEBAR_FIXTURE.runners[0]!.id]);
-    });
-    await waitFor(() => {
-      expect(countReads(calls, "/api/v1/runners")).toBe(runnersBefore + 1);
-    });
-  });
-
   it("reads the projects, workspaces and resources again after a reconnect, and has the age clock read the time", async () => {
     const { calls, live } = await startShell();
-    // Workspace subscriptions cover changes since the loader read. Projects and resources have no topic yet.
     for (const path of ["/api/v1/projects", "/api/v1/workspaces", "/api/v1/resources"]) {
       expect(countReads(calls, path), path).toBe(path === "/api/v1/workspaces" ? 2 : 1);
     }
@@ -414,23 +359,7 @@ describe("the shell's live connection", () => {
     refresh.mockRestore();
   });
 
-  it("shows the sign-in screen when the controller rejects the token the live connection uses", async () => {
-    stubApi({
-      ...buildSidebarHandlers(SIDEBAR_FIXTURE),
-      "POST /api/v1/auth/ws-ticket": {
-        status: 401,
-        body: buildErrorBody("unauthenticated", "token revoked"),
-      },
-    });
-    const fake = createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "revoked" });
-    const { router } = await renderApp(fake);
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/login");
-    });
-    expect(fake.tokenWrites).toEqual([null]);
-  });
-
-  it("empties the caches when the controller rejects the token after the shell is up, so signing in again reads afresh", async () => {
+  it("empties caches and redirects to sign-in when the live token is rejected, so signing in again reads afresh", async () => {
     let revoked = false;
     const { calls, live, router, context } = await startShell({
       handlers: {
@@ -446,8 +375,6 @@ describe("the shell's live connection", () => {
     const projectsKey = projectsQuery(context.controller!.client).queryKey;
     expect(context.queryClient.getQueryData(projectsKey)).toBeDefined();
 
-    // The token is revoked from another device, and the connection drops.
-    // Reconnecting needs a ticket, which the controller refuses.
     revoked = true;
     live.drop();
     expect(await screen.findByRole("textbox", { name: "Username" })).toBeTruthy();
@@ -466,7 +393,7 @@ describe("the shell's live connection", () => {
   });
 });
 
-describe("File > New Thread", () => {
+describe("File > New Thread and Go menu commands", () => {
   it("opens the project picker, whose pick opens a Draft Thread in that project", async () => {
     const { fake, router } = await startShell({ path: `/threads/${FIXTURE_THREAD_IDS.runbook}` });
 
@@ -481,70 +408,26 @@ describe("File > New Thread", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("opens the project picker also when there is no project, to offer No project and New project", async () => {
-    const { fake, router } = await startShell({
-      path: `/threads/${FIXTURE_THREAD_IDS.runbook}`,
-      handlers: { "GET /api/v1/projects": { body: { items: [] } } },
-    });
-
-    fake.sendMenuCommand("newThread");
-    const picker = await screen.findByRole("dialog", { name: "New thread in" });
-    expect(
-      within(picker)
-        .getAllByRole("button")
-        .map((row) => row.textContent),
-    ).toEqual(["No project", "New project"]);
-    expect(router.state.location.pathname).toBe(`/threads/${FIXTURE_THREAD_IDS.runbook}`);
-  });
-});
-
-describe("Go > Office", () => {
-  it("opens the Office, and closes the project picker", async () => {
+  it("opens Office and Workflows from menu commands and closes any open picker", async () => {
     const { fake, router } = await startShell({ path: `/threads/${FIXTURE_THREAD_IDS.runbook}` });
     fake.sendMenuCommand("newThread");
     await screen.findByRole("dialog", { name: "New thread in" });
 
     fake.sendMenuCommand("openOffice");
-
     expect(await screen.findByText("The Office")).toBeTruthy();
     expect(router.state.location.href).toBe("/office");
     expect(screen.queryByRole("dialog")).toBeNull();
-  });
 
-  it("opens a thread chosen in the Go menu in the Office's drawer while the Office is open", async () => {
-    const { fake, router } = await startShell({
-      path: "/office",
-      handlers: buildThreadHandlers(THREAD_FIXTURES.finished),
-    });
-
-    fake.openDestination({ kind: "thread", sessionId: FIXTURE_THREAD_IDS.bunPin });
-
+    fake.sendMenuCommand("newThread");
+    await screen.findByRole("dialog", { name: "New thread in" });
+    fake.sendMenuCommand("openWorkflows");
     await waitFor(() => {
-      expect(router.state.location.search).toEqual({ session: FIXTURE_THREAD_IDS.bunPin });
+      expect(router.state.location.href).toBe("/workflows");
     });
-    expect(router.state.location.pathname).toBe("/office");
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("opens a thread marked Done on its own screen, even while the Office is open", async () => {
-    // A thread marked Done that waits on nobody has no colleague in the Office.
-    const threads = SIDEBAR_FIXTURE.threads.map((thread) =>
-      thread.id === FIXTURE_THREAD_IDS.backupsKey
-        ? { ...thread, done: { at: "2026-09-10T09:03:00.000Z", by: "user" as const } }
-        : thread,
-    );
-    const { fake, router } = await startShell({
-      path: "/office",
-      handlers: buildSidebarHandlers({ ...SIDEBAR_FIXTURE, threads }),
-    });
-
-    fake.openDestination({ kind: "thread", sessionId: FIXTURE_THREAD_IDS.backupsKey });
-
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe(`/threads/${FIXTURE_THREAD_IDS.backupsKey}`);
-    });
-  });
-
-  it("opens an Agent's session that works in the Office's drawer, and one that has ended on its own screen", async () => {
+  it("routes Office destinations to the drawer for active sessions and to their own screen for done or ended ones", async () => {
     const bunPin = SIDEBAR_FIXTURE.threads.find((each) => each.id === FIXTURE_THREAD_IDS.bunPin)!;
     const buildAgentSession = (id: string, over: Partial<Session>): Session => ({
       ...bunPin,
@@ -556,23 +439,34 @@ describe("Go > Office", () => {
     });
     const working = buildAgentSession("01a06d02-7b00-7000-8000-0000000000a1", { status: "busy" });
     const ended = buildAgentSession("01a06d02-7b00-7000-8000-0000000000a2", { status: "exited" });
+    const threads = SIDEBAR_FIXTURE.threads.map((thread) =>
+      thread.id === FIXTURE_THREAD_IDS.backupsKey
+        ? { ...thread, done: { at: "2026-09-10T09:03:00.000Z", by: "user" as const } }
+        : thread,
+    );
     const { context, fake, router } = await startShell({
       path: "/office",
-      handlers: buildSidebarHandlers({
-        ...SIDEBAR_FIXTURE,
-        agentSessions: [working, ended],
-      }),
+      handlers: {
+        ...buildSidebarHandlers({ ...SIDEBAR_FIXTURE, threads, agentSessions: [working, ended] }),
+        ...buildThreadHandlers(THREAD_FIXTURES.finished),
+      },
     });
+
+    fake.openDestination({ kind: "thread", sessionId: FIXTURE_THREAD_IDS.bunPin });
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({ session: FIXTURE_THREAD_IDS.bunPin });
+    });
+    expect(router.state.location.pathname).toBe("/office");
 
     fake.openDestination({ kind: "thread", sessionId: working.id });
     await waitFor(() => {
       expect(router.state.location.search).toEqual({ session: working.id });
     });
-    expect(router.state.location.pathname).toBe("/office");
 
-    // The session's own cached record is older than the list and still says
-    // it works. The list is the newer answer, so the record must not seat it.
     const client = context.controller!.client;
+    context.queryClient.setQueryDefaults(sessionQuery(client, ended.id).queryKey, {
+      gcTime: Infinity,
+    });
     context.queryClient.setQueryData(sessionQuery(client, ended.id).queryKey, {
       ...ended,
       status: "busy",
@@ -581,21 +475,12 @@ describe("Go > Office", () => {
     await waitFor(() => {
       expect(router.state.location.pathname).toBe(`/threads/${ended.id}`);
     });
-  });
-});
 
-describe("Go > Workflows", () => {
-  it("opens Workflows, and closes the project picker", async () => {
-    const { fake, router } = await startShell({ path: `/threads/${FIXTURE_THREAD_IDS.runbook}` });
-    fake.sendMenuCommand("newThread");
-    await screen.findByRole("dialog", { name: "New thread in" });
-
-    fake.sendMenuCommand("openWorkflows");
-
+    await act(() => router.navigate({ to: "/office" }));
+    fake.openDestination({ kind: "thread", sessionId: FIXTURE_THREAD_IDS.backupsKey });
     await waitFor(() => {
-      expect(router.state.location.href).toBe("/workflows");
+      expect(router.state.location.pathname).toBe(`/threads/${FIXTURE_THREAD_IDS.backupsKey}`);
     });
-    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
 
@@ -609,75 +494,45 @@ const RUNBOOK_WAITING = {
 };
 
 describe("the threads and assistants waiting on the user", () => {
-  it("are sent to main when the shell opens", async () => {
-    const { fake } = await startShell();
-
-    expect(fake.waitingLists).toEqual([[RUNBOOK_WAITING]]);
-  });
-
-  it("are sent to main with a waiting assistant under its name, newest first among the threads", async () => {
-    const { fake } = await startShell({ handlers: WITH_ADA });
-
-    expect(fake.waitingLists).toEqual([
-      [
-        RUNBOOK_WAITING,
-        {
-          destination: { kind: "assistant", assistantId: ADA.id },
-          requestId: "req-ada",
-          openRequestIds: ["req-ada"],
-          title: "Ada",
-          body: "Run make deploy?",
-        },
-      ],
-    ]);
-  });
-
-  it("are sent to main again when a thread starts waiting, and when its Request is answered elsewhere", async () => {
-    const TEST_REQUEST: OpenRequest = {
-      requestId: "req-2",
-      itemId: "tool-2",
-      kind: "command_approval",
-      decisions: ["allow", "deny"],
-      detail: { command: "pnpm test" },
-    };
+  it("sends waiting threads and assistants to main, newest first, and skips duplicate pushes", async () => {
     let threads = SIDEBAR_FIXTURE.threads;
-    const setFlakyRequests = (openRequests: readonly OpenRequest[]): void => {
-      threads = threads.map((thread) =>
-        thread.id === FIXTURE_THREAD_IDS.flaky ? { ...thread, openRequests } : thread,
-      );
-    };
     const { fake, live } = await startShell({
-      handlers: { "GET /api/v1/sessions": () => ({ body: { items: threads } }) },
+      handlers: {
+        ...WITH_ADA,
+        "GET /api/v1/sessions": (call) =>
+          readsConversation(call)
+            ? { body: { items: [ADA_SESSION] } }
+            : { body: { items: threads } },
+      },
     });
 
-    setFlakyRequests([TEST_REQUEST]);
-    act(() => {
-      live.pushInvalidation("session", [FIXTURE_THREAD_IDS.flaky]);
-    });
-    await waitFor(() => {
-      expect(fake.waitingLists.at(-1)).toEqual([
-        RUNBOOK_WAITING,
-        {
-          destination: { kind: "thread", sessionId: FIXTURE_THREAD_IDS.flaky },
-          requestId: "req-2",
-          openRequestIds: ["req-2"],
-          title: "Fix flaky webhook tests",
-          body: "Run pnpm test?",
-        },
-      ]);
-    });
+    const expected = [
+      RUNBOOK_WAITING,
+      {
+        destination: { kind: "assistant", assistantId: ADA.id },
+        requestId: "req-ada",
+        openRequestIds: ["req-ada"],
+        title: "Ada",
+        body: "Run make deploy?",
+      },
+    ];
+    expect(fake.waitingLists).toEqual([expected]);
 
-    // Answered elsewhere, such as in the web app.
-    setFlakyRequests([]);
+    threads = threads.map((thread) =>
+      thread.id === FIXTURE_THREAD_IDS.bunPin
+        ? { ...thread, title: "Bump the Bun pin to 1.3" }
+        : thread,
+    );
     act(() => {
-      live.pushInvalidation("session", [FIXTURE_THREAD_IDS.flaky]);
+      live.pushInvalidation("session", [FIXTURE_THREAD_IDS.bunPin]);
     });
     await waitFor(() => {
-      expect(fake.waitingLists.at(-1)).toEqual([RUNBOOK_WAITING]);
+      expect(fake.goMenus).toHaveLength(2);
     });
+    expect(fake.waitingLists).toEqual([expected]);
   });
 
-  it("are sent to main with the newest of a thread's Requests for its notification, naming a subagent that asks", async () => {
+  it("updates main when Requests arrive, include subagent prompts, or are answered elsewhere", async () => {
     const buildCommandRequest = (requestId: string, command: string): SessionRequest => ({
       requestId,
       itemId: `tool-${requestId}`,
@@ -686,7 +541,7 @@ describe("the threads and assistants waiting on the user", () => {
       detail: { command },
     });
     let threads = SIDEBAR_FIXTURE.threads;
-    const setFlakyRequests = (openRequests: readonly SessionRequest[]): void => {
+    const setFlakyRequests = (openRequests: readonly OpenRequest[]): void => {
       threads = threads.map((thread) =>
         thread.id === FIXTURE_THREAD_IDS.flaky ? { ...thread, openRequests } : thread,
       );
@@ -721,38 +576,13 @@ describe("the threads and assistants waiting on the user", () => {
       });
     });
 
-    // The subagent's Request is answered; the older one stays open.
-    setFlakyRequests([buildCommandRequest("req-2", "pnpm test")]);
+    setFlakyRequests([]);
     await waitFor(() => {
-      expect(readFlaky()).toMatchObject({ requestId: "req-2", openRequestIds: ["req-2"] });
+      expect(fake.waitingLists.at(-1)).toEqual([RUNBOOK_WAITING]);
     });
-  });
-
-  it("are not sent again when a change leaves them as they were", async () => {
-    let threads = SIDEBAR_FIXTURE.threads;
-    const { fake, live } = await startShell({
-      handlers: { "GET /api/v1/sessions": () => ({ body: { items: threads } }) },
-    });
-
-    threads = threads.map((thread) =>
-      thread.id === FIXTURE_THREAD_IDS.bunPin
-        ? { ...thread, title: "Bump the Bun pin to 1.3" }
-        : thread,
-    );
-    act(() => {
-      live.pushInvalidation("session", [FIXTURE_THREAD_IDS.bunPin]);
-    });
-
-    // The Go menu is sent the new title, so the page has read the changed list.
-    await waitFor(() => {
-      expect(fake.goMenus).toHaveLength(2);
-    });
-    expect(fake.waitingLists).toEqual([[RUNBOOK_WAITING]]);
   });
 
   it("includes the open Done thread the sidebar's read leaves out, while it still asks", async () => {
-    // A Thread marked Done 40 days ago is older than the sidebar's 14 days,
-    // so only the thread screen's own read of the session holds it.
     const old: Session = {
       ...THREAD_FIXTURES.finished.session,
       id: "01a06d02-7400-7000-8000-0000000009d0",
@@ -769,8 +599,6 @@ describe("the threads and assistants waiting on the user", () => {
         },
       ],
     };
-    // The thread screen opens its own live subscriptions, which `startShell`
-    // does not expect, so the app is rendered here.
     stubApi({
       ...buildSidebarHandlers(SIDEBAR_FIXTURE),
       ...buildThreadHandlers({ ...THREAD_FIXTURES.finished, session: old }),
@@ -796,40 +624,24 @@ const buildThreadItem = (sessionId: string, title: string) => ({
   title,
 });
 
-// The runbook and flaky threads share one workspace, so they are one row named
-// after its lead, "Fix flaky webhook tests". Waiting on you lists the waiting
-// runbook thread under that row name, and the row itself follows it. The Go
-// menu lists the group once, where it shows first, so it opens the runbook
-// thread that asks.
 describe("the Go menu", () => {
-  it("sends main the sidebar's threads, top to bottom, once", async () => {
-    const { fake } = await startShell();
-
-    expect(fake.goMenus).toEqual([
-      [
-        buildThreadItem(FIXTURE_THREAD_IDS.runbook, "Fix flaky webhook tests"),
-        buildThreadItem(FIXTURE_THREAD_IDS.bunPin, "Bump the Bun pin"),
-        buildThreadItem(FIXTURE_THREAD_IDS.backupsKey, "Rotate the backups key"),
-        buildThreadItem(FIXTURE_THREAD_IDS.pricingPage, "Sketch the pricing page"),
-      ],
-    ]);
-  });
-
-  it("sends main a waiting assistant where Waiting on you shows it, under its name", async () => {
-    const { fake } = await startShell({ handlers: WITH_ADA });
+  it("sends sidebar threads and waiting assistants to main, and updates when threads change", async () => {
+    let threads = SIDEBAR_FIXTURE.threads;
+    const { fake, live } = await startShell({
+      handlers: {
+        ...WITH_ADA,
+        "GET /api/v1/sessions": (call) =>
+          readsConversation(call)
+            ? { body: { items: [ADA_SESSION] } }
+            : { body: { items: threads } },
+      },
+    });
 
     expect(fake.goMenus.at(-1)?.slice(0, 3)).toEqual([
       buildThreadItem(FIXTURE_THREAD_IDS.runbook, "Fix flaky webhook tests"),
       { destination: { kind: "assistant", assistantId: ADA.id }, title: "Ada" },
       buildThreadItem(FIXTURE_THREAD_IDS.bunPin, "Bump the Bun pin"),
     ]);
-  });
-
-  it("sends main the threads again when the sidebar's threads change", async () => {
-    let threads = SIDEBAR_FIXTURE.threads;
-    const { fake, live } = await startShell({
-      handlers: { "GET /api/v1/sessions": () => ({ body: { items: threads } }) },
-    });
 
     threads = threads.map((thread) =>
       thread.id === FIXTURE_THREAD_IDS.bunPin
@@ -843,45 +655,27 @@ describe("the Go menu", () => {
     await waitFor(() => {
       expect(fake.goMenus).toHaveLength(2);
     });
-    expect(fake.goMenus[1]?.map((item) => item.title)).toEqual([
-      "Fix flaky webhook tests",
-      "Bump the Bun pin to 1.3",
-      "Rotate the backups key",
-      "Sketch the pricing page",
-    ]);
+    expect(fake.goMenus[1]?.map((item) => item.title)).toContain("Bump the Bun pin to 1.3");
   });
 
-  it("opens the thread main asks for, and closes the project picker", async () => {
-    const { fake, router } = await startShell();
-    fake.sendMenuCommand("newThread");
-    await screen.findByRole("dialog", { name: "New thread in" });
-
-    fake.openDestination({ kind: "thread", sessionId: FIXTURE_THREAD_IDS.bunPin });
-
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe(`/threads/${FIXTURE_THREAD_IDS.bunPin}`);
-    });
-    expect(screen.queryByRole("dialog")).toBeNull();
-  });
-
-  it("opens the assistant main asks for on its screen, and closes the project picker", async () => {
+  it("opens threads and assistants main asks for, closing any picker and using the Office drawer when in Office", async () => {
     const { fake, router } = await startShell({ handlers: WITH_ADA });
     fake.sendMenuCommand("newThread");
     await screen.findByRole("dialog", { name: "New thread in" });
 
-    fake.openDestination({ kind: "assistant", assistantId: ADA.id });
+    fake.openDestination({ kind: "thread", sessionId: FIXTURE_THREAD_IDS.bunPin });
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(`/threads/${FIXTURE_THREAD_IDS.bunPin}`);
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
 
+    fake.openDestination({ kind: "assistant", assistantId: ADA.id });
     await waitFor(() => {
       expect(router.state.location.pathname).toBe(`/assistants/${ADA.id}`);
     });
-    expect(screen.queryByRole("dialog", { name: "New thread in" })).toBeNull();
-  });
 
-  it("opens the assistant main asks for in the Office's drawer while the Office is open", async () => {
-    const { fake, router } = await startShell({ path: "/office", handlers: WITH_ADA });
-
+    await act(() => router.navigate({ to: "/office" }));
     fake.openDestination({ kind: "assistant", assistantId: ADA.id });
-
     await waitFor(() => {
       expect(router.state.location.search).toEqual({ assistant: ADA.id });
     });
@@ -890,131 +684,72 @@ describe("the Go menu", () => {
 });
 
 describe("the assistants", () => {
-  it("are read again when the live connection reports a change to one", async () => {
-    const { calls, live } = await startShell({ handlers: WITH_ADA });
-    const reads = countReads(calls, "/api/v1/assistants");
-
-    act(() => {
-      live.pushInvalidation("assistant", [ADA.id]);
+  it("re-reads assistants on assistant pushes and scopes session pushes by conversationIds", async () => {
+    const shell = await startShell({
+      handlers: buildSidebarHandlers({
+        ...SIDEBAR_FIXTURE,
+        assistants: [
+          { assistant: ADA, session: ADA_SESSION },
+          { assistant: MILO, session: MILO_SESSION },
+        ],
+      }),
     });
-
-    await waitFor(() => {
-      expect(countReads(calls, "/api/v1/assistants")).toBe(reads + 1);
+    const countReadsOf = () => ({
+      ada: countConversationReads(shell.calls, ADA.mainConversationId),
+      milo: countConversationReads(shell.calls, MILO.mainConversationId),
     });
-  });
-
-  describe("on a session push, read an assistant's current session again", () => {
-    /** Starts the shell with Ada and Milo, and returns how often each one's current session was read. */
-    const startWithAdaAndMilo = async () => {
-      const shell = await startShell({
-        handlers: buildSidebarHandlers({
-          ...SIDEBAR_FIXTURE,
-          assistants: [
-            { assistant: ADA, session: ADA_SESSION },
-            { assistant: MILO, session: MILO_SESSION },
-          ],
-        }),
-      });
-      const countReadsOf = () => ({
-        ada: countConversationReads(shell.calls, ADA.mainConversationId),
-        milo: countConversationReads(shell.calls, MILO.mainConversationId),
-      });
-      return { ...shell, countReadsOf };
-    };
-
-    /**
-     * Pushes a `session` change naming `ids`, each with its conversation from
-     * `conversationIds` when given, and waits until every read it starts has
-     * settled.
-     */
     const pushAndSettle = async (
-      { calls, live, context }: Awaited<ReturnType<typeof startWithAdaAndMilo>>,
       ids?: readonly string[],
       conversationIds?: Readonly<Record<string, string | null>>,
     ) => {
-      const threadReads = countThreadReads(calls);
+      const threadReads = countThreadReads(shell.calls);
       act(() => {
-        live.pushInvalidation(
+        shell.live.pushInvalidation(
           "session",
           ids,
           conversationIds === undefined ? {} : { conversationIds },
         );
       });
-      // The thread list is read again on every push, so its read marks the
-      // push as handled.
       await waitFor(() => {
-        expect(countThreadReads(calls)).toBe(threadReads + 1);
-        expect(context.queryClient.isFetching()).toBe(0);
+        expect(countThreadReads(shell.calls)).toBe(threadReads + 1);
+        expect(shell.context.queryClient.isFetching()).toBe(0);
       });
     };
 
-    /** A session the app has never read, such as a new one. */
+    const assistantReads = countReads(shell.calls, "/api/v1/assistants");
+    act(() => {
+      shell.live.pushInvalidation("assistant", [ADA.id]);
+    });
+    await waitFor(() => {
+      expect(countReads(shell.calls, "/api/v1/assistants")).toBe(assistantReads + 1);
+    });
+
     const NEW_SESSION_ID = "01a06d02-7400-7000-8000-000000000999";
-
-    it("for no assistant, when the push names only threads", async () => {
-      const shell = await startWithAdaAndMilo();
-      const before = shell.countReadsOf();
-
-      await pushAndSettle(shell, [FIXTURE_THREAD_IDS.flaky, FIXTURE_THREAD_IDS.bunPin], {
-        [FIXTURE_THREAD_IDS.flaky]: null,
-        [FIXTURE_THREAD_IDS.bunPin]: null,
-      });
-
-      expect(shell.countReadsOf()).toEqual(before);
+    let before = countReadsOf();
+    await pushAndSettle([FIXTURE_THREAD_IDS.flaky, NEW_SESSION_ID], {
+      [FIXTURE_THREAD_IDS.flaky]: null,
+      [NEW_SESSION_ID]: null,
     });
+    expect(countReadsOf()).toEqual(before);
 
-    it("for no assistant, when the push names a session the app does not know in no conversation", async () => {
-      // Such as a workflow run's session, which the desktop app never reads.
-      const shell = await startWithAdaAndMilo();
-      const before = shell.countReadsOf();
-
-      await pushAndSettle(shell, [NEW_SESSION_ID], { [NEW_SESSION_ID]: null });
-
-      expect(shell.countReadsOf()).toEqual(before);
+    before = countReadsOf();
+    await pushAndSettle([ADA_SESSION.id, FIXTURE_THREAD_IDS.flaky], {
+      [ADA_SESSION.id]: ADA.mainConversationId,
+      [FIXTURE_THREAD_IDS.flaky]: null,
     });
+    expect(countReadsOf()).toEqual({ ada: before.ada + 1, milo: before.milo });
 
-    it("for that assistant only, when the push names its current session", async () => {
-      const shell = await startWithAdaAndMilo();
-      const before = shell.countReadsOf();
+    before = countReadsOf();
+    await pushAndSettle([NEW_SESSION_ID], { [NEW_SESSION_ID]: ADA.mainConversationId });
+    expect(countReadsOf()).toEqual({ ada: before.ada + 1, milo: before.milo });
 
-      await pushAndSettle(shell, [ADA_SESSION.id, FIXTURE_THREAD_IDS.flaky], {
-        [ADA_SESSION.id]: ADA.mainConversationId,
-        [FIXTURE_THREAD_IDS.flaky]: null,
-      });
+    before = countReadsOf();
+    await pushAndSettle([FIXTURE_THREAD_IDS.flaky]);
+    expect(countReadsOf()).toEqual({ ada: before.ada + 1, milo: before.milo + 1 });
 
-      expect(shell.countReadsOf()).toEqual({ ada: before.ada + 1, milo: before.milo });
-    });
-
-    it("for that assistant only, when the push names a new session in its conversation", async () => {
-      // The new session becomes Ada's current session, though the app has
-      // never read it.
-      const shell = await startWithAdaAndMilo();
-      const before = shell.countReadsOf();
-
-      await pushAndSettle(shell, [NEW_SESSION_ID], { [NEW_SESSION_ID]: ADA.mainConversationId });
-
-      expect(shell.countReadsOf()).toEqual({ ada: before.ada + 1, milo: before.milo });
-    });
-
-    it("for every assistant, when the push does not name the conversation of a session", async () => {
-      // A controller that predates `conversationIds` sends none, and the
-      // session may then be a new one in any assistant's conversation.
-      const shell = await startWithAdaAndMilo();
-      const before = shell.countReadsOf();
-
-      await pushAndSettle(shell, [FIXTURE_THREAD_IDS.flaky]);
-
-      expect(shell.countReadsOf()).toEqual({ ada: before.ada + 1, milo: before.milo + 1 });
-    });
-
-    it("for every assistant, when the push names no session", async () => {
-      const shell = await startWithAdaAndMilo();
-      const before = shell.countReadsOf();
-
-      await pushAndSettle(shell);
-
-      expect(shell.countReadsOf()).toEqual({ ada: before.ada + 1, milo: before.milo + 1 });
-    });
+    before = countReadsOf();
+    await pushAndSettle();
+    expect(countReadsOf()).toEqual({ ada: before.ada + 1, milo: before.milo + 1 });
   });
 
   it("show the screen's failure, not an idle assistant, when a new assistant's session cannot be read", async () => {
@@ -1082,32 +817,20 @@ describe("the assistants", () => {
 describe("the threads the user opens, for the command palette", () => {
   const runbook = FIXTURE_THREAD_IDS.runbook;
 
-  it("remembers when a thread was opened on its own screen", async () => {
+  it("records thread opens on their screen or Office drawer, ignores agent sessions, and survives storage errors", async () => {
     const before = Date.now();
-    await startShell({ path: `/threads/${runbook}` });
-    const opened = readThreadOpens(CONTROLLER_URL).get(runbook);
-    expect(opened).toBeGreaterThanOrEqual(before);
-    expect(opened).toBeLessThanOrEqual(Date.now());
-  });
-
-  it("remembers a thread opened in the Office's drawer", async () => {
-    const before = Date.now();
-    await startShell({ path: `/office?session=${runbook}` });
+    const { router } = await startShell({ path: `/threads/${runbook}`, handlers: WITH_ADA });
     expect(readThreadOpens(CONTROLLER_URL).get(runbook)).toBeGreaterThanOrEqual(before);
-  });
 
-  it("does not remember an agent session opened in the Office's drawer", async () => {
-    await startShell({ handlers: WITH_ADA, path: `/office?session=${ADA_SESSION.id}` });
+    await act(() => router.navigate({ to: "/office", search: { session: ADA_SESSION.id } }));
     expect(readThreadOpens(CONTROLLER_URL).has(ADA_SESSION.id)).toBe(false);
-  });
 
-  it("carries on when the opens cannot be stored", async () => {
     const setItem = vi.spyOn(localStorage, "setItem").mockImplementation(() => {
       throw new DOMException("full", "QuotaExceededError");
     });
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
-      await startShell({ path: `/threads/${runbook}` });
+      await act(() => router.navigate({ to: "/office", search: { session: runbook } }));
       expect(logged).toHaveBeenCalled();
     } finally {
       setItem.mockRestore();

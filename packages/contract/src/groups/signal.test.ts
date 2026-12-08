@@ -69,14 +69,17 @@ describe("the fields, trend and code blocks", () => {
   const decodeBlock = Schema.decodeUnknownSync(Block);
   const POINT = { at: "2026-11-10T00:00:00.000Z", value: 3 };
 
-  it.each([
-    { type: "text", title: "Description", markdown: "Adds the delivery cost." },
-    { type: "text", markdown: "Adds the delivery cost." },
-    { type: "fields", title: "Details", rows: [{ label: "Branch", value: "main" }] },
-    { type: "trend", caption: "Events", points: [POINT, { ...POINT, value: 0 }] },
-    { type: "code", title: "Stack", text: "a\nb", truncated: true },
-  ])("keeps every field of a $type block through encode and decode", (block) => {
-    expect(encodeBlock(decodeBlock(block))).toEqual(block);
+  it("keeps every field of text, fields, trend, and code blocks through encode and decode", () => {
+    const blocks = [
+      { type: "text", title: "Description", markdown: "Adds the delivery cost." },
+      { type: "text", markdown: "Adds the delivery cost." },
+      { type: "fields", title: "Details", rows: [{ label: "Branch", value: "main" }] },
+      { type: "trend", caption: "Events", points: [POINT, { ...POINT, value: 0 }] },
+      { type: "code", title: "Stack", text: "a\nb", truncated: true },
+    ];
+    for (const block of blocks) {
+      expect(encodeBlock(decodeBlock(block)), block.type).toEqual(block);
+    }
   });
 
   it("refuses a fields block with no rows or too many", () => {
@@ -131,20 +134,17 @@ describe("the fields, trend and code blocks", () => {
 });
 
 describe("raising a signal", () => {
-  it("accepts an FYI with text blocks", () => {
+  it("accepts valid FYI and proposal signals", () => {
     expect(
       listIssues(SignalRaiseInput, {
         ...FYI,
         blocks: [{ type: "text", markdown: "Notes are on the tag." }],
       }),
     ).toEqual([]);
-  });
-
-  it("accepts a proposal that carries its task", () => {
     expect(listIssues(SignalRaiseInput, { ...FYI, kind: "proposal", task: TASK })).toEqual([]);
   });
 
-  it("refuses a plugin's kind, which is raised only from its events", () => {
+  it("refuses plugin kinds, urgent priority, unknown block types, and malformed proposal/task/action combinations", () => {
     expect(listIssues(SignalRaiseInput, { ...FYI, kind: "github/review-requested" })).toEqual([
       {
         path: ["kind"],
@@ -152,40 +152,29 @@ describe("raising a signal", () => {
           '"github/review-requested" cannot be raised. Raise one of: proposal, offer, unsure, fyi. A plugin\'s kind is raised only from its events.',
       },
     ]);
-  });
-
-  it("refuses the urgent priority", () => {
     expect(listIssues(SignalRaiseInput, { ...FYI, priority: "urgent" })).toEqual([
       { path: ["priority"], message: "A raised signal cannot be urgent. Use high, normal or low." },
     ]);
-  });
-
-  it("refuses a block type this contract does not know", () => {
     expect(
       listIssues(SignalRaiseInput, { ...FYI, blocks: [{ type: "calendar", day: "2026-10-12" }] }),
     ).not.toEqual([]);
-  });
-
-  it("refuses a proposal without its task", () => {
     expect(listIssues(SignalRaiseInput, { ...FYI, kind: "proposal" })).toEqual([
       { path: ["task"], message: "A proposal needs task: the Task that Accept creates." },
     ]);
-  });
-
-  it("refuses a proposal with actions of its own", () => {
-    const actions = [{ id: "ok", label: "OK", operation: null }];
-    expect(listIssues(SignalRaiseInput, { ...FYI, kind: "proposal", task: TASK, actions })).toEqual(
-      [
-        {
-          path: ["actions"],
-          message:
-            "A proposal takes no actions of its own: the core adds Accept and Dismiss. Leave out actions, or raise an offer instead.",
-        },
-      ],
-    );
-  });
-
-  it("refuses a task on any kind but a proposal", () => {
+    expect(
+      listIssues(SignalRaiseInput, {
+        ...FYI,
+        kind: "proposal",
+        task: TASK,
+        actions: [{ id: "ok", label: "OK", operation: null }],
+      }),
+    ).toEqual([
+      {
+        path: ["actions"],
+        message:
+          "A proposal takes no actions of its own: the core adds Accept and Dismiss. Leave out actions, or raise an offer instead.",
+      },
+    ]);
     expect(listIssues(SignalRaiseInput, { ...FYI, task: TASK })).toEqual([
       {
         path: ["task"],
@@ -193,16 +182,15 @@ describe("raising a signal", () => {
           "Only a proposal carries task. Leave out task, or raise a proposal instead of fyi.",
       },
     ]);
-  });
-
-  it("refuses an action with an id only the core uses", () => {
-    const actions = ["done", "accept", "dismiss", "ignore", "hand-to-mine"].map((id) => ({
+    const reservedActions = ["done", "accept", "dismiss", "ignore", "hand-to-mine"].map((id) => ({
       id,
       label: `Label of ${id}`,
       operation: null,
     }));
     expect(
-      listIssues(SignalRaiseInput, { ...FYI, kind: "offer", actions }).map((issue) => issue.path),
+      listIssues(SignalRaiseInput, { ...FYI, kind: "offer", actions: reservedActions }).map(
+        (issue) => issue.path,
+      ),
     ).toEqual([
       ["actions", "0", "id"],
       ["actions", "1", "id"],
@@ -212,14 +200,12 @@ describe("raising a signal", () => {
     ]);
   });
 
-  it("refuses a proposal whose task is larger than Accept may bind", () => {
+  it("enforces bound input and total signal JSON size caps", () => {
     const task = { title: "Fix it", description: "x".repeat(MAX_BOUND_INPUT_BYTES) };
     expect(
       listIssues(SignalRaiseInput, { ...FYI, kind: "proposal", task }).map((issue) => issue.path),
     ).toEqual([["task"]]);
-  });
 
-  it("refuses a signal larger than a signal may be, even when each block fits", () => {
     const blocks = Array.from({ length: MAX_SIGNAL_BLOCKS }, () => ({
       type: "text",
       markdown: "x".repeat(MAX_TEXT_BLOCK_LENGTH),
@@ -234,16 +220,13 @@ describe("raising a signal", () => {
 });
 
 describe("taking a signal's action", () => {
-  it("refuses done, which has its own operation", () => {
+  it("refuses done and accepts a typed reply", () => {
     expect(listIssues(SignalActInput, { actionId: "done" })).toEqual([
       {
         path: ["actionId"],
         message: "Done is not taken with signal.act. Call signal.markDone instead.",
       },
     ]);
-  });
-
-  it("accepts an action with a typed reply", () => {
     expect(listIssues(SignalActInput, { actionId: "reply", text: "Thanks" })).toEqual([]);
   });
 });
@@ -256,20 +239,12 @@ describe("a workflow input that takes a signal", () => {
       steps: [{ id: "start", kind: "action", action: "task.create" }],
     });
 
-  it("accepts a list of signal kinds", () => {
+  it("accepts non-empty non-proposal signal kinds and refuses empty, proposal, or dual-typed inputs", () => {
     expect(Result.isSuccess(define({ signal: { kinds: ["github/review-requested"] } }))).toBe(true);
-  });
-
-  it("refuses an empty list of kinds", () => {
     expect(Result.isFailure(define({ signal: { kinds: [] } }))).toBe(true);
-  });
-
-  it("refuses the proposal kind", () => {
     expect(Result.isFailure(define({ signal: { kinds: ["proposal"] } }))).toBe(true);
-  });
-
-  it("refuses an input that sets two types", () => {
-    const result = define({ schema: { type: "string" }, signal: { kinds: ["fyi"] } });
-    expect(Result.isFailure(result)).toBe(true);
+    expect(
+      Result.isFailure(define({ schema: { type: "string" }, signal: { kinds: ["fyi"] } })),
+    ).toBe(true);
   });
 });

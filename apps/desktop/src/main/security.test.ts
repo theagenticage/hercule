@@ -76,52 +76,39 @@ describe("link.open", () => {
     expect(everything).not.toContain("no application is set");
   });
 
-  it("refuses an address that is not a web address without repeating it in the reply or the log", async () => {
-    const { reply, logged } = await answerLinkOpen(
-      "nope://auth.docs.example/authorize?state=one-time-state",
-    );
+  it("refuses non-web schemes and credential-bearing URLs without leaking secrets into reply or log", async () => {
+    const opened: string[] = [];
+    electron.openExternal = (target) => {
+      opened.push(target);
+      return Promise.resolve();
+    };
 
-    expect(JSON.stringify(reply)).toContain(
-      "Main refused a message on link.open: its request does not match the contract: Expected an http: or https: URL",
-    );
-    expect(logged).toHaveLength(1);
-    const everything = JSON.stringify([reply, logged]);
-    expect(everything).toContain("url");
-    expect(everything).not.toContain("one-time-state");
-    expect(everything).not.toContain("auth.docs.example");
-  });
+    const nonWeb = await answerLinkOpen("nope://auth.docs.example/authorize?state=one-time-state");
+    expect(JSON.stringify(nonWeb.reply)).toContain("Expected an http: or https: URL");
+    expect(nonWeb.logged).toHaveLength(1);
+    const nonWebAll = JSON.stringify([nonWeb.reply, nonWeb.logged]);
+    expect(nonWebAll).toContain("url");
+    expect(nonWebAll).not.toContain("one-time-state");
+    expect(nonWebAll).not.toContain("auth.docs.example");
 
-  it.each([
-    "https://user:sentinel-password@auth.docs.example/",
-    "https://sentinel-user@auth.docs.example/",
-  ])(
-    "refuses an address with a user name or password without repeating it in the reply or the log (%#)",
-    async (url) => {
-      const opened: string[] = [];
-      electron.openExternal = (target) => {
-        opened.push(target);
-        return Promise.resolve();
-      };
-
+    for (const url of [
+      "https://user:sentinel-password@auth.docs.example/",
+      "https://sentinel-user@auth.docs.example/",
+    ]) {
       const { reply, logged } = await answerLinkOpen(url);
+      expect(JSON.stringify(reply)).toContain("Expected a URL with no user name or password");
+      const all = JSON.stringify([reply, logged]);
+      expect(all).toContain("url");
+      expect(all).not.toContain("sentinel");
+      expect(all).not.toContain("auth.docs.example");
+    }
+    expect(opened).toEqual([]);
 
-      expect(JSON.stringify(reply)).toContain(
-        "Main refused a message on link.open: its request does not match the contract: Expected a URL with no user name or password",
-      );
-      expect(opened).toEqual([]);
-      const everything = JSON.stringify([reply, logged]);
-      expect(everything).toContain("url");
-      expect(everything).not.toContain("sentinel");
-      expect(everything).not.toContain("auth.docs.example");
-    },
-  );
-
-  it("refuses the authorization address of signInReturn.wait the same way", async () => {
     const logged: unknown[] = [];
     const logger = Logger.make<unknown, void>(({ message }) => {
       logged.push(message);
     });
-    const reply = await Effect.runPromise(
+    const waitReply = await Effect.runPromise(
       answerIpcMessage("signInReturn.wait", () => Effect.die("not reached"), {
         senderFrame: mainFrame,
         mainFrame,
@@ -133,10 +120,9 @@ describe("link.open", () => {
         ],
       }).pipe(Effect.provide(Logger.layer([logger]))),
     );
-
-    const everything = JSON.stringify([reply, logged]);
-    expect(everything).toContain("authorizationUrl");
-    expect(everything).not.toContain("one-time-state");
-    expect(everything).not.toContain("auth.docs.example");
+    const waitAll = JSON.stringify([waitReply, logged]);
+    expect(waitAll).toContain("authorizationUrl");
+    expect(waitAll).not.toContain("one-time-state");
+    expect(waitAll).not.toContain("auth.docs.example");
   });
 });

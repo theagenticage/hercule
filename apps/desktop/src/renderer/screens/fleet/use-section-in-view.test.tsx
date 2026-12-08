@@ -6,7 +6,6 @@ import { useSectionInView } from "./use-section-in-view";
 
 const SECTION_IDS = ["machines", "software"] as const;
 
-/** A scroll area with a section for each of `ids`, and a button that jumps to each one. */
 function Page({ ids = SECTION_IDS }: { readonly ids?: ReadonlyArray<string> }): JSX.Element {
   const scrollRef = useRef<HTMLDivElement>(null);
   const { activeSectionId, scrollToSection } = useSectionInView(scrollRef, ids);
@@ -39,63 +38,42 @@ describe("useSectionInView", () => {
     vi.restoreAllMocks();
   });
 
-  it("lights the topmost section in view, and the next one once it scrolls away", () => {
-    render(<Page />);
-    // The stub reports every section as in view when it is first watched.
+  it("tracks the topmost visible section, retains last when none visible, follows id changes, and disconnects on unmount", () => {
+    const { rerender, unmount } = render(<Page />);
     expect(readActive()).toBe("machines");
 
     report(screen.getByTestId("machines"), false);
+    expect(readActive()).toBe("software");
+
+    report(screen.getByTestId("software"), false);
     expect(readActive()).toBe("software");
 
     report(screen.getByTestId("machines"), true);
     expect(readActive()).toBe("machines");
-  });
-
-  it("keeps the last section lit while none is in view", () => {
-    render(<Page />);
-    report(screen.getByTestId("machines"), false);
-    report(screen.getByTestId("software"), false);
-    expect(readActive()).toBe("software");
-  });
-
-  it("follows the sections it is given", () => {
-    const { rerender } = render(<Page ids={["capacity", "running"]} />);
-    expect(readActive()).toBe("capacity");
 
     rerender(<Page ids={["running"]} />);
     expect(readActive()).toBe("running");
-  });
 
-  it("stops watching the sections when the page goes", () => {
-    const { unmount } = render(<Page />);
-    const section = screen.getByTestId("machines");
+    const section = screen.getByTestId("running");
     unmount();
-    // A report for a section that is no longer watched changes nothing and does not throw.
     expect(() => report(section, false)).not.toThrow();
   });
 
-  describe("scrolling to a section", () => {
+  it("scrolls smoothly by default and jumps without animation under prefers-reduced-motion", () => {
     const scrollIntoView = vi.fn();
-    beforeEach(() => {
-      scrollIntoView.mockClear();
-      Element.prototype.scrollIntoView = scrollIntoView;
-    });
+    Element.prototype.scrollIntoView = scrollIntoView;
 
-    it("scrolls smoothly to the section's top", () => {
-      render(<Page />);
-      act(() => screen.getByRole("button", { name: "Jump to software" }).click());
-      expect(scrollIntoView).toHaveBeenCalledOnce();
-      expect(scrollIntoView.mock.contexts[0]).toBe(screen.getByTestId("software"));
-      expect(scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
-    });
+    const first = render(<Page />);
+    act(() => screen.getByRole("button", { name: "Jump to software" }).click());
+    expect(scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
+    first.unmount();
 
-    it("jumps without animation while Reduce motion is on", () => {
-      vi.spyOn(window, "matchMedia").mockImplementation(
-        (query) => ({ matches: true, media: query }) as MediaQueryList,
-      );
-      render(<Page />);
-      act(() => screen.getByRole("button", { name: "Jump to software" }).click());
-      expect(scrollIntoView).toHaveBeenCalledWith({ behavior: "auto", block: "start" });
-    });
+    scrollIntoView.mockClear();
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (query) => ({ matches: true, media: query }) as MediaQueryList,
+    );
+    render(<Page />);
+    act(() => screen.getByRole("button", { name: "Jump to software" }).click());
+    expect(scrollIntoView).toHaveBeenCalledWith({ behavior: "auto", block: "start" });
   });
 });

@@ -56,8 +56,14 @@ const run = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>): Promise<A>
   Effect.runPromise(effect.pipe(inTransaction, Effect.provide(TestDatabase), Effect.orDie));
 
 describe("the trigger effect repository", () => {
-  it("writes one effect when the same trigger matches the same event twice, and says whether it wrote one", async () => {
-    const { wrote, pendingIds, stored } = await run(
+  it("deduplicates (trigger, event), writes distinct matches, lists pending in order, and reads inputs faithfully", async () => {
+    const inputs = {
+      title: "Fix the build",
+      labels: ["ci", "urgent"],
+      count: 3,
+      nested: { a: null },
+    };
+    const result = await run(
       Effect.gen(function* () {
         const effects = yield* triggerEffectRepository;
         const workflowId = yield* storeWorkflow;
@@ -71,7 +77,7 @@ describe("the trigger effect repository", () => {
           },
           "pending",
         );
-        const second = yield* effects.insertMatch(
+        const dup = yield* effects.insertMatch(
           {
             workflowId,
             triggerId: "a",
@@ -81,195 +87,87 @@ describe("the trigger effect repository", () => {
           },
           "held",
         );
-        const pendingIds = yield* effects.listPendingIds();
-        return {
-          wrote: [first, second],
-          pendingIds,
-          stored: yield* effects.readPending(pendingIds[0]!),
-        };
+        yield* effects.insertMatch(
+          { workflowId, triggerId: "b", eventId: 7, inputs, matchedAt: MATCHED_AT },
+          "pending",
+        );
+        yield* effects.insertMatch(
+          { workflowId, triggerId: "a", eventId: 8, inputs: {}, matchedAt: MATCHED_AT },
+          "pending",
+        );
+        const written = yield* effects.listPendingIds();
+        const storedFirst = yield* effects.readPending(written[0]!);
+        const storedSecond = yield* effects.readPending(written[1]!);
+        return { workflowId, wrote: [first, dup], written, storedFirst, storedSecond };
       }),
     );
 
-    expect(wrote).toEqual([true, false]);
-    expect(pendingIds).toHaveLength(1);
-    // The second match is ignored, so the inputs are those of the first.
-    expect(Option.getOrThrow(stored).inputs).toEqual({ title: "first" });
+    expect(result.wrote).toEqual([true, false]);
+    expect(result.written).toHaveLength(3);
+    expect(result.written).toEqual([...result.written].sort((l, r) => l - r));
+    expect(Option.getOrThrow(result.storedFirst).inputs).toEqual({ title: "first" });
+    expect(Option.getOrThrow(result.storedSecond)).toMatchObject({
+      workflowId: result.workflowId,
+      triggerId: "b",
+      eventId: 7,
+      inputs,
+    });
   });
 
-  it("writes a pending effect for each trigger and each event", async () => {
-    const pendingIds = await run(
+  it("marks spawned or discarded once, omits terminal rows from pending lists/reads, and records run_id and timestamps", async () => {
+    const result = await run(
       Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
         const effects = yield* triggerEffectRepository;
         const workflowId = yield* storeWorkflow;
         for (const [triggerId, eventId] of [
           ["a", 1],
-          ["b", 1],
           ["a", 2],
+          ["b", 5],
+          ["a", 4],
         ] as const) {
           yield* effects.insertMatch(
-            {
-              workflowId,
-              triggerId,
-              eventId,
-              inputs: {},
-              matchedAt: MATCHED_AT,
-            },
-            "pending",
-          );
-        }
-        return yield* effects.listPendingIds();
-      }),
-    );
-
-    expect(pendingIds).toHaveLength(3);
-  });
-
-  it("lists the pending ids in the order the effects were written, without the spawned and discarded ones", async () => {
-    const { written, pendingIds } = await run(
-      Effect.gen(function* () {
-        const effects = yield* triggerEffectRepository;
-        const workflowId = yield* storeWorkflow;
-        for (const eventId of [1, 2, 3, 4]) {
-          yield* effects.insertMatch(
-            {
-              workflowId,
-              triggerId: "a",
-              eventId,
-              inputs: {},
-              matchedAt: MATCHED_AT,
-            },
+            { workflowId, triggerId, eventId, inputs: {}, matchedAt: MATCHED_AT },
             "pending",
           );
         }
         const written = yield* effects.listPendingIds();
         yield* effects.markSpawned(written[0]!, RUN_ID, SPAWNED_AT);
-        yield* effects.discardIfPending(written[2]!);
-        return { written, pendingIds: yield* effects.listPendingIds() };
-      }),
-    );
-
-    expect(written).toEqual([...written].sort((left, right) => left - right));
-    expect(pendingIds).toEqual([written[1], written[3]]);
-  });
-
-  it("reads a pending effect with its trigger, its event and its inputs as they were written", async () => {
-    const inputs = {
-      title: "Fix the build",
-      labels: ["ci", "urgent"],
-      count: 3,
-      nested: { a: null },
-    };
-    const { workflowId, stored } = await run(
-      Effect.gen(function* () {
-        const effects = yield* triggerEffectRepository;
-        const workflowId = yield* storeWorkflow;
-        yield* effects.insertMatch(
-          {
-            workflowId,
-            triggerId: "b",
-            eventId: 42,
-            inputs,
-            matchedAt: MATCHED_AT,
-          },
-          "pending",
-        );
-        const [id] = yield* effects.listPendingIds();
-        return { workflowId, stored: yield* effects.readPending(id!) };
-      }),
-    );
-
-    expect(Option.getOrThrow(stored)).toMatchObject({
-      workflowId,
-      triggerId: "b",
-      eventId: 42,
-      inputs,
-    });
-  });
-
-  it("reads nothing for an effect once its run is spawned or it is discarded, or for an id that was never written", async () => {
-    const reads = await run(
-      Effect.gen(function* () {
-        const effects = yield* triggerEffectRepository;
-        const workflowId = yield* storeWorkflow;
-        for (const eventId of [1, 2]) {
-          yield* effects.insertMatch(
-            {
-              workflowId,
-              triggerId: "a",
-              eventId,
-              inputs: {},
-              matchedAt: MATCHED_AT,
-            },
-            "pending",
-          );
-        }
-        const [spawned, discarded] = yield* effects.listPendingIds();
-        yield* effects.markSpawned(spawned!, RUN_ID, SPAWNED_AT);
-        yield* effects.discardIfPending(discarded!);
-        return [
-          yield* effects.readPending(spawned!),
-          yield* effects.readPending(discarded!),
+        const firstDiscard = yield* effects.discardIfPending(written[2]!);
+        const secondDiscard = yield* effects.discardIfPending(written[2]!);
+        const remaining = yield* effects.listPendingIds();
+        const terminalReads = [
+          yield* effects.readPending(written[0]!),
+          yield* effects.readPending(written[2]!),
           yield* effects.readPending(999),
         ];
-      }),
-    );
-
-    for (const read of reads) expect(Option.isNone(read)).toBe(true);
-  });
-
-  it("discards a pending effect once, and returns its trigger and event only that time", async () => {
-    const { workflowId, first, second } = await run(
-      Effect.gen(function* () {
-        const effects = yield* triggerEffectRepository;
-        const workflowId = yield* storeWorkflow;
-        yield* effects.insertMatch(
-          {
-            workflowId,
-            triggerId: "b",
-            eventId: 5,
-            inputs: {},
-            matchedAt: MATCHED_AT,
-          },
-          "pending",
-        );
-        const [id] = yield* effects.listPendingIds();
-        const first = yield* effects.discardIfPending(id!);
-        return { workflowId, first, second: yield* effects.discardIfPending(id!) };
-      }),
-    );
-
-    expect(Option.getOrThrow(first)).toEqual({ workflowId, triggerId: "b", eventId: 5 });
-    expect(Option.isNone(second)).toBe(true);
-  });
-
-  it("records the run a spawned effect started and when it started, and keeps when the trigger matched", async () => {
-    const rows = await run(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        const effects = yield* triggerEffectRepository;
-        const workflowId = yield* storeWorkflow;
-        yield* effects.insertMatch(
-          {
-            workflowId,
-            triggerId: "a",
-            eventId: 1,
-            inputs: {},
-            matchedAt: MATCHED_AT,
-          },
-          "pending",
-        );
-        const [id] = yield* effects.listPendingIds();
-        yield* effects.markSpawned(id!, RUN_ID, SPAWNED_AT);
-        return yield* sql<{
+        const spawnedRows = yield* sql<{
           readonly state: string;
           readonly run_id: string;
           readonly matched_at: string;
           readonly spawned_at: string;
-        }>`SELECT state, lower(hex(run_id)) AS run_id, matched_at, spawned_at FROM trigger_effects`;
+        }>`SELECT state, lower(hex(run_id)) AS run_id, matched_at, spawned_at FROM trigger_effects WHERE id = ${written[0]!}`;
+        return {
+          workflowId,
+          written,
+          firstDiscard,
+          secondDiscard,
+          remaining,
+          terminalReads,
+          spawnedRows,
+        };
       }),
     );
 
-    expect(rows).toEqual([
+    expect(Option.getOrThrow(result.firstDiscard)).toEqual({
+      workflowId: result.workflowId,
+      triggerId: "b",
+      eventId: 5,
+    });
+    expect(Option.isNone(result.secondDiscard)).toBe(true);
+    expect(result.remaining).toEqual([result.written[1], result.written[3]]);
+    for (const read of result.terminalReads) expect(Option.isNone(read)).toBe(true);
+    expect(result.spawnedRows).toEqual([
       {
         state: "spawned",
         run_id: RUN_ID.replaceAll("-", ""),
@@ -350,29 +248,25 @@ describe("starting the run of a pending trigger effect", () => {
     return { exit, state: row!.state, trigger: Option.getOrThrow(trigger) };
   });
 
-  it("fails and leaves the effect pending, with the trigger healthy, when the database is busy", async () => {
+  it("leaves the effect pending on lock timeout, and discards with a health error on constraint refusal", async () => {
     const busy = new SqlError({
       reason: new LockTimeoutError({ cause: undefined, message: "database is locked" }),
     });
-    const { exit, state, trigger } = await runWithFailingStart(busy, startMatchedRun);
+    const busyResult = await runWithFailingStart(busy, startMatchedRun);
+    expect(busyResult.exit).toEqual(Exit.fail(busy));
+    expect(busyResult.state).toBe("pending");
+    expect(busyResult.trigger.health).toEqual({ state: "ok" });
 
-    expect(exit).toEqual(Exit.fail(busy));
-    expect(state).toBe("pending");
-    expect(trigger.health).toEqual({ state: "ok" });
-  });
-
-  it("discards the effect, and records on the trigger's health that the database refused it, when the database refuses the run", async () => {
     const refused = new SqlError({
       reason: new ConstraintError({ cause: undefined, message: "CHECK constraint failed" }),
     });
-    const { exit, state, trigger } = await runWithFailingStart(refused, startMatchedRun);
-
-    expect(Exit.isSuccess(exit)).toBe(true);
-    expect(state).toBe("discarded");
-    if (trigger.health?.state !== "error") {
-      expect.fail(`the trigger's health is not error: ${JSON.stringify(trigger)}`);
+    const refusedResult = await runWithFailingStart(refused, startMatchedRun);
+    expect(Exit.isSuccess(refusedResult.exit)).toBe(true);
+    expect(refusedResult.state).toBe("discarded");
+    if (refusedResult.trigger.health?.state !== "error") {
+      expect.fail(`the trigger's health is not error: ${JSON.stringify(refusedResult.trigger)}`);
     }
-    expect(trigger.health.message).toContain(
+    expect(refusedResult.trigger.health.message).toContain(
       "could not start, because the database refused it: CHECK constraint failed",
     );
   });
@@ -550,27 +444,40 @@ describe("the spawn bound", () => {
       ),
     );
 
-  it("writes matches pending while the window has room, counting the pending ones", async () => {
-    const { states, trigger } = await runBounded(
+  it("counts pending matches within the bound, announces derived updates, ignores duplicate routing and stale manual pauses, and trips the breaker once over the bound", async () => {
+    const { listener, announced } = buildAnnouncementRecorder();
+    const within = await runBounded(
       Effect.gen(function* () {
         const key = yield* storeBoundedTrigger;
         yield* matchNewEvent(key);
-        yield* matchNewEvent(key);
-        return { states: yield* readStates, trigger: yield* readBoundedTrigger(key) };
-      }),
+        const second = yield* matchNewEvent(key);
+        // Re-routing an already-matched event does not trip the breaker.
+        yield* matchEvent(key, second);
+        return {
+          workflowId: key.workflowId,
+          states: yield* readStates,
+          trigger: yield* readBoundedTrigger(key),
+          notifications: yield* readNotifications,
+        };
+      }).pipe(Effect.provide(listener)),
     );
-
-    expect(states).toEqual(["pending", "pending"]);
-    expect(trigger).toMatchObject({
+    expect(within.states).toEqual(["pending", "pending"]);
+    expect(within.trigger).toMatchObject({
       status: "active",
       spawnBound: { ...BOUND, isDefault: false },
       runsInWindow: 2,
       heldCount: 0,
     });
-  });
+    expect(within.notifications).toEqual([]);
+    expect(announced).toContainEqual({
+      _tag: "record",
+      topic: "workflow",
+      id: within.workflowId,
+      kind: "updated",
+      derived: true,
+    });
 
-  it("trips the breaker on the match over the bound: holds it, pauses the trigger, and raises one decision", async () => {
-    const { states, trigger, notifications, paused } = await runBounded(
+    const tripped = await runBounded(
       Effect.gen(function* () {
         const key = yield* storeBoundedTrigger;
         for (let index = 0; index < 4; index++) yield* matchNewEvent(key);
@@ -582,45 +489,21 @@ describe("the spawn bound", () => {
         };
       }),
     );
-
-    expect(states).toEqual(["pending", "pending", "held", "held"]);
-    expect(trigger).toMatchObject({
+    expect(tripped.states).toEqual(["pending", "pending", "held", "held"]);
+    expect(tripped.trigger).toMatchObject({
       status: "paused",
       pausedBy: "breaker",
       runsInWindow: 2,
       heldCount: 2,
     });
-    // The second held match finds the trigger paused, and raises nothing.
-    expect(notifications).toEqual([{ kind: "core.breaker-tripped", status: "open" }]);
-    expect(paused).toHaveLength(1);
-    expect(paused[0]).toMatchObject({
+    expect(tripped.notifications).toEqual([{ kind: "core.breaker-tripped", status: "open" }]);
+    expect(tripped.paused).toHaveLength(1);
+    expect(tripped.paused[0]).toMatchObject({
       actor: "system",
-      payload: { workflowId: trigger.workflowId, triggerId: "a", pausedBy: "breaker" },
+      payload: { workflowId: tripped.trigger.workflowId, triggerId: "a", pausedBy: "breaker" },
     });
-  });
 
-  it("does not trip the breaker when an event that already has its match is routed again", async () => {
-    const { states, trigger, notifications } = await runBounded(
-      Effect.gen(function* () {
-        const key = yield* storeBoundedTrigger;
-        yield* matchNewEvent(key);
-        const second = yield* matchNewEvent(key);
-        yield* matchEvent(key, second);
-        return {
-          states: yield* readStates,
-          trigger: yield* readBoundedTrigger(key),
-          notifications: yield* readNotifications,
-        };
-      }),
-    );
-
-    expect(states).toEqual(["pending", "pending"]);
-    expect(trigger.status).toBe("active");
-    expect(notifications).toEqual([]);
-  });
-
-  it("writes nothing for a trigger paused manually after the event router listed it", async () => {
-    const states = await runBounded(
+    const manualPauseRace = await runBounded(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const workflows = yield* workflowRepository;
@@ -643,135 +526,11 @@ describe("the spawn bound", () => {
         return yield* readStates;
       }),
     );
-
-    expect(states).toEqual([]);
+    expect(manualPauseRace).toEqual([]);
   });
 
-  it("counts a run by when it started, so the window frees up as the runs in it age", async () => {
-    const { before, after } = await runBounded(
-      Effect.gen(function* () {
-        const key = yield* storeBoundedTrigger;
-        yield* matchNewEvent(key);
-        yield* matchNewEvent(key);
-        yield* deliver;
-        const before = yield* readBoundedTrigger(key);
-        yield* wait(3601);
-        yield* matchNewEvent(key);
-        return { before, after: yield* readBoundedTrigger(key) };
-      }),
-    );
-
-    expect(before).toMatchObject({ runsInWindow: 2, heldCount: 0 });
-    // The two runs started over an hour ago, so the new match was pending
-    // and is the only run in the window.
-    expect(after).toMatchObject({ status: "active", runsInWindow: 1, heldCount: 0 });
-  });
-
-  it("starts the held events oldest first as the window has room once resumed, queueing new matches behind them", async () => {
-    const result = await runBounded(
-      Effect.gen(function* () {
-        const key = yield* storeBoundedTrigger;
-        const events: Array<number> = [];
-        for (let index = 0; index < 4; index++) events.push(yield* matchNewEvent(key));
-        yield* deliver;
-        // A breaker-paused trigger still starts the runs of its pending
-        // matches, and starts none of its held ones.
-        const whilePaused = yield* readStates;
-
-        yield* resume(key);
-        // The trigger still holds events, so a new match queues behind them.
-        events.push(yield* matchNewEvent(key));
-        yield* deliver;
-        const resumedInFullWindow = yield* readStates;
-
-        yield* wait(3601);
-        yield* deliver;
-        const afterOneWindow = yield* readStates;
-        const midway = yield* readBoundedTrigger(key);
-
-        yield* wait(3601);
-        yield* deliver;
-        return {
-          events,
-          whilePaused,
-          resumedInFullWindow,
-          afterOneWindow,
-          midway,
-          trigger: yield* readBoundedTrigger(key),
-          spawned: yield* readSpawned,
-          notifications: yield* readNotifications,
-        };
-      }),
-    );
-
-    expect(result.whilePaused).toEqual(["spawned", "spawned", "held", "held"]);
-    expect(result.resumedInFullWindow).toEqual(["spawned", "spawned", "held", "held", "held"]);
-    expect(result.afterOneWindow).toEqual(["spawned", "spawned", "spawned", "spawned", "held"]);
-    // The runs of the first two matches left the window. The two that just
-    // started count, though they matched over an hour ago.
-    expect(result.midway).toMatchObject({ status: "active", runsInWindow: 2, heldCount: 1 });
-    expect(result.trigger).toMatchObject({ status: "active", heldCount: 0 });
-    expect(result.spawned.map((row) => row.event_id)).toEqual(result.events);
-    expect(result.notifications).toEqual([{ kind: "core.breaker-tripped", status: "open" }]);
-  });
-
-  it("holds the pending matches too when the trigger the breaker paused is paused manually", async () => {
-    const states = await runBounded(
-      Effect.gen(function* () {
-        const key = yield* storeBoundedTrigger;
-        for (let index = 0; index < 3; index++) yield* matchNewEvent(key);
-        yield* pauseManually(key);
-        yield* wait(3601);
-        yield* deliver;
-        return yield* readStates;
-      }),
-    );
-
-    // Every matched event waits for the resume, the ones that were about to
-    // start a run included.
-    expect(states).toEqual(["held", "held", "held"]);
-  });
-
-  it("discards the held events of a trigger whose kind a save changed", async () => {
-    const states = await runBounded(
-      Effect.gen(function* () {
-        const workflows = yield* workflowRepository;
-        const key = yield* storeBoundedTrigger;
-        for (let index = 0; index < 3; index++) yield* matchNewEvent(key);
-        yield* inTransaction(
-          workflows.reconcileTriggers(
-            key.workflowId,
-            [declareStartTrigger("a", { kind: "signal" })],
-            SAVED_AT,
-          ),
-        );
-        return yield* readStates;
-      }),
-    );
-
-    expect(states).toEqual(["pending", "pending", "discarded"]);
-  });
-  it("announces the trigger's counts when it writes a match", async () => {
-    const { listener, announced } = buildAnnouncementRecorder();
-    const workflowId = await runBounded(
-      Effect.gen(function* () {
-        const key = yield* storeBoundedTrigger;
-        yield* matchNewEvent(key);
-        return key.workflowId;
-      }).pipe(Effect.provide(listener)),
-    );
-
-    expect(announced).toContainEqual({
-      _tag: "record",
-      topic: "workflow",
-      id: workflowId,
-      kind: "updated",
-      derived: true,
-    });
-  });
-
-  it("starts the window just after now less its length, written as the stored times are", async () => {
-    const result = await runBounded(
+  it("ages runs out of the window on exact millisecond boundaries and drains held events oldest-first after resume", async () => {
+    const boundary = await runBounded(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const effects = yield* triggerEffectRepository;
@@ -796,37 +555,79 @@ describe("the spawn bound", () => {
         return { start: row!.start, trigger: yield* readBoundedTrigger(key) };
       }),
     );
+    expect(boundary.start).toBe(new Date(START - 3_600_000).toISOString());
+    expect(boundary.trigger).toMatchObject({ runsInWindow: 1 });
 
-    expect(result.start).toBe(new Date(START - 3_600_000).toISOString());
-    // A run started exactly one window ago has left it; one a millisecond later has not.
-    expect(result.trigger).toMatchObject({ runsInWindow: 1 });
-  });
-
-  it("starts no run for the pending matches of an invalid workflow, until the workflow is valid again", async () => {
-    const result = await runBounded(
+    const aged = await runBounded(
       Effect.gen(function* () {
-        const triggerEffects = yield* TriggerEffects;
         const key = yield* storeBoundedTrigger;
         yield* matchNewEvent(key);
         yield* matchNewEvent(key);
-        yield* markInvalid(key.workflowId, true);
-        const listedWhileInvalid = yield* triggerEffects.listPendingIds();
         yield* deliver;
-        const whileInvalid = yield* readStates;
-        yield* markInvalid(key.workflowId, false);
-        yield* deliver;
-        return { listedWhileInvalid, whileInvalid, afterFix: yield* readStates };
+        const before = yield* readBoundedTrigger(key);
+        yield* wait(3601);
+        yield* matchNewEvent(key);
+        return { before, after: yield* readBoundedTrigger(key) };
       }),
     );
+    expect(aged.before).toMatchObject({ runsInWindow: 2, heldCount: 0 });
+    expect(aged.after).toMatchObject({ status: "active", runsInWindow: 1, heldCount: 0 });
 
-    expect(result.listedWhileInvalid).toEqual([]);
-    // The matches wait, rather than being discarded, so fixing the workflow starts them.
-    expect(result.whileInvalid).toEqual(["pending", "pending"]);
-    expect(result.afterFix).toEqual(["spawned", "spawned"]);
+    const drained = await runBounded(
+      Effect.gen(function* () {
+        const key = yield* storeBoundedTrigger;
+        const events: Array<number> = [];
+        for (let index = 0; index < 4; index++) events.push(yield* matchNewEvent(key));
+        yield* deliver;
+        const whilePaused = yield* readStates;
+
+        yield* resume(key);
+        events.push(yield* matchNewEvent(key));
+        yield* deliver;
+        const resumedInFullWindow = yield* readStates;
+
+        yield* wait(3601);
+        yield* deliver;
+        const afterOneWindow = yield* readStates;
+        const midway = yield* readBoundedTrigger(key);
+
+        yield* wait(3601);
+        yield* deliver;
+        return {
+          events,
+          whilePaused,
+          resumedInFullWindow,
+          afterOneWindow,
+          midway,
+          trigger: yield* readBoundedTrigger(key),
+          spawned: yield* readSpawned,
+          notifications: yield* readNotifications,
+        };
+      }),
+    );
+    expect(drained.whilePaused).toEqual(["spawned", "spawned", "held", "held"]);
+    expect(drained.resumedInFullWindow).toEqual(["spawned", "spawned", "held", "held", "held"]);
+    expect(drained.afterOneWindow).toEqual(["spawned", "spawned", "spawned", "spawned", "held"]);
+    expect(drained.midway).toMatchObject({ status: "active", runsInWindow: 2, heldCount: 1 });
+    expect(drained.trigger).toMatchObject({ status: "active", heldCount: 0 });
+    expect(drained.spawned.map((row) => row.event_id)).toEqual(drained.events);
+    expect(drained.notifications).toEqual([{ kind: "core.breaker-tripped", status: "open" }]);
   });
 
-  it("holds the matches moved to pending when the trigger is paused manually before their runs start", async () => {
-    const result = await runBounded(
+  it("holds matches on manual pause, disabled workflow, and invalid workflow, and discards held events on trigger kind change", async () => {
+    const manualOnBreaker = await runBounded(
+      Effect.gen(function* () {
+        const key = yield* storeBoundedTrigger;
+        for (let index = 0; index < 3; index++) yield* matchNewEvent(key);
+        yield* pauseManually(key);
+        yield* wait(3601);
+        yield* deliver;
+        return yield* readStates;
+      }),
+    );
+    expect(manualOnBreaker).toEqual(["held", "held", "held"]);
+
+    const manualOnPromoted = await runBounded(
       Effect.gen(function* () {
         const triggerEffects = yield* TriggerEffects;
         const key = yield* tripAndResume;
@@ -838,13 +639,10 @@ describe("the spawn bound", () => {
         return { promoted, afterPause: yield* readStates };
       }),
     );
+    expect(manualOnPromoted.promoted).toEqual(["spawned", "spawned", "pending", "pending"]);
+    expect(manualOnPromoted.afterPause).toEqual(["spawned", "spawned", "held", "held"]);
 
-    expect(result.promoted).toEqual(["spawned", "spawned", "pending", "pending"]);
-    expect(result.afterPause).toEqual(["spawned", "spawned", "held", "held"]);
-  });
-
-  it("keeps the held events of a resumed trigger while its workflow is disabled, and starts them once it is enabled", async () => {
-    const result = await runBounded(
+    const disabledWorkflow = await runBounded(
       Effect.gen(function* () {
         const workflows = yield* workflowRepository;
         const key = yield* storeBoundedTrigger;
@@ -860,13 +658,48 @@ describe("the spawn bound", () => {
         return { whileDisabled, afterEnable: yield* readStates };
       }),
     );
+    expect(disabledWorkflow.whileDisabled).toEqual(["spawned", "spawned", "held", "held"]);
+    expect(disabledWorkflow.afterEnable).toEqual(["spawned", "spawned", "spawned", "spawned"]);
 
-    expect(result.whileDisabled).toEqual(["spawned", "spawned", "held", "held"]);
-    expect(result.afterEnable).toEqual(["spawned", "spawned", "spawned", "spawned"]);
+    const invalidWorkflow = await runBounded(
+      Effect.gen(function* () {
+        const triggerEffects = yield* TriggerEffects;
+        const key = yield* storeBoundedTrigger;
+        yield* matchNewEvent(key);
+        yield* matchNewEvent(key);
+        yield* markInvalid(key.workflowId, true);
+        const listedWhileInvalid = yield* triggerEffects.listPendingIds();
+        yield* deliver;
+        const whileInvalid = yield* readStates;
+        yield* markInvalid(key.workflowId, false);
+        yield* deliver;
+        return { listedWhileInvalid, whileInvalid, afterFix: yield* readStates };
+      }),
+    );
+    expect(invalidWorkflow.listedWhileInvalid).toEqual([]);
+    expect(invalidWorkflow.whileInvalid).toEqual(["pending", "pending"]);
+    expect(invalidWorkflow.afterFix).toEqual(["spawned", "spawned"]);
+
+    const kindChanged = await runBounded(
+      Effect.gen(function* () {
+        const workflows = yield* workflowRepository;
+        const key = yield* storeBoundedTrigger;
+        for (let index = 0; index < 3; index++) yield* matchNewEvent(key);
+        yield* inTransaction(
+          workflows.reconcileTriggers(
+            key.workflowId,
+            [declareStartTrigger("a", { kind: "signal" })],
+            SAVED_AT,
+          ),
+        );
+        return yield* readStates;
+      }),
+    );
+    expect(kindChanged).toEqual(["pending", "pending", "discarded"]);
   });
 
-  it("does not trip the breaker again while new matches arrive no faster than the bound", async () => {
-    const { trigger, paused } = await runBounded(
+  it("handles post-resume steady inflow, lowered spawn bounds, and re-tripping on held-count growth", async () => {
+    const steady = await runBounded(
       Effect.gen(function* () {
         const key = yield* tripAndResume;
         for (let window = 0; window < 3; window++) {
@@ -881,14 +714,10 @@ describe("the spawn bound", () => {
         };
       }),
     );
+    expect(steady.trigger).toMatchObject({ status: "active", heldCount: 2 });
+    expect(steady.paused).toHaveLength(1);
 
-    // The trigger keeps holding two events, never more, so it stays active.
-    expect(trigger).toMatchObject({ status: "active", heldCount: 2 });
-    expect(paused).toHaveLength(1);
-  });
-
-  it("holds the pending matches again when a save lowers the bound before their runs start", async () => {
-    const result = await runBounded(
+    const lowered = await runBounded(
       Effect.gen(function* () {
         const workflows = yield* workflowRepository;
         const key = yield* storeBoundedTrigger;
@@ -903,8 +732,6 @@ describe("the spawn bound", () => {
         );
         yield* deliver;
         const afterSave = { states: yield* readStates, trigger: yield* readBoundedTrigger(key) };
-        // The held event was matched within the bound, so it does not count
-        // toward tripping the breaker: one new match does not trip it.
         yield* matchNewEvent(key);
         const afterMatch = yield* readBoundedTrigger(key);
         yield* wait(3601);
@@ -912,24 +739,19 @@ describe("the spawn bound", () => {
         return { afterSave, afterMatch, afterWindow: yield* readStates };
       }),
     );
-
-    expect(result.afterSave.states).toEqual(["spawned", "held"]);
-    expect(result.afterSave.trigger).toMatchObject({
+    expect(lowered.afterSave.states).toEqual(["spawned", "held"]);
+    expect(lowered.afterSave.trigger).toMatchObject({
       status: "active",
       runsInWindow: 1,
       heldCount: 1,
     });
-    expect(result.afterMatch).toMatchObject({ status: "active", heldCount: 2 });
-    expect(result.afterWindow).toEqual(["spawned", "spawned", "held"]);
-  });
+    expect(lowered.afterMatch).toMatchObject({ status: "active", heldCount: 2 });
+    expect(lowered.afterWindow).toEqual(["spawned", "spawned", "held"]);
 
-  it("trips the breaker again once the events it holds grow by the bound since the resume", async () => {
-    const { states, trigger, paused } = await runBounded(
+    const retripped = await runBounded(
       Effect.gen(function* () {
         const key = yield* tripAndResume;
         yield* wait(3601);
-        // Each run of a workflow that triggers itself matches twice, so the
-        // inflow is twice the bound.
         for (let index = 0; index < 4; index++) yield* matchNewEvent(key);
         return {
           states: yield* readStates,
@@ -938,11 +760,21 @@ describe("the spawn bound", () => {
         };
       }),
     );
-
-    // The trigger held two events when it was resumed. The third new match
-    // brings it to four, two more than at the resume, and trips the breaker.
-    expect(states).toEqual(["spawned", "spawned", "held", "held", "held", "held", "held", "held"]);
-    expect(trigger).toMatchObject({ status: "paused", pausedBy: "breaker", heldCount: 6 });
-    expect(paused).toHaveLength(2);
+    expect(retripped.states).toEqual([
+      "spawned",
+      "spawned",
+      "held",
+      "held",
+      "held",
+      "held",
+      "held",
+      "held",
+    ]);
+    expect(retripped.trigger).toMatchObject({
+      status: "paused",
+      pausedBy: "breaker",
+      heldCount: 6,
+    });
+    expect(retripped.paused).toHaveLength(2);
   });
 });

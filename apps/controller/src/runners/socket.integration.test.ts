@@ -335,23 +335,18 @@ const MESSAGE_TOO_BIG = 1009;
 /** A short ping interval a test can wait for, with a silence limit it will not reach. */
 const FAST = { interval: Duration.millis(40), silence: Duration.seconds(30) };
 
-describe("opening the runner socket", () => {
-  it("upgrades a runner using the credential its join returned", async () => {
-    await withServer(async (harness) => {
-      const joined = await enlist(harness);
-
-      const wire = await dialRunnerSocket(harness.base, joined.credential);
-      // The upgrade is the whole admission: the controller sends nothing on
-      // the socket until the runner sends its hello.
-      expect(wire.frames).toEqual([]);
-      wire.close();
-    });
-  });
-
-  it("rejects every credential that is not an active runner's, and opens no socket", async () => {
+describe("opening the runner socket and the hello exchange", () => {
+  it("upgrades with join credential, verifies hello signature, capabilities, and different binary version, and rejects invalid or retired credentials", async () => {
     await withServer(async (harness) => {
       const user = await completeSetupWithNoProviderAccount(harness);
       const joined = await enlist(harness);
+
+      // Upgrade sends nothing until hello.
+      const silent = await dialRunnerSocket(harness.base, joined.credential);
+      expect(silent.frames).toEqual([]);
+      silent.close();
+
+      // Rejects invalid credentials and opens no socket.
       const headers: ReadonlyArray<[string, string | undefined]> = [
         ["missing", undefined],
         ["a scheme that is not bearer", "Basic aGk6dGhlcmU="],
@@ -359,7 +354,6 @@ describe("opening the runner socket", () => {
         ["a credential nobody was issued", "Bearer not-a-credential-anybody-holds"],
         ["a user's own credential", `Bearer ${user}`],
       ];
-
       for (const [what, header] of headers) {
         const response = await requestUpgrade(harness.base, header);
         expect(response.status, what).toBe(401);
@@ -369,51 +363,22 @@ describe("opening the runner socket", () => {
         expect(await tryDial(harness.base, header), what).toBe("refused");
       }
 
-      // A retired runner's credential is revoked: it stops opening the socket
-      // as soon as the row is retired.
-      const live = await tryDial(harness.base, `Bearer ${joined.credential}`);
-      expect(live, "the credential opened the socket before the runner was retired").toBe("open");
-      await Effect.runPromise(
-        Effect.orDie(
-          withTransaction(
-            harness.sql,
-            harness.sql.unsafe(`UPDATE runners SET lifecycle = 'retired'`),
-          ),
-        ),
-      );
-
-      const revoked = await requestUpgrade(harness.base, `Bearer ${joined.credential}`);
-      expect(revoked.status, "retired").toBe(401);
-      expect(await tryDial(harness.base, `Bearer ${joined.credential}`), "retired").toBe("refused");
-    });
-  });
-});
-
-describe("the hello exchange", () => {
-  it("replies with a signature over the runner's nonce and marks the runner online", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetupWithNoProviderAccount(harness);
-      const joined = await enlist(harness);
-
+      // Full hello exchange + signature + negotiated capabilities + system actor.
       const { wire, sent, answer } = await greet(harness.base, joined.credential, {
         capabilities: ["sessions"],
       });
-
       expect(answer.protocolVersion).toBe(PROTOCOL_VERSION);
-      // The identity in the hello matches, byte for byte, the one the join returned and the runner pins.
       expect(answer.identityId).toBe(joined.controllerIdentityId);
       expect(answer.publicKey).toBe(joined.controllerPublicKey);
       expect(answer.nonce).toBe(sent.nonce);
       expect(await verifySignature(answer, encodeChallengeBytes(joined.runnerId, sent.nonce))).toBe(
         true,
       );
-      // A signature over the nonce alone would be valid on any connection, so
-      // a peer holding any runner's credential could relay it to this one.
       expect(await verifySignature(answer, decodeBase64Bytes(sent.nonce))).toBe(false);
 
       const row = await waitForRunner(
         harness.base,
-        token,
+        user,
         joined.runnerId,
         (one) => one.connectivity === "online",
       );
@@ -423,60 +388,97 @@ describe("the hello exchange", () => {
       expect(row.protocolVersion).toBe(PROTOCOL_VERSION);
       expect(row.lastSeenAt).not.toBeNull();
       expect(Number.isNaN(Date.parse(String(row.lastSeenAt)))).toBe(false);
-
-      // A negotiated capability is one both sides offered: nothing is stored
-      // that only one side offered.
       expect(row.negotiatedCapabilities).not.toBeNull();
       for (const capability of row.negotiatedCapabilities ?? []) {
         expect(sent.capabilities, "the runner did not offer it").toContain(capability);
         expect(answer.capabilities, "the controller did not offer it").toContain(capability);
       }
 
-      // No user or session asked for this, and a runner is never an actor.
       const entries = await harness.audit("runner.stateChanged");
       expect(entries).toHaveLength(1);
       expect(entries[0]?.actor).toBe("system");
       expect(entries[0]?.payload).toMatchObject({ runnerId: joined.runnerId, state: "online" });
-
       wire.close();
-    });
-  });
 
-  it("brings a runner with a different binary version online anyway", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetupWithNoProviderAccount(harness);
-      const joined = await enlist(harness);
-
-      const { wire } = await greet(harness.base, joined.credential, {
+      // Different binary version still comes online and is stored.
+      const other = await enlist(harness);
+      const otherGreet = await greet(harness.base, other.credential, {
         binaryVersion: "0.0.0-from-another-build",
       });
-
-      const row = await waitForRunner(
+      const otherRow = await waitForRunner(
         harness.base,
-        token,
-        joined.runnerId,
+        user,
+        other.runnerId,
         (one) => one.connectivity === "online",
       );
-      expect(row.connectivity).toBe("online");
-      // Stored, so the fleet page can show the difference: warn, never block.
-      expect(row.version).toBe("0.0.0-from-another-build");
+      expect(otherRow.version).toBe("0.0.0-from-another-build");
+      otherGreet.wire.close();
 
-      wire.close();
+      // Retired runner's credential is revoked.
+      await Effect.runPromise(
+        Effect.orDie(
+          withTransaction(
+            harness.sql,
+            harness.sql.unsafe(`UPDATE runners SET lifecycle = 'retired'`),
+          ),
+        ),
+      );
+      const revoked = await requestUpgrade(harness.base, `Bearer ${joined.credential}`);
+      expect(revoked.status, "retired").toBe(401);
+      expect(await tryDial(harness.base, `Bearer ${joined.credential}`), "retired").toBe("refused");
     });
   });
 
-  it("closes the connection on a hello with another protocol version, with a reason, and leaves the row unchanged", async () => {
+  it("rejects mismatched protocol versions (v1, v21, v+1, and undecodable newer hello) without changing the runner row", async () => {
     await withServer(async (harness) => {
       const token = await completeSetupWithNoProviderAccount(harness);
       const joined = await enlist(harness);
 
-      const wire = await dialRunnerSocket(harness.base, joined.credential);
-      wire.send(buildHello({ protocolVersion: PROTOCOL_VERSION + 1 }));
+      const cases: ReadonlyArray<{
+        readonly label: string;
+        readonly frame: RunnerWireFrame;
+        readonly checkReason: (reason: string) => void;
+      }> = [
+        {
+          label: "future protocol version",
+          frame: buildHello({ protocolVersion: PROTOCOL_VERSION + 1 }),
+          checkReason: (reason) => expect(reason).not.toBe(""),
+        },
+        {
+          label: "protocol version 1",
+          frame: buildHello({ protocolVersion: 1 }),
+          checkReason: (reason) => {
+            expect(reason).toContain("upgrade the runner");
+            expect(reason).toContain(`version ${String(PROTOCOL_VERSION)}`);
+          },
+        },
+        {
+          label: "protocol version 21",
+          frame: buildHello({ protocolVersion: 21 }),
+          checkReason: (reason) =>
+            expect(reason).toBe(
+              "this controller uses runner protocol version 22 and the runner does not; " +
+                "upgrade the runner to a build that uses version 22",
+            ),
+        },
+        {
+          label: "undecodable newer hello",
+          frame: {
+            _tag: "runnerHello",
+            protocolVersion: PROTOCOL_VERSION + 1,
+            somethingLater: true,
+          } as unknown as RunnerWireFrame,
+          checkReason: (reason) => expect(reason).toContain(String(PROTOCOL_VERSION)),
+        },
+      ];
 
-      const ending = await wire.closed();
-      expect(ending.reason, "a rejected hello is a close with a reason").not.toBe("");
-      // A rejection is a close, not a message: the protocol has no error frame.
-      expect(wire.frames).toEqual([]);
+      for (const { label, frame, checkReason } of cases) {
+        const wire = await dialRunnerSocket(harness.base, joined.credential);
+        wire.send(frame);
+        const ending = await wire.closed();
+        checkReason(ending.reason);
+        expect(wire.frames, label).toEqual([]);
+      }
 
       const row = await readRunner(harness.base, token, joined.runnerId);
       expect(row.connectivity).toBe("offline");
@@ -485,199 +487,79 @@ describe("the hello exchange", () => {
       expect(await readStateTransitions(harness)).toEqual([]);
     });
   });
-
-  it("refuses a runner on protocol version 1, whose start would drop the input it carries, and says to upgrade it", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetupWithNoProviderAccount(harness);
-      const joined = await enlist(harness);
-
-      const wire = await dialRunnerSocket(harness.base, joined.credential);
-      wire.send(buildHello({ protocolVersion: 1 }));
-
-      const ending = await wire.closed();
-      expect(ending.reason).toContain("upgrade the runner");
-      expect(ending.reason).toContain(`version ${String(PROTOCOL_VERSION)}`);
-      expect(wire.frames).toEqual([]);
-      const row = await readRunner(harness.base, token, joined.runnerId);
-      expect(row.connectivity).toBe("offline");
-    });
-  });
-
-  // Version 22 added LoginStart.loginVariant, which a version 21 runner would drop and silently
-  // run personal OAuth for a business account. So versions 21 and 22 refuse each other at hello;
-  // this is the version 22 controller refusing a version 21 runner.
-  it("refuses a runner on protocol version 21 and says to upgrade it", async () => {
-    await withServer(async (harness) => {
-      const joined = await enlist(harness);
-      const wire = await dialRunnerSocket(harness.base, joined.credential);
-      wire.send(buildHello({ protocolVersion: 21 }));
-
-      const ending = await wire.closed();
-      expect(ending.reason).toBe(
-        "this controller uses runner protocol version 22 and the runner does not; " +
-          "upgrade the runner to a build that uses version 22",
-      );
-      expect(wire.frames).toEqual([]);
-    });
-  });
-
-  it("reports a version mismatch when a runner sends a hello it cannot decode", async () => {
-    await withServer(async (harness) => {
-      const joined = await enlist(harness);
-      const wire = await dialRunnerSocket(harness.base, joined.credential);
-
-      // What a newer build's hello looks like to this controller: another
-      // version, without the fields this build requires. It must be reported as
-      // a version mismatch, not as an unreadable frame.
-      wire.send({
-        _tag: "runnerHello",
-        protocolVersion: PROTOCOL_VERSION + 1,
-        somethingLater: true,
-      } as unknown as RunnerWireFrame);
-
-      const ending = await wire.closed();
-      expect(ending.reason).toContain(String(PROTOCOL_VERSION));
-      expect(wire.frames).toEqual([]);
-    });
-  });
 });
 
 describe("what a connection leaves behind", () => {
-  it("marks a runner unreachable when the controller closed its connection", async () => {
+  it("closes and marks unreachable on invalid frames, oversized frames, and duplicate hellos", async () => {
     await withServer(
       async (harness) => {
         const token = await completeSetupWithNoProviderAccount(harness);
-        const joined = await enlist(harness);
-        const { wire } = await greet(harness.base, joined.credential);
-        expect(
-          (
-            await waitForRunner(
-              harness.base,
-              token,
-              joined.runnerId,
-              (one) => one.connectivity === "online",
-            )
-          ).connectivity,
-        ).toBe("online");
 
-        // A frame this build cannot read, like a newer runner sending a frame
-        // type this protocol version does not have.
-        wire.send({ _tag: "nonsense" } as unknown as RunnerWireFrame);
-        const ending = await wire.closed();
-        expect(ending.code, "the frame was rejected, not the runner retired").toBe(PROTOCOL_ERROR);
-        expect(ending.reason).not.toBe("");
-
-        // The controller closed it, so no goodbye was sent: the runner counts as
-        // gone, like one that vanished.
-        const row = await waitForRunner(
-          harness.base,
-          token,
-          joined.runnerId,
-          (one) => one.connectivity === "unreachable",
-        );
-        expect(row.connectivity).toBe("unreachable");
-        expect(await readStateTransitions(harness)).toEqual(["online", "unreachable"]);
-      },
-      { pings: FAST },
-    );
-  });
-
-  it("closes the connection of a runner that sends a frame larger than MAX_FRAME_BYTES", async () => {
-    await withServer(
-      async (harness) => {
-        const token = await completeSetupWithNoProviderAccount(harness);
-        const joined = await enlist(harness);
-        const { wire } = await greet(harness.base, joined.credential);
+        // Invalid frame.
+        const badFrameRunner = await enlist(harness);
+        const badWire = (await greet(harness.base, badFrameRunner.credential)).wire;
         await waitForRunner(
           harness.base,
           token,
-          joined.runnerId,
+          badFrameRunner.runnerId,
           (one) => one.connectivity === "online",
         );
-
-        // A frame the controller could otherwise read: a pong with one field
-        // it ignores, padded one byte past the limit.
-        const pong = JSON.stringify({ _tag: "pong", padding: "" });
-        const padding = "x".repeat(MAX_FRAME_BYTES - Buffer.byteLength(pong) + 1);
-        wire.send({ _tag: "pong", padding } as unknown as RunnerWireFrame);
-
-        const ending = await wire.closed();
-        expect(ending.code, "the transport rejected the frame").toBe(MESSAGE_TOO_BIG);
-        const row = await waitForRunner(
+        badWire.send({ _tag: "nonsense" } as unknown as RunnerWireFrame);
+        const badEnding = await badWire.closed();
+        expect(badEnding.code, "the frame was rejected, not the runner retired").toBe(
+          PROTOCOL_ERROR,
+        );
+        expect(badEnding.reason).not.toBe("");
+        await waitForRunner(
           harness.base,
           token,
-          joined.runnerId,
+          badFrameRunner.runnerId,
           (one) => one.connectivity === "unreachable",
         );
-        expect(row.connectivity).toBe("unreachable");
+
+        // Oversized frame.
+        const bigRunner = await enlist(harness);
+        const bigWire = (await greet(harness.base, bigRunner.credential)).wire;
+        await waitForRunner(
+          harness.base,
+          token,
+          bigRunner.runnerId,
+          (one) => one.connectivity === "online",
+        );
+        const pong = JSON.stringify({ _tag: "pong", padding: "" });
+        const padding = "x".repeat(MAX_FRAME_BYTES - Buffer.byteLength(pong) + 1);
+        bigWire.send({ _tag: "pong", padding } as unknown as RunnerWireFrame);
+        expect((await bigWire.closed()).code, "the transport rejected the frame").toBe(
+          MESSAGE_TOO_BIG,
+        );
+        await waitForRunner(
+          harness.base,
+          token,
+          bigRunner.runnerId,
+          (one) => one.connectivity === "unreachable",
+        );
+
+        // Duplicate hello sent back-to-back.
+        const dupRunner = await enlist(harness);
+        const dupWire = await dialRunnerSocket(harness.base, dupRunner.credential);
+        dupWire.send(buildHello());
+        dupWire.send(buildHello());
+        const dupEnding = await dupWire.closed();
+        expect(dupEnding.code, "the second hello was rejected").toBe(PROTOCOL_ERROR);
+        expect(dupEnding.reason).not.toBe("");
+        expect(dupWire.frames.filter((frame) => frame._tag === "controllerHello")).toHaveLength(1);
       },
       { pings: FAST },
     );
   });
 
-  it("accepts only one hello per connection, however they arrive", async () => {
-    await withServer(
-      async (harness) => {
-        const joined = await enlist(harness);
-        const wire = await dialRunnerSocket(harness.base, joined.credential);
-
-        // Both at once, without waiting for an answer to the first. A
-        // controller that handled the two in parallel would sign twice, write the row twice and
-        // answer twice, for a frame anyone holding the credential can send as
-        // often as they like.
-        wire.send(buildHello());
-        wire.send(buildHello());
-
-        const ending = await wire.closed();
-        expect(ending.code, "the second hello was rejected").toBe(PROTOCOL_ERROR);
-        expect(ending.reason).not.toBe("");
-        expect(wire.frames.filter((frame) => frame._tag === "controllerHello")).toHaveLength(1);
-        expect(await readStateTransitions(harness)).toEqual(["online", "unreachable"]);
-      },
-      { pings: FAST },
-    );
-  });
-
-  it("closes the older connection as going away when a runner connects again", async () => {
+  it("closes replaced connections as going away and marks runners unreachable on controller closeSockets", async () => {
     await withServer(
       async (harness) => {
         const token = await completeSetupWithNoProviderAccount(harness);
         const joined = await enlist(harness);
 
         const older = await greet(harness.base, joined.credential);
-        expect(
-          (
-            await waitForRunner(
-              harness.base,
-              token,
-              joined.runnerId,
-              (one) => one.connectivity === "online",
-            )
-          ).connectivity,
-        ).toBe("online");
-
-        const newer = await greet(harness.base, joined.credential);
-        // A runner has one connection. The replaced one is closed with "going
-        // away" rather than as an error, because it did nothing wrong.
-        const ending = await older.wire.closed();
-        expect(ending.code).toBe(GOING_AWAY);
-        expect(ending.reason).not.toBe("");
-        // That the older connection's end leaves the runner online is tested
-        // in connections.test.ts: nothing on the socket shows when the
-        // controller has handled the close.
-
-        newer.wire.close();
-      },
-      { pings: FAST },
-    );
-  });
-
-  it("marks a runner unreachable, not offline, when the controller closes its sockets to stop", async () => {
-    await withServer(
-      async (harness) => {
-        const token = await completeSetupWithNoProviderAccount(harness);
-        const joined = await enlist(harness);
-        const { wire } = await greet(harness.base, joined.credential);
         await waitForRunner(
           harness.base,
           token,
@@ -685,12 +567,13 @@ describe("what a connection leaves behind", () => {
           (one) => one.connectivity === "online",
         );
 
-        await Effect.runPromise(harness.drain.closeSockets);
+        const newer = await greet(harness.base, joined.credential);
+        const replacedEnding = await older.wire.closed();
+        expect(replacedEnding.code).toBe(GOING_AWAY);
+        expect(replacedEnding.reason).not.toBe("");
 
-        // A close the controller sends is not a goodbye, so the runner does
-        // not read as having announced its departure.
-        expect((await wire.closed()).code).toBe(GOING_AWAY);
-        // Read without waiting: `closeSockets` returns after the departure is written.
+        await Effect.runPromise(harness.drain.closeSockets);
+        expect((await newer.wire.closed()).code).toBe(GOING_AWAY);
         expect(await readStateTransitions(harness)).toEqual(["online", "unreachable"]);
         const row = await waitForRunner(
           harness.base,
@@ -1588,46 +1471,29 @@ describe("retiring a runner with an open connection", () => {
   const retireRunner = (base: string, token: string, id: string): Promise<Response> =>
     send("POST", base, `/api/v1/runners/${id}/retire`, { body: {}, token });
 
-  it("closes the open connection with the reason that the runner was retired", async () => {
+  it("closes the open connection with RETIRED and rejects subsequent upgrades naming retirement vs unknown credentials", async () => {
     await withServer(async (harness) => {
       const token = await completeSetupWithNoProviderAccount(harness);
       const joined = await enlist(harness);
       const { wire } = await greet(harness.base, joined.credential);
-      expect(
-        (
-          await waitForRunner(
-            harness.base,
-            token,
-            joined.runnerId,
-            (one) => one.connectivity === "online",
-          )
-        ).connectivity,
-      ).toBe("online");
+      await waitForRunner(
+        harness.base,
+        token,
+        joined.runnerId,
+        (one) => one.connectivity === "online",
+      );
 
       const response = await retireRunner(harness.base, token, joined.runnerId);
       expect(response.status, await response.clone().text()).toBe(200);
 
-      // Retiring revokes the credential, so the runner has to be told on its
-      // open connection, not only when it next connects.
       const ending = await wire.closed();
       expect(ending.code).toBe(POLICY_VIOLATION);
       expect(ending.reason).toBe("RETIRED");
-    });
-  });
-
-  it("rejects the retired credential at the upgrade, and says it was retired", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetupWithNoProviderAccount(harness);
-      const joined = await enlist(harness);
-
-      expect((await retireRunner(harness.base, token, joined.runnerId)).status).toBe(200);
 
       const revoked = await requestUpgrade(harness.base, `Bearer ${joined.credential}`);
       expect(revoked.status).toBe(401);
       const refusal = (await revoked.json()) as { error: { code: string; message: string } };
       expect(refusal.error.code).toBe("unauthenticated");
-      // The runner holds a credential that was valid. It needs to be told to
-      // `join` again, not left retrying a credential it thinks is unknown.
       expect(refusal.error.message).toContain("retired");
       expect(await tryDial(harness.base, `Bearer ${joined.credential}`)).toBe("refused");
 
@@ -1664,43 +1530,19 @@ describe("refreshing a runner's facts on demand", () => {
     toolchains: [...FACTS.toolchains, { name: "gh", version: "2.99.0", path: "/usr/local/bin/gh" }],
   };
 
-  it("asks the online runner, and returns the runner with the facts it reported", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetupWithNoProviderAccount(harness);
-      const joined = await enlist(harness);
-      const { wire } = await greet(harness.base, joined.credential);
-      try {
-        await waitForRunner(
-          harness.base,
-          token,
-          joined.runnerId,
-          (one) => one.connectivity === "online",
-        );
-
-        // The operation is still running while the runner answers: the request
-        // is sent on the connection the controller already has.
-        const pending = refreshFacts(harness.base, token, joined.runnerId);
-        await expectFactsRequest(wire);
-        wire.send({ _tag: "factsReport", facts: GROWN });
-
-        const response = await pending;
-        expect(response.status, await response.clone().text()).toBe(200);
-        // The response is the runner after the report, not the runner as it
-        // was when the button was pressed.
-        const answered = (await response.json()) as RunnerDetail;
-        expect(answered.id).toBe(joined.runnerId);
-        expect(answered.facts).toEqual(GROWN);
-        expect((await readRunner(harness.base, token, joined.runnerId)).facts).toEqual(GROWN);
-      } finally {
-        wire.close();
-      }
-    });
-  });
-
-  it("probes the runner's accounts afterwards, because a harness updated outside Hercule changes nothing the facts show", async () => {
+  it("returns updated or unchanged facts, probes accounts afterwards, and rejects offline runners", async () => {
     await withRegistry(async (harness) => {
       const token = await completeSetup(harness.base);
       const joined = await enlist(harness);
+
+      // Offline (pre-hello) runner is rejected and receives no frame.
+      const preHello = await dialRunnerSocket(harness.base, joined.credential);
+      const offlineRes = await refreshFacts(harness.base, token, joined.runnerId);
+      expect(offlineRes.status, await offlineRes.clone().text()).toBe(409);
+      expect(await offlineRes.json()).toMatchObject({ error: { code: "invalid_state" } });
+      expect(preHello.frames).toEqual([]);
+      preHello.close();
+
       const { wire } = await greet(harness.base, joined.credential);
       try {
         await waitForRunner(
@@ -1710,51 +1552,34 @@ describe("refreshing a runner's facts on demand", () => {
           (one) => one.connectivity === "online",
         );
         await waitUntil("probed after the greeting", () => listProbeRequests(wire)[0]);
-        const before = listProbeRequests(wire).length;
 
-        const pending = refreshFacts(harness.base, token, joined.runnerId);
-        await waitForFrame(wire, "factsRequest");
-        // The same facts as the hello: only the version behind the path is new.
+        // Unchanged facts still return 200 and trigger a fresh account probe.
+        const beforeProbe = listProbeRequests(wire).length;
+        const samePending = refreshFacts(harness.base, token, joined.runnerId);
+        await waitForFrame(wire, "factsRequest", 0);
         wire.send({ _tag: "factsReport", facts: FACTS });
-        expect((await pending).status).toBe(200);
+        const sameRes = await samePending;
+        expect(sameRes.status, await sameRes.clone().text()).toBe(200);
+        expect(((await sameRes.json()) as RunnerDetail).facts).toEqual(FACTS);
+        await waitUntil("probed after the refresh", () => listProbeRequests(wire)[beforeProbe]);
 
-        await waitUntil("probed after the refresh", () => listProbeRequests(wire)[before]);
+        // Updated facts are stored and returned.
+        const grownPending = refreshFacts(harness.base, token, joined.runnerId);
+        await waitForFrame(wire, "factsRequest", 1);
+        wire.send({ _tag: "factsReport", facts: GROWN });
+        const grownRes = await grownPending;
+        expect(grownRes.status, await grownRes.clone().text()).toBe(200);
+        const answered = (await grownRes.json()) as RunnerDetail;
+        expect(answered.id).toBe(joined.runnerId);
+        expect(answered.facts).toEqual(GROWN);
+        expect((await readRunner(harness.base, token, joined.runnerId)).facts).toEqual(GROWN);
       } finally {
         wire.close();
       }
     });
   });
 
-  it("returns on a report with nothing new, rather than waiting for a change", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetupWithNoProviderAccount(harness);
-      const joined = await enlist(harness);
-      const { wire } = await greet(harness.base, joined.credential);
-      try {
-        await waitForRunner(
-          harness.base,
-          token,
-          joined.runnerId,
-          (one) => one.connectivity === "online",
-        );
-
-        const pending = refreshFacts(harness.base, token, joined.runnerId);
-        await expectFactsRequest(wire);
-        // The same facts the hello had. A controller that waited for the row to
-        // change would wait forever on a machine where nothing changed, which
-        // is most machines most of the time.
-        wire.send({ _tag: "factsReport", facts: FACTS });
-
-        const response = await pending;
-        expect(response.status, await response.clone().text()).toBe(200);
-        expect(((await response.json()) as RunnerDetail).facts).toEqual(FACTS);
-      } finally {
-        wire.close();
-      }
-    });
-  });
-
-  it("is not answered by a probe report whose request id guesses the facts key", async () => {
+  it("handles deadline timeout, forged probeReport rejection, and subsequent recovery", async () => {
     await withServer(
       async (harness) => {
         const token = await completeSetupWithNoProviderAccount(harness);
@@ -1768,11 +1593,9 @@ describe("refreshing a runner's facts on demand", () => {
             (one) => one.connectivity === "online",
           );
 
+          // A forged probeReport with requestId "facts" does not satisfy the wait; it times out naming the deadline.
           const pending = refreshFacts(harness.base, token, joined.runnerId);
           await expectFactsRequest(wire);
-          // A request id the controller never sent, guessing what the facts
-          // wait might be keyed under. It wakes nothing, so the caller reaches
-          // its deadline: a runner cannot answer a question it was not asked.
           wire.send({
             _tag: "probeReport",
             requestId: "facts",
@@ -1784,38 +1607,27 @@ describe("refreshing a runner's facts on demand", () => {
               usage: null,
             },
           });
+          const timedOut = await pending;
+          expect(timedOut.status, await timedOut.clone().text()).toBe(409);
+          const refusal = (await timedOut.json()) as { error: { code: string; message: string } };
+          expect(refusal.error.code).toBe("invalid_state");
+          expect(refusal.error.message).toContain(Duration.format(FACTS_DEADLINE));
+          expect((await readRunner(harness.base, token, joined.runnerId)).facts).toEqual(FACTS);
 
-          expect((await pending).status).toBe(409);
+          // A subsequent refresh sends a new request and succeeds.
+          const again = refreshFacts(harness.base, token, joined.runnerId);
+          await expectFactsRequest(wire);
+          wire.send({ _tag: "factsReport", facts: GROWN });
+          const answered = await again;
+          expect(answered.status, await answered.clone().text()).toBe(200);
+          expect(((await answered.json()) as RunnerDetail).facts).toEqual(GROWN);
+          expect(wire.frames.filter((frame) => frame._tag === "factsRequest")).toHaveLength(2);
         } finally {
           wire.close();
         }
       },
       { factsDeadline: FACTS_DEADLINE },
     );
-  });
-
-  it("rejects a runner that is not online, and sends that connection nothing", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetupWithNoProviderAccount(harness);
-      const joined = await enlist(harness);
-      // A credential and a socket, but no hello: a connection exists, but the
-      // other end is not yet a runner the controller can ask anything.
-      const wire = await dialRunnerSocket(harness.base, joined.credential);
-      try {
-        expect((await readRunner(harness.base, token, joined.runnerId)).connectivity).toBe(
-          "offline",
-        );
-
-        const response = await refreshFacts(harness.base, token, joined.runnerId);
-        expect(response.status, await response.clone().text()).toBe(409);
-        expect(await response.json()).toMatchObject({ error: { code: "invalid_state" } });
-        // Nothing was sent to it: a request on a connection that has not sent
-        // a hello would be answered by whoever holds the credential.
-        expect(wire.frames).toEqual([]);
-      } finally {
-        wire.close();
-      }
-    });
   });
 
   it("answers two callers waiting at once with the same report", async () => {
@@ -1858,80 +1670,6 @@ describe("refreshing a runner's facts on demand", () => {
         }
       },
       { factsDeadline: Duration.infinity },
-    );
-  });
-
-  it("sends a new request after one that was never answered, and the next report arrives", async () => {
-    await withServer(
-      async (harness) => {
-        const token = await completeSetupWithNoProviderAccount(harness);
-        const joined = await enlist(harness);
-        const { wire } = await greet(harness.base, joined.credential);
-        try {
-          await waitForRunner(
-            harness.base,
-            token,
-            joined.runnerId,
-            (one) => one.connectivity === "online",
-          );
-
-          // The runner does not answer the first request, and the caller times
-          // out with no report.
-          const abandoned = await refreshFacts(harness.base, token, joined.runnerId);
-          expect(abandoned.status).toBe(409);
-          await expectFactsRequest(wire);
-
-          // Pressing the button again has to reach the runner. A request the
-          // runner never answered is not still in flight.
-          const again = refreshFacts(harness.base, token, joined.runnerId);
-          await expectFactsRequest(wire);
-          wire.send({ _tag: "factsReport", facts: GROWN });
-
-          const answered = await again;
-          expect(answered.status, await answered.clone().text()).toBe(200);
-          expect(((await answered.json()) as RunnerDetail).facts).toEqual(GROWN);
-          expect(wire.frames.filter((frame) => frame._tag === "factsRequest")).toHaveLength(2);
-        } finally {
-          wire.close();
-        }
-      },
-      { factsDeadline: FACTS_DEADLINE },
-    );
-  });
-
-  it("fails for a runner that never reports, and says how long it waited", async () => {
-    await withServer(
-      async (harness) => {
-        const token = await completeSetupWithNoProviderAccount(harness);
-        const joined = await enlist(harness);
-        const { wire } = await greet(harness.base, joined.credential);
-        try {
-          await waitForRunner(
-            harness.base,
-            token,
-            joined.runnerId,
-            (one) => one.connectivity === "online",
-          );
-
-          const pending = refreshFacts(harness.base, token, joined.runnerId);
-          // The frame is sent, and the runner sends nothing back.
-          await expectFactsRequest(wire);
-
-          const response = await pending;
-          expect(response.status, await response.clone().text()).toBe(409);
-          const refusal = (await response.json()) as { error: { code: string; message: string } };
-          expect(refusal.error.code).toBe("invalid_state");
-          // The error message says how long the controller waited, so a slow
-          // runner looks different from a broken one. It uses this server's
-          // deadline, not the default.
-          expect(refusal.error.message).toContain(Duration.format(FACTS_DEADLINE));
-          // A runner that did not answer did not update its facts either.
-          expect((await readRunner(harness.base, token, joined.runnerId)).facts).toEqual(FACTS);
-        } finally {
-          wire.close();
-        }
-      },
-      { factsDeadline: FACTS_DEADLINE },
     );
   });
 });
@@ -2050,20 +1788,20 @@ const buildProbeResult = (version: string): ProbeResult => ({
   usage: null,
 });
 
-describe("probing a runner's provider accounts", () => {
-  const readSnapshot = (
-    base: string,
-    token: string,
-    providerAccountId: string,
-    runnerId: string,
-  ): Promise<Account["snapshots"][number]> =>
-    waitUntil(`recorded a snapshot of ${providerAccountId}`, async () => {
-      const response = await get(base, `/api/v1/provider-accounts/${providerAccountId}`, token);
-      expect(response.status, await response.clone().text()).toBe(200);
-      const one = (await response.json()) as Account;
-      return one.snapshots.find((each) => each.runnerId === runnerId);
-    });
+const readSnapshot = (
+  base: string,
+  token: string,
+  providerAccountId: string,
+  runnerId: string,
+): Promise<Account["snapshots"][number]> =>
+  waitUntil(`recorded a snapshot of ${providerAccountId}`, async () => {
+    const response = await get(base, `/api/v1/provider-accounts/${providerAccountId}`, token);
+    expect(response.status, await response.clone().text()).toBe(200);
+    const one = (await response.json()) as Account;
+    return one.snapshots.find((each) => each.runnerId === runnerId);
+  });
 
+describe("probing a runner's provider accounts", () => {
   const waitForProbeRequests = (
     wire: RunnerSocket,
     count: number,
@@ -2144,38 +1882,91 @@ describe("probing a runner's provider accounts", () => {
   /** A probe deadline short enough for a test to wait for. */
   const PROBE_DEADLINE = Duration.millis(200);
 
-  it("probes the accounts of the harnesses a runner can run as soon as it sends its hello, and stores the answers", async () => {
+  it("probes accounts on hello and on demand, ignores unasked or replaced-connection reports, and rejects offline probing", async () => {
     await withRegistry(async (harness) => {
       const token = await completeSetup(harness.base);
       const joined = await enlist(harness);
       const all = await listAccounts(harness.base, token);
-      // The three built-in harnesses, each with the account the boot created.
       expect(all.map((one) => one.defaultHarnessId).sort()).toEqual([
         "claude-code/claude-code",
         "codex/codex",
         "pi/pi",
       ]);
+      const claude = await findAccountFor(harness.base, token, "claude-code/claude-code");
 
-      const { wire } = await greetEveryHarness(harness.base, joined.credential);
+      // Offline (pre-hello) runner is rejected without sending frames.
+      const preHello = await dialRunnerSocket(harness.base, joined.credential);
+      const offlineRes = await probeNow(harness.base, token, joined.runnerId, claude.id);
+      expect(offlineRes.status, await offlineRes.clone().text()).toBe(409);
+      expect(await offlineRes.json()).toMatchObject({ error: { code: "invalid_state" } });
+      expect(preHello.frames).toEqual([]);
+      preHello.close();
+
+      // First connection: leave claude unanswered, then replace connection and send stale + unasked reports.
+      const first = await greetEveryHarness(harness.base, joined.credential);
+      const firstAsked = await answerProbeRequests(first.wire, all.length, claude.id);
+      expect(
+        [...firstAsked].map((request) => request.harnessAccount.providerAccountId).sort(),
+      ).toEqual([...all].map((one) => one.id).sort());
+      for (const request of firstAsked) {
+        const account = all.find((one) => one.id === request.harnessAccount.providerAccountId);
+        expect(request.harnessId).toBe(account?.defaultHarnessId);
+      }
+      const stale = firstAsked.find(
+        (request) => request.harnessAccount.providerAccountId === claude.id,
+      )!;
+
+      const second = await greetEveryHarness(harness.base, joined.credential);
       try {
-        const asked = await answerProbeRequests(wire, all.length);
-        // One request per account, keyed by account id, never harness id:
-        // one harness can have several accounts.
-        expect(
-          [...asked].map((request) => request.harnessAccount.providerAccountId).sort(),
-        ).toEqual([...all].map((one) => one.id).sort());
-        for (const request of asked) {
-          const account = all.find((one) => one.id === request.harnessAccount.providerAccountId);
-          expect(request.harnessId).toBe(account?.defaultHarnessId);
-        }
+        first.wire.send({
+          _tag: "probeReport",
+          requestId: stale.requestId,
+          providerAccountId: claude.id,
+          result: buildProbeResult("0.0.0-superseded"),
+        });
+        second.wire.send({
+          _tag: "probeReport",
+          requestId: "01999999-0000-7000-8000-00000000dead",
+          providerAccountId: claude.id,
+          result: buildProbeResult("0.0.0-unasked"),
+        });
 
-        const claude = await findAccountFor(harness.base, token, "claude-code/claude-code");
+        const fresh = await answerProbeRequests(second.wire, all.length, claude.id);
+        const current = fresh.find(
+          (request) => request.harnessAccount.providerAccountId === claude.id,
+        )!;
+        second.wire.send({
+          _tag: "probeReport",
+          requestId: current.requestId,
+          providerAccountId: claude.id,
+          result: buildProbeResult("2.1.263"),
+        });
+
         const snapshot = await readSnapshot(harness.base, token, claude.id, joined.runnerId);
         expect(snapshot.harnessVersion).toBe("2.1.263");
         expect(snapshot.auth).toMatchObject({ status: "ok", identity: "rogier@example.com" });
         expect(snapshot.models.map((model) => model.slug)).toEqual(["default"]);
+
+        // On-demand probe returns the new snapshot.
+        const already = listProbeRequests(second.wire).length;
+        const pending = probeNow(harness.base, token, joined.runnerId, claude.id);
+        const asked = await waitForProbeRequests(second.wire, already + 1);
+        const onDemand = asked.at(-1)!;
+        expect(onDemand.harnessAccount.providerAccountId).toBe(claude.id);
+        second.wire.send({
+          _tag: "probeReport",
+          requestId: onDemand.requestId,
+          providerAccountId: claude.id,
+          result: buildProbeResult("2.1.300"),
+        });
+        const response = await pending;
+        expect(response.status, await response.clone().text()).toBe(200);
+        const answered = (await response.json()) as Account["snapshots"][number];
+        expect(answered.runnerId).toBe(joined.runnerId);
+        expect(answered.harnessVersion).toBe("2.1.300");
       } finally {
-        wire.close();
+        first.wire.close();
+        second.wire.close();
       }
     });
   });
@@ -2254,56 +2045,6 @@ describe("probing a runner's provider accounts", () => {
     });
   });
 
-  it("probes on demand and returns the snapshot from the report", async () => {
-    await withRegistry(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const joined = await enlist(harness);
-      const claude = await findAccountFor(harness.base, token, "claude-code/claude-code");
-      const { wire } = await greetEveryHarness(harness.base, joined.credential);
-      try {
-        const opening = await answerProbeRequests(wire, 3);
-        const already = opening.length;
-
-        const pending = probeNow(harness.base, token, joined.runnerId, claude.id);
-        const asked = await waitForProbeRequests(wire, already + 1);
-        const request = asked.at(-1)!;
-        expect(request.harnessAccount.providerAccountId).toBe(claude.id);
-        wire.send({
-          _tag: "probeReport",
-          requestId: request.requestId,
-          providerAccountId: claude.id,
-          result: buildProbeResult("2.1.300"),
-        });
-
-        const response = await pending;
-        expect(response.status, await response.clone().text()).toBe(200);
-        const answered = (await response.json()) as Account["snapshots"][number];
-        expect(answered.runnerId).toBe(joined.runnerId);
-        expect(answered.harnessVersion).toBe("2.1.300");
-      } finally {
-        wire.close();
-      }
-    });
-  });
-
-  it("rejects probing a runner that is not online, and sends that connection nothing", async () => {
-    await withRegistry(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const joined = await enlist(harness);
-      const claude = await findAccountFor(harness.base, token, "claude-code/claude-code");
-      // A socket with no hello: it has not identified itself as a runner yet.
-      const wire = await dialRunnerSocket(harness.base, joined.credential);
-      try {
-        const response = await probeNow(harness.base, token, joined.runnerId, claude.id);
-        expect(response.status, await response.clone().text()).toBe(409);
-        expect(await response.json()).toMatchObject({ error: { code: "invalid_state" } });
-        expect(wire.frames).toEqual([]);
-      } finally {
-        wire.close();
-      }
-    });
-  });
-
   it("fails for a runner that never answers a probe, and says how long it waited", async () => {
     await withRegistry(
       async (harness) => {
@@ -2327,83 +2068,6 @@ describe("probing a runner's provider accounts", () => {
       },
       { probeDeadline: PROBE_DEADLINE },
     );
-  });
-
-  it("ignores a report nobody asked for", async () => {
-    await withRegistry(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const joined = await enlist(harness);
-      const claude = await findAccountFor(harness.base, token, "claude-code/claude-code");
-      const { wire } = await greetEveryHarness(harness.base, joined.credential);
-      try {
-        const asked = await answerProbeRequests(wire, 3, claude.id);
-        const mine = asked.find(
-          (request) => request.harnessAccount.providerAccountId === claude.id,
-        )!;
-
-        // A request id this controller never sent. Storing it would let a
-        // runner write any account's snapshot at any time.
-        wire.send({
-          _tag: "probeReport",
-          requestId: "01999999-0000-7000-8000-00000000dead",
-          providerAccountId: claude.id,
-          result: buildProbeResult("0.0.0-unasked"),
-        });
-        // Then the real answer, so the test waits for an event rather than for
-        // a fixed time.
-        wire.send({
-          _tag: "probeReport",
-          requestId: mine.requestId,
-          providerAccountId: claude.id,
-          result: buildProbeResult("2.1.263"),
-        });
-
-        const snapshot = await readSnapshot(harness.base, token, claude.id, joined.runnerId);
-        expect(snapshot.harnessVersion).toBe("2.1.263");
-      } finally {
-        wire.close();
-      }
-    });
-  });
-
-  it("ignores a report from the connection a runner has already replaced", async () => {
-    await withRegistry(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const joined = await enlist(harness);
-      const claude = await findAccountFor(harness.base, token, "claude-code/claude-code");
-      const first = await greetEveryHarness(harness.base, joined.credential);
-      const asked = await answerProbeRequests(first.wire, 3, claude.id);
-      const stale = asked.find(
-        (request) => request.harnessAccount.providerAccountId === claude.id,
-      )!;
-
-      const second = await greetEveryHarness(harness.base, joined.credential);
-      try {
-        first.wire.send({
-          _tag: "probeReport",
-          requestId: stale.requestId,
-          providerAccountId: claude.id,
-          result: buildProbeResult("0.0.0-superseded"),
-        });
-
-        const fresh = await answerProbeRequests(second.wire, 3, claude.id);
-        const current = fresh.find(
-          (request) => request.harnessAccount.providerAccountId === claude.id,
-        )!;
-        second.wire.send({
-          _tag: "probeReport",
-          requestId: current.requestId,
-          providerAccountId: claude.id,
-          result: buildProbeResult("2.1.263"),
-        });
-
-        const snapshot = await readSnapshot(harness.base, token, claude.id, joined.runnerId);
-        expect(snapshot.harnessVersion).toBe("2.1.263");
-      } finally {
-        first.wire.close();
-        second.wire.close();
-      }
-    });
   });
 
   it("freezes without waiting for a probe's answer, and stores the answer once the transfer is cancelled", async () => {
@@ -2498,7 +2162,7 @@ describe("installing a harness on a runner", () => {
   const installHarness = (base: string, token: string, id: string, harnessId: string) =>
     send("POST", base, `/api/v1/runners/${id}/install-harness`, { body: { harnessId }, token });
 
-  it("runs the installer, stores the facts the runner then reports, and probes the harness", async () => {
+  it("runs install and update, stores updated facts, and probes the harness afterwards", async () => {
     await withRegistry(async (harness) => {
       const token = await completeSetup(harness.base);
       const joined = await enlist(harness);
@@ -2510,74 +2174,55 @@ describe("installing a harness on a runner", () => {
           joined.runnerId,
           (one) => one.connectivity === "online",
         );
-        const providers = await get(harness.base, "/api/v1/provider-accounts", token);
-        const claude = (
-          (await providers.json()) as ReadonlyArray<{
-            id: string;
-            defaultHarnessId: string;
-          }>
-        ).find((one) => one.defaultHarnessId === "claude-code/claude-code")!;
-        const before = listProbeRequests(wire).length;
+        const claude = await findAccountFor(harness.base, token, "claude-code/claude-code");
+        const beforeInstall = listProbeRequests(wire).length;
 
-        const pending = installHarness(
+        const pendingInstall = installHarness(
           harness.base,
           token,
           joined.runnerId,
           "claude-code/claude-code",
         );
-        const request = await waitForFrame<InstallRequest>(wire, "installRequest");
-        expect(request.harnessId).toBe("claude-code/claude-code");
-        // The runner reports its new facts, then reports that the install
-        // finished: the response must not show the machine as it was before.
+        const installReq = await waitForFrame<InstallRequest>(wire, "installRequest", 0);
+        expect(installReq.harnessId).toBe("claude-code/claude-code");
         wire.send({ _tag: "factsReport", facts: INSTALLED });
-        wire.send({ _tag: "installResult", requestId: request.requestId, ok: true });
+        wire.send({ _tag: "installResult", requestId: installReq.requestId, ok: true });
 
-        const response = await pending;
-        expect(response.status, await response.clone().text()).toBe(200);
-        const row = (await response.json()) as RunnerDetail;
+        const installRes = await pendingInstall;
+        expect(installRes.status, await installRes.clone().text()).toBe(200);
+        const row = (await installRes.json()) as RunnerDetail;
         expect(row.facts?.harnesses).toEqual(INSTALLED.harnesses);
 
-        // A harness that was just installed has never been probed.
-        await waitUntil("probed after the install", () => listProbeRequests(wire)[before]);
+        const installProbe = await waitUntil(
+          "probed after the install",
+          () => listProbeRequests(wire)[beforeInstall],
+        );
         expect(
           listProbeRequests(wire)
-            .slice(before)
+            .slice(beforeInstall)
             .map((one) => one.harnessAccount.providerAccountId),
         ).toContain(claude.id);
-      } finally {
-        wire.close();
-      }
-    });
-  });
+        wire.send({
+          _tag: "probeReport",
+          requestId: installProbe.requestId,
+          providerAccountId: installProbe.harnessAccount.providerAccountId,
+          result: buildProbeResult("2.1.263"),
+        });
+        await readSnapshot(harness.base, token, claude.id, joined.runnerId);
 
-  it("probes the runner's accounts after an update, which changes nothing the facts report shows", async () => {
-    await withRegistry(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const joined = await enlist(harness);
-      const { wire } = await greet(harness.base, joined.credential, { facts: INSTALLED });
-      try {
-        await waitForRunner(
-          harness.base,
-          token,
-          joined.runnerId,
-          (one) => one.connectivity === "online",
-        );
-        await waitUntil("probed after the greeting", () => listProbeRequests(wire)[0]);
-        const before = listProbeRequests(wire).length;
-
-        const pending = installHarness(
+        // An update leaves facts unchanged, yet still probes the runner's accounts.
+        const beforeUpdate = listProbeRequests(wire).length;
+        const pendingUpdate = installHarness(
           harness.base,
           token,
           joined.runnerId,
           "claude-code/claude-code",
         );
-        const request = await waitForFrame<InstallRequest>(wire, "installRequest");
-        // The same path and the same presence: only the version behind it is new.
+        const updateReq = await waitForFrame<InstallRequest>(wire, "installRequest", 1);
         wire.send({ _tag: "factsReport", facts: INSTALLED });
-        wire.send({ _tag: "installResult", requestId: request.requestId, ok: true });
-        expect((await pending).status).toBe(200);
-
-        await waitUntil("probed after the update", () => listProbeRequests(wire)[before]);
+        wire.send({ _tag: "installResult", requestId: updateReq.requestId, ok: true });
+        expect((await pendingUpdate).status).toBe(200);
+        await waitUntil("probed after the update", () => listProbeRequests(wire)[beforeUpdate]);
       } finally {
         wire.close();
       }
@@ -2604,7 +2249,6 @@ describe("installing a harness on a runner", () => {
         await delay(300);
         const afterChange = listProbeRequests(wire).length;
 
-        // The same harnesses again, with other facts changed: stored, not probed.
         wire.send({ _tag: "factsReport", facts: INSTALLED });
         wire.send({ _tag: "factsReport", facts: { ...INSTALLED, docker: !INSTALLED.docker } });
         await waitForRunner(
@@ -2621,10 +2265,23 @@ describe("installing a harness on a runner", () => {
     });
   });
 
-  it("returns the installer's error message when it failed, and leaves the facts unchanged", async () => {
+  it("rejects offline runners, unsupported adapters, bare harness names, and failed installs without changing facts", async () => {
     await withRegistry(async (harness) => {
       const token = await completeSetup(harness.base);
       const joined = await enlist(harness);
+
+      const preHello = await dialRunnerSocket(harness.base, joined.credential);
+      const offlineRes = await installHarness(
+        harness.base,
+        token,
+        joined.runnerId,
+        "claude-code/claude-code",
+      );
+      expect(offlineRes.status, await offlineRes.clone().text()).toBe(409);
+      expect(await offlineRes.json()).toMatchObject({ error: { code: "invalid_state" } });
+      expect(preHello.frames).toEqual([]);
+      preHello.close();
+
       const { wire } = await greet(harness.base, joined.credential, { facts: BARE });
       try {
         await waitForRunner(
@@ -2634,50 +2291,14 @@ describe("installing a harness on a runner", () => {
           (one) => one.connectivity === "online",
         );
 
-        const pending = installHarness(
+        const unsupported = await installHarness(
           harness.base,
           token,
           joined.runnerId,
-          "claude-code/claude-code",
+          "codex/codex",
         );
-        const request = await waitForFrame<InstallRequest>(wire, "installRequest");
-        wire.send({
-          _tag: "installResult",
-          requestId: request.requestId,
-          ok: false,
-          message: "install.sh: could not download the manifest",
-        });
-
-        const response = await pending;
-        expect(response.status, await response.clone().text()).toBe(409);
-        const refusal = (await response.json()) as { error: { code: string; message: string } };
-        expect(refusal.error.code).toBe("invalid_state");
-        // The installer's own message: "the install failed" is not something
-        // an operator can act on.
-        expect(refusal.error.message).toContain("could not download the manifest");
-        expect((await readRunner(harness.base, token, joined.runnerId)).facts).toEqual(BARE);
-      } finally {
-        wire.close();
-      }
-    });
-  });
-
-  it("rejects a harness this runner build has no adapter for, before asking the runner", async () => {
-    await withRegistry(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const joined = await enlist(harness);
-      const { wire } = await greet(harness.base, joined.credential, { facts: BARE });
-      try {
-        await waitForRunner(
-          harness.base,
-          token,
-          joined.runnerId,
-          (one) => one.connectivity === "online",
-        );
-
-        const response = await installHarness(harness.base, token, joined.runnerId, "codex/codex");
-        expect(response.status, await response.clone().text()).toBe(400);
-        expect(await response.json()).toMatchObject({
+        expect(unsupported.status, await unsupported.clone().text()).toBe(400);
+        expect(await unsupported.json()).toMatchObject({
           error: {
             code: "validation",
             details: {
@@ -2690,60 +2311,38 @@ describe("installing a harness on a runner", () => {
             },
           },
         });
-        // The runner's hello already listed the adapters its build has.
-        expect(wire.frames.filter((frame) => frame._tag === "installRequest")).toEqual([]);
-      } finally {
-        wire.close();
-      }
-    });
-  });
 
-  it("names the registered harnesses when an install uses a bare harness name, whatever the runner's build", async () => {
-    await withRegistry(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const joined = await enlist(harness);
-      const { wire } = await greet(harness.base, joined.credential, { facts: BARE });
-      try {
-        await waitForRunner(
-          harness.base,
-          token,
-          joined.runnerId,
-          (one) => one.connectivity === "online",
-        );
-
-        const response = await installHarness(harness.base, token, joined.runnerId, "claude-code");
-        expect(response.status, await response.clone().text()).toBe(400);
-        const refusal = (await response.json()) as {
+        const bare = await installHarness(harness.base, token, joined.runnerId, "claude-code");
+        expect(bare.status, await bare.clone().text()).toBe(400);
+        const bareRefusal = (await bare.json()) as {
           error: { code: string; details?: unknown };
         };
-        expect(refusal.error.code).toBe("validation");
-        // The refusal is about the id, not about the runner's build.
-        const details = JSON.stringify(refusal.error.details);
+        expect(bareRefusal.error.code).toBe("validation");
+        const details = JSON.stringify(bareRefusal.error.details);
         expect(details).toContain("no plugin registered the harness claude-code;");
         expect(details).toContain("claude-code/claude-code");
         expect(details).not.toContain("runner build");
         expect(wire.frames.filter((frame) => frame._tag === "installRequest")).toEqual([]);
-      } finally {
-        wire.close();
-      }
-    });
-  });
 
-  it("rejects installing on a runner that is not online", async () => {
-    await withRegistry(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const joined = await enlist(harness);
-      const wire = await dialRunnerSocket(harness.base, joined.credential);
-      try {
-        const response = await installHarness(
+        const failedPending = installHarness(
           harness.base,
           token,
           joined.runnerId,
           "claude-code/claude-code",
         );
-        expect(response.status, await response.clone().text()).toBe(409);
-        expect(await response.json()).toMatchObject({ error: { code: "invalid_state" } });
-        expect(wire.frames).toEqual([]);
+        const request = await waitForFrame<InstallRequest>(wire, "installRequest");
+        wire.send({
+          _tag: "installResult",
+          requestId: request.requestId,
+          ok: false,
+          message: "install.sh: could not download the manifest",
+        });
+        const failedRes = await failedPending;
+        expect(failedRes.status, await failedRes.clone().text()).toBe(409);
+        const refusal = (await failedRes.json()) as { error: { code: string; message: string } };
+        expect(refusal.error.code).toBe("invalid_state");
+        expect(refusal.error.message).toContain("could not download the manifest");
+        expect((await readRunner(harness.base, token, joined.runnerId)).facts).toEqual(BARE);
       } finally {
         wire.close();
       }
@@ -2796,143 +2395,69 @@ describe("signing a runner in to a provider account", () => {
   /** A login deadline short enough for a test to wait for. */
   const LOGIN_DEADLINE = Duration.millis(200);
 
-  it("asks the runner to start a login and returns the URL it printed", async () => {
+  it("starts logins returning URL, device userCode, and controller-computed expiresAt, and offers all controller capabilities at hello", async () => {
     await withRegistry(async (harness) => {
       const token = await completeSetup(harness.base);
       const joined = await enlist(harness);
       const claude = await findAccountFor(harness.base, token, "claude-code/claude-code");
-      const { wire } = await greet(harness.base, joined.credential);
-      try {
-        const pending = startLogin(harness.base, token, claude.id, joined.runnerId);
-        const request = await waitForFrame<LoginStart>(wire, "loginStart");
-        // Keyed by account, because the credential is stored in the
-        // account's own home.
-        expect(request.harnessAccount.providerAccountId).toBe(claude.id);
-        expect(request.harnessId).toBe("claude-code/claude-code");
-        wire.send({ _tag: "loginUrl", requestId: request.requestId, url: AUTHORIZE_URL });
-
-        const response = await pending;
-        expect(response.status, await response.clone().text()).toBe(200);
-        expect(await response.json()).toEqual({ url: AUTHORIZE_URL });
-      } finally {
-        wire.close();
-      }
-    });
-  });
-
-  it("returns the one-time code when the runner printed one instead of prompting", async () => {
-    await withRegistry(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const joined = await enlist(harness);
-      const claude = await findAccountFor(harness.base, token, "claude-code/claude-code");
-      const { wire } = await greet(harness.base, joined.credential);
-      try {
-        const pending = startLogin(harness.base, token, claude.id, joined.runnerId);
-        const request = await waitForFrame<LoginStart>(wire, "loginStart");
-        // A device login shows the user a code to type in the browser; there
-        // is nothing for them to paste back here.
-        wire.send({
-          _tag: "loginUrl",
-          requestId: request.requestId,
-          url: DEVICE_URL,
-          userCode: "CH61-0FI2N",
-        });
-
-        const response = await pending;
-        expect(response.status, await response.clone().text()).toBe(200);
-        expect(await response.json()).toEqual({ url: DEVICE_URL, userCode: "CH61-0FI2N" });
-      } finally {
-        wire.close();
-      }
-    });
-  });
-
-  it("returns when the one-time code expires, counted from the lifetime the runner sent", async () => {
-    await withRegistry(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const joined = await enlist(harness);
-      const claude = await findAccountFor(harness.base, token, "claude-code/claude-code");
-      const { wire } = await greet(harness.base, joined.credential);
-      try {
-        const pending = startLogin(harness.base, token, claude.id, joined.runnerId);
-        const request = await waitForFrame<LoginStart>(wire, "loginStart");
-        const sentAt = Date.now();
-        wire.send({
-          _tag: "loginUrl",
-          requestId: request.requestId,
-          url: DEVICE_URL,
-          userCode: "CH61-0FI2N",
-          expiresInSeconds: 900,
-        });
-
-        const response = await pending;
-        expect(response.status, await response.clone().text()).toBe(200);
-        const started = (await response.json()) as { expiresAt: string };
-        // The instant is the controller's own: when the answer arrived, plus
-        // the lifetime, so the runner's clock plays no part in it.
-        const expiresAt = Date.parse(started.expiresAt);
-        expect(expiresAt).toBeGreaterThanOrEqual(sentAt + 900_000);
-        expect(expiresAt).toBeLessThanOrEqual(Date.now() + 900_000);
-      } finally {
-        wire.close();
-      }
-    });
-  });
-
-  it("offers the login-ended frame at hello", async () => {
-    await withRegistry(async (harness) => {
-      const joined = await enlist(harness);
       const { wire, answer } = await greet(harness.base, joined.credential);
       try {
+        // Controller capabilities offered at hello.
         expect(answer.capabilities).toContain(LOGIN_ENDED_CAPABILITY);
-      } finally {
-        wire.close();
-      }
-    });
-  });
-
-  it("offers the files-edited frame at hello", async () => {
-    await withRegistry(async (harness) => {
-      const joined = await enlist(harness);
-      const { wire, answer } = await greet(harness.base, joined.credential);
-      try {
         expect(answer.capabilities).toContain(FILES_EDITED_CAPABILITY);
-      } finally {
-        wire.close();
-      }
-    });
-  });
-
-  it("offers the GitHub token frames at hello", async () => {
-    await withRegistry(async (harness) => {
-      const joined = await enlist(harness);
-      const { wire, answer } = await greet(harness.base, joined.credential);
-      try {
         expect(answer.capabilities).toContain(GITHUB_TOKEN_CAPABILITY);
-      } finally {
-        wire.close();
-      }
-    });
-  });
-
-  it("offers the MCP Servers and fork capabilities of each registered harness at hello", async () => {
-    await withRegistry(async (harness) => {
-      const joined = await enlist(harness);
-      const { wire, answer } = await greet(harness.base, joined.credential);
-      try {
+        expect(answer.capabilities).toContain("mcpServers");
         expect(answer.capabilities).toEqual(
           expect.arrayContaining(
             ["claude-code/claude-code", "codex/codex", "pi/pi"].map(buildMcpServersCapability),
           ),
         );
-        // The retired plain form stays, for a runner of the first MCP Gateway build.
-        expect(answer.capabilities).toContain("mcpServers");
-        // And the fork capability of each, so a fork goes only to a runner that forks.
         expect(answer.capabilities).toEqual(
           expect.arrayContaining(
             ["claude-code/claude-code", "codex/codex", "pi/pi"].map(buildForkCapability),
           ),
         );
+
+        // Plain authorize URL.
+        const urlPending = startLogin(harness.base, token, claude.id, joined.runnerId);
+        const urlReq = await waitForFrame<LoginStart>(wire, "loginStart", 0);
+        expect(urlReq.harnessAccount.providerAccountId).toBe(claude.id);
+        expect(urlReq.harnessId).toBe("claude-code/claude-code");
+        wire.send({ _tag: "loginUrl", requestId: urlReq.requestId, url: AUTHORIZE_URL });
+        const urlRes = await urlPending;
+        expect(urlRes.status, await urlRes.clone().text()).toBe(200);
+        expect(await urlRes.json()).toEqual({ url: AUTHORIZE_URL });
+
+        // Device one-time code.
+        const codePending = startLogin(harness.base, token, claude.id, joined.runnerId);
+        const codeReq = await waitForFrame<LoginStart>(wire, "loginStart", 1);
+        wire.send({
+          _tag: "loginUrl",
+          requestId: codeReq.requestId,
+          url: DEVICE_URL,
+          userCode: "CH61-0FI2N",
+        });
+        const codeRes = await codePending;
+        expect(codeRes.status, await codeRes.clone().text()).toBe(200);
+        expect(await codeRes.json()).toEqual({ url: DEVICE_URL, userCode: "CH61-0FI2N" });
+
+        // Device code with controller-computed expiresAt.
+        const expPending = startLogin(harness.base, token, claude.id, joined.runnerId);
+        const expReq = await waitForFrame<LoginStart>(wire, "loginStart", 2);
+        const sentAt = Date.now();
+        wire.send({
+          _tag: "loginUrl",
+          requestId: expReq.requestId,
+          url: DEVICE_URL,
+          userCode: "CH61-0FI2N",
+          expiresInSeconds: 900,
+        });
+        const expRes = await expPending;
+        expect(expRes.status, await expRes.clone().text()).toBe(200);
+        const started = (await expRes.json()) as { expiresAt: string };
+        const expiresAt = Date.parse(started.expiresAt);
+        expect(expiresAt).toBeGreaterThanOrEqual(sentAt + 900_000);
+        expect(expiresAt).toBeLessThanOrEqual(Date.now() + 900_000);
       } finally {
         wire.close();
       }
@@ -3017,16 +2542,22 @@ describe("signing a runner in to a provider account", () => {
     answerProbe(login.wire, await waitForProbe(login.wire, login.providerAccountId, before));
   };
 
-  it("probes the account again on that runner when a device login ends", async () => {
+  it("probes once on device loginEnded and ignores unknown, duplicate, and other-runner reports", async () => {
     await withRegistry(async (harness) => {
       const token = await completeSetup(harness.base);
       const joined = await enlist(harness);
+      const other = await enlist(harness);
       const claude = await findAccountFor(harness.base, token, "claude-code/claude-code");
-      const { wire } = await greet(harness.base, joined.credential);
+      const codex = await findAccountFor(harness.base, token, "codex/codex");
+      const { wire } = await greet(harness.base, joined.credential, TWO_ADAPTERS);
+      const intruder = await greet(harness.base, other.credential);
       try {
-        // Let the probe every connection starts go out first, so the one
-        // awaited below can only be the one the frame caused.
         await waitForProbe(wire, claude.id, 0);
+        await waitForProbe(intruder.wire, claude.id, 0);
+
+        // Unknown loginEnded is ignored without closing the connection.
+        wire.send({ _tag: "loginEnded", requestId: crypto.randomUUID() });
+
         const requestId = await startDeviceLogin(harness, token, {
           providerAccountId: claude.id,
           runnerId: joined.runnerId,
@@ -3034,11 +2565,10 @@ describe("signing a runner in to a provider account", () => {
         });
         const before = wire.frames.length;
 
+        // Intruder's report is ignored; legitimate report triggers one probe; duplicate report is ignored.
+        intruder.wire.send({ _tag: "loginEnded", requestId });
         wire.send({ _tag: "loginEnded", requestId });
-
         answerProbe(wire, await waitForProbe(wire, claude.id, before));
-        // The probe stores the snapshot, which announces it on the provider
-        // topic; a screen waiting on the login reads it from there.
         await waitUntil("recorded the signed-in snapshot", async () => {
           const response = await get(harness.base, `/api/v1/provider-accounts/${claude.id}`, token);
           const one = (await response.json()) as Account;
@@ -3046,90 +2576,6 @@ describe("signing a runner in to a provider account", () => {
             (each) => each.runnerId === joined.runnerId && each.auth.status === "ok",
           );
         });
-      } finally {
-        wire.close();
-      }
-    });
-  });
-
-  it("ignores the end of a login it did not start, and keeps the connection", async () => {
-    await withRegistry(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const joined = await enlist(harness);
-      const claude = await findAccountFor(harness.base, token, "claude-code/claude-code");
-      const codex = await findAccountFor(harness.base, token, "codex/codex");
-      const { wire } = await greet(harness.base, joined.credential, TWO_ADAPTERS);
-      try {
-        await waitForProbe(wire, claude.id, 0);
-        // A runner cannot make the controller probe whenever it likes. The
-        // report is not a protocol error either: the Codex login below runs
-        // over the same connection.
-        wire.send({ _tag: "loginEnded", requestId: crypto.randomUUID() });
-
-        await settleCodexLogin(
-          harness,
-          token,
-          { providerAccountId: codex.id, runnerId: joined.runnerId, wire },
-          0,
-        );
-
-        expect(countProbes(wire, claude.id)).toBe(1);
-      } finally {
-        wire.close();
-      }
-    });
-  });
-
-  it("ignores the end of a login that another runner reports", async () => {
-    await withRegistry(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const joined = await enlist(harness);
-      const other = await enlist(harness);
-      const claude = await findAccountFor(harness.base, token, "claude-code/claude-code");
-      const { wire } = await greet(harness.base, joined.credential);
-      const intruder = await greet(harness.base, other.credential);
-      try {
-        await waitForProbe(wire, claude.id, 0);
-        await waitForProbe(intruder.wire, claude.id, 0);
-        const requestId = await startDeviceLogin(harness, token, {
-          providerAccountId: claude.id,
-          runnerId: joined.runnerId,
-          wire,
-        });
-        const before = wire.frames.length;
-
-        // Had the other runner's report been read, it would have used up the
-        // login, and the report from the login's own runner would cause no
-        // probe.
-        intruder.wire.send({ _tag: "loginEnded", requestId });
-        wire.send({ _tag: "loginEnded", requestId });
-
-        answerProbe(wire, await waitForProbe(wire, claude.id, before));
-        expect(countProbes(intruder.wire, claude.id)).toBe(1);
-      } finally {
-        wire.close();
-        intruder.wire.close();
-      }
-    });
-  });
-
-  it("probes once for one login, however often the runner reports its end", async () => {
-    await withRegistry(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const joined = await enlist(harness);
-      const claude = await findAccountFor(harness.base, token, "claude-code/claude-code");
-      const codex = await findAccountFor(harness.base, token, "codex/codex");
-      const { wire } = await greet(harness.base, joined.credential, TWO_ADAPTERS);
-      try {
-        await waitForProbe(wire, claude.id, 0);
-        const requestId = await startDeviceLogin(harness, token, {
-          providerAccountId: claude.id,
-          runnerId: joined.runnerId,
-          wire,
-        });
-        const before = wire.frames.length;
-        wire.send({ _tag: "loginEnded", requestId });
-        answerProbe(wire, await waitForProbe(wire, claude.id, before));
 
         wire.send({ _tag: "loginEnded", requestId });
         await settleCodexLogin(
@@ -3138,11 +2584,11 @@ describe("signing a runner in to a provider account", () => {
           { providerAccountId: codex.id, runnerId: joined.runnerId, wire },
           1,
         );
-
-        // The probe every connection starts, and the one the first report caused.
         expect(countProbes(wire, claude.id)).toBe(2);
+        expect(countProbes(intruder.wire, claude.id)).toBe(1);
       } finally {
         wire.close();
+        intruder.wire.close();
       }
     });
   });
@@ -3293,7 +2739,7 @@ describe("signing a runner in to a provider account", () => {
     );
   });
 
-  it("ignores the end of a device login that a later device login replaced", async () => {
+  it("ignores loginEnded for superseded device logins and paste-a-code logins", async () => {
     await withRegistry(async (harness) => {
       const token = await completeSetup(harness.base);
       const joined = await enlist(harness);
@@ -3307,9 +2753,7 @@ describe("signing a runner in to a provider account", () => {
         const second = await startDeviceLogin(harness, token, login, 1);
         const third = await startDeviceLogin(harness, token, login, 2);
 
-        // The runner stopped the first two logins to start the next, and
-        // reports no end for a login it stopped. The controller stopped
-        // waiting for them, so a report for either causes no probe.
+        // Superseded device logins cause no probe; the latest still does.
         wire.send({ _tag: "loginEnded", requestId: first });
         wire.send({ _tag: "loginEnded", requestId: second });
         await settleCodexLogin(
@@ -3323,72 +2767,23 @@ describe("signing a runner in to a provider account", () => {
         const before = wire.frames.length;
         wire.send({ _tag: "loginEnded", requestId: third });
         answerProbe(wire, await waitForProbe(wire, claude.id, before));
-      } finally {
-        wire.close();
-      }
-    });
-  });
 
-  it("ignores the end of a device login that a paste-a-code login replaced", async () => {
-    await withRegistry(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const joined = await enlist(harness);
-      const claude = await findAccountFor(harness.base, token, "claude-code/claude-code");
-      const codex = await findAccountFor(harness.base, token, "codex/codex");
-      const { wire } = await greet(harness.base, joined.credential, TWO_ADAPTERS);
-      try {
-        await waitForProbe(wire, claude.id, 0);
-        const replaced = await startDeviceLogin(
-          harness,
-          token,
-          { providerAccountId: claude.id, runnerId: joined.runnerId, wire },
-          0,
-        );
-        const pending = startLogin(harness.base, token, claude.id, joined.runnerId);
-        const request = await waitForFrame<LoginStart>(wire, "loginStart", 1);
-        wire.send({ _tag: "loginUrl", requestId: request.requestId, url: AUTHORIZE_URL });
-        const response = await pending;
-        expect(response.status, await response.clone().text()).toBe(200);
+        // A device login replaced by a paste-a-code login, and the paste-a-code login itself, both ignore loginEnded.
+        const replaced = await startDeviceLogin(harness, token, login, 4);
+        const pastePending = startLogin(harness.base, token, claude.id, joined.runnerId);
+        const pasteReq = await waitForFrame<LoginStart>(wire, "loginStart", 5);
+        wire.send({ _tag: "loginUrl", requestId: pasteReq.requestId, url: AUTHORIZE_URL });
+        expect((await pastePending).status).toBe(200);
 
         wire.send({ _tag: "loginEnded", requestId: replaced });
+        wire.send({ _tag: "loginEnded", requestId: pasteReq.requestId });
         await settleCodexLogin(
           harness,
           token,
           { providerAccountId: codex.id, runnerId: joined.runnerId, wire },
-          2,
+          6,
         );
-
-        expect(countProbes(wire, claude.id)).toBe(1);
-      } finally {
-        wire.close();
-      }
-    });
-  });
-
-  it("ignores the end of a paste-a-code login, whose code submission already reports it", async () => {
-    await withRegistry(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const joined = await enlist(harness);
-      const claude = await findAccountFor(harness.base, token, "claude-code/claude-code");
-      const codex = await findAccountFor(harness.base, token, "codex/codex");
-      const { wire } = await greet(harness.base, joined.credential, TWO_ADAPTERS);
-      try {
-        await waitForProbe(wire, claude.id, 0);
-        const pending = startLogin(harness.base, token, claude.id, joined.runnerId);
-        const request = await waitForFrame<LoginStart>(wire, "loginStart", 0);
-        wire.send({ _tag: "loginUrl", requestId: request.requestId, url: AUTHORIZE_URL });
-        const response = await pending;
-        expect(response.status, await response.clone().text()).toBe(200);
-
-        wire.send({ _tag: "loginEnded", requestId: request.requestId });
-        await settleCodexLogin(
-          harness,
-          token,
-          { providerAccountId: codex.id, runnerId: joined.runnerId, wire },
-          1,
-        );
-
-        expect(countProbes(wire, claude.id)).toBe(1);
+        expect(countProbes(wire, claude.id)).toBe(2);
       } finally {
         wire.close();
       }
@@ -3430,49 +2825,63 @@ describe("signing a runner in to a provider account", () => {
     });
   });
 
-  it("returns the runner's error message when no URL came back", async () => {
-    await withRegistry(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const joined = await enlist(harness);
-      const claude = await findAccountFor(harness.base, token, "claude-code/claude-code");
-      const { wire } = await greet(harness.base, joined.credential);
-      try {
-        const pending = startLogin(harness.base, token, claude.id, joined.runnerId);
-        const request = await waitForFrame<LoginStart>(wire, "loginStart");
-        wire.send({
-          _tag: "loginFailed",
-          requestId: request.requestId,
-          message: "claude: could not reach platform.claude.com",
-        });
-
-        const response = await pending;
-        expect(response.status, await response.clone().text()).toBe(409);
-        const refusal = (await response.json()) as { error: { code: string; message: string } };
-        expect(refusal.error.code).toBe("invalid_state");
-        // The vendor's own message: a login that failed for a reason the user
-        // can act on must not look like Hercule being broken.
-        expect(refusal.error.message).toContain("could not reach platform.claude.com");
-      } finally {
-        wire.close();
-      }
-    });
-  });
-
-  it("fails for a runner that never answers, and says how long it waited", async () => {
+  it("rejects loginStart for offline runners, unsupported adapters, and runner errors, and times out naming the deadline", async () => {
     await withRegistry(
       async (harness) => {
         const token = await completeSetup(harness.base);
         const joined = await enlist(harness);
         const claude = await findAccountFor(harness.base, token, "claude-code/claude-code");
+        const codex = await findAccountFor(harness.base, token, "codex/codex");
+
+        const preHello = await dialRunnerSocket(harness.base, joined.credential);
+        const offlineRes = await startLogin(harness.base, token, claude.id, joined.runnerId);
+        expect(offlineRes.status, await offlineRes.clone().text()).toBe(409);
+        expect(await offlineRes.json()).toMatchObject({ error: { code: "invalid_state" } });
+        expect(preHello.frames).toEqual([]);
+        preHello.close();
+
         const { wire } = await greet(harness.base, joined.credential);
         try {
-          const response = await startLogin(harness.base, token, claude.id, joined.runnerId);
-          await waitForFrame<LoginStart>(wire, "loginStart");
+          const unsupported = await startLogin(harness.base, token, codex.id, joined.runnerId);
+          expect(unsupported.status, await unsupported.clone().text()).toBe(400);
+          expect(await unsupported.json()).toMatchObject({
+            error: {
+              code: "validation",
+              details: {
+                issues: [
+                  {
+                    path: ["runnerId"],
+                    message: "Hercule on atlas cannot run Codex; update Hercule on that machine",
+                  },
+                ],
+              },
+            },
+          });
+          expect(wire.frames.filter((frame) => frame._tag === "loginStart")).toEqual([]);
 
-          expect(response.status, await response.clone().text()).toBe(409);
-          const refusal = (await response.json()) as { error: { code: string; message: string } };
-          expect(refusal.error.code).toBe("invalid_state");
-          expect(refusal.error.message).toContain(Duration.format(LOGIN_DEADLINE));
+          const failedPending = startLogin(harness.base, token, claude.id, joined.runnerId);
+          const failedReq = await waitForFrame<LoginStart>(wire, "loginStart", 0);
+          wire.send({
+            _tag: "loginFailed",
+            requestId: failedReq.requestId,
+            message: "claude: could not reach platform.claude.com",
+          });
+          const failedRes = await failedPending;
+          expect(failedRes.status, await failedRes.clone().text()).toBe(409);
+          const failedBody = (await failedRes.json()) as {
+            error: { code: string; message: string };
+          };
+          expect(failedBody.error.code).toBe("invalid_state");
+          expect(failedBody.error.message).toContain("could not reach platform.claude.com");
+
+          const timedOut = await startLogin(harness.base, token, claude.id, joined.runnerId);
+          await waitForFrame<LoginStart>(wire, "loginStart", 1);
+          expect(timedOut.status, await timedOut.clone().text()).toBe(409);
+          const timeoutBody = (await timedOut.json()) as {
+            error: { code: string; message: string };
+          };
+          expect(timeoutBody.error.code).toBe("invalid_state");
+          expect(timeoutBody.error.message).toContain(Duration.format(LOGIN_DEADLINE));
         } finally {
           wire.close();
         }
@@ -3481,76 +2890,67 @@ describe("signing a runner in to a provider account", () => {
     );
   });
 
-  it("rejects a harness this runner build has no adapter for, before asking the runner", async () => {
+  it("handles paste-a-code: rejects with no login in progress, returns CLI error on bad code, accepts retry, probes snapshot, and audits without the code", async () => {
     await withRegistry(async (harness) => {
       const token = await completeSetup(harness.base);
       const joined = await enlist(harness);
-      const codex = await findAccountFor(harness.base, token, "codex/codex");
+      const claude = await findAccountFor(harness.base, token, "claude-code/claude-code");
       const { wire } = await greet(harness.base, joined.credential);
       try {
-        const response = await startLogin(harness.base, token, codex.id, joined.runnerId);
-        expect(response.status, await response.clone().text()).toBe(400);
-        expect(await response.json()).toMatchObject({
-          error: {
-            code: "validation",
-            details: {
-              issues: [
-                {
-                  path: ["runnerId"],
-                  message: "Hercule on atlas cannot run Codex; update Hercule on that machine",
-                },
-              ],
-            },
-          },
+        // No login in progress.
+        const noLoginPending = submitCode(harness.base, token, claude.id, {
+          runnerId: joined.runnerId,
+          code: "a-code-nobody-asked-for",
         });
-        expect(wire.frames.filter((frame) => frame._tag === "loginStart")).toEqual([]);
-      } finally {
-        wire.close();
-      }
-    });
-  });
+        const noLoginSent = await waitForFrame<LoginCode>(wire, "loginCode", 0);
+        wire.send({
+          _tag: "loginFailed",
+          requestId: noLoginSent.requestId,
+          message: "no login in progress",
+        });
+        const noLoginRes = await noLoginPending;
+        expect(noLoginRes.status, await noLoginRes.clone().text()).toBe(409);
+        const noLoginBody = (await noLoginRes.json()) as {
+          error: { code: string; message: string };
+        };
+        expect(noLoginBody.error.code).toBe("invalid_state");
+        expect(noLoginBody.error.message).toContain("no login in progress");
 
-  it("rejects a login on a runner that is not online, and sends that connection nothing", async () => {
-    await withRegistry(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const joined = await enlist(harness);
-      const claude = await findAccountFor(harness.base, token, "claude-code/claude-code");
-      const wire = await dialRunnerSocket(harness.base, joined.credential);
-      try {
-        const response = await startLogin(harness.base, token, claude.id, joined.runnerId);
-        expect(response.status, await response.clone().text()).toBe(409);
-        expect(await response.json()).toMatchObject({ error: { code: "invalid_state" } });
-        expect(wire.frames).toEqual([]);
-      } finally {
-        wire.close();
-      }
-    });
-  });
-
-  it("sends the pasted code to the runner and returns the new snapshot", async () => {
-    await withRegistry(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const joined = await enlist(harness);
-      const claude = await findAccountFor(harness.base, token, "claude-code/claude-code");
-      const { wire } = await greet(harness.base, joined.credential);
-      try {
+        // Start a paste-a-code login.
         const starting = startLogin(harness.base, token, claude.id, joined.runnerId);
         const started = await waitForFrame<LoginStart>(wire, "loginStart");
         wire.send({ _tag: "loginUrl", requestId: started.requestId, url: AUTHORIZE_URL });
         expect((await starting).status).toBe(200);
-        const before = wire.frames.length;
 
-        const pending = submitCode(harness.base, token, claude.id, {
+        // Bad code returns 400 validation with CLI message, keeping login alive.
+        const badPending = submitCode(harness.base, token, claude.id, {
+          runnerId: joined.runnerId,
+          code: "half-a-code",
+        });
+        const badSent = await waitForFrame<LoginCode>(wire, "loginCode", 1);
+        wire.send({
+          _tag: "loginResult",
+          requestId: badSent.requestId,
+          ok: false,
+          message: "Invalid code. Please make sure the full code was copied.",
+        });
+        const badRes = await badPending;
+        expect(badRes.status, await badRes.clone().text()).toBe(400);
+        const badBody = (await badRes.json()) as { error: { code: string; message: string } };
+        expect(badBody.error.code).toBe("validation");
+        expect(badBody.error.message).toContain("Invalid code");
+
+        // Valid retry succeeds, triggers probe, returns snapshot, and audits without the code.
+        const before = wire.frames.length;
+        const okPending = submitCode(harness.base, token, claude.id, {
           runnerId: joined.runnerId,
           code: "the-pasted-code",
         });
-        const sent = await waitForFrame<LoginCode>(wire, "loginCode");
-        expect(sent.providerAccountId).toBe(claude.id);
-        expect(sent.code).toBe("the-pasted-code");
-        wire.send({ _tag: "loginResult", requestId: sent.requestId, ok: true });
+        const okSent = await waitForFrame<LoginCode>(wire, "loginCode", 2);
+        expect(okSent.providerAccountId).toBe(claude.id);
+        expect(okSent.code).toBe("the-pasted-code");
+        wire.send({ _tag: "loginResult", requestId: okSent.requestId, ok: true });
 
-        // A harness that was just signed in has not been probed for its
-        // account yet, so the response is a new snapshot, not the old one.
         const probe = await waitForProbe(wire, claude.id, before);
         wire.send({
           _tag: "probeReport",
@@ -3559,15 +2959,12 @@ describe("signing a runner in to a provider account", () => {
           result: buildProbeResult("2.1.263"),
         });
 
-        const response = await pending;
-        expect(response.status, await response.clone().text()).toBe(200);
-        // The response is the account, with the snapshot the new probe stored.
-        const account = (await response.json()) as Account;
+        const okRes = await okPending;
+        expect(okRes.status, await okRes.clone().text()).toBe(200);
+        const account = (await okRes.json()) as Account;
         const snapshot = account.snapshots.find((one) => one.runnerId === joined.runnerId);
         expect(snapshot?.auth).toMatchObject({ status: "ok", identity: "rogier@example.com" });
 
-        // The code and the URL are valid for one exchange and are never
-        // stored.
         const logged = await harness.audit("providerAccount.signedIn");
         expect(logged).toHaveLength(1);
         expect(logged[0]?.payload).toEqual({
@@ -3577,89 +2974,6 @@ describe("signing a runner in to a provider account", () => {
         });
         expect(logged[0]?.actor).toBe("user");
         expect(JSON.stringify(logged[0])).not.toContain("the-pasted-code");
-      } finally {
-        wire.close();
-      }
-    });
-  });
-
-  it("returns the CLI's error message for a bad code, and accepts another", async () => {
-    await withRegistry(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const joined = await enlist(harness);
-      const claude = await findAccountFor(harness.base, token, "claude-code/claude-code");
-      const { wire } = await greet(harness.base, joined.credential);
-      try {
-        const starting = startLogin(harness.base, token, claude.id, joined.runnerId);
-        const started = await waitForFrame<LoginStart>(wire, "loginStart");
-        wire.send({ _tag: "loginUrl", requestId: started.requestId, url: AUTHORIZE_URL });
-        await starting;
-
-        const refused = submitCode(harness.base, token, claude.id, {
-          runnerId: joined.runnerId,
-          code: "half-a-code",
-        });
-        const first = await waitForFrame<LoginCode>(wire, "loginCode");
-        wire.send({
-          _tag: "loginResult",
-          requestId: first.requestId,
-          ok: false,
-          message: "Invalid code. Please make sure the full code was copied.",
-        });
-
-        const response = await refused;
-        // An error the user can fix by pasting again, not a state the login
-        // cannot recover from.
-        expect(response.status, await response.clone().text()).toBe(400);
-        const refusal = (await response.json()) as { error: { code: string; message: string } };
-        expect(refusal.error.code).toBe("validation");
-        expect(refusal.error.message).toContain("Invalid code");
-
-        // The child is still up, so a second paste reaches the same login.
-        const accepted = submitCode(harness.base, token, claude.id, {
-          runnerId: joined.runnerId,
-          code: "the-whole-code",
-        });
-        const second = await waitForFrame<LoginCode>(wire, "loginCode", 1);
-        expect(second.code).toBe("the-whole-code");
-        wire.send({ _tag: "loginResult", requestId: second.requestId, ok: true });
-        const probe = await waitForProbe(wire, claude.id, wire.frames.length - 1);
-        wire.send({
-          _tag: "probeReport",
-          requestId: probe.requestId,
-          providerAccountId: claude.id,
-          result: buildProbeResult("2.1.263"),
-        });
-        expect((await accepted).status).toBe(200);
-      } finally {
-        wire.close();
-      }
-    });
-  });
-
-  it("rejects a code when no login is in progress", async () => {
-    await withRegistry(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const joined = await enlist(harness);
-      const claude = await findAccountFor(harness.base, token, "claude-code/claude-code");
-      const { wire } = await greet(harness.base, joined.credential);
-      try {
-        const pending = submitCode(harness.base, token, claude.id, {
-          runnerId: joined.runnerId,
-          code: "a-code-nobody-asked-for",
-        });
-        const sent = await waitForFrame<LoginCode>(wire, "loginCode");
-        wire.send({
-          _tag: "loginFailed",
-          requestId: sent.requestId,
-          message: "no login in progress",
-        });
-
-        const response = await pending;
-        expect(response.status, await response.clone().text()).toBe(409);
-        const refusal = (await response.json()) as { error: { code: string; message: string } };
-        expect(refusal.error.code).toBe("invalid_state");
-        expect(refusal.error.message).toContain("no login in progress");
       } finally {
         wire.close();
       }

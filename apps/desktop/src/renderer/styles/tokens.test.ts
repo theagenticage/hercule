@@ -99,38 +99,32 @@ const appliesToTheme = (block: Block, theme: string) =>
       selector === `[data-theme="${theme}"]` || (theme === "whitehaven" && selector === ":root"),
   );
 
-describe("the shared Work and Inbox tokens", () => {
-  it("finds the blocks of tokens.css", () => {
+describe("tokens.css", () => {
+  it("declares every shared Work/Inbox token and per-theme --control-edge across all six themes", () => {
     // Guards the scan itself: a wrong parse would find no block and every check below would fail
     // for the wrong reason, or an empty list of themes would pass.
     expect(blocks.some((block) => block.selectors.includes(`[data-theme="nile"]`))).toBe(true);
-  });
 
-  it.each(THEMES)("declares every token for the %s theme", (theme) => {
-    const missing = SHARED_TOKENS.filter(
-      (token) =>
-        !blocks.some(
-          (block) =>
-            block.declared.has(token) &&
-            (block.selectors.includes(SHARED_SELECTOR) || appliesToTheme(block, theme)),
+    for (const theme of THEMES) {
+      const missing = SHARED_TOKENS.filter(
+        (token) =>
+          !blocks.some(
+            (block) =>
+              block.declared.has(token) &&
+              (block.selectors.includes(SHARED_SELECTOR) || appliesToTheme(block, theme)),
+          ),
+      );
+      expect(missing, `${theme} missing shared tokens`).toEqual([]);
+      // Each theme sets its own --control-edge at 3:1 against its surfaces (WCAG 1.4.11).
+      expect(
+        blocks.some(
+          (block) => block.declared.has("--control-edge") && appliesToTheme(block, theme),
         ),
-    );
-    expect(missing).toEqual([]);
+        `${theme} missing --control-edge`,
+      ).toBe(true);
+    }
   });
-});
 
-describe("the edge of a control", () => {
-  // Each theme sets its own value, in its own hue, at 3:1 against the surfaces a control sits on
-  // (WCAG 1.4.11), so the token must sit in the theme's block: a value shared by every theme could
-  // not reach 3:1 on both the light and the dark grounds.
-  it.each(THEMES)("declares --control-edge in the block of the %s theme", (theme) => {
-    expect(
-      blocks.some((block) => block.declared.has("--control-edge") && appliesToTheme(block, theme)),
-    ).toBe(true);
-  });
-});
-
-describe("the motion tokens", () => {
   it("keeps the ease of Web Animations equal to --m-ease", () => {
     expect(readFileSync(join(import.meta.dirname, "tokens.css"), "utf8")).toContain(
       `--m-ease: ${MOTION_EASE};`,
@@ -199,32 +193,30 @@ const convertOklchToSrgb = (colour: string): readonly [number, number, number, n
 };
 
 describe("the syntax colours", () => {
-  it("converts OKLCH as CSS does", () => {
-    // Guards the conversion: white, black, and the sRGB red of CSS Color 4's examples.
+  it("aligns --syn-foreground with --ink and holds 4.5:1 WCAG contrast for every syntax token across all themes", () => {
+    // Guards the OKLCH conversion: white, black, and the sRGB red of CSS Color 4's examples.
     expect(convertOklchToSrgb("oklch(1 0 0)").map(Math.round)).toEqual([255, 255, 255, 1]);
     expect(convertOklchToSrgb("oklch(0 0 0)").map(Math.round)).toEqual([0, 0, 0, 1]);
     expect(convertOklchToSrgb("oklch(0.627955 0.257683 29.2339)").map(Math.round)).toEqual([
       255, 0, 0, 1,
     ]);
-  });
 
-  it.each(THEMES)("draws the code text with the ink in the %s theme", (theme) => {
-    expect(resolveToken(theme, "--syn-foreground")).toBe(resolveToken(theme, "--ink"));
-  });
-
-  // WCAG 1.4.3: code is text, so each colour holds 4.5:1 on both grounds a code block or a diff
-  // draws on.
-  it.each(THEMES.flatMap((theme) => SYNTAX_TOKENS.map((token) => [theme, token])))(
-    "holds 4.5:1 in the %s theme for %s, on --sunken and on --surface",
-    (theme, token) => {
-      const colour = convertOklchToSrgb(resolveToken(theme, token));
-      for (const ground of ["--sunken", "--surface"]) {
-        const contrast = computeWcagContrast(
-          colour,
-          convertOklchToSrgb(resolveToken(theme, ground)),
-        );
-        expect(contrast, `${token} on ${ground}`).toBeGreaterThanOrEqual(4.5);
+    // WCAG 1.4.3: code is text, so each colour holds 4.5:1 on both grounds a code block or a diff
+    // draws on.
+    for (const theme of THEMES) {
+      expect(resolveToken(theme, "--syn-foreground"), `${theme} --syn-foreground`).toBe(
+        resolveToken(theme, "--ink"),
+      );
+      for (const token of SYNTAX_TOKENS) {
+        const colour = convertOklchToSrgb(resolveToken(theme, token));
+        for (const ground of ["--sunken", "--surface"]) {
+          const contrast = computeWcagContrast(
+            colour,
+            convertOklchToSrgb(resolveToken(theme, ground)),
+          );
+          expect(contrast, `${theme}: ${token} on ${ground}`).toBeGreaterThanOrEqual(4.5);
+        }
       }
-    },
-  );
+    }
+  });
 });

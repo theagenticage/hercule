@@ -44,29 +44,28 @@ describe("RunnerIdentity.read", () => {
     ]);
   });
 
-  it.each<[string, HttpAnswer]>([
-    ["a 404", buildHttpAnswer(404, JSON_HEADERS, JSON.stringify({ runnerId: "runner-1" }))],
-    ["a redirect, which it does not follow", buildHttpAnswer(302, { location: "/elsewhere" })],
-    ["a body that is not JSON", buildHttpAnswer(200, {}, "<html>not a runner</html>")],
-    [
-      "a body with no runner id",
-      buildHttpAnswer(200, JSON_HEADERS, JSON.stringify({ id: "runner-1" })),
-    ],
-    [
-      "a body longer than 64 KiB",
-      buildHttpAnswer(
-        200,
-        JSON_HEADERS,
-        JSON.stringify({ runnerId: "runner-1", padding: "x".repeat(64 * 1024) }),
-      ),
-    ],
-  ])("returns null for %s", async (_case, answerForCase) => {
-    answer = answerForCase;
-    expect(await Effect.runPromise(readRunnerId(server.port))).toBeNull();
-    expect(requests).toHaveLength(1);
-  });
+  it("returns null for non-200, redirect, non-JSON, missing runnerId, oversized body, or closed port", async () => {
+    const badAnswers: ReadonlyArray<readonly [string, HttpAnswer]> = [
+      ["404", buildHttpAnswer(404, JSON_HEADERS, JSON.stringify({ runnerId: "runner-1" }))],
+      ["302", buildHttpAnswer(302, { location: "/elsewhere" })],
+      ["html", buildHttpAnswer(200, {}, "<html>not a runner</html>")],
+      ["no runnerId", buildHttpAnswer(200, JSON_HEADERS, JSON.stringify({ id: "runner-1" }))],
+      [
+        "over 64 KiB",
+        buildHttpAnswer(
+          200,
+          JSON_HEADERS,
+          JSON.stringify({ runnerId: "runner-1", padding: "x".repeat(64 * 1024) }),
+        ),
+      ],
+    ];
+    for (const [label, answerForCase] of badAnswers) {
+      requests = [];
+      answer = answerForCase;
+      expect(await Effect.runPromise(readRunnerId(server.port)), label).toBeNull();
+      expect(requests).toHaveLength(1);
+    }
 
-  it("returns null when nothing listens at the port", async () => {
     await server.close();
     expect(await Effect.runPromise(readRunnerId(server.port))).toBeNull();
   });

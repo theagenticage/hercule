@@ -91,89 +91,58 @@ const createDeafPeer = (): Peer => {
   };
 };
 
-describe("a peer that cannot be written to", () => {
-  it("warns once and never throws", () => {
+describe("JSON-RPC codec", () => {
+  it("warns once without throwing on broken pipe writes and fails requests that cannot be sent", async () => {
     const peer = createDeafPeer();
 
-    // A throw from a reply would crash the code replying to the request, and
-    // the turn would hang anyway.
     expect(() => peer.rpc.answer(1, { result: {} })).not.toThrow();
     expect(() => peer.rpc.notify("initialized")).not.toThrow();
     expect(() => peer.rpc.answer(2, { error: { message: "no" } })).not.toThrow();
-
-    // Only once: after the pipe closes, every write fails for the same reason.
     expect(peer.warnings).toHaveLength(1);
     expect(peer.warnings[0]).toContain("EPIPE");
-  });
 
-  it("fails the request it could not send", async () => {
-    const peer = createDeafPeer();
-
-    const failure = await Effect.runPromise(Effect.flip(peer.rpc.request("initialize", {})));
-
+    const peer2 = createDeafPeer();
+    const failure = await Effect.runPromise(Effect.flip(peer2.rpc.request("initialize", {})));
     expect(failure.message).toContain("EPIPE");
   });
-});
 
-describe("what the codec writes", () => {
-  it("writes one line per request, with no jsonrpc key", async () => {
+  it("writes newline-delimited frames without jsonrpc key and correlates out-of-order concurrent replies", async () => {
     const peer = createPeer();
 
     await Effect.runPromise(
       Effect.gen(function* () {
         const pumping = yield* Effect.forkChild(peer.rpc.pump);
-        const asked = yield* Effect.forkChild(
+        const first = yield* Effect.forkChild(
           peer.rpc.request("initialize", { clientInfo: { name: "hercule" } }),
         );
-        yield* Effect.promise(() => waitUntil("wrote the request", () => peer.writes.length === 1));
-
-        const written = peer.writes[0]!;
-        // Newline-delimited: the peer reads exactly one frame per line.
-        expect(written.endsWith("\n")).toBe(true);
-        expect(written.trimEnd()).not.toContain("\n");
-        const frame = parseFrame(written);
-        expect(typeof frame["id"]).toBe("number");
-        expect(frame["method"]).toBe("initialize");
-        expect(frame["params"]).toEqual({ clientInfo: { name: "hercule" } });
-        // Codex leaves out `jsonrpc` in both directions, and accepts frames without it.
-        expect(Object.keys(frame)).not.toContain("jsonrpc");
-
-        peer.answer(JSON.stringify({ id: frame["id"], result: { userAgent: "hercule/0.171.0" } }));
-        const answered = yield* Fiber.join(asked);
-        expect(answered).toEqual({ userAgent: "hercule/0.171.0" });
-        yield* Fiber.interrupt(pumping);
-      }),
-    );
-  });
-
-  it("gives each request its own id, so replies to two requests in flight are not mixed up", async () => {
-    const peer = createPeer();
-
-    await Effect.runPromise(
-      Effect.gen(function* () {
-        const pumping = yield* Effect.forkChild(peer.rpc.pump);
-        const first = yield* Effect.forkChild(peer.rpc.request("account/read", {}));
         const second = yield* Effect.forkChild(peer.rpc.request("model/list", {}));
         yield* Effect.promise(() =>
           waitUntil("wrote both requests", () => peer.writes.length === 2),
         );
 
-        const ids = peer.writes.map((written) => parseFrame(written)["id"]);
-        expect(new Set(ids).size).toBe(2);
+        const written = peer.writes[0]!;
+        expect(written.endsWith("\n"), "newline-delimited").toBe(true);
+        expect(written.trimEnd(), "single line").not.toContain("\n");
+        const firstFrame = parseFrame(written);
+        expect(typeof firstFrame["id"]).toBe("number");
+        expect(firstFrame["method"]).toBe("initialize");
+        expect(firstFrame["params"]).toEqual({ clientInfo: { name: "hercule" } });
+        expect(Object.keys(firstFrame), "omits jsonrpc key").not.toContain("jsonrpc");
+
+        const ids = peer.writes.map((line) => parseFrame(line)["id"]);
+        expect(new Set(ids).size, "unique ids").toBe(2);
 
         // Replied to out of order, which is what the ids are for.
         peer.answer(JSON.stringify({ id: ids[1], result: { data: [] } }));
-        peer.answer(JSON.stringify({ id: ids[0], result: { account: null } }));
-        expect(yield* Fiber.join(first)).toEqual({ account: null });
+        peer.answer(JSON.stringify({ id: ids[0], result: { userAgent: "hercule/0.171.0" } }));
+        expect(yield* Fiber.join(first)).toEqual({ userAgent: "hercule/0.171.0" });
         expect(yield* Fiber.join(second)).toEqual({ data: [] });
         yield* Fiber.interrupt(pumping);
       }),
     );
   });
-});
 
-describe("how the codec routes incoming frames", () => {
-  it("fails the request an error reply is for, with the error's code and message", async () => {
+  it("routes error replies, server requests (method+id), and notifications (method only) separately", async () => {
     const peer = createPeer();
 
     const failure = await Effect.runPromise(
@@ -186,11 +155,31 @@ describe("how the codec routes incoming frames", () => {
 
         peer.answer(
           JSON.stringify({
+            id: 7,
+            method: "item/commandExecution/requestApproval",
+            params: { command: ["rm", "-rf", "."] },
+          }),
+        );
+        peer.answer(
+          JSON.stringify({
+            method: "remoteControl/status/changed",
+            params: { status: "disabled" },
+          }),
+        );
+        peer.answer(
+          JSON.stringify({
             error: { code: -32600, message: "thread not found: 00000000-0000-0000-0000-0" },
             id: parseFrame(peer.writes[0]!)["id"],
           }),
         );
+
         const error = yield* Fiber.join(asked);
+        yield* Effect.promise(() =>
+          waitUntil(
+            "routed request and notification",
+            () => peer.serverRequests.length === 1 && peer.notifications.length === 1,
+          ),
+        );
         yield* Fiber.interrupt(pumping);
         return error;
       }),
@@ -200,87 +189,76 @@ describe("how the codec routes incoming frames", () => {
       code: -32600,
       message: "thread not found: 00000000-0000-0000-0000-0",
     });
+    expect(peer.serverRequests).toEqual([
+      expect.objectContaining({ id: 7, method: "item/commandExecution/requestApproval" }),
+    ]);
+    expect(peer.notifications).toEqual([
+      { method: "remoteControl/status/changed", params: { status: "disabled" } },
+    ]);
   });
 
-  it("delivers a frame with a method and an id as a server request", async () => {
-    const peer = createPeer();
-
+  it("warns and keeps reading on non-JSON or non-object frames, reports read errors, and ignores clean EOF", async () => {
+    const badJsonPeer = createPeer();
     await Effect.runPromise(
       Effect.gen(function* () {
-        const pumping = yield* Effect.forkChild(peer.rpc.pump);
-        peer.answer(
+        const pumping = yield* Effect.forkChild(badJsonPeer.rpc.pump);
+        const asked = yield* Effect.forkChild(badJsonPeer.rpc.request("account/read", {}));
+        yield* Effect.promise(() =>
+          waitUntil("wrote the request", () => badJsonPeer.writes.length === 1),
+        );
+
+        badJsonPeer.answer("codex: warning: this is not a frame");
+        yield* Effect.promise(() =>
+          waitUntil("warned about the line", () => badJsonPeer.warnings.length === 1),
+        );
+        badJsonPeer.answer(
           JSON.stringify({
-            id: 7,
-            method: "item/commandExecution/requestApproval",
-            params: { command: ["rm", "-rf", "."] },
+            id: parseFrame(badJsonPeer.writes[0]!)["id"],
+            result: { account: null },
           }),
-        );
-        yield* Effect.promise(() =>
-          waitUntil("delivered the server request", () => peer.serverRequests.length === 1),
-        );
-        yield* Fiber.interrupt(pumping);
-      }),
-    );
-
-    expect(peer.serverRequests[0]).toMatchObject({
-      id: 7,
-      method: "item/commandExecution/requestApproval",
-    });
-    // A request treated as a notification would get no reply and hang the turn forever.
-    expect(peer.notifications).toEqual([]);
-  });
-
-  it("delivers a frame with a method and no id as a notification", async () => {
-    const peer = createPeer();
-
-    await Effect.runPromise(
-      Effect.gen(function* () {
-        const pumping = yield* Effect.forkChild(peer.rpc.pump);
-        peer.answer(
-          JSON.stringify({
-            method: "remoteControl/status/changed",
-            params: { status: "disabled" },
-          }),
-        );
-        yield* Effect.promise(() =>
-          waitUntil("delivered the notification", () => peer.notifications.length === 1),
-        );
-        yield* Fiber.interrupt(pumping);
-      }),
-    );
-
-    expect(peer.notifications[0]).toEqual({
-      method: "remoteControl/status/changed",
-      params: { status: "disabled" },
-    });
-    expect(peer.serverRequests).toEqual([]);
-  });
-});
-
-describe("a peer that sends bad lines or never replies", () => {
-  it("warns once about a line that is not JSON, and keeps reading the stream", async () => {
-    const peer = createPeer();
-
-    await Effect.runPromise(
-      Effect.gen(function* () {
-        const pumping = yield* Effect.forkChild(peer.rpc.pump);
-        const asked = yield* Effect.forkChild(peer.rpc.request("account/read", {}));
-        yield* Effect.promise(() => waitUntil("wrote the request", () => peer.writes.length === 1));
-
-        peer.answer("codex: warning: this is not a frame");
-        yield* Effect.promise(() =>
-          waitUntil("warned about the line", () => peer.warnings.length === 1),
-        );
-        // One bad line must not close the connection: the reply after it still arrives.
-        peer.answer(
-          JSON.stringify({ id: parseFrame(peer.writes[0]!)["id"], result: { account: null } }),
         );
         expect(yield* Fiber.join(asked)).toEqual({ account: null });
         yield* Fiber.interrupt(pumping);
       }),
     );
+    expect(badJsonPeer.warnings).toHaveLength(1);
 
-    expect(peer.warnings).toHaveLength(1);
+    const nonObjectPeer = createPeer();
+    nonObjectPeer.answer("null");
+    nonObjectPeer.answer(JSON.stringify({ method: "thread/started", params: {} }));
+    nonObjectPeer.end();
+    await Effect.runPromise(nonObjectPeer.rpc.pump);
+    expect(nonObjectPeer.warnings).toHaveLength(1);
+    expect(nonObjectPeer.warnings[0]).toContain("could not handle");
+    expect(nonObjectPeer.notifications.map((frame) => frame.method)).toEqual(["thread/started"]);
+    expect(nonObjectPeer.readErrors).toEqual([]);
+
+    const readErrorPeer = createPeer();
+    const readFailure = await Effect.runPromise(
+      Effect.gen(function* () {
+        const pumping = yield* Effect.forkChild(readErrorPeer.rpc.pump);
+        const asked = yield* Effect.forkChild(
+          Effect.flip(readErrorPeer.rpc.request("initialize", {})),
+        );
+        yield* Effect.promise(() =>
+          waitUntil("wrote the request", () => readErrorPeer.writes.length === 1),
+        );
+        readErrorPeer.failRead(
+          new Error("A line is longer than 10 characters, the limit for one line."),
+        );
+        yield* Fiber.join(pumping);
+        return yield* Fiber.join(asked);
+      }),
+    );
+    expect(readErrorPeer.readErrors).toEqual([
+      "reading the app-server's output failed: A line is longer than 10 characters, the limit for one line.",
+    ]);
+    expect(readFailure.message).toContain("exited or closed its output");
+
+    const eofPeer = createPeer();
+    eofPeer.end();
+    await Effect.runPromise(eofPeer.rpc.pump);
+    expect(eofPeer.readErrors).toEqual([]);
   });
 
   it("fails a request that never gets a reply once the timeout passes, and names the method", async () => {
@@ -290,8 +268,6 @@ describe("a peer that sends bad lines or never replies", () => {
       Effect.provide(
         Effect.gen(function* () {
           const pumping = yield* Effect.forkChild(peer.rpc.pump);
-          // Codex never replies to a method it does not know, so a request
-          // with no timeout would leak a pending entry on every call.
           const asked = yield* Effect.forkChild(Effect.flip(peer.rpc.request("nope/nothing", {})));
           yield* TestClock.adjust(Duration.zero);
           yield* TestClock.adjust(RPC_DEADLINE);
@@ -304,53 +280,5 @@ describe("a peer that sends bad lines or never replies", () => {
     );
 
     expect(String(JSON.stringify(failure))).toContain("nope/nothing");
-  });
-});
-
-describe("an output that cannot be read", () => {
-  it("reports the cause once and fails the requests that wait, instead of treating it as a closed pipe", async () => {
-    const peer = createPeer();
-
-    const failure = await Effect.runPromise(
-      Effect.gen(function* () {
-        const pumping = yield* Effect.forkChild(peer.rpc.pump);
-        const asked = yield* Effect.forkChild(Effect.flip(peer.rpc.request("initialize", {})));
-        yield* Effect.promise(() => waitUntil("wrote the request", () => peer.writes.length === 1));
-
-        peer.failRead(new Error("A line is longer than 10 characters, the limit for one line."));
-
-        yield* Fiber.join(pumping);
-        return yield* Fiber.join(asked);
-      }),
-    );
-
-    expect(peer.readErrors).toEqual([
-      "reading the app-server's output failed: A line is longer than 10 characters, the limit for one line.",
-    ]);
-    expect(failure.message).toContain("exited or closed its output");
-  });
-
-  it("reports nothing when the output simply ends", async () => {
-    const peer = createPeer();
-
-    peer.end();
-    await Effect.runPromise(peer.rpc.pump);
-
-    expect(peer.readErrors).toEqual([]);
-  });
-
-  it("warns about a frame it cannot handle and goes on reading, without blaming the pipe", async () => {
-    const peer = createPeer();
-
-    // Valid JSON that is not an object: reading `method` from it throws.
-    peer.answer("null");
-    peer.answer(JSON.stringify({ method: "thread/started", params: {} }));
-    peer.end();
-    await Effect.runPromise(peer.rpc.pump);
-
-    expect(peer.warnings).toHaveLength(1);
-    expect(peer.warnings[0]).toContain("could not handle");
-    expect(peer.notifications.map((frame) => frame.method)).toEqual(["thread/started"]);
-    expect(peer.readErrors).toEqual([]);
   });
 });

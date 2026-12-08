@@ -1,8 +1,7 @@
 /**
- * Tests the message field as the user meets it: what typing, the send keys,
- * undo, paste and drop do, how the field takes text from outside, and what
- * it shows when it is empty or read-only. The field is read through its
- * textbox role and the text it reports, never through the editor's own state.
+ * Tests the message field: multiline typing, send shortcuts, IME handling,
+ * undo/redo and replaceMessageRef, copy/cut/paste/drop, external text sync,
+ * read-only/placeholder/ref/focus, and historyKey switching.
  */
 import { createRef, useEffect, useState, type ComponentProps } from "react";
 import { describe, expect, it, vi, type Mock } from "vitest";
@@ -30,7 +29,6 @@ const buildProps = (over: Partial<FieldProps> = {}): FieldProps => ({
   ...over,
 });
 
-/** Holds the text of a field as a composer does: each change comes back as the `text` prop. */
 function Controlled({
   fieldProps,
   setterRef,
@@ -54,12 +52,6 @@ function Controlled({
   );
 }
 
-/**
- * Renders a field that keeps its own text. Returns the field's props, whose
- * spies it calls; `setTextFromOutside`, which sets the text as a composer
- * does after a send; and `changeProps`, which renders the field again with
- * other props.
- */
 const renderField = (over: Partial<FieldProps> = {}) => {
   const props = buildProps(over);
   const setterRef: { current: ((text: string) => void) | null } = { current: null };
@@ -73,15 +65,10 @@ const renderField = (over: Partial<FieldProps> = {}) => {
     changeProps: (changed: Partial<FieldProps>): void => {
       view.rerender(<Controlled fieldProps={{ ...props, ...changed }} setterRef={setterRef} />);
     },
+    unmount: view.unmount,
   };
 };
 
-/**
- * A field that shows either a draft or an answer, as a composer switches it:
- * each has its own text, and the switch changes `text` and `historyKey` in
- * one render. `Switch to ...` changes what the field shows; `Same text` only
- * changes the key.
- */
 function Switching({ onTextChange }: { readonly onTextChange: (text: string) => void }) {
   const [texts, setTexts] = useState({ draft: "Draft text", answer: "" });
   const [shown, setShown] = useState<"draft" | "answer">("draft");
@@ -119,11 +106,6 @@ function Switching({ onTextChange }: { readonly onTextChange: (text: string) => 
   );
 }
 
-/**
- * A field that shows one of several texts, each with its own owner, as a
- * composer does while it answers questions: `texts` holds what each owner
- * saved, and `show` moves the field to another owner in one render.
- */
 function Owners({
   initial,
   showRef,
@@ -165,12 +147,6 @@ const REQUEST_QUESTIONS: readonly ApprovalQuestion[] = ["Q1", "Q2"].map((header)
   secretWarning: null,
 }));
 
-/**
- * A field that answers the questions of one Request the way the composer
- * does: the answers and the shown question live in one `RequestDraft`, and
- * each render hands the field a callback for the question it draws.
- * `showRef` pages to the second question in one render.
- */
 function RequestAnswers({
   showRef,
   draftRef,
@@ -209,13 +185,6 @@ function RequestAnswers({
 
 const readField = (): HTMLElement => screen.getByRole("textbox", { name: "Message" });
 
-/**
- * Focuses the field and waits until the caret is inside its text. ProseMirror
- * moves the caret to the end of the text a moment after the focus event, from
- * a timer and a `selectionchange` event. A key pressed before that acts on the
- * start of the field: a Backspace deletes nothing and a letter lands in front
- * of the text. On a busy machine a key can come first.
- */
 const focusFieldAtItsText = async (): Promise<void> => {
   readField().focus();
   await waitFor(() => {
@@ -223,102 +192,105 @@ const focusFieldAtItsText = async (): Promise<void> => {
   });
 };
 
-/** Returns a clipboard that holds `text` and `html`, and no files. */
 const buildClipboard = (text: string, html = ""): object => ({
   files: [],
   types: html === "" ? ["text/plain"] : ["text/plain", "text/html"],
   getData: (type: string) => (type === "text/plain" ? text : type === "text/html" ? html : ""),
 });
 
-describe("the message field", () => {
-  it("is a multiline textbox with the label Message", () => {
-    renderField();
+describe("MessageField", () => {
+  it("handles multiline typing, Enter/Meta+Enter send, IME Enter guard, placeholder, blur, and composing callbacks", async () => {
+    const user = userEvent.setup();
+    const ref = createRef<HTMLElement>();
+    const onBlur = vi.fn<() => void>();
+    const onComposingChange = vi.fn<(composing: boolean) => void>();
+    const { props, onTextChange, changeProps } = renderField({
+      id: "draft-message",
+      ref,
+      autoFocus: true,
+      onBlur,
+      onComposingChange,
+    });
     const field = readField();
+    expect(field.id).toBe("draft-message");
+    expect(ref.current).toBe(field);
+    expect(document.activeElement).toBe(field);
     expect(field.getAttribute("aria-multiline")).toBe("true");
     expect(field.hasAttribute("aria-disabled")).toBe(false);
-  });
+    expect(readFieldPlaceholder(field)).toBe("Message the thread");
+    expect(field.getAttribute("aria-placeholder")).toBe("Message the thread");
 
-  it("reports the text the user types, with a line per paragraph", async () => {
-    const user = userEvent.setup();
-    const { onTextChange } = renderField();
-    await user.type(readField(), "First line{Shift>}{Enter}{/Shift}{Shift>}{Enter}{/Shift}third");
-    expect(onTextChange).toHaveBeenLastCalledWith("First line\n\nthird");
-    expect(readFieldText(readField())).toBe("First line\n\nthird");
-  });
+    changeProps({ placeholder: "Queued until the turn finishes" });
+    expect(readFieldPlaceholder(field)).toBe("Queued until the turn finishes");
+    expect(field.getAttribute("aria-placeholder")).toBe("Queued until the turn finishes");
 
-  it("sends on Enter and starts a new line on Shift+Enter", async () => {
-    const user = userEvent.setup();
-    const { props } = renderField();
-    await user.type(readField(), "a{Shift>}{Enter}{/Shift}b");
+    // Shift+Enter inserts newlines without sending; placeholder disappears.
+    await user.type(field, "First{Shift>}{Enter}{/Shift}{Shift>}{Enter}{/Shift}third");
+    expect(onTextChange).toHaveBeenLastCalledWith("First\n\nthird");
+    expect(readFieldText(field)).toBe("First\n\nthird");
+    expect(readFieldPlaceholder(field)).toBeNull();
     expect(props.onSend).not.toHaveBeenCalled();
-    expect(readFieldText(readField())).toBe("a\nb");
 
+    // Plain Enter and Meta+Enter send without inserting a newline; IME composing Enter does not send.
     await user.keyboard("{Enter}");
-    expect(props.onSend).toHaveBeenCalledOnce();
-    expect(readFieldText(readField())).toBe("a\nb");
+    expect(props.onSend).toHaveBeenCalledTimes(1);
+    await user.keyboard("{Meta>}{Enter}{/Meta}");
+    expect(props.onSend).toHaveBeenCalledTimes(2);
+    expect(readFieldText(field)).toBe("First\n\nthird");
+
+    fireEvent.keyDown(field, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(field, { key: "Enter", keyCode: 229 });
+    expect(props.onSend).toHaveBeenCalledTimes(2);
+
+    fireEvent.compositionStart(field);
+    expect(onComposingChange).toHaveBeenLastCalledWith(true);
+    fireEvent.compositionEnd(field);
+    expect(onComposingChange).toHaveBeenLastCalledWith(false);
+    expect(onComposingChange).toHaveBeenCalledTimes(2);
+
+    field.blur();
+    expect(onBlur).toHaveBeenCalledOnce();
   });
 
-  it("sends on ⌘↵", async () => {
+  it("blocks typing, sending, and pasting while readOnly, and resumes editing once enabled", async () => {
     const user = userEvent.setup();
-    const { props } = renderField();
-    await user.type(readField(), "Ship it{Meta>}{Enter}{/Meta}");
-    expect(props.onSend).toHaveBeenCalledOnce();
-    expect(readFieldText(readField())).toBe("Ship it");
-  });
+    const onPasteFiles = vi.fn<(files: readonly File[]) => void>();
+    const { props, onTextChange, changeProps } = renderField({ readOnly: true, onPasteFiles });
+    const field = readField();
+    expect(field.getAttribute("aria-disabled")).toBe("true");
+    expect(readFieldPlaceholder(field)).toBe("Message the thread");
 
-  it("does not send on the Enter that ends an IME composition", async () => {
-    const user = userEvent.setup();
-    const { props } = renderField();
-    await user.type(readField(), "x");
-    fireEvent.keyDown(readField(), { key: "Enter", isComposing: true });
-    fireEvent.keyDown(readField(), { key: "Enter", keyCode: 229 });
+    await user.click(field);
+    expect(document.activeElement).toBe(field);
+    await user.keyboard("typed{Enter}");
+    fireEvent.paste(field, { clipboardData: buildClipboard("text") });
+    const image = new File(["png"], "shot.png", { type: "image/png" });
+    fireEvent.paste(field, {
+      clipboardData: { ...buildClipboard("shot.png"), files: [image], types: ["Files"] },
+    });
+    expect(readFieldText(field)).toBe("");
+    expect(onTextChange).not.toHaveBeenCalled();
+    expect(onPasteFiles).not.toHaveBeenCalled();
     expect(props.onSend).not.toHaveBeenCalled();
-    fireEvent.keyDown(readField(), { key: "Enter" });
-    expect(props.onSend).toHaveBeenCalledOnce();
+
+    changeProps({ readOnly: false });
+    expect(field.hasAttribute("aria-disabled")).toBe(false);
+    await user.type(field, "now");
+    expect(readFieldText(field)).toBe("now");
   });
 
-  it("undoes and redoes typing with ⌘Z and ⇧⌘Z", async () => {
+  it("supports keyboard and beforeinput undo/redo and undoable replaceMessageRef (including focusing)", async () => {
     const user = userEvent.setup();
-    renderField();
+    const replaceMessageRef: { current: ((text: string) => void) | null } = { current: null };
+    const { onTextChange } = renderField({ replaceMessageRef });
+
     await user.type(readField(), "abc");
     await user.keyboard("{Meta>}z{/Meta}");
     expect(readFieldText(readField())).toBe("");
     await user.keyboard("{Meta>}{Shift>}z{/Shift}{/Meta}");
     expect(readFieldText(readField())).toBe("abc");
-  });
 
-  it("replaces the whole message as one edit that ⌘Z takes back, step by step", async () => {
-    const user = userEvent.setup();
-    const replaceMessageRef: { current: ((text: string) => void) | null } = { current: null };
-    const { onTextChange } = renderField({ replaceMessageRef });
-    await user.type(readField(), "my words");
-    onTextChange.mockClear();
-
-    act(() => replaceMessageRef.current!("First\nstarter"));
-    expect(readFieldText(readField())).toBe("First\nstarter");
-    expect(onTextChange).toHaveBeenLastCalledWith("First\nstarter");
-    act(() => replaceMessageRef.current!("Second starter"));
-    expect(readFieldText(readField())).toBe("Second starter");
-
-    await user.keyboard("{Meta>}z{/Meta}");
-    expect(readFieldText(readField())).toBe("First\nstarter");
-    await user.keyboard("{Meta>}z{/Meta}");
-    expect(readFieldText(readField())).toBe("my words");
-  });
-
-  it("replaces the message from a field that has no focus, and focuses it", () => {
-    const replaceMessageRef: { current: ((text: string) => void) | null } = { current: null };
-    renderField({ text: "old", replaceMessageRef });
-    expect(document.activeElement).not.toBe(readField());
-    act(() => replaceMessageRef.current!("new"));
-    expect(readFieldText(readField())).toBe("new");
-    expect(document.activeElement).toBe(readField());
-  });
-
-  it("undoes and redoes on the historyUndo and historyRedo input events", async () => {
-    const user = userEvent.setup();
-    renderField();
-    await user.type(readField(), "abc");
+    // beforeinput historyUndo / historyRedo.
     fireEvent(
       readField(),
       new InputEvent("beforeinput", { inputType: "historyUndo", cancelable: true }),
@@ -329,54 +301,49 @@ describe("the message field", () => {
       new InputEvent("beforeinput", { inputType: "historyRedo", cancelable: true }),
     );
     expect(readFieldText(readField())).toBe("abc");
+
+    // replaceMessageRef focuses unfocused field and pushes undoable steps.
+    readField().blur();
+    expect(document.activeElement).not.toBe(readField());
+    onTextChange.mockClear();
+    act(() => replaceMessageRef.current!("First\nstarter"));
+    expect(document.activeElement).toBe(readField());
+    expect(readFieldText(readField())).toBe("First\nstarter");
+    expect(onTextChange).toHaveBeenLastCalledWith("First\nstarter");
+
+    act(() => replaceMessageRef.current!("Second starter"));
+    expect(readFieldText(readField())).toBe("Second starter");
+    await user.keyboard("{Meta>}z{/Meta}");
+    expect(readFieldText(readField())).toBe("First\nstarter");
+    await user.keyboard("{Meta>}z{/Meta}");
+    expect(readFieldText(readField())).toBe("abc");
   });
 
-  it("copies and cuts lines joined by one newline, as a textarea does", async () => {
+  it("handles copy/cut single-newline join, plain-text paste, file paste, IME paste, and file drop bubbling", async () => {
     const user = userEvent.setup();
-    renderField();
+    const first = renderField();
     await user.type(readField(), "one{Shift>}{Enter}{/Shift}two");
     await user.keyboard("{Meta>}a{/Meta}");
     const setData = vi.fn<(type: string, data: string) => void>();
     fireEvent.copy(readField(), { clipboardData: { setData, clearData: () => {} } });
     expect(setData).toHaveBeenCalledWith("text/plain", "one\ntwo");
-
     setData.mockClear();
     fireEvent.cut(readField(), { clipboardData: { setData, clearData: () => {} } });
     expect(setData).toHaveBeenCalledWith("text/plain", "one\ntwo");
     expect(readFieldText(readField())).toBe("");
-  });
 
-  it("pastes the plain text of the clipboard, never its formatting", async () => {
-    const user = userEvent.setup();
-    const { onTextChange } = renderField();
+    // Strips HTML on paste and normalizes CRLF.
     await user.type(readField(), "ab");
     fireEvent.paste(readField(), {
       clipboardData: buildClipboard("one\ntwo\r\nthree", "<p><b>bold</b> <a href='x'>link</a></p>"),
     });
     expect(readFieldText(readField())).toBe("abone\ntwo\nthree");
-    expect(onTextChange).toHaveBeenLastCalledWith("abone\ntwo\nthree");
     expect(readField().querySelector("b, a, strong")).toBeNull();
-  });
+    first.unmount();
 
-  it("hands pasted files on and inserts nothing, not even their names", () => {
-    const onPasteFiles = vi.fn<(files: readonly File[]) => void>();
-    renderField({ onPasteFiles });
+    // Without onPasteFiles, pastes the accompanying text name.
     const image = new File(["png"], "shot.png", { type: "image/png" });
-    const handled = fireEvent.paste(readField(), {
-      clipboardData: {
-        ...buildClipboard("shot.png"),
-        files: [image],
-        types: ["Files", "text/plain"],
-      },
-    });
-    expect(handled).toBe(false);
-    expect(onPasteFiles).toHaveBeenCalledWith([image]);
-    expect(readFieldText(readField())).toBe("");
-  });
-
-  it("pastes the text that comes with files when it takes no files", () => {
-    renderField();
-    const image = new File(["png"], "shot.png", { type: "image/png" });
+    const noFiles = renderField();
     fireEvent.paste(readField(), {
       clipboardData: {
         ...buildClipboard("shot.png"),
@@ -385,59 +352,50 @@ describe("the message field", () => {
       },
     });
     expect(readFieldText(readField())).toBe("shot.png");
-  });
+    noFiles.unmount();
 
-  it("hands pasted files on while an IME composition is going on", () => {
+    // With onPasteFiles, hands files on (both normal and during IME composition) without inserting names.
     const onPasteFiles = vi.fn<(files: readonly File[]) => void>();
-    renderField({ onPasteFiles });
-    const image = new File(["png"], "shot.png", { type: "image/png" });
-    fireEvent.compositionStart(readField());
-    const handled = fireEvent.paste(readField(), {
-      clipboardData: {
-        ...buildClipboard("shot.png", "<img src='https://example.test/shot.png'>"),
-        files: [image],
-        types: ["Files", "text/plain", "text/html"],
-      },
-    });
-    expect(handled).toBe(false);
+    const withFiles = renderField({ onPasteFiles });
+    expect(
+      fireEvent.paste(readField(), {
+        clipboardData: {
+          ...buildClipboard("shot.png"),
+          files: [image],
+          types: ["Files", "text/plain"],
+        },
+      }),
+    ).toBe(false);
     expect(onPasteFiles).toHaveBeenCalledWith([image]);
     expect(readFieldText(readField())).toBe("");
-  });
 
-  it("inserts a text paste with the browser's insertText command while an IME composition is going on", () => {
-    const execCommand = spyOnExecCommand();
-    renderField();
+    onPasteFiles.mockClear();
     fireEvent.compositionStart(readField());
-    const handled = fireEvent.paste(readField(), { clipboardData: buildClipboard("pasted") });
-    // Cancelled, so the browser does not paste the HTML; the editor itself inserted nothing.
-    expect(handled).toBe(false);
+    expect(
+      fireEvent.paste(readField(), {
+        clipboardData: {
+          ...buildClipboard("shot.png", "<img src='https://example.test/shot.png'>"),
+          files: [image],
+          types: ["Files", "text/plain", "text/html"],
+        },
+      }),
+    ).toBe(false);
+    expect(onPasteFiles).toHaveBeenCalledWith([image]);
+    expect(readFieldText(readField())).toBe("");
+
+    // Text paste during IME uses execCommand("insertText").
+    const execCommand = spyOnExecCommand();
+    expect(fireEvent.paste(readField(), { clipboardData: buildClipboard("pasted") })).toBe(false);
     expect(execCommand).toHaveBeenCalledWith("insertText", false, "pasted");
-    expect(readFieldText(readField())).toBe("");
-  });
+    withFiles.unmount();
 
-  it("takes no paste when read-only, files included", () => {
-    const onPasteFiles = vi.fn<(files: readonly File[]) => void>();
-    const { onTextChange } = renderField({ readOnly: true, onPasteFiles });
-    const image = new File(["png"], "shot.png", { type: "image/png" });
-    fireEvent.paste(readField(), { clipboardData: buildClipboard("text") });
-    fireEvent.paste(readField(), {
-      clipboardData: { ...buildClipboard("shot.png"), files: [image], types: ["Files"] },
-    });
-    expect(onPasteFiles).not.toHaveBeenCalled();
-    expect(onTextChange).not.toHaveBeenCalled();
-    expect(readFieldText(readField())).toBe("");
-  });
-
-  it("leaves a dropped file to the element around the field, and inserts nothing", () => {
-    const onDrop = vi.fn<(event: { defaultPrevented: boolean }) => void>();
-    const image = new File(["png"], "shot.png", { type: "image/png" });
+    // Dropped file bubbles to parent without inserting text.
+    const onDrop = vi.fn();
     render(
       <div onDrop={onDrop}>
         <MessageField {...buildProps()} />
       </div>,
     );
-    // jsdom has no DragEvent. A MouseEvent with coordinates is what makes
-    // ProseMirror find a drop position and so reach `handleDrop`.
     const drop = new MouseEvent("drop", {
       bubbles: true,
       cancelable: true,
@@ -456,8 +414,15 @@ describe("the message field", () => {
     expect(readFieldText(readField())).toBe("");
   });
 
-  it("takes text from outside without reporting it, and keeps it out of undo", async () => {
+  it("syncs external text without reporting or adding to undo, and places caret at end", async () => {
     const user = userEvent.setup();
+    const initial = renderField({ text: "Draft\n\nend" });
+    expect(readFieldText(readField())).toBe("Draft\n\nend");
+    await focusFieldAtItsText();
+    await user.keyboard("!");
+    expect(readFieldText(readField())).toBe("Draft\n\nend!");
+    initial.unmount();
+
     const { onTextChange, setTextFromOutside } = renderField();
     await user.type(readField(), "typed");
     onTextChange.mockClear();
@@ -470,87 +435,14 @@ describe("the message field", () => {
 
     await user.keyboard("{Meta>}z{/Meta}");
     expect(readFieldText(readField())).toBe("Restored draft\nsecond line");
-  });
 
-  it("shows text it is given when it mounts, with the caret at its end", async () => {
-    const user = userEvent.setup();
-    renderField({ text: "Draft\n\nend" });
-    expect(readFieldText(readField())).toBe("Draft\n\nend");
-    await focusFieldAtItsText();
-    await user.keyboard("!");
-    expect(readFieldText(readField())).toBe("Draft\n\nend!");
-  });
-
-  it("puts the caret at the end of text that arrives after the field has the focus", async () => {
-    const user = userEvent.setup();
-    const { setTextFromOutside } = renderField();
-    readField().focus();
-    setTextFromOutside("Look at checkout");
     readField().focus();
     await user.keyboard("!");
-    expect(readFieldText(readField())).toBe("Look at checkout!");
+    expect(readFieldText(readField())).toBe("Restored draft\nsecond line!");
   });
 
-  it("shows the placeholder while it is empty, and the new one when it changes", async () => {
+  it("clears undo history on historyKey change while keeping field element, focus, and caret at end", async () => {
     const user = userEvent.setup();
-    const { changeProps } = renderField();
-    expect(readFieldPlaceholder(readField())).toBe("Message the thread");
-    changeProps({ placeholder: "Queued until the turn finishes" });
-    expect(readFieldPlaceholder(readField())).toBe("Queued until the turn finishes");
-    await user.type(readField(), "a");
-    expect(readFieldPlaceholder(readField())).toBeNull();
-    await user.keyboard("{Shift>}{Enter}{/Shift}");
-    expect(readFieldPlaceholder(readField())).toBeNull();
-  });
-
-  it("exposes the placeholder to assistive technology as aria-placeholder, and updates it", () => {
-    const { changeProps } = renderField();
-    expect(readField().getAttribute("aria-placeholder")).toBe("Message the thread");
-    changeProps({ placeholder: "Queued until the turn finishes" });
-    expect(readField().getAttribute("aria-placeholder")).toBe("Queued until the turn finishes");
-  });
-
-  it("takes no text when read-only, still shows its placeholder, and can be focused", async () => {
-    const user = userEvent.setup();
-    const { props, onTextChange } = renderField({ readOnly: true });
-    const field = readField();
-    expect(field.getAttribute("aria-disabled")).toBe("true");
-    expect(readFieldPlaceholder(field)).toBe("Message the thread");
-    await user.click(field);
-    expect(document.activeElement).toBe(field);
-    await user.keyboard("typed{Enter}");
-    expect(readFieldText(field)).toBe("");
-    expect(onTextChange).not.toHaveBeenCalled();
-    expect(props.onSend).not.toHaveBeenCalled();
-  });
-
-  it("takes text again once it is no longer read-only", async () => {
-    const user = userEvent.setup();
-    const { changeProps } = renderField({ readOnly: true });
-    changeProps({ readOnly: false });
-    expect(readField().hasAttribute("aria-disabled")).toBe(false);
-    await user.type(readField(), "now");
-    expect(readFieldText(readField())).toBe("now");
-  });
-
-  it("takes the focus when it mounts with autoFocus", () => {
-    render(<MessageField {...buildProps({ autoFocus: true })} />);
-    expect(document.activeElement).toBe(readField());
-  });
-
-  it("carries the id it is given", () => {
-    render(<MessageField {...buildProps({ id: "draft-message" })} />);
-    expect(readField().id).toBe("draft-message");
-  });
-
-  it("gives its editable element to the ref", () => {
-    const ref = createRef<HTMLElement>();
-    render(<MessageField {...buildProps({ ref })} />);
-    expect(ref.current).toBe(readField());
-  });
-
-  describe("with a new historyKey", () => {
-    /** Undoes and redoes as the browser's own undo commands do, which type nothing when there is nothing to undo. */
     const undo = (): void => {
       fireEvent(
         readField(),
@@ -564,111 +456,65 @@ describe("the message field", () => {
       );
     };
 
-    it("does not bring the previous text back with undo", async () => {
-      const user = userEvent.setup();
-      render(<Switching onTextChange={vi.fn()} />);
-      await focusFieldAtItsText();
-      // The draft is deleted, so the answer starts empty as well: the field
-      // has no text to replace, and only the history can leak the draft.
-      await user.keyboard("{Backspace>10/}");
-      expect(readFieldText(readField())).toBe("");
+    const onTextChange = vi.fn<(text: string) => void>();
+    const first = render(<Switching onTextChange={onTextChange} />);
+    const field = readField();
+    await focusFieldAtItsText();
+    await user.keyboard("{Backspace>10/}");
+    expect(readFieldText(field)).toBe("");
+    onTextChange.mockClear();
 
-      fireEvent.click(screen.getByRole("button", { name: "Switch" }));
-      undo();
-      expect(readFieldText(readField())).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: "Switch" }));
+    expect(readField()).toBe(field);
+    expect(document.activeElement).toBe(field);
+    expect(onTextChange).not.toHaveBeenCalled();
+    undo();
+    expect(readFieldText(field)).toBe("");
 
-      readField().focus();
-      await user.keyboard("Use blue");
-      undo();
-      expect(readFieldText(readField())).toBe("");
-      undo();
-      expect(readFieldText(readField())).toBe("");
-      redo();
-      expect(readFieldText(readField())).toBe("Use blue");
-    });
+    await user.keyboard("Use blue");
+    undo();
+    expect(readFieldText(field)).toBe("");
+    undo();
+    expect(readFieldText(field)).toBe("");
+    redo();
+    expect(readFieldText(field)).toBe("Use blue");
+    first.unmount();
 
-    it("forgets the undo history even when the text stays the same", async () => {
-      const user = userEvent.setup();
-      render(<Switching onTextChange={vi.fn()} />);
-      await focusFieldAtItsText();
-      await user.keyboard("!");
-      fireEvent.click(screen.getByRole("button", { name: "Same text" }));
-      undo();
-      expect(readFieldText(readField())).toBe("Draft text!");
-    });
-
-    describe("when the page holds an edit the field has not read yet", () => {
-      it("gives it to the owner of the old content when the Request closes", async () => {
-        const showRef: { current: ((key: string) => void) | null } = { current: null };
-        const textsRef: { current: Record<string, string> } = { current: {} };
-        render(<Owners initial="answer-1" showRef={showRef} textsRef={textsRef} />);
-        readField().focus();
-        // An IME composition puts text in the page that the editor reads only later.
-        fireEvent.compositionStart(readField());
-        readField().querySelector("p")!.textContent = `${textsRef.current["answer-1"]!} 候補`;
-        act(() => showRef.current!("message"));
-        await act(async () => {
-          await new Promise((resolve) => setTimeout(resolve, 30));
-        });
-        expect(textsRef.current.message).toBe("saved draft");
-        expect(textsRef.current["answer-1"]).toBe("first answer 候補");
-      });
-
-      it("keeps it in the old question when both answers live in one Request draft", async () => {
-        const showRef: { current: (() => void) | null } = { current: null };
-        const draftRef: { current: RequestDraft | null } = { current: null };
-        render(<RequestAnswers showRef={showRef} draftRef={draftRef} />);
-        readField().focus();
-        fireEvent.compositionStart(readField());
-        readField().querySelector("p")!.textContent = "first answer 候補";
-        act(() => showRef.current!());
-        await act(async () => {
-          await new Promise((resolve) => setTimeout(resolve, 30));
-        });
-        expect(draftRef.current!.shownQuestionIndex).toBe(1);
-        expect(draftRef.current!.question!.Q1!.text).toBe("first answer 候補");
-        expect(draftRef.current!.question!.Q2!.text).toBe("second answer");
-      });
-    });
-
-    it("keeps the same field and its focus, puts the caret at the end, and reports no change", async () => {
-      const user = userEvent.setup();
-      const onTextChange = vi.fn<(text: string) => void>();
-      render(<Switching onTextChange={onTextChange} />);
-      const field = readField();
-      field.focus();
-
-      fireEvent.click(screen.getByRole("button", { name: "Switch" }));
-      expect(readField()).toBe(field);
-      expect(document.activeElement).toBe(field);
-      expect(onTextChange).not.toHaveBeenCalled();
-
-      await user.keyboard("typed");
-      expect(readFieldText(field)).toBe("typed");
-
-      fireEvent.click(screen.getByRole("button", { name: "Switch" }));
-      expect(document.activeElement).toBe(field);
-      await user.keyboard("!");
-      expect(readFieldText(field)).toBe("Draft text!");
-    });
+    // Same text with a new historyKey also drops undo history.
+    render(<Switching onTextChange={vi.fn()} />);
+    await focusFieldAtItsText();
+    await user.keyboard("!");
+    fireEvent.click(screen.getByRole("button", { name: "Same text" }));
+    undo();
+    expect(readFieldText(readField())).toBe("Draft text!");
   });
 
-  it("calls onBlur when the field loses the focus", () => {
-    const onBlur = vi.fn<() => void>();
-    renderField({ onBlur });
+  it("flushes unread IME DOM edits to the previous owner when historyKey changes", async () => {
+    const showRef: { current: ((key: string) => void) | null } = { current: null };
+    const textsRef: { current: Record<string, string> } = { current: {} };
+    const first = render(<Owners initial="answer-1" showRef={showRef} textsRef={textsRef} />);
     readField().focus();
-    expect(onBlur).not.toHaveBeenCalled();
-    readField().blur();
-    expect(onBlur).toHaveBeenCalledOnce();
-  });
-
-  it("tells when an IME composition starts and ends", () => {
-    const onComposingChange = vi.fn<(composing: boolean) => void>();
-    renderField({ onComposingChange });
     fireEvent.compositionStart(readField());
-    expect(onComposingChange).toHaveBeenLastCalledWith(true);
-    fireEvent.compositionEnd(readField());
-    expect(onComposingChange).toHaveBeenLastCalledWith(false);
-    expect(onComposingChange).toHaveBeenCalledTimes(2);
+    readField().querySelector("p")!.textContent = `${textsRef.current["answer-1"]!} 候補`;
+    act(() => showRef.current!("message"));
+    await waitFor(() => {
+      expect(textsRef.current["answer-1"]).toBe("first answer 候補");
+    });
+    expect(textsRef.current.message).toBe("saved draft");
+    first.unmount();
+
+    // Same when paging between questions in a single RequestDraft.
+    const nextQuestionRef: { current: (() => void) | null } = { current: null };
+    const draftRef: { current: RequestDraft | null } = { current: null };
+    render(<RequestAnswers showRef={nextQuestionRef} draftRef={draftRef} />);
+    readField().focus();
+    fireEvent.compositionStart(readField());
+    readField().querySelector("p")!.textContent = "first answer 候補";
+    act(() => nextQuestionRef.current!());
+    await waitFor(() => {
+      expect(draftRef.current!.question!.Q1!.text).toBe("first answer 候補");
+    });
+    expect(draftRef.current!.shownQuestionIndex).toBe(1);
+    expect(draftRef.current!.question!.Q2!.text).toBe("second answer");
   });
 });

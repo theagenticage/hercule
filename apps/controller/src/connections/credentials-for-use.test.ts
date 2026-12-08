@@ -348,13 +348,27 @@ describe("the credentials the core reads to call an outside server", () => {
     expect(refreshRequests()).toHaveLength(1);
   });
 
-  it("fails with needs-sign-in, and marks the Connection needs-reauth, when the provider refuses the refresh", async () => {
-    const { failure, status } = await run({ tokens: STALE_TOKENS }, (id) =>
-      Effect.gen(function* () {
-        if (provider === undefined) throw new Error("run first");
-        provider.answers.token = () => buildJsonResponse({ error: "invalid_grant" }, 400);
-        return { failure: yield* Effect.flip(readForUse(id)), status: yield* readStatus(id) };
-      }),
+  it("fails with needs-sign-in, marks needs-reauth, raises one Notification, and leaks no provider text", async () => {
+    const { failure, again, status, notifications, detail } = await run(
+      { tokens: STALE_TOKENS },
+      (id) =>
+        Effect.gen(function* () {
+          if (provider === undefined) throw new Error("run first");
+          provider.answers.token = () =>
+            buildJsonResponse(
+              { error: "invalid_grant", error_description: "Bearer sk-live-leaked-text" },
+              400,
+            );
+          const failure = yield* Effect.flip(readForUse(id));
+          const again = yield* Effect.flip(readForUse(id));
+          return {
+            failure,
+            again,
+            status: yield* readStatus(id),
+            notifications: yield* countNeedsSignInNotifications(id),
+            detail: yield* readStatusDetail(id),
+          };
+        }),
     );
 
     expect(failure).toMatchObject({
@@ -362,46 +376,20 @@ describe("the credentials the core reads to call an outside server", () => {
       reason: "needs-sign-in",
     });
     expect(status).toBe("needs-reauth");
-  });
-
-  it("raises one Notification when the provider refuses the refresh, and puts no text of the provider in any message", async () => {
-    const { failure, again, notifications, detail } = await run({ tokens: STALE_TOKENS }, (id) =>
-      Effect.gen(function* () {
-        if (provider === undefined) throw new Error("run first");
-        provider.answers.token = () =>
-          buildJsonResponse(
-            { error: "invalid_grant", error_description: "Bearer sk-live-leaked-text" },
-            400,
-          );
-        const failure = yield* Effect.flip(readForUse(id));
-        // The Connection is `needs-reauth` now, so this read refuses without the provider.
-        const again = yield* Effect.flip(readForUse(id));
-        return {
-          failure,
-          again,
-          notifications: yield* countNeedsSignInNotifications(id),
-          detail: yield* readStatusDetail(id),
-        };
-      }),
-    );
-
     expect(notifications).toBe(1);
     expect(refreshRequests()).toHaveLength(1);
     for (const message of [failure.message, again.message, detail ?? ""]) {
       expect(message).not.toContain("invalid_grant");
       expect(message).not.toContain("sk-live-leaked-text");
     }
-  });
 
-  it("raises one Notification when a token has expired and its type cannot refresh", async () => {
-    const notifications = await run({ type: PASTED_TYPE, tokens: STALE_TOKENS }, (id) =>
+    const pastedNotifications = await run({ type: PASTED_TYPE, tokens: STALE_TOKENS }, (id) =>
       Effect.gen(function* () {
         yield* Effect.flip(readForUse(id));
         return yield* countNeedsSignInNotifications(id);
       }),
     );
-
-    expect(notifications).toBe(1);
+    expect(pastedNotifications).toBe(1);
   });
 
   it("never follows a redirect of the token endpoint, and reports an unreachable provider", async () => {
@@ -506,48 +494,50 @@ describe("the credentials the core reads to call an outside server", () => {
     expect(notifications).toBe(0);
   });
 
-  it("fails with unreachable, and leaves the Connection as it was, when the provider cannot be reached", async () => {
-    const { failure, status } = await run({ tokens: STALE_TOKENS }, (id) =>
+  it("refuses unreachable provider, disabled/needs-reauth, no-credentials, missing Connection, and invalid-config", async () => {
+    const unreachable = await run({ tokens: STALE_TOKENS }, (id) =>
       Effect.gen(function* () {
         yield* Effect.promise(async () => provider?.stop());
         return { failure: yield* Effect.flip(readForUse(id)), status: yield* readStatus(id) };
       }),
     );
-
-    expect(failure).toMatchObject({
+    expect(unreachable.failure).toMatchObject({
       _tag: "ConnectionCredentialsUnavailable",
       reason: "unreachable",
     });
-    expect(status).toBe("connected");
-  });
+    expect(unreachable.status).toBe("connected");
 
-  it.each([
-    { status: "disabled", reason: "switched-off" },
-    { status: "needs-reauth", reason: "needs-sign-in" },
-  ] as const)(
-    "refuses a $status Connection with $reason, even when it holds fresh tokens, and calls no provider",
-    async ({ status, reason }) => {
+    for (const { status, reason } of [
+      { status: "disabled", reason: "switched-off" },
+      { status: "needs-reauth", reason: "needs-sign-in" },
+    ] as const) {
       const failure = await run({ status, tokens: FRESH_TOKENS }, (id) =>
         Effect.flip(readForUse(id)),
       );
+      expect(failure, status).toMatchObject({ _tag: "ConnectionCredentialsUnavailable", reason });
+      expect(provider?.tokenRequests, status).toEqual([]);
+    }
 
-      expect(failure).toMatchObject({ _tag: "ConnectionCredentialsUnavailable", reason });
-      expect(provider?.tokenRequests).toEqual([]);
-    },
-  );
-
-  it("fails with no-credentials, and leaves the Connection connected, when a Connection without a sign-in flow holds no credentials", async () => {
-    const { failure, status } = await run({ type: PASTED_TYPE }, (id) =>
+    const noCreds = await run({ type: PASTED_TYPE }, (id) =>
       Effect.gen(function* () {
         return { failure: yield* Effect.flip(readForUse(id)), status: yield* readStatus(id) };
       }),
     );
-
-    expect(failure).toMatchObject({
+    expect(noCreds.failure).toMatchObject({
       _tag: "ConnectionCredentialsUnavailable",
       reason: "no-credentials",
     });
-    expect(status).toBe("connected");
+    expect(noCreds.status).toBe("connected");
+
+    expect(
+      await run({}, () => Effect.flip(readForUse("0199e0e7-0000-7000-8000-000000000000"))),
+    ).toMatchObject({ _tag: "ConnectionCredentialsUnavailable", reason: "missing" });
+
+    expect(
+      await run({ tokens: FRESH_TOKENS, config: { zone: "eu" } }, (id) =>
+        Effect.flip(readForUse(id)),
+      ),
+    ).toMatchObject({ _tag: "ConnectionCredentialsUnavailable", reason: "invalid-config" });
   });
 
   it("fails with credentials-replaced, and leaves the Connection connected, when the user reconnects during the refresh and again during the repeat", async () => {
@@ -571,7 +561,6 @@ describe("the credentials the core reads to call an outside server", () => {
         const reading = yield* Effect.forkChild(readForUse(id));
         for (const [turn, arrival] of arrivals.entries()) {
           yield* Effect.promise(() => arrival.promise);
-          // The reconnect stores another token set that is still inside the refresh margin.
           yield* storeTokens(id, { ...STALE_TOKENS, accessToken: `reconnected-${String(turn)}` });
           releases[turn]?.resolve();
         }
@@ -589,25 +578,6 @@ describe("the credentials the core reads to call an outside server", () => {
     });
     expect(status).toBe("connected");
     expect(notifications).toBe(0);
-  });
-
-  it("fails with missing for a Connection that does not exist", async () => {
-    const failure = await run({}, () =>
-      Effect.flip(readForUse("0199e0e7-0000-7000-8000-000000000000")),
-    );
-
-    expect(failure).toMatchObject({ _tag: "ConnectionCredentialsUnavailable", reason: "missing" });
-  });
-
-  it("fails with invalid-config when the stored config no longer fits the type's schema", async () => {
-    const failure = await run({ tokens: FRESH_TOKENS, config: { zone: "eu" } }, (id) =>
-      Effect.flip(readForUse(id)),
-    );
-
-    expect(failure).toMatchObject({
-      _tag: "ConnectionCredentialsUnavailable",
-      reason: "invalid-config",
-    });
   });
 });
 
@@ -732,8 +702,8 @@ describe("the refresh after an outside server rejected the credentials", () => {
     expect(status).toBe("connected");
   });
 
-  it("fails with ConnectionCannotRefresh, and changes nothing, when pasted credentials were rejected", async () => {
-    const { failure, after } = await run({ type: PASTED_TYPE, pasted: { apiKey: "key-1" } }, (id) =>
+  it("fails with ConnectionCannotRefresh for pasted credentials, missing refresh token, or non-refreshable types, and returns replaced pasted credentials", async () => {
+    const pasted = await run({ type: PASTED_TYPE, pasted: { apiKey: "key-1" } }, (id) =>
       Effect.gen(function* () {
         const { identity } = yield* readForUse(id);
         return {
@@ -742,18 +712,14 @@ describe("the refresh after an outside server rejected the credentials", () => {
         };
       }),
     );
-
-    expect(failure).toMatchObject({ _tag: "ConnectionCannotRefresh" });
-    expect(after.credentials).toEqual({ apiKey: "key-1" });
+    expect(pasted.failure).toMatchObject({ _tag: "ConnectionCannotRefresh" });
+    expect(pasted.after.credentials).toEqual({ apiKey: "key-1" });
     expect(provider?.tokenRequests).toEqual([]);
-  });
 
-  it.each([
-    ["OAuth tokens with no refresh token", SIGN_IN_TYPE, TOKENS_WITHOUT_REFRESH],
-    ["OAuth tokens of a type with no refresh endpoint", PASTED_TYPE, FRESH_TOKENS],
-  ] as const)(
-    "fails with ConnectionCannotRefresh, and leaves the Connection alone with no Notification, for %s",
-    async (_name, type, tokens) => {
+    for (const [name, type, tokens] of [
+      ["OAuth tokens with no refresh token", SIGN_IN_TYPE, TOKENS_WITHOUT_REFRESH],
+      ["OAuth tokens of a type with no refresh endpoint", PASTED_TYPE, FRESH_TOKENS],
+    ] as const) {
       const { failure, status, notifications } = await run({ type, tokens }, (id) =>
         Effect.gen(function* () {
           const { identity } = yield* readForUse(id);
@@ -764,15 +730,12 @@ describe("the refresh after an outside server rejected the credentials", () => {
           };
         }),
       );
+      expect(failure, name).toMatchObject({ _tag: "ConnectionCannotRefresh" });
+      expect(status, name).toBe("connected");
+      expect(notifications, name).toBe(0);
+      expect(provider?.tokenRequests, name).toEqual([]);
+    }
 
-      expect(failure).toMatchObject({ _tag: "ConnectionCannotRefresh" });
-      expect(status).toBe("connected");
-      expect(notifications).toBe(0);
-      expect(provider?.tokenRequests).toEqual([]);
-    },
-  );
-
-  it("returns pasted credentials the user replaced after the rejected request went out", async () => {
     const replaced = await run({ type: PASTED_TYPE, pasted: { apiKey: "key-1" } }, (id) =>
       Effect.gen(function* () {
         const { identity } = yield* readForUse(id);
@@ -783,15 +746,13 @@ describe("the refresh after an outside server rejected the credentials", () => {
         return yield* refreshAfterRejection(id, identity);
       }),
     );
-
     expect(replaced.credentials).toEqual({ apiKey: "key-2" });
   });
 });
 
 describe("the credentials a plugin reads", () => {
-  it.each(["needs-reauth", "disabled"] as const)(
-    "refreshes a stale token of a %s Connection, as it always did, where the core's own read refuses",
-    async (status) => {
+  it("refreshes a stale token of needs-reauth and disabled Connections where the core's own read refuses", async () => {
+    for (const status of ["needs-reauth", "disabled"] as const) {
       const { read, coreRead } = await run({ tokens: STALE_TOKENS, status }, (id) =>
         Effect.gen(function* () {
           answerRefreshWithNewToken();
@@ -803,9 +764,9 @@ describe("the credentials a plugin reads", () => {
         }),
       );
 
-      expect(read).toEqual({ accessToken: "refreshed-token" });
-      expect(refreshRequests()).toHaveLength(1);
-      expect(coreRead).toMatchObject({ _tag: "ConnectionCredentialsUnavailable" });
-    },
-  );
+      expect(read, status).toEqual({ accessToken: "refreshed-token" });
+      expect(refreshRequests(), status).toHaveLength(1);
+      expect(coreRead, status).toMatchObject({ _tag: "ConnectionCredentialsUnavailable" });
+    }
+  });
 });

@@ -141,8 +141,9 @@ describe("hercule session input --help", () => {
     "next:",
   ];
 
-  it("opens with the purpose, then the sections in their fixed order", async () => {
+  it("renders all sections in fixed order with piped example, flags, stdin, returns, errors, and operation line", async () => {
     const out = await runHelp("session", "input");
+    const text = out.join("\n");
     const at = MARKERS.map((marker) => findSection(out, marker));
     for (const [index, marker] of MARKERS.entries()) {
       expect(at[index], `${marker} is missing`).toBeGreaterThan(-1);
@@ -150,17 +151,10 @@ describe("hercule session input --help", () => {
     expect(at, MARKERS.join(" then ")).toEqual([...at].sort((a, b) => a - b));
     expect(at[0]).toBeGreaterThan(0);
     expect(out.slice(0, at[0]).join("\n")).toContain("On an idle session it starts a turn");
-  });
 
-  it("renders the example as a piped shell line", async () => {
-    const out = await runHelp("session", "input");
-    expect(out.join("\n")).toMatch(
+    expect(text).toMatch(
       /echo "Carry on, and run the tests when you are done\." \| hercule session input 1f3a9c2e/,
     );
-  });
-
-  it("describes the id argument and each flag", async () => {
-    const text = (await runHelp("session", "input")).join("\n");
     expect(text).toContain("<id>");
     expect(text).toContain("The session's id, or a tail of eight or more characters.");
     expect(text).toContain("--model");
@@ -169,39 +163,26 @@ describe("hercule session input --help", () => {
     expect(text).toContain(
       "The per-model choices as inline JSON, applied before the input is stored.",
     );
-  });
 
-  it("offers --image, and says the text may then be empty", async () => {
-    const out = await runHelp("session", "input");
     expect(readBetweenSections(out, "flags:", "stdin:")).toMatch(
       /--image <path>\s+optional; repeatable/,
     );
-    expect(readBetweenSections(out, "stdin:", "returns:").replace(/\s+/g, " ")).toContain(
+    const stdinBlock = readBetweenSections(out, "stdin:", "returns:");
+    expect(stdinBlock.replace(/\s+/g, " ")).toContain(
       "With --image or --review-comment it may be empty, and when stdin is a terminal it is not read and the text is empty.",
     );
-  });
+    expect(stdinBlock.toLowerCase()).toContain("required");
+    expect(stdinBlock.toLowerCase()).toContain("there is no --text flag");
 
-  it("says the text is required on stdin and that there is no --text flag", async () => {
-    const out = await runHelp("session", "input");
-    const block = readBetweenSections(out, "stdin:", "returns:");
-    expect(block.toLowerCase()).toContain("required");
-    expect(block.toLowerCase()).toContain("there is no --text flag");
-  });
+    const returnsBlock = readBetweenSections(out, "returns:", "errors:");
+    expect(returnsBlock).toContain("inputId");
+    expect(returnsBlock).toContain("result");
 
-  it("names what the command returns", async () => {
-    const block = readBetweenSections(await runHelp("session", "input"), "returns:", "errors:");
-    expect(block).toContain("inputId");
-    expect(block).toContain("result");
-  });
+    const errorsBlock = readBetweenSections(out, "errors:", "next:");
+    expect(errorsBlock).toContain("forbidden");
+    expect(errorsBlock).toContain("hercule permission request session.steer");
 
-  it("says what forbidden means and how to ask for the grant", async () => {
-    const block = readBetweenSections(await runHelp("session", "input"), "errors:", "next:");
-    expect(block).toContain("forbidden");
-    expect(block).toContain("hercule permission request session.steer");
-  });
-
-  it("ends on the operation line", async () => {
-    expect(findLastLine(await runHelp("session", "input"))).toBe(
+    expect(findLastLine(out)).toBe(
       "operation session.input \u00b7 POST /api/v1/sessions/:id/input \u00b7 grant session.steer",
     );
   });
@@ -235,120 +216,83 @@ describe("the forbidden line of a refusal no grant lifts", () => {
   });
 });
 
-describe("hercule task list --help", () => {
-  it("shows the paging section and a page's items", async () => {
-    const out = await runHelp("task", "list");
-    expect(findSection(out, "paging:"), "no paging section").toBeGreaterThan(-1);
-    expect(out.slice(findSection(out, "returns:")).join("\n")).toContain("items[]");
-  });
-
-  it("says --sort repeats and what a repeat means", async () => {
-    const flags = readBetweenSections(await runHelp("task", "list"), "flags:", "paging:");
-    const text = flags.replace(/\s+/g, " ");
-    expect(text).toContain("optional; repeatable; one of: updatedAt, createdAt, priority, status");
-    expect(text).toContain(
+describe("list, response, and noun help", () => {
+  it("renders paging and repeatable --sort for multi-sort lists, non-repeatable for single-sort, and distinct request response flags", async () => {
+    const taskList = await runHelp("task", "list");
+    expect(findSection(taskList, "paging:"), "no paging section").toBeGreaterThan(-1);
+    expect(taskList.slice(findSection(taskList, "returns:")).join("\n")).toContain("items[]");
+    const taskFlags = readBetweenSections(taskList, "flags:", "paging:").replace(/\s+/g, " ");
+    expect(taskFlags).toContain(
+      "optional; repeatable; one of: updatedAt, createdAt, priority, status",
+    );
+    expect(taskFlags).toContain(
       "Repeat to break ties: the first --sort orders the list, and each later one orders only the rows the ones before it leave equal. No direction means asc.",
     );
-  });
-});
 
-describe("hercule profile list --help", () => {
-  // A list with one sort field cannot take a second --sort, because the API
-  // refuses a field named twice.
-  it("does not offer to repeat --sort", async () => {
-    const flags = readBetweenSections(await runHelp("profile", "list"), "flags:", "paging:");
-    expect(flags).not.toContain("repeatable");
-    expect(flags).toContain("No direction means asc.");
-  });
-});
+    const profileFlags = readBetweenSections(await runHelp("profile", "list"), "flags:", "paging:");
+    expect(profileFlags).not.toContain("repeatable");
+    expect(profileFlags).toContain("No direction means asc.");
 
-describe("hercule session respond-to-approval-request --help", () => {
-  it("lists --decision and no --answers among the flags", async () => {
-    const block = readBetweenSections(
+    const approvalFlags = readBetweenSections(
       await runHelp("session", "respond-to-approval-request"),
       "flags:",
       "returns:",
     );
-    expect(block).toContain("--decision");
-    expect(block).not.toContain("--answers");
-  });
-});
+    expect(approvalFlags).toContain("--decision");
+    expect(approvalFlags).not.toContain("--answers");
 
-describe("hercule session respond-to-question --help", () => {
-  it("lists --answers and no --decision among the flags", async () => {
-    const block = readBetweenSections(
+    const questionFlags = readBetweenSections(
       await runHelp("session", "respond-to-question"),
       "flags:",
       "returns:",
     );
-    expect(block).toContain("--answers");
-    expect(block).not.toContain("--decision");
+    expect(questionFlags).toContain("--answers");
+    expect(questionFlags).not.toContain("--decision");
   });
-});
 
-describe("hercule session --help", () => {
-  const VERBS = [
-    "list",
-    "read",
-    "subagent list",
-    "spawn",
-    "update",
-    "input",
-    "interrupt",
-    "respond-to-approval-request",
-    "respond-to-question",
-    "stop",
-    "continue",
-  ];
-
-  it("lists the eleven verbs, the nested subagent list among them, each with the grant it needs", async () => {
-    const out = await runHelp("session");
-    for (const verb of VERBS) {
-      const line = out.find((each) => startsWithWord(each, verb));
+  it("lists all session verbs with grants and flow, and renders full root help without auth", async () => {
+    const sessionHelp = await runHelp("session");
+    for (const verb of [
+      "list",
+      "read",
+      "subagent list",
+      "spawn",
+      "update",
+      "input",
+      "interrupt",
+      "respond-to-approval-request",
+      "respond-to-question",
+      "stop",
+      "continue",
+    ]) {
+      const line = sessionHelp.find((each) => startsWithWord(each, verb));
       expect(line, `no line for session ${verb}`).toBeDefined();
       expect(line, `session ${verb} names no grant`).toContain("grant ");
     }
-  });
+    expect(findSection(sessionHelp, "flow:"), "no flow line").toBeGreaterThan(-1);
+    expect(sessionHelp.join("\n")).toContain("hercule session spawn starts one");
 
-  it("names the usual order in a flow line", async () => {
-    const out = await runHelp("session");
-    expect(findSection(out, "flow:"), "no flow line").toBeGreaterThan(-1);
-    expect(out.join("\n")).toContain("hercule session spawn starts one");
-  });
-});
-
-describe("hercule --help", () => {
-  it("lists every visible noun with its verbs", async () => {
-    const out = await runHelp();
+    const root = await runHelp();
     for (const words of spellings) {
-      expect(readNounBlock(out, words[0]!), `${words.join(" ")} is not in the root help`).toContain(
-        words[1]!,
-      );
+      expect(
+        readNounBlock(root, words[0]!),
+        `${words.join(" ")} is not in the root help`,
+      ).toContain(words[1]!);
     }
-  });
-
-  it("shows the nested join-token noun under runner", async () => {
-    const block = readNounBlock(await runHelp(), "runner");
-    expect(block).toMatch(/join-token:\s+create\s+list\s+revoke/);
-  });
-
-  it("includes the conventions that apply everywhere", async () => {
-    const text = (await runHelp()).join("\n");
-    expect(text).toContain("--json");
-    expect(text).toContain("exit");
-    expect(text).toContain("hercule permission request");
-    expect(text.replace(/\s+/g, " ")).toContain(
+    expect(readNounBlock(root, "runner")).toMatch(/join-token:\s+create\s+list\s+revoke/);
+    const rootText = root.join("\n");
+    expect(rootText).toContain("--json");
+    expect(rootText).toContain("exit");
+    expect(rootText).toContain("hercule permission request");
+    expect(rootText).toContain("hercule service <verb>");
+    expect(rootText.replace(/\s+/g, " ")).toContain(
       "unless the command's help says only the user may make the call",
     );
-    expect(text.replace(/\s+/g, " ")).toContain(
+    expect(rootText.replace(/\s+/g, " ")).toContain(
       "Where a list sorts on more than one field, --sort may be repeated",
     );
-  });
-
-  it("has no auth noun at all", async () => {
-    const out = await runHelp();
-    expect(out.filter((line) => startsWithWord(line, "auth"))).toEqual([]);
-    expect(out.join("\n")).not.toContain("ws-ticket");
+    expect(root.filter((line) => startsWithWord(line, "auth"))).toEqual([]);
+    expect(rootText).not.toContain("ws-ticket");
   });
 });
 
@@ -369,14 +313,6 @@ describe("hercule runner --help", () => {
   });
 });
 
-// `hercule service` is a role of its own, so its help lives in @hercule/service.
-// The root help still names it, because the root help is where people look.
-describe("hercule service in the root help", () => {
-  it("is named", async () => {
-    expect((await runHelp()).join("\n")).toContain("hercule service <verb>");
-  });
-});
-
 // An unknown word, and the valid words the error lists.
 describe("an unknown command", () => {
   const runAndCaptureErrors = async (...argv: ReadonlyArray<string>) => {
@@ -384,7 +320,7 @@ describe("an unknown command", () => {
     return { code: await run(...argv), err: io.stderr.join("\n") };
   };
 
-  it("exits 2 on a hidden noun, help or not", async () => {
+  it("exits 2 on hidden nouns, camelCase operation ids, and derived verb names", async () => {
     const asked = await runAndCaptureErrors("auth", "--help");
     expect(asked.code).toBe(2);
     expect(asked.err).toContain("auth");
@@ -394,9 +330,7 @@ describe("an unknown command", () => {
     const called = await runAndCaptureErrors("auth", "ws-ticket");
     expect(called.code).toBe(2);
     expect(called.err).toContain("auth");
-  });
 
-  it("exits 2 on the operation id spelled as a command", async () => {
     const keys = await runAndCaptureErrors("apiKey", "query");
     expect(keys.code).toBe(2);
     expect(keys.err).toContain("apiKey");
@@ -406,13 +340,11 @@ describe("an unknown command", () => {
     expect(task.code).toBe(2);
     expect(task.err).toContain("query");
     expect(task.err).toContain("list");
-  });
 
-  it("exits 2 on the derived join-token verb and says what is valid there", async () => {
-    const { code, err } = await runAndCaptureErrors("runner", "create-join-token");
-    expect(code).toBe(2);
-    expect(err).toContain("create-join-token");
-    expect(err).toContain("join-token");
+    const joinToken = await runAndCaptureErrors("runner", "create-join-token");
+    expect(joinToken.code).toBe(2);
+    expect(joinToken.err).toContain("create-join-token");
+    expect(joinToken.err).toContain("join-token");
   });
 
   it("sends the list commands that do exist to their routes", async () => {
@@ -445,7 +377,7 @@ describe("a command line with several problems", () => {
     return { code, err: io.stderr };
   };
 
-  it("prints one line per bad flag, in the order they were typed", async () => {
+  it("reports bad, unknown, missing, and argument-count problems together in typed order", async () => {
     expect(await refuse("task", "update", ID, "--stage", "x", "--priority", "y")).toEqual({
       code: 2,
       err: [
@@ -461,16 +393,10 @@ describe("a command line with several problems", () => {
       STAGE_PROBLEM,
       "run `hercule task update --help`",
     ]);
-  });
-
-  it("reads exactly as before when only one flag is bad", async () => {
     expect(await refuse("task", "update", ID, "--stage", "x")).toEqual({
       code: 2,
       err: [`hercule: ${STAGE_PROBLEM}`, "run `hercule task update --help`"],
     });
-  });
-
-  it("adds a missing required flag after the bad ones", async () => {
     expect(await refuse("task", "create", "--stage", "x")).toEqual({
       code: 2,
       err: [
@@ -480,9 +406,6 @@ describe("a command line with several problems", () => {
         "run `hercule task create --help`",
       ],
     });
-  });
-
-  it("reports unknown flags and flags without a value among the rest", async () => {
     expect(
       (await refuse("task", "create", "--nope", "--stage", "x", "-x", "--priority")).err,
     ).toEqual([
@@ -494,33 +417,27 @@ describe("a command line with several problems", () => {
       "missing required --title",
       "run `hercule task create --help`",
     ]);
-  });
-
-  it("does not also call a required flag missing when its value was refused", async () => {
     expect((await refuse("task", "create", "--title")).err).toEqual([
       "hercule: --title needs a value",
       "run `hercule task create --help`",
     ]);
-  });
-
-  it("reports a wrong argument count beside the bad flags", async () => {
     expect((await refuse("task", "update", "a", "b", "--stage", "x")).err).toEqual([
       "hercule: the command line is not valid",
       STAGE_PROBLEM,
       "task update takes 1 argument(s): <id>",
       "run `hercule task update --help`",
     ]);
-  });
-
-  it("does not count arguments once an unknown flag may have taken one", async () => {
-    // `value` may be the unknown flag's value, so it is not known to be a stray argument.
     expect((await refuse("task", "read", "a", "--bogus", "value")).err).toEqual([
       "hercule: unknown flag --bogus",
       "run `hercule task read --help`",
     ]);
+    expect((await refuse("task", "update", ID, "--stage", "--priority", "y")).err).toEqual([
+      "hercule: --stage: --priority is not one of exploring, planned, building, in-review, landed, done, dropped",
+      "run `hercule task update --help`",
+    ]);
   });
 
-  it("reports every paging flag the contract refuses", async () => {
+  it("reports paging problems in typed order and form-choosing problems together", async () => {
     expect(
       (await refuse("task", "list", "--limit", "0", "--sort", "priority", "--sort", "priority"))
         .err,
@@ -530,25 +447,21 @@ describe("a command line with several problems", () => {
       "--sort: priority appears more than once in sort; name each field once.",
       "run `hercule task list --help`",
     ]);
-  });
-
-  it("puts the paging problems in the order the flags were typed", async () => {
     expect((await refuse("task", "list", "--cursor=", "--limit", "0")).err).toEqual([
       "hercule: the command line is not valid",
       "--cursor: Expected a value with a length of at least 1",
       "--limit: Expected a value between 1 and 500",
       "run `hercule task list --help`",
     ]);
-  });
-
-  it("reads a flag taken as a value as one problem, and counts no arguments after it", async () => {
-    expect((await refuse("task", "update", ID, "--stage", "--priority", "y")).err).toEqual([
-      "hercule: --stage: --priority is not one of exploring, planned, building, in-review, landed, done, dropped",
-      "run `hercule task update --help`",
+    expect(
+      (await refuse("mcp-server", "create", "--plugin", "a/b", "--url", "x", "--name")).err,
+    ).toEqual([
+      "hercule: the command line is not valid",
+      "--name needs a value",
+      "--url cannot be given with --plugin: give --plugin and --connection, or --url",
+      "run `hercule mcp-server create --help`",
     ]);
-  });
 
-  it("refuses a missing setup token before it reads stdin", async () => {
     let reads = 0;
     const base = stubIo({ env: {}, fetch: stubFetch(() => ({})) });
     const io = {
@@ -578,22 +491,11 @@ describe("a command line with several problems", () => {
     ]);
     expect(reads).toBe(0);
   });
-
-  it("reports the problems of a form-choosing command together", async () => {
-    expect(
-      (await refuse("mcp-server", "create", "--plugin", "a/b", "--url", "x", "--name")).err,
-    ).toEqual([
-      "hercule: the command line is not valid",
-      "--name needs a value",
-      "--url cannot be given with --plugin: give --plugin and --connection, or --url",
-      "run `hercule mcp-server create --help`",
-    ]);
-  });
 });
 
 // A stdin field when stdin is a terminal.
 describe("a stdin field with no pipe", () => {
-  it("exits 2 naming the field and the piped form, and never reads stdin", async () => {
+  it("exits 2 on a terminal without a pipe, showing the piped or file-redirection hint and never reading stdin", async () => {
     const fetch = stubFetch(() => ({}));
     const base = stubIo({
       env: { HERCULE_TOKEN: "t", HERCULE_API_URL: "http://controller.test" },
@@ -608,35 +510,35 @@ describe("a stdin field with no pipe", () => {
         return Promise.reject(new Error("stdin was read at a terminal"));
       },
     };
-
     expect(await main(["--home", home, "session", "input", buildId("aaaaaaa1")], io)).toBe(2);
     expect(reads).toBe(0);
     expect(base.stderr.join("\n")).toContain("text");
     expect(base.stderr.join("\n")).toContain("| hercule session input");
     expect(fetch.calls).toEqual([]);
-  });
 
-  it("shows the caller's command line, with the missing pipe added", async () => {
-    const base = stubIo({ env: { HERCULE_TOKEN: "t", HERCULE_API_URL: "http://controller.test" } });
-    const io = { ...base, isTty: () => true };
-
-    expect(await main(["--home", home, "task", "create", "--title", "x"], io)).toBe(2);
-    expect(base.stderr.join("\n")).toContain(
+    const taskBase = stubIo({
+      env: { HERCULE_TOKEN: "t", HERCULE_API_URL: "http://controller.test" },
+    });
+    expect(
+      await main(["--home", home, "task", "create", "--title", "x"], {
+        ...taskBase,
+        isTty: () => true,
+      }),
+    ).toBe(2);
+    expect(taskBase.stderr.join("\n")).toContain(
       'echo "<description>" | hercule task create --title x',
     );
-  });
 
-  it("asks for a secret from a file, and never shows it piped from echo", async () => {
-    const base = stubIo({ env: { HERCULE_TOKEN: "t", HERCULE_API_URL: "http://controller.test" } });
-    const io = { ...base, isTty: () => true };
-
+    const tokenBase = stubIo({
+      env: { HERCULE_TOKEN: "t", HERCULE_API_URL: "http://controller.test" },
+    });
     expect(
-      await main(
-        ["--home", home, "mcp-server", "set-token", "1f3a9c2e1d0a3c5b6e8f9a1b2c3d4e5f"],
-        io,
-      ),
+      await main(["--home", home, "mcp-server", "set-token", "1f3a9c2e1d0a3c5b6e8f9a1b2c3d4e5f"], {
+        ...tokenBase,
+        isTty: () => true,
+      }),
     ).toBe(2);
-    const shown = base.stderr.join("\n");
+    const shown = tokenBase.stderr.join("\n");
     expect(shown).toContain(
       "hercule mcp-server set-token 1f3a9c2e1d0a3c5b6e8f9a1b2c3d4e5f < token.txt",
     );
@@ -956,20 +858,26 @@ describe("paging", () => {
     expect(fetch.calls).toEqual([]);
   });
 
-  it.each([
-    [
-      ["--sort", "createdAt", "--sort", "createdAt:desc"],
-      "--sort: createdAt appears more than once",
-    ],
-    [["--limit", "0"], "--limit: "],
-  ])("refuses %j before looking up an id tail, so nothing is sent", async (paging, refusal) => {
-    // An id tail is looked up through the API before the request is made, so
-    // the paging flags are checked first. Otherwise a tail that matches no
-    // runner would fail with "no runner" and exit 1, not 2.
-    const { fetch, io, run } = createStubCli(() => ({ items: [] }));
-    expect(await run("session", "list", "--runner", "deadbeef", ...paging)).toBe(2);
-    expect(io.stderr.join("\n")).toContain(refusal);
-    expect(fetch.calls).toEqual([]);
+  it("refuses invalid paging flags before looking up an id tail, so nothing is sent", async () => {
+    const cases: ReadonlyArray<readonly [ReadonlyArray<string>, string]> = [
+      [
+        ["--sort", "createdAt", "--sort", "createdAt:desc"],
+        "--sort: createdAt appears more than once",
+      ],
+      [["--limit", "0"], "--limit: "],
+    ];
+    for (const [paging, refusal] of cases) {
+      // An id tail is looked up through the API before the request is made, so
+      // the paging flags are checked first. Otherwise a tail that matches no
+      // runner would fail with "no runner" and exit 1, not 2.
+      const { fetch, io, run } = createStubCli(() => ({ items: [] }));
+      expect(
+        await run("session", "list", "--runner", "deadbeef", ...paging),
+        paging.join(" "),
+      ).toBe(2);
+      expect(io.stderr.join("\n"), paging.join(" ")).toContain(refusal);
+      expect(fetch.calls, paging.join(" ")).toEqual([]);
+    }
   });
 
   it("rejects a sort direction that is neither asc nor desc", async () => {
@@ -1731,25 +1639,26 @@ describe("hercule workflow validate", () => {
   const ERROR = { path: ["steps", "0", "action"], message: "task.creat is not an action." };
   const WARNING = { path: ["steps"], message: "A run can end only when someone cancels it." };
 
-  it.each([
-    ["an error", { errors: [ERROR], warnings: [WARNING] }, 1],
-    ["only a warning", { errors: [], warnings: [WARNING] }, 0],
-    ["nothing", { errors: [], warnings: [] }, 0],
-  ] as const)(
-    "exits with 1 on errors and 0 otherwise when it finds %s, with and without --json",
-    async (_found, answer, code) => {
+  it("exits with 1 on errors and 0 on warnings or clean source, with and without --json", async () => {
+    const cases = [
+      ["an error", { errors: [ERROR], warnings: [WARNING] }, 1],
+      ["only a warning", { errors: [], warnings: [WARNING] }, 0],
+      ["nothing", { errors: [], warnings: [] }, 0],
+    ] as const;
+    for (const [label, answer, code] of cases) {
       for (const extra of [[], ["--json"]]) {
         const fetch = stubFetch(() => answer);
         const io = stubIo({ env: CREDENTIAL_ENV, fetch, stdin: SOURCE });
-
-        expect(await main(["--home", home, "workflow", "validate", ...extra], io)).toBe(code);
-        expect(fetch.calls[0]).toMatchObject({
+        expect(await main(["--home", home, "workflow", "validate", ...extra], io), label).toBe(
+          code,
+        );
+        expect(fetch.calls[0], label).toMatchObject({
           method: "POST",
           path: "/api/v1/workflows/validate",
         });
       }
-    },
-  );
+    }
+  });
 });
 
 /**

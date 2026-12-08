@@ -173,207 +173,218 @@ describe("a call that breaks a rule of the contract", () => {
     sourceUpdatedAt: "2026-03-01T10:00:00Z",
   };
 
-  it.each([
-    {
-      name: "an undeclared kind",
-      call: (ingest: Ingest) =>
-        ingest.reconcile(reporter, { kind: "bug", complete: true, observations: [] }),
-      message: 'did not declare the entity kind "bug"',
-    },
-    {
-      name: "a kind other than the inventory's",
-      call: (ingest: Ingest) =>
-        ingest.reconcile(
-          reporter,
-          complete([
-            ticket("ok"),
-            {
-              kind: "project",
-              ref: "acme-tracker:project:harbour",
-              title: "Harbour",
-              fields: { key: "HARBOUR" },
-              concerns: [],
-              sourceUpdatedAt: "2026-03-01T10:00:00Z",
-            },
-          ]),
-        ),
-      message: 'the inventory is of "ticket"',
-    },
-    {
-      name: "a ref that fails the refPrefix of its kind",
-      call: (ingest: Ingest) =>
-        ingest.reconcile(
-          reporter,
-          complete([ticket("ok"), ticket("bad", { ref: "other:ticket:bad" })]),
-        ),
-      message: `must start with "${TICKET_PREFIX}"`,
-    },
-    {
-      name: "the same ref twice",
-      call: (ingest: Ingest) => ingest.reconcile(reporter, complete([ticket("a"), ticket("a")])),
-      message: "appears twice",
-    },
-    {
-      name: "the concern following",
-      call: (ingest: Ingest) =>
-        ingest.reconcile(
-          reporter,
-          complete([ticket("ok"), ticket("bad", { concerns: ["following"] })]),
-        ),
-      message: "set by the core",
-    },
-    {
-      name: "a concern on a place",
-      call: (ingest: Ingest) =>
-        ingest.reconcile(reporter, {
-          kind: "project",
-          complete: true,
-          observations: [
-            {
-              kind: "project",
-              ref: "acme-tracker:project:harbour",
-              title: "Harbour",
-              fields: { key: "HARBOUR" },
-              concerns: ["assigned"],
-              sourceUpdatedAt: "2026-03-01T10:00:00Z",
-            },
-          ],
-        }),
-      message: "a place concerns no one",
-    },
-    {
-      name: "a full observation without url and lifecycle",
-      call: (ingest: Ingest) =>
-        ingest.reconcile(reporter, complete([ticket("ok"), withoutUrlAndLifecycle])),
-      message: "needs url and lifecycle",
-    },
-    {
-      name: "an oversized field",
-      call: (ingest: Ingest) =>
-        ingest.reconcile(
-          reporter,
-          complete([ticket("ok"), ticket("bad", { fields: { key: "x".repeat(600) } })]),
-        ),
-      message: "the observations are invalid",
-    },
-    {
-      name: "more observations than one call takes",
-      call: (ingest: Ingest) =>
-        ingest.reconcile(
-          reporter,
-          complete(
-            Array.from({ length: MAX_ENTITY_OBSERVATIONS + 1 }, (_, index) => ticket(`t${index}`)),
+  it("refuses contract violations and unowned refs/kinds with nothing written", async () => {
+    const cases: ReadonlyArray<{
+      readonly name: string;
+      readonly call: (ingest: Ingest) => Effect.Effect<void, PluginError>;
+      readonly message: string;
+    }> = [
+      {
+        name: "an undeclared kind",
+        call: (ingest) =>
+          ingest.reconcile(reporter, { kind: "bug", complete: true, observations: [] }),
+        message: 'did not declare the entity kind "bug"',
+      },
+      {
+        name: "a kind other than the inventory's",
+        call: (ingest) =>
+          ingest.reconcile(
+            reporter,
+            complete([
+              ticket("ok"),
+              {
+                kind: "project",
+                ref: "acme-tracker:project:harbour",
+                title: "Harbour",
+                fields: { key: "HARBOUR" },
+                concerns: [],
+                sourceUpdatedAt: "2026-03-01T10:00:00Z",
+              },
+            ]),
           ),
-        ),
-      message: `more than the limit of ${MAX_ENTITY_OBSERVATIONS}`,
-    },
-    {
-      name: "an identifier template that names a field the observation lacks",
-      call: (ingest: Ingest) =>
-        ingest.reconcile(reporter, complete([ticket("ok"), ticket("bad", { fields: {} })])),
-      message: 'needs the field "key"',
-    },
-    {
-      name: "a retained ref that is also observed",
-      call: (ingest: Ingest) =>
-        ingest.reconcile(reporter, {
-          ...complete([ticket("a")]),
-          retained: [{ ref: ticketRef("a"), concerns: ["assigned"] }],
-        }),
-      message: "both observed and retained",
-    },
-    {
-      name: "a retained ref that fails the refPrefix of its kind",
-      call: (ingest: Ingest) =>
-        ingest.reconcile(reporter, {
-          ...complete([]),
-          retained: [{ ref: "acme-tracker:project:harbour", concerns: [] }],
-        }),
-      message: `must start with "${TICKET_PREFIX}"`,
-    },
-    {
-      name: "the concern following on a retained ref",
-      call: (ingest: Ingest) =>
-        ingest.reconcile(reporter, {
-          ...complete([]),
-          retained: [{ ref: ticketRef("a"), concerns: ["following"] }],
-        }),
-      message: "set by the core",
-    },
-    {
-      name: "more observed and retained things than one call takes",
-      call: (ingest: Ingest) =>
-        ingest.reconcile(reporter, {
-          ...complete([ticket("a")]),
-          retained: Array.from({ length: MAX_ENTITY_OBSERVATIONS }, (_, index) => ({
-            ref: ticketRef(`r${index}`),
-            concerns: ["assigned" as const],
-          })),
-        }),
-      message: `more than the limit of ${MAX_ENTITY_OBSERVATIONS}`,
-    },
-    {
-      name: "a listed ref that fails the refPrefix of its kind",
-      call: (ingest: Ingest) =>
-        ingest.reconcile(reporter, {
-          ...complete([]),
-          complete: false,
-          listedRefs: [ticketRef("a"), "acme-tracker:project:harbour"],
-        }),
-      message: `must start with "${TICKET_PREFIX}"`,
-    },
-    {
-      name: "a listed ref that is not a ref",
-      call: (ingest: Ingest) =>
-        ingest.reconcile(reporter, {
-          ...complete([]),
-          complete: false,
-          listedRefs: ["not a ref"],
-        }),
-      message: "a listed ref is not a ref",
-    },
-    {
-      name: "a ref listed twice",
-      call: (ingest: Ingest) =>
-        ingest.reconcile(reporter, {
-          ...complete([]),
-          complete: false,
-          listedRefs: [ticketRef("a"), ticketRef("a")],
-        }),
-      message: "listed twice",
-    },
-    {
-      name: "the concern following in a refresh",
-      call: (ingest: Ingest) =>
-        ingest.refresh(reporter, [ticket("ok"), ticket("bad", { concerns: ["following"] })]),
-      message: "set by the core",
-    },
-  ])("refuses $name, with nothing written", async ({ call, message }) => {
-    const { error, written } = await run(({ ingest, sql }) =>
-      Effect.gen(function* () {
-        const error: PluginError = yield* Effect.flip(call(ingest));
-        return { error, written: yield* countWrittenRows(sql) };
-      }),
-    );
+        message: 'the inventory is of "ticket"',
+      },
+      {
+        name: "a ref that fails the refPrefix of its kind",
+        call: (ingest) =>
+          ingest.reconcile(
+            reporter,
+            complete([ticket("ok"), ticket("bad", { ref: "other:ticket:bad" })]),
+          ),
+        message: `must start with "${TICKET_PREFIX}"`,
+      },
+      {
+        name: "the same ref twice",
+        call: (ingest) => ingest.reconcile(reporter, complete([ticket("a"), ticket("a")])),
+        message: "appears twice",
+      },
+      {
+        name: "the concern following",
+        call: (ingest) =>
+          ingest.reconcile(
+            reporter,
+            complete([ticket("ok"), ticket("bad", { concerns: ["following"] })]),
+          ),
+        message: "set by the core",
+      },
+      {
+        name: "a concern on a place",
+        call: (ingest) =>
+          ingest.reconcile(reporter, {
+            kind: "project",
+            complete: true,
+            observations: [
+              {
+                kind: "project",
+                ref: "acme-tracker:project:harbour",
+                title: "Harbour",
+                fields: { key: "HARBOUR" },
+                concerns: ["assigned"],
+                sourceUpdatedAt: "2026-03-01T10:00:00Z",
+              },
+            ],
+          }),
+        message: "a place concerns no one",
+      },
+      {
+        name: "a full observation without url and lifecycle",
+        call: (ingest) =>
+          ingest.reconcile(reporter, complete([ticket("ok"), withoutUrlAndLifecycle])),
+        message: "needs url and lifecycle",
+      },
+      {
+        name: "an oversized field",
+        call: (ingest) =>
+          ingest.reconcile(
+            reporter,
+            complete([ticket("ok"), ticket("bad", { fields: { key: "x".repeat(600) } })]),
+          ),
+        message: "the observations are invalid",
+      },
+      {
+        name: "more observations than one call takes",
+        call: (ingest) =>
+          ingest.reconcile(
+            reporter,
+            complete(
+              Array.from({ length: MAX_ENTITY_OBSERVATIONS + 1 }, (_, index) =>
+                ticket(`t${index}`),
+              ),
+            ),
+          ),
+        message: `more than the limit of ${MAX_ENTITY_OBSERVATIONS}`,
+      },
+      {
+        name: "an identifier template that names a field the observation lacks",
+        call: (ingest) =>
+          ingest.reconcile(reporter, complete([ticket("ok"), ticket("bad", { fields: {} })])),
+        message: 'needs the field "key"',
+      },
+      {
+        name: "a retained ref that is also observed",
+        call: (ingest) =>
+          ingest.reconcile(reporter, {
+            ...complete([ticket("a")]),
+            retained: [{ ref: ticketRef("a"), concerns: ["assigned"] }],
+          }),
+        message: "both observed and retained",
+      },
+      {
+        name: "a retained ref that fails the refPrefix of its kind",
+        call: (ingest) =>
+          ingest.reconcile(reporter, {
+            ...complete([]),
+            retained: [{ ref: "acme-tracker:project:harbour", concerns: [] }],
+          }),
+        message: `must start with "${TICKET_PREFIX}"`,
+      },
+      {
+        name: "the concern following on a retained ref",
+        call: (ingest) =>
+          ingest.reconcile(reporter, {
+            ...complete([]),
+            retained: [{ ref: ticketRef("a"), concerns: ["following"] }],
+          }),
+        message: "set by the core",
+      },
+      {
+        name: "more observed and retained things than one call takes",
+        call: (ingest) =>
+          ingest.reconcile(reporter, {
+            ...complete([ticket("a")]),
+            retained: Array.from({ length: MAX_ENTITY_OBSERVATIONS }, (_, index) => ({
+              ref: ticketRef(`r${index}`),
+              concerns: ["assigned" as const],
+            })),
+          }),
+        message: `more than the limit of ${MAX_ENTITY_OBSERVATIONS}`,
+      },
+      {
+        name: "a listed ref that fails the refPrefix of its kind",
+        call: (ingest) =>
+          ingest.reconcile(reporter, {
+            ...complete([]),
+            complete: false,
+            listedRefs: [ticketRef("a"), "acme-tracker:project:harbour"],
+          }),
+        message: `must start with "${TICKET_PREFIX}"`,
+      },
+      {
+        name: "a listed ref that is not a ref",
+        call: (ingest) =>
+          ingest.reconcile(reporter, {
+            ...complete([]),
+            complete: false,
+            listedRefs: ["not a ref"],
+          }),
+        message: "a listed ref is not a ref",
+      },
+      {
+        name: "a ref listed twice",
+        call: (ingest) =>
+          ingest.reconcile(reporter, {
+            ...complete([]),
+            complete: false,
+            listedRefs: [ticketRef("a"), ticketRef("a")],
+          }),
+        message: "listed twice",
+      },
+      {
+        name: "the concern following in a refresh",
+        call: (ingest) =>
+          ingest.refresh(reporter, [ticket("ok"), ticket("bad", { concerns: ["following"] })]),
+        message: "set by the core",
+      },
+    ];
 
-    expect(error._tag).toBe("PluginError");
-    expect(error.message).toContain(message);
-    expect(written).toEqual(NOTHING_WRITTEN);
-  });
-
-  it("refuses a missing-ref report and a wanted list for something the plugin does not own", async () => {
-    const messages = await run(({ ingest }) =>
+    const result = await run(({ ingest, sql }) =>
       Effect.gen(function* () {
+        const failures: Array<{ readonly name: string; readonly error: PluginError }> = [];
+        for (const c of cases) {
+          failures.push({ name: c.name, error: yield* Effect.flip(c.call(ingest)) });
+        }
+        const missing = yield* Effect.flip(
+          ingest.reportMissing(reporter, "other:ticket:1", "deleted"),
+        );
+        const wanted = yield* Effect.flip(ingest.listWanted(reporter, "bug", 10));
         return {
-          missing: (yield* Effect.flip(ingest.reportMissing(reporter, "other:ticket:1", "deleted")))
-            .message,
-          wanted: (yield* Effect.flip(ingest.listWanted(reporter, "bug", 10))).message,
+          failures,
+          missing: missing.message,
+          wanted: wanted.message,
+          written: yield* countWrittenRows(sql),
         };
       }),
     );
 
-    expect(messages.missing).toContain("no entity kind of the plugin acme-tracker owns this ref");
-    expect(messages.wanted).toContain('did not declare the entity kind "bug"');
+    for (let i = 0; i < cases.length; i++) {
+      const c = cases[i]!;
+      const f = result.failures[i]!;
+      expect(f.error._tag, c.name).toBe("PluginError");
+      expect(f.error.message, c.name).toContain(c.message);
+    }
+    expect(result.missing).toContain("no entity kind of the plugin acme-tracker owns this ref");
+    expect(result.wanted).toContain('did not declare the entity kind "bug"');
+    expect(result.written).toEqual(NOTHING_WRITTEN);
   });
 
   it("dies and writes nothing once the Connection is no longer ingesting", async () => {
@@ -395,69 +406,28 @@ describe("a call that breaks a rule of the contract", () => {
 });
 
 describe("a poll that is accepted", () => {
-  it("stores the thing and the scan, and announces the entity", async () => {
+  it("stores normalized UTC times and scan, skips unchanged repeats, announces entity/Task/Connection pushes, and warns on incomplete read", async () => {
     const result = await run(({ ingest, sql, announced }) =>
       Effect.gen(function* () {
-        yield* ingest.reconcile(reporter, complete([ticket("a")]));
-        return {
-          written: yield* countWrittenRows(sql),
-          entityId: yield* readEntityId(sql, ticketRef("a")),
-          announced: [...announced],
-        };
-      }),
-    );
-
-    expect(result.written).toEqual({ entities: 1, observations: 1, scans: 1 });
-    expect(result.announced).toContainEqual({
-      _tag: "record",
-      topic: "externalEntity",
-      id: result.entityId,
-      kind: "updated",
-    });
-  });
-
-  it("stores times as UTC with milliseconds", async () => {
-    const stored = await run(({ ingest, sql }) =>
-      Effect.gen(function* () {
-        yield* ingest.reconcile(
-          reporter,
-          complete([ticket("a", { sourceUpdatedAt: "2026-03-01T12:00:00+02:00" })]),
-        );
-        return yield* sql<{ readonly source_updated_at: string }>`
-          SELECT source_updated_at FROM external_entities WHERE ref = ${ticketRef("a")}`;
-      }),
-    );
-
-    expect(stored[0]!.source_updated_at).toBe("2026-03-01T10:00:00.000Z");
-  });
-
-  it("writes only the scan row and announces nothing when nothing changed", async () => {
-    const result = await run(({ ingest, sql, announced }) =>
-      Effect.gen(function* () {
-        const inventory = complete([ticket("a"), ticket("b")]);
+        const inventory = complete([
+          ticket("a", { sourceUpdatedAt: "2026-03-01T12:00:00+02:00" }),
+          ticket("b"),
+        ]);
         yield* ingest.reconcile(reporter, inventory);
+        const written = yield* countWrittenRows(sql);
+        const entityId = yield* readEntityId(sql, ticketRef("a"));
+        const storedTime = (yield* sql<{ readonly source_updated_at: string }>`
+          SELECT source_updated_at FROM external_entities WHERE ref = ${ticketRef("a")}`)[0]!
+          .source_updated_at;
+        const firstAnnounced = [...announced];
+
         const rowsBefore = yield* snapshotRows(sql);
-        const announcedBefore = announced.length;
+        const announcedBeforeRepeat = announced.length;
         yield* ingest.reconcile(reporter, inventory);
-        return {
-          rowsBefore,
-          rowsAfter: yield* snapshotRows(sql),
-          announcedBefore,
-          announcedAfter: announced.length,
-          scans: yield* countRows(sql, "external_entity_scans"),
-        };
-      }),
-    );
+        const rowsAfterRepeat = yield* snapshotRows(sql);
+        const announcedAfterRepeat = announced.length;
+        const scans = yield* countRows(sql, "external_entity_scans");
 
-    expect(result.rowsAfter).toEqual(result.rowsBefore);
-    expect(result.scans).toBe(1);
-    expect(result.announcedAfter).toBe(result.announcedBefore);
-  });
-
-  it("announces the entity and a derived push for its live Task when a card changed", async () => {
-    const result = await run(({ ingest, sql, announced }) =>
-      Effect.gen(function* () {
-        yield* ingest.reconcile(reporter, complete([ticket("a")]));
         const tasks = yield* taskRepository;
         const task = yield* inTransaction(
           tasks.insert({
@@ -473,44 +443,56 @@ describe("a poll that is accepted", () => {
             actor: "user",
           }),
         );
-        const announcedBefore = announced.length;
+        const announcedBeforeChange = announced.length;
         yield* ingest.reconcile(
           reporter,
           complete([
             ticket("a", { title: "Ticket a, renamed", sourceUpdatedAt: "2026-03-02T10:00:00Z" }),
+            ticket("b"),
           ]),
         );
+        const announcedOnChange = announced.slice(announcedBeforeChange);
+
+        const announcedBeforeIncomplete = announced.length;
+        yield* ingest.reconcile(reporter, { ...complete([ticket("a")]), complete: false });
+        const warning = (yield* sql<{ readonly warning: string | null }>`
+          SELECT warning FROM connections WHERE id = ${uuidFromString(CONNECTION)}`)[0]!.warning;
         return {
+          written,
+          entityId,
+          storedTime,
+          firstAnnounced,
+          rowsBefore,
+          rowsAfterRepeat,
+          announcedBeforeRepeat,
+          announcedAfterRepeat,
+          scans,
           taskId: task.id,
-          entityId: yield* readEntityId(sql, ticketRef("a")),
-          announcedNow: announced.slice(announcedBefore),
+          announcedOnChange,
+          warning,
+          announcedOnIncomplete: announced.slice(announcedBeforeIncomplete),
         };
       }),
     );
 
-    // The Task first for its summary turning due, as the rename is the first
-    // change since its last summary, then for the card's entity mark.
-    expect(result.announcedNow).toEqual([
+    expect(result.written).toEqual({ entities: 2, observations: 2, scans: 1 });
+    expect(result.storedTime).toBe("2026-03-01T10:00:00.000Z");
+    expect(result.firstAnnounced).toContainEqual({
+      _tag: "record",
+      topic: "externalEntity",
+      id: result.entityId,
+      kind: "updated",
+    });
+    expect(result.rowsAfterRepeat).toEqual(result.rowsBefore);
+    expect(result.scans).toBe(1);
+    expect(result.announcedAfterRepeat).toBe(result.announcedBeforeRepeat);
+    expect(result.announcedOnChange).toEqual([
       { _tag: "record", topic: "task", id: result.taskId, kind: "updated", derived: true },
       { _tag: "record", topic: "externalEntity", id: result.entityId, kind: "updated" },
       { _tag: "record", topic: "task", id: result.taskId, kind: "updated", derived: true },
     ]);
-  });
-
-  it("warns on the Connection when the read was incomplete, and announces the Connection", async () => {
-    const result = await run(({ ingest, sql, announced }) =>
-      Effect.gen(function* () {
-        yield* ingest.reconcile(reporter, { ...complete([ticket("a")]), complete: false });
-        return {
-          warning: (yield* sql<{ readonly warning: string | null }>`
-            SELECT warning FROM connections WHERE id = ${uuidFromString(CONNECTION)}`)[0]!.warning,
-          announced: [...announced],
-        };
-      }),
-    );
-
     expect(result.warning).toContain("The Inbox may be missing items");
-    expect(result.announced).toContainEqual({
+    expect(result.announcedOnIncomplete).toContainEqual({
       _tag: "record",
       topic: "connection",
       id: CONNECTION,
@@ -520,7 +502,6 @@ describe("a poll that is accepted", () => {
 });
 
 describe("an inventory that retains things", () => {
-  /** Reads this Connection's observation row of a ref. */
   const readObservationRow = (sql: SqlClient.SqlClient, ref: string) =>
     Effect.map(
       sql<{
@@ -539,73 +520,8 @@ describe("an inventory that retains things", () => {
       (rows) => rows[0]?.title,
     );
 
-  it("keeps a newer read made between two polls, and writes only the concerns", async () => {
-    const result = await run(({ ingest, sql }) =>
-      Effect.gen(function* () {
-        yield* ingest.reconcile(reporter, complete([ticket("a")]));
-        // A read made between polls, as a user's refresh does, at the same source time.
-        yield* ingest.refresh(reporter, [ticket("a", { title: "Ticket a, now failing" })]);
-        const before = yield* readObservationRow(sql, ticketRef("a"));
-        yield* ingest.reconcile(reporter, {
-          ...complete([]),
-          retained: [{ ref: ticketRef("a"), concerns: ["assigned", "mentioned"] }],
-        });
-        return {
-          before,
-          after: yield* readObservationRow(sql, ticketRef("a")),
-          title: yield* readTitle(sql, ticketRef("a")),
-        };
-      }),
-    );
-
-    expect(result.title).toBe("Ticket a, now failing");
-    expect(result.after).toEqual({
-      ...result.before,
-      concerns: JSON.stringify(["assigned", "mentioned"]),
-      listed: 1,
-    });
-  });
-
-  it("never counts a retained thing as read, so a thing that could not be read stays so", async () => {
-    const result = await run(({ ingest, sql }) =>
-      Effect.gen(function* () {
-        yield* ingest.reconcile(reporter, { ...complete([ticket("a")]), complete: false });
-        yield* ingest.reportMissing(reporter, ticketRef("a"), "inaccessible");
-        const before = yield* readObservationRow(sql, ticketRef("a"));
-        yield* ingest.reconcile(reporter, {
-          ...complete([]),
-          complete: false,
-          retained: [{ ref: ticketRef("a"), concerns: ["assigned"] }],
-        });
-        return { before, after: yield* readObservationRow(sql, ticketRef("a")) };
-      }),
-    );
-
-    expect(result.before?.access).toBe("inaccessible");
-    expect(result.after).toEqual(result.before);
-  });
-
-  it("keeps a retained thing listed through a complete call, and unlists what it left out", async () => {
-    const rows = await run(({ ingest, sql }) =>
-      Effect.gen(function* () {
-        yield* ingest.reconcile(reporter, complete([ticket("a"), ticket("b")]));
-        yield* ingest.reconcile(reporter, {
-          ...complete([]),
-          retained: [{ ref: ticketRef("a"), concerns: ["assigned"] }],
-        });
-        return {
-          a: yield* readObservationRow(sql, ticketRef("a")),
-          b: yield* readObservationRow(sql, ticketRef("b")),
-        };
-      }),
-    );
-
-    expect(rows.a).toMatchObject({ listed: 1, concerns: JSON.stringify(["assigned"]) });
-    expect(rows.b).toMatchObject({ listed: 0, concerns: "[]" });
-  });
-
-  it("skips a retained ref the Connection never reported, and writes nothing for it", async () => {
-    const written = await run(({ ingest, sql }) =>
+  it("preserves newer reads, inaccessible status, listed/unlisted state, skips unknown retained refs, and is quiet on unchanged repeats", async () => {
+    const unknownOnly = await run(({ ingest, sql }) =>
       Effect.gen(function* () {
         yield* ingest.reconcile(reporter, {
           ...complete([]),
@@ -614,37 +530,64 @@ describe("an inventory that retains things", () => {
         return yield* countWrittenRows(sql);
       }),
     );
+    expect(unknownOnly).toEqual(NOTHING_WRITTEN);
 
-    // A complete call that retains things writes no scan row either: its time would date them.
-    expect(written).toEqual(NOTHING_WRITTEN);
-  });
-
-  it("writes nothing and announces nothing when retained concerns did not change", async () => {
-    const result = await run(({ ingest, sql, announced }) =>
+    const main = await run(({ ingest, sql, announced }) =>
       Effect.gen(function* () {
-        yield* ingest.reconcile(reporter, complete([ticket("a")]));
-        // The first call that retains a thing retires the scan; the next ones repeat it.
+        yield* ingest.reconcile(reporter, complete([ticket("a"), ticket("b")]));
+        yield* ingest.refresh(reporter, [ticket("a", { title: "Ticket a, now failing" })]);
+        const beforeA = yield* readObservationRow(sql, ticketRef("a"));
         yield* ingest.reconcile(reporter, {
           ...complete([]),
-          retained: [{ ref: ticketRef("a"), concerns: ["assigned"] }],
+          retained: [{ ref: ticketRef("a"), concerns: ["assigned", "mentioned"] }],
         });
-        const rowsBefore = yield* snapshotRows(sql);
-        const announcedBefore = announced.length;
+        const afterA = yield* readObservationRow(sql, ticketRef("a"));
+        const afterB = yield* readObservationRow(sql, ticketRef("b"));
+        const titleA = yield* readTitle(sql, ticketRef("a"));
+
+        const rowsBeforeRepeat = yield* snapshotRows(sql);
+        const announcedBeforeRepeat = announced.length;
         yield* ingest.reconcile(reporter, {
           ...complete([]),
-          retained: [{ ref: ticketRef("a"), concerns: ["assigned"] }],
+          retained: [{ ref: ticketRef("a"), concerns: ["assigned", "mentioned"] }],
         });
+        const rowsAfterRepeat = yield* snapshotRows(sql);
+        const announcedAfterRepeat = announced.length;
+
+        yield* ingest.reportMissing(reporter, ticketRef("a"), "inaccessible");
+        const beforeInaccessible = yield* readObservationRow(sql, ticketRef("a"));
+        yield* ingest.reconcile(reporter, {
+          ...complete([]),
+          complete: false,
+          retained: [{ ref: ticketRef("a"), concerns: ["assigned", "mentioned"] }],
+        });
+        const afterInaccessible = yield* readObservationRow(sql, ticketRef("a"));
         return {
-          rowsBefore,
-          rowsAfter: yield* snapshotRows(sql),
-          announcedBefore,
-          announcedAfter: announced.length,
+          beforeA,
+          afterA,
+          afterB,
+          titleA,
+          rowsBeforeRepeat,
+          rowsAfterRepeat,
+          announcedBeforeRepeat,
+          announcedAfterRepeat,
+          beforeInaccessible,
+          afterInaccessible,
         };
       }),
     );
 
-    expect(result.rowsAfter).toEqual(result.rowsBefore);
-    expect(result.announcedAfter).toBe(result.announcedBefore);
+    expect(main.titleA).toBe("Ticket a, now failing");
+    expect(main.afterA).toEqual({
+      ...main.beforeA,
+      concerns: JSON.stringify(["assigned", "mentioned"]),
+      listed: 1,
+    });
+    expect(main.afterB).toMatchObject({ listed: 0, concerns: "[]" });
+    expect(main.rowsAfterRepeat).toEqual(main.rowsBeforeRepeat);
+    expect(main.announcedAfterRepeat).toBe(main.announcedBeforeRepeat);
+    expect(main.beforeInaccessible?.access).toBe("inaccessible");
+    expect(main.afterInaccessible).toEqual(main.beforeInaccessible);
   });
 });
 
@@ -668,40 +611,8 @@ describe("the Connection's warning", () => {
       sql`UPDATE connections SET warning = ${warning} WHERE id = ${uuidFromString(CONNECTION)}`,
     );
 
-  it("clears its own warning once the kind is read completely", async () => {
-    const steps = await run(({ ingest, sql }) =>
-      Effect.gen(function* () {
-        yield* ingest.reconcile(reporter, { ...complete([ticket("a")]), complete: false });
-        const partial = yield* readWarning(sql);
-        yield* ingest.reconcile(reporter, complete([ticket("a")]));
-        return { partial, cleared: yield* readWarning(sql) };
-      }),
-    );
-    expect(steps.partial).toContain("The Inbox may be missing items");
-    expect(steps.cleared).toBeNull();
-  });
-
-  it.each([
-    { name: "a token warning", warning: "The token expires soon" },
-    {
-      name: "a setup warning that starts like its own sentences",
-      warning: "The Inbox scope was not granted during setup.",
-    },
-  ])("never overwrites or clears $name that account setup wrote", async ({ warning }) => {
-    const warnings = await run(({ ingest, sql }) =>
-      Effect.gen(function* () {
-        yield* setWarning(sql, warning);
-        yield* ingest.reconcile(reporter, { ...complete([ticket("a")]), complete: false });
-        const afterIncomplete = yield* readWarning(sql);
-        yield* ingest.reconcile(reporter, complete([ticket("a")]));
-        return { afterIncomplete, afterComplete: yield* readWarning(sql) };
-      }),
-    );
-    expect(warnings).toEqual({ afterIncomplete: warning, afterComplete: warning });
-  });
-
-  it("keeps the warning of one kind until that kind reads completely, whatever another kind does", async () => {
-    const warnings = await run(({ ingest, sql }) =>
+  it("tracks per-kind incomplete and loop-conflict warnings, clears on complete read, and preserves setup warnings", async () => {
+    const perKind = await run(({ ingest, sql }) =>
       Effect.gen(function* () {
         yield* ingest.reconcile(reporter, { ...complete([ticket("a")]), complete: false });
         const tickets = yield* readWarning(sql);
@@ -713,15 +624,30 @@ describe("the Connection's warning", () => {
         return { tickets, projectsRead, cleared: yield* readWarning(sql) };
       }),
     );
-    expect(warnings.tickets).toContain("acme-tracker/ticket");
-    expect(warnings.projectsRead).toBe(warnings.tickets);
-    expect(warnings.cleared).toBeNull();
-  });
+    expect(perKind.tickets).toContain("The Inbox may be missing items");
+    expect(perKind.tickets).toContain("acme-tracker/ticket");
+    expect(perKind.projectsRead).toBe(perKind.tickets);
+    expect(perKind.cleared).toBeNull();
 
-  it("warns that a relationship was ignored when a loop was reported", async () => {
-    const partOf = (ref: string) => ({ complete: true, partOf: [ref], linked: [] });
-    const warning = await run(({ ingest, sql }) =>
+    for (const warning of [
+      "The token expires soon",
+      "The Inbox scope was not granted during setup.",
+    ]) {
+      const warnings = await run(({ ingest, sql }) =>
+        Effect.gen(function* () {
+          yield* setWarning(sql, warning);
+          yield* ingest.reconcile(reporter, { ...complete([ticket("a")]), complete: false });
+          const afterIncomplete = yield* readWarning(sql);
+          yield* ingest.reconcile(reporter, complete([ticket("a")]));
+          return { afterIncomplete, afterComplete: yield* readWarning(sql) };
+        }),
+      );
+      expect(warnings, warning).toEqual({ afterIncomplete: warning, afterComplete: warning });
+    }
+
+    const loopWarning = await run(({ ingest, sql }) =>
       Effect.gen(function* () {
+        const partOf = (ref: string) => ({ complete: true, partOf: [ref], linked: [] });
         yield* ingest.reconcile(
           reporter,
           complete([
@@ -729,29 +655,21 @@ describe("the Connection's warning", () => {
             ticket("b", { relations: partOf(ticketRef("a")) }),
           ]),
         );
-        return yield* readWarning(sql);
-      }),
-    );
-    expect(warning).toContain("part of itself");
-  });
-
-  it("keeps the warning of a conflict that still stands when a later report is older", async () => {
-    const warning = await run(({ ingest, sql }) =>
-      Effect.gen(function* () {
-        const selfPart = { complete: true, partOf: [ticketRef("a")], linked: [] };
+        const twoNodeLoop = yield* readWarning(sql);
+        const selfPart = { complete: true, partOf: [ticketRef("c")], linked: [] };
         yield* ingest.reconcile(
           reporter,
-          complete([ticket("a", { relations: selfPart, sourceUpdatedAt: "2026-03-01T10:00:00Z" })]),
+          complete([ticket("c", { relations: selfPart, sourceUpdatedAt: "2026-03-01T10:00:00Z" })]),
         );
-        // A lagging read: its facts and claims lose to the stored ones.
         yield* ingest.reconcile(
           reporter,
-          complete([ticket("a", { relations: selfPart, sourceUpdatedAt: "2026-03-01T09:00:00Z" })]),
+          complete([ticket("c", { relations: selfPart, sourceUpdatedAt: "2026-03-01T09:00:00Z" })]),
         );
-        return yield* readWarning(sql);
+        return { twoNodeLoop, standingConflict: yield* readWarning(sql) };
       }),
     );
-    expect(warning).toContain("part of itself");
+    expect(loopWarning.twoNodeLoop).toContain("part of itself");
+    expect(loopWarning.standingConflict).toContain("part of itself");
   });
 });
 
@@ -800,7 +718,7 @@ describe("the signals a new work record puts in front of Intake", () => {
       .map((change) => (change as { id: string }).id)
       .sort();
 
-  it("announces the open signals of a ref when a poll creates its full record, and nothing when the poll repeats", async () => {
+  it("announces open signals when a full record is created or upgraded from partial, and not on repeats", async () => {
     const result = await run(({ ingest, announced }) =>
       Effect.gen(function* () {
         yield* raiseSignal(SIGNAL_A, ticketRef("a"));
@@ -811,27 +729,20 @@ describe("the signals a new work record puts in front of Intake", () => {
         const first = signalPushes(announced);
         yield* ingest.reconcile(reporter, complete([ticket("a")]));
         yield* ingest.reconcile(reporter, complete([ticket("a", { title: "Renamed" })]));
-        return { first, afterRepeat: signalPushes(announced) };
+        const afterRepeat = signalPushes(announced);
+
+        yield* ingest.refresh(reporter, [
+          { kind: "ticket", ref: ticketRef("other"), title: "Ticket other", partial: true },
+        ]);
+        const whilePartial = signalPushes(announced);
+        yield* ingest.refresh(reporter, [ticket("other")]);
+        return { first, afterRepeat, whilePartial, whenFull: signalPushes(announced) };
       }),
     );
     expect(result.first).toEqual([SIGNAL_A, SIGNAL_B]);
     expect(result.afterRepeat).toEqual([SIGNAL_A, SIGNAL_B]);
-  });
-
-  it("announces them when a partial record becomes full", async () => {
-    const result = await run(({ ingest, announced }) =>
-      Effect.gen(function* () {
-        yield* raiseSignal(SIGNAL_A, ticketRef("a"));
-        yield* ingest.refresh(reporter, [
-          { kind: "ticket", ref: ticketRef("a"), title: "Ticket a", partial: true },
-        ]);
-        const whilePartial = signalPushes(announced);
-        yield* ingest.refresh(reporter, [ticket("a")]);
-        return { whilePartial, whenFull: signalPushes(announced) };
-      }),
-    );
-    expect(result.whilePartial).toEqual([]);
-    expect(result.whenFull).toEqual([SIGNAL_A]);
+    expect(result.whilePartial).toEqual([SIGNAL_A, SIGNAL_B]);
+    expect(result.whenFull).toEqual([SIGNAL_A, SIGNAL_B, SIGNAL_ELSEWHERE]);
   });
 });
 
@@ -866,8 +777,8 @@ describe("recognizing the addresses and texts of a call", () => {
       (rows) => rows.map((row) => [row.claim_type, row.evidence_key, row.to_ref]),
     );
 
-  it("gives an address the first recognition of form url, and a pending target when nobody knows it", async () => {
-    const claims = await run(({ ingest, sql }) =>
+  it("recognizes URLs/pending targets, deduplicates texts, filters invalid refs, caps at 20, and skips unchanged revisions", async () => {
+    const urlClaims = await run(({ ingest, sql }) =>
       Effect.gen(function* () {
         const { recognize } = buildRecognizer((text) =>
           text.includes("forge") ? [{ ...AS_REF, form: "identifier" }, AS_REF] : [],
@@ -882,15 +793,86 @@ describe("recognizing the addresses and texts of a call", () => {
         return yield* readClaimTargets(sql);
       }),
     );
-
-    expect(claims).toEqual([
+    expect(urlClaims).toEqual([
       ["source", "https://forge.example/7", "acme-forge:change:7"],
       ["source", "https://nobody.example/x", "unresolved:url:https://nobody.example/x"],
     ]);
+
+    const dedup = await run(({ ingest, sql }) =>
+      Effect.gen(function* () {
+        const { asked, recognize } = buildRecognizer((text) =>
+          text === "same"
+            ? [AS_REF, { ...AS_REF, ref: "unresolved:sneaky" }, { ...AS_REF, ref: "has space" }]
+            : [],
+        );
+        yield* ingest.reconcile(
+          reporter,
+          complete(
+            ["a", "b"].map((name) =>
+              ticket(name, { texts: [{ evidenceKey: "description", text: "same" }] }),
+            ),
+          ),
+          recognize,
+        );
+        return { asked, claims: yield* readClaimTargets(sql) };
+      }),
+    );
+    expect(dedup.asked).toEqual(["same"]);
+    expect(dedup.claims).toEqual([
+      ["text", "description", "acme-forge:change:7"],
+      ["text", "description", "acme-forge:change:7"],
+    ]);
+
+    const capped = await run(({ ingest, sql }) =>
+      Effect.gen(function* () {
+        const many: Array<EntityRecognition> = Array.from({ length: 25 }, (_, n) => ({
+          recognized: "scoped",
+          form: "identifier",
+          identifier: `OPS-${n}`,
+        }));
+        const { recognize } = buildRecognizer(() => many);
+        yield* ingest.reconcile(
+          reporter,
+          complete([ticket("a", { texts: [{ evidenceKey: "description", text: "x" }] })]),
+          recognize,
+        );
+        return yield* readClaimTargets(sql);
+      }),
+    );
+    expect(capped).toHaveLength(20);
+
+    const revisionSkip = await run(({ ingest, sql }) =>
+      Effect.gen(function* () {
+        const first = buildRecognizer(() => [AS_REF]);
+        const texts = (notes: string) => [
+          { evidenceKey: "description", text: "unchanged", revision: "r1" },
+          { evidenceKey: "notes", text: notes, revision: notes },
+        ];
+        yield* ingest.reconcile(
+          reporter,
+          complete([ticket("a", { texts: texts("n1") })]),
+          first.recognize,
+        );
+        const second = buildRecognizer(() => []);
+        yield* ingest.reconcile(
+          reporter,
+          complete([ticket("a", { texts: texts("n2") })]),
+          second.recognize,
+        );
+        return {
+          firstAsked: first.asked,
+          secondAsked: second.asked,
+          claims: yield* readClaimTargets(sql),
+        };
+      }),
+    );
+    expect(revisionSkip.firstAsked).toEqual(["unchanged", "n1"]);
+    expect(revisionSkip.secondAsked).toEqual(["n2"]);
+    expect(revisionSkip.claims).toEqual([["text", "description", "acme-forge:change:7"]]);
   });
 
-  it("recognizes nothing in a call that breaks a bound, and refuses it whole", async () => {
-    const result = await run(({ ingest, sql }) =>
+  it("refuses bound violations before recognizing and writes nothing if Connection stops ingesting mid-recognition", async () => {
+    const bounds = await run(({ ingest, sql }) =>
       Effect.gen(function* () {
         const { asked, recognize } = buildRecognizer(() => [AS_REF]);
         const fourTexts = [1, 2, 3, 4].map((n) => ({ evidenceKey: `k${n}`, text: "x" }));
@@ -913,97 +895,11 @@ describe("recognizing the addresses and texts of a call", () => {
         return { asked, messages, written: yield* countWrittenRows(sql) };
       }),
     );
+    expect(bounds.messages).toEqual(["PluginError", "PluginError", "PluginError"]);
+    expect(bounds.asked).toEqual([]);
+    expect(bounds.written).toEqual(NOTHING_WRITTEN);
 
-    expect(result.messages).toEqual(["PluginError", "PluginError", "PluginError"]);
-    expect(result.asked).toEqual([]);
-    expect(result.written).toEqual(NOTHING_WRITTEN);
-  });
-
-  it("searches a text that several observations carry once, and drops a ref that is not one", async () => {
-    const result = await run(({ ingest, sql }) =>
-      Effect.gen(function* () {
-        const { asked, recognize } = buildRecognizer((text) =>
-          text === "same"
-            ? [AS_REF, { ...AS_REF, ref: "unresolved:sneaky" }, { ...AS_REF, ref: "has space" }]
-            : [],
-        );
-        yield* ingest.reconcile(
-          reporter,
-          complete(
-            ["a", "b"].map((name) =>
-              ticket(name, { texts: [{ evidenceKey: "description", text: "same" }] }),
-            ),
-          ),
-          recognize,
-        );
-        return { asked, claims: yield* readClaimTargets(sql) };
-      }),
-    );
-
-    expect(result.asked).toEqual(["same"]);
-    expect(result.claims).toEqual([
-      ["text", "description", "acme-forge:change:7"],
-      ["text", "description", "acme-forge:change:7"],
-    ]);
-  });
-
-  it("keeps at most the most things one text may name", async () => {
-    const claims = await run(({ ingest, sql }) =>
-      Effect.gen(function* () {
-        const many: Array<EntityRecognition> = Array.from({ length: 25 }, (_, n) => ({
-          recognized: "scoped",
-          form: "identifier",
-          identifier: `OPS-${n}`,
-        }));
-        const { recognize } = buildRecognizer(() => many);
-        yield* ingest.reconcile(
-          reporter,
-          complete([ticket("a", { texts: [{ evidenceKey: "description", text: "x" }] })]),
-          recognize,
-        );
-        return yield* readClaimTargets(sql);
-      }),
-    );
-
-    expect(claims).toHaveLength(20);
-  });
-
-  it("does not search a text whose revision equals the one its stored claims were made from", async () => {
-    const result = await run(({ ingest, sql }) =>
-      Effect.gen(function* () {
-        const first = buildRecognizer(() => [AS_REF]);
-        const texts = (notes: string) => [
-          { evidenceKey: "description", text: "unchanged", revision: "r1" },
-          { evidenceKey: "notes", text: notes, revision: notes },
-        ];
-        yield* ingest.reconcile(
-          reporter,
-          complete([ticket("a", { texts: texts("n1") })]),
-          first.recognize,
-        );
-        // The plugin that found the claims is gone, and only the notes changed.
-        const second = buildRecognizer(() => []);
-        yield* ingest.reconcile(
-          reporter,
-          complete([ticket("a", { texts: texts("n2") })]),
-          second.recognize,
-        );
-        return {
-          firstAsked: first.asked,
-          secondAsked: second.asked,
-          claims: yield* readClaimTargets(sql),
-        };
-      }),
-    );
-
-    expect(result.firstAsked).toEqual(["unchanged", "n1"]);
-    expect(result.secondAsked).toEqual(["n2"]);
-    // The description keeps its claim although nothing recognizes it now. The notes lost theirs.
-    expect(result.claims).toEqual([["text", "description", "acme-forge:change:7"]]);
-  });
-
-  it("writes nothing when the Connection stops ingesting while the texts are recognized", async () => {
-    const result = await run(({ ingest, sql }) =>
+    const stopped = await run(({ ingest, sql }) =>
       Effect.gen(function* () {
         const recognize: RecognizeText = () =>
           Effect.orDie(
@@ -1024,11 +920,10 @@ describe("recognizing the addresses and texts of a call", () => {
         return { exit, written: yield* countWrittenRows(sql) };
       }),
     );
-
-    expect(Exit.isFailure(result.exit) && Cause.squash(result.exit.cause)).toBeInstanceOf(
+    expect(Exit.isFailure(stopped.exit) && Cause.squash(stopped.exit.cause)).toBeInstanceOf(
       ConnectionNotIngesting,
     );
-    expect(result.written).toEqual(NOTHING_WRITTEN);
+    expect(stopped.written).toEqual(NOTHING_WRITTEN);
   });
 });
 
@@ -1084,8 +979,8 @@ describe("the typed fields of an observation", () => {
       (rows) => rows.map((row) => row.updated_at),
     );
 
-  it("stores the declared fields of a full observation, from a reconcile and from a refresh", async () => {
-    const rows = await run(({ ingest, sql }) =>
+  it("stores, replaces, preserves on partial/older, backfills on new declaration, and announces field-only changes", async () => {
+    const stored = await run(({ ingest, sql }) =>
       Effect.gen(function* () {
         yield* ingest.reconcile(
           fieldReporter,
@@ -1094,71 +989,36 @@ describe("the typed fields of an observation", () => {
         yield* ingest.refresh(fieldReporter, [
           withFields("b", { project: "acme-tracker:project:harbour" }),
         ]);
-        return yield* readFields(sql);
-      }),
-    );
-    expect(rows).toEqual([
-      { ref: ticketRef("a"), key: "level", text_value: "high", number_value: null },
-      { ref: ticketRef("a"), key: "owner", text_value: "marta", number_value: null },
-      { ref: ticketRef("a"), key: "size", text_value: null, number_value: 3 },
-      {
-        ref: ticketRef("b"),
-        key: "project",
-        text_value: "acme-tracker:project:harbour",
-        number_value: null,
-      },
-    ]);
-  });
+        const initial = yield* readFields(sql);
 
-  it.each([
-    { name: "a wrong type", fields: { size: "big" }, message: 'the field "size"' },
-    { name: "an undeclared enum value", fields: { level: "mid" }, message: 'one of "high", "low"' },
-    {
-      name: "a context field that is not a ref of its kind",
-      fields: { project: "Harbour" },
-      message: 'a ref that starts with "acme-tracker:project:"',
-    },
-  ])("refuses $name before anything is written", async ({ fields, message }) => {
-    const result = await run(({ ingest, sql }) =>
-      Effect.gen(function* () {
-        const call = (invoke: Effect.Effect<void, PluginError>) => Effect.flip(invoke);
-        const reconciled = yield* call(
-          ingest.reconcile(
-            fieldReporter,
-            complete([withFields("ok", {}), withFields("bad", fields)]),
-          ),
-        );
-        const refreshed = yield* call(ingest.refresh(fieldReporter, [withFields("bad", fields)]));
-        return {
-          messages: [reconciled.message, refreshed.message],
-          written: yield* countWrittenRows(sql),
-          fieldRows: yield* countRows(sql, "external_entity_fields"),
-        };
-      }),
-    );
-    for (const text of result.messages) {
-      expect(text).toContain(ticketRef("bad"));
-      expect(text).toContain(message);
-    }
-    expect(result.written).toEqual(NOTHING_WRITTEN);
-    expect(result.fieldRows).toBe(0);
-  });
+        // Partial observation leaves rows alone
+        yield* ingest.refresh(fieldReporter, [
+          {
+            kind: "ticket",
+            ref: ticketRef("a"),
+            title: "Renamed",
+            partial: true,
+            sourceUpdatedAt: "2026-03-05T10:00:00Z",
+          },
+        ]);
+        const afterPartial = yield* readFields(sql);
 
-  it("replaces the set: a value that becomes null, a field the kind stopped declaring, and a field left out are dropped", async () => {
-    const result = await run(({ ingest, sql }) =>
-      Effect.gen(function* () {
-        yield* ingest.reconcile(
-          fieldReporter,
-          complete([withFields("a", { owner: "marta", size: 3, level: "low" })]),
-        );
+        // Older observation loses and changes nothing
+        yield* backdate(sql);
+        const beforeOlder = yield* readUpdatedAt(sql);
+        yield* ingest.refresh(fieldReporter, [
+          withFields("a", { size: 9, owner: "old" }, { sourceUpdatedAt: "2026-02-01T10:00:00Z" }),
+        ]);
+        const afterOlderUpdated = yield* readUpdatedAt(sql);
+
+        // Null/omitted/undeclared dropped
         yield* ingest.reconcile(
           fieldReporter,
           complete([
             withFields("a", { owner: null, size: 3 }, { sourceUpdatedAt: "2026-03-02T10:00:00Z" }),
           ]),
         );
-        const afterNull = yield* readFields(sql);
-        // The kind now declares only `size`; the same time, so the presenter's write is accepted.
+        const afterNull = (yield* readFields(sql)).filter((r) => r.ref === ticketRef("a"));
         yield* ingest.reconcile(
           SIZE_ONLY,
           complete([
@@ -1169,91 +1029,46 @@ describe("the typed fields of an observation", () => {
             ),
           ]),
         );
-        return { afterNull, afterUndeclared: yield* readFields(sql) };
-      }),
-    );
-    expect(result.afterNull.map((row) => row.key)).toEqual(["size"]);
-    expect(result.afterUndeclared.map((row) => row.key)).toEqual(["size"]);
-  });
-
-  it("leaves the rows alone for a partial observation", async () => {
-    const rows = await run(({ ingest, sql }) =>
-      Effect.gen(function* () {
-        yield* ingest.reconcile(fieldReporter, complete([withFields("a", { size: 3 })]));
-        yield* ingest.refresh(fieldReporter, [
-          {
-            kind: "ticket",
-            ref: ticketRef("a"),
-            title: "Renamed",
-            partial: true,
-            sourceUpdatedAt: "2026-03-05T10:00:00Z",
-          },
-        ]);
-        return yield* readFields(sql);
-      }),
-    );
-    expect(rows).toEqual([{ ref: ticketRef("a"), key: "size", text_value: null, number_value: 3 }]);
-  });
-
-  it("changes no row when the observation loses to a newer stored one", async () => {
-    const result = await run(({ ingest, sql }) =>
-      Effect.gen(function* () {
-        yield* ingest.reconcile(fieldReporter, complete([withFields("a", { size: 3 })]));
-        yield* backdate(sql);
-        const announcedBefore = yield* readUpdatedAt(sql);
-        yield* ingest.refresh(fieldReporter, [
-          withFields("a", { size: 9, owner: "old" }, { sourceUpdatedAt: "2026-02-01T10:00:00Z" }),
-        ]);
+        const afterUndeclared = (yield* readFields(sql)).filter((r) => r.ref === ticketRef("a"));
         return {
-          rows: yield* readFields(sql),
-          updatedAt: yield* readUpdatedAt(sql),
-          announcedBefore,
+          initial,
+          afterPartial,
+          beforeOlder,
+          afterOlderUpdated,
+          afterNull,
+          afterUndeclared,
         };
       }),
     );
-    expect(result.rows).toEqual([
+    expect(stored.initial).toEqual([
+      { ref: ticketRef("a"), key: "level", text_value: "high", number_value: null },
+      { ref: ticketRef("a"), key: "owner", text_value: "marta", number_value: null },
       { ref: ticketRef("a"), key: "size", text_value: null, number_value: 3 },
+      {
+        ref: ticketRef("b"),
+        key: "project",
+        text_value: "acme-tracker:project:harbour",
+        number_value: null,
+      },
     ]);
-    expect(result.updatedAt).toEqual(result.announcedBefore);
-  });
+    expect(stored.afterPartial).toEqual(stored.initial);
+    expect(stored.afterOlderUpdated).toEqual(stored.beforeOlder);
+    expect(stored.afterNull.map((row) => row.key)).toEqual(["size"]);
+    expect(stored.afterUndeclared.map((row) => row.key)).toEqual(["size"]);
 
-  it("fills the rows of an accepted observation whose revision is unchanged, once the kind declares the field", async () => {
-    const result = await run(({ ingest, sql, announced }) =>
+    const backfillAndAnnounce = await run(({ ingest, sql, announced }) =>
       Effect.gen(function* () {
         const undeclared: EntityReporter = { ...reporter, kinds: [TICKET_KIND, PROJECT_KIND] };
         const observation = withFields("a", { size: 3 }, { sourceRevision: "r1" });
         yield* ingest.reconcile(undeclared, complete([observation]));
-        const before = yield* readFields(sql);
+        const beforeBackfill = yield* readFields(sql);
         yield* backdate(sql);
-        const announcedBefore = announced.length;
         yield* ingest.reconcile(SIZE_ONLY, complete([observation]));
-        return {
-          before,
-          after: yield* readFields(sql),
-          updatedAt: yield* readUpdatedAt(sql),
-          announcedNow: announced.length - announcedBefore,
-          entityId: yield* readEntityId(sql, ticketRef("a")),
-          announced: [...announced],
-        };
-      }),
-    );
-    expect(result.before).toEqual([]);
-    expect(result.after).toEqual([
-      { ref: ticketRef("a"), key: "size", text_value: null, number_value: 3 },
-    ]);
-    expect(result.updatedAt[0]).not.toBe(OLD);
-    expect(result.announced.slice(-5)).toContainEqual({
-      _tag: "record",
-      topic: "externalEntity",
-      id: result.entityId,
-      kind: "updated",
-    });
-  });
+        const afterBackfill = yield* readFields(sql);
+        const backfillUpdatedAt = yield* readUpdatedAt(sql);
+        const entityId = yield* readEntityId(sql, ticketRef("a"));
+        const backfillAnnounced = [...announced];
 
-  it("dates and announces a change of fields alone, and nothing when a poll repeats it", async () => {
-    const result = await run(({ ingest, sql, announced }) =>
-      Effect.gen(function* () {
-        yield* ingest.reconcile(fieldReporter, complete([withFields("a", { size: 3 })]));
         yield* backdate(sql);
         const afterFirst = announced.length;
         yield* ingest.reconcile(fieldReporter, complete([withFields("a", { size: 4 })]));
@@ -1265,6 +1080,11 @@ describe("the typed fields of an observation", () => {
         const afterChange = announced.length;
         yield* ingest.reconcile(fieldReporter, complete([withFields("a", { size: 4 })]));
         return {
+          beforeBackfill,
+          afterBackfill,
+          backfillUpdatedAt,
+          entityId,
+          backfillAnnounced,
           changed,
           quiet: {
             updatedAt: yield* readUpdatedAt(sql),
@@ -1273,40 +1093,79 @@ describe("the typed fields of an observation", () => {
         };
       }),
     );
-    expect(result.changed.updatedAt[0]).not.toBe(OLD);
-    expect(result.changed.announced).toBeGreaterThan(0);
-    expect(result.quiet).toEqual({ updatedAt: [OLD], announced: 0 });
+    expect(backfillAndAnnounce.beforeBackfill).toEqual([]);
+    expect(backfillAndAnnounce.afterBackfill).toEqual([
+      { ref: ticketRef("a"), key: "size", text_value: null, number_value: 3 },
+    ]);
+    expect(backfillAndAnnounce.backfillUpdatedAt[0]).not.toBe(OLD);
+    expect(backfillAndAnnounce.backfillAnnounced.slice(-5)).toContainEqual({
+      _tag: "record",
+      topic: "externalEntity",
+      id: backfillAndAnnounce.entityId,
+      kind: "updated",
+    });
+    expect(backfillAndAnnounce.changed.updatedAt[0]).not.toBe(OLD);
+    expect(backfillAndAnnounce.changed.announced).toBeGreaterThan(0);
+    expect(backfillAndAnnounce.quiet).toEqual({ updatedAt: [OLD], announced: 0 });
   });
 
-  it("deletes the field rows of a pruned entity", async () => {
+  it("refuses wrong type, undeclared enum value, or bad context-field ref before writing", async () => {
+    const cases = [
+      { name: "a wrong type", fields: { size: "big" }, message: 'the field "size"' },
+      {
+        name: "an undeclared enum value",
+        fields: { level: "mid" },
+        message: 'one of "high", "low"',
+      },
+      {
+        name: "a context field that is not a ref of its kind",
+        fields: { project: "Harbour" },
+        message: 'a ref that starts with "acme-tracker:project:"',
+      },
+    ] as const;
     const result = await run(({ ingest, sql }) =>
       Effect.gen(function* () {
-        const repository = yield* externalEntityRepository;
-        yield* ingest.reconcile(
-          fieldReporter,
-          complete([withFields("a", { size: 3 }, { concerns: [] })]),
-        );
-        const before = yield* readFields(sql);
-        // A listed record is kept, so the inventory lets go of it first.
-        yield* ingest.reconcile(fieldReporter, complete([]));
-        const later = new Date(Date.now() + 40 * 24 * 60 * 60 * 1000).toISOString();
-        yield* inTransaction(repository.pruneEntities(later)).pipe(
-          Effect.provideService(SqlClient.SqlClient, sql),
-        );
+        const messages: Array<readonly [string, string, string]> = [];
+        for (const c of cases) {
+          const reconciled = yield* Effect.flip(
+            ingest.reconcile(
+              fieldReporter,
+              complete([withFields("ok", {}), withFields("bad", c.fields)]),
+            ),
+          );
+          const refreshed = yield* Effect.flip(
+            ingest.refresh(fieldReporter, [withFields("bad", c.fields)]),
+          );
+          messages.push([c.name, reconciled.message, refreshed.message]);
+        }
         return {
-          before: before.length,
-          entities: yield* countRows(sql, "external_entities"),
-          after: yield* readFields(sql),
+          messages,
+          written: yield* countWrittenRows(sql),
+          fieldRows: yield* countRows(sql, "external_entity_fields"),
         };
       }),
     );
-    expect(result).toEqual({ before: 1, entities: 0, after: [] });
+    for (let i = 0; i < cases.length; i++) {
+      const [name, reconciled, refreshed] = result.messages[i]!;
+      for (const text of [reconciled, refreshed]) {
+        expect(text, name).toContain(ticketRef("bad"));
+        expect(text, name).toContain(cases[i]!.message);
+      }
+    }
+    expect(result.written).toEqual(NOTHING_WRITTEN);
+    expect(result.fieldRows).toBe(0);
   });
 
-  it("keeps a listed context record with no concern when the sweep runs, and prunes it once it is unlisted", async () => {
+  it("prunes field rows and unconcerned work/unlisted-context records while keeping listed context records", async () => {
     const result = await run(({ ingest, sql }) =>
       Effect.gen(function* () {
         const repository = yield* externalEntityRepository;
+        const sweep = () => {
+          const later = new Date(Date.now() + 40 * 24 * 60 * 60 * 1000).toISOString();
+          return inTransaction(repository.pruneEntities(later)).pipe(
+            Effect.provideService(SqlClient.SqlClient, sql),
+          );
+        };
         const project = {
           kind: "project",
           ref: "acme-tracker:project:harbour",
@@ -1315,48 +1174,40 @@ describe("the typed fields of an observation", () => {
           concerns: [],
           sourceUpdatedAt: "2026-03-01T10:00:00Z",
         } satisfies FullEntityObservation;
-        const sweep = () => {
-          const later = new Date(Date.now() + 40 * 24 * 60 * 60 * 1000).toISOString();
-          return inTransaction(repository.pruneEntities(later)).pipe(
-            Effect.provideService(SqlClient.SqlClient, sql),
-          );
-        };
+
         yield* ingest.reconcile(fieldReporter, {
           kind: "project",
           complete: true,
           observations: [project],
         });
+        yield* ingest.reconcile(fieldReporter, {
+          kind: "ticket",
+          complete: false,
+          observations: [withFields("a", { size: 3 }, { concerns: [] })],
+        });
+        const fieldsBefore = yield* readFields(sql);
         yield* sweep();
-        const listed = yield* countRows(sql, "external_entities");
+        const afterFirstSweep = {
+          entities: yield* countRows(sql, "external_entities"),
+          fields: yield* readFields(sql),
+        };
         yield* ingest.reconcile(fieldReporter, {
           kind: "project",
           complete: true,
           observations: [],
         });
         yield* sweep();
-        return { listed, unlisted: yield* countRows(sql, "external_entities") };
+        return {
+          fieldsBefore: fieldsBefore.length,
+          afterFirstSweep,
+          finalEntities: yield* countRows(sql, "external_entities"),
+        };
       }),
     );
-    expect(result).toEqual({ listed: 1, unlisted: 0 });
-  });
-
-  it("prunes a listed work record that has no concern, however long its complete call has listed it", async () => {
-    const result = await run(({ ingest, sql }) =>
-      Effect.gen(function* () {
-        const repository = yield* externalEntityRepository;
-        // A call cut short (`complete: false`) lists what it reports and nothing clears that.
-        yield* ingest.reconcile(fieldReporter, {
-          kind: "ticket",
-          complete: false,
-          observations: [withFields("a", {}, { concerns: [] })],
-        });
-        const later = new Date(Date.now() + 40 * 24 * 60 * 60 * 1000).toISOString();
-        yield* inTransaction(repository.pruneEntities(later)).pipe(
-          Effect.provideService(SqlClient.SqlClient, sql),
-        );
-        return yield* countRows(sql, "external_entities");
-      }),
-    );
-    expect(result).toBe(0);
+    expect(result).toEqual({
+      fieldsBefore: 1,
+      afterFirstSweep: { entities: 1, fields: [] },
+      finalEntities: 0,
+    });
   });
 });

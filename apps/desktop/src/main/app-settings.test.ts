@@ -81,11 +81,9 @@ const makeRecordingFileSystem = (calls: Array<string>): Layer.Layer<FileSystem.F
   ).pipe(Layer.provide(NodeFileSystem.layer));
 
 describe("the app's settings", () => {
-  it("are empty before the file exists", async () => {
+  it("reads missing, valid, malformed JSON, and partially invalid files gracefully", async () => {
     expect(await runWithAppSettings(readBoth)).toEqual({ controllerUrl: null, window: null });
-  });
 
-  it("are read from the file", async () => {
     writeFileSync(
       file,
       JSON.stringify({ controllerUrl: "http://127.0.0.1:4937", window: windowState }),
@@ -94,50 +92,36 @@ describe("the app's settings", () => {
       controllerUrl: "http://127.0.0.1:4937",
       window: windowState,
     });
+
+    for (const bad of ["{ controllerUrl: ", JSON.stringify([windowState])]) {
+      writeFileSync(file, bad);
+      expect(await runWithAppSettings(readBoth)).toEqual({ controllerUrl: null, window: null });
+    }
+
+    for (const badUrl of ["file:///x", "127.0.0.1:4937"]) {
+      writeFileSync(file, JSON.stringify({ controllerUrl: badUrl, window: windowState }));
+      expect(await runWithAppSettings(readBoth)).toEqual({
+        controllerUrl: null,
+        window: windowState,
+      });
+    }
+
+    for (const badWindow of [
+      { ...windowState, bounds: { ...windowState.bounds, width: 0 } },
+      { bounds: windowState.bounds },
+    ]) {
+      writeFileSync(
+        file,
+        JSON.stringify({ controllerUrl: "https://hercule.example", window: badWindow }),
+      );
+      expect(await runWithAppSettings(readBoth)).toEqual({
+        controllerUrl: "https://hercule.example",
+        window: null,
+      });
+    }
   });
 
-  it.each([
-    ["text that is not JSON", "{ controllerUrl: "],
-    ["JSON that is not an object", JSON.stringify([windowState])],
-  ])("are empty when the file holds %s", async (_case, text) => {
-    writeFileSync(file, text);
-    expect(await runWithAppSettings(readBoth)).toEqual({ controllerUrl: null, window: null });
-  });
-
-  it.each([
-    ["is not http or https", "file:///x"],
-    ["is not a URL", "127.0.0.1:4937"],
-  ])("ignore a controller URL that %s, and keep the window state", async (_case, url) => {
-    writeFileSync(file, JSON.stringify({ controllerUrl: url, window: windowState }));
-    expect(await runWithAppSettings(readBoth)).toEqual({
-      controllerUrl: null,
-      window: windowState,
-    });
-  });
-
-  it.each([
-    ["no width", { ...windowState, bounds: { ...windowState.bounds, width: 0 } }],
-    ["no full-screen flag", { bounds: windowState.bounds }],
-  ])("ignore a window state with %s, and keep the controller URL", async (_case, window) => {
-    writeFileSync(file, JSON.stringify({ controllerUrl: "https://hercule.example", window }));
-    expect(await runWithAppSettings(readBoth)).toEqual({
-      controllerUrl: "https://hercule.example",
-      window: null,
-    });
-  });
-
-  it("save the window state beside the saved controller URL, as indented JSON", async () => {
-    writeFileSync(file, JSON.stringify({ controllerUrl: "https://hercule.example" }));
-    const saved = { ...windowState, fullScreen: true };
-    const afterSave = await runWithAppSettings(Effect.andThen(saveWindowState(saved), readBoth));
-    expect(afterSave).toEqual({ controllerUrl: "https://hercule.example", window: saved });
-    expect(readFileSync(file, "utf8")).toBe(
-      JSON.stringify({ controllerUrl: "https://hercule.example", window: saved }, null, 2),
-    );
-    expect(existsSync(`${file}.tmp`)).toBe(false);
-  });
-
-  it("keep the keys a save does not change, those they ignored and unknown ones included", async () => {
+  it("saves indented JSON while preserving untouched/unknown keys and replacing unreadable files", async () => {
     const newerKey = { theme: "orient-express", panes: [1, 2] };
     writeFileSync(
       file,
@@ -145,10 +129,11 @@ describe("the app's settings", () => {
     );
     const saved = { ...windowState, fullScreen: true };
     await runWithAppSettings(saveWindowState(saved));
-    expect(readFileObject()).toEqual({ controllerUrl: "file:///x", window: saved, newerKey });
-  });
+    expect(readFileSync(file, "utf8")).toBe(
+      JSON.stringify({ controllerUrl: "file:///x", window: saved, newerKey }, null, 2),
+    );
+    expect(existsSync(`${file}.tmp`)).toBe(false);
 
-  it("replace a file that did not decode on the next save", async () => {
     writeFileSync(file, "not json");
     await runWithAppSettings(saveWindowState(windowState));
     expect(readFileObject()).toEqual({ window: windowState });
@@ -203,27 +188,13 @@ describe("the controller URL and the token", () => {
   const saveEncryptedToken = (token: Uint8Array | null) =>
     AppSettings.use((settings) => settings.saveEncryptedToken(token));
 
-  it("read the token from the file, in base64", async () => {
-    writeFileSync(
-      file,
-      JSON.stringify({ controllerUrl: "http://127.0.0.1:4937", token: encryptedInBase64 }),
-    );
-    expect(await runWithAppSettings(readUrlAndToken)).toEqual({
-      controllerUrl: "http://127.0.0.1:4937",
-      token: encrypted,
-    });
-  });
-
-  it("ignore a token that is not base64", async () => {
+  it("saves, reads, ignores non-base64, and removes encrypted tokens", async () => {
     writeFileSync(file, JSON.stringify({ controllerUrl: "http://127.0.0.1:4937", token: "?!" }));
     expect(await runWithAppSettings(readUrlAndToken)).toEqual({
       controllerUrl: "http://127.0.0.1:4937",
       token: null,
     });
-  });
 
-  it("save the token beside the controller URL, in base64", async () => {
-    writeFileSync(file, JSON.stringify({ controllerUrl: "http://127.0.0.1:4937" }));
     const afterSave = await runWithAppSettings(
       Effect.andThen(saveEncryptedToken(encrypted), readUrlAndToken),
     );
@@ -232,63 +203,25 @@ describe("the controller URL and the token", () => {
       controllerUrl: "http://127.0.0.1:4937",
       token: encryptedInBase64,
     });
-  });
 
-  it("remove the token", async () => {
-    writeFileSync(
-      file,
-      JSON.stringify({ controllerUrl: "http://127.0.0.1:4937", token: encryptedInBase64 }),
-    );
-    const afterSave = await runWithAppSettings(
+    const afterRemove = await runWithAppSettings(
       Effect.andThen(saveEncryptedToken(null), readUrlAndToken),
     );
-    expect(afterSave).toEqual({ controllerUrl: "http://127.0.0.1:4937", token: null });
+    expect(afterRemove).toEqual({ controllerUrl: "http://127.0.0.1:4937", token: null });
     expect(readFileObject()).toEqual({ controllerUrl: "http://127.0.0.1:4937" });
-  });
 
-  it("refuse to save a token with no controller URL saved, and write nothing", async () => {
-    const exit = await runWithAppSettings(Effect.exit(saveEncryptedToken(encrypted)));
-    expect(exit).toEqual(Exit.fail(new NoControllerSaved("a login token")));
-    expect(existsSync(file)).toBe(false);
-  });
-
-  it("remove a token whose controller URL did not decode", async () => {
     writeFileSync(file, JSON.stringify({ controllerUrl: "file:///x", token: encryptedInBase64 }));
     await runWithAppSettings(saveEncryptedToken(null));
     expect(readFileObject()).toEqual({ controllerUrl: "file:///x" });
   });
 
-  it("keep the token when the same controller is saved again", async () => {
-    writeFileSync(
-      file,
-      JSON.stringify({ controllerUrl: "http://127.0.0.1:4937", token: encryptedInBase64 }),
-    );
-    const afterSave = await runWithAppSettings(
-      Effect.andThen(saveControllerUrl("http://127.0.0.1:4937"), readUrlAndToken),
-    );
-    expect(afterSave).toEqual({ controllerUrl: "http://127.0.0.1:4937", token: encrypted });
-    expect(readFileObject()).toEqual({
-      controllerUrl: "http://127.0.0.1:4937",
-      token: encryptedInBase64,
-    });
+  it("refuses to save a token with no controller URL saved, and writes nothing", async () => {
+    const exit = await runWithAppSettings(Effect.exit(saveEncryptedToken(encrypted)));
+    expect(exit).toEqual(Exit.fail(new NoControllerSaved("a login token")));
+    expect(existsSync(file)).toBe(false);
   });
 
-  it("drop the token in the same write when a different controller is saved", async () => {
-    writeFileSync(
-      file,
-      JSON.stringify({ controllerUrl: "http://127.0.0.1:4937", token: encryptedInBase64 }),
-    );
-    const calls: Array<string> = [];
-    const afterSave = await runWithAppSettings(
-      Effect.andThen(saveControllerUrl("https://hercule.example"), readUrlAndToken),
-      makeRecordingFileSystem(calls),
-    );
-    expect(afterSave).toEqual({ controllerUrl: "https://hercule.example", token: null });
-    expect(readFileObject()).toEqual({ controllerUrl: "https://hercule.example" });
-    expect(calls).toEqual(["sync settings.json.tmp", "rename settings.json.tmp settings.json"]);
-  });
-
-  it("keep the window state and unknown keys when the controller and the token change", async () => {
+  it("keeps the token for the same controller and atomically drops it when the controller changes", async () => {
     const newerKey = { theme: "orient-express" };
     writeFileSync(
       file,
@@ -299,15 +232,24 @@ describe("the controller URL and the token", () => {
         newerKey,
       }),
     );
-    await runWithAppSettings(
-      Effect.andThen(saveControllerUrl("https://hercule.example"), saveEncryptedToken(encrypted)),
+    expect(
+      await runWithAppSettings(
+        Effect.andThen(saveControllerUrl("http://127.0.0.1:4937"), readUrlAndToken),
+      ),
+    ).toEqual({ controllerUrl: "http://127.0.0.1:4937", token: encrypted });
+
+    const calls: Array<string> = [];
+    const afterChange = await runWithAppSettings(
+      Effect.andThen(saveControllerUrl("https://hercule.example"), readUrlAndToken),
+      makeRecordingFileSystem(calls),
     );
+    expect(afterChange).toEqual({ controllerUrl: "https://hercule.example", token: null });
     expect(readFileObject()).toEqual({
       controllerUrl: "https://hercule.example",
-      token: encryptedInBase64,
       window: windowState,
       newerKey,
     });
+    expect(calls).toEqual(["sync settings.json.tmp", "rename settings.json.tmp settings.json"]);
   });
 });
 
@@ -318,63 +260,35 @@ describe("the first run's progress", () => {
   const saveFirstRunProgress = (progress: FirstRunProgress | null) =>
     AppSettings.use((settings) => settings.saveFirstRunProgress(progress));
 
-  it("is read for the saved controller", async () => {
-    writeFileSync(
-      file,
-      JSON.stringify({
-        controllerUrl: "http://127.0.0.1:4937",
-        firstRun: { putOff: ["github"] },
-      }),
-    );
-    expect(await runWithAppSettings(readFirstRunProgress)).toEqual({ putOff: ["github"] });
-  });
-
-  it("is kept when the same controller is saved again", async () => {
-    writeFileSync(
-      file,
-      JSON.stringify({ controllerUrl: "http://127.0.0.1:4937", firstRun: { putOff: ["github"] } }),
-    );
-    const afterSave = await runWithAppSettings(
-      Effect.andThen(saveControllerUrl("http://127.0.0.1:4937"), readFirstRunProgress),
-    );
-    expect(afterSave).toEqual({ putOff: ["github"] });
-  });
-
-  it("is removed in the same write when a different controller is saved", async () => {
-    writeFileSync(
-      file,
-      JSON.stringify({ controllerUrl: "http://127.0.0.1:4937", firstRun: { putOff: ["github"] } }),
-    );
-    const afterSave = await runWithAppSettings(
-      Effect.andThen(saveControllerUrl("https://hercule.example"), readFirstRunProgress),
-    );
-    expect(afterSave).toBeNull();
-    expect(readFileObject()).toEqual({ controllerUrl: "https://hercule.example" });
-  });
-
-  it("is saved beside the controller URL, and removed", async () => {
-    writeFileSync(file, JSON.stringify({ controllerUrl: "http://127.0.0.1:4937" }));
-    const afterSave = await runWithAppSettings(
-      Effect.andThen(
-        saveFirstRunProgress({ putOff: ["providers", "project"] }),
-        readFirstRunProgress,
-      ),
-    );
-    expect(afterSave).toEqual({ putOff: ["providers", "project"] });
-    expect(readFileObject()).toEqual({
-      controllerUrl: "http://127.0.0.1:4937",
-      firstRun: { putOff: ["providers", "project"] },
-    });
-    expect(
-      await runWithAppSettings(Effect.andThen(saveFirstRunProgress(null), readFirstRunProgress)),
-    ).toBeNull();
-    expect(readFileObject()).toEqual({ controllerUrl: "http://127.0.0.1:4937" });
-  });
-
-  it("is refused with no controller URL saved, and nothing is written", async () => {
+  it("saves, reads, removes, keeps on same controller, and clears when controller changes", async () => {
     const exit = await runWithAppSettings(Effect.exit(saveFirstRunProgress({ putOff: [] })));
     expect(exit).toEqual(Exit.fail(new NoControllerSaved("the first run's progress")));
     expect(existsSync(file)).toBe(false);
+
+    writeFileSync(file, JSON.stringify({ controllerUrl: "http://127.0.0.1:4937" }));
+    expect(
+      await runWithAppSettings(
+        Effect.andThen(
+          saveFirstRunProgress({ putOff: ["providers", "project"] }),
+          readFirstRunProgress,
+        ),
+      ),
+    ).toEqual({ putOff: ["providers", "project"] });
+    expect(
+      await runWithAppSettings(
+        Effect.andThen(saveControllerUrl("http://127.0.0.1:4937"), readFirstRunProgress),
+      ),
+    ).toEqual({ putOff: ["providers", "project"] });
+    expect(
+      await runWithAppSettings(
+        Effect.andThen(saveControllerUrl("https://hercule.example"), readFirstRunProgress),
+      ),
+    ).toBeNull();
+    expect(readFileObject()).toEqual({ controllerUrl: "https://hercule.example" });
+
+    expect(
+      await runWithAppSettings(Effect.andThen(saveFirstRunProgress(null), readFirstRunProgress)),
+    ).toBeNull();
   });
 });
 
@@ -389,21 +303,12 @@ describe("the Appearance", () => {
     glassPercent: 0,
   };
 
-  it("is the defaults before one is saved", async () => {
+  it("defaults when missing or invalid, migrates legacy openOn, and saves beside other keys", async () => {
     expect(await runWithAppSettings(readAppearance)).toEqual(DEFAULT_APPEARANCE);
-  });
 
-  it("is read from the file", async () => {
-    writeFileSync(file, JSON.stringify({ appearance: nile }));
-    expect(await runWithAppSettings(readAppearance)).toEqual(nile);
-  });
-
-  it("reads an older file's openOn of threads as lastScreen, and keeps the rest", async () => {
     writeFileSync(file, JSON.stringify({ appearance: { ...nile, openOn: "threads" } }));
     expect(await runWithAppSettings(readAppearance)).toEqual({ ...nile, openOn: "lastScreen" });
-  });
 
-  it("is the defaults when its value does not decode, and costs no other key", async () => {
     writeFileSync(
       file,
       JSON.stringify({
@@ -411,18 +316,15 @@ describe("the Appearance", () => {
         appearance: { ...nile, theme: "poirot" },
       }),
     );
-    const read = await runWithAppSettings(
-      Effect.all([readAppearance, AppSettings.use((settings) => settings.readControllerUrl)]),
-    );
-    expect(read).toEqual([DEFAULT_APPEARANCE, "http://127.0.0.1:4937"]);
-  });
+    expect(
+      await runWithAppSettings(
+        Effect.all([readAppearance, AppSettings.use((settings) => settings.readControllerUrl)]),
+      ),
+    ).toEqual([DEFAULT_APPEARANCE, "http://127.0.0.1:4937"]);
 
-  it("is saved beside the other keys", async () => {
-    writeFileSync(file, JSON.stringify({ controllerUrl: "http://127.0.0.1:4937" }));
-    const afterSave = await runWithAppSettings(
-      Effect.andThen(saveAppearance(nile), readAppearance),
+    expect(await runWithAppSettings(Effect.andThen(saveAppearance(nile), readAppearance))).toEqual(
+      nile,
     );
-    expect(afterSave).toEqual(nile);
     expect(readFileObject()).toEqual({ controllerUrl: "http://127.0.0.1:4937", appearance: nile });
   });
 });

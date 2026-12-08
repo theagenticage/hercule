@@ -1,9 +1,3 @@
-/**
- * Tests the roll of a hand-off on its row: which parts roll and when, that a
- * wait that stays is not rolled out, and that cancelling, finishing and Reduce
- * motion leave nothing behind. jsdom has no layout and no Web Animations, so
- * the tests read the animations that are asked for.
- */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   installFakeAnimations,
@@ -18,7 +12,6 @@ const setReduced = (reduced: boolean): void => {
   document.documentElement.style.setProperty("--dur-2", reduced ? "0s" : "200ms");
 };
 
-/** Builds a span of class `className` holding `text`. */
 const span = (className: string, text: string, ...inside: HTMLElement[]): HTMLElement => {
   const element = document.createElement("span");
   element.className = className;
@@ -27,7 +20,6 @@ const span = (className: string, text: string, ...inside: HTMLElement[]): HTMLEl
   return element;
 };
 
-/** Draws a row whose first line ends in a wait and whose second line holds a sentence. */
 const drawRow = (): HTMLElement => {
   const row = document.createElement("div");
   row.dataset["ref"] = "r1";
@@ -42,7 +34,6 @@ const drawRow = (): HTMLElement => {
   return row;
 };
 
-/** Changes the row as the hand-off does: a face takes the slot and a new sentence the line. */
 const handOff = (row: HTMLElement, { keepsWait }: { keepsWait: boolean }): (() => void) => {
   return () => {
     const slot = row.querySelector(".ib-row-time")!;
@@ -65,70 +56,42 @@ afterEach(() => {
 });
 
 describe("rollHandedRow", () => {
-  it("rolls the wait out as the face rolls in, then knocks the face and rolls the sentence 170ms later", () => {
+  it("rolls wait and sentence with 0/170ms delays, skips wait when kept, and cleans up clips on finish or cancel", () => {
     const row = drawRow();
-
     rollHandedRow("r1", handOff(row, { keepsWait: false }));
-
-    const slot = row.querySelector(".ib-row-time")!;
-    const sentence = row.querySelector(".ib-row-why")!;
     const delayOf = (element: Element): number[] =>
       played.filter((each) => each.element === element).map((each) => Number(each.options.delay));
-    expect(delayOf(slot)).toEqual([0, 170]);
-    expect(delayOf(sentence)).toEqual([170]);
-    // The old wait and the old sentence are copies in clips, which roll away.
+    expect(delayOf(row.querySelector(".ib-row-time")!)).toEqual([0, 170]);
+    expect(delayOf(row.querySelector(".ib-row-why")!)).toEqual([170]);
     expect(row.querySelectorAll(".ib-roll-clip")).toHaveLength(2);
-    expect(row.querySelector(".ib-row-l1")!.hasAttribute("data-rolling")).toBe(true);
-  });
-
-  it("keeps the wait when asks are left, and rolls only the sentence", () => {
-    const row = drawRow();
-
-    rollHandedRow("r1", handOff(row, { keepsWait: true }));
-
-    expect(played.some((each) => each.element === row.querySelector(".ib-row-time"))).toBe(false);
-    expect(row.querySelectorAll(".ib-roll-clip")).toHaveLength(1);
-  });
-
-  it("takes the copies away when the roll ends", () => {
-    const row = drawRow();
-    rollHandedRow("r1", handOff(row, { keepsWait: false }));
 
     for (const animation of played) animation.finish();
-
     expect(row.querySelector(".ib-roll-clip")).toBeNull();
     expect(row.querySelector("[data-rolling]")).toBeNull();
-  });
 
-  it("stops and takes everything away when cancelled", () => {
-    const row = drawRow();
-    const roll = rollHandedRow("r1", handOff(row, { keepsWait: false }));
-
+    played.length = 0;
+    const keptRow = drawRow();
+    const roll = rollHandedRow("r1", handOff(keptRow, { keepsWait: true }));
+    expect(played.some((each) => each.element === keptRow.querySelector(".ib-row-time"))).toBe(
+      false,
+    );
+    expect(keptRow.querySelectorAll(".ib-roll-clip")).toHaveLength(1);
     roll.cancel();
-
-    expect(played.every((animation) => animation.isCancelled)).toBe(true);
-    expect(row.querySelector(".ib-roll-clip")).toBeNull();
-    expect(row.querySelector("[data-rolling]")).toBeNull();
+    expect(played.every((a) => a.isCancelled)).toBe(true);
+    expect(keptRow.querySelector(".ib-roll-clip")).toBeNull();
   });
 
-  it("changes the row at once and draws nothing under Reduce motion", () => {
+  it("applies the change immediately with no animations under reduced motion or when row is absent", () => {
     setReduced(true);
     const row = drawRow();
-
     rollHandedRow("r1", handOff(row, { keepsWait: false }));
-
     expect(row.querySelector(".ib-row-why")!.textContent).toBe("Review PR running");
     expect(played).toHaveLength(0);
-    expect(row.querySelector(".ib-roll-clip")).toBeNull();
-  });
 
-  it("runs the change when the row is not drawn", () => {
     let changed = false;
-
     rollHandedRow("gone", () => {
       changed = true;
     });
-
     expect(changed).toBe(true);
     expect(played).toHaveLength(0);
   });

@@ -104,57 +104,48 @@ const readChanges = (taskId: string) =>
   );
 
 describe("putting a Task on an Initiative", () => {
-  it("starts a Task on an Initiative, and reads it back", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const initiative = yield* insertInitiative("Platform");
-        const created = yield* createTask("Add a refund button", { initiativeId: initiative });
-        const read = yield* Effect.flatMap(TaskService, (tasks) => tasks.read(created.id));
-        return { initiative, created, read };
-      }),
-    );
-    expect(result.created.initiativeId).toBe(result.initiative);
-    expect(result.read.initiativeId).toBe(result.initiative);
-  });
-
-  it("sets and clears the Initiative on update, and reports the change as old and new", async () => {
+  it("creates, reads, updates, clears, no-ops, and allows sessions on an Initiative", async () => {
     const result = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
         const initiative = yield* insertInitiative("Platform");
-        const task = yield* createTask("Add a refund button", {});
+        const created = yield* createTask("Add a refund button", { initiativeId: initiative });
+        const read = yield* tasks.read(created.id);
+
         yield* TestClock.adjust(A_MINUTE);
-        const put = yield* tasks.update({ taskId: task.id, initiativeId: initiative });
+        const again = yield* tasks.update({ taskId: created.id, initiativeId: initiative });
+        const noopChanges = yield* readChanges(created.id);
+
+        const blank = yield* createTask("Second", {});
         yield* TestClock.adjust(A_MINUTE);
-        const cleared = yield* tasks.update({ taskId: task.id, initiativeId: null });
-        return { initiative, put, cleared, changes: yield* readChanges(task.id) };
+        const put = yield* tasks.update({ taskId: blank.id, initiativeId: initiative });
+        yield* TestClock.adjust(A_MINUTE);
+        const cleared = yield* tasks.update({ taskId: blank.id, initiativeId: null });
+        const changes = yield* readChanges(blank.id);
+
+        const bySession = yield* Effect.provideService(
+          tasks.update({ taskId: blank.id, initiativeId: initiative }),
+          CurrentActor,
+          SESSION,
+        );
+        return { initiative, created, read, again, noopChanges, put, cleared, changes, bySession };
       }),
     );
+    expect(result.created.initiativeId).toBe(result.initiative);
+    expect(result.read.initiativeId).toBe(result.initiative);
+    expect(result.again.updatedAt).toBe(result.created.updatedAt);
+    expect(result.noopChanges).toEqual([]);
     expect(result.put.initiativeId).toBe(result.initiative);
     expect(result.cleared.initiativeId).toBeUndefined();
     expect(result.changes).toEqual([
       { initiativeId: { old: null, new: result.initiative } },
       { initiativeId: { old: result.initiative, new: null } },
     ]);
+    expect(result.bySession.initiativeId).toBe(result.initiative);
   });
 
-  it("writes nothing when the Task is on that Initiative already", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const initiative = yield* insertInitiative("Platform");
-        const task = yield* createTask("Add a refund button", { initiativeId: initiative });
-        yield* TestClock.adjust(A_MINUTE);
-        const tasks = yield* TaskService;
-        const again = yield* tasks.update({ taskId: task.id, initiativeId: initiative });
-        return { task, again, changes: yield* readChanges(task.id) };
-      }),
-    );
-    expect(result.again.updatedAt).toBe(result.task.updatedAt);
-    expect(result.changes).toEqual([]);
-  });
-
-  it("moves a Task to another stage and another Initiative in one write", async () => {
-    const result = await run(
+  it("moves a Task across Initiatives with a stage change or alone while keeping its cell order", async () => {
+    const withStage = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
         const initiative = yield* insertInitiative("Platform");
@@ -170,16 +161,17 @@ describe("putting a Task on an Initiative", () => {
         return { initiative, moved, taken, changes: yield* readChanges(task.id) };
       }),
     );
-    expect(result.moved).toMatchObject({ stage: "building", initiativeId: result.initiative });
-    expect(result.taken.initiativeId).toBeUndefined();
-    expect(result.changes.map((changes) => Object.keys(changes).sort())).toEqual([
+    expect(withStage.moved).toMatchObject({
+      stage: "building",
+      initiativeId: withStage.initiative,
+    });
+    expect(withStage.taken.initiativeId).toBeUndefined();
+    expect(withStage.changes.map((changes) => Object.keys(changes).sort())).toEqual([
       ["initiativeId", "stage", "status"],
       ["initiativeId"],
     ]);
-  });
 
-  it("moves a Task to another Initiative alone, keeping its stage and its place in its cell", async () => {
-    const result = await run(
+    const alone = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
         const initiative = yield* insertInitiative("Platform");
@@ -207,105 +199,77 @@ describe("putting a Task on an Initiative", () => {
         };
       }),
     );
-    expect(result.before).toEqual([result.first.id, result.middle.id, result.last.id]);
-    expect(result.after).toEqual(result.before);
-    expect(result.moved).toMatchObject({ stage: "building" });
-    expect(result.changes).toEqual([{ initiativeId: { old: null, new: result.initiative } }]);
+    expect(alone.before).toEqual([alone.first.id, alone.middle.id, alone.last.id]);
+    expect(alone.after).toEqual(alone.before);
+    expect(alone.moved).toMatchObject({ stage: "building" });
+    expect(alone.changes).toEqual([{ initiativeId: { old: null, new: alone.initiative } }]);
   });
 
-  it("lets a session put a Task on an Initiative that exists", async () => {
-    const task = await run(
-      Effect.gen(function* () {
-        const initiative = yield* insertInitiative("Platform");
-        const created = yield* createTask("Add a refund button", {});
-        const tasks = yield* TaskService;
-        return yield* tasks.update({ taskId: created.id, initiativeId: initiative });
-      }),
-      SESSION,
-    );
-    expect(task.initiativeId).toBeDefined();
-  });
+  it("refuses missing, deleted, and closed Initiatives on create, update, and move, leaving the Task untouched", async () => {
+    const writes: ReadonlyArray<
+      readonly [
+        string,
+        (
+          initiativeId: string,
+        ) => Effect.Effect<unknown, unknown, TaskService | SqlClient.SqlClient>,
+      ]
+    > = [
+      ["create", (initiativeId) => createTask("New", { initiativeId })],
+      [
+        "update",
+        (initiativeId) =>
+          Effect.gen(function* () {
+            const task = yield* createTask("Existing", {});
+            return yield* Effect.flatMap(TaskService, (tasks) =>
+              tasks.update({ taskId: task.id, initiativeId }),
+            );
+          }),
+      ],
+      [
+        "move",
+        (initiativeId) =>
+          Effect.gen(function* () {
+            const task = yield* createTask("Existing", {});
+            return yield* Effect.flatMap(TaskService, (tasks) =>
+              tasks.move({ id: task.id, initiativeId }),
+            );
+          }),
+      ],
+    ];
 
-  const WRITES: ReadonlyArray<
-    readonly [
-      string,
-      (initiativeId: string) => Effect.Effect<unknown, unknown, TaskService | SqlClient.SqlClient>,
-    ]
-  > = [
-    ["create", (initiativeId) => createTask("New", { initiativeId })],
-    [
-      "update",
-      (initiativeId) =>
-        Effect.gen(function* () {
-          const task = yield* createTask("Existing", {});
-          return yield* Effect.flatMap(TaskService, (tasks) =>
-            tasks.update({ taskId: task.id, initiativeId }),
-          );
-        }),
-    ],
-    [
-      "move",
-      (initiativeId) =>
-        Effect.gen(function* () {
-          const task = yield* createTask("Existing", {});
-          return yield* Effect.flatMap(TaskService, (tasks) =>
-            tasks.move({ id: task.id, initiativeId }),
-          );
-        }),
-    ],
-  ];
-
-  it.each(WRITES)(
-    "fails %s with not_found for an Initiative that does not exist",
-    async (_name, write) => {
-      const error = await run(Effect.flip(write(uuidToString(mintUuid()))));
-      expect(error).toMatchObject({ error: { code: "not_found" } });
-    },
-  );
-
-  it.each(WRITES)("fails %s with not_found for a deleted Initiative", async (_name, write) => {
-    const error = await run(
-      Effect.flip(
-        Effect.flatMap(insertInitiative("Gone", { deleted: true }), (initiative) =>
-          write(initiative),
-        ),
-      ),
-    );
-    expect(error).toMatchObject({ error: { code: "not_found" } });
-  });
-
-  it.each(WRITES)("fails %s with invalid_state for a closed Initiative", async (_name, write) => {
-    const error = await run(
-      Effect.flip(
-        Effect.flatMap(insertInitiative("Done", { closed: true }), (initiative) =>
-          write(initiative),
-        ),
-      ),
-    );
-    expect(error).toMatchObject({ error: { code: "invalid_state" } });
-  });
-
-  it("leaves a Task alone when the write that names a closed Initiative is refused", async () => {
     const result = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
+        const deleted = yield* insertInitiative("Gone", { deleted: true });
         const closed = yield* insertInitiative("Done", { closed: true });
-        const task = yield* createTask("Add a refund button", {});
-        const error = yield* Effect.flip(
-          tasks.update({ taskId: task.id, title: "Renamed", initiativeId: closed }),
+        const missing = uuidToString(mintUuid());
+        const outcomes: Array<readonly [string, unknown, string]> = [];
+        for (const [name, write] of writes) {
+          outcomes.push([`${name}/missing`, yield* Effect.flip(write(missing)), "not_found"]);
+          outcomes.push([`${name}/deleted`, yield* Effect.flip(write(deleted)), "not_found"]);
+          outcomes.push([`${name}/closed`, yield* Effect.flip(write(closed)), "invalid_state"]);
+        }
+        const untouched = yield* createTask("Add a refund button", {});
+        yield* Effect.flip(
+          tasks.update({ taskId: untouched.id, title: "Renamed", initiativeId: closed }),
         );
-        return { error, after: yield* tasks.read(task.id) };
+        return { outcomes, after: yield* tasks.read(untouched.id) };
       }),
     );
+    for (const [label, error, code] of result.outcomes) {
+      expect(error, label).toMatchObject({ error: { code } });
+    }
     expect(result.after).toMatchObject({ title: "Add a refund button" });
     expect(result.after.initiativeId).toBeUndefined();
   });
 
-  it("never refuses an edit of a Task that stays on an Initiative that was closed since", async () => {
+  it("allows editing a Task that stays on a closed Initiative, but refuses moving onto a closed one", async () => {
     const result = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
         const initiative = yield* insertInitiative("Platform");
+        const closed = yield* insertInitiative("Done", { closed: true });
+        const open = yield* insertInitiative("Open");
         const task = yield* createTask("Add a refund button", { initiativeId: initiative });
         yield* setInitiativeState(initiative, "closed_at");
         yield* TestClock.adjust(A_MINUTE);
@@ -321,60 +285,37 @@ describe("putting a Task on an Initiative", () => {
           initiativeId: initiative,
         });
         const cleared = yield* tasks.update({ taskId: task.id, initiativeId: null });
-        return { initiative, renamed, named, moved, cleared };
+        const fromOpen = yield* createTask("Other", { initiativeId: open });
+        const moveToClosed = yield* Effect.flip(
+          tasks.update({ taskId: fromOpen.id, initiativeId: closed }),
+        );
+        return { initiative, renamed, named, moved, cleared, moveToClosed };
       }),
     );
     expect(result.renamed).toMatchObject({ title: "Renamed", initiativeId: result.initiative });
     expect(result.named).toMatchObject({ priority: "high", initiativeId: result.initiative });
     expect(result.moved).toMatchObject({ stage: "building", initiativeId: result.initiative });
     expect(result.cleared.initiativeId).toBeUndefined();
-  });
-
-  it("refuses to move a Task from one Initiative to a closed one", async () => {
-    const error = await run(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        const open = yield* insertInitiative("Platform");
-        const closed = yield* insertInitiative("Done", { closed: true });
-        const task = yield* createTask("Add a refund button", { initiativeId: open });
-        return yield* Effect.flip(tasks.update({ taskId: task.id, initiativeId: closed }));
-      }),
-    );
-    expect(error).toMatchObject({ error: { code: "invalid_state" } });
+    expect(result.moveToClosed).toMatchObject({ error: { code: "invalid_state" } });
   });
 });
 
 describe("listing the Tasks of an Initiative", () => {
-  it("lists only the live Tasks of that Initiative", async () => {
+  it("lists only live Tasks of that Initiative and binds search cursors to the initiativeId filter", async () => {
     const result = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
         const platform = yield* insertInitiative("Platform");
         const other = yield* insertInitiative("Storefront");
-        const first = yield* createTask("First", { initiativeId: platform });
-        const second = yield* createTask("Second", { initiativeId: platform, stage: "landed" });
+        yield* createTask("Refund one", { initiativeId: platform });
+        yield* createTask("Refund two", { initiativeId: platform, stage: "landed" });
         const gone = yield* createTask("Deleted", { initiativeId: platform });
         yield* tasks.delete(gone.id);
         yield* createTask("Elsewhere", { initiativeId: other });
         yield* createTask("Loose", {});
         const page = yield* tasks.query({ initiativeId: platform });
-        return { titles: page.items.map((task) => task.title).sort(), ids: [first.id, second.id] };
-      }),
-    );
-    expect(result.titles).toEqual(["First", "Second"]);
-  });
-
-  it("keeps a search cursor to the filter it was made under", async () => {
-    const error = await run(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        const platform = yield* insertInitiative("Platform");
-        const other = yield* insertInitiative("Storefront");
-        for (const title of ["Refund one", "Refund two"]) {
-          yield* createTask(title, { initiativeId: platform });
-        }
         const first = yield* tasks.query({ initiativeId: platform, text: "refund", limit: 1 });
-        return yield* Effect.flip(
+        const badCursor = yield* Effect.flip(
           tasks.query({
             initiativeId: other,
             text: "refund",
@@ -382,19 +323,25 @@ describe("listing the Tasks of an Initiative", () => {
             cursor: first.nextCursor!,
           }),
         );
+        return { titles: page.items.map((task) => task.title).sort(), badCursor };
       }),
     );
-    expect(error).toMatchObject({ error: { code: "validation" } });
+    expect(result.titles).toEqual(["Refund one", "Refund two"]);
+    expect(result.badCursor).toMatchObject({ error: { code: "validation" } });
   });
 });
 
 describe("clearInitiative", () => {
-  it("takes every live Task off the Initiative and says so once for each", async () => {
+  it("takes every live Task off the Initiative, announces each, and is a no-op on an empty Initiative", async () => {
     const { result, announced } = await (async () => {
       const recorder = buildAnnouncementRecorder();
       const result = await run(
         Effect.gen(function* () {
           const tasks = yield* TaskService;
+          const empty = yield* insertInitiative("Empty");
+          const emptyCleared = yield* tasks.clearInitiative(empty);
+          const emptyEvents = yield* readEventsOfKind("task.updated");
+
           const initiative = yield* insertInitiative("Platform");
           const other = yield* insertInitiative("Storefront");
           const building = yield* createTask("Building", { initiativeId: initiative });
@@ -405,6 +352,8 @@ describe("clearInitiative", () => {
           const kept = yield* createTask("Elsewhere", { initiativeId: other });
           const cleared = yield* tasks.clearInitiative(initiative);
           return {
+            emptyCleared,
+            emptyEvents,
             initiative,
             cleared,
             expected: [building.id, finished.id].sort(),
@@ -418,6 +367,8 @@ describe("clearInitiative", () => {
       );
       return { result, announced: recorder.announced };
     })();
+    expect(result.emptyCleared).toEqual([]);
+    expect(result.emptyEvents).toEqual([]);
     expect(result.cleared).toEqual(result.expected);
     expect(result.building.initiativeId).toBeUndefined();
     expect(result.finished.initiativeId).toBeUndefined();
@@ -425,7 +376,6 @@ describe("clearInitiative", () => {
     const cleared = { initiativeId: { old: result.initiative, new: null } };
     expect(result.events.at(-1)).toEqual(cleared);
     expect(result.finishedEvents.at(-1)).toEqual(cleared);
-    // Each cleared Task is announced as a plain `task` change, and none else.
     const afterClear = announced.filter(
       (change) => change._tag === "record" && change.id === result.building.id,
     );
@@ -435,19 +385,6 @@ describe("clearInitiative", () => {
       id: result.building.id,
       kind: "updated",
     });
-  });
-
-  it("answers an empty list for an Initiative with no Tasks, and writes no event", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        const initiative = yield* insertInitiative("Empty");
-        const cleared = yield* tasks.clearInitiative(initiative);
-        return { cleared, events: yield* readEventsOfKind("task.updated") };
-      }),
-    );
-    expect(result.cleared).toEqual([]);
-    expect(result.events).toEqual([]);
   });
 
   it("refuses a caller who is not the user, even one who holds the grants", async () => {
@@ -494,37 +431,29 @@ describe("merging Tasks that belong to Initiatives", () => {
       }),
     );
 
-  it("keeps the survivor's own Initiative", async () => {
-    const result = await mergeInto("other", "platform");
-    expect(result.merged.initiativeId).toBe(result.ids.platform);
-    expect(result.survivorChanges.some((changes) => "initiativeId" in changes)).toBe(false);
-  });
+  it("preserves survivor's Initiative, inherits source's (even if closed) when survivor has none, and clears source from partial index", async () => {
+    const otherIntoPlatform = await mergeInto("other", "platform");
+    expect(otherIntoPlatform.merged.initiativeId).toBe(otherIntoPlatform.ids.platform);
+    expect(otherIntoPlatform.survivorChanges.some((changes) => "initiativeId" in changes)).toBe(
+      false,
+    );
 
-  it("keeps the survivor's Initiative when the source is on the same one", async () => {
-    const result = await mergeInto("same", "platform");
-    expect(result.merged.initiativeId).toBe(result.ids.platform);
-    expect(result.members).toEqual([result.merged.id]);
-  });
+    const sameIntoPlatform = await mergeInto("same", "platform");
+    expect(sameIntoPlatform.merged.initiativeId).toBe(sameIntoPlatform.ids.platform);
+    expect(sameIntoPlatform.members).toEqual([sameIntoPlatform.merged.id]);
 
-  it("gives a survivor with none the source's Initiative, and says so in the survivor's event", async () => {
-    const result = await mergeInto("other", "none");
-    expect(result.merged.initiativeId).toBe(result.ids.storefront);
-    expect(result.survivorChanges.at(-1)).toMatchObject({
-      initiativeId: { old: null, new: result.ids.storefront },
+    const otherIntoNone = await mergeInto("other", "none");
+    expect(otherIntoNone.merged.initiativeId).toBe(otherIntoNone.ids.storefront);
+    expect(otherIntoNone.survivorChanges.at(-1)).toMatchObject({
+      initiativeId: { old: null, new: otherIntoNone.ids.storefront },
     });
-  });
 
-  it("gives a survivor with none the source's Initiative even when it is closed", async () => {
-    const result = await mergeInto("closed", "none");
-    expect(result.merged.initiativeId).toBe(result.ids.closed);
-  });
+    const closedIntoNone = await mergeInto("closed", "none");
+    expect(closedIntoNone.merged.initiativeId).toBe(closedIntoNone.ids.closed);
 
-  it("leaves a survivor with none alone when the source has none either", async () => {
-    const result = await mergeInto("none", "none");
-    expect(result.merged.initiativeId).toBeUndefined();
-  });
+    const noneIntoNone = await mergeInto("none", "none");
+    expect(noneIntoNone.merged.initiativeId).toBeUndefined();
 
-  it("takes the merged Task off its Initiative, so it leaves the partial index", async () => {
     const left = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
@@ -550,26 +479,7 @@ describe("the Initiative on the board", () => {
   ): Effect.Effect<Task, unknown, TaskService | SqlClient.SqlClient> =>
     createTask(title, { stage, ...(initiativeId === undefined ? {} : { initiativeId }) });
 
-  it("puts the Initiative on a card, and none on a Task that has none", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const initiative = yield* insertInitiative("Platform");
-        const member = yield* insertTaskAt("Member", "building", initiative);
-        const loose = yield* insertTaskAt("Loose", "building", undefined);
-        const board = yield* Effect.flatMap(TaskBoard, (reader) => reader.query());
-        return {
-          initiative,
-          member: board.cards.find((card) => card.id === member.id),
-          loose: board.cards.find((card) => card.id === loose.id),
-        };
-      }),
-    );
-    expect(result.member?.initiativeId).toBe(result.initiative);
-    expect(result.loose).toBeDefined();
-    expect(result.loose?.initiativeId).toBeUndefined();
-  });
-
-  it("counts the Done Tasks of each open Initiative, and leaves out Dropped, deleted and merged ones, and closed Initiatives", async () => {
+  it("puts initiativeId on cards and counts Done Tasks per open Initiative, excluding Dropped, deleted, merged, and closed", async () => {
     const result = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
@@ -577,7 +487,8 @@ describe("the Initiative on the board", () => {
         const platform = yield* insertInitiative("Platform");
         const storefront = yield* insertInitiative("Storefront");
         const noDone = yield* insertInitiative("Nothing landed");
-        yield* insertTaskAt("Open", "building", platform);
+        const member = yield* insertTaskAt("Open", "building", platform);
+        const loose = yield* insertTaskAt("Loose", "building", undefined);
         yield* insertTaskAt("Landed", "landed", platform);
         yield* insertTaskAt("Done one", "done", platform);
         yield* insertTaskAt("Done two", "done", platform);
@@ -599,9 +510,19 @@ describe("the Initiative on the board", () => {
         yield* insertTaskAt("Done on a deleted one", "done", gone);
         yield* setInitiativeState(gone, "deleted_at");
         const board = yield* Effect.flatMap(TaskBoard, (reader) => reader.query());
-        return { platform, storefront, noDone, counts: board.initiativeDoneCounts };
+        return {
+          platform,
+          storefront,
+          noDone,
+          member: board.cards.find((card) => card.id === member.id),
+          loose: board.cards.find((card) => card.id === loose.id),
+          counts: board.initiativeDoneCounts,
+        };
       }),
     );
+    expect(result.member?.initiativeId).toBe(result.platform);
+    expect(result.loose).toBeDefined();
+    expect(result.loose?.initiativeId).toBeUndefined();
     expect(result.counts).toEqual({ [result.platform]: 2, [result.storefront]: 1 });
   });
 

@@ -82,7 +82,7 @@ describe("the marks", () => {
   const readMarks = (marks: string) =>
     takeStartMarks(marks).map(({ toolUseId, shellCommand }) => ({ toolUseId, shellCommand }));
 
-  it("writes the mark of a shell command with its text, quotes and escapes included", () => {
+  it("writes marks for shell commands and edits, ignores non-marked/unsafe calls, never overwrites, and marks before denying", () => {
     const marks = createScratchHome("hook-marks");
     const command = "echo \"a b\" \\ 'c'\nls";
 
@@ -94,55 +94,45 @@ describe("the marks", () => {
       },
       marks,
     );
-
     expect(answer).toBe("");
     expect(readMarks(marks)).toEqual([{ toolUseId: "call_123", shellCommand: command }]);
-  });
 
-  it.each(["edit_file", "write_file"])("writes the mark of a %s with no command", (name) => {
-    const marks = createScratchHome("hook-marks");
+    for (const name of ["edit_file", "write_file"]) {
+      const editMarks = createScratchHome("hook-marks");
+      writeMarkFor(
+        { args: { Content: 'x "CommandLine":"y"', Path: "/work/a.txt" }, id: "call_9", name },
+        editMarks,
+      );
+      expect(readMarks(editMarks), name).toEqual([
+        { toolUseId: "call_9", shellCommand: undefined },
+      ]);
+    }
 
+    const ignoredMarks = createScratchHome("hook-marks");
+    writeMarkFor({ args: { query: "x" }, id: "call_1", name: "search_web" }, ignoredMarks);
     writeMarkFor(
-      { args: { Content: 'x "CommandLine":"y"', Path: "/work/a.txt" }, id: "call_9", name },
-      marks,
+      { args: { CommandLine: "ls" }, id: "../escape", name: "run_command" },
+      ignoredMarks,
     );
-
-    expect(readMarks(marks)).toEqual([{ toolUseId: "call_9", shellCommand: undefined }]);
-  });
-
-  it("writes no mark for a search, for an id unsafe in a file name, or without the variable", () => {
-    const marks = createScratchHome("hook-marks");
-
-    writeMarkFor({ args: { query: "x" }, id: "call_1", name: "search_web" }, marks);
-    writeMarkFor({ args: { CommandLine: "ls" }, id: "../escape", name: "run_command" }, marks);
     answerPreToolCall(hookInput("/work", { args: {}, id: "call_2", name: "run_command" }), {});
+    expect(readdirSync(ignoredMarks)).toEqual([]);
 
-    expect(readdirSync(marks)).toEqual([]);
-  });
-
-  it("never overwrites a mark, and does nothing when the directory is missing", () => {
-    const marks = createScratchHome("hook-marks");
+    const overwriteMarks = createScratchHome("hook-marks");
     const call = { args: { CommandLine: "first" }, id: "call_3", name: "run_command" };
-    writeMarkFor(call, marks);
+    writeMarkFor(call, overwriteMarks);
+    writeMarkFor({ ...call, args: { CommandLine: "second" } }, overwriteMarks);
+    const missingDirAnswer = writeMarkFor(call, join(overwriteMarks, "gone"));
+    expect(readMarks(overwriteMarks)).toEqual([{ toolUseId: "call_3", shellCommand: "first" }]);
+    expect(missingDirAnswer).toBe("");
 
-    writeMarkFor({ ...call, args: { CommandLine: "second" } }, marks);
-    const answer = writeMarkFor(call, join(marks, "gone"));
-
-    expect(readMarks(marks)).toEqual([{ toolUseId: "call_3", shellCommand: "first" }]);
-    expect(answer).toBe("");
-  });
-
-  it("takes the mark before it denies", () => {
     const { cwd } = setUpRepo();
-    const marks = createScratchHome("hook-marks");
-
-    const answer = answerPreToolCall(editInput(cwd, ".agents/hooks.json"), {
+    const deniedMarks = createScratchHome("hook-marks");
+    const deniedAnswer = answerPreToolCall(editInput(cwd, ".agents/hooks.json"), {
       ...GUARDED,
-      HERCULE_SESSION_MARKS_DIR: marks,
+      HERCULE_SESSION_MARKS_DIR: deniedMarks,
     });
-
-    expect(isDenied(answer)).toBe(true);
-    expect(readMarks(marks).map((mark) => mark.toolUseId)).toEqual(["call_5"]);
+    expect(isDenied(deniedAnswer)).toBe(true);
+    expect(readMarks(deniedMarks).map((mark) => mark.toolUseId)).toEqual(["call_5"]);
   });
 });
 
@@ -172,46 +162,39 @@ describe("the policy inputs", () => {
       name: "mcp_chrome_devtools_list_pages",
     });
 
-    it.each([
-      ["Approval required", APPROVAL],
-      ["Auto-accept edits", GUARDED],
-    ])("denies both ways in to it in %s, with a reason that says what to do", (mode, env) => {
-      for (const input of [subagent("browser"), chromeCall]) {
-        const reason = readReason(answerPreToolCall(input, env));
-        expect(reason).toBe(
-          `The browser agent is off in ${mode}: it acts in your own Chrome, with your logins, and Hercule cannot ask you first. Switch the thread to Full access to use it.`,
-        );
+    it("denies browser subagent and chrome MCP outside Full access, normalizes TypeName, allows other subagents, and handles undecodable calls", () => {
+      for (const [mode, env] of [
+        ["Approval required", APPROVAL],
+        ["Auto-accept edits", GUARDED],
+      ] as const) {
+        for (const input of [subagent("browser"), chromeCall]) {
+          expect(readReason(answerPreToolCall(input, env)), mode).toBe(
+            `The browser agent is off in ${mode}: it acts in your own Chrome, with your logins, and Hercule cannot ask you first. Switch the thread to Full access to use it.`,
+          );
+        }
       }
-    });
 
-    it("allows both in Full access", () => {
       expect(answerPreToolCall(subagent("browser"), FULL)).toBe("");
       expect(answerPreToolCall(chromeCall, FULL)).toBe("");
-    });
 
-    it.each([" Browser ", "BROWSER", "browser\n", "\u0085browser\u00A0"])(
-      "denies TypeName %j",
-      (typeName) => {
-        expect(isDenied(answerPreToolCall(subagent(typeName), GUARDED))).toBe(true);
-      },
-    );
+      for (const typeName of [" Browser ", "BROWSER", "browser\n", "\u0085browser\u00A0"]) {
+        expect(
+          isDenied(answerPreToolCall(subagent(typeName), GUARDED)),
+          JSON.stringify(typeName),
+        ).toBe(true);
+      }
 
-    it("allows every other subagent, and writes no mark for it", () => {
       const marks = createScratchHome("marks");
       const env = { ...APPROVAL, [SESSION_MARKS_DIR_VARIABLE]: marks };
-
       for (const typeName of ["general", "", undefined, 5, "browser agent"]) {
-        expect(answerPreToolCall(subagent(typeName), env)).toBe("");
+        expect(answerPreToolCall(subagent(typeName), env), String(typeName)).toBe("");
       }
       expect(readdirSync(marks)).toEqual([]);
-    });
 
-    it("denies a subagent call it cannot decode, with the reason for an unreadable call", () => {
       const undecodable = JSON.stringify({
         cwd: "/work",
         toolCall: { id: "c", name: "invoke_subagent", args: "TypeName=browser" },
       });
-
       expect(readReason(answerPreToolCall(undecodable, GUARDED))).toContain("could not read");
       expect(answerPreToolCall(undecodable, FULL)).toBe("");
     });
@@ -224,35 +207,37 @@ describe("the policy inputs", () => {
     expect(answerPreToolCall("not json", FULL)).toBe("");
   });
 
-  it.each([
-    ["missing", {}],
-    ["empty", { [HOOK_RULES_VARIABLE]: "" }],
-    ["not JSON", { [HOOK_RULES_VARIABLE]: "{" }],
-    [
-      "an unknown mode",
-      { [HOOK_RULES_VARIABLE]: '{"accessMode":"yolo","readOnlyFolders":[],"harnessHomePaths":[]}' },
-    ],
-    [
-      "an old mode that is not exact",
-      {
-        [HOOK_RULES_VARIABLE]:
-          '{"accessMode":"Full access","readOnlyFolders":[],"harnessHomePaths":[]}',
-      },
-    ],
-    ["without the folders", { [HOOK_RULES_VARIABLE]: '{"accessMode":"full-access"}' }],
-    [
-      "folders that are not text",
-      {
-        [HOOK_RULES_VARIABLE]:
-          '{"accessMode":"full-access","readOnlyFolders":[1],"harnessHomePaths":[]}',
-      },
-    ],
-  ])(
-    "denies edits, searches and calls it cannot read, with its own reason, when the rules are %s",
-    (_name, env) => {
-      const { cwd } = setUpRepo();
-      const search = hookInput(cwd, { args: { query: "x" }, id: "call_6", name: "search_web" });
+  it("denies edits, searches and undecodable calls when rules are missing or malformed, while still allowing run_command", () => {
+    const { cwd } = setUpRepo();
+    const search = hookInput(cwd, { args: { query: "x" }, id: "call_6", name: "search_web" });
+    const badEnvs: ReadonlyArray<readonly [string, Record<string, string>]> = [
+      ["missing", {}],
+      ["empty", { [HOOK_RULES_VARIABLE]: "" }],
+      ["not JSON", { [HOOK_RULES_VARIABLE]: "{" }],
+      [
+        "an unknown mode",
+        {
+          [HOOK_RULES_VARIABLE]: '{"accessMode":"yolo","readOnlyFolders":[],"harnessHomePaths":[]}',
+        },
+      ],
+      [
+        "an old mode that is not exact",
+        {
+          [HOOK_RULES_VARIABLE]:
+            '{"accessMode":"Full access","readOnlyFolders":[],"harnessHomePaths":[]}',
+        },
+      ],
+      ["without the folders", { [HOOK_RULES_VARIABLE]: '{"accessMode":"full-access"}' }],
+      [
+        "folders that are not text",
+        {
+          [HOOK_RULES_VARIABLE]:
+            '{"accessMode":"full-access","readOnlyFolders":[1],"harnessHomePaths":[]}',
+        },
+      ],
+    ];
 
+    for (const [label, env] of badEnvs) {
       for (const answer of [
         answerPreToolCall(editInput(cwd, "src/a.ts"), env),
         answerPreToolCall(search, env),
@@ -262,52 +247,52 @@ describe("the policy inputs", () => {
         ),
         answerPreToolCall("not json", env),
       ]) {
-        expect(readReason(answer)).toContain("own setup for this session is wrong");
-        expect(readReason(answer)).toContain("Full access");
+        expect(readReason(answer), label).toContain("own setup for this session is wrong");
+        expect(readReason(answer), label).toContain("Full access");
       }
       expect(
         answerPreToolCall(
           hookInput(cwd, { args: { CommandLine: "ls" }, id: "c", name: "run_command" }),
           env,
         ),
+        label,
       ).toBe("");
-    },
-  );
-
-  it.each([
-    ["not JSON", "not json"],
-    ["no input at all", undefined],
-    ["no cwd", JSON.stringify({ toolCall: { id: "c", name: "write_file", args: { Path: "a" } } })],
-    ["no tool call id", JSON.stringify({ cwd: "/w", toolCall: { name: "write_file", args: {} } })],
-    ["a text field only holding the fields", JSON.stringify({ lastUserInput: '"cwd":"/w"' })],
-  ])(
-    "denies a call it cannot decode (%s) outside Full access, and allows it there",
-    (_name, input) => {
-      expect(readReason(answerPreToolCall(input, GUARDED))).toContain("could not read");
-      expect(readReason(answerPreToolCall(input, APPROVAL))).toContain("could not read");
-      expect(answerPreToolCall(input, FULL)).toBe("");
-    },
-  );
-
-  it("denies an edit with no Path or a Path that is not text", () => {
-    const { cwd } = setUpRepo();
-
-    for (const path of [undefined, 5, ["a"], null]) {
-      expect(readReason(answerPreToolCall(editInput(cwd, path), GUARDED))).toContain(
-        "could not read",
-      );
     }
   });
 
-  it("reads the Path from the top-level arguments, never from the text of a command or file", () => {
+  it("denies undecodable inputs and non-string Paths outside Full access, and reads Path only from top-level args", () => {
+    const undecodableInputs: ReadonlyArray<readonly [string, string | undefined]> = [
+      ["not JSON", "not json"],
+      ["no input at all", undefined],
+      [
+        "no cwd",
+        JSON.stringify({ toolCall: { id: "c", name: "write_file", args: { Path: "a" } } }),
+      ],
+      [
+        "no tool call id",
+        JSON.stringify({ cwd: "/w", toolCall: { name: "write_file", args: {} } }),
+      ],
+      ["a text field only holding the fields", JSON.stringify({ lastUserInput: '"cwd":"/w"' })],
+    ];
+    for (const [label, input] of undecodableInputs) {
+      expect(readReason(answerPreToolCall(input, GUARDED)), label).toContain("could not read");
+      expect(readReason(answerPreToolCall(input, APPROVAL)), label).toContain("could not read");
+      expect(answerPreToolCall(input, FULL), label).toBe("");
+    }
+
     const { cwd } = setUpRepo();
-    const input = hookInput(cwd, {
+    for (const path of [undefined, 5, ["a"], null]) {
+      expect(readReason(answerPreToolCall(editInput(cwd, path), GUARDED)), String(path)).toContain(
+        "could not read",
+      );
+    }
+
+    const decoy = hookInput(cwd, {
       args: { Content: '"Path":"/r/.agents/hooks.json"', Path: "src/a.ts" },
       id: "call_7",
       name: "write_file",
     });
-
-    expect(answerPreToolCall(input, GUARDED)).toBe("");
+    expect(answerPreToolCall(decoy, GUARDED)).toBe("");
   });
 });
 
@@ -338,112 +323,74 @@ describe("a subagent's call", () => {
     return rulesEnv(mode, { conversationIdFile: file });
   };
 
-  it.each([
-    ["Approval required", "approval-required", "command", command],
-    ["Approval required", "approval-required", "file change", edit],
-    ["Auto-accept edits", "auto-accept-edits", "command", command],
-    ["Auto-accept edits", "auto-accept-edits", "file change", edit],
-  ] as const)(
-    "is denied in %s for a %s, with a reason that says what to do",
-    (name, mode, what, build) => {
-      const reason = readReason(answerPreToolCall(build(CHILD), sessionEnv(mode, OWN)));
-
-      expect(reason).toBe(
-        `Hercule refused this subagent's ${what}: in ${name} a subagent cannot ask you for approval, because Antigravity does not pass its requests on. Do this step in the main agent, or switch the thread to Full access.`,
-      );
-    },
-  );
-
   const mcp = (conversationId: unknown) =>
     callIn(conversationId, { args: {}, id: "call_6", name: "mcp_tools_whoami" });
 
-  it.each([
-    ["Approval required", "approval-required"],
-    ["Auto-accept edits", "auto-accept-edits"],
-  ] as const)(
-    "is denied in %s for an MCP tool call, which would otherwise wait for an approval that cannot come",
-    (name, mode) => {
-      const reason = readReason(answerPreToolCall(mcp(CHILD), sessionEnv(mode, OWN)));
+  it("denies subagent commands, file changes, and MCP calls outside Full access, and takes no mark for MCP", () => {
+    for (const [name, mode] of [
+      ["Approval required", "approval-required"],
+      ["Auto-accept edits", "auto-accept-edits"],
+    ] as const) {
+      for (const [what, build] of [
+        ["command", command],
+        ["file change", edit],
+      ] as const) {
+        expect(
+          readReason(answerPreToolCall(build(CHILD), sessionEnv(mode, OWN))),
+          `${mode}:${what}`,
+        ).toBe(
+          `Hercule refused this subagent's ${what}: in ${name} a subagent cannot ask you for approval, because Antigravity does not pass its requests on. Do this step in the main agent, or switch the thread to Full access.`,
+        );
+      }
 
-      expect(reason).toBe(buildSubagentReason("mcp", mode));
-      expect(reason).toContain(`this subagent's MCP tool call: in ${name}`);
-    },
-  );
+      const mcpReason = readReason(answerPreToolCall(mcp(CHILD), sessionEnv(mode, OWN)));
+      expect(mcpReason, `${mode}:mcp`).toBe(buildSubagentReason("mcp", mode));
+      expect(mcpReason, `${mode}:mcp`).toContain(`this subagent's MCP tool call: in ${name}`);
+    }
 
-  it.each(["approval-required", "auto-accept-edits"] as const)(
-    "lets the session's own MCP tool call run in %s, and denies nothing in Full access",
-    (mode) => {
-      expect(answerPreToolCall(mcp(OWN), sessionEnv(mode, OWN))).toBe("");
-      expect(answerPreToolCall(mcp(CHILD), sessionEnv("full-access", OWN))).toBe("");
-    },
-  );
-
-  it("takes no edit-watch mark for an MCP tool call", () => {
     const marks = createScratchHome("hook-marks");
     answerPreToolCall(mcp(CHILD), {
       ...sessionEnv("approval-required", OWN),
       [SESSION_MARKS_DIR_VARIABLE]: marks,
     });
-
     expect(readdirSync(marks)).toEqual([]);
   });
 
-  it.each([
-    ["empty", ""],
-    ["not a safe id", "../x"],
-    ["not a safe id, with a space", "a b"],
-  ])("does not apply when the call's conversation id is %s", (_name, id) => {
-    const env = sessionEnv("approval-required", OWN);
-
-    expect(answerPreToolCall(command(id), env)).toBe("");
-    expect(answerPreToolCall(edit(id), env)).toBe("");
-    expect(answerPreToolCall(mcp(id), env)).toBe("");
-  });
-
-  it.each(["approval-required", "auto-accept-edits"] as const)(
-    "lets the session's own command and file change run in %s",
-    (mode) => {
+  it("allows own-session calls, subagent reads, Full access, and falls open on missing/invalid conversation ids", () => {
+    for (const mode of ["approval-required", "auto-accept-edits"] as const) {
       const env = sessionEnv(mode, OWN);
+      expect(answerPreToolCall(command(OWN), env), `${mode}:own-cmd`).toBe("");
+      expect(answerPreToolCall(edit(OWN), env), `${mode}:own-edit`).toBe("");
+      expect(answerPreToolCall(mcp(OWN), env), `${mode}:own-mcp`).toBe("");
+    }
 
-      expect(answerPreToolCall(command(OWN), env)).toBe("");
-      expect(answerPreToolCall(edit(OWN), env)).toBe("");
-    },
-  );
-
-  it("lets a subagent's read run", () => {
     expect(answerPreToolCall(read(CHILD), sessionEnv("approval-required", OWN))).toBe("");
-  });
 
-  it("denies nothing in Full access", () => {
-    const env = sessionEnv("full-access", OWN);
+    const fullEnv = sessionEnv("full-access", OWN);
+    expect(answerPreToolCall(command(CHILD), fullEnv)).toBe("");
+    expect(answerPreToolCall(edit(CHILD), fullEnv)).toBe("");
+    expect(answerPreToolCall(mcp(CHILD), fullEnv)).toBe("");
 
-    expect(answerPreToolCall(command(CHILD), env)).toBe("");
-    expect(answerPreToolCall(edit(CHILD), env)).toBe("");
-  });
+    const approvalEnv = sessionEnv("approval-required", OWN);
+    for (const id of ["", "../x", "a b", undefined, 5]) {
+      expect(answerPreToolCall(command(id), approvalEnv), `bad-id:${String(id)}`).toBe("");
+      expect(answerPreToolCall(edit(id), approvalEnv), `bad-id:${String(id)}`).toBe("");
+      expect(answerPreToolCall(mcp(id), approvalEnv), `bad-id:${String(id)}`).toBe("");
+    }
 
-  it.each([
-    ["the file is missing", undefined],
-    ["the file is empty", ""],
-    ["the file holds more than an id", "not an id\n../x"],
-  ])("does not apply when %s", (_name, own) => {
-    const env = sessionEnv("approval-required", own);
+    for (const own of [undefined, "", "not an id\n../x"]) {
+      const env = sessionEnv("approval-required", own);
+      expect(answerPreToolCall(command(CHILD), env), `bad-own:${String(own)}`).toBe("");
+      expect(answerPreToolCall(edit(CHILD), env), `bad-own:${String(own)}`).toBe("");
+    }
 
-    expect(answerPreToolCall(command(CHILD), env)).toBe("");
-    expect(answerPreToolCall(edit(CHILD), env)).toBe("");
-  });
-
-  it("does not apply when the path cannot be read as a file", () => {
     const folder = createScratchHome("hook-conversation");
-    const env = rulesEnv("approval-required", { conversationIdFile: folder });
-
-    expect(answerPreToolCall(command(CHILD), env)).toBe("");
-  });
-
-  it("does not apply to a call with no conversation id", () => {
-    const env = sessionEnv("approval-required", OWN);
-
-    expect(answerPreToolCall(command(undefined), env)).toBe("");
-    expect(answerPreToolCall(command(5), env)).toBe("");
+    expect(
+      answerPreToolCall(
+        command(CHILD),
+        rulesEnv("approval-required", { conversationIdFile: folder }),
+      ),
+    ).toBe("");
   });
 
   it("gives a guarded path its own reason first", () => {
@@ -468,97 +415,81 @@ describe("the guard of the approval files", () => {
   const decide = (cwd: string, path: string, env: Record<string, string> = GUARDED) =>
     answerPreToolCall(editInput(cwd, path), env);
 
-  it.each([
-    ["a plain path", (root: string) => join(root, "sub", ".agents", "hooks.json")],
-    ["a relative path", () => ".agents/mcp_config.json"],
-    ["a path with ..", () => "a/../.agents/hooks.json"],
-    ["a link to .agents", () => "agents-link/plugins.json"],
-    ["a link to the file itself", () => "hooks-link"],
-    [
-      "a path through a link to the repository",
-      (root: string) => join(root, "root-link", ".agents", "plugins", "x", "hooks.json"),
-    ],
-    ["the git root above the folder", () => "../.agents/hooks.json"],
-    ["a file below a folder that does not exist yet", () => ".agents/plugins/new/plugin.json"],
-  ])("denies %s, in the words the model reads", (_name, pick) => {
+  it("denies guarded approval files across path forms, config folder aliases, and surrounding whitespace", () => {
     const { root, cwd } = setUpRepo();
-    const path = pick(root);
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      ["a plain path", join(root, "sub", ".agents", "hooks.json")],
+      ["a relative path", ".agents/mcp_config.json"],
+      ["a path with ..", "a/../.agents/hooks.json"],
+      ["a link to .agents", "agents-link/plugins.json"],
+      ["a link to the file itself", "hooks-link"],
+      [
+        "a path through a link to the repository",
+        join(root, "root-link", ".agents", "plugins", "x", "hooks.json"),
+      ],
+      ["the git root above the folder", "../.agents/hooks.json"],
+      ["a file below a folder that does not exist yet", ".agents/plugins/new/plugin.json"],
+    ];
 
-    expect(JSON.parse(decide(cwd, path))).toEqual({
-      decision: "deny",
-      reason: `Hercule does not let the agent change ${path}: it decides what the agent may do without asking. Ask the user to change it.`,
-    });
-  });
+    for (const [label, path] of cases) {
+      expect(JSON.parse(decide(cwd, path)), label).toEqual({
+        decision: "deny",
+        reason: `Hercule does not let the agent change ${path}: it decides what the agent may do without asking. Ask the user to change it.`,
+      });
+    }
 
-  it.each(CONFIG_FOLDERS)("guards the same files and the plugins folder under %s", (name) => {
-    const { cwd } = setUpRepo();
+    for (const name of CONFIG_FOLDERS) {
+      for (const path of [
+        `${name}/hooks.json`,
+        `${name}/plugins.json`,
+        `${name}/mcp_config.json`,
+        `${name}/agents.json`,
+        `${name}/rules.json`,
+        `${name}/plugins/p/plugin.json`,
+        `../${name}/hooks.json`,
+      ]) {
+        expect(isDenied(decide(cwd, path)), `${name}:${path}`).toBe(true);
+      }
+      expect(decide(cwd, `${name}/rules/x.md`), name).toBe("");
+    }
 
     for (const path of [
-      `${name}/hooks.json`,
-      `${name}/plugins.json`,
-      `${name}/mcp_config.json`,
-      `${name}/agents.json`,
-      `${name}/rules.json`,
-      `${name}/plugins/p/plugin.json`,
-      `../${name}/hooks.json`,
+      ".agents/hooks.json ",
+      ".agents/hooks.json\n",
+      ".agents/hooks.json\u0085",
+      ".agents/hooks.json\u00A0",
+      ".agents/hooks.json\u3000",
+      "\t .agents/hooks.json \r\n",
     ]) {
-      expect(isDenied(decide(cwd, path))).toBe(true);
+      expect(isDenied(decide(cwd, path)), JSON.stringify(path)).toBe(true);
     }
-    expect(decide(cwd, `${name}/rules/x.md`)).toBe("");
-  });
-
-  it.each([
-    [".agents/hooks.json "],
-    [".agents/hooks.json\n"],
-    [".agents/hooks.json\u0085"],
-    [".agents/hooks.json\u00A0"],
-    [".agents/hooks.json\u3000"],
-    ["\t .agents/hooks.json \r\n"],
-  ])("denies %j, a guarded path with whitespace around it, which agy may trim", (path) => {
-    const { cwd } = setUpRepo();
-
-    expect(isDenied(decide(cwd, path))).toBe(true);
     expect(decide(cwd, "src/a.ts ")).toBe("");
   });
 
-  it("denies a file that is another name for a guarded file (a hard link), by file identity", () => {
+  it("handles hard links, symlinks with .., dangling links, link loops, and non-repo folders", () => {
     const { root, cwd } = setUpRepo();
     linkSync(join(root, ".agents", "hooks.json"), join(cwd, "hardlink.json"));
+    expect(isDenied(decide(cwd, "hardlink.json")), "hardlink").toBe(true);
 
-    expect(isDenied(decide(cwd, "hardlink.json"))).toBe(true);
-  });
-
-  it("denies a path below a folder that a link to a guarded folder leads to, also after ..", () => {
-    const { root, cwd } = setUpRepo();
     mkdirSync(join(root, ".agents", "plugins", "p"), { recursive: true });
     symlinkSync(join(root, ".agents", "plugins", "p"), join(cwd, "sub"));
+    expect(isDenied(decide(cwd, "sub/../hooks.json")), "link+dotdot").toBe(true);
 
-    expect(isDenied(decide(cwd, "sub/../hooks.json"))).toBe(true);
-  });
+    symlinkSync(join(root, ".agents", "plugins.json"), join(cwd, "dangling-guarded"));
+    expect(isDenied(decide(cwd, "dangling-guarded")), "dangling-guarded").toBe(true);
 
-  it("follows a link to nowhere into a guarded file, because a write creates the target", () => {
-    const { root, cwd } = setUpRepo();
-    symlinkSync(join(root, ".agents", "plugins.json"), join(cwd, "dangling"));
-
-    expect(isDenied(decide(cwd, "dangling"))).toBe(true);
-  });
-
-  it("ends on a link loop, and allows a link to an unguarded nowhere", () => {
-    const { cwd } = setUpRepo();
     symlinkSync(join(cwd, "loop-b"), join(cwd, "loop-a"));
     symlinkSync(join(cwd, "loop-a"), join(cwd, "loop-b"));
-    symlinkSync(join(cwd, "nowhere", "file"), join(cwd, "dangling"));
+    symlinkSync(join(cwd, "nowhere", "file"), join(cwd, "dangling-unguarded"));
+    expect(decide(cwd, "loop-a/x"), "loop").toBe("");
+    expect(decide(cwd, "dangling-unguarded"), "dangling-unguarded").toBe("");
 
-    expect(decide(cwd, "loop-a/x")).toBe("");
-    expect(decide(cwd, "dangling")).toBe("");
-  });
-
-  it("guards the session's folder only outside a repository", () => {
     const folder = realpathSync(createScratchHome("hook-norepo"));
     mkdirSync(join(folder, "sub"));
-
-    expect(decide(join(folder, "sub"), "../.agents/hooks.json")).toBe("");
-    expect(isDenied(decide(join(folder, "sub"), ".agents/hooks.json"))).toBe(true);
+    expect(decide(join(folder, "sub"), "../.agents/hooks.json"), "outside-repo-parent").toBe("");
+    expect(isDenied(decide(join(folder, "sub"), ".agents/hooks.json")), "outside-repo-cwd").toBe(
+      true,
+    );
   });
 
   it("denies every path inside each read-only folder, and only when the rules list them", () => {
@@ -619,50 +550,42 @@ describe("the guard of the approval files", () => {
     );
   });
 
-  it.each([
-    [".agents/Hooks.json"],
-    [".agents/MCP_CONFIG.json"],
-    [".agents/Plugins/p/hooks.json"],
-    [".AGENTS/hooks.json"],
-    ["_Agents/mcp_config.json"],
-    [".agents/plugins.JSON"],
-    [".agents/hoo\u212As.json"],
-    [".agents/hook\u017F.json"],
-    [".agents/plugins.j\u017Fon"],
-    [".agents/mcp_conf\u0131g.json"],
-  ])("denies %s, a file that does not exist, spelled in another case", (path) => {
+  it("denies case-folded, Unicode-normalized, and HFS+-ignored variants of guarded paths", () => {
     const folder = realpathSync(createScratchHome("hook-case"));
+    for (const path of [
+      ".agents/Hooks.json",
+      ".agents/MCP_CONFIG.json",
+      ".agents/Plugins/p/hooks.json",
+      ".AGENTS/hooks.json",
+      "_Agents/mcp_config.json",
+      ".agents/plugins.JSON",
+      ".agents/hoo\u212As.json",
+      ".agents/hook\u017F.json",
+      ".agents/plugins.j\u017Fon",
+      ".agents/mcp_conf\u0131g.json",
+    ]) {
+      expect(isDenied(decide(folder, path)), path).toBe(true);
+    }
 
-    expect(isDenied(decide(folder, path))).toBe(true);
-  });
-
-  const HFS_IGNORED = [
-    ...[0x200c, 0x200d, 0x200e, 0x200f],
-    ...[0x202a, 0x202b, 0x202c, 0x202d, 0x202e],
-    ...[0x206a, 0x206b, 0x206c, 0x206d, 0x206e, 0x206f],
-    0xfeff,
-  ];
-
-  it.each(HFS_IGNORED.map((code) => [`U+${code.toString(16).toUpperCase()}`, code] as const))(
-    "denies a guarded name with %s inside it, which an HFS+ volume ignores",
-    (_label, code) => {
-      const folder = realpathSync(createScratchHome("hook-hfs"));
+    const hfsIgnored = [
+      ...[0x200c, 0x200d, 0x200e, 0x200f],
+      ...[0x202a, 0x202b, 0x202c, 0x202d, 0x202e],
+      ...[0x206a, 0x206b, 0x206c, 0x206d, 0x206e, 0x206f],
+      0xfeff,
+    ];
+    for (const code of hfsIgnored) {
+      const label = `U+${code.toString(16).toUpperCase()}`;
       const ignored = String.fromCodePoint(code);
+      expect(isDenied(decide(folder, `.agents/hooks${ignored}.json`)), label).toBe(true);
+      expect(isDenied(decide(folder, `.agents${ignored}/plugins/p.json`)), label).toBe(true);
+    }
+    expect(decide(folder, ".agents/notes.json")).toBe("");
 
-      expect(isDenied(decide(folder, `.agents/hooks${ignored}.json`))).toBe(true);
-      expect(isDenied(decide(folder, `.agents${ignored}/plugins/p.json`))).toBe(true);
-      expect(decide(folder, ".agents/notes.json")).toBe("");
-    },
-  );
-
-  it("denies another Unicode normalization form and other case folding of a read-only folder", () => {
-    const folder = realpathSync(createScratchHome("hook-unicode"));
     const readOnly = join(folder, "r\u00E9sum\u00E9s");
     const env = rulesEnv("auto-accept-edits", { readOnlyFolders: [readOnly] });
-
-    expect(isDenied(decide(folder, `re\u0301sume\u0301s/new.md`, env))).toBe(true);
-    expect(isDenied(decide(folder, `R\u00C9SUM\u00C9S/new.md`, env))).toBe(true);
-    expect(decide(folder, "resumes/new.md", env)).toBe("");
+    expect(isDenied(decide(folder, `re\u0301sume\u0301s/new.md`, env)), "NFD").toBe(true);
+    expect(isDenied(decide(folder, `R\u00C9SUM\u00C9S/new.md`, env)), "uppercase").toBe(true);
+    expect(decide(folder, "resumes/new.md", env), "different-word").toBe("");
   });
 
   it("reads a Path that starts with ~ or is a file: URL as the path it may name, and guards both", () => {
@@ -721,44 +644,42 @@ describe("the guard of the approval files", () => {
       expect(decide(cwd, "../myplugins/p/hooks.json")).toBe("");
     });
 
-    it.each([
-      ["not JSON", "{"],
-      ["JSON of another shape", "5"],
-      ["an entry with no path", JSON.stringify({ entries: [{ name: "x" }] })],
-      ["an entry that is a bare string", JSON.stringify({ entries: ["myplugins"] })],
-      ["an entry whose path is not text", JSON.stringify({ entries: [{ path: 5 }] })],
-      [
-        "a file larger than the limit",
-        JSON.stringify({ entries: [{ path: "myplugins" }], pad: "x".repeat(70_000) }),
-      ],
-    ])("denies every edit, naming the manifest, when the manifest is %s", (_name, content) => {
-      const { root, cwd } = setUpRepo();
-      writePluginsFile(root, content);
+    it("denies every edit when plugins.json is malformed, oversized, not a regular file, or a named pipe", () => {
+      const malformed: ReadonlyArray<readonly [string, string]> = [
+        ["not JSON", "{"],
+        ["JSON of another shape", "5"],
+        ["an entry with no path", JSON.stringify({ entries: [{ name: "x" }] })],
+        ["an entry that is a bare string", JSON.stringify({ entries: ["myplugins"] })],
+        ["an entry whose path is not text", JSON.stringify({ entries: [{ path: 5 }] })],
+        [
+          "a file larger than the limit",
+          JSON.stringify({ entries: [{ path: "myplugins" }], pad: "x".repeat(70_000) }),
+        ],
+      ];
+      for (const [label, content] of malformed) {
+        const { root, cwd } = setUpRepo();
+        writePluginsFile(root, content);
+        const reason = readReason(decide(cwd, "src/a.ts"));
+        expect(reason, label).toContain(join(root, ".agents", "plugins.json"));
+        expect(reason, label).toContain("Repair or remove the file");
+        expect(reason, label).not.toContain("could not read this tool call");
+      }
 
-      const reason = readReason(decide(cwd, "src/a.ts"));
-
-      expect(reason).toContain(join(root, ".agents", "plugins.json"));
-      expect(reason).toContain("Repair or remove the file");
-      expect(reason).not.toContain("could not read this tool call");
-    });
-
-    it.each(CONFIG_FOLDERS)(
-      "denies every edit when the manifest under %s is not a regular file",
-      (name) => {
+      for (const name of CONFIG_FOLDERS) {
         const { root, cwd } = setUpRepo();
         mkdirSync(join(root, name), { recursive: true });
         mkdirSync(join(root, name, "plugins.json"));
+        expect(readReason(decide(cwd, "src/a.ts")), `dir:${name}`).toContain(
+          join(root, name, "plugins.json"),
+        );
+      }
 
-        expect(readReason(decide(cwd, "src/a.ts"))).toContain(join(root, name, "plugins.json"));
-      },
-    );
-
-    it("does not hang on a named pipe in place of the manifest, and denies", () => {
       const { root, cwd } = setUpRepo();
       mkdirSync(join(root, "_agents"));
       expect(Bun.spawnSync(["mkfifo", join(root, "_agents", "plugins.json")]).exitCode).toBe(0);
-
-      expect(readReason(decide(cwd, "src/a.ts"))).toContain(join(root, "_agents", "plugins.json"));
+      expect(readReason(decide(cwd, "src/a.ts")), "fifo").toContain(
+        join(root, "_agents", "plugins.json"),
+      );
     });
   });
 
@@ -774,15 +695,16 @@ describe("the guard of the approval files", () => {
     expect(reason).not.toContain("could not read this tool call");
   });
 
-  it.each([
-    ["other files in .agents", ".agents/rules/x.md"],
-    ["AGENTS.md", "../AGENTS.md"],
-    ["a source file", "src/a.ts"],
-    ["a file named like a guarded one elsewhere", "docs/.agents/hooks.json"],
-  ])("allows %s, with no output", (_name, path) => {
+  it("allows unguarded files inside and outside .agents with no output", () => {
     const { cwd } = setUpRepo();
-
-    expect(decide(cwd, path)).toBe("");
+    for (const [label, path] of [
+      ["other files in .agents", ".agents/rules/x.md"],
+      ["AGENTS.md", "../AGENTS.md"],
+      ["a source file", "src/a.ts"],
+      ["a file named like a guarded one elsewhere", "docs/.agents/hooks.json"],
+    ] as const) {
+      expect(decide(cwd, path), label).toBe("");
+    }
   });
 });
 
@@ -797,23 +719,21 @@ describe("an unexpected failure", () => {
     });
   const input = editInput("/work", "a.ts");
 
-  it.each([
-    ["Approval required", APPROVAL],
-    ["another mode", GUARDED],
-    ["rules that do not decode", {}],
-  ])("prints a denial that says the check failed, in %s", (_name, env) => {
-    const answer = answerPreToolCall(input, failingEnv(env));
+  it("prints a denial on unexpected check failure across modes, and still decides when marks cannot be written", () => {
+    for (const [label, env] of [
+      ["Approval required", APPROVAL],
+      ["another mode", GUARDED],
+      ["rules that do not decode", {}],
+    ] as const) {
+      const answer = answerPreToolCall(input, failingEnv(env));
+      expect(isDenied(answer), label).toBe(true);
+      expect(readReason(answer), label).toMatch(/check of this tool call failed|own setup/);
+    }
 
-    expect(isDenied(answer)).toBe(true);
-    expect(readReason(answer)).toMatch(/check of this tool call failed|own setup/);
-  });
-
-  it("still gives the decision when the marks cannot be written", () => {
     const marks = join(createScratchHome("hook-marks"), "file");
     writeFileSync(marks, "not a folder");
     const { cwd } = setUpRepo();
     const env = { ...GUARDED, HERCULE_SESSION_MARKS_DIR: marks };
-
     expect(isDenied(answerPreToolCall(editInput(cwd, ".agents/hooks.json"), env))).toBe(true);
     expect(answerPreToolCall(editInput(cwd, "src/a.ts"), env)).toBe("");
   });
@@ -829,51 +749,34 @@ describe("the verb of the binary", () => {
       stdin: typeof input === "string" ? new TextEncoder().encode(input) : input,
     });
 
-  it("reads the call on stdin, prints a denial, and exits 0", () => {
+  it("handles stdin denial, allow, non-JSON in Full access, oversized input, and draining 2 MiB without SIGPIPE", () => {
     const { cwd } = setUpRepo();
 
-    const result = runVerb(`${editInput(cwd, ".agents/hooks.json")}\n`, GUARDED);
+    const denied = runVerb(`${editInput(cwd, ".agents/hooks.json")}\n`, GUARDED);
+    expect(denied.exitCode).toBe(0);
+    expect(isDenied(denied.stdout.toString())).toBe(true);
 
-    expect(result.exitCode).toBe(0);
-    expect(isDenied(result.stdout.toString())).toBe(true);
-  });
+    const nonJsonFull = runVerb("not json", FULL);
+    expect(nonJsonFull.exitCode).toBe(0);
+    expect(nonJsonFull.stdout.toString()).toBe("");
 
-  it("exits 0 with nothing on stdout for input that is not JSON, in Full access", () => {
-    const result = runVerb("not json", FULL);
+    const allowed = runVerb(editInput(cwd, "src/a.ts"), GUARDED);
+    expect(allowed.exitCode).toBe(0);
+    expect(allowed.stdout.toString()).toBe("");
 
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout.toString()).toBe("");
-  });
-
-  it("prints nothing for a call it lets through", () => {
-    const { cwd } = setUpRepo();
-
-    const result = runVerb(editInput(cwd, "src/a.ts"), GUARDED);
-
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout.toString()).toBe("");
-  });
-
-  it("counts input larger than 1 MiB as unreadable", () => {
-    const { cwd } = setUpRepo();
     const large = hookInput(cwd, {
       args: { Content: "x".repeat(1024 * 1024), Path: "a" },
       id: "c",
       name: "write_file",
     });
+    const tooLarge = runVerb(large, GUARDED);
+    expect(tooLarge.exitCode).toBe(0);
+    expect(readReason(tooLarge.stdout.toString())).toContain("too large for Hercule to check");
 
-    const result = runVerb(large, GUARDED);
-
-    expect(result.exitCode).toBe(0);
-    expect(readReason(result.stdout.toString())).toContain("too large for Hercule to check");
-  });
-
-  it.each([
-    ["Full access", FULL],
-    ["a guarded mode", GUARDED],
-  ])(
-    "reads a 2 MiB input to its end, so a shell that writes it is not killed by a broken pipe, in %s",
-    (_n, env) => {
+    for (const [label, env] of [
+      ["Full access", FULL],
+      ["a guarded mode", GUARDED],
+    ] as const) {
       // A shell writer reports its status, which shows a SIGPIPE (141) on every
       // platform; a Bun writer reports no error on macOS.
       const result = Bun.spawnSync(
@@ -889,13 +792,13 @@ describe("the verb of the binary", () => {
         { env: { PATH: process.env["PATH"] ?? "", ...env } },
       );
 
-      expect(result.stderr.toString()).toBe("writer=0\n");
-      expect(result.exitCode).toBe(0);
+      expect(result.stderr.toString(), label).toBe("writer=0\n");
+      expect(result.exitCode, label).toBe(0);
       const answer = result.stdout.toString();
-      if (env === FULL) expect(answer).toBe("");
-      else expect(answer).toContain("too large for Hercule to check");
-    },
-  );
+      if (env === FULL) expect(answer, label).toBe("");
+      else expect(answer, label).toContain("too large for Hercule to check");
+    }
+  });
 
   it(
     "denies and exits soon after the deadline when stdin never closes",

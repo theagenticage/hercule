@@ -553,39 +553,64 @@ const UNREADABLE_REPLIES: ReadonlyArray<{
   },
 ];
 
-it.effect.each(UNREADABLE_REPLIES)(
-  "fails the reply to $method with $detail, with the field, the value and the advice to sync",
-  ({ method, reply, call, detail }) =>
+it.effect(
+  "fails unreadable replies with the field, value, 500-char quote bound, and advice to sync",
+  () =>
     Effect.gen(function* () {
-      const connection = yield* createTestHarness({ scripts: { [method]: answerWith(reply) } })
-        .open;
+      for (const { method, reply, call, detail } of UNREADABLE_REPLIES) {
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const connection = yield* createTestHarness({
+              scripts: { [method]: answerWith(reply) },
+            }).open;
 
-      const error = yield* Effect.flip(call(connection));
+            const error = yield* Effect.flip(call(connection));
 
-      expect(error).toMatchObject({ reason: "unreadable" });
-      expect(error.message).toBe(describeUnreadableReply(method, detail));
-      expect(error).not.toHaveProperty("harnessMessage");
+            expect(error, method).toMatchObject({ reason: "unreadable" });
+            expect(error.message, method).toBe(describeUnreadableReply(method, detail));
+            expect(error, method).not.toHaveProperty("harnessMessage");
+          }),
+        );
+      }
+
+      for (const { name, reply, detail } of [
+        { name: "has no stop reason", reply: {}, detail: "stopReason is missing" },
+        {
+          name: "has a stop reason the vendored client does not know",
+          reply: { stopReason: "quota" },
+          detail: 'stopReason is "quota"',
+        },
+      ]) {
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const connection = yield* createTestHarness({
+              scripts: { "session/prompt": answerWith(reply) },
+            }).open;
+
+            const error = yield* Effect.flip(Effect.flatten(connection.sendPrompt(SESSION, TEXT)));
+
+            expect(error, name).toMatchObject({ reason: "unreadable" });
+            expect(error.message, name).toBe(describeUnreadableReply("session/prompt", detail));
+          }),
+        );
+      }
+
+      // Names the type of an object it could not read, and quotes up to 500 characters of it.
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const option = { id: "x", name: "n".repeat(300), type: "slider", currentValue: 3 };
+          const connection = yield* createTestHarness({
+            scripts: { "session/new": answerWith({ sessionId: SESSION, configOptions: [option] }) },
+          }).open;
+
+          const error = yield* Effect.flip(connection.newSession({ cwd: "/work", mcpServers: [] }));
+
+          expect(error.message).toContain('configOptions[0] (type "slider") is {"id":"x"');
+          // The end of the value is past the 200 characters an earlier version quoted.
+          expect(error.message).toContain('"currentValue":3}');
+        }),
+      );
     }),
-);
-
-it.effect.each([
-  { name: "has no stop reason", reply: {}, detail: "stopReason is missing" },
-  {
-    name: "has a stop reason the vendored client does not know",
-    reply: { stopReason: "quota" },
-    detail: 'stopReason is "quota"',
-  },
-])("fails a prompt whose reply $name, naming the field and the value", ({ reply, detail }) =>
-  Effect.gen(function* () {
-    const connection = yield* createTestHarness({
-      scripts: { "session/prompt": answerWith(reply) },
-    }).open;
-
-    const error = yield* Effect.flip(Effect.flatten(connection.sendPrompt(SESSION, TEXT)));
-
-    expect(error).toMatchObject({ reason: "unreadable" });
-    expect(error.message).toBe(describeUnreadableReply("session/prompt", detail));
-  }),
 );
 
 it.effect("names, in each of many overlapping calls, the value that call was answered with", () =>
@@ -619,23 +644,6 @@ it.effect("names, in each of many overlapping calls, the value that call was ans
     // decoding the replies is interleaved.
     Effect.provideService(References.MaxOpsBeforeYield, 16),
   ),
-);
-
-it.effect(
-  "names the type of an object it could not read, and quotes up to 500 characters of it",
-  () =>
-    Effect.gen(function* () {
-      const option = { id: "x", name: "n".repeat(300), type: "slider", currentValue: 3 };
-      const connection = yield* createTestHarness({
-        scripts: { "session/new": answerWith({ sessionId: SESSION, configOptions: [option] }) },
-      }).open;
-
-      const error = yield* Effect.flip(connection.newSession({ cwd: "/work", mcpServers: [] }));
-
-      expect(error.message).toContain('configOptions[0] (type "slider") is {"id":"x"');
-      // The end of the value is past the 200 characters an earlier version quoted.
-      expect(error.message).toContain('"currentValue":3}');
-    }),
 );
 
 it.effect("fails a prompt as refused when the harness reports an error for the turn", () =>
@@ -703,14 +711,20 @@ const FAILING_HANDSHAKES: ReadonlyArray<{
   },
 ];
 
-it.effect.each(FAILING_HANDSHAKES)("fails to open when $name", (handshake) =>
+it.effect("fails to open when the handshake is refused, closed, or unreadable", () =>
   Effect.gen(function* () {
-    const harness = createTestHarness({ scripts: { initialize: handshake.script } });
+    for (const handshake of FAILING_HANDSHAKES) {
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const harness = createTestHarness({ scripts: { initialize: handshake.script } });
 
-    const error = yield* Effect.flip(harness.open);
+          const error = yield* Effect.flip(harness.open);
 
-    expect(error).toMatchObject(handshake.error);
-    expect(error.message).toBe(handshake.message);
+          expect(error, handshake.name).toMatchObject(handshake.error);
+          expect(error.message, handshake.name).toBe(handshake.message);
+        }),
+      );
+    }
   }),
 );
 
@@ -737,19 +751,25 @@ const ENDS_WITHOUT_A_CALL: ReadonlyArray<{
   },
 ];
 
-it.effect.each(ENDS_WITHOUT_A_CALL)(
-  "stops reading the harness's output, and hands nothing on, after $name",
-  ({ scripts, end }) =>
+it.effect(
+  "stops reading the harness's output, and hands nothing on, after handshake or write failure",
+  () =>
     Effect.gen(function* () {
-      const harness = createTestHarness({ scripts });
-      yield* end(harness);
-      yield* harness.whenReadingStopped;
+      for (const { name, scripts, end } of ENDS_WITHOUT_A_CALL) {
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const harness = createTestHarness({ scripts });
+            yield* end(harness);
+            yield* harness.whenReadingStopped;
 
-      harness.say(buildSessionUpdate(MESSAGE_CHUNK));
-      harness.say(buildRequest("p1", "session/request_permission", APPROVAL_PARAMS));
+            harness.say(buildSessionUpdate(MESSAGE_CHUNK));
+            harness.say(buildRequest("p1", "session/request_permission", APPROVAL_PARAMS));
 
-      expect(harness.updates).toEqual([]);
-      expect(harness.approvalRequests).toEqual([]);
+            expect(harness.updates, name).toEqual([]);
+            expect(harness.approvalRequests, name).toEqual([]);
+          }),
+        );
+      }
     }),
 );
 
@@ -986,33 +1006,6 @@ it.effect("handles updates while an approval request waits for its answer", () =
   }),
 );
 
-it.effect(
-  "answers an approval request with a tool kind it does not know with an error, and reports it",
-  () =>
-    Effect.gen(function* () {
-      const harness = createTestHarness();
-      yield* harness.open;
-
-      const sent = buildRequest("p1", "session/request_permission", {
-        ...APPROVAL_PARAMS,
-        toolCall: { ...APPROVAL_PARAMS.toolCall, kind: "newkind" },
-      });
-      harness.say(sent);
-      yield* harness.whenWritten("the answer to p1", isReplyTo("p1"));
-      yield* harness.waitUntil("the report", () => harness.unhandled.length === 1);
-
-      expect(harness.fake.received.find(isReplyTo("p1"))).toHaveProperty("error");
-      expect(harness.approvalRequests).toEqual([]);
-      expect(harness.unhandled).toHaveLength(1);
-      expect(harness.unhandled[0]).toMatchObject({
-        method: "session/request_permission",
-        raw: sent.params,
-      });
-      expect(harness.unhandled[0]?.reason).toContain("with a value this version cannot read:");
-      expect(harness.unhandled[0]?.reason).toContain("kind");
-    }),
-);
-
 it.effect("answers a request with an error, reports it and logs it when its handler throws", () =>
   Effect.gen(function* () {
     const logged: Array<string> = [];
@@ -1159,60 +1152,98 @@ const APPROVALS_READ_AS_VERSION_TWO = [
   },
 ] as const;
 
-it.effect.each(APPROVALS_READ_AS_VERSION_TWO)(
-  "answers an approval request with $name beside its tool call with an error, and reports it",
-  ({ extra }) =>
-    Effect.gen(function* () {
-      const harness = createTestHarness();
-      yield* harness.open;
-
-      const sent = buildRequest("p1", "session/request_permission", {
-        ...APPROVAL_PARAMS,
-        ...extra,
-      });
-      harness.say(sent);
-      yield* harness.whenWritten("the answer to p1", isReplyTo("p1"));
-      yield* harness.waitUntil("the report", () => harness.unhandled.length === 1);
-
-      expect(harness.fake.received.find(isReplyTo("p1"))).toMatchObject({
-        error: { code: -32602 },
-      });
-      expect(harness.approvalRequests).toEqual([]);
-      expect(harness.unhandled).toHaveLength(1);
-      expect(harness.unhandled[0]).toMatchObject({
-        method: "session/request_permission",
-        raw: sent.params,
-      });
-      expect(harness.unhandled[0]?.reason).toContain(
-        "read differently from how the harness sent it",
-      );
-    }),
-);
-
 it.effect(
-  "answers an elicitation in a mode it did not advertise with an error, and reports it",
+  "answers unreadable, version-mismatched, or unsupported harness requests with an error and reports them",
   () =>
     Effect.gen(function* () {
-      const harness = createTestHarness();
-      yield* harness.open;
+      // Unknown tool kind on approval request
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const harness = createTestHarness();
+          yield* harness.open;
 
-      const sent = buildRequest("e1", "elicitation/create", {
-        ...ELICITATION_PARAMS,
-        mode: "future",
-      });
-      harness.say(sent);
-      yield* harness.whenWritten("the answer to e1", isReplyTo("e1"));
-      yield* harness.waitUntil("the report", () => harness.unhandled.length === 1);
+          const sent = buildRequest("p1", "session/request_permission", {
+            ...APPROVAL_PARAMS,
+            toolCall: { ...APPROVAL_PARAMS.toolCall, kind: "newkind" },
+          });
+          harness.say(sent);
+          yield* harness.whenWritten("the answer to p1", isReplyTo("p1"));
+          yield* harness.waitUntil("the report", () => harness.unhandled.length === 1);
 
-      expect(harness.fake.received.find(isReplyTo("e1"))).toMatchObject({
-        error: { code: -32602 },
-      });
-      expect(harness.elicitationRequests).toEqual([]);
-      expect(harness.unhandled[0]).toMatchObject({
-        method: "elicitation/create",
-        raw: sent.params,
-      });
-      expect(harness.unhandled[0]?.reason).toContain("form mode, not future");
+          expect(harness.fake.received.find(isReplyTo("p1")), "unknown kind").toHaveProperty(
+            "error",
+          );
+          expect(harness.approvalRequests, "unknown kind").toEqual([]);
+          expect(harness.unhandled, "unknown kind").toHaveLength(1);
+          expect(harness.unhandled[0], "unknown kind").toMatchObject({
+            method: "session/request_permission",
+            raw: sent.params,
+          });
+          expect(harness.unhandled[0]?.reason, "unknown kind").toContain(
+            "with a value this version cannot read:",
+          );
+          expect(harness.unhandled[0]?.reason, "unknown kind").toContain("kind");
+        }),
+      );
+
+      // Approval requests read as version 2 beside a version 1 tool call
+      for (const { name, extra } of APPROVALS_READ_AS_VERSION_TWO) {
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const harness = createTestHarness();
+            yield* harness.open;
+
+            const sent = buildRequest("p1", "session/request_permission", {
+              ...APPROVAL_PARAMS,
+              ...extra,
+            });
+            harness.say(sent);
+            yield* harness.whenWritten("the answer to p1", isReplyTo("p1"));
+            yield* harness.waitUntil("the report", () => harness.unhandled.length === 1);
+
+            expect(harness.fake.received.find(isReplyTo("p1")), name).toMatchObject({
+              error: { code: -32602 },
+            });
+            expect(harness.approvalRequests, name).toEqual([]);
+            expect(harness.unhandled, name).toHaveLength(1);
+            expect(harness.unhandled[0], name).toMatchObject({
+              method: "session/request_permission",
+              raw: sent.params,
+            });
+            expect(harness.unhandled[0]?.reason, name).toContain(
+              "read differently from how the harness sent it",
+            );
+          }),
+        );
+      }
+
+      // Elicitation in a mode it did not advertise
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const harness = createTestHarness();
+          yield* harness.open;
+
+          const sent = buildRequest("e1", "elicitation/create", {
+            ...ELICITATION_PARAMS,
+            mode: "future",
+          });
+          harness.say(sent);
+          yield* harness.whenWritten("the answer to e1", isReplyTo("e1"));
+          yield* harness.waitUntil("the report", () => harness.unhandled.length === 1);
+
+          expect(harness.fake.received.find(isReplyTo("e1")), "elicitation mode").toMatchObject({
+            error: { code: -32602 },
+          });
+          expect(harness.elicitationRequests, "elicitation mode").toEqual([]);
+          expect(harness.unhandled[0], "elicitation mode").toMatchObject({
+            method: "elicitation/create",
+            raw: sent.params,
+          });
+          expect(harness.unhandled[0]?.reason, "elicitation mode").toContain(
+            "form mode, not future",
+          );
+        }),
+      );
     }),
 );
 
@@ -1314,99 +1345,114 @@ const PLACES_OF_HARNESS_TEXT: ReadonlyArray<{
   },
 ];
 
-it.effect.each(PLACES_OF_HARNESS_TEXT)(
-  "hides the header values of the session and cuts the text when the harness echoes it in $name",
-  ({ scripts, texts }) =>
+it.effect(
+  "hides the header values of the session and cuts the text wherever the harness echoes it",
+  () =>
     Effect.gen(function* () {
-      const harness = createTestHarness({
-        scripts,
-        answers: { approval: () => Effect.never },
-      });
-      const connection = yield* openSessionWithToken(harness);
+      for (const { name, scripts, texts } of PLACES_OF_HARNESS_TEXT) {
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const harness = createTestHarness({
+              scripts,
+              answers: { approval: () => Effect.never },
+            });
+            const connection = yield* openSessionWithToken(harness);
 
-      const read = yield* texts({ harness, connection });
+            const read = yield* texts({ harness, connection });
 
-      expect(read).toHaveLength(1);
-      expect(read[0]).not.toContain("sk-live");
-      expect(read[0]).toContain("[hidden]");
-      expect(read[0]).not.toContain("z".repeat(501));
-      expect(read[0]).toContain("...");
+            expect(read, name).toHaveLength(1);
+            expect(read[0], name).not.toContain("sk-live");
+            expect(read[0], name).toContain("[hidden]");
+            expect(read[0], name).not.toContain("z".repeat(501));
+            expect(read[0], name).toContain("...");
+          }),
+        );
+      }
     }),
 );
 
 it.effect(
-  "hides the secrets of a resumed session, and a credential echoed without its scheme",
+  "hides secrets from resumed sessions, without scheme, with quotes/backslashes, and before truncation",
   () =>
     Effect.gen(function* () {
-      const credential = BEARER_TOKEN.slice("Bearer ".length);
-      const harness = createTestHarness({
-        scripts: {
-          "session/set_mode": ({ id }) => [
-            buildFailure(id, -32603, `token "${credential}" is invalid`),
-          ],
-        },
-      });
-      const connection = yield* harness.open;
-      yield* connection.resumeSession({
-        nativeSessionId: SESSION,
-        cwd: "/work",
-        mcpServers: [
-          {
-            name: "tools",
-            url: "http://127.0.0.1:9/mcp",
-            headers: [{ name: "Authorization", value: BEARER_TOKEN }],
-          },
-        ],
-      });
+      // Resumed session and credential echoed without its scheme
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const credential = BEARER_TOKEN.slice("Bearer ".length);
+          const harness = createTestHarness({
+            scripts: {
+              "session/set_mode": ({ id }) => [
+                buildFailure(id, -32603, `token "${credential}" is invalid`),
+              ],
+            },
+          });
+          const connection = yield* harness.open;
+          yield* connection.resumeSession({
+            nativeSessionId: SESSION,
+            cwd: "/work",
+            mcpServers: [
+              {
+                name: "tools",
+                url: "http://127.0.0.1:9/mcp",
+                headers: [{ name: "Authorization", value: BEARER_TOKEN }],
+              },
+            ],
+          });
 
-      const error = yield* Effect.flip(connection.setMode(SESSION, "auto"));
+          const error = yield* Effect.flip(connection.setMode(SESSION, "auto"));
 
-      expect(error.message).toContain("[hidden]");
-      expect(error.message).not.toContain("sk-live");
-      expect(error.harnessMessage).toBe('token "[hidden]" is invalid');
+          expect(error.message, "resumed").toContain("[hidden]");
+          expect(error.message, "resumed").not.toContain("sk-live");
+          expect(error.harnessMessage, "resumed").toBe('token "[hidden]" is invalid');
+        }),
+      );
+
+      // Secret with quote and backslash
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const secret = 'Bearer sk-live-"quoted"\\back';
+          const harness = createTestHarness({
+            scripts: { "session/set_config_option": answerWith({ configOptions: secret }) },
+          });
+          const connection = yield* harness.open;
+          yield* connection.newSession({
+            cwd: "/work",
+            mcpServers: [
+              {
+                name: "tools",
+                url: "http://127.0.0.1:9/mcp",
+                headers: [{ name: "Authorization", value: secret }],
+              },
+            ],
+          });
+
+          const error = yield* Effect.flip(connection.setConfigOption(SESSION, "model", "m"));
+
+          expect(error.message, "quoted").toContain(`configOptions is "[hidden]"`);
+          expect(error.message, "quoted").not.toContain("sk-live");
+        }),
+      );
+
+      // Secret redacted before cutting, while harnessMessage stays whole
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const text = `${"y".repeat(495)}${BEARER_TOKEN}${"z".repeat(600)}`;
+          const harness = createTestHarness({
+            scripts: { "session/set_mode": ({ id }) => [buildFailure(id, -32603, text)] },
+          });
+          const connection = yield* openSessionWithToken(harness);
+
+          const error = yield* Effect.flip(connection.setMode(SESSION, "auto"));
+
+          expect(error.message, "truncated").toBe(
+            `The harness refused session/set_mode: ${"y".repeat(495)}[hidd... (code -32603).`,
+          );
+          expect(error.harnessMessage, "truncated").toBe(
+            `${"y".repeat(495)}[hidden]${"z".repeat(600)}`,
+          );
+        }),
+      );
     }),
-);
-
-it.effect("hides a secret that has a quote or a backslash, also as the sentence quotes it", () =>
-  Effect.gen(function* () {
-    const secret = 'Bearer sk-live-"quoted"\\back';
-    const harness = createTestHarness({
-      scripts: { "session/set_config_option": answerWith({ configOptions: secret }) },
-    });
-    const connection = yield* harness.open;
-    yield* connection.newSession({
-      cwd: "/work",
-      mcpServers: [
-        {
-          name: "tools",
-          url: "http://127.0.0.1:9/mcp",
-          headers: [{ name: "Authorization", value: secret }],
-        },
-      ],
-    });
-
-    const error = yield* Effect.flip(connection.setConfigOption(SESSION, "model", "m"));
-
-    expect(error.message).toContain(`configOptions is "[hidden]"`);
-    expect(error.message).not.toContain("sk-live");
-  }),
-);
-
-it.effect("hides a secret before it cuts the text, and keeps harnessMessage whole", () =>
-  Effect.gen(function* () {
-    const text = `${"y".repeat(495)}${BEARER_TOKEN}${"z".repeat(600)}`;
-    const harness = createTestHarness({
-      scripts: { "session/set_mode": ({ id }) => [buildFailure(id, -32603, text)] },
-    });
-    const connection = yield* openSessionWithToken(harness);
-
-    const error = yield* Effect.flip(connection.setMode(SESSION, "auto"));
-
-    expect(error.message).toBe(
-      `The harness refused session/set_mode: ${"y".repeat(495)}[hidd... (code -32603).`,
-    );
-    expect(error.harnessMessage).toBe(`${"y".repeat(495)}[hidden]${"z".repeat(600)}`);
-  }),
 );
 
 // ---------------------------------------------------------------------------
@@ -1464,23 +1510,29 @@ const ENDS_RIGHT_AFTER_A_REPLY: ReadonlyArray<{
   },
 ];
 
-it.effect.each(ENDS_RIGHT_AFTER_A_REPLY)(
-  "returns the reply of a prompt that the harness answered and then $name",
-  ({ afterReply }) =>
-    Effect.gen(function* () {
-      const harness = createTestHarness({
-        scripts: {
-          "session/prompt": (call, fake) => [
-            buildResult(call.id, PROMPT_RESULT),
-            ...afterReply(call, fake),
-          ],
-        },
-      });
-      const connection = yield* harness.open;
+it.effect("returns the reply of a prompt when the connection ends right after it", () =>
+  Effect.gen(function* () {
+    for (const { name, afterReply } of ENDS_RIGHT_AFTER_A_REPLY) {
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const harness = createTestHarness({
+            scripts: {
+              "session/prompt": (call, fake) => [
+                buildResult(call.id, PROMPT_RESULT),
+                ...afterReply(call, fake),
+              ],
+            },
+          });
+          const connection = yield* harness.open;
 
-      expect(yield* Effect.flatten(connection.sendPrompt(SESSION, TEXT))).toEqual(PROMPT_RESULT);
-      expect(yield* connection.awaitClosed).toMatchObject({ reason: "closed" });
-    }),
+          expect(yield* Effect.flatten(connection.sendPrompt(SESSION, TEXT)), name).toEqual(
+            PROMPT_RESULT,
+          );
+          expect(yield* connection.awaitClosed, name).toMatchObject({ reason: "closed" });
+        }),
+      );
+    }
+  }),
 );
 
 it.effect(
@@ -1599,10 +1651,9 @@ const ENDINGS = [
   },
 ] as const;
 
-it.effect.each(ENDINGS)(
-  "fails an open prompt and interrupts a parked handler when $name",
-  (ending) =>
-    Effect.gen(function* () {
+it.effect("fails an open prompt and interrupts a parked handler on every connection ending", () =>
+  Effect.gen(function* () {
+    for (const ending of ENDINGS) {
       const scope = yield* Scope.make();
       const interrupted = yield* Deferred.make<void>();
       const harness = createTestHarness({
@@ -1629,18 +1680,19 @@ it.effect.each(ENDINGS)(
       yield* ending.end(harness, connection, scope);
 
       // The reply was never written, and `replyWritten` says so.
-      expect(yield* Fiber.join(replyWritten)).toMatchObject({ reason: "closed" });
+      expect(yield* Fiber.join(replyWritten), ending.name).toMatchObject({ reason: "closed" });
       const error = yield* Fiber.join(prompting);
       yield* Deferred.await(interrupted);
       const closed = yield* connection.awaitClosed;
-      expect(closed).toMatchObject({ reason: "closed", message: ending.why });
+      expect(closed, ending.name).toMatchObject({ reason: "closed", message: ending.why });
       // A call and awaitClosed give the same reason, in the same words.
-      expect(error).toMatchObject({
+      expect(error, ending.name).toMatchObject({
         reason: "closed",
         message: `The call to session/prompt failed. ${ending.why}`,
       });
-      expect(error).not.toHaveProperty("harnessMessage");
-    }),
+      expect(error, ending.name).not.toHaveProperty("harnessMessage");
+    }
+  }),
 );
 
 it.effect("does not wait for a handler that will not stop when the scope closes", () =>

@@ -116,7 +116,7 @@ const buildTurnCompleted = (status: string): Note =>
   buildNote("turn/completed", { threadId: THREAD, turn: buildTurn(status) });
 
 describe("what a whole Codex turn normalizes to", () => {
-  it("reports the turn, the item, its deltas and both completions, in that order", () => {
+  it("normalizes a full turn in order, tags channel and threadId, maps end statuses, and ignores inProgress completion", () => {
     const events = normalizeFromStart([
       TURN_STARTED,
       ITEM_STARTED,
@@ -149,48 +149,26 @@ describe("what a whole Codex turn normalizes to", () => {
       turnId: TURN,
       state: "completed",
     });
-  });
 
-  it("files every event under the app-server channel and includes the native thread id", () => {
-    const events = normalizeFromStart([
-      TURN_STARTED,
-      ITEM_STARTED,
-      buildDeltaNote("item/agentMessage/delta", { delta: "Hel" }),
-      ITEM_COMPLETED,
-      buildTurnCompleted("completed"),
-    ]);
-
-    expect(events).not.toEqual([]);
     for (const event of events) {
-      // Without the thread id, nothing links the event to the native thread.
-      expect(event.harnessRefs?.["threadId"]).toBe(THREAD);
-      // A delta has no copy of its frame: a turn has thousands of deltas, and
-      // the event already holds the delta itself. Every other event names the
-      // channel of the payload it holds.
-      expect(event.raw?.source).toBe(event._tag === "content.delta" ? undefined : SOURCE);
+      expect(event.harnessRefs?.["threadId"], event._tag).toBe(THREAD);
+      expect(event.raw?.source, event._tag).toBe(
+        event._tag === "content.delta" ? undefined : SOURCE,
+      );
     }
-  });
 
-  it("maps each Codex end status to the matching turn state", () => {
     const ends: ReadonlyArray<readonly [string, string]> = [
       ["completed", "completed"],
       ["failed", "failed"],
       ["interrupted", "interrupted"],
     ];
-
     for (const [status, ended] of ends) {
-      const events = normalizeFromStart([TURN_STARTED, buildTurnCompleted(status)]);
-
-      expect(filterByTag(events, "turn.completed")[0]?.state, status).toBe(ended);
+      const endedEvents = normalizeFromStart([TURN_STARTED, buildTurnCompleted(status)]);
+      expect(filterByTag(endedEvents, "turn.completed")[0]?.state, status).toBe(ended);
     }
-  });
 
-  it("emits no turn.completed for a turn that is still running", () => {
-    // The notification may carry `inProgress`. Reporting that as a completion
-    // would mark the turn as ended downstream.
-    const events = normalizeFromStart([TURN_STARTED, buildTurnCompleted("inProgress")]);
-
-    expect(filterByTag(events, "turn.completed")).toEqual([]);
+    const stillRunning = normalizeFromStart([TURN_STARTED, buildTurnCompleted("inProgress")]);
+    expect(filterByTag(stillRunning, "turn.completed"), "inProgress").toEqual([]);
   });
 });
 
@@ -281,42 +259,33 @@ describe("the text of an assistant message", () => {
     ],
   };
 
-  it("reaches the stream as one delta when Codex sends a message with no deltas", () => {
-    // The frames captured from codex 0.163.0 for request_user_input_async.
-    const events = normalizeFromStart([
+  it("emits one delta for unstreamed messages, avoids duplicates on repeat or streamed messages, and skips empty text", () => {
+    const unstreamed = normalizeFromStart([
       TURN_STARTED,
       buildNote("item/started", { item: ASYNC_MESSAGE, threadId: THREAD, turnId: TURN }),
       buildItemCompleted(ASYNC_MESSAGE),
     ]);
-
-    expect(listEventTags(events)).toEqual([
+    expect(listEventTags(unstreamed), "unstreamed order").toEqual([
       "turn.started",
       "item.started",
       "content.delta",
       "item.completed",
     ]);
-    expect(filterByTag(events, "content.delta")[0]).toMatchObject({
+    expect(filterByTag(unstreamed, "content.delta")[0], "unstreamed delta").toMatchObject({
       itemId: ASYNC_MESSAGE.id,
       streamKind: "assistant_text",
       delta: ASYNC_MESSAGE.text,
     });
-  });
 
-  it("is not repeated when the same item completes again", () => {
-    const state = buildTestState();
-
-    const events = normalizeNotes(state, [
+    const repeated = normalizeNotes(buildTestState(), [
       TURN_STARTED,
       buildItemCompleted(ASYNC_MESSAGE),
       buildItemCompleted(ASYNC_MESSAGE),
     ]);
+    expect(filterByTag(repeated, "content.delta"), "repeated completion delta").toHaveLength(1);
+    expect(filterByTag(repeated, "item.completed"), "repeated completion items").toHaveLength(2);
 
-    expect(filterByTag(events, "content.delta")).toHaveLength(1);
-    expect(filterByTag(events, "item.completed")).toHaveLength(2);
-  });
-
-  it("is not repeated for a message that streamed", () => {
-    const events = normalizeFromStart([
+    const streamed = normalizeFromStart([
       TURN_STARTED,
       ITEM_STARTED,
       buildDeltaNote("item/agentMessage/delta", { delta: "Hel" }),
@@ -324,44 +293,37 @@ describe("the text of an assistant message", () => {
       ITEM_COMPLETED,
       ITEM_COMPLETED,
     ]);
+    expect(
+      filterByTag(streamed, "content.delta").map((event) => event.delta),
+      "streamed not repeated",
+    ).toEqual(["Hel", "lo"]);
 
-    expect(filterByTag(events, "content.delta").map((event) => event.delta)).toEqual(["Hel", "lo"]);
-  });
-
-  it("adds nothing for a message with no text", () => {
-    const events = normalizeFromStart([buildItemCompleted({ ...MESSAGE, text: "" })]);
-
-    expect(filterByTag(events, "content.delta")).toEqual([]);
+    const empty = normalizeFromStart([buildItemCompleted({ ...MESSAGE, text: "" })]);
+    expect(filterByTag(empty, "content.delta"), "empty text").toEqual([]);
   });
 });
 
 describe("the kind each Codex item is reported as", () => {
-  it("maps every item type in this release, and reports any other type as unknown", () => {
+  it("maps every item type, preserves raw payload for unknown types, and preserves declined status", () => {
     for (const [item, kind] of ITEMS) {
       const events = normalizeFromStart([buildItemCompleted(item)]);
-
       expect(
         filterByTag(events, "item.completed").map((event) => event.kind),
         item["type"] as string,
       ).toEqual(kind === null ? [] : [kind]);
     }
-  });
 
-  it("keeps the payload of an unknown item type in raw, so nothing is lost", () => {
-    const item = { type: "somethingCodexGrew", id: "i20", note: "kept" };
+    const unknownEvents = normalizeFromStart([
+      buildItemCompleted({ type: "somethingCodexGrew", id: "i20", note: "kept" }),
+    ]);
+    const reported = filterByTag(unknownEvents, "item.completed")[0];
+    expect(reported?.kind, "unknown kind").toBe("unknown");
+    expect(reported?.raw, "unknown raw source").toMatchObject({ source: SOURCE });
+    expect(JSON.stringify(reported?.raw?.payload), "unknown raw payload").toContain(
+      "somethingCodexGrew",
+    );
 
-    const events = normalizeFromStart([buildItemCompleted(item)]);
-
-    const reported = filterByTag(events, "item.completed")[0];
-    expect(reported?.kind).toBe("unknown");
-    expect(reported?.raw).toMatchObject({ source: SOURCE });
-    expect(JSON.stringify(reported?.raw?.payload)).toContain("somethingCodexGrew");
-  });
-
-  it("reports a command and a patch the user declined as declined, not as failed", () => {
-    // A declined item is the user's decision. A surface that showed it as a
-    // failure would make the agent look broken.
-    const command = normalizeFromStart([
+    const declinedCommand = normalizeFromStart([
       buildItemCompleted({
         type: "commandExecution",
         id: "i4",
@@ -371,12 +333,15 @@ describe("the kind each Codex item is reported as", () => {
         commandActions: [],
       }),
     ]);
-    const patch = normalizeFromStart([
+    const declinedPatch = normalizeFromStart([
       buildItemCompleted({ type: "fileChange", id: "i5", changes: [], status: "declined" }),
     ]);
-
-    expect(filterByTag(command, "item.completed")[0]?.status).toBe("declined");
-    expect(filterByTag(patch, "item.completed")[0]?.status).toBe("declined");
+    expect(filterByTag(declinedCommand, "item.completed")[0]?.status, "declined command").toBe(
+      "declined",
+    );
+    expect(filterByTag(declinedPatch, "item.completed")[0]?.status, "declined patch").toBe(
+      "declined",
+    );
   });
 });
 
@@ -397,72 +362,74 @@ const listStreamedDeltas = (
   filterByTag(events, "content.delta").map((event) => [event.streamKind, event.delta] as const);
 
 describe("which reasoning channel a session streams", () => {
-  it("streams the summary when the summary is all Codex sends", () => {
-    const events = normalizeFromStart([
+  it("streams summary or raw reasoning without duplicating, separates parts with blank lines, and maps text/command deltas", () => {
+    const summaryOnly = normalizeFromStart([
       TURN_STARTED,
       buildSummaryDelta("Weighing "),
       buildSummaryDelta("the options"),
     ]);
-
-    expect(listStreamedDeltas(events)).toEqual([
+    expect(listStreamedDeltas(summaryOnly), "summary only").toEqual([
       ["reasoning_text", "Weighing "],
       ["reasoning_text", "the options"],
     ]);
-  });
 
-  it("streams only raw reasoning when raw arrives first", () => {
-    const running = buildTestState();
-    normalizeNotes(running, [TURN_STARTED]);
+    const rawFirst = buildTestState();
+    normalizeNotes(rawFirst, [TURN_STARTED]);
+    expect(
+      listStreamedDeltas(normalizeNotes(rawFirst, [buildRawDelta("Because ")])),
+      "raw first",
+    ).toEqual([["reasoning_text", "Because "]]);
+    expect(
+      listStreamedDeltas(normalizeNotes(rawFirst, [buildSummaryDelta("Weighing the options")])),
+      "summary after raw dropped",
+    ).toEqual([]);
 
-    const first = normalizeNotes(running, [buildRawDelta("Because ")]);
-    const second = normalizeNotes(running, [buildSummaryDelta("Weighing the options")]);
+    const switchToRaw = buildTestState();
+    normalizeNotes(switchToRaw, [TURN_STARTED]);
+    expect(
+      listStreamedDeltas(normalizeNotes(switchToRaw, [buildSummaryDelta("Weighing ")])),
+      "summary open",
+    ).toEqual([["reasoning_text", "Weighing "]]);
+    expect(
+      listStreamedDeltas(normalizeNotes(switchToRaw, [buildRawDelta("Because ")])),
+      "switch to raw",
+    ).toEqual([["reasoning_text", "Because "]]);
+    expect(
+      listStreamedDeltas(
+        normalizeNotes(switchToRaw, [
+          buildSummaryDelta("the options"),
+          buildRawDelta("it is faster"),
+        ]),
+      ),
+      "summary dropped after switch",
+    ).toEqual([["reasoning_text", "it is faster"]]);
 
-    expect(listStreamedDeltas(first)).toEqual([["reasoning_text", "Because "]]);
-    // The summary repeats the same reasoning: emitting both would double the
-    // item's text, and there is no separate stream kind for summaries.
-    expect(listStreamedDeltas(second)).toEqual([]);
-  });
-
-  it("switches to raw when raw follows a summary, and drops the summary after it", () => {
-    const running = buildTestState();
-    normalizeNotes(running, [TURN_STARTED]);
-
-    const opened = normalizeNotes(running, [buildSummaryDelta("Weighing ")]);
-    const switched = normalizeNotes(running, [buildRawDelta("Because ")]);
-    const after = normalizeNotes(running, [
-      buildSummaryDelta("the options"),
-      buildRawDelta("it is faster"),
-    ]);
-
-    expect(listStreamedDeltas(opened)).toEqual([["reasoning_text", "Weighing "]]);
-    expect(listStreamedDeltas(switched)).toEqual([["reasoning_text", "Because "]]);
-    expect(listStreamedDeltas(after)).toEqual([["reasoning_text", "it is faster"]]);
-  });
-
-  it("starts each new part of a channel on a new paragraph, so two parts never run together", () => {
-    const summary = normalizeFromStart([
+    const summaryParts = normalizeFromStart([
       TURN_STARTED,
       buildSummaryDelta("**Reading the tests**\n\nI will "),
       buildSummaryDelta("run the tests."),
       buildSummaryDelta("**Checking config**", 1),
       buildSummaryDelta(" next.", 1),
     ]);
-    const raw = normalizeFromStart([
+    const rawParts = normalizeFromStart([
       TURN_STARTED,
       buildRawDelta("First."),
       buildRawDelta("Second.", 1),
     ]);
-
-    expect(listStreamedDeltas(summary).map(([, delta]) => delta)).toEqual([
+    expect(
+      listStreamedDeltas(summaryParts).map(([, delta]) => delta),
+      "summary parts",
+    ).toEqual([
       "**Reading the tests**\n\nI will ",
       "run the tests.",
       "\n\n**Checking config**",
       " next.",
     ]);
-    expect(listStreamedDeltas(raw).map(([, delta]) => delta)).toEqual(["First.", "\n\nSecond."]);
-  });
+    expect(
+      listStreamedDeltas(rawParts).map(([, delta]) => delta),
+      "raw parts",
+    ).toEqual(["First.", "\n\nSecond."]);
 
-  it("streams an assistant message as assistant text and a command's output as command output", () => {
     const message = normalizeFromStart([
       TURN_STARTED,
       buildDeltaNote("item/agentMessage/delta", { delta: "Hello" }),
@@ -471,9 +438,8 @@ describe("which reasoning channel a session streams", () => {
       TURN_STARTED,
       buildDeltaNote("item/commandExecution/outputDelta", { delta: "hi\n" }),
     ]);
-
-    expect(listStreamedDeltas(message)).toEqual([["assistant_text", "Hello"]]);
-    expect(listStreamedDeltas(output)).toEqual([["command_output", "hi\n"]]);
+    expect(listStreamedDeltas(message), "assistant_text").toEqual([["assistant_text", "Hello"]]);
+    expect(listStreamedDeltas(output), "command_output").toEqual([["command_output", "hi\n"]]);
   });
 });
 
@@ -518,120 +484,109 @@ const buildErrorNote = (
   });
 
 describe("what a session reports about its usage and its errors", () => {
-  it("reports a fresh thread's whole total, which grows with every report", () => {
-    const events = normalizeFromStart([
+  it("tracks cumulative, resumed, forked, repeated, compacted, reset, and cached token usage", () => {
+    const fresh = normalizeFromStart([
       TURN_STARTED,
-      // On a fresh thread the first call is the whole total.
       buildUsageNote(buildTokenBreakdown(1000, 0, 300), buildTokenBreakdown(1000, 0, 300)),
       buildUsageNote(buildTokenBreakdown(1500, 0, 400), buildTokenBreakdown(500, 0, 100)),
     ]);
-
-    // The snapshot is the total since this process started, not the last call.
-    expect(filterByTag(events, "session.usage.updated").map((event) => event.usage)).toEqual([
+    expect(
+      filterByTag(fresh, "session.usage.updated").map((event) => event.usage),
+      "fresh",
+    ).toEqual([
       { inputTokens: 1000, outputTokens: 300, cacheReadTokens: 0, cacheWriteTokens: 0 },
       { inputTokens: 1500, outputTokens: 400, cacheReadTokens: 0, cacheWriteTokens: 0 },
     ]);
-  });
 
-  it("counts a resumed thread from where this process picked it up", () => {
     const history = buildTokenBreakdown(50_000, 0, 5_000);
-    const events = normalizeFromStart([
-      // Codex reports the restored history right after the resume, before any
-      // turn. An earlier process already reported those tokens.
+    const resumed = normalizeFromStart([
       buildUsageNote(history, buildTokenBreakdown(8_000, 0, 1_000)),
       TURN_STARTED,
       buildUsageNote(buildTokenBreakdown(62_000, 0, 6_000), buildTokenBreakdown(12_000, 0, 1_000)),
       buildUsageNote(buildTokenBreakdown(70_000, 0, 7_000), buildTokenBreakdown(8_000, 0, 1_000)),
     ]);
-
-    expect(filterByTag(events, "session.usage.updated").map((event) => event.usage)).toEqual([
+    expect(
+      filterByTag(resumed, "session.usage.updated").map((event) => event.usage),
+      "resumed",
+    ).toEqual([
       { inputTokens: 12_000, outputTokens: 1_000, cacheReadTokens: 0, cacheWriteTokens: 0 },
       { inputTokens: 20_000, outputTokens: 2_000, cacheReadTokens: 0, cacheWriteTokens: 0 },
     ]);
-  });
 
-  it("counts a forked thread from its parent's total, even with no restored report before the turn", () => {
-    const events = normalizeFromStart([
+    const forkedDirect = normalizeFromStart([
       TURN_STARTED,
       buildUsageNote(buildTokenBreakdown(40_000, 0, 4_000), buildTokenBreakdown(3_000, 0, 200)),
     ]);
-
-    expect(filterByTag(events, "session.usage.updated")[0]?.usage).toEqual({
+    expect(
+      filterByTag(forkedDirect, "session.usage.updated")[0]?.usage,
+      "forked without restored",
+    ).toEqual({
       inputTokens: 3_000,
       outputTokens: 200,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
     });
-  });
 
-  it("counts a forked thread from its parent's total when the restored report comes first", () => {
-    const events = normalizeFromStart([
+    const forkedRestored = normalizeFromStart([
       buildUsageNote(buildTokenBreakdown(37_000, 0, 3_800), buildTokenBreakdown(5_000, 0, 300)),
       TURN_STARTED,
       buildUsageNote(buildTokenBreakdown(40_000, 0, 4_000), buildTokenBreakdown(3_000, 0, 200)),
     ]);
+    expect(
+      filterByTag(forkedRestored, "session.usage.updated").map((event) => event.usage),
+      "forked with restored",
+    ).toEqual([{ inputTokens: 3_000, outputTokens: 200, cacheReadTokens: 0, cacheWriteTokens: 0 }]);
 
-    expect(filterByTag(events, "session.usage.updated").map((event) => event.usage)).toEqual([
-      { inputTokens: 3_000, outputTokens: 200, cacheReadTokens: 0, cacheWriteTokens: 0 },
-    ]);
-  });
-
-  it("adds nothing when Codex repeats the restored total after a cancelled first call", () => {
-    const restored = buildUsageNote(
-      buildTokenBreakdown(50_000, 0, 5_000),
-      buildTokenBreakdown(8_000, 0, 1_000),
-    );
-    const events = normalizeFromStart([
+    const restored = buildUsageNote(history, buildTokenBreakdown(8_000, 0, 1_000));
+    const cancelledFirst = normalizeFromStart([
       restored,
       TURN_STARTED,
-      // A cancelled call makes Codex send the unchanged total and last again.
       restored,
       buildUsageNote(buildTokenBreakdown(70_000, 0, 7_000), buildTokenBreakdown(20_000, 0, 2_000)),
     ]);
-
-    expect(filterByTag(events, "session.usage.updated").map((event) => event.usage)).toEqual([
+    expect(
+      filterByTag(cancelledFirst, "session.usage.updated").map((event) => event.usage),
+      "repeated restored total after cancelled call",
+    ).toEqual([
       { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
       { inputTokens: 20_000, outputTokens: 2_000, cacheReadTokens: 0, cacheWriteTokens: 0 },
     ]);
-  });
 
-  it("adds nothing for a compaction, which keeps the total and estimates the last call", () => {
-    const events = normalizeFromStart([
+    const compacted = normalizeFromStart([
       TURN_STARTED,
       buildUsageNote(buildTokenBreakdown(1_000, 0, 300), buildTokenBreakdown(1_000, 0, 300)),
       buildUsageNote(buildTokenBreakdown(1_000, 0, 300), buildTokenBreakdown(200, 0, 0)),
     ]);
-
-    expect(filterByTag(events, "session.usage.updated").map((event) => event.usage)).toEqual([
+    expect(
+      filterByTag(compacted, "session.usage.updated").map((event) => event.usage),
+      "compaction",
+    ).toEqual([
       { inputTokens: 1_000, outputTokens: 300, cacheReadTokens: 0, cacheWriteTokens: 0 },
       { inputTokens: 1_000, outputTokens: 300, cacheReadTokens: 0, cacheWriteTokens: 0 },
     ]);
-  });
 
-  it("never goes down when Codex resets its total, and counts the next call in full", () => {
-    // When the context window overflows, Codex resets the total's counts to zero.
     const reset = buildTokenBreakdown(0, 0, 0);
-    const events = normalizeFromStart([
+    const overflowed = normalizeFromStart([
       TURN_STARTED,
       buildUsageNote(buildTokenBreakdown(1_000, 0, 300), buildTokenBreakdown(1_000, 0, 300)),
       buildUsageNote(reset, buildTokenBreakdown(1_000, 0, 300)),
       buildUsageNote(buildTokenBreakdown(400, 100, 50), buildTokenBreakdown(400, 100, 50)),
     ]);
-
-    expect(filterByTag(events, "session.usage.updated").map((event) => event.usage)).toEqual([
+    expect(
+      filterByTag(overflowed, "session.usage.updated").map((event) => event.usage),
+      "overflow reset",
+    ).toEqual([
       { inputTokens: 1_000, outputTokens: 300, cacheReadTokens: 0, cacheWriteTokens: 0 },
       { inputTokens: 1_000, outputTokens: 300, cacheReadTokens: 0, cacheWriteTokens: 0 },
       { inputTokens: 1_300, outputTokens: 350, cacheReadTokens: 100, cacheWriteTokens: 0 },
     ]);
-  });
 
-  it("does not count cached input twice", () => {
-    // Codex counts cached reads inside its input: 100k input, 90k of it cached.
-    const call = buildTokenBreakdown(100_000, 90_000, 2_000);
-    const events = normalizeFromStart([TURN_STARTED, buildUsageNote(call, call)]);
-
-    // The four parts never overlap, so they add up to the tokens used.
-    expect(filterByTag(events, "session.usage.updated")[0]?.usage).toEqual({
+    const cachedCall = buildTokenBreakdown(100_000, 90_000, 2_000);
+    const cached = normalizeFromStart([TURN_STARTED, buildUsageNote(cachedCall, cachedCall)]);
+    expect(
+      filterByTag(cached, "session.usage.updated")[0]?.usage,
+      "cached not double-counted",
+    ).toEqual({
       inputTokens: 10_000,
       outputTokens: 2_000,
       cacheReadTokens: 90_000,
@@ -639,24 +594,24 @@ describe("what a session reports about its usage and its errors", () => {
     });
   });
 
-  it("reports Codex's error class, whether it is a string or an object key", () => {
-    const string = normalizeFromStart([buildErrorNote("usageLimitExceeded")]);
-    const object = normalizeFromStart([
+  it("maps string, object, and absent error classes, and emits runtime.warning when willRetry is true", () => {
+    const stringErr = normalizeFromStart([buildErrorNote("usageLimitExceeded")]);
+    const objectErr = normalizeFromStart([
       buildErrorNote({ httpConnectionFailed: { httpStatusCode: 503 } }),
     ]);
-    const absent = normalizeFromStart([buildErrorNote(null)]);
+    const absentErr = normalizeFromStart([buildErrorNote(null)]);
 
-    expect(filterByTag(string, "runtime.error")[0]?.class).toBe("usageLimitExceeded");
-    expect(filterByTag(object, "runtime.error")[0]?.class).toBe("httpConnectionFailed");
-    // An error with no class is still reported, so it is not lost.
-    expect(filterByTag(absent, "runtime.error")[0]?.class).toBe("unknown");
-  });
+    expect(filterByTag(stringErr, "runtime.error")[0]?.class, "string class").toBe(
+      "usageLimitExceeded",
+    );
+    expect(filterByTag(objectErr, "runtime.error")[0]?.class, "object class").toBe(
+      "httpConnectionFailed",
+    );
+    expect(filterByTag(absentErr, "runtime.error")[0]?.class, "absent class").toBe("unknown");
 
-  it("emits a warning, not an error, when Codex is retrying by itself", () => {
-    const events = normalizeFromStart([buildErrorNote("serverOverloaded", { willRetry: true })]);
-
-    expect(listEventTags(events)).toEqual(["runtime.warning"]);
-    expect(filterByTag(events, "runtime.warning")[0]?.message).not.toBe("");
+    const retrying = normalizeFromStart([buildErrorNote("serverOverloaded", { willRetry: true })]);
+    expect(listEventTags(retrying), "willRetry tag").toEqual(["runtime.warning"]);
+    expect(filterByTag(retrying, "runtime.warning")[0]?.message, "willRetry message").not.toBe("");
   });
 });
 
@@ -664,61 +619,74 @@ const readItemDetail = (events: ReadonlyArray<HarnessEvent>): unknown =>
   filterByTag(events, "item.completed")[0]?.detail;
 
 describe("the detail a surface shows for an item without opening it", () => {
-  it("includes the command a shell item ran and the paths a patch touched", () => {
-    const command = normalizeFromStart([
-      buildItemCompleted({
-        type: "commandExecution",
-        id: "i4",
-        command: "pnpm test",
-        cwd: "/tmp/work",
-        status: "completed",
-        commandActions: [],
-      }),
-    ]);
-    const one = normalizeFromStart([
-      buildItemCompleted({
-        type: "fileChange",
-        id: "i5",
-        status: "completed",
-        changes: [{ path: "/tmp/work/a.ts", kind: "update", diff: "" }],
-      }),
-    ]);
-    const many = normalizeFromStart([
-      buildItemCompleted({
-        type: "fileChange",
-        id: "i6",
-        status: "completed",
-        changes: [
-          { path: "/tmp/work/a.ts", kind: "update", diff: "" },
-          { path: "/tmp/work/b.ts", kind: "add", diff: "" },
-        ],
-      }),
-    ]);
+  it("extracts details for commands, patches, renames, image views, web searches, collab tools, and item.started, omitting text-only items and overlong paths", () => {
+    expect(
+      readItemDetail(
+        normalizeFromStart([
+          buildItemCompleted({
+            type: "commandExecution",
+            id: "i4",
+            command: "pnpm test",
+            cwd: "/tmp/work",
+            status: "completed",
+            commandActions: [],
+          }),
+        ]),
+      ),
+      "command",
+    ).toEqual({ command: "pnpm test" });
 
-    expect(readItemDetail(command)).toEqual({ command: "pnpm test" });
-    expect(readItemDetail(one)).toEqual({ path: "/tmp/work/a.ts" });
-    expect(readItemDetail(many)).toEqual({ paths: ["/tmp/work/a.ts", "/tmp/work/b.ts"] });
-  });
+    expect(
+      readItemDetail(
+        normalizeFromStart([
+          buildItemCompleted({
+            type: "fileChange",
+            id: "i5",
+            status: "completed",
+            changes: [{ path: "/tmp/work/a.ts", kind: "update", diff: "" }],
+          }),
+        ]),
+      ),
+      "single path",
+    ).toEqual({ path: "/tmp/work/a.ts" });
 
-  it("lists both the old and the new path of a rename", () => {
-    const events = normalizeFromStart([
-      buildItemCompleted({
-        type: "fileChange",
-        id: "i10",
-        status: "completed",
-        changes: [
-          {
-            path: "/tmp/work/old.ts",
-            kind: { type: "update", move_path: "/tmp/work/new.ts" },
-            diff: "",
-          },
-        ],
-      }),
-    ]);
-    expect(readItemDetail(events)).toEqual({ paths: ["/tmp/work/old.ts", "/tmp/work/new.ts"] });
-  });
+    expect(
+      readItemDetail(
+        normalizeFromStart([
+          buildItemCompleted({
+            type: "fileChange",
+            id: "i6",
+            status: "completed",
+            changes: [
+              { path: "/tmp/work/a.ts", kind: "update", diff: "" },
+              { path: "/tmp/work/b.ts", kind: "add", diff: "" },
+            ],
+          }),
+        ]),
+      ),
+      "multiple paths",
+    ).toEqual({ paths: ["/tmp/work/a.ts", "/tmp/work/b.ts"] });
 
-  it("writes a long path whole and leaves out one over 512 characters", () => {
+    expect(
+      readItemDetail(
+        normalizeFromStart([
+          buildItemCompleted({
+            type: "fileChange",
+            id: "i10",
+            status: "completed",
+            changes: [
+              {
+                path: "/tmp/work/old.ts",
+                kind: { type: "update", move_path: "/tmp/work/new.ts" },
+                diff: "",
+              },
+            ],
+          }),
+        ]),
+      ),
+      "rename move_path",
+    ).toEqual({ paths: ["/tmp/work/old.ts", "/tmp/work/new.ts"] });
+
     const whole = `/work/${"d/".repeat(200)}a.ts`;
     const tooLong = `/${"a".repeat(512)}`;
     const detailOf = (paths: ReadonlyArray<string>) =>
@@ -733,126 +701,48 @@ describe("the detail a surface shows for an item without opening it", () => {
         ]),
       );
     expect(whole.length).toBeGreaterThan(400);
-    expect(detailOf([whole, tooLong])).toEqual({ path: whole });
-    expect(detailOf([tooLong])).toBeUndefined();
-  });
+    expect(detailOf([whole, tooLong]), "long path kept, >512 omitted").toEqual({ path: whole });
+    expect(detailOf([tooLong]), "only >512 omitted").toBeUndefined();
 
-  it("includes the name of the tool called, and whether it is an MCP or a native tool", () => {
-    const mcp = normalizeFromStart([
-      buildItemCompleted({
-        type: "mcpToolCall",
-        id: "i7",
-        server: "files",
-        tool: "read",
-        status: "completed",
-      }),
-    ]);
-    const dynamic = normalizeFromStart([
-      buildItemCompleted({
-        type: "dynamicToolCall",
-        id: "i8",
-        tool: "lookup",
-        status: "completed",
-      }),
-    ]);
-    const output = normalizeFromStart([
-      buildItemCompleted({
-        type: "functionCallOutput",
-        id: "i9",
-        name: "lookup",
-        output: { content: "" },
-      }),
-    ]);
+    expect(
+      readItemDetail(
+        normalizeFromStart([
+          buildItemCompleted({ type: "imageView", id: "i15", path: "/tmp/shot.png" }),
+        ]),
+      ),
+      "imageView path",
+    ).toEqual({ path: "/tmp/shot.png" });
+    expect(
+      readItemDetail(
+        normalizeFromStart([buildItemCompleted({ type: "imageView", id: "i16", path: "" })]),
+      ),
+      "imageView empty path",
+    ).toBeUndefined();
 
-    expect(readItemDetail(mcp)).toEqual({ name: "files/read", kind: "mcp" });
-    expect(readItemDetail(dynamic)).toEqual({ name: "lookup", kind: "native" });
-    expect(readItemDetail(output)).toEqual({ name: "lookup", kind: "native" });
-  });
+    expect(
+      readItemDetail(
+        normalizeFromStart([
+          buildItemCompleted({ type: "webSearch", id: "i10", query: "codex app-server" }),
+        ]),
+      ),
+      "webSearch query",
+    ).toEqual({ description: "codex app-server" });
+    expect(
+      readItemDetail(
+        normalizeFromStart([
+          buildItemCompleted({
+            type: "collabAgentToolCall",
+            id: "i11",
+            tool: "spawnAgent",
+            status: "completed",
+            senderThreadId: THREAD,
+            receiverThreadIds: [],
+          }),
+        ]),
+      ),
+      "collabAgentToolCall tool",
+    ).toEqual({ name: "spawnAgent" });
 
-  it("includes the MCP Server and the tool of a call through the MCP Gateway, like Claude Code's item", () => {
-    const gateway = normalizeWithGateway([
-      buildItemCompleted({
-        type: "mcpToolCall",
-        id: "i7",
-        server: "tools",
-        tool: "sentry__search_issues",
-        status: "completed",
-      }),
-    ]);
-
-    expect(readItemDetail(gateway)).toEqual({
-      name: "search_issues",
-      server: "sentry",
-      kind: "mcp",
-    });
-  });
-
-  it("keeps a tool name that holds a double underscore whole after the MCP Server", () => {
-    const gateway = normalizeWithGateway([
-      buildItemCompleted({
-        type: "mcpToolCall",
-        id: "i7",
-        server: "tools",
-        tool: "sentry__search__issues",
-        status: "completed",
-      }),
-    ]);
-
-    expect(readItemDetail(gateway)).toEqual({
-      name: "search__issues",
-      server: "sentry",
-      kind: "mcp",
-    });
-  });
-
-  it("names a gateway tool with no server part as the call to the entry, as for any other server", () => {
-    const gateway = normalizeWithGateway([
-      buildItemCompleted({
-        type: "mcpToolCall",
-        id: "i7",
-        server: "tools",
-        tool: "search",
-        status: "completed",
-      }),
-    ]);
-
-    expect(readItemDetail(gateway)).toEqual({ name: "tools/search", kind: "mcp" });
-  });
-
-  it("includes the path of the image an image view read, and no detail for an empty path", () => {
-    const viewed = normalizeFromStart([
-      buildItemCompleted({ type: "imageView", id: "i15", path: "/tmp/shot.png" }),
-    ]);
-    const unnamed = normalizeFromStart([
-      buildItemCompleted({ type: "imageView", id: "i16", path: "" }),
-    ]);
-
-    expect(readItemDetail(viewed)).toEqual({ path: "/tmp/shot.png" });
-    expect(readItemDetail(unnamed)).toBeUndefined();
-  });
-
-  it("includes a web search's query and the collab tool a subagent used", () => {
-    const search = normalizeFromStart([
-      buildItemCompleted({ type: "webSearch", id: "i10", query: "codex app-server" }),
-    ]);
-    const collab = normalizeFromStart([
-      buildItemCompleted({
-        type: "collabAgentToolCall",
-        id: "i11",
-        tool: "spawnAgent",
-        status: "completed",
-        senderThreadId: THREAD,
-        receiverThreadIds: [],
-      }),
-    ]);
-
-    expect(readItemDetail(search)).toEqual({ description: "codex app-server" });
-    expect(readItemDetail(collab)).toEqual({ name: "spawnAgent" });
-  });
-
-  it("has no detail for an item that is shown by its own text", () => {
-    // A row for a plan or an assistant message shows the item's text, and a
-    // detail repeating it would be a second copy to keep in sync.
     for (const item of [
       { type: "agentMessage", id: "i13", text: "hi" },
       { type: "reasoning", id: "i14", summary: [], content: [] },
@@ -863,9 +753,7 @@ describe("the detail a surface shows for an item without opening it", () => {
         item.type,
       ).toBeUndefined();
     }
-  });
 
-  it("includes the same detail on item.started as on item.completed", () => {
     const opened = normalizeFromStart([
       TURN_STARTED,
       buildNote("item/started", {
@@ -882,8 +770,99 @@ describe("the detail a surface shows for an item without opening it", () => {
         startedAtMs: 1789373122124,
       }),
     ]);
+    expect(filterByTag(opened, "item.started")[0]?.detail, "item.started detail").toEqual({
+      command: "pnpm test",
+    });
+  });
 
-    expect(filterByTag(opened, "item.started")[0]?.detail).toEqual({ command: "pnpm test" });
+  it("formats native, regular MCP, and MCP Gateway tool call details", () => {
+    expect(
+      readItemDetail(
+        normalizeFromStart([
+          buildItemCompleted({
+            type: "mcpToolCall",
+            id: "i7",
+            server: "files",
+            tool: "read",
+            status: "completed",
+          }),
+        ]),
+      ),
+      "regular MCP",
+    ).toEqual({ name: "files/read", kind: "mcp" });
+
+    expect(
+      readItemDetail(
+        normalizeFromStart([
+          buildItemCompleted({
+            type: "dynamicToolCall",
+            id: "i8",
+            tool: "lookup",
+            status: "completed",
+          }),
+        ]),
+      ),
+      "dynamicToolCall",
+    ).toEqual({ name: "lookup", kind: "native" });
+
+    expect(
+      readItemDetail(
+        normalizeFromStart([
+          buildItemCompleted({
+            type: "functionCallOutput",
+            id: "i9",
+            name: "lookup",
+            output: { content: "" },
+          }),
+        ]),
+      ),
+      "functionCallOutput",
+    ).toEqual({ name: "lookup", kind: "native" });
+
+    expect(
+      readItemDetail(
+        normalizeWithGateway([
+          buildItemCompleted({
+            type: "mcpToolCall",
+            id: "i7",
+            server: "tools",
+            tool: "sentry__search_issues",
+            status: "completed",
+          }),
+        ]),
+      ),
+      "gateway server__tool",
+    ).toEqual({ name: "search_issues", server: "sentry", kind: "mcp" });
+
+    expect(
+      readItemDetail(
+        normalizeWithGateway([
+          buildItemCompleted({
+            type: "mcpToolCall",
+            id: "i7",
+            server: "tools",
+            tool: "sentry__search__issues",
+            status: "completed",
+          }),
+        ]),
+      ),
+      "gateway tool with double underscore",
+    ).toEqual({ name: "search__issues", server: "sentry", kind: "mcp" });
+
+    expect(
+      readItemDetail(
+        normalizeWithGateway([
+          buildItemCompleted({
+            type: "mcpToolCall",
+            id: "i7",
+            server: "tools",
+            tool: "search",
+            status: "completed",
+          }),
+        ]),
+      ),
+      "gateway tool without server prefix",
+    ).toEqual({ name: "tools/search", kind: "mcp" });
   });
 });
 
@@ -1031,7 +1010,7 @@ describe("a subagent's native thread", () => {
 });
 
 describe("the subagents named by a native item", () => {
-  it("never links the session's root as a subagent, including when a child targets it", () => {
+  it("links V1 collabAgentToolCall receivers and V2 subAgentActivity agents, omits root, and preserves failed/interrupted status", () => {
     const child = buildNormalizingState(SESSION, CHILD, undefined, IGNORE_REPORT, {
       subagentId: CHILD,
       rootThreadId: THREAD,
@@ -1051,11 +1030,12 @@ describe("the subagents named by a native item", () => {
         CHILD,
       ),
     ]);
-    expect(readItemDetail(events)).toEqual({
+    expect(readItemDetail(events), "omits root from V1 receivers").toEqual({
       name: "sendMessage",
       subagentIds: [OTHER_CHILD],
       description: "The parser is valid.",
     });
+
     const activity = normalize(
       child,
       assignThread(
@@ -1069,38 +1049,40 @@ describe("the subagents named by a native item", () => {
         CHILD,
       ),
     );
-    expect(readItemDetail(activity)).toEqual({ name: "interacted" });
-  });
+    expect(readItemDetail(activity), "omits root from V2 activity").toEqual({
+      name: "interacted",
+    });
 
-  it.each([
-    "spawnAgent",
-    "sendInput",
-    "resumeAgent",
-    "wait",
-    "closeAgent",
-    "sendMessage",
-    "followupTask",
-    "interruptAgent",
-  ])("links every receiver of %s", (tool) => {
-    const events = normalizeFromStart([
-      buildItemCompleted({
-        type: "collabAgentToolCall",
-        id: ITEM,
-        tool,
-        status: "completed",
-        senderThreadId: THREAD,
-        receiverThreadIds: [CHILD, OTHER_CHILD],
-        prompt: "Check the parser.",
-        agentsStates: {},
-      }),
-    ]);
-    expect(readItemDetail(events)).toMatchObject({ name: tool, subagentIds: [CHILD, OTHER_CHILD] });
-  });
+    for (const tool of [
+      "spawnAgent",
+      "sendInput",
+      "resumeAgent",
+      "wait",
+      "closeAgent",
+      "sendMessage",
+      "followupTask",
+      "interruptAgent",
+    ]) {
+      const toolEvents = normalizeFromStart([
+        buildItemCompleted({
+          type: "collabAgentToolCall",
+          id: ITEM,
+          tool,
+          status: "completed",
+          senderThreadId: THREAD,
+          receiverThreadIds: [CHILD, OTHER_CHILD],
+          prompt: "Check the parser.",
+          agentsStates: {},
+        }),
+      ]);
+      expect(readItemDetail(toolEvents), `V1 ${tool}`).toMatchObject({
+        name: tool,
+        subagentIds: [CHILD, OTHER_CHILD],
+      });
+    }
 
-  it.each(["started", "interacted", "completed", "interrupted"])(
-    "links the native agent of V2 %s activity",
-    (kind) => {
-      const events = normalizeFromStart([
+    for (const kind of ["started", "interacted", "completed", "interrupted"]) {
+      const kindEvents = normalizeFromStart([
         buildItemCompleted({
           type: "subAgentActivity",
           id: ITEM,
@@ -1109,16 +1091,17 @@ describe("the subagents named by a native item", () => {
           agentPath: "root/parser",
         }),
       ]);
-      expect(readItemDetail(events)).toMatchObject({ name: kind, subagentIds: [CHILD] });
-      expect(filterByTag(events, "item.completed")[0]?.status).toBe(
+      expect(readItemDetail(kindEvents), `V2 ${kind}`).toMatchObject({
+        name: kind,
+        subagentIds: [CHILD],
+      });
+      expect(filterByTag(kindEvents, "item.completed")[0]?.status, `V2 ${kind} status`).toBe(
         kind === "interrupted" ? "failed" : "completed",
       );
-    },
-  );
+    }
 
-  it("keeps failed and interrupted V1 calls failed without changing a receiver's turn", () => {
     for (const status of ["failed", "interrupted"]) {
-      const events = normalizeFromStart([
+      const failedEvents = normalizeFromStart([
         buildItemCompleted({
           type: "collabAgentToolCall",
           id: ITEM,
@@ -1130,8 +1113,8 @@ describe("the subagents named by a native item", () => {
           agentsStates: {},
         }),
       ]);
-      expect(listEventTags(events)).toEqual(["item.completed"]);
-      expect(filterByTag(events, "item.completed")[0]).toMatchObject({
+      expect(listEventTags(failedEvents), `V1 ${status} tags`).toEqual(["item.completed"]);
+      expect(filterByTag(failedEvents, "item.completed")[0], `V1 ${status}`).toMatchObject({
         kind: "subagent",
         status: "failed",
         detail: { subagentIds: [CHILD] },
@@ -1140,8 +1123,8 @@ describe("the subagents named by a native item", () => {
   });
 });
 
-describe("restoring a saved Codex counter report", () => {
-  it("counts zero for a cancelled first call after resume and counts only new growth", () => {
+describe("restoring a saved Codex counter report and incomplete accounting", () => {
+  it("restores a valid saved report and rejects unusable reports without seeding state", () => {
     const state = buildTestState();
     const history = buildTokenBreakdown(50000, 10000, 5000);
     expect(
@@ -1162,42 +1145,42 @@ describe("restoring a saved Codex counter report", () => {
       { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
       { inputTokens: 9000, outputTokens: 1000, cacheReadTokens: 3000, cacheWriteTokens: 0 },
     ]);
+
+    const badReports: ReadonlyArray<unknown> = [
+      undefined,
+      null,
+      { source: "other-harness", payload: {} },
+      {
+        source: SOURCE,
+        payload: {
+          threadId: "different-thread",
+          tokenUsage: { total: buildTokenBreakdown(100, 0, 10) },
+        },
+      },
+      { source: SOURCE, payload: { threadId: THREAD, tokenUsage: { total: {} } } },
+      ...[-1, NaN, Infinity, 1.5, "100"].map((inputTokens) => ({
+        source: SOURCE,
+        payload: {
+          threadId: THREAD,
+          tokenUsage: { total: { ...buildTokenBreakdown(100, 0, 10), inputTokens } },
+        },
+      })),
+    ];
+    for (const report of badReports) {
+      const fresh = buildTestState();
+      const label = JSON.stringify(report);
+      expect(restoreUsageReport(fresh, report), label).toBe(false);
+      expect(fresh.previousTotal, label).toBeUndefined();
+      expect(fresh.counted, label).toEqual({
+        inputTokens: 0,
+        cachedInputTokens: 0,
+        cacheWriteInputTokens: 0,
+        outputTokens: 0,
+      });
+    }
   });
 
-  it.each([
-    undefined,
-    null,
-    { source: "other-harness", payload: {} },
-    {
-      source: SOURCE,
-      payload: {
-        threadId: "different-thread",
-        tokenUsage: { total: buildTokenBreakdown(100, 0, 10) },
-      },
-    },
-    { source: SOURCE, payload: { threadId: THREAD, tokenUsage: { total: {} } } },
-    ...[-1, NaN, Infinity, 1.5, "100"].map((inputTokens) => ({
-      source: SOURCE,
-      payload: {
-        threadId: THREAD,
-        tokenUsage: { total: { ...buildTokenBreakdown(100, 0, 10), inputTokens } },
-      },
-    })),
-  ])("rejects an unusable saved report without partially seeding state: %j", (report) => {
-    const state = buildTestState();
-    expect(restoreUsageReport(state, report)).toBe(false);
-    expect(state.previousTotal).toBeUndefined();
-    expect(state.counted).toEqual({
-      inputTokens: 0,
-      cachedInputTokens: 0,
-      cacheWriteInputTokens: 0,
-      outputTokens: 0,
-    });
-  });
-});
-
-describe("incomplete Codex token accounting", () => {
-  it("baselines the first report after failed restoration and retains only later growth", () => {
+  it("baselines after failed restoration and preserves existing baseline when marked incomplete", () => {
     const state = buildTestState();
     requireUsageBaseline(state);
     const history = buildTokenBreakdown(50000, 10000, 5000);
@@ -1214,7 +1197,10 @@ describe("incomplete Codex token accounting", () => {
       ),
     ]);
     const reports = filterByTag(events, "session.usage.updated");
-    expect(reports.map((event) => event.usageReport)).toEqual([
+    expect(
+      reports.map((event) => event.usageReport),
+      "baselined incomplete",
+    ).toEqual([
       {
         status: "incomplete",
         counts: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 },
@@ -1240,37 +1226,25 @@ describe("incomplete Codex token accounting", () => {
     ]);
     for (const report of reports) expect(report).not.toHaveProperty("usage");
     expect(state.usageBaselineRequired).toBe(false);
-  });
 
-  it("preserves an existing counter baseline when dropped frames make accounting incomplete", () => {
-    const state = buildTestState();
-    const history = buildTokenBreakdown(100, 0, 10);
-    restoreUsageReport(state, { source: SOURCE, payload: buildUsageNote(history, history).params });
-    markUsageIncomplete(state);
-    const events = normalizeNotes(state, [
+    const preserved = buildTestState();
+    const initial = buildTokenBreakdown(100, 0, 10);
+    restoreUsageReport(preserved, {
+      source: SOURCE,
+      payload: buildUsageNote(initial, initial).params,
+    });
+    markUsageIncomplete(preserved);
+    const afterDrop = normalizeNotes(preserved, [
       TURN_STARTED,
       buildUsageNote(buildTokenBreakdown(150, 0, 20), buildTokenBreakdown(50, 0, 10)),
     ]);
-    expect(filterByTag(events, "session.usage.updated")[0]?.usageReport).toEqual({
+    expect(
+      filterByTag(afterDrop, "session.usage.updated")[0]?.usageReport,
+      "preserved baseline",
+    ).toEqual({
       status: "incomplete",
       counts: { inputTokens: 50, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 },
     });
-  });
-});
-
-describe("a method or a status named like an object method", () => {
-  it("finds no decision for a method named `constructor`, and reports it as unknown", () => {
-    const events = normalizeFromStart([buildDeltaNote("constructor", { delta: "x" })]);
-
-    expect(filterByTag(events, "item.completed").map((event) => event.detail)).toEqual([
-      { label: "codex: constructor" },
-    ]);
-  });
-
-  it("does not end a turn whose status is `constructor`", () => {
-    const events = normalizeFromStart([TURN_STARTED, buildTurnCompleted("constructor")]);
-
-    expect(listEventTags(events)).not.toContain("turn.completed");
   });
 });
 
@@ -1296,38 +1270,7 @@ const buildPlanNote = (
   turnId: string = TURN,
 ): Note => buildNote("turn/plan/updated", { threadId: THREAD, turnId, explanation: "why", plan });
 
-describe("the text of a plan", () => {
-  it("reaches the completed plan item, whatever the deltas add up to", () => {
-    const planItem = { type: "plan", id: "plan_0", text: "1. look\n2. fix" };
-    const events = normalizeFromStart([
-      TURN_STARTED,
-      buildNote("item/started", {
-        item: { ...planItem, text: "" },
-        threadId: THREAD,
-        turnId: TURN,
-        startedAtMs: 1,
-      }),
-      buildDeltaNote("item/plan/delta", { itemId: "plan_0", delta: "1. lo" }),
-      buildDeltaNote("item/plan/delta", { itemId: "plan_0", delta: "ok" }),
-      buildNote("item/completed", {
-        item: planItem,
-        threadId: THREAD,
-        turnId: TURN,
-        completedAtMs: 2,
-      }),
-    ]);
-
-    expect(listEventTags(events)).toEqual(["turn.started", "item.started", "item.completed"]);
-    expect(filterByTag(events, "item.started")[0]?.detail).toBeUndefined();
-    expect(filterByTag(events, "item.completed")[0]).toMatchObject({
-      kind: "plan",
-      detail: { content: "1. look\n2. fix" },
-    });
-    encodeAll(events);
-  });
-});
-
-describe("the todo list of Codex's plan", () => {
+describe("plans and todo lists", () => {
   const FIRST = [
     { step: "Read the code", status: "completed" },
     { step: "Write the fix", status: "inProgress" },
@@ -1344,22 +1287,55 @@ describe("the todo list of Codex's plan", () => {
     { step: "Run the tests", status: "inProgress" },
   ];
 
-  it("is one item for the turn: started, then updated with the whole list, then completed before the turn", () => {
-    const events = normalizeFromStart([
+  it("normalizes plan text and todo list lifecycle across updates, turn completions, next turns, late completions, and per-agent state", () => {
+    const planItem = { type: "plan", id: "plan_0", text: "1. look\n2. fix" };
+    const planEvents = normalizeFromStart([
       TURN_STARTED,
+      buildNote("item/started", {
+        item: { ...planItem, text: "" },
+        threadId: THREAD,
+        turnId: TURN,
+        startedAtMs: 1,
+      }),
+      buildDeltaNote("item/plan/delta", { itemId: "plan_0", delta: "1. lo" }),
+      buildDeltaNote("item/plan/delta", { itemId: "plan_0", delta: "ok" }),
+      buildNote("item/completed", {
+        item: planItem,
+        threadId: THREAD,
+        turnId: TURN,
+        completedAtMs: 2,
+      }),
+    ]);
+    expect(listEventTags(planEvents), "plan text tags").toEqual([
+      "turn.started",
+      "item.started",
+      "item.completed",
+    ]);
+    expect(
+      filterByTag(planEvents, "item.started")[0]?.detail,
+      "plan started detail",
+    ).toBeUndefined();
+    expect(filterByTag(planEvents, "item.completed")[0], "plan completed detail").toMatchObject({
+      kind: "plan",
+      detail: { content: "1. look\n2. fix" },
+    });
+    encodeAll(planEvents);
+
+    const lifecycle = normalizeFromStart([
+      TURN_STARTED,
+      buildPlanNote(FIRST),
       buildPlanNote(FIRST),
       buildPlanNote(SECOND),
       buildTurnCompleted("completed"),
     ]);
-
-    expect(listEventTags(events)).toEqual([
+    expect(listEventTags(lifecycle), "todo lifecycle tags (dedupes identical update)").toEqual([
       "turn.started",
       "item.started",
       "item.updated",
       "item.completed",
       "turn.completed",
     ]);
-    const todo = events.filter((event) => "kind" in event && event.kind === "todo_list");
+    const todo = lifecycle.filter((event) => "kind" in event && event.kind === "todo_list");
     expect(new Set(todo.map((event) => "itemId" in event && event.itemId)).size).toBe(1);
     expect(todo[0]).toMatchObject({ turnId: TURN, detail: { steps: FIRST_STEPS } });
     expect(todo[1]).toMatchObject({
@@ -1375,33 +1351,26 @@ describe("the todo list of Codex's plan", () => {
       status: "completed",
       detail: todo[1] && "detail" in todo[1] ? todo[1].detail : undefined,
     });
-    encodeAll(events);
-  });
+    encodeAll(lifecycle);
 
-  it("emits nothing for an update that shows what the item already shows", () => {
-    const events = normalizeFromStart([TURN_STARTED, buildPlanNote(FIRST), buildPlanNote(FIRST)]);
+    for (const status of ["failed", "interrupted"]) {
+      const ended = normalizeFromStart([
+        TURN_STARTED,
+        buildPlanNote(FIRST),
+        buildTurnCompleted(status),
+      ]);
+      expect(listEventTags(ended), `completes before ${status}`).toEqual([
+        "turn.started",
+        "item.started",
+        "item.completed",
+        "turn.completed",
+      ]);
+      expect(filterByTag(ended, "item.completed")[0], status).toMatchObject({
+        status: "completed",
+      });
+    }
 
-    expect(listEventTags(events)).toEqual(["turn.started", "item.started"]);
-  });
-
-  it.each(["failed", "interrupted"])("completes the list before a turn that %s", (status) => {
-    const events = normalizeFromStart([
-      TURN_STARTED,
-      buildPlanNote(FIRST),
-      buildTurnCompleted(status),
-    ]);
-
-    expect(listEventTags(events)).toEqual([
-      "turn.started",
-      "item.started",
-      "item.completed",
-      "turn.completed",
-    ]);
-    expect(filterByTag(events, "item.completed")[0]).toMatchObject({ status: "completed" });
-  });
-
-  it("starts a new item in the next turn", () => {
-    const events = normalizeFromStart([
+    const nextTurn = normalizeFromStart([
       TURN_STARTED,
       buildPlanNote(FIRST),
       buildTurnCompleted("completed"),
@@ -1411,14 +1380,11 @@ describe("the todo list of Codex's plan", () => {
       },
       buildPlanNote(FIRST, "turn_2"),
     ]);
+    const startedItems = filterByTag(nextTurn, "item.started");
+    expect(startedItems, "new item in next turn").toHaveLength(2);
+    expect(startedItems[0]?.itemId).not.toBe(startedItems[1]?.itemId);
 
-    const started = filterByTag(events, "item.started");
-    expect(started).toHaveLength(2);
-    expect(started[0]?.itemId).not.toBe(started[1]?.itemId);
-  });
-
-  it("completes a list left open by a turn whose completion never arrived", () => {
-    const events = normalizeFromStart([
+    const unclosedTurn = normalizeFromStart([
       TURN_STARTED,
       buildPlanNote(FIRST),
       {
@@ -1426,39 +1392,39 @@ describe("the todo list of Codex's plan", () => {
         params: { threadId: THREAD, turn: { ...buildTurn("inProgress"), id: "turn_2" } },
       },
     ]);
-
-    expect(listEventTags(events)).toEqual([
+    expect(listEventTags(unclosedTurn), "completes unclosed list on next turn").toEqual([
       "turn.started",
       "item.started",
       "item.completed",
       "turn.started",
     ]);
-  });
 
-  it("ignores an update that names a turn other than the running one", () => {
-    const state = buildTestState();
+    const mismatchState = buildTestState();
+    expect(normalizeNotes(mismatchState, [buildPlanNote(FIRST)]), "idle plan ignored").toEqual([]);
+    expect(
+      normalizeNotes(mismatchState, [TURN_STARTED, buildPlanNote(FIRST, "turn_old")]),
+      "other turnId ignored",
+    ).toHaveLength(1);
 
-    expect(normalizeNotes(state, [buildPlanNote(FIRST)])).toEqual([]);
-    expect(normalizeNotes(state, [TURN_STARTED, buildPlanNote(FIRST, "turn_old")])).toHaveLength(1);
-  });
-
-  it("is not closed or cleared by the late completion of another turn", () => {
-    const state = buildTestState();
-    normalizeNotes(state, [TURN_STARTED, buildPlanNote(FIRST)]);
-
-    const late = normalizeNotes(state, [
+    const lateState = buildTestState();
+    normalizeNotes(lateState, [TURN_STARTED, buildPlanNote(FIRST)]);
+    const late = normalizeNotes(lateState, [
       buildNote("turn/completed", {
         threadId: THREAD,
         turn: { ...buildTurn("interrupted"), id: "turn_old" },
       }),
     ]);
-    const after = normalizeNotes(state, [buildPlanNote(SECOND), buildTurnCompleted("completed")]);
+    const afterLate = normalizeNotes(lateState, [
+      buildPlanNote(SECOND),
+      buildTurnCompleted("completed"),
+    ]);
+    expect(listEventTags(late), "late completion of old turn").toEqual(["turn.completed"]);
+    expect(listEventTags(afterLate), "active todo unaffected by late completion").toEqual([
+      "item.updated",
+      "item.completed",
+      "turn.completed",
+    ]);
 
-    expect(listEventTags(late)).toEqual(["turn.completed"]);
-    expect(listEventTags(after)).toEqual(["item.updated", "item.completed", "turn.completed"]);
-  });
-
-  it("keeps one list per agent", () => {
     const root = buildTestState();
     const child = buildNormalizingState(SESSION, CHILD, undefined, IGNORE_REPORT, {
       subagentId: CHILD,
@@ -1472,50 +1438,62 @@ describe("the todo list of Codex's plan", () => {
       buildNote("turn/completed", { threadId: CHILD, turn: { ...childTurn, status: "completed" } }),
     ]);
     const rootEnd = normalizeNotes(root, [buildTurnCompleted("completed")]);
-
-    expect(childEvents.map((event) => event._tag)).toEqual([
-      "turn.started",
-      "item.started",
+    expect(
+      childEvents.map((event) => event._tag),
+      "child list tags",
+    ).toEqual(["turn.started", "item.started", "item.completed", "turn.completed"]);
+    expect(
+      childEvents.every((event) => "subagentId" in event && event.subagentId === CHILD),
+      "child subagentId",
+    ).toBe(true);
+    expect(listEventTags(rootEnd), "root list independent").toEqual([
       "item.completed",
       "turn.completed",
     ]);
-    expect(childEvents.every((event) => "subagentId" in event && event.subagentId === CHILD)).toBe(
-      true,
-    );
-    expect(listEventTags(rootEnd)).toEqual(["item.completed", "turn.completed"]);
     encodeAll([...childEvents, ...rootEnd]);
   });
 
-  it("warns instead of cutting a plan of more than 128 steps, and keeps the item as it was", () => {
+  it("warns once for >128 steps without cutting and reports invalid steps or statuses as unknown", () => {
     const long = Array.from({ length: 129 }, (_, index) => ({
       step: `Step ${index}`,
       status: "pending",
     }));
-    const events = normalizeFromStart([TURN_STARTED, buildPlanNote(FIRST), buildPlanNote(long)]);
-
-    expect(listEventTags(events)).toEqual(["turn.started", "item.started", "runtime.warning"]);
-    expect(filterByTag(events, "runtime.warning")[0]).toMatchObject({
+    const oversized = normalizeFromStart([
+      TURN_STARTED,
+      buildPlanNote(FIRST),
+      buildPlanNote(long),
+      buildPlanNote(long),
+    ]);
+    expect(listEventTags(oversized), "warns once for oversized plan").toEqual([
+      "turn.started",
+      "item.started",
+      "runtime.warning",
+    ]);
+    expect(filterByTag(oversized, "runtime.warning")[0]).toMatchObject({
       turnId: TURN,
       message: "Codex's plan has 129 steps, more than the 128 a todo list can show",
     });
-    encodeAll(events);
-  });
+    encodeAll(oversized);
 
-  it.each([
-    ["a step with no text", [{ step: "", status: "pending" }]],
-    ["a status this build does not know", [{ step: "Think", status: "blocked" }]],
-  ])("reports a plan with %s as unknown, not as a wrong list", (_name, plan) => {
-    const events = normalizeFromStart([TURN_STARTED, buildPlanNote(plan)]);
-
-    expect(filterByTag(events, "item.completed").map((event) => event.detail)).toEqual([
-      { label: "codex: turn/plan/updated" },
-    ]);
-    encodeAll(events);
+    const invalidPlans: ReadonlyArray<
+      readonly [string, ReadonlyArray<{ readonly step: string; readonly status: string }>]
+    > = [
+      ["a step with no text", [{ step: "", status: "pending" }]],
+      ["a status this build does not know", [{ step: "Think", status: "blocked" }]],
+    ];
+    for (const [label, plan] of invalidPlans) {
+      const events = normalizeFromStart([TURN_STARTED, buildPlanNote(plan)]);
+      expect(
+        filterByTag(events, "item.completed").map((event) => event.detail),
+        label,
+      ).toEqual([{ label: "codex: turn/plan/updated" }]);
+      encodeAll(events);
+    }
   });
 });
 
 describe("the notices and warnings Codex sends", () => {
-  it("shows a model switch as a notice in the running turn", () => {
+  it("routes model reroutes, thread-scoped warnings, and session-wide warnings/notices with proper turn attribution", () => {
     const rerouted = buildNote("model/rerouted", {
       threadId: THREAD,
       turnId: TURN,
@@ -1524,65 +1502,64 @@ describe("the notices and warnings Codex sends", () => {
       reason: "highRiskCyberActivity",
     });
     const state = buildTestState();
-
     const inTurn = normalizeNotes(state, [TURN_STARTED, rerouted]);
     const late = normalizeNotes(state, [
       buildNote("model/rerouted", { ...(rerouted.params as object), turnId: "turn_old" }),
     ]);
-
-    expect(filterByTag(inTurn, "runtime.notice")).toMatchObject([
+    expect(filterByTag(inTurn, "runtime.notice"), "in-turn reroute").toMatchObject([
       { turnId: TURN, message: "Codex switched model from gpt-a to gpt-b" },
     ]);
-    expect(filterByTag(late, "runtime.notice")[0]?.turnId).toBeUndefined();
+    expect(filterByTag(late, "runtime.notice")[0]?.turnId, "late reroute").toBeUndefined();
     encodeAll([...inTurn, ...late]);
-  });
 
-  it.each([
-    ["warning", { threadId: THREAD, message: "Disk is almost full" }, "Disk is almost full"],
-    [
-      "guardianWarning",
-      { threadId: THREAD, message: "Command was blocked" },
-      "Command was blocked",
-    ],
-  ])("draws %s inside the running turn of its thread", (method, params, message) => {
-    const running = normalizeFromStart([TURN_STARTED, buildNote(method, params)]);
-    const idle = normalizeFromStart([buildNote(method, params)]);
+    const threadScoped: ReadonlyArray<readonly [string, Record<string, unknown>, string]> = [
+      ["warning", { threadId: THREAD, message: "Disk is almost full" }, "Disk is almost full"],
+      [
+        "guardianWarning",
+        { threadId: THREAD, message: "Command was blocked" },
+        "Command was blocked",
+      ],
+    ];
+    for (const [method, params, message] of threadScoped) {
+      const running = normalizeFromStart([TURN_STARTED, buildNote(method, params)]);
+      const idle = normalizeFromStart([buildNote(method, params)]);
+      expect(filterByTag(running, "runtime.warning"), `${method} running`).toMatchObject([
+        { turnId: TURN, message },
+      ]);
+      expect(listEventTags(idle), `${method} idle tags`).toEqual(["runtime.warning"]);
+      expect(
+        filterByTag(idle, "runtime.warning")[0]?.turnId,
+        `${method} idle turnId`,
+      ).toBeUndefined();
+      encodeAll([...running, ...idle]);
+    }
 
-    expect(filterByTag(running, "runtime.warning")).toMatchObject([{ turnId: TURN, message }]);
-    expect(listEventTags(idle)).toEqual(["runtime.warning"]);
-    expect(filterByTag(idle, "runtime.warning")[0]?.turnId).toBeUndefined();
-    encodeAll([...running, ...idle]);
-  });
-
-  it.each([
-    ["warning", { threadId: null, message: "Disk is almost full" }, "Disk is almost full"],
-    ["deprecationNotice", { summary: "Flag x is old", details: "Use y" }, "Flag x is old\nUse y"],
-    ["deprecationNotice", { summary: "Flag x is old", details: null }, "Flag x is old"],
-    [
-      "configWarning",
-      { summary: "Bad key", details: "Line 3", path: "/home/u/.codex/config.toml" },
-      "Bad key\nLine 3\nConfig file: /home/u/.codex/config.toml",
-    ],
-    ["configWarning", { summary: "Bad key", details: null }, "Bad key"],
-  ])(
-    "shows %s, which concerns the whole session, as a warning that names no turn",
-    (method, params, message) => {
+    const sessionWide: ReadonlyArray<readonly [string, Record<string, unknown>, string]> = [
+      ["warning", { threadId: null, message: "Disk is almost full" }, "Disk is almost full"],
+      ["deprecationNotice", { summary: "Flag x is old", details: "Use y" }, "Flag x is old\nUse y"],
+      ["deprecationNotice", { summary: "Flag x is old", details: null }, "Flag x is old"],
+      [
+        "configWarning",
+        { summary: "Bad key", details: "Line 3", path: "/home/u/.codex/config.toml" },
+        "Bad key\nLine 3\nConfig file: /home/u/.codex/config.toml",
+      ],
+      ["configWarning", { summary: "Bad key", details: null }, "Bad key"],
+    ];
+    for (const [method, params, message] of sessionWide) {
       const events = normalizeFromStart([TURN_STARTED, buildNote(method, params)]);
-
       const warnings = filterByTag(events, "runtime.warning");
-      expect(warnings).toHaveLength(1);
-      expect(warnings[0]?.message).toBe(message);
-      expect(warnings[0]?.turnId).toBeUndefined();
+      expect(warnings, `${method}: ${message}`).toHaveLength(1);
+      expect(warnings[0]?.message, `${method}: ${message}`).toBe(message);
+      expect(warnings[0]?.turnId, `${method}: ${message}`).toBeUndefined();
       encodeAll(events);
-    },
-  );
+    }
 
-  it("opens no turn for a warning outside any turn", () => {
-    const events = normalizeFromStart([
-      buildNote("warning", { threadId: null, message: "Heads up" }),
-    ]);
-
-    expect(listEventTags(events)).toEqual(["runtime.warning"]);
+    expect(
+      listEventTags(
+        normalizeFromStart([buildNote("warning", { threadId: null, message: "Heads up" })]),
+      ),
+      "warning outside turn opens no turn",
+    ).toEqual(["runtime.warning"]);
   });
 });
 
@@ -1597,20 +1574,17 @@ describe("the items Codex has no tool kind for", () => {
     ...extra,
   });
 
-  it("shows a sleep as a wait of the length it asked for", () => {
-    const events = normalizeFromStart([
+  it("normalizes sleep, imageGeneration (saved and failed), review mode notices, and drops hookPrompt", () => {
+    const sleepEvents = normalizeFromStart([
       buildItemCompleted({ type: "sleep", id: "s_0", durationMs: 30000 }),
     ]);
-
-    expect(filterByTag(events, "item.completed")[0]).toMatchObject({
+    expect(filterByTag(sleepEvents, "item.completed")[0], "sleep").toMatchObject({
       kind: "wait",
       detail: { durationMs: 30000 },
     });
-    encodeAll(events);
-  });
+    encodeAll(sleepEvents);
 
-  it("shows an image generation, with its saved path as an update right before the completion", () => {
-    const events = normalizeFromStart([
+    const imageEvents = normalizeFromStart([
       TURN_STARTED,
       buildNote("item/started", {
         item: buildImage({ status: "inProgress" }),
@@ -1620,190 +1594,190 @@ describe("the items Codex has no tool kind for", () => {
       }),
       buildItemCompleted(buildImage({ savedPath: "/tmp/cat.png" })),
     ]);
-
-    expect(listEventTags(events)).toEqual([
+    expect(listEventTags(imageEvents), "imageGeneration tags").toEqual([
       "turn.started",
       "item.started",
       "item.updated",
       "item.completed",
     ]);
-    expect(filterByTag(events, "item.started")[0]?.detail).toBeUndefined();
-    expect(events.filter((event) => event._tag === "item.updated")[0]).toMatchObject({
+    expect(filterByTag(imageEvents, "item.started")[0]?.detail).toBeUndefined();
+    expect(imageEvents.filter((event) => event._tag === "item.updated")[0]).toMatchObject({
       kind: "image_generation",
       itemId: "img_0",
       detail: { path: "/tmp/cat.png" },
     });
-    expect(filterByTag(events, "item.completed")[0]).toMatchObject({
+    expect(filterByTag(imageEvents, "item.completed")[0]).toMatchObject({
       kind: "image_generation",
       status: "completed",
       detail: { path: "/tmp/cat.png" },
     });
-    encodeAll(events);
-  });
+    encodeAll(imageEvents);
 
-  it("fails a generation that failed, and has no detail without a saved path", () => {
-    const events = normalizeFromStart([
+    const failedImage = normalizeFromStart([
       buildItemCompleted(
         buildImage({ status: "failed", failure: { message: "no" }, savedPath: "" }),
       ),
     ]);
+    const completedFailed = filterByTag(failedImage, "item.completed")[0];
+    expect(completedFailed, "failed image").toMatchObject({
+      kind: "image_generation",
+      status: "failed",
+    });
+    expect(completedFailed?.detail).toBeUndefined();
+    expect(listEventTags(failedImage)).not.toContain("item.updated");
 
-    const completed = filterByTag(events, "item.completed")[0];
-    expect(completed).toMatchObject({ kind: "image_generation", status: "failed" });
-    expect(completed?.detail).toBeUndefined();
-    expect(listEventTags(events)).not.toContain("item.updated");
-  });
-
-  it("shows entering and leaving review mode as notices, only when the item completes", () => {
     const entered = { type: "enteredReviewMode", id: "r_0", review: "current changes" };
     const exited = { type: "exitedReviewMode", id: "r_1", review: "Found 2 problems ..." };
-    const started = normalizeFromStart([
-      TURN_STARTED,
-      buildNote("item/started", { item: entered, threadId: THREAD, turnId: TURN, startedAtMs: 1 }),
-    ]);
-    const events = normalizeFromStart([
+    expect(
+      listEventTags(
+        normalizeFromStart([
+          TURN_STARTED,
+          buildNote("item/started", {
+            item: entered,
+            threadId: THREAD,
+            turnId: TURN,
+            startedAtMs: 1,
+          }),
+        ]),
+      ),
+      "review started emits nothing",
+    ).toEqual(["turn.started"]);
+    const reviewEvents = normalizeFromStart([
       TURN_STARTED,
       buildItemCompleted(entered),
       buildItemCompleted(exited),
     ]);
-
-    expect(listEventTags(started)).toEqual(["turn.started"]);
-    expect(filterByTag(events, "runtime.notice")).toMatchObject([
+    expect(filterByTag(reviewEvents, "runtime.notice"), "review notices").toMatchObject([
       { turnId: TURN, message: "Codex started a review: current changes" },
       { turnId: TURN, message: "Codex finished the review" },
     ]);
-    encodeAll(events);
-  });
+    encodeAll(reviewEvents);
 
-  it("shows nothing for a hook prompt", () => {
-    const hook = { type: "hookPrompt", id: "h_0", fragments: [] };
-
-    expect(normalizeFromStart([TURN_STARTED, buildItemCompleted(hook)])).toHaveLength(1);
+    expect(
+      normalizeFromStart([
+        TURN_STARTED,
+        buildItemCompleted({ type: "hookPrompt", id: "h_0", fragments: [] }),
+      ]),
+      "hookPrompt dropped",
+    ).toHaveLength(1);
   });
 });
 
 describe("what Codex sends that this build has no decision for", () => {
   const FUTURE = buildNote("future/thing", { threadId: THREAD, turnId: TURN, detail: "x" });
 
-  it("becomes a labelled unknown item in the running turn, with the frame in raw, reported once", () => {
+  it("handles unknown methods in running, idle, other-turn, pending-turn, and Object-prototype-named states", () => {
     const reports: Array<string> = [];
-    const state = buildReportingState(reports);
-
-    const events = normalizeNotes(state, [TURN_STARTED, FUTURE, FUTURE]);
-
-    expect(listEventTags(events)).toEqual([
+    const runningEvents = normalizeNotes(buildReportingState(reports), [
+      TURN_STARTED,
+      FUTURE,
+      FUTURE,
+    ]);
+    expect(listEventTags(runningEvents), "running turn tags").toEqual([
       "turn.started",
       "item.started",
       "item.completed",
       "item.started",
       "item.completed",
     ]);
-    const [started, completed] = [
-      filterByTag(events, "item.started")[0],
-      filterByTag(events, "item.completed")[0],
-    ];
-    // The frame is in `raw` of the first event only.
-    expect(started).toMatchObject({
+    expect(filterByTag(runningEvents, "item.started")[0]).toMatchObject({
       kind: "unknown",
       turnId: TURN,
       detail: { label: "codex: future/thing" },
       raw: { source: SOURCE, payload: { method: "future/thing" } },
     });
-    expect(completed?.raw).toBeUndefined();
+    expect(filterByTag(runningEvents, "item.completed")[0]?.raw).toBeUndefined();
     expect(reports).toEqual(["codex: future/thing", "codex: future/thing"]);
-    encodeAll(events);
-  });
+    encodeAll(runningEvents);
 
-  it("opens a turn that holds only the item when no turn is running", () => {
-    const events = normalizeFromStart([buildNote("future/thing", { threadId: THREAD })]);
-
-    expect(listEventTags(events)).toEqual([
+    const idleEvents = normalizeFromStart([buildNote("future/thing", { threadId: THREAD })]);
+    expect(listEventTags(idleEvents), "synthetic turn when idle").toEqual([
       "turn.started",
       "item.started",
       "item.completed",
       "turn.completed",
     ]);
-    const turnIds = new Set(events.map((event) => "turnId" in event && event.turnId));
-    expect(turnIds.size).toBe(1);
-    expect(filterByTag(events, "turn.completed")[0]?.state).toBe("completed");
-    encodeAll(events);
-  });
+    expect(new Set(idleEvents.map((event) => "turnId" in event && event.turnId)).size).toBe(1);
+    expect(filterByTag(idleEvents, "turn.completed")[0]?.state).toBe("completed");
+    encodeAll(idleEvents);
 
-  it("puts a frame of another turn in the running turn, and ends no turn", () => {
-    const events = normalizeFromStart([
+    const otherTurnEvents = normalizeFromStart([
       TURN_STARTED,
       buildNote("future/thing", { threadId: THREAD, turnId: "turn_old" }),
     ]);
-
-    // One agent never has two turns at once: a synthetic turn that ended here
-    // would make the controller take the session for idle in the middle of
-    // the running turn.
-    expect(listEventTags(events)).toEqual(["turn.started", "item.started", "item.completed"]);
-    expect(filterByTag(events, "item.completed")[0]?.turnId).toBe(TURN);
-    expect(filterByTag(events, "item.started")[0]?.raw).toMatchObject({
+    expect(listEventTags(otherTurnEvents), "other turn stays in running turn").toEqual([
+      "turn.started",
+      "item.started",
+      "item.completed",
+    ]);
+    expect(filterByTag(otherTurnEvents, "item.completed")[0]?.turnId).toBe(TURN);
+    expect(filterByTag(otherTurnEvents, "item.started")[0]?.raw).toMatchObject({
       payload: { params: { turnId: "turn_old" } },
     });
+
+    const pendingReports: Array<string> = [];
+    const pendingState = buildReportingState(pendingReports);
+    pendingState.isTurnPending = () => true;
+    expect(normalizeNotes(pendingState, [FUTURE]), "suppressed while turn pending").toEqual([]);
+    expect(pendingReports).toEqual(["codex: future/thing"]);
+
+    const ctorMethod = normalizeFromStart([buildDeltaNote("constructor", { delta: "x" })]);
+    expect(
+      filterByTag(ctorMethod, "item.completed").map((event) => event.detail),
+      "constructor method",
+    ).toEqual([{ label: "codex: constructor" }]);
+    const ctorStatus = normalizeFromStart([TURN_STARTED, buildTurnCompleted("constructor")]);
+    expect(listEventTags(ctorStatus), "constructor turn status").not.toContain("turn.completed");
   });
 
-  it("draws nothing, and tells the log, while a turn is asked for but has not started", () => {
+  it("falls back to unknown for unreadable params/items, closes started rows as failed, and throws on unreadable usage", () => {
     const reports: Array<string> = [];
-    const state = buildReportingState(reports);
-    state.isTurnPending = () => true;
-
-    const events = normalizeNotes(state, [FUTURE]);
-
-    expect(events).toEqual([]);
-    expect(reports).toEqual(["codex: future/thing"]);
-  });
-
-  it("is what a known method with unreadable params becomes", () => {
-    const reports: Array<string> = [];
-    const state = buildReportingState(reports);
-
-    const events = normalizeNotes(state, [TURN_STARTED, buildNote("item/completed", {})]);
-
-    expect(filterByTag(events, "item.completed")[0]).toMatchObject({
+    const badCompleted = normalizeNotes(buildReportingState(reports), [
+      TURN_STARTED,
+      buildNote("item/completed", {}),
+    ]);
+    expect(filterByTag(badCompleted, "item.completed")[0], "empty item/completed").toMatchObject({
       kind: "unknown",
       detail: { label: "codex: item/completed" },
     });
     expect(reports).toEqual(["codex: item/completed"]);
-    encodeAll(events);
-  });
+    encodeAll(badCompleted);
 
-  it.each([
-    ["model/rerouted without model names", "model/rerouted", { threadId: THREAD, turnId: TURN }],
-    ["a warning whose message is not text", "warning", { threadId: THREAD, message: 5 }],
-    ["a config warning whose summary is not text", "configWarning", { summary: {}, details: null }],
-    [
-      "a deprecation notice whose details are not text",
-      "deprecationNotice",
-      { summary: "x", details: 7 },
-    ],
-  ])("is what %s becomes", (_name, method, params) => {
-    const events = normalizeFromStart([TURN_STARTED, buildNote(method, params)]);
+    const badParams: ReadonlyArray<readonly [string, string, Record<string, unknown>]> = [
+      ["model/rerouted without model names", "model/rerouted", { threadId: THREAD, turnId: TURN }],
+      ["a warning whose message is not text", "warning", { threadId: THREAD, message: 5 }],
+      [
+        "a config warning whose summary is not text",
+        "configWarning",
+        { summary: {}, details: null },
+      ],
+      [
+        "a deprecation notice whose details are not text",
+        "deprecationNotice",
+        { summary: "x", details: 7 },
+      ],
+    ];
+    for (const [label, method, params] of badParams) {
+      const events = normalizeFromStart([TURN_STARTED, buildNote(method, params)]);
+      expect(filterByTag(events, "runtime.warning"), label).toEqual([]);
+      expect(filterByTag(events, "runtime.notice"), label).toEqual([]);
+      expect(filterByTag(events, "item.completed")[0], label).toMatchObject({
+        kind: "unknown",
+        detail: { label: `codex: ${method}` },
+      });
+      encodeAll(events);
+    }
 
-    expect(filterByTag(events, "runtime.warning")).toEqual([]);
-    expect(filterByTag(events, "runtime.notice")).toEqual([]);
-    expect(filterByTag(events, "item.completed")[0]).toMatchObject({
-      kind: "unknown",
-      detail: { label: `codex: ${method}` },
-    });
-    encodeAll(events);
-  });
-
-  it("is what a sleep without a duration becomes", () => {
-    const events = normalizeFromStart([
+    const badSleep = normalizeFromStart([
       TURN_STARTED,
       buildItemCompleted({ type: "sleep", id: "s_0", durationMs: "soon" }),
     ]);
-
     expect(
-      filterByTag(events, "item.completed").find((event) => event.kind === "unknown"),
+      filterByTag(badSleep, "item.completed").find((event) => event.kind === "unknown"),
+      "bad sleep",
     ).toMatchObject({ detail: { label: "codex: item/sleep" } });
-  });
 
-  it("closes the row of an item that started fine and then completed unreadable, as failed", () => {
-    const events = normalizeFromStart([
+    const startedThenBad = normalizeFromStart([
       TURN_STARTED,
       buildNote("item/started", {
         item: { type: "sleep", id: "w", durationMs: 5 },
@@ -1814,46 +1788,39 @@ describe("what Codex sends that this build has no decision for", () => {
       buildItemCompleted({ type: "sleep", id: "w", durationMs: "bad" }),
       buildTurnCompleted("completed"),
     ]);
-
-    const completed = filterByTag(events, "item.completed");
-    expect(completed[0]).toMatchObject({
+    const completed = filterByTag(startedThenBad, "item.completed");
+    expect(completed[0], "started row closed as failed").toMatchObject({
       itemId: "w",
       kind: "wait",
       status: "failed",
       turnId: TURN,
     });
     expect(completed.filter((event) => event.kind === "unknown")).toHaveLength(1);
-    expect(listEventTags(events).at(-1)).toBe("turn.completed");
-    encodeAll(events);
-  });
+    expect(listEventTags(startedThenBad).at(-1)).toBe("turn.completed");
+    encodeAll(startedThenBad);
 
-  it("is what an item type added by a newer Codex becomes", () => {
-    const reports: Array<string> = [];
-
-    const events = normalizeNotes(buildReportingState(reports), [
+    const futureReports: Array<string> = [];
+    const futureItem = normalizeNotes(buildReportingState(futureReports), [
       buildItemCompleted({ type: "somethingCodexGrew", id: "i20" }),
     ]);
-
-    expect(filterByTag(events, "item.completed")[0]).toMatchObject({
+    expect(filterByTag(futureItem, "item.completed")[0], "future item type").toMatchObject({
       kind: "unknown",
       detail: { label: "codex: item/somethingCodexGrew" },
     });
-    expect(reports).toEqual(["codex: item/somethingCodexGrew"]);
-  });
+    expect(futureReports).toEqual(["codex: item/somethingCodexGrew"]);
 
-  it("still throws for an unreadable usage report, which the adapter recovers from", () => {
-    const state = buildTestState();
-
-    expect(() =>
-      normalize(
-        state,
-        buildNote("thread/tokenUsage/updated", { threadId: THREAD, tokenUsage: {} }),
-      ),
+    expect(
+      () =>
+        normalize(
+          buildTestState(),
+          buildNote("thread/tokenUsage/updated", { threadId: THREAD, tokenUsage: {} }),
+        ),
+      "unreadable usage throws",
     ).toThrow();
   });
 });
 
-describe("a frame of a turn that is over", () => {
+describe("late frames and unreadable messages or deltas", () => {
   const TURN_2 = "turn_2";
   const START_TURN_2 = buildNote("turn/started", {
     threadId: THREAD,
@@ -1867,11 +1834,9 @@ describe("a frame of a turn that is over", () => {
       completedAtMs: 1,
     });
 
-  it("starts no item, and tells the log", () => {
-    const ignored: Array<string> = [];
-    const state = buildReportingState([], ignored);
-
-    const events = normalizeNotes(state, [
+  it("ignores late item/started and deltas for superseded or ended turns while completing prior items without overwriting current answers", () => {
+    const ignoredStart: Array<string> = [];
+    const startEvents = normalizeNotes(buildReportingState([], ignoredStart), [
       TURN_STARTED,
       START_TURN_2,
       buildNote("item/started", {
@@ -1881,21 +1846,20 @@ describe("a frame of a turn that is over", () => {
         startedAtMs: 1,
       }),
     ]);
+    expect(listEventTags(startEvents), "superseded item/started").toEqual([
+      "turn.started",
+      "turn.started",
+    ]);
+    expect(ignoredStart).toEqual(["late item/started"]);
 
-    expect(listEventTags(events)).toEqual(["turn.started", "turn.started"]);
-    expect(ignored).toEqual(["late item/started"]);
-  });
-
-  it("streams no delta, and does not mark its message as streamed", () => {
-    const ignored: Array<string> = [];
-    const state = buildReportingState([], ignored);
-
-    const late = normalizeNotes(state, [
+    const ignoredDelta: Array<string> = [];
+    const deltaState = buildReportingState([], ignoredDelta);
+    const lateDelta = normalizeNotes(deltaState, [
       TURN_STARTED,
       START_TURN_2,
       buildDeltaNote("item/agentMessage/delta", { delta: "late" }),
     ]);
-    const current = normalizeNotes(state, [
+    const currentDelta = normalizeNotes(deltaState, [
       buildNote("item/agentMessage/delta", {
         threadId: THREAD,
         turnId: TURN_2,
@@ -1903,55 +1867,46 @@ describe("a frame of a turn that is over", () => {
         delta: "now",
       }),
     ]);
+    expect(listEventTags(lateDelta), "superseded delta").toEqual(["turn.started", "turn.started"]);
+    expect(ignoredDelta).toEqual(["late item/agentMessage/delta"]);
+    expect(listStreamedDeltas(currentDelta)).toEqual([["assistant_text", "now"]]);
 
-    expect(listEventTags(late)).toEqual(["turn.started", "turn.started"]);
-    expect(ignored).toEqual(["late item/agentMessage/delta"]);
-    expect(listStreamedDeltas(current)).toEqual([["assistant_text", "now"]]);
-  });
-
-  it("completes its item but does not replace the running turn's answer", () => {
     const schema = {
       type: "object",
       additionalProperties: false,
       required: ["result"],
       properties: { result: { type: "string" } },
     } as const;
-    const state = buildNormalizingState(SESSION, THREAD, schema, IGNORE_REPORT);
-
-    const events = normalizeNotes(state, [
-      TURN_STARTED,
-      START_TURN_2,
-      buildAnswer(TURN_2, '{"result":"right"}'),
-      buildAnswer(TURN, "late prose"),
-      buildNote("turn/completed", {
-        threadId: THREAD,
-        turn: { ...buildTurn("completed"), id: TURN_2 },
-      }),
-    ]);
-
-    expect(filterByTag(events, "item.completed").map((event) => event.turnId)).toEqual([
-      TURN_2,
-      TURN,
-    ]);
-    expect(filterByTag(events, "turn.completed")[0]).toMatchObject({
+    const schemaEvents = normalizeNotes(
+      buildNormalizingState(SESSION, THREAD, schema, IGNORE_REPORT),
+      [
+        TURN_STARTED,
+        START_TURN_2,
+        buildAnswer(TURN_2, '{"result":"right"}'),
+        buildAnswer(TURN, "late prose"),
+        buildNote("turn/completed", {
+          threadId: THREAD,
+          turn: { ...buildTurn("completed"), id: TURN_2 },
+        }),
+      ],
+    );
+    expect(
+      filterByTag(schemaEvents, "item.completed").map((event) => event.turnId),
+      "late completion preserves current answer",
+    ).toEqual([TURN_2, TURN]);
+    expect(filterByTag(schemaEvents, "turn.completed")[0]).toMatchObject({
       structuredResult: { outcome: "ok", value: { result: "right" } },
     });
-  });
-});
 
-describe("a frame of a turn that has already ended", () => {
-  const SLEEP = { type: "sleep", id: "s_0", durationMs: 5 };
-
-  it("starts no item and streams no delta, and still completes an item started before", () => {
-    const ignored: Array<string> = [];
-    const state = buildReportingState([], ignored);
-    normalizeNotes(state, [
+    const SLEEP = { type: "sleep", id: "s_0", durationMs: 5 };
+    const ignoredEnded: Array<string> = [];
+    const endedState = buildReportingState([], ignoredEnded);
+    normalizeNotes(endedState, [
       TURN_STARTED,
       buildNote("item/started", { item: SLEEP, threadId: THREAD, turnId: TURN, startedAtMs: 1 }),
       buildTurnCompleted("completed"),
     ]);
-
-    const late = normalizeNotes(state, [
+    const afterEnd = normalizeNotes(endedState, [
       buildNote("item/started", {
         item: { ...SLEEP, id: "s_1" },
         threadId: THREAD,
@@ -1961,64 +1916,37 @@ describe("a frame of a turn that has already ended", () => {
       buildDeltaNote("item/agentMessage/delta", { delta: "late" }),
       buildItemCompleted(SLEEP),
     ]);
-
-    expect(listEventTags(late)).toEqual(["item.completed"]);
-    expect(filterByTag(late, "item.completed")[0]).toMatchObject({ itemId: "s_0", kind: "wait" });
-    expect(ignored).toEqual(["late item/started", "late item/agentMessage/delta"]);
+    expect(listEventTags(afterEnd), "after ended turn").toEqual(["item.completed"]);
+    expect(filterByTag(afterEnd, "item.completed")[0]).toMatchObject({
+      itemId: "s_0",
+      kind: "wait",
+    });
+    expect(ignoredEnded).toEqual(["late item/started", "late item/agentMessage/delta"]);
   });
-});
 
-describe("a completed message whose text cannot be read", () => {
-  it("leaves no trace, so the same message completed again still gives its text", () => {
-    const events = normalizeFromStart([
+  it("recovers cleanly when a completed message text or a delta cannot be read", () => {
+    const badCompleted = normalizeFromStart([
       TURN_STARTED,
       buildItemCompleted({ ...MESSAGE, text: 42 }),
       ITEM_COMPLETED,
     ]);
+    expect(
+      filterByTag(badCompleted, "item.completed").map((event) => event.kind),
+      "unreadable message completion",
+    ).toEqual(["assistant_message", "unknown", "assistant_message"]);
+    expect(listStreamedDeltas(badCompleted)).toEqual([["assistant_text", "Hello"]]);
+    encodeAll(badCompleted);
 
-    // The unreadable completion closes its row as failed, then shows as a
-    // fallback item; the good repeat completes normally and gives its text.
-    expect(filterByTag(events, "item.completed").map((event) => event.kind)).toEqual([
-      "assistant_message",
-      "unknown",
-      "assistant_message",
-    ]);
-    expect(listStreamedDeltas(events)).toEqual([["assistant_text", "Hello"]]);
-    encodeAll(events);
-  });
-});
-
-describe("a delta that cannot be read", () => {
-  it("is reported as unknown, and leaves the message's text to its completion", () => {
-    const events = normalizeFromStart([
+    const badDelta = normalizeFromStart([
       TURN_STARTED,
       buildDeltaNote("item/agentMessage/delta", { delta: 42 }),
       ITEM_COMPLETED,
     ]);
-
-    expect(filterByTag(events, "item.completed").map((event) => event.kind)).toEqual([
-      "unknown",
-      "assistant_message",
-    ]);
-    expect(listStreamedDeltas(events)).toEqual([["assistant_text", "Hello"]]);
-    encodeAll(events);
-  });
-});
-
-describe("a plan with too many steps", () => {
-  it("warns once for the turn, however often Codex sends it", () => {
-    const long = Array.from({ length: 129 }, (_, index) => ({
-      step: `Step ${index}`,
-      status: "pending",
-    }));
-
-    const events = normalizeFromStart([
-      TURN_STARTED,
-      buildPlanNote(long),
-      buildPlanNote(long),
-      buildPlanNote(long),
-    ]);
-
-    expect(filterByTag(events, "runtime.warning")).toHaveLength(1);
+    expect(
+      filterByTag(badDelta, "item.completed").map((event) => event.kind),
+      "unreadable delta",
+    ).toEqual(["unknown", "assistant_message"]);
+    expect(listStreamedDeltas(badDelta)).toEqual([["assistant_text", "Hello"]]);
+    encodeAll(badDelta);
   });
 });

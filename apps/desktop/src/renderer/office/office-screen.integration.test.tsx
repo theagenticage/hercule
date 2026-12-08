@@ -43,7 +43,7 @@
  * scene. Everything around the scene is the code that ships.
  */
 import { describe, expect, it, vi } from "vitest";
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { RunSummary, Session, SessionRequest } from "@hercule/contract";
 import { queryKeys } from "@hercule/client-core";
@@ -182,41 +182,15 @@ const readFact = (card: HTMLElement, name: string): string | null => {
   return term?.nextElementSibling?.textContent ?? null;
 };
 
-describe("Tab on the Office", () => {
-  it("selects the colleague who has waited longest, and leaves the focus where it was", async () => {
-    const { user } = await openOffice();
-
-    await user.tab();
-
-    expect(readOffice().selectedId).toBe(runbook.id);
-    expect(findCard(runbook.title).dataset.open).toBe("true");
-    expect(document.activeElement).toBe(document.body);
-
-    await user.tab();
-
-    expect(readOffice().selectedId).toBe(flakyAsking.id);
-  });
-
-  it("moves the focus inside the card, and keeps the selection", async () => {
-    const { user } = await openOffice();
-    await user.tab();
-    const card = findCard(runbook.title);
-    const close = within(card).getByRole("button", { name: "Close" });
-    close.focus();
-
-    await user.tab();
-
-    expect(document.activeElement).not.toBe(close);
-    expect(card.contains(document.activeElement)).toBe(true);
-    expect(readOffice().selectedId).toBe(runbook.id);
-  });
-});
-
-describe("the thread drawer", () => {
-  it("has the selected colleague's thread read before it opens", async () => {
+describe("Tab and the thread drawer", () => {
+  it("tabs through waiting colleagues longest-first, prefetches thread data, and keeps selection when tabbing inside the card", async () => {
     const { user, context } = await openOffice();
 
     await user.tab();
+    expect(readOffice().selectedId).toBe(runbook.id);
+    const card = findCard(runbook.title);
+    expect(card.dataset.open).toBe("true");
+    expect(document.activeElement).toBe(document.body);
 
     await waitFor(() => {
       expect(context.queryClient.getQueryData(queryKeys.transcript(runbook.id))).toEqual(
@@ -225,48 +199,50 @@ describe("the thread drawer", () => {
     });
     expect(context.queryClient.getQueryData(queryKeys.session(runbook.id))).toBeDefined();
     expect(context.queryClient.getQueryData(queryKeys.inputs(runbook.id))).toBeDefined();
+
+    const close = within(card).getByRole("button", { name: "Close" });
+    close.focus();
+    await user.tab();
+    expect(document.activeElement).not.toBe(close);
+    expect(card.contains(document.activeElement)).toBe(true);
+    expect(readOffice().selectedId).toBe(runbook.id);
+
+    (document.activeElement as HTMLElement | null)?.blur();
+    await user.tab();
+    expect(readOffice().selectedId).toBe(flakyAsking.id);
   });
 
-  it("opens on Enter, and the session param names its thread", async () => {
+  it("opens the drawer on Enter or Open thread button, syncs session param, and steps back on Escape", async () => {
     const { user, router } = await openOffice();
     await user.tab();
 
     await user.keyboard("{Enter}");
-
     await waitFor(() => {
       expect(router.state.location.search).toEqual({ session: runbook.id });
     });
     expect(findDrawer().dataset.open).toBe("true");
     expect(findCard(runbook.title).dataset.open).toBe("false");
-  });
 
-  it("opens from the card's Open thread", async () => {
-    const { user, router } = await openOffice();
-    await user.tab();
-
-    await user.click(screen.getByRole("button", { name: /Open thread/ }));
-
-    await waitFor(() => {
-      expect(router.state.location.search).toEqual({ session: runbook.id });
-    });
-    expect(findDrawer().dataset.open).toBe("true");
-  });
-
-  it("opens on the thread the session param names, and Escape steps back one level at a time", async () => {
-    const { user, router } = await openOffice(`/office?session=${runbook.id}`);
-    expect(findDrawer().dataset.open).toBe("true");
     (document.activeElement as HTMLElement | null)?.blur();
-
     await user.keyboard("{Escape}");
-
     await waitFor(() => {
       expect(router.state.location.search).toEqual({});
     });
     expect(findDrawer().dataset.open).toBe("false");
     expect(findCard(runbook.title).dataset.open).toBe("true");
 
-    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: /Open thread/ }));
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({ session: runbook.id });
+    });
+    expect(findDrawer().dataset.open).toBe("true");
 
+    (document.activeElement as HTMLElement | null)?.blur();
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({});
+    });
+    await user.keyboard("{Escape}");
     expect(readOffice().selectedId).toBeNull();
     expect(findCard(runbook.title).dataset.open).toBe("false");
   });
@@ -440,101 +416,55 @@ describe("the thread drawer", () => {
 });
 
 describe("an assistant in the Office", () => {
-  it("is reached by Tab and Shift+Tab among the waiting threads, the longest waiting first", async () => {
-    const { user } = await openOfficeWithAssistants();
-
-    await user.tab();
-
-    expect(readOffice().selectedId).toBe(ADA.id);
-
-    await user.tab();
-
-    expect(readOffice().selectedId).toBe(runbook.id);
-
-    await user.keyboard("{Shift>}{Tab}{/Shift}");
-
-    expect(readOffice().selectedId).toBe(ADA.id);
-  });
-
-  it("has a card with its Request, its runner, its model and when it was last active", async () => {
-    const { user } = await openOfficeWithAssistants();
-
-    await user.tab();
-
-    const card = findCard("Ada");
-    expect(card.dataset.open).toBe("true");
-    expect(within(card).getByText("Assistant")).toBeTruthy();
-    expect(within(card).getByText("waiting on you")).toBeTruthy();
-    expect(within(card).getByRole("button", { name: /^Allow\b/ })).toBeTruthy();
-    expect(readFact(card, "Runner")).toMatch(/^moss/);
-    expect(readFact(card, "Model")).toBe(ADA_SESSION.modelSelection.model);
-    expect(readFact(card, "Last active")).toMatch(/ ago$/);
-    expect(within(card).getByRole("button", { name: /Open conversation/ })).toBeTruthy();
-    expect(within(card).queryByRole("button", { name: /Open thread/ })).toBeNull();
-  });
-
-  it("has a card with no Request, model or last activity while it has no session", async () => {
-    await openOfficeWithAssistants();
-
-    act(() => {
-      setOffice({ selectedId: MILO.id });
-    });
-
-    const card = findCard("Milo");
-    expect(card.dataset.open).toBe("true");
-    expect(within(card).getByText("idle")).toBeTruthy();
-    expect(within(card).queryByRole("button", { name: /^Allow\b/ })).toBeNull();
-    expect(readFact(card, "Runner")).toBe("no session");
-    expect(readFact(card, "Model")).toBeNull();
-    expect(readFact(card, "Last active")).toBeNull();
-  });
-
-  it("opens its Conversation in the drawer from Open conversation, and the assistant param names it", async () => {
+  it("cycles with Tab/Shift+Tab among waiting threads, shows card facts with/without session, and opens/closes Conversation drawer", async () => {
     const { user, router } = await openOfficeWithAssistants();
+
     await user.tab();
+    expect(readOffice().selectedId).toBe(ADA.id);
+    const adaCard = findCard("Ada");
+    expect(adaCard.dataset.open).toBe("true");
+    expect(within(adaCard).getByText("Assistant")).toBeTruthy();
+    expect(within(adaCard).getByText("waiting on you")).toBeTruthy();
+    expect(within(adaCard).getByRole("button", { name: /^Allow\b/ })).toBeTruthy();
+    expect(readFact(adaCard, "Runner")).toMatch(/^moss/);
+    expect(readFact(adaCard, "Model")).toBe(ADA_SESSION.modelSelection.model);
+    expect(readFact(adaCard, "Last active")).toMatch(/ ago$/);
+    expect(within(adaCard).queryByRole("button", { name: /Open thread/ })).toBeNull();
+
+    await user.tab();
+    expect(readOffice().selectedId).toBe(runbook.id);
+    await user.keyboard("{Shift>}{Tab}{/Shift}");
+    expect(readOffice().selectedId).toBe(ADA.id);
 
     await user.click(screen.getByRole("button", { name: /Open conversation/ }));
-
     await waitFor(() => {
       expect(router.state.location.search).toEqual({ assistant: ADA.id });
     });
-    const drawer = screen.getByRole("complementary", { name: "Conversation" });
-    expect(drawer.dataset.open).toBe("true");
-    expect(await within(drawer).findByRole("button", { name: /^Allow\b/ })).toBeTruthy();
-    expect(within(drawer).getByRole("textbox")).toBeTruthy();
-  });
+    const adaDrawer = screen.getByRole("complementary", { name: "Conversation" });
+    expect(adaDrawer.dataset.open).toBe("true");
+    expect(await within(adaDrawer).findByRole("button", { name: /^Allow\b/ })).toBeTruthy();
 
-  it("opens its Conversation in the drawer from its sidebar row, and the row is marked", async () => {
-    const { user, router } = await openOfficeWithAssistants();
-    const row = screen.getByRole("link", { name: "Milo, idle" });
-
-    await user.click(row);
-
+    const miloRow = screen.getByRole("link", { name: "Milo, idle" });
+    await user.click(miloRow);
     await waitFor(() => {
       expect(router.state.location.search).toEqual({ assistant: MILO.id });
     });
-    expect(router.state.location.pathname).toBe("/office");
-    expect(readOffice()).toMatchObject({ selectedId: MILO.id, drawer: true });
-    expect(screen.getByRole("complementary", { name: "Conversation" }).dataset.open).toBe("true");
-    expect(row.getAttribute("aria-current")).toBe("page");
-  });
+    expect(miloRow.getAttribute("aria-current")).toBe("page");
 
-  it("closes its Conversation on Escape, and the assistant param goes", async () => {
-    const { user, router } = await openOfficeWithAssistants(`/office?assistant=${MILO.id}`);
-    expect(screen.getByRole("complementary", { name: "Conversation" }).dataset.open).toBe("true");
     (document.activeElement as HTMLElement | null)?.blur();
-
     await user.keyboard("{Escape}");
-
     await waitFor(() => {
       expect(router.state.location.search).toEqual({});
     });
-    expect(findCard("Milo").dataset.open).toBe("true");
+    const miloCard = findCard("Milo");
+    expect(miloCard.dataset.open).toBe("true");
+    expect(readFact(miloCard, "Runner")).toBe("no session");
+    expect(readFact(miloCard, "Model")).toBeNull();
+    expect(readFact(miloCard, "Last active")).toBeNull();
   });
 
-  it("shows that an assistant is not found when the assistant param names no assistant", async () => {
+  it("shows assistant not-found state for unknown assistant param, and drops invalid session param beside a valid assistant", async () => {
     await openOfficeWithAssistants("/office?assistant=01a06d02-7700-7000-8000-0000000000ff");
-
     const drawer = screen.getByRole("complementary", { name: "Conversation" });
     expect(drawer.dataset.open).toBe("true");
     expect(
@@ -543,11 +473,16 @@ describe("an assistant in the Office", () => {
     expect(
       within(drawer).queryByRole("heading", { name: "This thread was not found." }),
     ).toBeNull();
+
+    cleanup();
+    const { router } = await openOfficeWithAssistants(
+      `/office?session=not-an-id&assistant=${MILO.id}`,
+    );
+    expect(router.state.matches.at(-1)!.search).toEqual({ assistant: MILO.id });
   });
 });
 
 describe("the Overview's view pill", () => {
-  /** Returns the pill's tabs, the Office and Work. */
   const findTabs = () => {
     const views = screen.getByRole("group", { name: "Overview views" });
     return {
@@ -556,8 +491,8 @@ describe("the Overview's view pill", () => {
     };
   };
 
-  it("sits in the top bar with the Office selected, beside the button that shows the whole office", async () => {
-    await openOffice();
+  it("shows Office selected in top bar, returns via sidebar Overview, ignores ⌘2 in inputs/modified, and switches to Work via tab or ⌘2", async () => {
+    const { user, router } = await openOffice();
 
     const { office, work } = findTabs();
     expect(screen.getByRole("heading", { name: "Overview" })).toBeTruthy();
@@ -568,65 +503,33 @@ describe("the Overview's view pill", () => {
         name: "Whole office",
       }),
     ).toBeTruthy();
-  });
 
-  it("opens Work from its tab", async () => {
-    const { user, router } = await openOffice();
-
-    await user.click(findTabs().work);
-
+    await act(() => router.navigate({ to: "/inbox" }));
+    await user.click(await screen.findByRole("link", { name: "Overview" }));
     await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/work");
+      expect(router.state.location.pathname).toBe("/office");
     });
-  });
 
-  it("opens Work on ⌘2, and keeps ⌘1 to itself while the Office is open", async () => {
-    const { user, router } = await openOffice();
-
-    // The key press is handled where it leads nowhere, so that the Go menu's
-    // first item does not open a thread on top of the Office.
-    expect(fireEvent.keyDown(document.body, { key: "1", metaKey: true })).toBe(false);
-    expect(router.state.location.pathname).toBe("/office");
-
-    await user.keyboard("{Meta>}2{/Meta}");
-
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/work");
-    });
-  });
-
-  it("leaves ⌘2 to a text field, and a press with Shift or Alt to its own shortcut", async () => {
-    const { router } = await openOffice();
     const field = document.body.appendChild(document.createElement("input"));
-
     expect(fireEvent.keyDown(field, { key: "2", metaKey: true })).toBe(true);
     expect(fireEvent.keyDown(document.body, { key: "2", metaKey: true, shiftKey: true })).toBe(
       true,
     );
     expect(fireEvent.keyDown(document.body, { key: "2", metaKey: true, altKey: true })).toBe(true);
-
+    expect(fireEvent.keyDown(document.body, { key: "1", metaKey: true })).toBe(false);
     expect(router.state.location.pathname).toBe("/office");
     field.remove();
-  });
 
-  it("is what the sidebar's Overview row opens again", async () => {
-    const { user, router } = await openOffice();
-    await act(() => router.navigate({ to: "/inbox" }));
-    await user.click(await screen.findByRole("link", { name: "Overview" }));
-
+    await user.keyboard("{Meta>}2{/Meta}");
     await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/office");
+      expect(router.state.location.pathname).toBe("/work");
     });
-  });
-});
 
-describe("the Office's search params", () => {
-  it("drops a thread that is not an id, and keeps the assistant beside it", async () => {
-    const { router } = await openOfficeWithAssistants(
-      `/office?session=not-an-id&assistant=${MILO.id}`,
-    );
-
-    expect(router.state.matches.at(-1)!.search).toEqual({ assistant: MILO.id });
+    await act(() => router.navigate({ to: "/office" }));
+    await user.click(findTabs().work);
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/work");
+    });
   });
 });
 

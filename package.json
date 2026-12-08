@@ -7,7 +7,7 @@
   "scripts": {
     "prepare": "bun run scripts/gen-version.ts && bun run scripts/gen-web-bundle.ts",
     "typecheck": "bun check -p tsconfig.json && bun check -p packages/ui/tsconfig.json && bun check -p apps/web/tsconfig.json && bun check -p apps/desktop/tsconfig.renderer.json && bun check -p apps/desktop/tsconfig.node.json && bun check -p e2e/desktop/tsconfig.json",
-    "lint": "oxlint --type-aware --deny-warnings && eslint . --max-warnings 0 && oxfmt --check",
+    "lint": "oxlint --type-aware --deny-warnings && eslint . --max-warnings 0 && oxfmt --check && bun run scripts/test-ratchet.ts",
     "format": "oxfmt",
     "test": "pnpm test:node && pnpm test:react",
     "test:node": "bun --bun run vitest run --project node --project node-isolated",

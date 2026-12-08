@@ -48,13 +48,18 @@ describe("the sidebar settings", () => {
     );
   });
 
-  it.each([
-    ["ui.sidebar.grouping", "workspace"],
-    ["ui.sidebar.show", "working"],
-    ["ui.sidebar.workingOpen", "yes"],
-    ["ui.sidebar.snoozedOpen", "yes"],
-  ])("reject %s set to %j", (key, value) => {
-    expect(decode(SettingsPatch)({ user: { [key]: value } })._tag).toBe("Failure");
+  it("rejects invalid values for sidebar settings", () => {
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      ["ui.sidebar.grouping", "workspace"],
+      ["ui.sidebar.show", "working"],
+      ["ui.sidebar.workingOpen", "yes"],
+      ["ui.sidebar.snoozedOpen", "yes"],
+    ];
+    for (const [key, value] of cases) {
+      expect(decode(SettingsPatch)({ user: { [key]: value } })._tag, `${key}=${value}`).toBe(
+        "Failure",
+      );
+    }
   });
 });
 

@@ -57,7 +57,6 @@ const routeAfter = (
 };
 
 describe("join: all and the settled rule", () => {
-  /** A diamond: `root` leads to `left` and `right`, which both lead into `merge`. */
   const DIAMOND = buildPlan(
     ["root", "left", "right", "merge"],
     [
@@ -69,37 +68,36 @@ describe("join: all and the settled rule", () => {
     ["merge"],
   );
 
-  it("waits while a source still has an active record", () => {
-    const decision = routeAfter(
-      DIAMOND,
-      [buildCompleted("root"), buildCompleted("left"), buildPending("right")],
-      [1, 1, 0, 0],
-      "left",
-    );
-    expect(decision).toEqual({
+  it("waits on active sources, upstream loops, and upstream ready joins; fires once settled; and completes when all incoming edges settle without firing", () => {
+    expect(
+      routeAfter(
+        DIAMOND,
+        [buildCompleted("root"), buildCompleted("left"), buildPending("right")],
+        [1, 1, 0, 0],
+        "left",
+      ),
+      "waits while sibling is pending",
+    ).toEqual({
       traversedEdgeIndexes: [2],
       readyStepIds: [],
       ending: { _tag: "continues" },
     });
-  });
 
-  it("gets a record once every source is settled and one of its edges fired", () => {
-    const decision = routeAfter(
-      DIAMOND,
-      [buildCompleted("root"), buildCompleted("left"), buildCompleted("right")],
-      [1, 1, 1, 0],
-      "right",
-    );
-    expect(decision).toEqual({
+    expect(
+      routeAfter(
+        DIAMOND,
+        [buildCompleted("root"), buildCompleted("left"), buildCompleted("right")],
+        [1, 1, 1, 0],
+        "right",
+      ),
+      "ready once both settled",
+    ).toEqual({
       traversedEdgeIndexes: [3],
       readyStepIds: ["merge"],
       ending: { _tag: "continues" },
     });
-  });
 
-  it("waits while an active record upstream of a source can still reach it, such as a loop", () => {
-    // `file` and `count` loop; `count` and `side` lead into `merge`.
-    const plan = buildPlan(
+    const loopPlan = buildPlan(
       ["file", "count", "side", "merge"],
       [
         { from: "file", to: "count" },
@@ -109,20 +107,16 @@ describe("join: all and the settled rule", () => {
       ],
       ["merge"],
     );
-    const decision = routeAfter(
-      plan,
+    const loopDecision = routeAfter(
+      loopPlan,
       [buildCompleted("file"), buildCompleted("side"), buildPending("count")],
       [1, 0, 0, 0],
       "side",
     );
-    expect(decision.readyStepIds).toEqual([]);
-    expect(decision.ending).toEqual({ _tag: "continues" });
-  });
+    expect(loopDecision.readyStepIds, "waits on upstream loop").toEqual([]);
+    expect(loopDecision.ending).toEqual({ _tag: "continues" });
 
-  it("makes a join that another ready join leads into wait for it", () => {
-    // `first` and `second` both join; `first` leads into `second`, which
-    // comes earlier in the plan. `z` has already fired into `second`.
-    const plan = buildPlan(
+    const chainedJoinPlan = buildPlan(
       ["root", "x", "z", "second", "first"],
       [
         { from: "root", to: "x" },
@@ -133,19 +127,17 @@ describe("join: all and the settled rule", () => {
       ],
       ["first", "second"],
     );
-    const decision = routeAfter(
-      plan,
-      [buildCompleted("root"), buildCompleted("z"), buildCompleted("x")],
-      [1, 1, 0, 0, 1],
-      "x",
-    );
-    expect(decision.readyStepIds).toEqual(["first"]);
-  });
-});
+    expect(
+      routeAfter(
+        chainedJoinPlan,
+        [buildCompleted("root"), buildCompleted("z"), buildCompleted("x")],
+        [1, 1, 0, 0, 1],
+        "x",
+      ).readyStepIds,
+      "second join waits for first join",
+    ).toEqual(["first"]);
 
-describe("a step that can never run", () => {
-  it("gets no record when every incoming edge settled without firing, nor does what only it leads to, and the run completes", () => {
-    const plan = buildPlan(
+    const deadPlan = buildPlan(
       ["root", "left", "right", "merge", "after"],
       [
         { from: "root", to: "left" },
@@ -156,13 +148,15 @@ describe("a step that can never run", () => {
       ],
       ["merge"],
     );
-    const decision = routeAfter(
-      plan,
-      [buildCompleted("root"), buildCompleted("left"), buildCompleted("right")],
-      [1, 1, 0, 0, 0],
-      "right",
-    );
-    expect(decision).toEqual({
+    expect(
+      routeAfter(
+        deadPlan,
+        [buildCompleted("root"), buildCompleted("left"), buildCompleted("right")],
+        [1, 1, 0, 0, 0],
+        "right",
+      ),
+      "dead join completes run",
+    ).toEqual({
       traversedEdgeIndexes: [],
       readyStepIds: [],
       ending: { _tag: "completed" },
@@ -171,7 +165,6 @@ describe("a step that can never run", () => {
 });
 
 describe("maxTraversals", () => {
-  /** `count` leads to `log` always, and back to `file` while `inputs.more` is true, at most twice. */
   const LOOP = buildPlan(
     ["file", "count", "log"],
     [
@@ -190,36 +183,30 @@ describe("maxTraversals", () => {
       ),
     );
 
-  it("follows the edge while it has firings left", () => {
-    expect(decideWithMore(true, [2, 1, 1])).toEqual({
+  it("follows while firings remain, continues if false after limit, and fails with iteration-limit and singular/plural message when exceeded", () => {
+    expect(decideWithMore(true, [2, 1, 1]), "within limit").toEqual({
       traversedEdgeIndexes: [1, 2],
       readyStepIds: ["log", "file"],
       ending: { _tag: "continues" },
     });
-  });
 
-  it("fails with iteration-limit when the condition is true and no firing is left, keeping what earlier edges did", () => {
-    const decision = decideWithMore(true, [3, 2, 2]);
-    expect(decision.traversedEdgeIndexes).toEqual([1]);
-    expect(decision.readyStepIds).toEqual(["log"]);
-    expect(decision.ending).toMatchObject({
+    const exceeded = decideWithMore(true, [3, 2, 2]);
+    expect(exceeded.traversedEdgeIndexes).toEqual([1]);
+    expect(exceeded.readyStepIds).toEqual(["log"]);
+    expect(exceeded.ending).toMatchObject({
       _tag: "failed",
       failureReason: "iteration-limit",
-      failedEdge: { index: 2 },
-    });
-  });
-
-  it("lets the run carry on when the condition is false after the last firing", () => {
-    expect(decideWithMore(false, [3, 2, 2]).ending).toEqual({ _tag: "continues" });
-  });
-
-  it("names the edge by its steps in the failure message, and counts one firing as 1 time", () => {
-    expect(decideWithMore(true, [3, 2, 2]).ending).toMatchObject({
       failedEdge: {
+        index: 2,
         message:
           "The run was to follow the edge from count to file again, but it has already followed it 2 times, the most this edge allows.",
       },
     });
+
+    expect(decideWithMore(false, [3, 2, 2]).ending, "false after limit").toEqual({
+      _tag: "continues",
+    });
+
     const once = buildPlan(
       ["file", "count"],
       [
@@ -227,13 +214,13 @@ describe("maxTraversals", () => {
         { from: "count", to: "file", maxTraversals: 1 },
       ],
     );
-    const decision = Effect.runSync(
+    const onceDecision = Effect.runSync(
       decideRouting(
         { id: RUN_ID, plan: once, inputs: {}, steps: RECORDS, edgeTraversals: [2, 1] },
         "count",
       ),
     );
-    expect(decision.ending).toMatchObject({
+    expect(onceDecision.ending).toMatchObject({
       failedEdge: {
         message:
           "The run was to follow the edge from count to file again, but it has already followed it 1 time, the most this edge allows.",
@@ -276,31 +263,33 @@ describe("a terminal step", () => {
     steps: PLAN.steps.map((step) => (step.id === "finish" ? { ...step, terminal: true } : step)),
   };
 
-  it("completes the run with its output when it completes, follows none of its edges, and ignores active records", () => {
-    const decision = routeAfter(
-      TERMINAL,
-      [buildCompleted("root"), buildPending("side"), buildCompleted("finish", 1, { id: "t_1" })],
-      [1, 0],
-      "finish",
-    );
-    expect(decision).toEqual({
+  it("completes with its output ignoring edges and active records when completed, and routes normally when skipped", () => {
+    expect(
+      routeAfter(
+        TERMINAL,
+        [buildCompleted("root"), buildPending("side"), buildCompleted("finish", 1, { id: "t_1" })],
+        [1, 0],
+        "finish",
+      ),
+      "completed terminal step",
+    ).toEqual({
       traversedEdgeIndexes: [],
       readyStepIds: [],
       ending: { _tag: "completed", output: { id: "t_1" } },
     });
-  });
 
-  it("routes like any other step when it was skipped", () => {
-    const decision = routeAfter(
-      TERMINAL,
-      [
-        buildCompleted("root"),
-        { stepId: "finish", iteration: 1, status: "skipped", finishedAt: at },
-      ],
-      [1, 0],
-      "finish",
-    );
-    expect(decision).toEqual({
+    expect(
+      routeAfter(
+        TERMINAL,
+        [
+          buildCompleted("root"),
+          { stepId: "finish", iteration: 1, status: "skipped", finishedAt: at },
+        ],
+        [1, 0],
+        "finish",
+      ),
+      "skipped terminal step",
+    ).toEqual({
       traversedEdgeIndexes: [1],
       readyStepIds: ["after"],
       ending: { _tag: "continues" },
@@ -309,11 +298,6 @@ describe("a terminal step", () => {
 });
 
 describe("a run with a signal trigger", () => {
-  /**
-   * `labeled` is a signal trigger. `open` leads to `check`. `check` leads to
-   * `merge` when its output says so, and `labeled` leads to `merge` always.
-   * `merge` is a `join: all` step.
-   */
   const PLAN: WorkflowDefinition = {
     ...buildPlan(
       ["open", "check", "merge"],
@@ -334,98 +318,100 @@ describe("a run with a signal trigger", () => {
     ],
   };
 
-  it("keeps the run going when no step is live, because the signal can still fire", () => {
-    const decision = routeAfter(
-      { ...PLAN, steps: PLAN.steps.slice(0, 1), edges: [] },
-      [buildCompleted("open")],
-      [],
-      "open",
-    );
-    expect(decision).toEqual({
+  it("keeps the run alive for signals, gates join: all on both signal and upstream steps, and runs the join only once", () => {
+    expect(
+      routeAfter(
+        { ...PLAN, steps: PLAN.steps.slice(0, 1), edges: [] },
+        [buildCompleted("open")],
+        [],
+        "open",
+      ),
+      "run stays alive when no step is live",
+    ).toEqual({
       traversedEdgeIndexes: [],
       readyStepIds: [],
       ending: { _tag: "continues" },
     });
-  });
 
-  it("does not run a join while a signal that leads into it has not fired, even when its other edge fired", () => {
-    const decision = routeAfter(
-      PLAN,
-      [buildCompleted("open"), buildCompleted("check", 1, { ok: true })],
-      [1, 0, 0],
-      "check",
-    );
-    expect(decision).toEqual({
+    expect(
+      routeAfter(
+        PLAN,
+        [buildCompleted("open"), buildCompleted("check", 1, { ok: true })],
+        [1, 0, 0],
+        "check",
+      ),
+      "join waits for signal",
+    ).toEqual({
       traversedEdgeIndexes: [1],
       readyStepIds: [],
       ending: { _tag: "continues" },
     });
-  });
 
-  it("runs a join once the signal has fired, when the other edge into it fired too", () => {
-    const decision = routeAfter(
-      PLAN,
-      [
-        buildCompleted("open"),
-        buildCompleted("check", 1, { ok: true }),
-        buildCompleted("labeled", 1, { id: 7 }),
-      ],
-      [1, 1, 0],
-      "labeled",
-    );
-    expect(decision).toEqual({
+    expect(
+      routeAfter(
+        PLAN,
+        [
+          buildCompleted("open"),
+          buildCompleted("check", 1, { ok: true }),
+          buildCompleted("labeled", 1, { id: 7 }),
+        ],
+        [1, 1, 0],
+        "labeled",
+      ),
+      "join runs when signal and other edge fired",
+    ).toEqual({
       traversedEdgeIndexes: [2],
       readyStepIds: ["merge"],
       ending: { _tag: "continues" },
     });
-  });
 
-  it("runs a join once the signal has fired, when the other edge into it did not fire", () => {
-    const decision = routeAfter(
-      PLAN,
-      [
-        buildCompleted("open"),
-        buildCompleted("check", 1, { ok: false }),
-        buildCompleted("labeled", 1, { id: 7 }),
-      ],
-      [1, 0, 0],
-      "labeled",
-    );
-    expect(decision).toEqual({
+    expect(
+      routeAfter(
+        PLAN,
+        [
+          buildCompleted("open"),
+          buildCompleted("check", 1, { ok: false }),
+          buildCompleted("labeled", 1, { id: 7 }),
+        ],
+        [1, 0, 0],
+        "labeled",
+      ),
+      "join runs when signal fired and other edge settled false",
+    ).toEqual({
       traversedEdgeIndexes: [2],
       readyStepIds: ["merge"],
       ending: { _tag: "continues" },
     });
-  });
 
-  it("does not run a join while the step upstream of it is still live, though the signal fired", () => {
-    const decision = routeAfter(
-      PLAN,
-      [buildCompleted("open"), buildPending("check"), buildCompleted("labeled", 1, { id: 7 })],
-      [1, 0, 0],
-      "labeled",
-    );
-    expect(decision).toEqual({
+    expect(
+      routeAfter(
+        PLAN,
+        [buildCompleted("open"), buildPending("check"), buildCompleted("labeled", 1, { id: 7 })],
+        [1, 0, 0],
+        "labeled",
+      ),
+      "join waits while upstream step is pending",
+    ).toEqual({
       traversedEdgeIndexes: [2],
       readyStepIds: [],
       ending: { _tag: "continues" },
     });
-  });
 
-  it("does not run a join a second time when the signal fires again", () => {
-    const decision = routeAfter(
-      PLAN,
-      [
-        buildCompleted("open"),
-        buildCompleted("check", 1, { ok: true }),
-        buildCompleted("labeled", 1, { id: 7 }),
-        buildCompleted("merge"),
-        buildCompleted("labeled", 2, { id: 8 }),
-      ],
-      [1, 1, 1],
-      "labeled",
-    );
-    expect(decision).toEqual({
+    expect(
+      routeAfter(
+        PLAN,
+        [
+          buildCompleted("open"),
+          buildCompleted("check", 1, { ok: true }),
+          buildCompleted("labeled", 1, { id: 7 }),
+          buildCompleted("merge"),
+          buildCompleted("labeled", 2, { id: 8 }),
+        ],
+        [1, 1, 1],
+        "labeled",
+      ),
+      "join does not fire a second time on repeat signal",
+    ).toEqual({
       traversedEdgeIndexes: [2],
       readyStepIds: [],
       ending: { _tag: "continues" },

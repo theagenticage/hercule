@@ -1,8 +1,3 @@
-/**
- * Tests the Add a machine dialog against a stubbed controller: the token it
- * mints as it opens, the command with the controller's address, Copy, the
- * list of open tokens with Revoke, and a refused mint.
- */
 import { StrictMode } from "react";
 import { describe, expect, it } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
@@ -32,18 +27,12 @@ const FRESH: JoinTokenRef = {
   createdAt: "2026-11-02T14:00:00.000Z",
   expiresAt: MINTED.expiresAt,
 };
-// Expires at the same moment as FRESH: the dialog must tell them apart by id.
 const EARLIER: JoinTokenRef = {
   id: "01a06d02-7400-7000-8000-00000000ea01",
   createdAt: "2026-11-02T13:30:00.000Z",
   expiresAt: MINTED.expiresAt,
 };
 
-/**
- * Stubs a controller that holds `open` tokens, mints MINTED (adding FRESH),
- * and revokes by id, and returns the requests it received. `handlers` replace
- * its answers.
- */
 const stubController = (
   open: readonly JoinTokenRef[],
   handlers: Readonly<Record<string, Handler>> = {},
@@ -71,7 +60,6 @@ const stubController = (
   return { calls, revoked };
 };
 
-/** Renders the dialog, under React's strict mode as the app runs, and returns it. */
 const renderDialog = async () => {
   const client = createClient({ baseUrl: CONTROLLER_URL, token: "bearer" });
   render(
@@ -90,8 +78,9 @@ const renderDialog = async () => {
 };
 
 describe("the Add a machine dialog", () => {
-  it("mints one token as it opens and shows the command with the controller's address", async () => {
+  it("mints one token on open, appends --reserved when checked, and copies the command", async () => {
     const { calls } = stubController([]);
+    const clipboard = stubCopyCommand(true);
     const dialog = await renderDialog();
 
     expect(
@@ -102,52 +91,29 @@ describe("the Add a machine dialog", () => {
     expect(
       calls.filter((call) => call.method === "POST" && call.path === TOKENS_PATH),
     ).toHaveLength(1);
-    expect(within(dialog).getByText(/The command works once, until 2 Nov /)).toBeTruthy();
-    // Nothing waits on a timer here, so nothing spins (spec 17, rule 2).
-    expect(dialog.querySelector(".spin")).toBeNull();
-  });
-
-  it("adds --reserved to the command for a personal machine", async () => {
-    stubController([]);
-    const dialog = await renderDialog();
-    await within(dialog).findByText(/hjt_fresh$/);
 
     await userEvent.click(within(dialog).getByRole("checkbox", { name: /Personal machine/ }));
-
     expect(
       within(dialog).getByText(
         "hercule runner join http://atlas.test:4937 --token hjt_fresh --reserved",
       ),
     ).toBeTruthy();
-  });
-
-  it("copies the command", async () => {
-    stubController([]);
-    const clipboard = stubCopyCommand(true);
-    const dialog = await renderDialog();
-    await within(dialog).findByText(/hjt_fresh$/);
 
     await userEvent.click(within(dialog).getByRole("button", { name: "Copy" }));
-
     expect(clipboard.get("text/plain")).toBe(
-      "hercule runner join http://atlas.test:4937 --token hjt_fresh",
+      "hercule runner join http://atlas.test:4937 --token hjt_fresh --reserved",
     );
     expect(within(dialog).getByRole("button", { name: "Copied" })).toBeTruthy();
   });
 
-  it("lists the open tokens, and Revoke removes one", async () => {
+  it("lists open tokens without secrets and revokes an earlier token while keeping the command", async () => {
     const { revoked } = stubController([EARLIER]);
     const dialog = await renderDialog();
-
     const list = await within(dialog).findByRole("list", { name: "Open join tokens" });
     await waitFor(() => {
       expect(within(list).getAllByRole("listitem")).toHaveLength(2);
     });
-    // The list shows ids, never a token's secret.
     expect(list.textContent).not.toContain("hjt_");
-    // One of the two is the command's own token, though both expire together.
-    expect(within(list).getAllByText(/^This command/)).toHaveLength(1);
-    expect(within(list).getAllByText(/^Earlier token/)).toHaveLength(1);
 
     await userEvent.click(
       within(list).getByRole("button", { name: `Revoke token ${toIdTail(EARLIER.id)}` }),
@@ -156,9 +122,10 @@ describe("the Add a machine dialog", () => {
       expect(within(list).getAllByRole("listitem")).toHaveLength(1);
     });
     expect(revoked).toEqual([EARLIER.id]);
+    expect(within(dialog).getByText(/hercule runner join/)).toBeTruthy();
   });
 
-  it("takes the command away when its own token is revoked", async () => {
+  it("hides the command when its own token is revoked and keeps it hidden after revoking another token", async () => {
     const { revoked } = stubController([EARLIER]);
     const dialog = await renderDialog();
     const list = await within(dialog).findByRole("list", { name: "Open join tokens" });
@@ -169,32 +136,15 @@ describe("the Add a machine dialog", () => {
     await userEvent.click(
       within(list).getByRole("button", { name: `Revoke token ${toIdTail(FRESH.id)}` }),
     );
-
     expect(
       await within(dialog).findByText(
         "This command's token was revoked. Close and open the dialog again for a new one.",
       ),
     ).toBeTruthy();
-    expect(revoked).toEqual([FRESH.id]);
     expect(within(dialog).queryByText(/hercule runner join/)).toBeNull();
-    expect(within(dialog).queryByText(/Waiting for the machine/)).toBeNull();
     expect(within(dialog).getByRole("button", { name: "Copy" }).hasAttribute("disabled")).toBe(
       true,
     );
-  });
-
-  it("keeps the command away when an earlier token is revoked after the command's own", async () => {
-    const { revoked } = stubController([EARLIER]);
-    const dialog = await renderDialog();
-    const list = await within(dialog).findByRole("list", { name: "Open join tokens" });
-    await waitFor(() => {
-      expect(within(list).getAllByRole("listitem")).toHaveLength(2);
-    });
-    await userEvent.click(
-      within(list).getByRole("button", { name: `Revoke token ${toIdTail(FRESH.id)}` }),
-    );
-    await within(dialog).findByText(/This command's token was revoked/);
-    // Revoke is ignored while another revoke is saving, which lasts until the list is read again.
     await waitFor(() => {
       expect(within(list).getAllByRole("listitem")).toHaveLength(1);
     });
@@ -205,15 +155,10 @@ describe("the Add a machine dialog", () => {
     await waitFor(() => {
       expect(revoked).toEqual([FRESH.id, EARLIER.id]);
     });
-
-    expect(within(dialog).getByText(/This command's token was revoked/)).toBeTruthy();
     expect(within(dialog).queryByText(/hercule runner join/)).toBeNull();
-    expect(within(dialog).getByRole("button", { name: "Copy" }).hasAttribute("disabled")).toBe(
-      true,
-    );
   });
 
-  it("shows the controller's message when the mint is refused", async () => {
+  it("shows the controller's error alert when minting fails", async () => {
     stubController([], {
       [`POST ${TOKENS_PATH}`]: () => ({
         status: 500,

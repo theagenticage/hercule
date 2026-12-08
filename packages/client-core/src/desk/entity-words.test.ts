@@ -2,21 +2,21 @@
 import { describe, expect, it } from "vitest";
 import { formatTargetDate, readEntityPluginId } from "./entity-words";
 
-describe("readEntityPluginId", () => {
-  it.each([
-    ["acme/ticket", "acme"],
-    ["quayside/purchase-order", "quayside"],
-    ["unqualified", "unqualified"],
-  ])("reads %s as plugin %s", (kind, pluginId) => {
-    expect(readEntityPluginId(kind)).toBe(pluginId);
-  });
-});
+describe("entity-words", () => {
+  it("extracts plugin ids from entity kinds and formats target dates in UTC", () => {
+    for (const [kind, pluginId] of [
+      ["acme/ticket", "acme"],
+      ["quayside/purchase-order", "quayside"],
+      ["unqualified", "unqualified"],
+    ] as const) {
+      expect(readEntityPluginId(kind), kind).toBe(pluginId);
+    }
 
-describe("formatTargetDate", () => {
-  it.each([
-    ["2026-11-14T00:00:00.000Z", "14 Nov"],
-    ["2026-03-05T23:59:00.000Z", "5 Mar"],
-  ])("writes %s as %s, whatever the zone of the machine", (at, words) => {
-    expect(formatTargetDate(at)).toBe(words);
+    for (const [at, words] of [
+      ["2026-11-14T00:00:00.000Z", "14 Nov"],
+      ["2026-03-05T23:59:00.000Z", "5 Mar"],
+    ] as const) {
+      expect(formatTargetDate(at), at).toBe(words);
+    }
   });
 });

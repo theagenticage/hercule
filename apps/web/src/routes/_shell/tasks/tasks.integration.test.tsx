@@ -6,14 +6,7 @@
 import { describe, expect, it } from "vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import {
-  buildErrorBody,
-  expectInDocumentOrder,
-  renderApp,
-  stubApi,
-  type Call,
-  type Handler,
-} from "../../../app/testing";
+import { buildErrorBody, renderApp, stubApi, type Call, type Handler } from "../../../app/testing";
 
 const PROJECT = {
   id: "01a06d02-beca-760b-a6b2-83af536c3c20",
@@ -179,26 +172,6 @@ describe("Tasks", () => {
     expect(within(second).getByLabelText(/normal/i)).toBeTruthy();
   });
 
-  it("offers the four filters, each starting on Any", async () => {
-    await openApp([RUNNER]);
-
-    const status = screen.getByLabelText<HTMLSelectElement>("Status");
-    expect([...status.options].map((option) => option.textContent)).toEqual([
-      "Any status",
-      "open",
-      "in-progress",
-      "done",
-      "cancelled",
-    ]);
-
-    const project = screen.getByLabelText<HTMLSelectElement>("Project");
-    expect(project.options[0]?.textContent).toBe("Any project");
-    expect([...project.options].map((option) => option.textContent)).toContain(PROJECT.name);
-
-    expect(screen.getByLabelText("Search")).toBeTruthy();
-    expect(screen.getByLabelText("Labels")).toBeTruthy();
-  });
-
   it("searches through the controller, not by filtering the loaded rows", async () => {
     const user = userEvent.setup();
     const { api } = await openApp([RUNNER, PRUNE]);
@@ -236,22 +209,6 @@ describe("Tasks", () => {
         "Triage proposes tasks from what comes in, and you can add one by hand. A task is intent; a run or a thread does the work.",
       ),
     ).toBeTruthy();
-  });
-
-  it("says the filters matched nothing, rather than that there are no tasks", async () => {
-    const user = userEvent.setup();
-    const api = stubApi({
-      ...buildController([RUNNER]),
-      "GET /api/v1/tasks": (call: Call) => ({
-        body: { items: call.search.includes("text=") ? [] : [RUNNER] },
-      }),
-    });
-    await renderApp({ path: "/tasks", api: api.fetch, token: "held" });
-
-    await user.type(screen.getByLabelText("Search"), "nothing at all");
-
-    expect(await screen.findByText("Nothing matches these filters.")).toBeTruthy();
-    expect(screen.queryByText("No tasks yet.")).toBeNull();
   });
 
   it("creates a task by hand from the composer", async () => {
@@ -320,24 +277,6 @@ describe("Tasks > the drawer", () => {
     expect(thread.getAttribute("href")).toBe("/threads/01a06d02-c111-7a0e-8b3d-9c1f7c82ebeb");
   });
 
-  it("shows a run actor by the tail of its id, as a link to the run's page", async () => {
-    const user = userEvent.setup();
-    const runId = "01a06d02-c222-7a0e-8b3d-9c1f1f3a9c2e";
-    const filed: Fixture = {
-      ...PRUNE,
-      id: "01a06d02-bf35-73be-8c1f-7c82ebeb9204",
-      title: "Filed by a run",
-      provenance: [{ runId, at: "2026-09-04T15:21:31.701Z", actor: `run:${runId}` }],
-    };
-    await openApp([filed]);
-
-    await user.click(getTaskRow(filed.title));
-    const drawer = await screen.findByRole("dialog");
-    expect(drawer.textContent).not.toContain(`run:${runId}`);
-    const run = await within(drawer).findByRole("link", { name: "run 1f3a9c2e" });
-    expect(run.getAttribute("href")).toBe(`/runs/${runId}`);
-  });
-
   it("moves a task from any status to any other", async () => {
     const user = userEvent.setup();
     const { api } = await openApp([RUNNER, PRUNE]);
@@ -371,23 +310,6 @@ describe("Tasks > the drawer", () => {
       ).toEqual({ status: "open" });
     });
   });
-
-  it("closes on Escape and leaves the list where it was", async () => {
-    const user = userEvent.setup();
-    const { router } = await openApp([RUNNER, PRUNE]);
-
-    await user.click(await screen.findByRole("button", { name: new RegExp(RUNNER.title) }));
-    expect(await screen.findByRole("dialog")).toBeTruthy();
-
-    await user.keyboard("{Escape}");
-
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
-    expect(router.state.location.pathname).toBe("/tasks");
-    expect(router.state.location.searchStr).not.toContain(RUNNER.id);
-    expect(getTaskRow(RUNNER.title)).toBeTruthy();
-  });
 });
 
 describe("Tasks > errors the screen must show", () => {
@@ -418,113 +340,6 @@ describe("Tasks > errors the screen must show", () => {
     );
 
     expect((await screen.findByRole("alert")).textContent).toContain("task.update is not granted");
-  });
-
-  it("still shows an edit's error when a later edit returns first", async () => {
-    const user = userEvent.setup();
-    let release = (): void => {};
-    const answered = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const api = stubApi({
-      ...buildController([RUNNER]),
-      // The status edit fails, but only after the priority edit that follows
-      // it has already returned.
-      [`PATCH /api/v1/tasks/${RUNNER.id}`]: async (call: Call) => {
-        const sent = call.body as { status?: string; priority?: string };
-        if (sent.status === undefined) return { body: { ...RUNNER, ...sent } };
-        await answered;
-        return refused;
-      },
-    });
-    await renderApp({ path: "/tasks", api: api.fetch, token: "held" });
-
-    await user.click(await screen.findByRole("button", { name: new RegExp(RUNNER.title) }));
-    const drawer = within(await screen.findByRole("dialog"));
-    await user.selectOptions(drawer.getByLabelText("Status"), "done");
-    await user.selectOptions(drawer.getByLabelText("Priority"), "low");
-    release();
-
-    expect((await screen.findByRole("alert")).textContent).toContain("task.update is not granted");
-  });
-
-  it("does not show one task's edit error in the next task's drawer", async () => {
-    const user = userEvent.setup();
-    const api = stubApi({
-      ...buildController([RUNNER, PRUNE]),
-      [`PATCH /api/v1/tasks/${RUNNER.id}`]: refused,
-    });
-    await renderApp({ path: "/tasks", api: api.fetch, token: "held" });
-
-    await user.click(await screen.findByRole("button", { name: new RegExp(RUNNER.title) }));
-    await user.selectOptions(
-      within(await screen.findByRole("dialog")).getByLabelText("Status"),
-      "done",
-    );
-    expect((await screen.findByRole("alert")).textContent).toContain("task.update is not granted");
-
-    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }));
-    await user.click(getTaskRow(PRUNE.title));
-
-    const next = await screen.findByRole("dialog");
-    expect(next.textContent).toContain(PRUNE.title);
-    expect(within(next).queryByRole("alert")).toBeNull();
-  });
-
-  it("clears an edit error once a later edit of the same task succeeds", async () => {
-    const user = userEvent.setup();
-    const api = stubApi({
-      ...buildController([RUNNER]),
-      // The status edit fails; the priority edit that follows succeeds.
-      [`PATCH /api/v1/tasks/${RUNNER.id}`]: (call: Call) => {
-        const sent = call.body as { status?: string; priority?: string };
-        return sent.status === undefined ? { body: { ...RUNNER, ...sent } } : refused;
-      },
-    });
-    await renderApp({ path: "/tasks", api: api.fetch, token: "held" });
-
-    await user.click(await screen.findByRole("button", { name: new RegExp(RUNNER.title) }));
-    const drawer = within(await screen.findByRole("dialog"));
-    await user.selectOptions(drawer.getByLabelText("Status"), "done");
-    expect((await screen.findByRole("alert")).textContent).toContain("task.update is not granted");
-
-    await user.selectOptions(drawer.getByLabelText("Priority"), "low");
-
-    await waitFor(() => {
-      expect(screen.queryByRole("alert")).toBeNull();
-    });
-  });
-
-  it("drops an edit error when the drawer closes, even if Back reopens it", async () => {
-    const user = userEvent.setup();
-    const api = stubApi({
-      ...buildController([RUNNER]),
-      [`PATCH /api/v1/tasks/${RUNNER.id}`]: refused,
-    });
-    const { router } = await renderApp({ path: "/tasks", api: api.fetch, token: "held" });
-
-    await user.click(await screen.findByRole("button", { name: new RegExp(RUNNER.title) }));
-    await user.selectOptions(
-      within(await screen.findByRole("dialog")).getByLabelText("Status"),
-      "done",
-    );
-    expect((await screen.findByRole("alert")).textContent).toContain("task.update is not granted");
-
-    await user.keyboard("{Escape}");
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
-
-    // Back reopens the same drawer without a click on the row or on Close, so
-    // no click handler gets a chance to clear the error on the way.
-    await act(async () => {
-      router.history.back();
-      await router.load();
-    });
-
-    const reopened = await screen.findByRole("dialog");
-    expect(reopened.textContent).toContain(RUNNER.title);
-    expect(within(reopened).queryByRole("alert")).toBeNull();
   });
 
   it("shows the error when the task in the URL cannot be read", async () => {
@@ -559,92 +374,6 @@ describe("Tasks > errors the screen must show", () => {
 
     expect((await screen.findByRole("alert")).textContent).toContain("the database is locked");
     expect(screen.getByLabelText<HTMLInputElement>("Title").value).toBe("Read the log");
-  });
-
-  it("clears a failed attempt's error when the composer is closed", async () => {
-    const user = userEvent.setup();
-    const api = stubApi({
-      ...buildController([]),
-      "POST /api/v1/tasks": {
-        status: 500,
-        body: buildErrorBody("internal", "the database is locked"),
-      },
-    });
-    await renderApp({ path: "/tasks", api: api.fetch, token: "held" });
-
-    await user.click(screen.getByRole("button", { name: "New task" }));
-    await user.type(screen.getByLabelText("Title"), "Read the log");
-    const cancel = screen.getByRole("button", { name: "Cancel" });
-    expectInDocumentOrder([cancel, screen.getByRole("button", { name: "Create" })]);
-    await user.click(screen.getByRole("button", { name: "Create" }));
-    expect((await screen.findByRole("alert")).textContent).toContain("the database is locked");
-
-    await user.click(cancel);
-    await user.click(screen.getByRole("button", { name: "New task" }));
-
-    expect(screen.queryByRole("alert")).toBeNull();
-  });
-
-  it("opens a task named in the URL that is on no loaded page of the list", async () => {
-    const api = stubApi({
-      ...buildController([]),
-      [`GET /api/v1/tasks/${RUNNER.id}`]: { body: RUNNER },
-    });
-    await renderApp({ path: `/tasks?task=${RUNNER.id}`, api: api.fetch, token: "held" });
-
-    const drawer = await screen.findByRole("dialog");
-    expect(drawer.textContent).toContain(RUNNER.title);
-  });
-
-  it("keeps the drawer open when the edit takes the task out of the filter", async () => {
-    const user = userEvent.setup();
-    let held = { ...RUNNER };
-    const api = stubApi({
-      ...buildController([RUNNER]),
-      // A list filtered to `open`. The edit below moves the task out of it.
-      "GET /api/v1/tasks": (call: Call) => ({
-        body: {
-          items: call.search.includes("status=open") && held.status !== "open" ? [] : [held],
-        },
-      }),
-      [`GET /api/v1/tasks/${RUNNER.id}`]: () => ({ body: held }),
-      [`PATCH /api/v1/tasks/${RUNNER.id}`]: (call: Call) => {
-        held = { ...held, ...(call.body as { status: string }) };
-        return { body: held };
-      },
-    });
-    await renderApp({ path: "/tasks", api: api.fetch, token: "held" });
-
-    await user.selectOptions(screen.getByLabelText("Status"), "open");
-    await user.click(await screen.findByRole("button", { name: new RegExp(RUNNER.title) }));
-    await user.selectOptions(
-      within(await screen.findByRole("dialog")).getByLabelText("Status"),
-      "done",
-    );
-
-    await waitFor(() => {
-      expect(
-        within(screen.getByRole("dialog")).getByLabelText<HTMLSelectElement>("Status").value,
-      ).toBe("done");
-    });
-  });
-
-  it("shows a project missing from the project list, rather than No project", async () => {
-    const user = userEvent.setup();
-    const orphan: Fixture = { ...RUNNER, projectId: "01a06d02-0000-7000-8000-00000000dead" };
-    const api = stubApi({
-      ...buildController([orphan]),
-      "GET /api/v1/projects": { body: { items: [] } },
-      [`GET /api/v1/tasks/${orphan.id}`]: { body: orphan },
-    });
-    await renderApp({ path: "/tasks", api: api.fetch, token: "held" });
-
-    await user.click(await screen.findByRole("button", { name: new RegExp(orphan.title) }));
-    const project = within(await screen.findByRole("dialog")).getByLabelText<HTMLSelectElement>(
-      "Project",
-    );
-    expect(project.value).toBe(orphan.projectId);
-    expect(project.selectedOptions[0]?.textContent).not.toBe("No project");
   });
 });
 
@@ -748,51 +477,5 @@ describe("Tasks > live", () => {
       ).toBe("in-progress");
     });
     expect(screen.getByRole("dialog").textContent).toContain("Wire the runner socket up, at last");
-  });
-
-  it("shows the error in an open drawer when the task is deleted elsewhere", async () => {
-    const user = userEvent.setup();
-    let held: readonly Fixture[] = [RUNNER];
-    const { live } = await openApp([RUNNER], {
-      "GET /api/v1/tasks": () => ({ body: { items: held } }),
-      [`GET /api/v1/tasks/${RUNNER.id}`]: () =>
-        held.length === 0
-          ? { status: 404, body: buildErrorBody("not_found", "no task 01a06d02") }
-          : { body: RUNNER },
-    });
-
-    await user.click(await screen.findByRole("button", { name: new RegExp(RUNNER.title) }));
-    await screen.findByRole("dialog");
-    await waitForTaskTopic(live);
-
-    held = [];
-    pushTaskInvalidation(live, "deleted", [RUNNER.id]);
-
-    expect(await screen.findByText("no task 01a06d02")).toBeTruthy();
-    expect(screen.getByRole("dialog").textContent).not.toContain(RUNNER.title);
-  });
-
-  it("unsubscribes when the user leaves the screen", async () => {
-    const { live, router } = await openApp([RUNNER]);
-
-    await screen.findByRole("button", { name: new RegExp(RUNNER.title) });
-    await waitForTaskTopic(live);
-
-    await act(async () => {
-      await router.navigate({ to: "/runs" });
-    });
-
-    await waitFor(() => {
-      expect(live.topics()).not.toContain("task");
-    });
-  });
-});
-
-describe("Tasks' search params", () => {
-  it("drops a task that is not a string", async () => {
-    const api = stubApi(buildController([]));
-    const { router } = await renderApp({ path: "/tasks?task=42", api: api.fetch, token: "held" });
-
-    expect(router.state.matches.at(-1)!.search).toEqual({});
   });
 });

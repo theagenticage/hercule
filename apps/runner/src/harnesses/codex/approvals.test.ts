@@ -122,10 +122,9 @@ const COMMAND_ANSWERS: ReadonlyArray<readonly [ApprovalDecision, string]> = [
 ];
 
 describe("a command Codex wants to run", () => {
-  it("shows the command and offers all four decisions", async () => {
-    const run = await pushServerRequest(COMMAND, COMMAND_PARAMS);
-
-    const opened = await awaitOpenedRequest(run);
+  it("shows the command, offers all four decisions, and maps each decision to Codex's reply", async () => {
+    const shown = await pushServerRequest(COMMAND, COMMAND_PARAMS);
+    const opened = await awaitOpenedRequest(shown);
     expect(opened.sessionId).toBe(SESSION);
     expect(opened.request.kind).toBe("command_approval");
     expect(opened.request.itemId).toBe(ITEM);
@@ -133,22 +132,19 @@ describe("a command Codex wants to run", () => {
     expect(opened.request).toMatchObject({
       decisions: ["allow", "allow_always", "deny", "cancel"],
     });
-  });
 
-  for (const [decision, mapped] of COMMAND_ANSWERS) {
-    it(`replies ${mapped} for ${decision}, and reports the request as resolved`, async () => {
+    for (const [decision, mapped] of COMMAND_ANSWERS) {
       const { run, answered } = await openAndAnswer(COMMAND, COMMAND_PARAMS, decision);
-
-      expect(answered.result).toEqual({ decision: mapped });
-      expect(answered.error).toBeUndefined();
+      expect(answered.result, decision).toEqual({ decision: mapped });
+      expect(answered.error, decision).toBeUndefined();
       const resolved = filterByTag(run.seen, "request.resolved");
-      expect(resolved).toHaveLength(1);
-      expect(resolved[0]).toMatchObject({ decision });
-      expect(resolved[0]?.requestId).toBe(
+      expect(resolved, decision).toHaveLength(1);
+      expect(resolved[0], decision).toMatchObject({ decision });
+      expect(resolved[0]?.requestId, decision).toBe(
         filterByTag(run.seen, "request.opened")[0]?.request.requestId,
       );
-    });
-  }
+    }
+  });
 });
 
 const FILE_CHANGE = "item/fileChange/requestApproval";
@@ -191,10 +187,10 @@ const FILE_ANSWERS: ReadonlyArray<readonly [ApprovalDecision, string]> = [
 ];
 
 describe("a file change Codex wants to write", () => {
-  it("shows an over-long path cut to the fact limit, so the request still decodes", async () => {
-    const run = await startBusySession();
+  it("shows item paths (truncating over-long paths) and maps all four decisions", async () => {
+    const longRun = await startBusySession();
     const long = `/${"a".repeat(600)}`;
-    run.server.push({
+    longRun.server.push({
       ...FILE_ITEM_STARTED,
       params: {
         ...FILE_ITEM_STARTED.params,
@@ -204,36 +200,36 @@ describe("a file change Codex wants to write", () => {
         },
       },
     });
-    await waitUntil("reported the item", () => filterByTag(run.seen, "item.started").length === 1);
-    run.server.push({ id: ID, method: FILE_CHANGE, params: FILE_CHANGE_PARAMS });
+    await waitUntil(
+      "reported the item",
+      () => filterByTag(longRun.seen, "item.started").length === 1,
+    );
+    longRun.server.push({ id: ID, method: FILE_CHANGE, params: FILE_CHANGE_PARAMS });
+    expect((await awaitOpenedRequest(longRun)).request.detail, "over-long path").toEqual({
+      paths: [`${long.slice(0, 511)}…`],
+    });
 
-    const opened = await awaitOpenedRequest(run);
-    expect(opened.request.detail).toEqual({ paths: [`${long.slice(0, 511)}…`] });
-  });
-
-  it("shows the paths from the item, because the request has none", async () => {
-    const run = await startBusySession();
-    run.server.push(FILE_ITEM_STARTED);
-    await waitUntil("reported the item", () => filterByTag(run.seen, "item.started").length === 1);
-    run.server.push({ id: ID, method: FILE_CHANGE, params: FILE_CHANGE_PARAMS });
-
-    const opened = await awaitOpenedRequest(run);
+    const normalRun = await startBusySession();
+    normalRun.server.push(FILE_ITEM_STARTED);
+    await waitUntil(
+      "reported the item",
+      () => filterByTag(normalRun.seen, "item.started").length === 1,
+    );
+    normalRun.server.push({ id: ID, method: FILE_CHANGE, params: FILE_CHANGE_PARAMS });
+    const opened = await awaitOpenedRequest(normalRun);
     expect(opened.request.kind).toBe("file_change_approval");
     expect(opened.request.itemId).toBe(FILE_ITEM);
     expect(opened.request.detail).toEqual({ paths: ["/tmp/work/a.ts", "/tmp/work/b.ts"] });
     expect(opened.request).toMatchObject({
       decisions: ["allow", "allow_always", "deny", "cancel"],
     });
-  });
 
-  for (const [decision, mapped] of FILE_ANSWERS) {
-    it(`replies ${mapped} for ${decision}`, async () => {
+    for (const [decision, mapped] of FILE_ANSWERS) {
       const { run, answered } = await openAndAnswer(FILE_CHANGE, FILE_CHANGE_PARAMS, decision);
-
-      expect(answered.result).toEqual({ decision: mapped });
-      expect(listResolutions(run)).toEqual([decision]);
-    });
-  }
+      expect(answered.result, decision).toEqual({ decision: mapped });
+      expect(listResolutions(run), decision).toEqual([decision]);
+    }
+  });
 });
 
 const PERMISSIONS = "item/permissions/requestApproval";
@@ -256,36 +252,27 @@ const PERMISSIONS_PARAMS = {
 };
 
 describe("the permissions Codex asks to be granted", () => {
-  it("shows a tool approval with no cancel, because the reply cannot express one", async () => {
-    const run = await pushServerRequest(PERMISSIONS, PERMISSIONS_PARAMS);
-
-    const opened = await awaitOpenedRequest(run);
+  it("shows a tool approval without cancel and maps allow, allow_always, and deny without interrupting", async () => {
+    const shown = await pushServerRequest(PERMISSIONS, PERMISSIONS_PARAMS);
+    const opened = await awaitOpenedRequest(shown);
     expect(opened.request.kind).toBe("tool_approval");
     expect(opened.request.detail).toEqual({ toolName: "permissions" });
     expect(opened.request).toMatchObject({ decisions: ["allow", "allow_always", "deny"] });
-  });
 
-  it("grants the profile that was asked for, for this turn only", async () => {
-    const { answered } = await openAndAnswer(PERMISSIONS, PERMISSIONS_PARAMS, "allow");
+    const allowed = await openAndAnswer(PERMISSIONS, PERMISSIONS_PARAMS, "allow");
+    expect(allowed.answered.result, "allow").toEqual({ permissions: PROFILE, scope: "turn" });
 
-    expect(answered.result).toEqual({ permissions: PROFILE, scope: "turn" });
-  });
+    const always = await openAndAnswer(PERMISSIONS, PERMISSIONS_PARAMS, "allow_always");
+    expect(always.answered.result, "allow_always").toEqual({
+      permissions: PROFILE,
+      scope: "session",
+    });
 
-  it("grants the same profile for the whole session on allow_always", async () => {
-    const { answered } = await openAndAnswer(PERMISSIONS, PERMISSIONS_PARAMS, "allow_always");
-
-    expect(answered.result).toEqual({ permissions: PROFILE, scope: "session" });
-  });
-
-  it("grants nothing on a deny, and does not also interrupt the turn", async () => {
-    const { run, answered } = await openAndAnswer(PERMISSIONS, PERMISSIONS_PARAMS, "deny");
-
-    expect(answered.result).toEqual({ permissions: {}, scope: "turn" });
+    const denied = await openAndAnswer(PERMISSIONS, PERMISSIONS_PARAMS, "deny");
+    expect(denied.answered.result, "deny").toEqual({ permissions: {}, scope: "turn" });
     await settle();
-    // Codex ends the turn itself after a denied permission, so a
-    // `turn/interrupt` from here would race it.
-    expect(listSentParams(run.requests, "turn/interrupt")).toEqual([]);
-    expect(listResolutions(run)).toEqual(["deny"]);
+    expect(listSentParams(denied.run.requests, "turn/interrupt"), "deny no interrupt").toEqual([]);
+    expect(listResolutions(denied.run), "deny resolution").toEqual(["deny"]);
   });
 });
 
@@ -326,95 +313,82 @@ const ELICITATION_ANSWERS: ReadonlyArray<readonly [ApprovalDecision, unknown]> =
 ];
 
 describe("an MCP server asking its own question", () => {
-  it("shows a tool approval named after the server, with no allow_always", async () => {
-    const run = await pushServerRequest(ELICITATION, ELICITATION_PARAMS);
-
-    const opened = await awaitOpenedRequest(run);
+  it("shows server-named tool approval without allow_always and maps allow, deny, and cancel", async () => {
+    const shown = await pushServerRequest(ELICITATION, ELICITATION_PARAMS);
+    const opened = await awaitOpenedRequest(shown);
     expect(opened.request.kind).toBe("tool_approval");
     expect(opened.request.detail).toEqual({ toolName: "linear" });
-    // The elicitation reply has no "accept for this session", so offering
-    // allow_always would mean replacing it with something else.
     expect(opened.request).toMatchObject({ decisions: ["allow", "deny", "cancel"] });
-  });
 
-  for (const [decision, mapped] of ELICITATION_ANSWERS) {
-    it(`replies ${JSON.stringify(mapped)} for ${decision}`, async () => {
+    for (const [decision, mapped] of ELICITATION_ANSWERS) {
       const { run, answered } = await openAndAnswer(ELICITATION, ELICITATION_PARAMS, decision);
-
-      expect(answered.result).toMatchObject(mapped as Record<string, unknown>);
-      expect(listResolutions(run)).toEqual([decision]);
-    });
-  }
+      expect(answered.result, decision).toMatchObject(mapped as Record<string, unknown>);
+      expect(listResolutions(run), decision).toEqual([decision]);
+    }
+  });
 });
 
 describe("Codex asking to run a tool of an MCP server", () => {
-  it("shows a tool approval named as the model sees the tool, with no allow_always", async () => {
-    const run = await pushServerRequest(ELICITATION, TOOL_CALL_ELICITATION_PARAMS);
+  it("formats gateway, hashed, non-gateway, over-long, and unnamed MCP tool names", async () => {
+    const gateway = await awaitOpenedRequest(
+      await pushServerRequest(ELICITATION, TOOL_CALL_ELICITATION_PARAMS),
+    );
+    expect(gateway.request.kind).toBe("tool_approval");
+    expect(gateway.request.detail).toEqual({ toolName: "mcp__tools__sentry__search_issues" });
+    expect(gateway.request).toMatchObject({ decisions: ["allow", "deny", "cancel"] });
 
-    const opened = await awaitOpenedRequest(run);
-    expect(opened.request.kind).toBe("tool_approval");
-    expect(opened.request.detail).toEqual({ toolName: "mcp__tools__sentry__search_issues" });
-    expect(opened.request).toMatchObject({ decisions: ["allow", "deny", "cancel"] });
-  });
-
-  it("shows a tool whose name has a hash ending, as the gateway names it", async () => {
-    // Codex puts the gateway's own tool name in `_meta.tool_name`, not the spelling it shows the model.
     for (const tool of ["notion__search_pages_f33805", "notion__search_pages_52ac82"]) {
-      const run = await pushServerRequest(ELICITATION, {
-        ...TOOL_CALL_ELICITATION_PARAMS,
-        _meta: { ...TOOL_CALL_ELICITATION_PARAMS._meta, tool_name: tool },
-      });
-
-      const opened = await awaitOpenedRequest(run);
-      expect(opened.request.detail).toEqual({ toolName: `mcp__tools__${tool}` });
+      const hashed = await awaitOpenedRequest(
+        await pushServerRequest(ELICITATION, {
+          ...TOOL_CALL_ELICITATION_PARAMS,
+          _meta: { ...TOOL_CALL_ELICITATION_PARAMS._meta, tool_name: tool },
+        }),
+      );
+      expect(hashed.request.detail, tool).toEqual({ toolName: `mcp__tools__${tool}` });
     }
-  });
 
-  it("shows a tool of another server as server/tool, not as a gateway tool", async () => {
-    // A repository's own server `tools__sentry` must not look like the gateway's Sentry tool.
-    const run = await pushServerRequest(ELICITATION, {
-      ...TOOL_CALL_ELICITATION_PARAMS,
-      serverName: "tools__sentry",
-      _meta: { ...TOOL_CALL_ELICITATION_PARAMS._meta, tool_name: "whoami" },
+    const otherServer = await awaitOpenedRequest(
+      await pushServerRequest(ELICITATION, {
+        ...TOOL_CALL_ELICITATION_PARAMS,
+        serverName: "tools__sentry",
+        _meta: { ...TOOL_CALL_ELICITATION_PARAMS._meta, tool_name: "whoami" },
+      }),
+    );
+    expect(otherServer.request.detail, "non-gateway server").toEqual({
+      toolName: "tools__sentry/whoami",
     });
 
-    const opened = await awaitOpenedRequest(run);
-    expect(opened.request.detail).toEqual({ toolName: "tools__sentry/whoami" });
-  });
+    const overlong = await awaitOpenedRequest(
+      await pushServerRequest(ELICITATION, {
+        ...TOOL_CALL_ELICITATION_PARAMS,
+        _meta: { ...TOOL_CALL_ELICITATION_PARAMS._meta, tool_name: "x".repeat(10_000) },
+      }),
+    );
+    const toolName = (overlong.request.detail as { readonly toolName: string }).toolName;
+    expect(toolName.startsWith("mcp__tools__xxx"), "overlong prefix").toBe(true);
+    expect(toolName.length, "overlong capped").toBeLessThanOrEqual(MAX_FACT_LENGTH);
 
-  it("shows a tool name that is too long cut to the protocol's limit", async () => {
-    const run = await pushServerRequest(ELICITATION, {
-      ...TOOL_CALL_ELICITATION_PARAMS,
-      _meta: { ...TOOL_CALL_ELICITATION_PARAMS._meta, tool_name: "x".repeat(10_000) },
+    const unnamed = await awaitOpenedRequest(
+      await pushServerRequest(ELICITATION, {
+        threadId: THREAD,
+        turnId: TURN,
+        serverName: "tools",
+        mode: "form",
+        _meta: {
+          codex_approval_kind: "mcp_tool_call",
+          tool_description: "Searches Sentry issues.",
+          tool_params: {},
+          tool_params_display: [],
+        },
+        message: 'Allow the tools MCP server to run tool "sentry__search_issues"?',
+        requestedSchema: { type: "object", properties: {} },
+      }),
+    );
+    expect(unnamed.request.kind, "unnamed kind").toBe("tool_approval");
+    expect(unnamed.request.detail, "unnamed detail").toEqual({ toolName: "tools" });
+    expect(unnamed.request, "unnamed decisions").toMatchObject({
+      decisions: ["allow", "deny", "cancel"],
     });
-
-    const opened = await awaitOpenedRequest(run);
-    const toolName = (opened.request.detail as { readonly toolName: string }).toolName;
-    expect(toolName.startsWith("mcp__tools__xxx")).toBe(true);
-    expect(toolName.length).toBeLessThanOrEqual(MAX_FACT_LENGTH);
-  });
-
-  it("shows a question whose `_meta` names no tool as its server", async () => {
-    // The tool is named only inside `message`, which is prose and is not parsed.
-    const run = await pushServerRequest(ELICITATION, {
-      threadId: THREAD,
-      turnId: TURN,
-      serverName: "tools",
-      mode: "form",
-      _meta: {
-        codex_approval_kind: "mcp_tool_call",
-        tool_description: "Searches Sentry issues.",
-        tool_params: {},
-        tool_params_display: [],
-      },
-      message: 'Allow the tools MCP server to run tool "sentry__search_issues"?',
-      requestedSchema: { type: "object", properties: {} },
-    });
-
-    const opened = await awaitOpenedRequest(run);
-    expect(opened.request.kind).toBe("tool_approval");
-    expect(opened.request.detail).toEqual({ toolName: "tools" });
-    expect(opened.request).toMatchObject({ decisions: ["allow", "deny", "cancel"] });
   });
 
   /** Starts the MCP tool call item Codex reports just before it asks about the call. */
@@ -444,67 +418,70 @@ describe("Codex asking to run a tool of an MCP server", () => {
     return (await awaitOpenedRequest(run)).request;
   };
 
-  it("files the question under the one running call that matches the tool it names", async () => {
-    const request = await askAboutCall(
-      [
-        ["call-other", "sentry__whoami"],
-        ["call-search", "sentry__search_issues"],
-      ],
-      TOOL_CALL_ELICITATION_PARAMS,
-    );
+  it("correlates elicitation itemId to a unique matching running call and falls back to turnId otherwise", async () => {
+    expect(
+      (
+        await askAboutCall(
+          [
+            ["call-other", "sentry__whoami"],
+            ["call-search", "sentry__search_issues"],
+          ],
+          TOOL_CALL_ELICITATION_PARAMS,
+        )
+      ).itemId,
+      "unique match",
+    ).toBe("call-search");
 
-    expect(request.itemId).toBe("call-search");
-  });
+    expect(
+      (
+        await askAboutCall(
+          [
+            ["call-underscore", "notion__search_pages"],
+            ["call-hashed", "notion__search_pages_f33805"],
+          ],
+          {
+            ...TOOL_CALL_ELICITATION_PARAMS,
+            _meta: {
+              ...TOOL_CALL_ELICITATION_PARAMS._meta,
+              tool_name: "notion__search_pages_f33805",
+            },
+          },
+        )
+      ).itemId,
+      "hashed sibling",
+    ).toBe("call-hashed");
 
-  it("files the question under the call of the tool with the hash ending, not under its sibling that reads alike", async () => {
-    const request = await askAboutCall(
-      [
-        ["call-underscore", "notion__search_pages"],
-        ["call-hashed", "notion__search_pages_f33805"],
-      ],
-      {
-        ...TOOL_CALL_ELICITATION_PARAMS,
-        _meta: { ...TOOL_CALL_ELICITATION_PARAMS._meta, tool_name: "notion__search_pages_f33805" },
-      },
-    );
+    expect(
+      (
+        await askAboutCall([["call-search", "sentry__search_issues"]], {
+          ...TOOL_CALL_ELICITATION_PARAMS,
+          _meta: { ...TOOL_CALL_ELICITATION_PARAMS._meta, tool_name: undefined },
+        })
+      ).itemId,
+      "no tool_name",
+    ).toBe(TURN);
 
-    expect(request.itemId).toBe("call-hashed");
-  });
+    expect(
+      (
+        await askAboutCall(
+          [
+            ["call-1", "sentry__search_issues"],
+            ["call-2", "sentry__search_issues"],
+          ],
+          TOOL_CALL_ELICITATION_PARAMS,
+        )
+      ).itemId,
+      "ambiguous match",
+    ).toBe(TURN);
 
-  it("files a question that names no tool under its turn, because no call can be matched to it", async () => {
-    const request = await askAboutCall([["call-search", "sentry__search_issues"]], {
-      ...TOOL_CALL_ELICITATION_PARAMS,
-      _meta: { ...TOOL_CALL_ELICITATION_PARAMS._meta, tool_name: undefined },
-    });
+    expect(
+      (await askAboutCall([["call-other", "sentry__whoami"]], TOOL_CALL_ELICITATION_PARAMS)).itemId,
+      "no match",
+    ).toBe(TURN);
 
-    expect(request.itemId).toBe(TURN);
-  });
-
-  it("files the question under its turn when two running calls match, because a guess would mark the wrong item", async () => {
-    const request = await askAboutCall(
-      [
-        ["call-1", "sentry__search_issues"],
-        ["call-2", "sentry__search_issues"],
-      ],
-      TOOL_CALL_ELICITATION_PARAMS,
-    );
-
-    expect(request.itemId).toBe(TURN);
-  });
-
-  it("files the question under its turn when no running call matches", async () => {
-    const request = await askAboutCall(
-      [["call-other", "sentry__whoami"]],
-      TOOL_CALL_ELICITATION_PARAMS,
-    );
-
-    expect(request.itemId).toBe(TURN);
-  });
-
-  it("does not file the question under a call that already completed", async () => {
-    const run = await startBusySession();
-    startMcpCall(run, "call-done", "sentry__search_issues");
-    run.server.push({
+    const completedRun = await startBusySession();
+    startMcpCall(completedRun, "call-done", "sentry__search_issues");
+    completedRun.server.push({
       method: "item/completed",
       params: {
         threadId: THREAD,
@@ -521,18 +498,18 @@ describe("Codex asking to run a tool of an MCP server", () => {
         },
       },
     });
-    run.server.push({ id: ID, method: ELICITATION, params: TOOL_CALL_ELICITATION_PARAMS });
+    completedRun.server.push({ id: ID, method: ELICITATION, params: TOOL_CALL_ELICITATION_PARAMS });
+    expect((await awaitOpenedRequest(completedRun)).request.itemId, "already completed").toBe(TURN);
 
-    expect((await awaitOpenedRequest(run)).request.itemId).toBe(TURN);
-  });
-
-  it("files a form question under its turn even when a call of its server is running", async () => {
-    const request = await askAboutCall([["call-search", "sentry__search_issues"]], {
-      ...ELICITATION_PARAMS,
-      serverName: "tools",
-    });
-
-    expect(request.itemId).toBe(TURN);
+    expect(
+      (
+        await askAboutCall([["call-search", "sentry__search_issues"]], {
+          ...ELICITATION_PARAMS,
+          serverName: "tools",
+        })
+      ).itemId,
+      "form elicitation",
+    ).toBe(TURN);
   });
 });
 
@@ -560,46 +537,6 @@ const USER_INPUT_PARAMS = {
 };
 
 const DECLINED = { code: -32603, message: "declined by the user" };
-
-describe("a question the agent asks the user", () => {
-  it("shows it as a question, which takes answers and no decision", async () => {
-    const run = await pushServerRequest(USER_INPUT, USER_INPUT_PARAMS);
-
-    const opened = await awaitOpenedRequest(run);
-    expect(opened.request.kind).toBe("question");
-    expect(opened.request.itemId).toBe(ITEM);
-    expect(opened.request.detail).toEqual({
-      questions: [
-        {
-          header: "Deploy target",
-          question: "Which environment should this go to?",
-          multiSelect: false,
-          options: [
-            { label: "staging", description: "the shared one" },
-            { label: "production", description: "the real one" },
-          ],
-        },
-      ],
-    });
-    expect(opened.request).not.toHaveProperty("decisions");
-  });
-
-  for (const decision of ["deny", "cancel"] as const) {
-    it(`ignores a ${decision}, because a question is turned down by stopping the turn`, async () => {
-      const run = await pushServerRequest(USER_INPUT, USER_INPUT_PARAMS);
-      const opened = await awaitOpenedRequest(run);
-
-      await Effect.runPromise(
-        run.adapter.respondToApprovalRequest(SESSION, opened.request.requestId, decision),
-      );
-
-      await settle();
-      expect(run.answered).toEqual([]);
-      expect(filterByTag(run.seen, "request.resolved")).toEqual([]);
-      expect(listSentParams(run.requests, "turn/interrupt")).toEqual([]);
-    });
-  }
-});
 
 /** Sends a question, resolves it with `answers`, and returns the run and the adapter's reply. */
 const openAndAnswerQuestion = async (
@@ -630,146 +567,147 @@ const TWO_QUESTIONS_PARAMS = {
   ],
 };
 
-describe("answering a question the agent asks", () => {
-  it("replies with each answer as a list under its question id, and reports the answers", async () => {
+describe("a question the agent asks the user", () => {
+  it("opens as a question without decisions, ignores approval decisions, replies with answers without interrupting, and coexists with concurrent approvals", async () => {
+    const shown = await pushServerRequest(USER_INPUT, USER_INPUT_PARAMS);
+    const opened = await awaitOpenedRequest(shown);
+    expect(opened.request.kind).toBe("question");
+    expect(opened.request.itemId).toBe(ITEM);
+    expect(opened.request.detail).toEqual({
+      questions: [
+        {
+          header: "Deploy target",
+          question: "Which environment should this go to?",
+          multiSelect: false,
+          options: [
+            { label: "staging", description: "the shared one" },
+            { label: "production", description: "the real one" },
+          ],
+        },
+      ],
+    });
+    expect(opened.request).not.toHaveProperty("decisions");
+
+    for (const decision of ["deny", "cancel"] as const) {
+      const run = await pushServerRequest(USER_INPUT, USER_INPUT_PARAMS);
+      const req = await awaitOpenedRequest(run);
+      await Effect.runPromise(
+        run.adapter.respondToApprovalRequest(SESSION, req.request.requestId, decision),
+      );
+      await settle();
+      expect(run.answered, decision).toEqual([]);
+      expect(filterByTag(run.seen, "request.resolved"), decision).toEqual([]);
+      expect(listSentParams(run.requests, "turn/interrupt"), decision).toEqual([]);
+    }
+
     const answers: QuestionAnswers = { "Deploy target": ["staging"], Reason: "the fix is urgent" };
-
-    const { run, answered } = await openAndAnswerQuestion(TWO_QUESTIONS_PARAMS, answers);
-
-    // A single answer is sent as a list of one, because that is the only
-    // shape the reply has.
-    expect(answered.result).toEqual({
+    const two = await openAndAnswerQuestion(TWO_QUESTIONS_PARAMS, answers);
+    expect(two.answered.result, "two questions reply").toEqual({
       answers: {
         q1: { answers: ["staging"] },
         q2: { answers: ["the fix is urgent"] },
       },
     });
-    expect(answered.error).toBeUndefined();
-    // The stream records what the user said, not a decision standing in for it.
-    expect(listResolutions(run)).toEqual([answers]);
-  });
-
-  it("does not interrupt the turn after the answers", async () => {
-    const { run } = await openAndAnswerQuestion(USER_INPUT_PARAMS, { "Deploy target": "staging" });
-
+    expect(two.answered.error).toBeUndefined();
+    expect(listResolutions(two.run), "resolution carries answers").toEqual([answers]);
     await settle();
-    // The agent goes on with the answer in the same turn.
-    expect(listSentParams(run.requests, "turn/interrupt")).toEqual([]);
-    expect(filterByTag(run.seen, "turn.completed")).toEqual([]);
-  });
+    expect(listSentParams(two.run.requests, "turn/interrupt"), "no interrupt").toEqual([]);
+    expect(filterByTag(two.run.seen, "turn.completed"), "turn continues").toEqual([]);
 
-  it("answers a question while another Request stays open", async () => {
-    const run = await pushServerRequest(USER_INPUT, USER_INPUT_PARAMS);
-    run.server.push({ id: SECOND_ID, method: COMMAND, params: COMMAND_PARAMS });
+    const concurrent = await pushServerRequest(USER_INPUT, USER_INPUT_PARAMS);
+    concurrent.server.push({ id: SECOND_ID, method: COMMAND, params: COMMAND_PARAMS });
     await settle();
     await waitUntil(
       "opened both requests",
-      () => filterByTag(run.seen, "request.opened").length === 2,
+      () => filterByTag(concurrent.seen, "request.opened").length === 2,
     );
-    const question = filterByTag(run.seen, "request.opened")[0]!;
-
+    const question = filterByTag(concurrent.seen, "request.opened")[0]!;
     await Effect.runPromise(
-      run.adapter.respondToQuestion(
+      concurrent.adapter.respondToQuestion(
         SESSION,
         question.request.requestId,
-        {
-          "Deploy target": "production",
-        },
+        { "Deploy target": "production" },
         SPEC.modelSelection,
       ),
     );
-
-    expect((await awaitAnswer(run, ID)).result).toEqual({
+    expect((await awaitAnswer(concurrent, ID)).result, "concurrent question answer").toEqual({
       answers: { q1: { answers: ["production"] } },
     });
-    await waitUntil(
-      "opened the second",
-      () => filterByTag(run.seen, "request.opened").length === 2,
+    expect(filterByTag(concurrent.seen, "request.opened")[1]?.request.kind).toBe(
+      "command_approval",
     );
-    expect(filterByTag(run.seen, "request.opened")[1]?.request.kind).toBe("command_approval");
   });
 
-  it("refuses answers to an approval request", async () => {
-    const run = await pushServerRequest(COMMAND, COMMAND_PARAMS);
-    const opened = await awaitOpenedRequest(run);
-
-    const failure = await Effect.runPromise(
+  it("refuses respondToQuestion for approval requests, fallback tool approvals, and already-answered questions", async () => {
+    const approvalRun = await pushServerRequest(COMMAND, COMMAND_PARAMS);
+    const approvalReq = await awaitOpenedRequest(approvalRun);
+    const approvalFail = await Effect.runPromise(
       Effect.flip(
-        run.adapter.respondToQuestion(
+        approvalRun.adapter.respondToQuestion(
           SESSION,
-          opened.request.requestId,
-          {
-            "Deploy target": "staging",
-          },
+          approvalReq.request.requestId,
+          { "Deploy target": "staging" },
           SPEC.modelSelection,
         ),
       ),
     );
-
-    expect(failure).toBeInstanceOf(AnswerNotDelivered);
+    expect(approvalFail, "approval request").toBeInstanceOf(AnswerNotDelivered);
     await settle();
-    expect(run.answered).toEqual([]);
-    expect(filterByTag(run.seen, "request.resolved")).toEqual([]);
-  });
+    expect(approvalRun.answered).toEqual([]);
+    expect(filterByTag(approvalRun.seen, "request.resolved")).toEqual([]);
 
-  it("refuses answers to a question shown as a tool approval", async () => {
-    const run = await pushServerRequest(USER_INPUT, {
+    const fallbackRun = await pushServerRequest(USER_INPUT, {
       ...USER_INPUT_PARAMS,
       questions: [{ ...USER_INPUT_PARAMS.questions[0], header: "" }],
     });
-    const opened = await awaitOpenedRequest(run);
-
-    const failure = await Effect.runPromise(
+    const fallbackReq = await awaitOpenedRequest(fallbackRun);
+    const fallbackFail = await Effect.runPromise(
       Effect.flip(
-        run.adapter.respondToQuestion(
+        fallbackRun.adapter.respondToQuestion(
           SESSION,
-          opened.request.requestId,
-          {
-            "Deploy target": "staging",
-          },
+          fallbackReq.request.requestId,
+          { "Deploy target": "staging" },
           SPEC.modelSelection,
         ),
       ),
     );
-
-    expect(failure).toBeInstanceOf(AnswerNotDelivered);
+    expect(fallbackFail, "fallback tool approval").toBeInstanceOf(AnswerNotDelivered);
     await settle();
-    expect(run.answered).toEqual([]);
-    expect(filterByTag(run.seen, "request.resolved")).toEqual([]);
-  });
+    expect(fallbackRun.answered).toEqual([]);
+    expect(filterByTag(fallbackRun.seen, "request.resolved")).toEqual([]);
 
-  it("refuses an answer to a question that was already answered", async () => {
-    const run = await pushServerRequest(USER_INPUT, USER_INPUT_PARAMS);
-    const opened = await awaitOpenedRequest(run);
-    const answer = { "Deploy target": "staging" };
+    const alreadyRun = await pushServerRequest(USER_INPUT, USER_INPUT_PARAMS);
+    const alreadyReq = await awaitOpenedRequest(alreadyRun);
+    const ans = { "Deploy target": "staging" };
     await Effect.runPromise(
-      run.adapter.respondToQuestion(SESSION, opened.request.requestId, answer, SPEC.modelSelection),
+      alreadyRun.adapter.respondToQuestion(
+        SESSION,
+        alreadyReq.request.requestId,
+        ans,
+        SPEC.modelSelection,
+      ),
     );
-
-    const failure = await Effect.runPromise(
+    const duplicateFail = await Effect.runPromise(
       Effect.flip(
-        run.adapter.respondToQuestion(
+        alreadyRun.adapter.respondToQuestion(
           SESSION,
-          opened.request.requestId,
-          answer,
+          alreadyReq.request.requestId,
+          ans,
           SPEC.modelSelection,
         ),
       ),
     );
-
-    expect(failure).toBeInstanceOf(AnswerNotDelivered);
+    expect(duplicateFail, "already answered").toBeInstanceOf(AnswerNotDelivered);
   });
-});
 
-describe("the question request built from a Codex question", () => {
-  it("keeps a secret question and marks it secret, so the user is warned before answering", async () => {
-    const run = await pushServerRequest(USER_INPUT, {
-      ...USER_INPUT_PARAMS,
-      questions: [{ ...USER_INPUT_PARAMS.questions[0], isSecret: true }],
-    });
-
-    const opened = await awaitOpenedRequest(run);
-    expect(opened.request.detail).toEqual({
+  it("handles secret questions, optionless questions, duplicate headers/ids, and unreadable question fallback", async () => {
+    const secret = await awaitOpenedRequest(
+      await pushServerRequest(USER_INPUT, {
+        ...USER_INPUT_PARAMS,
+        questions: [{ ...USER_INPUT_PARAMS.questions[0], isSecret: true }],
+      }),
+    );
+    expect(secret.request.detail, "secret question").toEqual({
       questions: [
         {
           header: "Deploy target",
@@ -783,25 +721,20 @@ describe("the question request built from a Codex question", () => {
         },
       ],
     });
-  });
 
-  it("shows a question with no options as a question with an empty option list", async () => {
-    const run = await pushServerRequest(USER_INPUT, {
-      ...USER_INPUT_PARAMS,
-      questions: [TWO_QUESTIONS_PARAMS.questions[1]],
-    });
-
-    const opened = await awaitOpenedRequest(run);
-    expect(opened.request.detail).toEqual({
+    const optionless = await awaitOpenedRequest(
+      await pushServerRequest(USER_INPUT, {
+        ...USER_INPUT_PARAMS,
+        questions: [TWO_QUESTIONS_PARAMS.questions[1]],
+      }),
+    );
+    expect(optionless.request.detail, "no options").toEqual({
       questions: [
         { header: "Reason", question: "Why deploy now?", multiSelect: false, options: [] },
       ],
     });
-  });
 
-  it("numbers a header that repeats an earlier question's, and sends each answer to its own question", async () => {
-    const answers: QuestionAnswers = { "Deploy target": "staging", "Deploy target (2)": "now" };
-    const { run, answered } = await openAndAnswerQuestion(
+    const dupHeader = await openAndAnswerQuestion(
       {
         ...USER_INPUT_PARAMS,
         questions: [
@@ -809,23 +742,20 @@ describe("the question request built from a Codex question", () => {
           { ...TWO_QUESTIONS_PARAMS.questions[1], header: "Deploy target" },
         ],
       },
-      answers,
+      { "Deploy target": "staging", "Deploy target (2)": "now" },
     );
-
-    const opened = filterByTag(run.seen, "request.opened")[0];
+    const dupHeaderOpened = filterByTag(dupHeader.run.seen, "request.opened")[0];
     expect(
-      opened?.request.kind === "question"
-        ? opened.request.detail.questions.map((question) => question.header)
+      dupHeaderOpened?.request.kind === "question"
+        ? dupHeaderOpened.request.detail.questions.map((question) => question.header)
         : [],
+      "duplicate header numbered",
     ).toEqual(["Deploy target", "Deploy target (2)"]);
-    expect(answered.result).toEqual({
+    expect(dupHeader.answered.result, "duplicate header routed").toEqual({
       answers: { q1: { answers: ["staging"] }, q2: { answers: ["now"] } },
     });
-  });
 
-  it("drops a question whose id repeats an earlier question's id, so no answer is sent under another's id", async () => {
-    const answers: QuestionAnswers = { "Deploy target": "staging" };
-    const { run, answered } = await openAndAnswerQuestion(
+    const dupId = await openAndAnswerQuestion(
       {
         ...USER_INPUT_PARAMS,
         questions: [
@@ -833,42 +763,39 @@ describe("the question request built from a Codex question", () => {
           { ...TWO_QUESTIONS_PARAMS.questions[1], id: "q1" },
         ],
       },
-      answers,
+      { "Deploy target": "staging" },
     );
-
-    const opened = filterByTag(run.seen, "request.opened")[0];
+    const dupIdOpened = filterByTag(dupId.run.seen, "request.opened")[0];
     expect(
-      opened?.request.kind === "question"
-        ? opened.request.detail.questions.map((question) => question.header)
+      dupIdOpened?.request.kind === "question"
+        ? dupIdOpened.request.detail.questions.map((question) => question.header)
         : [],
+      "duplicate id dropped",
     ).toEqual(["Deploy target"]);
-    expect(answered.result).toEqual({ answers: { q1: { answers: ["staging"] } } });
-  });
-
-  it("falls back to a tool approval that can be denied when no question can be read", async () => {
-    const run = await pushServerRequest(USER_INPUT, {
-      ...USER_INPUT_PARAMS,
-      questions: [{ ...USER_INPUT_PARAMS.questions[0], header: "" }],
+    expect(dupId.answered.result, "duplicate id reply").toEqual({
+      answers: { q1: { answers: ["staging"] } },
     });
 
-    const opened = await awaitOpenedRequest(run);
-    expect(opened.request.kind).toBe("tool_approval");
-    expect(opened.request.detail).toEqual({ toolName: "requestUserInput" });
-    expect(opened.request).toMatchObject({ decisions: ["deny", "cancel"] });
-  });
-
-  it("replies with an error when that tool approval is denied, and lets the turn go on", async () => {
-    const { run, answered } = await openAndAnswer(
-      USER_INPUT,
-      { ...USER_INPUT_PARAMS, questions: [{ ...USER_INPUT_PARAMS.questions[0], header: "" }] },
-      "deny",
+    const fallbackParams = {
+      ...USER_INPUT_PARAMS,
+      questions: [{ ...USER_INPUT_PARAMS.questions[0], header: "" }],
+    };
+    const fallbackOpened = await awaitOpenedRequest(
+      await pushServerRequest(USER_INPUT, fallbackParams),
     );
+    expect(fallbackOpened.request.kind, "fallback kind").toBe("tool_approval");
+    expect(fallbackOpened.request.detail, "fallback detail").toEqual({
+      toolName: "requestUserInput",
+    });
+    expect(fallbackOpened.request, "fallback decisions").toMatchObject({
+      decisions: ["deny", "cancel"],
+    });
 
-    // The reply has no way to decline, so the deny is an error reply.
-    expect(answered.error).toEqual(DECLINED);
+    const deniedFallback = await openAndAnswer(USER_INPUT, fallbackParams, "deny");
+    expect(deniedFallback.answered.error, "fallback deny error").toEqual(DECLINED);
     await settle();
-    expect(listSentParams(run.requests, "turn/interrupt")).toEqual([]);
-    expect(listResolutions(run)).toEqual(["deny"]);
+    expect(listSentParams(deniedFallback.run.requests, "turn/interrupt")).toEqual([]);
+    expect(listResolutions(deniedFallback.run)).toEqual(["deny"]);
   });
 });
 
@@ -883,58 +810,9 @@ const TOOL_CALL_PARAMS = {
   arguments: { query: "hercule" },
 };
 
-describe("a dynamic tool Codex wants this client to run", () => {
-  it("declines it immediately, without asking the user", async () => {
-    const run = await pushServerRequest(TOOL_CALL, TOOL_CALL_PARAMS);
-
-    const answered = await awaitAnswer(run);
-    expect(answered.result).toEqual({
-      contentItems: [{ type: "inputText", text: "Hercule does not host dynamic tools" }],
-      success: false,
-    });
-    await settle();
-    // Hercule provides no dynamic tools to Codex, so there is nothing for a user to decide.
-    expect(filterByTag(run.seen, "request.opened")).toEqual([]);
-    expect(filterByTag(run.seen, "request.resolved")).toEqual([]);
-  });
-});
-
 const INVENTED = "codex/somethingThisBuildHasNeverSeen";
 
 const METHOD_NOT_FOUND = -32601;
-
-describe("a request this build does not handle", () => {
-  it("replies with an error under the request's own id and warns once, rather than leaving the turn hanging", async () => {
-    const run = await pushServerRequest(INVENTED, { threadId: THREAD }, "req-a");
-
-    const answered = await awaitAnswer(run, "req-a");
-    // The id is sent back unchanged: Codex uses both string and number ids,
-    // and a reply under a converted id would not match the request.
-    expect(answered.id).toBe("req-a");
-    expect(answered.error?.code).toBe(METHOD_NOT_FOUND);
-    expect(answered.result).toBeUndefined();
-    await settle();
-    const warnings = filterByTag(run.seen, "runtime.warning");
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]?.message).toContain(INVENTED);
-    expect(filterByTag(run.seen, "request.opened")).toEqual([]);
-  });
-
-  it("rejects the four declared methods it does not handle", async () => {
-    for (const method of [
-      "account/chatgptAuthTokens/refresh",
-      "attestation/generate",
-      "applyPatchApproval",
-      "execCommandApproval",
-    ]) {
-      const run = await pushServerRequest(method, { threadId: THREAD });
-
-      const answered = await awaitAnswer(run);
-      expect(answered.error?.code, method).toBe(METHOD_NOT_FOUND);
-      expect(filterByTag(run.seen, "request.opened"), method).toEqual([]);
-    }
-  });
-});
 
 const MODE_ROWS = [
   ["approval-required", "untrusted", "read-only", "user"],
@@ -943,20 +821,53 @@ const MODE_ROWS = [
   ["full-access", "never", "danger-full-access", "user"],
 ] as const;
 
-describe("the access mode a thread is opened in", () => {
-  for (const [mode, approvalPolicy, sandbox, approvalsReviewer] of MODE_ROWS) {
-    it(`opens a ${mode} thread with ${approvalPolicy} and ${sandbox}`, async () => {
-      const run = createDriving();
+describe("dynamic tools, unhandled requests, and access modes", () => {
+  it("declines dynamic tools immediately and rejects unknown or unhandled methods without opening requests", async () => {
+    const dynamicRun = await pushServerRequest(TOOL_CALL, TOOL_CALL_PARAMS);
+    const dynamicAnswered = await awaitAnswer(dynamicRun);
+    expect(dynamicAnswered.result, "dynamic tool").toEqual({
+      contentItems: [{ type: "inputText", text: "Hercule does not host dynamic tools" }],
+      success: false,
+    });
+    await settle();
+    expect(filterByTag(dynamicRun.seen, "request.opened")).toEqual([]);
+    expect(filterByTag(dynamicRun.seen, "request.resolved")).toEqual([]);
 
+    const unknownRun = await pushServerRequest(INVENTED, { threadId: THREAD }, "req-a");
+    const unknownAnswered = await awaitAnswer(unknownRun, "req-a");
+    expect(unknownAnswered.id, "string id preserved").toBe("req-a");
+    expect(unknownAnswered.error?.code, "unknown method error").toBe(METHOD_NOT_FOUND);
+    expect(unknownAnswered.result).toBeUndefined();
+    await settle();
+    const warnings = filterByTag(unknownRun.seen, "runtime.warning");
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.message).toContain(INVENTED);
+    expect(filterByTag(unknownRun.seen, "request.opened")).toEqual([]);
+
+    for (const method of [
+      "account/chatgptAuthTokens/refresh",
+      "attestation/generate",
+      "applyPatchApproval",
+      "execCommandApproval",
+    ]) {
+      const run = await pushServerRequest(method, { threadId: THREAD });
+      const answered = await awaitAnswer(run);
+      expect(answered.error?.code, method).toBe(METHOD_NOT_FOUND);
+      expect(filterByTag(run.seen, "request.opened"), method).toEqual([]);
+    }
+  });
+
+  it("maps each access mode to Codex approvalPolicy, sandbox, and approvalsReviewer", async () => {
+    for (const [mode, approvalPolicy, sandbox, approvalsReviewer] of MODE_ROWS) {
+      const run = createDriving();
       await Effect.runPromise(
         run.adapter.startSession(SESSION, { ...SPEC, accessMode: mode }, run.ctx),
       );
-
       const opened = listSentParams(run.requests, "thread/start");
-      expect(opened).toHaveLength(1);
-      expect(opened[0]).toMatchObject({ approvalPolicy, sandbox, approvalsReviewer });
-    });
-  }
+      expect(opened, mode).toHaveLength(1);
+      expect(opened[0], mode).toMatchObject({ approvalPolicy, sandbox, approvalsReviewer });
+    }
+  });
 });
 
 describe("an approval resolved while the turn is still running", () => {
@@ -1151,48 +1062,39 @@ describe("a second request Codex sends before the first is resolved", () => {
 });
 
 describe("interrupting a session that is parked on a request", () => {
-  it("cancels the request, reports it as cancelled, and interrupts the turn", async () => {
-    const run = await pushServerRequest(COMMAND, COMMAND_PARAMS);
-    const opened = await awaitOpenedRequest(run);
-
-    await Effect.runPromise(run.adapter.interrupt(SESSION));
-
-    expect((await awaitAnswer(run)).result).toEqual({ decision: "cancel" });
-    const resolved = filterByTag(run.seen, "request.resolved");
-    expect(resolved).toHaveLength(1);
-    expect(resolved[0]).toMatchObject({ requestId: opened.request.requestId, decision: "cancel" });
-    expect(listSentParams(run.requests, "turn/interrupt")).toEqual([
+  it("cancels command, question (via error reply), and permissions (via empty grant) requests and interrupts the turn", async () => {
+    const cmdRun = await pushServerRequest(COMMAND, COMMAND_PARAMS);
+    const cmdOpened = await awaitOpenedRequest(cmdRun);
+    await Effect.runPromise(cmdRun.adapter.interrupt(SESSION));
+    expect((await awaitAnswer(cmdRun)).result, "command cancel").toEqual({ decision: "cancel" });
+    expect(filterByTag(cmdRun.seen, "request.resolved"), "command resolved").toMatchObject([
+      { requestId: cmdOpened.request.requestId, decision: "cancel" },
+    ]);
+    expect(listSentParams(cmdRun.requests, "turn/interrupt"), "command interrupt").toEqual([
       { threadId: THREAD, turnId: TURN },
     ]);
-  });
 
-  it("replies to a question with an error, and interrupts the turn", async () => {
-    const run = await pushServerRequest(USER_INPUT, USER_INPUT_PARAMS);
-    const opened = await awaitOpenedRequest(run);
-
-    await Effect.runPromise(run.adapter.interrupt(SESSION));
-
-    expect((await awaitAnswer(run)).error).toEqual(DECLINED);
-    expect(filterByTag(run.seen, "request.resolved")[0]).toMatchObject({
-      requestId: opened.request.requestId,
+    const qRun = await pushServerRequest(USER_INPUT, USER_INPUT_PARAMS);
+    const qOpened = await awaitOpenedRequest(qRun);
+    await Effect.runPromise(qRun.adapter.interrupt(SESSION));
+    expect((await awaitAnswer(qRun)).error, "question error").toEqual(DECLINED);
+    expect(filterByTag(qRun.seen, "request.resolved")[0], "question resolved").toMatchObject({
+      requestId: qOpened.request.requestId,
       decision: "cancel",
     });
-    expect(listSentParams(run.requests, "turn/interrupt")).toEqual([
+    expect(listSentParams(qRun.requests, "turn/interrupt"), "question interrupt").toEqual([
       { threadId: THREAD, turnId: TURN },
     ]);
-  });
 
-  it("grants nothing on a permissions request, which is the only way to decline it", async () => {
-    const run = await pushServerRequest(PERMISSIONS, PERMISSIONS_PARAMS);
-    await awaitOpenedRequest(run);
-
-    await Effect.runPromise(run.adapter.interrupt(SESSION));
-
-    // A permissions reply has no `cancel`, so a cancel sends the deny reply;
-    // the request is still reported as cancelled.
-    expect((await awaitAnswer(run)).result).toEqual({ permissions: {}, scope: "turn" });
-    expect(listResolutions(run)).toEqual(["cancel"]);
-    expect(listSentParams(run.requests, "turn/interrupt")).toEqual([
+    const permRun = await pushServerRequest(PERMISSIONS, PERMISSIONS_PARAMS);
+    await awaitOpenedRequest(permRun);
+    await Effect.runPromise(permRun.adapter.interrupt(SESSION));
+    expect((await awaitAnswer(permRun)).result, "permissions empty grant").toEqual({
+      permissions: {},
+      scope: "turn",
+    });
+    expect(listResolutions(permRun), "permissions resolved").toEqual(["cancel"]);
+    expect(listSentParams(permRun.requests, "turn/interrupt"), "permissions interrupt").toEqual([
       { threadId: THREAD, turnId: TURN },
     ]);
   });
@@ -1201,31 +1103,26 @@ describe("interrupting a session that is parked on a request", () => {
 /** The standard JSON-RPC code for an invalid request, which Codex also uses. */
 const INVALID_REQUEST = -32600;
 
-describe("a handled request this build could not read", () => {
-  it("rejects that request and keeps reading the connection", async () => {
-    const run = await startBusySession();
+const OTHER_THREAD = "0199e0e7-0000-7000-8000-0000000000e9";
 
-    // A file change request with no item id: the mapping reads a field the
-    // server did not send. If the reader crashed on it, every later frame
-    // would be dropped with no error anywhere.
-    run.server.push({
+describe("unreadable requests, subagent discovery via approval, and turn-ended requests", () => {
+  it("rejects unreadable handled requests while keeping the stream alive, and discovers subagents via approval", async () => {
+    const badRun = await startBusySession();
+    badRun.server.push({
       id: "req-b",
       method: FILE_CHANGE,
       params: { threadId: THREAD, turnId: TURN },
     });
+    expect((await awaitAnswer(badRun, "req-b")).error?.code, "invalid request").toBe(
+      INVALID_REQUEST,
+    );
+    expect(filterByTag(badRun.seen, "request.opened")).toEqual([]);
+    badRun.server.push({ id: ID, method: COMMAND, params: COMMAND_PARAMS });
+    expect((await awaitOpenedRequest(badRun)).request.kind, "stream stays alive").toBe(
+      "command_approval",
+    );
 
-    expect((await awaitAnswer(run, "req-b")).error?.code).toBe(INVALID_REQUEST);
-    expect(filterByTag(run.seen, "request.opened")).toEqual([]);
-    run.server.push({ id: ID, method: COMMAND, params: COMMAND_PARAMS });
-    expect((await awaitOpenedRequest(run)).request.kind).toBe("command_approval");
-  });
-});
-
-const OTHER_THREAD = "0199e0e7-0000-7000-8000-0000000000e9";
-
-describe("a Request from a thread first discovered through its approval", () => {
-  it("reads metadata, introduces the child and publishes the Request", async () => {
-    const run = await startBusySession({
+    const subRun = await startBusySession({
       "thread/read": () => ({
         thread: {
           id: OTHER_THREAD,
@@ -1247,77 +1144,74 @@ describe("a Request from a thread first discovered through its approval", () => 
         },
       }),
     });
-    run.server.push({
+    subRun.server.push({
       id: "req-c",
       method: COMMAND,
       params: { ...COMMAND_PARAMS, threadId: OTHER_THREAD },
     });
-    const opened = await awaitOpenedRequest(run);
-    expect(opened.subagentId).toBe(OTHER_THREAD);
-    expect(filterByTag(run.seen, "subagent.started")[0]).toMatchObject({
+    const opened = await awaitOpenedRequest(subRun);
+    expect(opened.subagentId, "subagentId").toBe(OTHER_THREAD);
+    expect(filterByTag(subRun.seen, "subagent.started")[0], "subagent.started").toMatchObject({
       subagentId: OTHER_THREAD,
       description: "Audit",
       agentType: "reviewer",
     });
-    expect(listSentParams(run.requests, "thread/read")).toEqual([
+    expect(listSentParams(subRun.requests, "thread/read")).toEqual([
       { threadId: OTHER_THREAD, includeTurns: false },
     ]);
     await Effect.runPromise(
-      run.adapter.respondToApprovalRequest(SESSION, opened.request.requestId, "allow"),
+      subRun.adapter.respondToApprovalRequest(SESSION, opened.request.requestId, "allow"),
     );
-    expect((await awaitAnswer(run, "req-c")).result).toEqual({ decision: "accept" });
+    expect((await awaitAnswer(subRun, "req-c")).result).toEqual({ decision: "accept" });
   });
-});
 
-describe("a request whose turn ends before it is resolved", () => {
-  it("ignores a decision that arrives after its turn has ended", async () => {
-    const run = await pushServerRequest(COMMAND, COMMAND_PARAMS);
-    const opened = await awaitOpenedRequest(run);
-    run.server.push({
+  it("cancels every open Request when a turn ends and ignores decisions arriving after", async () => {
+    const singleRun = await pushServerRequest(COMMAND, COMMAND_PARAMS);
+    const opened = await awaitOpenedRequest(singleRun);
+    singleRun.server.push({
       method: "turn/completed",
       params: {
         threadId: THREAD,
         turn: { id: TURN, items: [], itemsView: "full", status: "completed" },
       },
     });
-    await waitUntil("ended the turn", () => filterByTag(run.seen, "turn.completed").length === 1);
-
-    await Effect.runPromise(
-      run.adapter.respondToApprovalRequest(SESSION, opened.request.requestId, "allow"),
+    await waitUntil(
+      "ended the turn",
+      () => filterByTag(singleRun.seen, "turn.completed").length === 1,
     );
-
+    await Effect.runPromise(
+      singleRun.adapter.respondToApprovalRequest(SESSION, opened.request.requestId, "allow"),
+    );
     await settle();
-    // The request ended with its turn. Codex got a cancel reply when the turn
-    // ended, because every request gets a reply, so the user's decision
-    // arrives for a request that no longer exists. The controller closed the
-    // open request on `turn.completed`, so no resolution is reported either.
-    expect(run.answered).toEqual([{ id: ID, result: { decision: "cancel" } }]);
-    expect(filterByTag(run.seen, "request.resolved")).toEqual([]);
-  });
+    expect(singleRun.answered, "single cancel on turn end").toEqual([
+      { id: ID, result: { decision: "cancel" } },
+    ]);
+    expect(filterByTag(singleRun.seen, "request.resolved")).toEqual([]);
 
-  it("replies to every open Request when the turn ends", async () => {
-    const run = await pushServerRequest(COMMAND, COMMAND_PARAMS);
-    run.server.push({
+    const multiRun = await pushServerRequest(COMMAND, COMMAND_PARAMS);
+    multiRun.server.push({
       id: SECOND_ID,
       method: COMMAND,
       params: { ...COMMAND_PARAMS, itemId: FILE_ITEM, command: "rm -rf dist" },
     });
     await settle();
-    run.server.push({
+    multiRun.server.push({
       method: "turn/completed",
       params: {
         threadId: THREAD,
         turn: { id: TURN, items: [], itemsView: "full", status: "completed" },
       },
     });
-    await waitUntil("ended the turn", () => filterByTag(run.seen, "turn.completed").length === 1);
-
+    await waitUntil(
+      "ended the turn",
+      () => filterByTag(multiRun.seen, "turn.completed").length === 1,
+    );
     await settle();
-    expect(run.answered).toEqual([
+    expect(multiRun.answered, "multiple cancels on turn end").toEqual([
       { id: ID, result: { decision: "cancel" } },
       { id: SECOND_ID, result: { decision: "cancel" } },
     ]);
-    expect(filterByTag(run.seen, "request.resolved")).toEqual([]);
-    expect(filterByTag(run.seen, "request.opened")).toHaveLength(2);
+    expect(filterByTag(multiRun.seen, "request.resolved")).toEqual([]);
+    expect(filterByTag(multiRun.seen, "request.opened")).toHaveLength(2);
   });
 });

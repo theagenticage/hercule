@@ -174,9 +174,9 @@ const runCall = (id: string, command = "ls") => ({
 });
 
 describe("the edit-shell recording", () => {
-  const { events, requests } = playRecording("edit-shell");
+  it("normalizes turns, usage, tool items, approvals, and closing message from edit-shell", () => {
+    const { events, requests } = playRecording("edit-shell");
 
-  it("is one turn that starts first and completes last, with the turn's usage", () => {
     expect(events[0]).toMatchObject({ _tag: "turn.started", turnId: "turn-1" });
     expect(events.at(-1)).toMatchObject({
       _tag: "turn.completed",
@@ -184,9 +184,6 @@ describe("the edit-shell recording", () => {
       usage: { inputTokens: 21453, outputTokens: 935, cacheReadTokens: 40912, cacheWriteTokens: 0 },
     });
     expect(only(events, "turn.started")).toHaveLength(1);
-  });
-
-  it("reports the process's usage in the complete form, never adding thought tokens", () => {
     expect(only(events, "session.usage.updated")).toMatchObject([
       {
         usage: {
@@ -197,9 +194,7 @@ describe("the edit-shell recording", () => {
         },
       },
     ]);
-  });
 
-  it("starts and completes each tool item once, with the raw message and the call id", () => {
     const started = only(events, "item.started");
     const completed = only(events, "item.completed");
     expect(started.filter((e) => e.kind !== "assistant_message")).toHaveLength(5);
@@ -216,16 +211,12 @@ describe("the edit-shell recording", () => {
     expect(started[0]!.harnessRefs?.["nativeSessionId"]).toBe(
       "54f853ac-6b2b-4622-bca4-16ec1cca394c",
     );
-  });
 
-  it("shows an edit and a write by their rawInput path", () => {
     expect(itemsOf(events, "file_change").map((e) => [e.status, e.detail])).toEqual([
       ["completed", { path: "/tmp/agy-spike/rec/w-edit-shell/notes.txt" }],
       ["completed", { path: "/tmp/agy-spike/rec/w-edit-shell/hello.txt" }],
     ]);
-  });
 
-  it("shows a command with its output behind no header, and its exit code", () => {
     const [ls] = itemsOf(events, "command_execution");
     expect(ls).toMatchObject({
       status: "completed",
@@ -240,9 +231,7 @@ describe("the edit-shell recording", () => {
     expect(content.endsWith("\nhi")).toBe(true);
     expect(content).not.toContain("Created At");
     expect(content).not.toContain("\r");
-  });
 
-  it("builds the approval Request of each held call from its item", () => {
     expect(requests.map((r) => r?.description.kind)).toEqual([
       "file_change_approval",
       "file_change_approval",
@@ -254,9 +243,7 @@ describe("the edit-shell recording", () => {
       itemId: "call_3065961999687177868",
       description: { detail: { command: "ls -la && cat hello.txt" } },
     });
-  });
 
-  it("joins the chunks of the closing message into one item", () => {
     const messages = itemsOf(events, "assistant_message");
     expect(messages).toHaveLength(1);
     const deltas = only(events, "content.delta").filter((d) => d.itemId === messages[0]!.itemId);
@@ -268,29 +255,21 @@ describe("the edit-shell recording", () => {
 });
 
 describe("the cancel recording", () => {
-  const { events } = playRecording("cancel");
-  const turnEnd = events.findIndex((e) => e._tag === "turn.completed");
+  it("ends the turn interrupted, joins message chunks before turn end, and fails the command on its late update", () => {
+    const { events } = playRecording("cancel");
+    const turnEnd = events.findIndex((e) => e._tag === "turn.completed");
 
-  it("ends the turn interrupted, with usage", () => {
     expect(events[turnEnd]).toMatchObject({ state: "interrupted", usage: { outputTokens: 532 } });
-  });
-
-  it("does not complete the command on the short status note that comes before the reply", () => {
     const completed = itemsOf(events, "command_execution");
     expect(completed).toHaveLength(1);
     expect(events.indexOf(completed[0]!)).toBeGreaterThan(turnEnd);
-  });
-
-  it("fails the command at the late update, in the turn it started in", () => {
-    expect(itemsOf(events, "command_execution")[0]).toMatchObject({
+    expect(completed[0]).toMatchObject({
       status: "failed",
       turnId: "turn-1",
       detail: { command: "sleep 90 && echo done" },
     });
     expect(only(events, "turn.started")).toHaveLength(1);
-  });
 
-  it("completes the two message chunks as one item before the turn ends", () => {
     const message = itemsOf(events, "assistant_message");
     expect(message).toHaveLength(1);
     expect(events.indexOf(message[0]!)).toBeLessThan(turnEnd);
@@ -298,52 +277,41 @@ describe("the cancel recording", () => {
 });
 
 describe("the subagent recording", () => {
-  const { events } = playRecording("subagent");
+  it("normalizes subagent launch item, split messages, complete usage, and launch item lookup", () => {
+    const { state, events } = playRecording("subagent");
 
-  it("shows the invoke_subagent call as a subagent item with its role and no ids", () => {
-    expect(itemsOf(events, "subagent")).toMatchObject([
+    const launched = itemsOf(events, "subagent");
+    expect(launched).toMatchObject([
       {
         status: "completed",
         detail: { description: expect.stringContaining("Notes") as unknown, subagentIds: [] },
       },
     ]);
-  });
-
-  it("keeps two messages that a usage_update splits as two items", () => {
     expect(itemsOf(events, "assistant_message")).toHaveLength(2);
-  });
-
-  it("reports the usage of the replies as complete, because the subagent's tokens are added from its files", () => {
     const [update] = only(events, "session.usage.updated");
     expect(update).toMatchObject({ usage: { inputTokens: 15385, outputTokens: 783 } });
     expect(update).not.toHaveProperty("usageReport");
-  });
 
-  it("finds the item of the call that launched a subagent after the call ended", () => {
-    const { state, events: played } = playRecording("subagent");
-    const [launched] = itemsOf(played, "subagent");
-    const toolCallId = launched!.harnessRefs!.toolCallId!;
-
-    expect(findLaunchItem(state, toolCallId)).toBe(launched!.itemId);
+    const toolCallId = launched[0]!.harnessRefs!.toolCallId!;
+    expect(findLaunchItem(state, toolCallId)).toBe(launched[0]!.itemId);
     expect(findLaunchItem(state, "unknown-call")).toBeUndefined();
   });
 });
 
-describe("the todo recording", () => {
-  const { events } = playRecording("todo");
-  const lists = only(events, "item.started")
-    .concat(only(events, "item.updated") as never)
-    .filter((e) => e.kind === "todo_list");
-
-  it("shows one todo_list item that starts, updates with the whole list, and completes before the turn", () => {
-    expect(outline(events).filter((line) => line.includes("todo_list"))).toEqual([
+describe("the todo, plan-mode, websearch, and deny2 recordings", () => {
+  it("normalizes todo_list updates beside task.md file_changes, plan-mode, websearch, and declined calls", () => {
+    const todo = playRecording("todo").events;
+    const lists = only(todo, "item.started")
+      .concat(only(todo, "item.updated") as never)
+      .filter((e) => e.kind === "todo_list");
+    expect(outline(todo).filter((line) => line.includes("todo_list"))).toEqual([
       "item.started todo_list",
       "item.updated todo_list",
       "item.updated todo_list",
       "item.completed todo_list",
     ]);
     expect(lists).toHaveLength(3);
-    const [started, first, second] = events.filter(
+    const [started, first, second] = todo.filter(
       (e) => "kind" in e && e.kind === "todo_list" && e._tag !== "item.completed",
     );
     expect(started).toMatchObject({
@@ -365,33 +333,43 @@ describe("the todo recording", () => {
         steps: [{ status: "completed" }, { status: "completed" }, { status: "completed" }],
       },
     });
-    const names = outline(events);
+    const names = outline(todo);
     expect(names.at(-2)).toBe("item.completed todo_list");
     expect(names.at(-1)).toBe("turn.completed");
-  });
+    expect(itemsOf(todo, "file_change")).toHaveLength(3);
 
-  it("keeps each task.md write as a file_change item too", () => {
-    expect(itemsOf(events, "file_change")).toHaveLength(3);
-  });
-});
-
-describe("the plan-mode recording", () => {
-  it("shows implementation_plan.md as a plan item holding the file's text, beside its file_change", () => {
-    const { events } = playRecording("plan-mode");
-    const [plan] = itemsOf(events, "plan");
+    const planEvents = playRecording("plan-mode").events;
+    const [plan] = itemsOf(planEvents, "plan");
     expect((plan!.detail as { content: string }).content).toMatch(/^# Add LICENSE/);
-    expect(itemsOf(events, "file_change")).toHaveLength(1);
-    expect(outline(events).filter((line) => line.includes("todo_list"))).toEqual([]);
-  });
-});
+    expect(itemsOf(planEvents, "file_change")).toHaveLength(1);
+    expect(outline(planEvents).filter((line) => line.includes("todo_list"))).toEqual([]);
 
-describe("the websearch recording", () => {
-  const { events } = playRecording("websearch");
-
-  it("shows search_web as a web_search item with its query", () => {
-    expect(itemsOf(events, "web_search")).toMatchObject([
+    expect(itemsOf(playRecording("websearch").events, "web_search")).toMatchObject([
       { detail: { query: "Bun JavaScript runtime latest stable release version" } },
     ]);
+    const wsState = freshState();
+    openTurn(wsState, "t");
+    expect(
+      normalizeUpdate(
+        wsState,
+        buildToolStart({
+          toolCallId: "s1",
+          name: "search_web",
+          rawInput: { query: "bun", domain: "bun.sh" },
+        }),
+      ),
+    ).toMatchObject([{ kind: "web_search", detail: { query: "bun site:bun.sh" } }]);
+
+    expect(itemsOf(playRecording("deny2").events, "command_execution")).toMatchObject([
+      { status: "declined" },
+    ]);
+    const failState = freshState();
+    holdTurn(failState);
+    openTurn(failState, "t");
+    normalizeUpdate(failState, buildToolStart(runCall("c1")));
+    expect(
+      normalizeUpdate(failState, buildToolUpdate({ ...runCall("c1"), status: "failed" })),
+    ).toMatchObject([{ _tag: "item.completed", status: "failed" }]);
   });
 });
 
@@ -409,41 +387,7 @@ describe("a text item whose first chunk holds the start of the token", () => {
   });
 });
 
-describe("a web search with a domain", () => {
-  it("shows the domain beside the query", () => {
-    const state = freshState();
-    openTurn(state, "t");
-    const events = normalizeUpdate(
-      state,
-      buildToolStart({
-        toolCallId: "s1",
-        name: "search_web",
-        rawInput: { query: "bun", domain: "bun.sh" },
-      }),
-    );
-    expect(events).toMatchObject([{ kind: "web_search", detail: { query: "bun site:bun.sh" } }]);
-  });
-});
-
-describe("the deny2 recording", () => {
-  it("shows a call that the adapter denied as declined, not failed", () => {
-    const { events } = playRecording("deny2");
-    expect(itemsOf(events, "command_execution")).toMatchObject([{ status: "declined" }]);
-  });
-
-  it("shows the same failed update as failed when nothing marked the call declined", () => {
-    const state = freshState();
-    holdTurn(state);
-    openTurn(state, "t");
-    normalizeUpdate(state, buildToolStart(runCall("c1")));
-    const events = normalizeUpdate(state, buildToolUpdate({ ...runCall("c1"), status: "failed" }));
-    expect(events).toMatchObject([{ _tag: "item.completed", status: "failed" }]);
-  });
-});
-
 describe("a call the pre-tool hook denied", () => {
-  // The updates of recordings/rec12/c4-default.jsonl (lines 19 and 28), with
-  // the reason Hercule's hook gives where the recording has an empty one.
   const buildDeniedUpdate = (call: ToolCall, reason: string): SessionUpdateNotification =>
     buildToolUpdate({
       ...call,
@@ -474,7 +418,7 @@ describe("a call the pre-tool hook denied", () => {
     return normalizeUpdate(state, buildDeniedUpdate(call, reason));
   };
 
-  it("shows the reason in the detail of a failed file_change", () => {
+  it("shows the denial reason on failed file_change and command_execution items and hides session tokens", () => {
     expect(complete(WRITE)).toMatchObject([
       {
         _tag: "item.completed",
@@ -483,9 +427,6 @@ describe("a call the pre-tool hook denied", () => {
         detail: { content: REASON },
       },
     ]);
-  });
-
-  it("shows the reason in the detail of a failed command_execution", () => {
     expect(complete(RUN)).toMatchObject([
       {
         _tag: "item.completed",
@@ -494,14 +435,11 @@ describe("a call the pre-tool hook denied", () => {
         detail: { command: "echo hi", content: REASON },
       },
     ]);
-  });
 
-  it("hides the session token when it is in the reason", () => {
     const secret = "sess-tok-7f3a91c2e8";
     const hide = makeEventSecretHider(secret);
     const events = hide(complete(WRITE, `tool call denied by pre-tool hook: ${secret}`));
     expect(JSON.stringify(events)).not.toContain(secret);
-    // The reason is hidden, not dropped: the card still shows why the call failed.
     expect(events).toMatchObject([
       { detail: { content: "tool call denied by pre-tool hook: [hidden]" } },
     ]);
@@ -515,219 +453,144 @@ describe("tool items", () => {
     return state;
   };
 
-  it("never starts an item twice or reopens one that ended", () => {
-    const state = openState();
-    normalizeUpdate(state, buildToolStart(runCall("c1")));
-    expect(normalizeUpdate(state, buildToolStart(runCall("c1")))).toEqual([]);
+  it("enforces item lifecycle: idempotent start/end, ignores non-terminal and late updates without splitting open messages, and merges fields", () => {
+    const s1 = openState();
+    normalizeUpdate(s1, buildToolStart(runCall("c1")));
+    expect(normalizeUpdate(s1, buildToolStart(runCall("c1")))).toEqual([]);
+    for (const status of ["pending", "in_progress"]) {
+      expect(normalizeUpdate(s1, buildToolUpdate({ ...runCall("c1"), status }))).toEqual([]);
+    }
     expect(
-      normalizeUpdate(state, buildToolUpdate({ ...runCall("c1"), status: "completed" })),
+      normalizeUpdate(s1, buildToolUpdate({ ...runCall("c1"), status: "completed" })),
     ).toHaveLength(1);
-    expect(
-      normalizeUpdate(state, buildToolUpdate({ ...runCall("c1"), status: "in_progress" })),
-    ).toEqual([]);
-    expect(normalizeUpdate(state, buildToolUpdate({ ...runCall("c1"), status: "failed" }))).toEqual(
+    for (const status of ["in_progress", "pending", "completed", "failed"]) {
+      expect(normalizeUpdate(s1, buildToolUpdate({ ...runCall("c1"), status }))).toEqual([]);
+    }
+    expect(normalizeUpdate(s1, buildToolStart(runCall("c1")))).toEqual([]);
+
+    const s2 = openState();
+    normalizeUpdate(s2, buildToolStart(runCall("c1")));
+    normalizeUpdate(s2, buildToolUpdate({ ...runCall("c1"), status: "completed" }));
+    normalizeUpdate(s2, buildChunk("Hello "));
+    expect(normalizeUpdate(s2, buildToolUpdate({ ...runCall("c1"), status: "completed" }))).toEqual(
       [],
     );
-  });
+    expect(outline(normalizeUpdate(s2, buildChunk("world")))).toEqual(["content.delta"]);
 
-  it("ignores a late update of an ended call without closing the open message", () => {
-    const state = openState();
-    normalizeUpdate(state, buildToolStart(runCall("c1")));
-    normalizeUpdate(state, buildToolUpdate({ ...runCall("c1"), status: "completed" }));
-    normalizeUpdate(state, buildChunk("Hello "));
-    expect(
-      normalizeUpdate(state, buildToolUpdate({ ...runCall("c1"), status: "completed" })),
-    ).toEqual([]);
-    const events = normalizeUpdate(state, buildChunk("world"));
-    expect(outline(events)).toEqual(["content.delta"]);
-  });
-
-  it("does not split the open message for a late update of a call of an earlier turn", () => {
-    const state = freshState();
-    openTurn(state, "t1");
-    normalizeUpdate(state, buildToolStart(runCall("old")));
-    closeTurn(state, { state: "completed" });
-    openTurn(state, "t2");
-    const events = [
-      ...normalizeUpdate(state, buildChunk("Hel")),
-      ...normalizeUpdate(state, buildToolUpdate({ ...runCall("old"), status: "completed" })),
-      ...normalizeUpdate(state, buildChunk("lo")),
-      ...closeTurn(state, { state: "completed" }),
+    const s3 = freshState();
+    openTurn(s3, "t1");
+    normalizeUpdate(s3, buildToolStart(runCall("old")));
+    closeTurn(s3, { state: "completed" });
+    openTurn(s3, "t2");
+    const crossTurn = [
+      ...normalizeUpdate(s3, buildChunk("Hel")),
+      ...normalizeUpdate(s3, buildToolUpdate({ ...runCall("old"), status: "completed" })),
+      ...normalizeUpdate(s3, buildChunk("lo")),
+      ...closeTurn(s3, { state: "completed" }),
     ];
-    const messages = only(events, "item.completed").filter(
-      (event) => event.kind === "assistant_message",
-    );
-    expect(messages).toHaveLength(1);
     expect(
-      only(events, "content.delta")
-        .map((event) => event.delta)
+      only(crossTurn, "item.completed").filter((e) => e.kind === "assistant_message"),
+    ).toHaveLength(1);
+    expect(
+      only(crossTurn, "content.delta")
+        .map((e) => e.delta)
         .join(""),
     ).toBe("Hello");
     expect(
-      only(events, "item.completed").find((event) => event.kind === "command_execution"),
-    ).toMatchObject({
-      turnId: "t1",
-      status: "completed",
-    });
+      only(crossTurn, "item.completed").find((e) => e.kind === "command_execution"),
+    ).toMatchObject({ turnId: "t1", status: "completed" });
+
+    const s4 = openState();
+    normalizeUpdate(s4, buildToolStart(runCall("c1", "make test")));
+    expect(
+      normalizeUpdate(
+        s4,
+        buildToolUpdate({
+          toolCallId: "c1",
+          status: "completed",
+          rawInput: { toolSummary: "Run tests" },
+          rawOutput: { output: "ok", exit_code: 0 },
+        }),
+      )[0],
+    ).toMatchObject({ detail: { description: "Run tests", content: "ok", exitCode: 0 } });
+
+    const s5 = openState();
+    expect(normalizeUpdate(s5, buildToolUpdate({ toolCallId: "x", status: "failed" }))).toEqual([]);
+    expect(
+      outline(normalizeUpdate(s5, buildToolUpdate({ ...runCall("y"), status: "completed" }))),
+    ).toEqual(["item.started command_execution", "item.completed command_execution"]);
   });
 
-  it("records no decline for a call that is unknown or ended", () => {
-    const state = openState();
-    markDeclined(state, "never-seen");
-    normalizeUpdate(state, buildToolStart(runCall("c1")));
-    normalizeUpdate(state, buildToolUpdate({ ...runCall("c1"), status: "completed" }));
-    markDeclined(state, "c1");
-    expect(state.declined.size).toBe(0);
-  });
+  it("tracks declines, request descriptions/owners, ended-turn completions, and turn-id guarded closes", () => {
+    const s1 = openState();
+    markDeclined(s1, "never-seen");
+    normalizeUpdate(s1, buildToolStart(runCall("c1")));
+    normalizeUpdate(s1, buildToolUpdate({ ...runCall("c1"), status: "completed" }));
+    markDeclined(s1, "c1");
+    expect(s1.declined.size).toBe(0);
 
-  it("ignores every later update of a call that ended, whatever it carries", () => {
-    const state = openState();
-    normalizeUpdate(state, buildToolStart(runCall("c1")));
-    normalizeUpdate(state, buildToolUpdate({ ...runCall("c1"), status: "completed" }));
-    closeTurn(state, { state: "completed" });
-    for (const status of ["in_progress", "pending", "completed", "failed"]) {
-      expect(normalizeUpdate(state, buildToolUpdate({ ...runCall("c1"), status }))).toEqual([]);
-    }
-    expect(normalizeUpdate(state, buildToolStart(runCall("c1")))).toEqual([]);
-  });
-
-  it("does not end an item on pending or in_progress", () => {
-    const state = openState();
-    normalizeUpdate(state, buildToolStart(runCall("c1")));
-    for (const status of ["pending", "in_progress"]) {
-      expect(normalizeUpdate(state, buildToolUpdate({ ...runCall("c1"), status }))).toEqual([]);
-    }
-  });
-
-  it("keeps a field that an update leaves out", () => {
-    const state = openState();
-    normalizeUpdate(state, buildToolStart(runCall("c1", "make test")));
-    const events = normalizeUpdate(
-      state,
-      buildToolUpdate({
-        toolCallId: "c1",
-        status: "completed",
-        rawInput: { toolSummary: "Run tests" },
-        rawOutput: { output: "ok", exit_code: 0 },
-      }),
-    );
-    expect(events[0]).toMatchObject({
-      detail: { description: "Run tests", content: "ok", exitCode: 0 },
-    });
-  });
-
-  it("completes an item of an ended turn in that turn, and opens no turn for it", () => {
-    const state = openState();
-    normalizeUpdate(state, buildToolStart(runCall("c1")));
-    closeTurn(state, { state: "interrupted" });
-    const events = normalizeUpdate(state, buildToolUpdate({ ...runCall("c1"), status: "failed" }));
-    expect(events).toMatchObject([{ _tag: "item.completed", turnId: "t1", status: "failed" }]);
-  });
-
-  it("describes the Request of a running call, and not of an unknown or ended one or one of an ended turn", () => {
-    const state = openState();
-    normalizeUpdate(state, buildToolStart(runCall("c1", "ls")));
+    const s2 = openState();
+    normalizeUpdate(s2, buildToolStart(runCall("c1", "ls")));
     const snapshot = { toolCallId: "c1", rawInput: { CommandLine: "ls -la" }, title: "x" };
-    expect(describeRequestItem(state, "c1", snapshot)).toMatchObject({
+    expect(describeRequestItem(s2, "c1", snapshot)).toMatchObject({
       turnId: "t1",
       itemId: "c1",
       description: { kind: "command_approval", detail: { command: "ls -la" } },
     });
-    expect(describeRequestItem(state, "c1", { toolCallId: "c1" })).toMatchObject({
+    expect(describeRequestItem(s2, "c1", { toolCallId: "c1" })).toMatchObject({
       description: { detail: { command: "ls" } },
     });
-    expect(describeRequestItem(state, "nope", { toolCallId: "nope" })).toBeUndefined();
-    closeTurn(state, { state: "completed" });
-    expect(describeRequestItem(state, "c1", { toolCallId: "c1" })).toBeUndefined();
-  });
+    expect(describeRequestItem(s2, "nope", { toolCallId: "nope" })).toBeUndefined();
+    expect(findRequestOwner(s2, "c1")).toEqual({ turnId: "t1", itemId: "c1" });
+    expect(findRequestOwner(s2, "nope")).toBeUndefined();
 
-  it("finds the owner of a Request without describing the call", () => {
-    const state = openState();
-    normalizeUpdate(state, buildToolStart(runCall("c1", "ls")));
-    expect(findRequestOwner(state, "c1")).toEqual({ turnId: "t1", itemId: "c1" });
-    expect(findRequestOwner(state, "nope")).toBeUndefined();
-    closeTurn(state, { state: "completed" });
-    expect(findRequestOwner(state, "c1")).toBeUndefined();
-  });
-
-  it("closes the turn in flight only when it has the expected id", () => {
-    const state = openState();
-    expect(closeTurn(state, { state: "interrupted", turnId: "older" })).toEqual([]);
-    expect(closeTurn(state, { state: "interrupted", turnId: "t1" })).toMatchObject([
+    expect(closeTurn(s2, { state: "interrupted", turnId: "older" })).toEqual([]);
+    expect(closeTurn(s2, { state: "interrupted", turnId: "t1" })).toMatchObject([
       { _tag: "turn.completed", turnId: "t1" },
     ]);
-  });
-
-  it("starts an item for an update of a call it never saw, only when the update is whole", () => {
-    const state = openState();
-    expect(normalizeUpdate(state, buildToolUpdate({ toolCallId: "x", status: "failed" }))).toEqual(
-      [],
-    );
-    const events = normalizeUpdate(
-      state,
-      buildToolUpdate({ ...runCall("y"), status: "completed" }),
-    );
-    expect(outline(events)).toEqual([
-      "item.started command_execution",
-      "item.completed command_execution",
-    ]);
+    expect(describeRequestItem(s2, "c1", { toolCallId: "c1" })).toBeUndefined();
+    expect(findRequestOwner(s2, "c1")).toBeUndefined();
+    expect(
+      normalizeUpdate(s2, buildToolUpdate({ ...runCall("c1"), status: "failed" })),
+    ).toMatchObject([{ _tag: "item.completed", turnId: "t1", status: "failed" }]);
   });
 });
 
 describe("text items", () => {
-  it("starts at the first chunk, streams deltas, and completes at the next other update", () => {
-    const state = freshState();
-    openTurn(state, "t");
-    const first = normalizeUpdate(state, buildChunk("Hel"));
-    expect(outline(first)).toEqual(["item.started assistant_message", "content.delta"]);
-    expect(normalizeUpdate(state, buildChunk("lo"))).toMatchObject([
+  it("streams deltas, switches with reasoning, splits on tool/usage_update, ignores dropped updates, and closes with turn", () => {
+    const s1 = freshState();
+    openTurn(s1, "t");
+    expect(outline(normalizeUpdate(s1, buildChunk("Hel")))).toEqual([
+      "item.started assistant_message",
+      "content.delta",
+    ]);
+    expect(normalizeUpdate(s1, buildChunk("lo"))).toMatchObject([
       { _tag: "content.delta", delta: "lo" },
     ]);
-    expect(outline(normalizeUpdate(state, buildToolStart(runCall("c"))))).toEqual([
+    for (const name of ["available_commands_update", "session_info_update", "user_message_chunk"]) {
+      expect(normalizeUpdate(s1, buildOther(name))).toEqual([]);
+    }
+    expect(normalizeUpdate(s1, buildChunk("!"))).toMatchObject([{ _tag: "content.delta" }]);
+    expect(outline(normalizeUpdate(s1, buildToolStart(runCall("c"))))).toEqual([
       "item.completed assistant_message",
       "item.started command_execution",
     ]);
-  });
 
-  it("switches between a message and a reasoning item", () => {
-    const state = freshState();
-    openTurn(state, "t");
-    normalizeUpdate(state, buildChunk("thinking", "agent_thought_chunk"));
-    const events = normalizeUpdate(state, buildChunk("answer"));
-    expect(outline(events)).toEqual([
+    const s2 = freshState();
+    openTurn(s2, "t");
+    normalizeUpdate(s2, buildChunk("thinking", "agent_thought_chunk"));
+    expect(outline(normalizeUpdate(s2, buildChunk("answer")))).toEqual([
       "item.completed reasoning",
       "item.started assistant_message",
       "content.delta",
     ]);
-  });
-
-  it("closes at usage_update, so two messages around it are two items", () => {
-    const state = freshState();
-    openTurn(state, "t");
-    normalizeUpdate(state, buildChunk("one"));
-    expect(outline(normalizeUpdate(state, buildOther("usage_update")))).toEqual([
+    expect(outline(normalizeUpdate(s2, buildOther("usage_update")))).toEqual([
       "item.completed assistant_message",
     ]);
-    expect(outline(normalizeUpdate(state, buildChunk("two")))[0]).toBe(
+    expect(outline(normalizeUpdate(s2, buildChunk("two")))[0]).toBe(
       "item.started assistant_message",
     );
-  });
-
-  it("is not split by the updates that are dropped", () => {
-    const state = freshState();
-    openTurn(state, "t");
-    normalizeUpdate(state, buildChunk("one"));
-    for (const name of ["available_commands_update", "session_info_update", "user_message_chunk"]) {
-      expect(normalizeUpdate(state, buildOther(name))).toEqual([]);
-    }
-    expect(normalizeUpdate(state, buildChunk("two"))).toMatchObject([{ _tag: "content.delta" }]);
-  });
-
-  it("completes with the turn", () => {
-    const state = freshState();
-    openTurn(state, "t");
-    normalizeUpdate(state, buildChunk("one"));
-    expect(outline(closeTurn(state, { state: "failed", error: "boom" }))).toEqual([
+    expect(outline(closeTurn(s2, { state: "failed", error: "boom" }))).toEqual([
       "item.completed assistant_message",
       "turn.completed",
     ]);
@@ -735,60 +598,49 @@ describe("text items", () => {
 });
 
 describe("synthetic turns", () => {
-  it("opens one for a text chunk with no turn, and closes it at the usage_update", () => {
-    const state = freshState();
-    const opened = normalizeUpdate(state, buildChunk("hello"));
+  it("opens and closes synthetic turns for unsolicited text/tool updates, marks usage incomplete, and stays idle during real turns", () => {
+    const s1 = freshState();
+    const opened = normalizeUpdate(s1, buildChunk("hello"));
     expect(outline(opened)).toEqual([
       "turn.started",
       "session.usage.updated",
       "item.started assistant_message",
       "content.delta",
     ]);
-    const closed = normalizeUpdate(state, buildOther("usage_update"));
+    const closed = normalizeUpdate(s1, buildOther("usage_update"));
     expect(outline(closed)).toEqual(["item.completed assistant_message", "turn.completed"]);
     expect(closed[1]).toMatchObject({
       state: "completed",
       turnId: (opened[0] as { turnId: string }).turnId,
     });
-  });
+    expect(
+      addPromptUsage(s1, { totalTokens: 3, inputTokens: 1, outputTokens: 2 }, "t1"),
+    ).toMatchObject([
+      { usageReport: { status: "incomplete", counts: { inputTokens: 1, outputTokens: 2 } } },
+    ]);
 
-  it("opens one for a tool call, and closes it right after the call completes", () => {
-    const state = freshState();
-    expect(outline(normalizeUpdate(state, buildToolStart(runCall("c"))))).toEqual([
+    const s2 = freshState();
+    expect(outline(normalizeUpdate(s2, buildToolStart(runCall("c"))))).toEqual([
       "turn.started",
       "session.usage.updated",
       "item.started command_execution",
     ]);
     expect(
-      outline(normalizeUpdate(state, buildToolUpdate({ ...runCall("c"), status: "completed" }))),
+      outline(normalizeUpdate(s2, buildToolUpdate({ ...runCall("c"), status: "completed" }))),
     ).toEqual(["item.completed command_execution", "turn.completed"]);
-  });
 
-  it("holds its turn open while a second call is still running", () => {
-    const state = freshState();
-    normalizeUpdate(state, buildToolStart(runCall("a")));
-    normalizeUpdate(state, buildToolStart(runCall("b")));
+    const s3 = freshState();
+    normalizeUpdate(s3, buildToolStart(runCall("a")));
+    normalizeUpdate(s3, buildToolStart(runCall("b")));
     expect(
-      outline(normalizeUpdate(state, buildToolUpdate({ ...runCall("a"), status: "completed" }))),
+      outline(normalizeUpdate(s3, buildToolUpdate({ ...runCall("a"), status: "completed" }))),
     ).toEqual(["item.completed command_execution"]);
-  });
 
-  it("marks usage incomplete", () => {
-    const state = freshState();
-    normalizeUpdate(state, buildChunk("x"));
+    const s4 = freshState();
+    openTurn(s4, "t");
+    normalizeUpdate(s4, buildToolStart(runCall("c")));
     expect(
-      addPromptUsage(state, { totalTokens: 3, inputTokens: 1, outputTokens: 2 }, "t1"),
-    ).toMatchObject([
-      { usageReport: { status: "incomplete", counts: { inputTokens: 1, outputTokens: 2 } } },
-    ]);
-  });
-
-  it("opens none while a turn is open", () => {
-    const state = freshState();
-    openTurn(state, "t");
-    normalizeUpdate(state, buildToolStart(runCall("c")));
-    expect(
-      normalizeUpdate(state, buildToolUpdate({ ...runCall("c"), status: "completed" })),
+      normalizeUpdate(s4, buildToolUpdate({ ...runCall("c"), status: "completed" })),
     ).toHaveLength(1);
   });
 });
@@ -804,10 +656,10 @@ describe("holding a turn", () => {
     return state;
   };
 
-  it("replays the buffer into the turn that opens, keeping the usage_update split", () => {
-    const state = holdAndBuffer();
-    const events = openTurn(state, "t-user");
-    expect(outline(events)).toEqual([
+  it("buffers updates while held, replays on open/release, passes known-call updates through, and closes open synthetic turns", () => {
+    const s1 = holdAndBuffer();
+    const opened = openTurn(s1, "t-user");
+    expect(outline(opened)).toEqual([
       "turn.started",
       "item.started assistant_message",
       "content.delta",
@@ -818,39 +670,32 @@ describe("holding a turn", () => {
       "item.started unknown",
       "item.completed unknown",
     ]);
-    expect(only(events, "item.started").every((e) => e.turnId === "t-user")).toBe(true);
-  });
+    expect(only(opened, "item.started").every((e) => e.turnId === "t-user")).toBe(true);
 
-  it("replays the buffer as unsolicited output when the input is released", () => {
-    const state = holdAndBuffer();
-    const events = releaseTurn(state);
-    const turns = only(events, "turn.started");
-    expect(turns).toHaveLength(2);
-    expect(only(events, "turn.completed")).toHaveLength(2);
-    expect(events.at(-1)).toMatchObject({ _tag: "turn.completed", state: "completed" });
-  });
+    const s2 = holdAndBuffer();
+    const released = releaseTurn(s2);
+    expect(only(released, "turn.started")).toHaveLength(2);
+    expect(only(released, "turn.completed")).toHaveLength(2);
+    expect(released.at(-1)).toMatchObject({ _tag: "turn.completed", state: "completed" });
 
-  it("opens no synthetic turn for output while held, and lets an update of a known call through", () => {
-    const state = freshState();
-    normalizeUpdate(state, buildToolStart(runCall("c")));
-    closeTurn(state, { state: "completed" });
-    holdTurn(state);
-    expect(normalizeUpdate(state, buildToolStart(runCall("d")))).toEqual([]);
+    const s3 = freshState();
+    normalizeUpdate(s3, buildToolStart(runCall("c")));
+    closeTurn(s3, { state: "completed" });
+    holdTurn(s3);
+    expect(normalizeUpdate(s3, buildToolStart(runCall("d")))).toEqual([]);
     expect(
-      normalizeUpdate(state, buildToolUpdate({ ...runCall("c"), status: "completed" })),
+      normalizeUpdate(s3, buildToolUpdate({ ...runCall("c"), status: "completed" })),
     ).toMatchObject([{ _tag: "item.completed", itemId: "c" }]);
-  });
 
-  it("closes a synthetic turn that is still open when the input's turn opens", () => {
-    const state = freshState();
-    normalizeUpdate(state, buildToolStart(runCall("c")));
-    holdTurn(state);
-    expect(outline(openTurn(state, "t-user"))).toEqual(["turn.completed", "turn.started"]);
+    const s4 = freshState();
+    normalizeUpdate(s4, buildToolStart(runCall("c")));
+    holdTurn(s4);
+    expect(outline(openTurn(s4, "t-user"))).toEqual(["turn.completed", "turn.started"]);
   });
 });
 
 describe("unknown items", () => {
-  it("shows plan and an unknown update as unknown items labelled with the name", () => {
+  it("normalizes unknown updates, unhandled methods with control chars, non-text chunks, synthetic turns, and dropped updates", () => {
     const state = freshState();
     openTurn(state, "t");
     for (const name of ["plan", "brand_new_update"]) {
@@ -864,21 +709,10 @@ describe("unknown items", () => {
         { _tag: "item.completed", kind: "unknown", status: "completed" },
       ]);
     }
-  });
-
-  it("shows an unhandled message labelled with its method, escaping control characters", () => {
-    const state = freshState();
-    openTurn(state, "t");
     expect(
       normalizeUnhandled(state, { method: "fs/read\n‮", reason: "r", raw: { a: 1 } })[0],
-    ).toMatchObject({
-      detail: { label: "antigravity: fs/read\\u{a}\\u{202e}" },
-    });
-  });
+    ).toMatchObject({ detail: { label: "antigravity: fs/read\\u{a}\\u{202e}" } });
 
-  it("shows a chunk that holds no text as an unknown item", () => {
-    const state = freshState();
-    openTurn(state, "t");
     const image = {
       nativeSessionId: "n",
       update: { sessionUpdate: "agent_message_chunk", content: { type: "image" } },
@@ -887,22 +721,7 @@ describe("unknown items", () => {
     expect(normalizeUpdate(state, image)[0]).toMatchObject({
       detail: { label: "antigravity: agent_message_chunk" },
     });
-  });
 
-  it("opens a synthetic turn that closes right after, when no turn is open", () => {
-    const state = freshState();
-    expect(outline(normalizeUpdate(state, buildOther("plan")))).toEqual([
-      "turn.started",
-      "session.usage.updated",
-      "item.started unknown",
-      "item.completed unknown",
-      "turn.completed",
-    ]);
-  });
-
-  it("drops the updates that need no item", () => {
-    const state = freshState();
-    openTurn(state, "t");
     for (const name of ["available_commands_update", "session_info_update", "user_message_chunk"]) {
       expect(normalizeUpdate(state, buildOther(name))).toEqual([]);
     }
@@ -912,6 +731,15 @@ describe("unknown items", () => {
     ] as const) {
       expect(normalizeUpdate(state, { nativeSessionId: "n", update, raw: {} })).toEqual([]);
     }
+
+    const s2 = freshState();
+    expect(outline(normalizeUpdate(s2, buildOther("plan")))).toEqual([
+      "turn.started",
+      "session.usage.updated",
+      "item.started unknown",
+      "item.completed unknown",
+      "turn.completed",
+    ]);
   });
 });
 
@@ -951,27 +779,24 @@ describe("the files of the plan", () => {
     return state;
   };
 
-  it("reads a task line of 80000 spaces", () => {
-    const state = open();
-    const line = `- [ ] x${" ".repeat(80_000)}x`;
-    const events = write(state, TASK, `${line}\n`);
-    expect(outline(events)).toEqual(["item.completed file_change", "item.started todo_list"]);
-  });
+  it("matches plan/task paths (including /private on darwin) and ignores lookalike, failed, diff-less, and ended-turn writes", () => {
+    const sLong = open();
+    expect(outline(write(sLong, TASK, `- [ ] x${" ".repeat(80_000)}x\n`))).toEqual([
+      "item.completed file_change",
+      "item.started todo_list",
+    ]);
 
-  it("accepts the /private spelling of the plan files it was given", () => {
-    const state = buildNormalizerState({
+    const sDarwin = buildNormalizerState({
       sessionId: SESSION,
       nativeSessionId: "native-1",
       planFilePaths: buildPlanFilePaths("/tmp/b", "native-1", "darwin"),
     });
-    openTurn(state, "t");
+    openTurn(sDarwin, "t");
     expect(
-      outline(write(state, "/private/tmp/b/antigravity-acp/brain/native-1/task.md", "- [ ] a\n")),
+      outline(write(sDarwin, "/private/tmp/b/antigravity-acp/brain/native-1/task.md", "- [ ] a\n")),
     ).toEqual(["item.completed file_change", "item.started todo_list"]);
-  });
 
-  it("ignores another session's folder, other file names, and a path that only looks alike", () => {
-    const state = open();
+    const sIgnore = open();
     for (const path of [
       "/b/antigravity-acp/brain/other/task.md",
       "/b/antigravity-acp/brain/native-1/notes.md",
@@ -979,33 +804,28 @@ describe("the files of the plan", () => {
       "/b/antigravity-acp/brain/native-12/task.md",
       "/b/antigravity-acp/brain/native-1/task.md.bak",
     ]) {
-      expect(outline(write(state, path, "- [ ] a\n", path))).toEqual([
+      expect(outline(write(sIgnore, path, "- [ ] a\n", path)), path).toEqual([
         "item.completed file_change",
       ]);
     }
-  });
-
-  it("shows nothing for a write with no diff, a failed write, or a write of an ended turn", () => {
-    const state = open();
-    expect(outline(write(state, TASK, undefined, "a"))).toEqual(["item.completed file_change"]);
-    expect(outline(write(state, TASK, "- [ ] a", "b", "failed"))).toEqual([
+    expect(outline(write(sIgnore, TASK, undefined, "a"))).toEqual(["item.completed file_change"]);
+    expect(outline(write(sIgnore, TASK, "- [ ] a", "b", "failed"))).toEqual([
       "item.completed file_change",
     ]);
-    startWrite(state, TASK, "late");
-    closeTurn(state, { state: "completed" });
-    expect(outline(normalizeUpdate(state, writeFile(TASK, "- [ ] a", "late")))).toEqual([
+    startWrite(sIgnore, TASK, "late");
+    closeTurn(sIgnore, { state: "completed" });
+    expect(outline(normalizeUpdate(sIgnore, writeFile(TASK, "- [ ] a", "late")))).toEqual([
       "item.completed file_change",
     ]);
   });
 
-  it("shows nothing for a list that did not change, and the whole list for one that did", () => {
-    const state = open();
-    write(state, TASK, "# T\n- [ ] a\n- [/] b\n", "w1");
-    expect(outline(write(state, TASK, "# Other title\n- [ ] a\n- [/] b\n", "w2"))).toEqual([
+  it("dedupes unchanged todo lists, resets per turn, warns past MAX_TODO_STEPS, completes on interrupt, and emits plan items", () => {
+    const s1 = open();
+    write(s1, TASK, "# T\n- [ ] a\n- [/] b\n", "w1");
+    expect(outline(write(s1, TASK, "# Other title\n- [ ] a\n- [/] b\n", "w2"))).toEqual([
       "item.completed file_change",
     ]);
-    const changed = write(state, TASK, "- [x] a\n- [/] b\n  - [ ] c\n- [ ]\n", "w3");
-    expect(changed[1]).toMatchObject({
+    expect(write(s1, TASK, "- [x] a\n- [/] b\n  - [ ] c\n- [ ]\n", "w3")[1]).toMatchObject({
       _tag: "item.updated",
       itemId: "t:todo",
       detail: {
@@ -1016,56 +836,47 @@ describe("the files of the plan", () => {
         ],
       },
     });
-  });
-
-  it("starts a new todo_list item in the next turn", () => {
-    const state = open();
-    write(state, TASK, "- [ ] a\n", "w1");
-    closeTurn(state, { state: "completed" });
-    openTurn(state, "t2");
-    expect(write(state, TASK, "- [ ] a\n", "w2")[1]).toMatchObject({
+    expect(closeTurn(s1, { state: "interrupted" })[0]).toMatchObject({
+      kind: "todo_list",
+      status: "completed",
+      detail: {
+        steps: [
+          { text: "a", status: "completed" },
+          { text: "b", status: "in_progress" },
+          { text: "c", status: "pending" },
+        ],
+      },
+    });
+    openTurn(s1, "t2");
+    expect(write(s1, TASK, "- [ ] a\n", "w4")[1]).toMatchObject({
       _tag: "item.started",
       itemId: "t2:todo",
     });
-  });
 
-  it("leaves the item and warns when the list is longer than the bound", () => {
-    const state = open();
-    write(state, TASK, "- [ ] a\n", "w1");
+    const sBound = open();
+    write(sBound, TASK, "- [ ] a\n", "w1");
     const many = Array.from(
       { length: MAX_TODO_STEPS + 1 },
       (_, i) => `- [ ] step ${String(i)}`,
     ).join("\n");
-    const events = write(state, TASK, many, "w2");
-    expect(outline(events)).toEqual(["item.completed file_change", "runtime.warning"]);
-    expect(events[1]).toMatchObject({
+    const boundEvents = write(sBound, TASK, many, "w2");
+    expect(outline(boundEvents)).toEqual(["item.completed file_change", "runtime.warning"]);
+    expect(boundEvents[1]).toMatchObject({
       turnId: "t",
       message: expect.stringContaining(String(MAX_TODO_STEPS + 1)) as unknown,
     });
-    expect(outline(closeTurn(state, { state: "completed" }))).toEqual([
+    expect(outline(closeTurn(sBound, { state: "completed" }))).toEqual([
       "item.completed todo_list",
       "turn.completed",
     ]);
-  });
 
-  it("completes the item with the last list shown, also when the turn is interrupted", () => {
-    const state = open();
-    write(state, TASK, "- [x] a\n", "w1");
-    expect(closeTurn(state, { state: "interrupted" })[0]).toMatchObject({
-      kind: "todo_list",
-      status: "completed",
-      detail: { steps: [{ text: "a", status: "completed" }] },
-    });
-  });
-
-  it("shows implementation_plan.md as a plan item", () => {
-    const state = open();
-    const events = write(
-      state,
+    const sPlan = open();
+    const planEvents = write(
+      sPlan,
       "/b/antigravity-acp/brain/native-1/implementation_plan.md",
       "# Plan\nDo it",
     );
-    expect(events.slice(1)).toMatchObject([
+    expect(planEvents.slice(1)).toMatchObject([
       { _tag: "item.started", kind: "plan" },
       {
         _tag: "item.completed",
@@ -1087,79 +898,72 @@ describe("usage", () => {
     cachedWriteTokens: 1,
   };
 
-  it("adds the replies of the process, and gives the turn the sum of its own prompts", () => {
-    const state = freshState();
-    openTurn(state, "t1");
-    addPromptUsage(state, reply, "t1");
-    addPromptUsage(state, reply, "t1");
-    expect(closeTurn(state, { state: "completed" }).at(-1)).toMatchObject({
+  it("accumulates per-turn and process usage, isolates late replies, and omits usage when none reported", () => {
+    const s1 = freshState();
+    openTurn(s1, "t1");
+    addPromptUsage(s1, reply, "t1");
+    addPromptUsage(s1, reply, "t1");
+    expect(closeTurn(s1, { state: "completed" }).at(-1)).toMatchObject({
       usage: { inputTokens: 20, outputTokens: 10, cacheReadTokens: 14, cacheWriteTokens: 2 },
     });
-    openTurn(state, "t2");
-    addPromptUsage(state, reply, "t2");
-    expect(closeTurn(state, { state: "completed" }).at(-1)).toMatchObject({
+    openTurn(s1, "t2");
+    addPromptUsage(s1, reply, "t2");
+    expect(closeTurn(s1, { state: "completed" }).at(-1)).toMatchObject({
       usage: { inputTokens: 10 },
     });
     expect(
-      addPromptUsage(state, { totalTokens: 0, inputTokens: 1, outputTokens: 0 }, "t2"),
+      addPromptUsage(s1, { totalTokens: 0, inputTokens: 1, outputTokens: 0 }, "t2"),
     ).toMatchObject([{ usage: { inputTokens: 31, outputTokens: 15 } }]);
+
+    const s2 = freshState();
+    openTurn(s2, "t1");
+    closeTurn(s2, { state: "completed" });
+    openTurn(s2, "t2");
+    expect(addPromptUsage(s2, reply, "t1")).toMatchObject([{ usage: { inputTokens: 10 } }]);
+    expect(closeTurn(s2, { state: "completed" }).at(-1)).not.toHaveProperty("usage");
   });
 
-  it("counts the reply of an earlier turn toward the process, never toward the turn open now", () => {
-    const state = freshState();
-    openTurn(state, "t1");
-    closeTurn(state, { state: "completed" });
-    openTurn(state, "t2");
-
-    expect(addPromptUsage(state, reply, "t1")).toMatchObject([{ usage: { inputTokens: 10 } }]);
-    expect(closeTurn(state, { state: "completed" }).at(-1)).not.toHaveProperty("usage");
-  });
-
-  it("reports the incomplete form once a reply had no usage, and keeps it so", () => {
-    const state = freshState();
-    expect(addPromptUsage(state, undefined, "t1")[0]).toMatchObject({
+  it("tracks incomplete usage (missing reply, unsolicited output, subagent gaps) and clamps subagent usage at MAX_SAFE_INTEGER", () => {
+    const s1 = freshState();
+    expect(addPromptUsage(s1, undefined, "t1")[0]).toMatchObject({
       usageReport: { status: "incomplete" },
     });
-    expect(addPromptUsage(state, reply, "t1")[0]).toMatchObject({
+    expect(addPromptUsage(s1, reply, "t1")[0]).toMatchObject({
       usageReport: { status: "incomplete", counts: { inputTokens: 10 } },
     });
-  });
 
-  it("reports the incomplete form once, when output comes with no prompt open", () => {
-    const state = freshState();
-    const first = normalizeUpdate(state, buildChunk("unasked"));
-    expect(first.map((event) => event._tag)).toContain("session.usage.updated");
-    const again = normalizeUpdate(state, buildToolStart(runCall("c1")));
-    expect(again.map((event) => event._tag)).not.toContain("session.usage.updated");
-  });
+    const s2 = freshState();
+    expect(normalizeUpdate(s2, buildChunk("unasked")).map((e) => e._tag)).toContain(
+      "session.usage.updated",
+    );
+    expect(normalizeUpdate(s2, buildToolStart(runCall("c1"))).map((e) => e._tag)).not.toContain(
+      "session.usage.updated",
+    );
 
-  it("adds the tokens of each subagent step to the session's usage", () => {
-    const state = freshState();
-    addPromptUsage(state, reply, "t1");
-
+    const s3 = freshState();
+    addPromptUsage(s3, reply, "t1");
     expect(
-      addSubagentUsage(state, { inputTokens: 100, outputTokens: 20, cacheReadTokens: 30 }),
+      addSubagentUsage(s3, { inputTokens: 100, outputTokens: 20, cacheReadTokens: 30 }),
     ).toMatchObject([
       { usage: { inputTokens: 110, outputTokens: 25, cacheReadTokens: 37, cacheWriteTokens: 1 } },
     ]);
     expect(
-      addSubagentUsage(state, { inputTokens: 1, outputTokens: 1, cacheReadTokens: 1 }),
+      addSubagentUsage(s3, { inputTokens: 1, outputTokens: 1, cacheReadTokens: 1 }),
     ).toMatchObject([{ usage: { inputTokens: 111, outputTokens: 26, cacheReadTokens: 38 } }]);
-  });
+    expect(markSubagentUsageIncomplete(s3)).toMatchObject([
+      { usageReport: { status: "incomplete", counts: { inputTokens: 111 } } },
+    ]);
+    expect(markSubagentUsageIncomplete(s3)).toEqual([]);
 
-  it("stops every count at the largest safe integer, so two forged counts never make a frame the protocol rejects", () => {
-    const state = freshState();
+    const s4 = freshState();
     const forged = {
       inputTokens: Number.MAX_SAFE_INTEGER,
       outputTokens: Number.MAX_SAFE_INTEGER,
       cacheReadTokens: Number.MAX_SAFE_INTEGER,
     };
-    addPromptUsage(state, reply, "t1");
-    addSubagentUsage(state, forged);
-
-    const [event] = addSubagentUsage(state, forged);
-
-    expect(event).toMatchObject({
+    addPromptUsage(s4, reply, "t1");
+    addSubagentUsage(s4, forged);
+    expect(addSubagentUsage(s4, forged)[0]).toMatchObject({
       usage: {
         inputTokens: Number.MAX_SAFE_INTEGER,
         outputTokens: Number.MAX_SAFE_INTEGER,
@@ -1167,33 +971,17 @@ describe("usage", () => {
       },
     });
   });
-
-  it("reports the incomplete form, with the counts so far, once the tokens of a subagent were not counted, and only once", () => {
-    const state = freshState();
-    addPromptUsage(state, reply, "t1");
-
-    expect(markSubagentUsageIncomplete(state)).toMatchObject([
-      { usageReport: { status: "incomplete", counts: { inputTokens: 10 } } },
-    ]);
-    expect(markSubagentUsageIncomplete(state)).toEqual([]);
-  });
-
-  it("leaves usage out of a turn whose prompts reported none", () => {
-    const state = freshState();
-    openTurn(state, "t");
-    expect(closeTurn(state, { state: "completed" })[0]).not.toHaveProperty("usage");
-  });
 });
 
 describe("buildProcessEndEvents", () => {
-  it("fails every running item in its own turn, and closes a synthetic turn", () => {
-    const state = freshState();
-    openTurn(state, "t1");
-    normalizeUpdate(state, buildToolStart(runCall("a")));
-    closeTurn(state, { state: "interrupted" });
-    normalizeUpdate(state, buildToolStart(runCall("b")));
-    normalizeUpdate(state, buildChunk("partial"));
-    const events = buildProcessEndEvents(state);
+  it("fails running items in their own turns, closes synthetic turns, leaves user turns open, and ignores late updates", () => {
+    const s1 = freshState();
+    openTurn(s1, "t1");
+    normalizeUpdate(s1, buildToolStart(runCall("a")));
+    closeTurn(s1, { state: "interrupted" });
+    normalizeUpdate(s1, buildToolStart(runCall("b")));
+    normalizeUpdate(s1, buildChunk("partial"));
+    const events = buildProcessEndEvents(s1);
     const completed = only(events, "item.completed");
     expect(
       completed.map((e) => [e.itemId === "a" || e.itemId === "b" ? e.itemId : "text", e.turnId]),
@@ -1204,16 +992,14 @@ describe("buildProcessEndEvents", () => {
     ]);
     expect(events.at(-1)?._tag).toBe("turn.completed");
     expect(completed.slice(1).map((e) => e.status)).toEqual(["failed", "failed"]);
-  });
 
-  it("leaves a turn of the user's open, and a failed late update of a closed call changes nothing", () => {
-    const state = freshState();
-    openTurn(state, "t1");
-    normalizeUpdate(state, buildToolStart(runCall("a")));
-    expect(outline(buildProcessEndEvents(state))).toEqual(["item.completed command_execution"]);
-    expect(
-      normalizeUpdate(state, buildToolUpdate({ ...runCall("a"), status: "completed" })),
-    ).toEqual([]);
+    const s2 = freshState();
+    openTurn(s2, "t1");
+    normalizeUpdate(s2, buildToolStart(runCall("a")));
+    expect(outline(buildProcessEndEvents(s2))).toEqual(["item.completed command_execution"]);
+    expect(normalizeUpdate(s2, buildToolUpdate({ ...runCall("a"), status: "completed" }))).toEqual(
+      [],
+    );
   });
 });
 
@@ -1242,7 +1028,7 @@ describe("makeEventSecretHider", () => {
     }
   };
 
-  it("leaves no 8 consecutive characters of the token at any split over 2 and 3 deltas of one stream", () => {
+  it("hides tokens split across 2, 3, or character-by-character deltas", () => {
     const publish = (parts: ReadonlyArray<string>): string => {
       const hide = makeEventSecretHider(SECRET);
       const events = [
@@ -1252,8 +1038,9 @@ describe("makeEventSecretHider", () => {
       return joinEventText(events);
     };
     for (let first = 1; first < SECRET.length; first += 1) {
-      const two = publish([`before ${SECRET.slice(0, first)}`, `${SECRET.slice(first)} after`]);
-      expect(two).toBe("before [hidden] after<item.completed>");
+      expect(publish([`before ${SECRET.slice(0, first)}`, `${SECRET.slice(first)} after`])).toBe(
+        "before [hidden] after<item.completed>",
+      );
       for (let second = first + 1; second < SECRET.length; second += 1) {
         const three = publish([
           `before ${SECRET.slice(0, first)}`,
@@ -1264,20 +1051,18 @@ describe("makeEventSecretHider", () => {
         expect(three).toBe("before [hidden] after<item.completed>");
       }
     }
+
+    const charByChar = makeEventSecretHider(SECRET);
+    expect(
+      joinEventText([
+        ...[...SECRET].flatMap((c) => charByChar([delta(c)])),
+        ...charByChar([closing("item.completed")]),
+      ]),
+    ).toBe("[hidden]<item.completed>");
   });
 
-  it("hides the token split over every number of deltas", () => {
-    const hide = makeEventSecretHider(SECRET);
-    const events = [
-      ...[...SECRET].flatMap((character) => hide([delta(character)])),
-      ...hide([closing("item.completed")]),
-    ];
-    expect(joinEventText(events)).toBe("[hidden]<item.completed>");
-  });
-
-  it.each(["item.completed", "turn.completed", "session.exited"] as const)(
-    "delivers text that ends in 1 to 7 characters of the token's start whole, and hides 8 or more, at %s",
-    (tag) => {
+  it("flushes <8-char prefixes and hides >=8-char prefixes on closing events, isolates items, and passes other events through", () => {
+    for (const tag of ["item.completed", "turn.completed", "session.exited"] as const) {
       for (let length = 1; length < SECRET.length; length += 1) {
         const hide = makeEventSecretHider(SECRET);
         const events = [
@@ -1285,117 +1070,106 @@ describe("makeEventSecretHider", () => {
           ...hide([closing(tag)]),
         ];
         const shown = length < 8 ? SECRET.slice(0, length) : "[hidden]";
-        expect(joinEventText(events)).toBe(`The answer is ${shown}<${tag}>`);
+        expect(joinEventText(events), `${tag}:${length}`).toBe(`The answer is ${shown}<${tag}>`);
       }
-    },
-  );
+    }
 
-  it("treats every held stream's end the same way at the end of the turn", () => {
-    const hide = makeEventSecretHider(SECRET);
-    hide([delta(SECRET.slice(0, 3), "i1"), delta(SECRET.slice(0, 9), "i2")]);
-    expect(joinEventText(hide([closing("turn.completed")]))).toBe(
+    const multi = makeEventSecretHider(SECRET);
+    multi([delta(SECRET.slice(0, 3), "i1"), delta(SECRET.slice(0, 9), "i2")]);
+    expect(joinEventText(multi([closing("turn.completed")]))).toBe(
       `${SECRET.slice(0, 3)}[hidden]<turn.completed>`,
     );
-  });
 
-  it("does not cover a token that another item interrupts: the end of it is published", () => {
-    const hide = makeEventSecretHider(SECRET);
+    const interrupted = makeEventSecretHider(SECRET);
     const state = freshState();
     openTurn(state, "t");
     const events = [
       buildChunk(`text ${SECRET.slice(0, 10)}`),
       buildChunk("thinking", "agent_thought_chunk"),
       buildChunk(SECRET.slice(10)),
-    ].flatMap((chunk) => normalizeUpdate(state, chunk).flatMap((event) => hide([event])));
-    events.push(...hide(buildProcessEndEvents(state)));
+    ].flatMap((chunk) => normalizeUpdate(state, chunk).flatMap((event) => interrupted([event])));
+    events.push(...interrupted(buildProcessEndEvents(state)));
     const text = JSON.stringify(events);
-    // The held start was 10 characters, so it is hidden; the rest follows as it is.
     expect(text).not.toContain(SECRET.slice(0, 8));
     expect(text).toContain(SECRET.slice(10));
-  });
 
-  it("keeps the held start of one item when another item closes", () => {
-    const hide = makeEventSecretHider(SECRET);
-    hide([delta(SECRET.slice(0, 3), "i1")]);
+    const otherItem = makeEventSecretHider(SECRET);
+    otherItem([delta(SECRET.slice(0, 3), "i1")]);
     expect(
-      joinEventText(hide([{ ...closing("item.completed"), itemId: "i2" } as HarnessEvent])),
+      joinEventText(otherItem([{ ...closing("item.completed"), itemId: "i2" } as HarnessEvent])),
     ).toBe("<item.completed>");
-  });
 
-  it("leaves ids and other events as they are", () => {
-    const hide = makeEventSecretHider(SECRET);
+    const passthrough = makeEventSecretHider(SECRET);
     const event = closing("turn.completed");
-    expect(hide([event])).toEqual([event]);
+    expect(passthrough([event])).toEqual([event]);
   });
 });
 
 describe("the held error notice", () => {
   const NOTICE = "\n\u26a0 agent executor error: Service Unavailable\n";
 
-  it("is held, and shown as assistant text by the next update, as it was no end", () => {
-    const state = freshState();
-    openTurn(state, "t");
-    expect(normalizeUpdate(state, buildChunk(NOTICE))).toEqual([]);
-    const events = normalizeUpdate(state, buildChunk("more"));
+  it("holds standalone notices for takeErrorNotice, flushes them on next output/close/new call, and passes through when unsolicited or mid-message", () => {
+    const s1 = freshState();
+    openTurn(s1, "t");
+    expect(normalizeUpdate(s1, buildChunk(NOTICE))).toEqual([]);
     expect(
-      only(events, "content.delta").map((event) => event.delta),
-      "the notice, then the text that followed",
+      only(normalizeUpdate(s1, buildChunk("more")), "content.delta").map((e) => e.delta),
     ).toEqual([NOTICE, "more"]);
-  });
 
-  it("is taken once by the Turn, and then shown nowhere", () => {
-    const state = freshState();
-    openTurn(state, "t");
-    normalizeUpdate(state, buildChunk(NOTICE));
-    expect(takeErrorNotice(state)).toBe("agent executor error: Service Unavailable");
-    expect(takeErrorNotice(state)).toBeUndefined();
-    expect(only(closeTurn(state, { state: "failed" }), "content.delta")).toEqual([]);
-  });
+    const s2 = freshState();
+    openTurn(s2, "t");
+    normalizeUpdate(s2, buildChunk(NOTICE));
+    expect(takeErrorNotice(s2)).toBe("agent executor error: Service Unavailable");
+    expect(takeErrorNotice(s2)).toBeUndefined();
+    expect(only(closeTurn(s2, { state: "failed" }), "content.delta")).toEqual([]);
 
-  it("is shown as text when the turn closes or the process ends without taking it", () => {
-    for (const end of [
-      (state: NormalizerState) => closeTurn(state, { state: "completed" }),
-      (state: NormalizerState) => buildProcessEndEvents(state),
-    ]) {
-      const state = freshState();
-      openTurn(state, "t");
-      normalizeUpdate(state, buildChunk(NOTICE));
-      expect(only(end(state), "content.delta").map((event) => event.delta)).toEqual([NOTICE]);
+    for (const [label, end] of [
+      ["closeTurn", (state: NormalizerState) => closeTurn(state, { state: "completed" })],
+      ["buildProcessEndEvents", (state: NormalizerState) => buildProcessEndEvents(state)],
+    ] as const) {
+      const s = freshState();
+      openTurn(s, "t");
+      normalizeUpdate(s, buildChunk(NOTICE));
+      expect(
+        only(end(s), "content.delta").map((e) => e.delta),
+        label,
+      ).toEqual([NOTICE]);
     }
-  });
 
-  it("is held by a late update of a tool call that already has an item, and released by a new call", () => {
-    const state = freshState();
-    openTurn(state, "t");
-    normalizeUpdate(state, buildToolStart({ toolCallId: "c1", name: "search_web" }));
-    normalizeUpdate(state, buildChunk(NOTICE));
+    const s3 = freshState();
+    openTurn(s3, "t");
+    normalizeUpdate(s3, buildToolStart({ toolCallId: "c1", name: "search_web" }));
+    normalizeUpdate(s3, buildChunk(NOTICE));
+    expect(
+      only(
+        normalizeUpdate(
+          s3,
+          buildToolUpdate({ toolCallId: "c1", name: "search_web", status: "completed" }),
+        ),
+        "content.delta",
+      ),
+    ).toEqual([]);
+    expect(takeErrorNotice(s3)).toBe("agent executor error: Service Unavailable");
+    normalizeUpdate(s3, buildChunk(NOTICE));
+    expect(
+      only(
+        normalizeUpdate(s3, buildToolStart({ toolCallId: "c2", name: "search_web" })),
+        "content.delta",
+      ).map((e) => e.delta),
+    ).toEqual([NOTICE]);
 
-    const late = normalizeUpdate(
-      state,
-      buildToolUpdate({ toolCallId: "c1", name: "search_web", status: "completed" }),
-    );
-    expect(only(late, "content.delta"), "the late update shows no notice").toEqual([]);
-    expect(takeErrorNotice(state)).toBe("agent executor error: Service Unavailable");
+    const s4 = freshState();
+    const unsolicited = normalizeUpdate(s4, buildChunk(NOTICE));
+    expect(only(unsolicited, "content.delta").map((e) => e.delta)).toEqual([NOTICE]);
+    expect(only(unsolicited, "turn.started")).toHaveLength(1);
+    expect(takeErrorNotice(s4)).toBeUndefined();
 
-    normalizeUpdate(state, buildChunk(NOTICE));
-    const next = normalizeUpdate(state, buildToolStart({ toolCallId: "c2", name: "search_web" }));
-    expect(only(next, "content.delta").map((event) => event.delta)).toEqual([NOTICE]);
-  });
-
-  it("is shown at once as text in a synthetic turn when no input's prompt is in flight, and is not held for the next turn", () => {
-    const state = freshState();
-    const events = normalizeUpdate(state, buildChunk(NOTICE));
-    expect(only(events, "content.delta").map((event) => event.delta)).toEqual([NOTICE]);
-    expect(only(events, "turn.started")).toHaveLength(1);
-    expect(takeErrorNotice(state)).toBeUndefined();
-  });
-
-  it("is ordinary text inside an open assistant text item", () => {
-    const state = freshState();
-    openTurn(state, "t");
-    normalizeUpdate(state, buildChunk("Hello"));
-    const events = normalizeUpdate(state, buildChunk(NOTICE));
-    expect(only(events, "content.delta").map((event) => event.delta)).toEqual([NOTICE]);
-    expect(takeErrorNotice(state)).toBeUndefined();
+    const s5 = freshState();
+    openTurn(s5, "t");
+    normalizeUpdate(s5, buildChunk("Hello"));
+    expect(
+      only(normalizeUpdate(s5, buildChunk(NOTICE)), "content.delta").map((e) => e.delta),
+    ).toEqual([NOTICE]);
+    expect(takeErrorNotice(s5)).toBeUndefined();
   });
 });

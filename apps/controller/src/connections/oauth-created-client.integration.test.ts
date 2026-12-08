@@ -635,45 +635,29 @@ describe("creating a Connection with a client the plugin creates", () => {
     expect(stored).toEqual(["made-1"]);
   });
 
-  it("accepts the bare query the browser ended on, as well as the whole address", async () => {
+  it("accepts the bare query the browser ended on and stamps the Connection with the actor that started the flow", async () => {
     const token = startProvider();
     const { type } = buildCreatedClientType(token.base);
 
-    const connection = await run(
-      [type],
-      Effect.gen(function* () {
-        const service = yield* ConnectionService;
-        const started = yield* service.startOAuth(startInput());
-        return yield* service.finishOAuth({
-          callbackQuery: `?code=the-code&state=${readState(started.authorizationUrl)}`,
-        });
-      }),
-    );
-
-    expect(connection).toMatchObject({ status: "connected" });
-  });
-
-  it("stamps the Connection with the actor that started the flow", async () => {
-    const token = startProvider();
-    const { type } = buildCreatedClientType(token.base);
-
-    const actors = await run(
+    const { connection, actors } = await run(
       [type],
       Effect.gen(function* () {
         const service = yield* ConnectionService;
         const sql = yield* SqlClient.SqlClient;
         const started = yield* asActor(SESSION, service.startOAuth(startInput()));
-        yield* asActor(
+        const connection = yield* asActor(
           SESSION,
           service.finishOAuth({
-            callbackQuery: buildReturn(REDIRECT_URI, started.authorizationUrl),
+            callbackQuery: `?code=the-code&state=${readState(started.authorizationUrl)}`,
           }),
         );
-        return yield* sql<{ readonly actor: string }>`
+        const actors = yield* sql<{ readonly actor: string }>`
           SELECT actor FROM events WHERE kind = 'connection.created'`;
+        return { connection, actors };
       }),
     );
 
+    expect(connection).toMatchObject({ status: "connected" });
     expect(actors).toEqual([{ actor: `session:${(SESSION as { sessionId: string }).sessionId}` }]);
   });
 });
@@ -905,122 +889,81 @@ describe("who can finish a flow, and which operation finishes which flow", () =>
     expect(log.deleted).toEqual([]);
   });
 
-  it("refuses a pasted address that is not the flow's redirect address, and keeps the flow open", async () => {
+  it("refuses wrong redirect address, non-redirect text, and replay while keeping an unclaimed flow open", async () => {
     const token = startProvider();
     const { type } = buildCreatedClientType(token.base);
 
-    const { refused, connection } = await run(
+    const { wrongAddress, nonRedirect, connection, replay } = await run(
       [type],
       Effect.gen(function* () {
         const service = yield* ConnectionService;
         const started = yield* service.startOAuth(startInput());
-        const refused = yield* Effect.flip(
+        const wrongAddress = yield* Effect.flip(
           service.finishOAuth({
             callbackQuery: buildReturn(OTHER_REDIRECT_URI, started.authorizationUrl),
           }),
         );
-        const connection = yield* service.finishOAuth({
-          callbackQuery: buildReturn(REDIRECT_URI, started.authorizationUrl),
-        });
-        return { refused, connection };
-      }),
-    );
-
-    expect(refused).toMatchObject({ error: { code: "validation" } });
-    expect(connection).toMatchObject({ status: "connected" });
-  });
-
-  it("refuses text that is not a redirect answer, without claiming the flow", async () => {
-    const token = startProvider();
-    const { type } = buildCreatedClientType(token.base);
-
-    const { refused, connection } = await run(
-      [type],
-      Effect.gen(function* () {
-        const service = yield* ConnectionService;
-        const started = yield* service.startOAuth(startInput());
-        const refused = yield* Effect.flip(
+        const nonRedirect = yield* Effect.flip(
           service.finishOAuth({ callbackQuery: `state=${readState(started.authorizationUrl)}` }),
         );
-        const connection = yield* service.finishOAuth({
-          callbackQuery: buildReturn(REDIRECT_URI, started.authorizationUrl),
-        });
-        return { refused, connection };
+        const callbackQuery = buildReturn(REDIRECT_URI, started.authorizationUrl);
+        const connection = yield* service.finishOAuth({ callbackQuery });
+        const replay = yield* Effect.flip(service.finishOAuth({ callbackQuery }));
+        return { wrongAddress, nonRedirect, connection, replay };
       }),
     );
 
-    expect(refused).toMatchObject({ error: { code: "validation" } });
+    expect(wrongAddress).toMatchObject({ error: { code: "validation" } });
+    expect(nonRedirect).toMatchObject({ error: { code: "validation" } });
     expect(connection).toMatchObject({ status: "connected" });
+    expect(replay).toMatchObject({ error: { code: "validation" } });
   });
 
-  it("refuses to finish a flow that returns to the controller, and the controller's callback finishes it", async () => {
+  it("enforces flow-kind separation between finishOAuth and completeOAuth", async () => {
     const token = startProvider();
     const { type } = buildCreatedClientType(token.base);
 
-    const { refused, path, count } = await run(
+    const { refusedFinish, controllerPath, count, machinePath, machineConnection } = await run(
       [type],
       Effect.gen(function* () {
         const service = yield* ConnectionService;
-        const started = yield* service.startOAuth(
+        const controllerFlow = yield* service.startOAuth(
           startInput({ redirectUri: undefined, origin: "http://127.0.0.1:4937" }),
         );
-        const state = readState(started.authorizationUrl);
-        const refused = yield* Effect.flip(
-          service.finishOAuth({ callbackQuery: `code=the-code&state=${state}` }),
+        const controllerState = readState(controllerFlow.authorizationUrl);
+        const refusedFinish = yield* Effect.flip(
+          service.finishOAuth({ callbackQuery: `code=the-code&state=${controllerState}` }),
         );
-        const path = yield* service.completeOAuth(`code=the-code&state=${state}`);
+        const controllerPath = yield* service.completeOAuth(
+          `code=the-code&state=${controllerState}`,
+        );
         const { items } = yield* service.query({});
-        return { refused, path, count: items.length };
+
+        const machineFlow = yield* service.startOAuth(startInput());
+        const machineState = readState(machineFlow.authorizationUrl);
+        const machinePath = yield* service.completeOAuth(`code=the-code&state=${machineState}`);
+        const machineConnection = yield* service.finishOAuth({
+          callbackQuery: buildReturn(REDIRECT_URI, machineFlow.authorizationUrl),
+        });
+        return {
+          refusedFinish,
+          controllerPath,
+          count: items.length,
+          machinePath,
+          machineConnection,
+        };
       }),
     );
 
-    expect(refused).toMatchObject({ error: { code: "validation" } });
-    expect(path).toBe("/connections?oauth=ok");
+    expect(refusedFinish).toMatchObject({ error: { code: "validation" } });
+    expect(controllerPath).toBe("/connections?oauth=ok");
     expect(count).toBe(1);
     expect(token.requests[0]).toMatchObject({
       redirect_uri: "http://127.0.0.1:4937/oauth/callback",
     });
-  });
-
-  it("refuses the controller's callback for a flow that returns to the user's machine, and keeps it open", async () => {
-    const token = startProvider();
-    const { type } = buildCreatedClientType(token.base);
-
-    const { path, connection } = await run(
-      [type],
-      Effect.gen(function* () {
-        const service = yield* ConnectionService;
-        const started = yield* service.startOAuth(startInput());
-        const state = readState(started.authorizationUrl);
-        const path = yield* service.completeOAuth(`code=the-code&state=${state}`);
-        const connection = yield* service.finishOAuth({
-          callbackQuery: buildReturn(REDIRECT_URI, started.authorizationUrl),
-        });
-        return { path, connection };
-      }),
-    );
-
-    expect(path).toBe("/connections?oauth=expired");
-    expect(token.requests).toHaveLength(1);
-    expect(connection).toMatchObject({ status: "connected" });
-  });
-
-  it("accepts a flow only once", async () => {
-    const token = startProvider();
-    const { type } = buildCreatedClientType(token.base);
-
-    const second = await run(
-      [type],
-      Effect.gen(function* () {
-        const service = yield* ConnectionService;
-        const started = yield* service.startOAuth(startInput());
-        const callbackQuery = buildReturn(REDIRECT_URI, started.authorizationUrl);
-        yield* service.finishOAuth({ callbackQuery });
-        return yield* Effect.flip(service.finishOAuth({ callbackQuery }));
-      }),
-    );
-
-    expect(second).toMatchObject({ error: { code: "validation" } });
+    expect(machinePath).toBe("/connections?oauth=expired");
+    expect(token.requests).toHaveLength(2);
+    expect(machineConnection).toMatchObject({ status: "connected" });
   });
 });
 
@@ -1035,79 +978,81 @@ describe("the values the user pastes for the client", () => {
     message,
   });
 
-  it.each([
-    [
-      "no values for a new Connection",
-      { clientValues: undefined },
-      [
-        {
-          path: ["clientValues"],
-          message:
-            "give a value for each of configToken: Forge sets up an app of its own for each new Connection",
-        },
-      ],
-    ],
-    [
-      "a missing field",
-      { clientValues: { other: "x" } },
-      [fieldIssue("configToken", "give a value for Configuration token"), UNKNOWN_FIELD_ISSUE],
-    ],
-    [
-      "an empty field",
-      { clientValues: { configToken: "   " } },
-      [fieldIssue("configToken", "Configuration token cannot be empty")],
-    ],
-    [
-      "an unknown field",
-      { clientValues: { configToken: SENTINEL, extra: SENTINEL } },
-      [UNKNOWN_FIELD_ISSUE],
-    ],
-    [
-      "a token pasted where a field name belongs, in a key longer than any field name",
-      { clientValues: { configToken: "fine-value", [`${"k".repeat(300)}${SENTINEL}`]: "x" } },
-      [UNKNOWN_FIELD_ISSUE],
-    ],
-  ])("refuses %s, names the field, and creates nothing", async (_, overrides, issues) => {
+  it("refuses invalid clientValues (missing, empty, unknown, oversized key, or unsupported type) without creating a client or storing a flow", async () => {
     const token = startProvider();
     const { type, log } = buildCreatedClientType(token.base);
+    const cases: ReadonlyArray<
+      readonly [
+        string,
+        Record<string, unknown>,
+        ReadonlyArray<{ path: ReadonlyArray<string>; message: string }>,
+      ]
+    > = [
+      [
+        "no values for a new Connection",
+        { clientValues: undefined },
+        [
+          {
+            path: ["clientValues"],
+            message:
+              "give a value for each of configToken: Forge sets up an app of its own for each new Connection",
+          },
+        ],
+      ],
+      [
+        "a missing field",
+        { clientValues: { other: "x" } },
+        [fieldIssue("configToken", "give a value for Configuration token"), UNKNOWN_FIELD_ISSUE],
+      ],
+      [
+        "an empty field",
+        { clientValues: { configToken: "   " } },
+        [fieldIssue("configToken", "Configuration token cannot be empty")],
+      ],
+      [
+        "an unknown field",
+        { clientValues: { configToken: SENTINEL, extra: SENTINEL } },
+        [UNKNOWN_FIELD_ISSUE],
+      ],
+      [
+        "a token pasted where a field name belongs, in a key longer than any field name",
+        { clientValues: { configToken: "fine-value", [`${"k".repeat(300)}${SENTINEL}`]: "x" } },
+        [UNKNOWN_FIELD_ISSUE],
+      ],
+    ];
 
-    const { failure, setups } = await run(
-      [type],
+    const { results, shippedFailure, setups } = await run(
+      [type, SHIPPED_TYPE],
       Effect.gen(function* () {
         const service = yield* ConnectionService;
         const sql = yield* SqlClient.SqlClient;
-        const failure = yield* Effect.flip(service.startOAuth(startInput(overrides)));
-        const setups = yield* sql`SELECT state FROM oauth_setups`;
-        return { failure, setups };
-      }),
-    );
-
-    expect(failure).toMatchObject({ error: { code: "validation", details: { issues } } });
-    expect(JSON.stringify(failure)).not.toContain(SENTINEL);
-    expect(log.created).toEqual([]);
-    expect(setups).toEqual([]);
-  });
-
-  it("refuses values for a type that creates no client", async () => {
-    startProvider();
-
-    const failure = await run(
-      [SHIPPED_TYPE],
-      Effect.flatMap(ConnectionService, (service) =>
-        Effect.flip(
+        const results: Array<{ label: string; failure: unknown; issues: unknown }> = [];
+        for (const [label, overrides, issues] of cases) {
+          const failure = yield* Effect.flip(service.startOAuth(startInput(overrides)));
+          results.push({ label, failure, issues });
+        }
+        const shippedFailure = yield* Effect.flip(
           service.startOAuth({
             type: "shipped/shipped",
             origin: "http://127.0.0.1:4937",
             clientValues: { configToken: SENTINEL },
           }),
-        ),
-      ),
+        );
+        const setups = yield* sql`SELECT state FROM oauth_setups`;
+        return { results, shippedFailure, setups };
+      }),
     );
 
-    expect(failure).toMatchObject({
+    for (const { label, failure, issues } of results) {
+      expect(failure, label).toMatchObject({ error: { code: "validation", details: { issues } } });
+      expect(JSON.stringify(failure), label).not.toContain(SENTINEL);
+    }
+    expect(shippedFailure).toMatchObject({
       error: { code: "validation", details: { issues: [{ path: ["clientValues"] }] } },
     });
-    expect(JSON.stringify(failure)).not.toContain(SENTINEL);
+    expect(JSON.stringify(shippedFailure)).not.toContain(SENTINEL);
+    expect(log.created).toEqual([]);
+    expect(setups).toEqual([]);
   });
 
   it("answers with the plugin's own message when the provider refuses, and stores no flow", async () => {
@@ -1211,33 +1156,36 @@ describe("the client a sign-in created and nothing used", () => {
     expect(log.deleted).toEqual(["made-1"]);
   });
 
-  it.each([
-    ["the user declines", "error=access_denied"],
-    ["the provider refuses the code", "code=refused"],
-  ])("is deleted at the provider when %s", async (_, answer) => {
-    const token = startProvider();
-    const { type, log } = buildCreatedClientType(token.base);
-    token.answers["authorization_code"] = () => buildJsonResponse({ error: "invalid_grant" }, 400);
+  it("is deleted at the provider immediately when the user declines or the provider refuses the code, and not deleted again by the timer", async () => {
+    for (const [label, answer] of [
+      ["the user declines", "error=access_denied"],
+      ["the provider refuses the code", "code=refused"],
+    ] as const) {
+      const token = startProvider();
+      const { type, log } = buildCreatedClientType(token.base);
+      token.answers["authorization_code"] = () =>
+        buildJsonResponse({ error: "invalid_grant" }, 400);
 
-    await run(
-      [type],
-      Effect.gen(function* () {
-        const service = yield* ConnectionService;
-        const started = yield* service.startOAuth(startInput());
-        yield* Effect.flip(
-          service.finishOAuth({
-            callbackQuery: `${answer}&state=${readState(started.authorizationUrl)}`,
-          }),
-        );
-        // The delete is not left to the timer.
-        expect(log.deleted).toEqual(["made-1"]);
-        yield* TestClock.adjust(Duration.millis(SETUP_LIFETIME_MS * 2));
-        yield* settle;
-      }),
-    );
+      await run(
+        [type],
+        Effect.gen(function* () {
+          const service = yield* ConnectionService;
+          const started = yield* service.startOAuth(startInput());
+          yield* Effect.flip(
+            service.finishOAuth({
+              callbackQuery: `${answer}&state=${readState(started.authorizationUrl)}`,
+            }),
+          );
+          // The delete is not left to the timer.
+          expect(log.deleted, label).toEqual(["made-1"]);
+          yield* TestClock.adjust(Duration.millis(SETUP_LIFETIME_MS * 2));
+          yield* settle;
+        }),
+      );
 
-    // Deleted once: the timer did not delete it again.
-    expect(log.deleted).toEqual(["made-1"]);
+      // Deleted once: the timer did not delete it again.
+      expect(log.deleted, label).toEqual(["made-1"]);
+    }
   });
 
   it("is kept when the sign-in succeeds, even after the flow's lifetime has passed", async () => {
@@ -1262,49 +1210,41 @@ describe("the client a sign-in created and nothing used", () => {
 });
 
 describe("the redirect URI of a flow that returns to the user's machine", () => {
-  it("is refused when the type's client registered another address, and the answer names the one that works", async () => {
-    startProvider();
+  it("refuses unregistered redirect URIs, types without a public client, wrong fixed ports, and disallowed origins", async () => {
+    const token = startProvider();
+    const { type } = buildCreatedClientType(token.base);
 
-    const failure = await run(
-      [SHIPPED_TYPE],
-      Effect.flatMap(ConnectionService, (service) =>
-        Effect.flip(service.startOAuth({ type: "shipped/shipped", redirectUri: REDIRECT_URI })),
-      ),
-    );
-
-    expect(failure).toMatchObject({ error: { code: "invalid_state" } });
-    expect(readMessage(failure)).toContain("http://127.0.0.1:4937/oauth/callback");
-  });
-
-  it("is refused for a type whose plugin has no public client", async () => {
-    startProvider();
-
-    const failure = await run(
-      [CONFIGURED_TYPE],
-      Effect.flatMap(ConnectionService, (service) =>
-        Effect.flip(
+    const { wrongAddress, noPublicClient, wrongPort, badOrigin } = await run(
+      [SHIPPED_TYPE, CONFIGURED_TYPE, type],
+      Effect.gen(function* () {
+        const service = yield* ConnectionService;
+        const wrongAddress = yield* Effect.flip(
+          service.startOAuth({ type: "shipped/shipped", redirectUri: REDIRECT_URI }),
+        );
+        const noPublicClient = yield* Effect.flip(
           service.startOAuth({ type: "configured/configured", redirectUri: REDIRECT_URI }),
-        ),
-      ),
-    );
-
-    expect(failure).toMatchObject({ error: { code: "invalid_state" } });
-    expect(readMessage(failure)).toContain("origin");
-  });
-
-  it("is checked against a fixed-port registration exactly, also when the flow returns to the controller", async () => {
-    startProvider();
-
-    const failure = await run(
-      [SHIPPED_TYPE],
-      Effect.flatMap(ConnectionService, (service) =>
-        Effect.flip(
+        );
+        const wrongPort = yield* Effect.flip(
           service.startOAuth({ type: "shipped/shipped", origin: "http://127.0.0.1:4938" }),
-        ),
-      ),
+        );
+        const badOrigin = yield* Effect.flip(
+          service.startOAuth(
+            startInput({ redirectUri: undefined, origin: "http://hercule.example:4937" }),
+          ),
+        );
+        return { wrongAddress, noPublicClient, wrongPort, badOrigin };
+      }),
     );
 
-    expect(failure).toMatchObject({ error: { code: "invalid_state" } });
+    expect(wrongAddress).toMatchObject({ error: { code: "invalid_state" } });
+    expect(readMessage(wrongAddress)).toContain("http://127.0.0.1:4937/oauth/callback");
+    expect(noPublicClient).toMatchObject({ error: { code: "invalid_state" } });
+    expect(readMessage(noPublicClient)).toContain("origin");
+    expect(wrongPort).toMatchObject({ error: { code: "invalid_state" } });
+    expect(badOrigin).toMatchObject({ error: { code: "invalid_state" } });
+    expect(readMessage(badOrigin)).toContain("desktop app");
+    expect(readMessage(badOrigin)).toContain("paste");
+    expect(readMessage(badOrigin)).toContain("with its own port");
   });
 });
 
@@ -1651,26 +1591,21 @@ describe("the check of the account after the browser returns", () => {
     expect(message).not.toContain(REFRESH_TOKEN);
   });
 
-  it.each([
-    ["a period", "Forge is down.", "Forge is down. Nothing was changed."],
-    ["other punctuation", "Is Forge down?", "Is Forge down? Nothing was changed."],
-    ["no punctuation", "Forge is down", "Forge is down. Nothing was changed."],
-  ])("ends the plugin's message once, when it ends in %s", async (_, pluginMessage, expected) => {
-    const { result } = await finishWithFailingChecks(3, false, pluginMessage);
+  it("passes the plugin's own message on when every try fails, punctuating it once without blaming the account", async () => {
+    for (const [label, pluginMessage, expected] of [
+      ["a period", "Forge is down.", "Forge is down. Nothing was changed."],
+      ["other punctuation", "Is Forge down?", "Is Forge down? Nothing was changed."],
+      ["no punctuation", "Forge is down", "Forge is down. Nothing was changed."],
+      ["default 502", "Forge answered 502", "Forge answered 502. Nothing was changed."],
+    ] as const) {
+      const { result } = await finishWithFailingChecks(3, false, pluginMessage);
 
-    expect(result._tag).toBe("Failure");
-    const message = readMessage((result as { failure: unknown }).failure);
-    expect(message).toContain(`checking the account failed: ${expected}`);
-    expect(message).not.toMatch(/[.!?]\.|\.\./);
-  });
-
-  it("passes the plugin's own message on when every try fails, and does not blame the account", async () => {
-    const { result } = await finishWithFailingChecks(3);
-
-    expect(result._tag).toBe("Failure");
-    const message = readMessage((result as { failure: unknown }).failure);
-    expect(message).toContain("checking the account failed: Forge answered 502.");
-    expect(message).not.toContain("account you mean to use");
+      expect(result._tag, label).toBe("Failure");
+      const message = readMessage((result as { failure: unknown }).failure);
+      expect(message, label).toContain(`checking the account failed: ${expected}`);
+      expect(message, label).not.toMatch(/[.!?]\.|\.\./);
+      expect(message, label).not.toContain("account you mean to use");
+    }
   });
 });
 
@@ -1725,31 +1660,9 @@ describe("a start that is interrupted while the provider creates the app", () =>
 });
 
 describe("a plugin that is not running", () => {
-  it("refuses a new sign-in before it calls the provider, and stores nothing", async () => {
+  it("refuses a new OAuth sign-in and a new device flow before calling the provider, and stores nothing", async () => {
     const token = startProvider();
     const { type, log } = buildCreatedClientType(token.base);
-    const pluginActive = { current: false };
-
-    const { failure, setups } = await run(
-      [type],
-      Effect.gen(function* () {
-        const service = yield* ConnectionService;
-        const sql = yield* SqlClient.SqlClient;
-        const failure = yield* Effect.flip(service.startOAuth(startInput()));
-        return { failure, setups: yield* sql`SELECT state FROM oauth_setups` };
-      }),
-      { stack: { pluginActive } },
-    );
-
-    expect(failure).toMatchObject({ error: { code: "invalid_state" } });
-    expect(readMessage(failure)).toContain("the plugin forge is not running");
-    expect(log.created).toEqual([]);
-    expect(setups).toEqual([]);
-  });
-
-  it("refuses a new device flow before it calls the provider", async () => {
-    const token = startProvider();
-    const { type } = buildCreatedClientType(token.base);
     const deviceType: RegisteredConnectionType = {
       ...type,
       contribution: {
@@ -1764,50 +1677,58 @@ describe("a plugin that is not running", () => {
     };
     const pluginActive = { current: false };
 
-    const failure = await run(
+    const { oauthFailure, deviceFailure, setups } = await run(
       [deviceType],
       Effect.gen(function* () {
         const service = yield* ConnectionService;
-        return yield* Effect.flip(service.startDeviceFlow({ type: "forge/forge" }));
+        const sql = yield* SqlClient.SqlClient;
+        const oauthFailure = yield* Effect.flip(service.startOAuth(startInput()));
+        const deviceFailure = yield* Effect.flip(service.startDeviceFlow({ type: "forge/forge" }));
+        return { oauthFailure, deviceFailure, setups: yield* sql`SELECT state FROM oauth_setups` };
       }),
       { stack: { pluginActive } },
     );
 
-    expect(failure).toMatchObject({ error: { code: "invalid_state" } });
-    expect(readMessage(failure)).toContain("the plugin forge is not running");
+    for (const [label, failure] of [
+      ["oauth", oauthFailure],
+      ["device", deviceFailure],
+    ] as const) {
+      expect(failure, label).toMatchObject({ error: { code: "invalid_state" } });
+      expect(readMessage(failure), label).toContain("the plugin forge is not running");
+    }
+    expect(log.created).toEqual([]);
     expect(token.requests).toEqual([]);
+    expect(setups).toEqual([]);
   });
 });
 
 describe("a plugin's refusal when it creates the client", () => {
-  it("shows the plugin's words with every pasted value removed from them", async () => {
+  it("removes pasted secret values at any length from the plugin's refusal, and treats inherited property names as missing fields", async () => {
     const token = startProvider();
     const { type } = buildCreatedClientType(token.base);
-    const pasted = "echo-0123456789-secret";
 
-    const failure = await run(
-      [type],
-      Effect.flatMap(ConnectionService, (service) =>
-        Effect.flip(service.startOAuth(startInput({ clientValues: { configToken: pasted } }))),
-      ),
-    );
+    for (const pasted of ["echo-0123456789-secret", "echo-1"]) {
+      const failure = await run(
+        [type],
+        Effect.flatMap(ConnectionService, (service) =>
+          Effect.flip(service.startOAuth(startInput({ clientValues: { configToken: pasted } }))),
+        ),
+      );
 
-    expect(failure).toMatchObject({ error: { code: "invalid_state" } });
-    expect(readMessage(failure)).toBe("the provider refused the token [removed]: it is invalid");
-  });
+      expect(failure, pasted).toMatchObject({ error: { code: "invalid_state" } });
+      expect(readMessage(failure), pasted).toBe(
+        "the provider refused the token [removed]: it is invalid",
+      );
+    }
 
-  it("reads a field the type names like an inherited property as missing, not as the inherited function", async () => {
-    const token = startProvider();
-    const { type } = buildCreatedClientType(token.base, "toString");
-
-    const failure = await run(
-      [type],
+    const { type: inheritedType } = buildCreatedClientType(token.base, "toString");
+    const inheritedFailure = await run(
+      [inheritedType],
       Effect.flatMap(ConnectionService, (service) =>
         Effect.flip(service.startOAuth(startInput({ clientValues: { other: "x" } }))),
       ),
     );
-
-    expect(failure).toMatchObject({
+    expect(inheritedFailure).toMatchObject({
       error: {
         code: "validation",
         details: {
@@ -1821,33 +1742,37 @@ describe("a plugin's refusal when it creates the client", () => {
 describe("the controller's callback for a flow that returns to the controller", () => {
   const ORIGIN = "http://127.0.0.1:4937";
 
-  it.each([
-    ["a blank code", (state: string) => `state=${state}&code=`, "denied"],
-    ["a blank error", (state: string) => `state=${state}&error=`, "denied"],
-    ["both a code and an error", (state: string) => `state=${state}&code=c&error=e`, "denied"],
-    ["a parameter twice", (state: string) => `state=${state}&code=a&code=b`, "expired"],
-    ["no state", () => "code=the-code", "expired"],
-  ])("claims nothing for %s, so the real return still works", async (_, query, outcome) => {
-    const token = startProvider();
-    const { type } = buildCreatedClientType(token.base);
+  it("claims nothing for malformed callbacks (blank code/error, both code and error, duplicate param, no state), so the real return still works", async () => {
+    const cases: ReadonlyArray<readonly [string, (state: string) => string, string]> = [
+      ["a blank code", (state) => `state=${state}&code=`, "denied"],
+      ["a blank error", (state) => `state=${state}&error=`, "denied"],
+      ["both a code and an error", (state) => `state=${state}&code=c&error=e`, "denied"],
+      ["a parameter twice", (state) => `state=${state}&code=a&code=b`, "expired"],
+      ["no state", () => "code=the-code", "expired"],
+    ];
 
-    const { blank, real, exchanges } = await run(
-      [type],
-      Effect.gen(function* () {
-        const service = yield* ConnectionService;
-        const started = yield* service.startOAuth(
-          startInput({ redirectUri: undefined, origin: ORIGIN }),
-        );
-        const state = readState(started.authorizationUrl);
-        const blank = yield* service.completeOAuth(query(state));
-        const real = yield* service.completeOAuth(`state=${state}&code=the-code`);
-        return { blank, real, exchanges: token.requests.length };
-      }),
-    );
+    for (const [label, query, outcome] of cases) {
+      const token = startProvider();
+      const { type } = buildCreatedClientType(token.base);
 
-    expect(blank).toBe(`/connections?oauth=${outcome}`);
-    expect(real).toBe("/connections?oauth=ok");
-    expect(exchanges).toBe(1);
+      const { blank, real, exchanges } = await run(
+        [type],
+        Effect.gen(function* () {
+          const service = yield* ConnectionService;
+          const started = yield* service.startOAuth(
+            startInput({ redirectUri: undefined, origin: ORIGIN }),
+          );
+          const state = readState(started.authorizationUrl);
+          const blank = yield* service.completeOAuth(query(state));
+          const real = yield* service.completeOAuth(`state=${state}&code=the-code`);
+          return { blank, real, exchanges: token.requests.length };
+        }),
+      );
+
+      expect(blank, label).toBe(`/connections?oauth=${outcome}`);
+      expect(real, label).toBe("/connections?oauth=ok");
+      expect(exchanges, label).toBe(1);
+    }
   });
 
   it("tells the observer the actor of the Connection it created is unknown", async () => {
@@ -1977,49 +1902,24 @@ describe("the refusal when the app of a reconnect may be gone", () => {
     );
   };
 
-  it.each([
-    ["the provider refuses the code", "code=the-code"],
-    ["the user is sent back with an error", "error=access_denied"],
-  ])("says to set the app up again, with the CLI way, when %s", async (_, answer) => {
-    const failure = await reconnectRefused(answer);
+  it("says to set the app up again (with the CLI way) when reconnecting with the existing app fails, but not when a new app was created", async () => {
+    for (const [label, answer] of [
+      ["the provider refuses the code", "code=the-code"],
+      ["the user is sent back with an error", "error=access_denied"],
+    ] as const) {
+      const failure = await reconnectRefused(answer);
+      const message = readMessage(failure);
+      // The first half is for whoever reads it in an app, and the CLI way comes second.
+      expect(message, label).toContain(
+        "set up the Forge app again: sign in again with a new configuration token",
+      );
+      expect(message.indexOf("set up the Forge app again"), label).toBeLessThan(
+        message.indexOf("--client-values-stdin"),
+      );
+    }
 
-    const message = readMessage(failure);
-    // The first half is for whoever reads it in an app, and the CLI way comes second.
-    expect(message).toContain(
-      "set up the Forge app again: sign in again with a new configuration token",
-    );
-    expect(message.indexOf("set up the Forge app again")).toBeLessThan(
-      message.indexOf("--client-values-stdin"),
-    );
-  });
-
-  it("does not suggest it when the app was created for this very sign-in", async () => {
-    const failure = await reconnectRefused("code=the-code", { configToken: "new-token" });
-
-    expect(readMessage(failure)).not.toContain("app again");
-  });
-});
-
-describe("the refusal of an origin the app does not accept", () => {
-  it("sends the user to the desktop app or the paste flow, and lists no address without a port", async () => {
-    const token = startProvider();
-    const { type } = buildCreatedClientType(token.base);
-
-    const failure = await run(
-      [type],
-      Effect.flatMap(ConnectionService, (service) =>
-        Effect.flip(
-          service.startOAuth(
-            startInput({ redirectUri: undefined, origin: "http://hercule.example:4937" }),
-          ),
-        ),
-      ),
-    );
-
-    expect(failure).toMatchObject({ error: { code: "invalid_state" } });
-    expect(readMessage(failure)).toContain("desktop app");
-    expect(readMessage(failure)).toContain("paste");
-    expect(readMessage(failure)).toContain("with its own port");
+    const withNewApp = await reconnectRefused("code=the-code", { configToken: "new-token" });
+    expect(readMessage(withNewApp)).not.toContain("app again");
   });
 });
 
@@ -2252,21 +2152,5 @@ describe("what the observer is told about a created Connection", () => {
     expect(stored).toEqual([]);
     expect(told).toEqual([]);
     expect(log.deleted).toEqual(["made-1"]);
-  });
-});
-
-describe("a plugin's refusal that quotes a short value of a field the type declares secret", () => {
-  it("has the value removed, at any length", async () => {
-    const token = startProvider();
-    const { type } = buildCreatedClientType(token.base);
-
-    const failure = await run(
-      [type],
-      Effect.flatMap(ConnectionService, (service) =>
-        Effect.flip(service.startOAuth(startInput({ clientValues: { configToken: "echo-1" } }))),
-      ),
-    );
-
-    expect(readMessage(failure)).toBe("the provider refused the token [removed]: it is invalid");
   });
 });

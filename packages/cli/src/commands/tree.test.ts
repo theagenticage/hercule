@@ -57,17 +57,11 @@ const KEBAB = /^[a-z]+(-[a-z]+)*$/;
 
 // Commands and visible operations match one to one.
 describe("the command tree", () => {
-  it("has exactly one command per visible operation", () => {
+  it("maps visible operations 1-to-1 with unique spellings and excludes hidden or camelCase ids", () => {
     expect(COMMANDS.map((command) => command.id).sort()).toEqual(visible.map(([id]) => id).sort());
-  });
-
-  it("maps each command to exactly one operation, with a unique spelling", () => {
     const spellings = COMMANDS.map(readSpelling);
     expect(new Set(spellings).size).toBe(spellings.length);
     expect(new Set(COMMANDS.map((command) => command.id)).size).toBe(COMMANDS.length);
-  });
-
-  it("finds every command by its words, and no hidden operation", () => {
     for (const command of COMMANDS) {
       expect(findCommandByWords(command.words)?.id, readSpelling(command)).toBe(command.id);
     }
@@ -76,7 +70,6 @@ describe("the command tree", () => {
       expect(findCommandByWords([entity, verb]), `${id} is hidden`).toBeUndefined();
     }
     expect(findCommandByWords(["auth", "ws-ticket"])).toBeUndefined();
-    // The operation id is not a second way to call a command.
     expect(findCommandByWords(["apiKey", "query"])).toBeUndefined();
     expect(findCommandByWords(["task", "query"])).toBeUndefined();
     expect(findCommandByWords(["runner", "create-join-token"])).toBeUndefined();
@@ -85,48 +78,25 @@ describe("the command tree", () => {
 
 // How every visible command is spelled.
 describe("the spelling of a command", () => {
-  it("is the spelling in the table", () => {
+  it("matches the table, uses unique kebab-case words/flags, avoids reserved flags, and orders path positionals first", () => {
     const spelled = Object.fromEntries(
       COMMANDS.map((command) => [command.id, readSpelling(command)]),
     );
     const written = Object.fromEntries(visible.map(([id, row]) => [id, row.command]));
     expect(spelled).toEqual(written);
-  });
 
-  it("lists a positional query parameter among the positionals and not among the flags", () => {
-    for (const command of COMMANDS) {
-      for (const field of command.query) {
-        expect(field.positional, `${readSpelling(command)}: --${field.spelling}`).toBe(false);
-      }
-    }
-    const search = COMMANDS.find((command) => command.id === "externalEntity.search")!;
-    expect(search.positionals.map((field) => [field.name, field.carriedIn])).toEqual([
-      ["source", "query"],
-      ["text", "query"],
-    ]);
-    expect(search.query.map((field) => field.name)).toEqual(["scopeRef"]);
-  });
-
-  it("spells every word in kebab-case", () => {
     for (const command of COMMANDS) {
       for (const word of command.words) {
         expect(word, `${readSpelling(command)}: ${word}`).toMatch(KEBAB);
       }
-    }
-  });
-
-  it("spells every flag in kebab-case, unique within the command", () => {
-    for (const command of COMMANDS) {
+      for (const field of command.query) {
+        expect(field.positional, `${readSpelling(command)}: --${field.spelling}`).toBe(false);
+      }
       const flags = [...command.payload, ...command.query].map((field) => field.spelling);
       for (const flag of flags) {
         expect(flag, `${readSpelling(command)}: --${flag}`).toMatch(KEBAB);
       }
       expect(new Set(flags).size, `${readSpelling(command)} repeats a flag`).toBe(flags.length);
-    }
-  });
-
-  it("never uses a global or paging flag name for a field", () => {
-    for (const command of COMMANDS) {
       for (const field of [...command.payload, ...command.query]) {
         if (takesOwnCursor(command, field)) continue;
         expect(
@@ -134,19 +104,11 @@ describe("the spelling of a command", () => {
           `${readSpelling(command)}: --${field.spelling} is reserved`,
         ).toBe(false);
       }
-    }
-  });
-
-  it("takes the path parameters as positionals, in route order, before any other positional", () => {
-    for (const command of COMMANDS) {
       const inPath = command.positionals.filter((field) => field.carriedIn === "path");
       expect(
         inPath.map((field) => field.name),
         readSpelling(command),
       ).toEqual(listPathParams(command.path));
-      // A payload positional comes after them. The only other positional is
-      // a skill folder, sent as the query field that names each skill, or the
-      // words of a search, which a GET carries in its query string.
       const rest = command.positionals.slice(inPath.length);
       expect(
         rest.every(
@@ -156,6 +118,13 @@ describe("the spelling of a command", () => {
         `${readSpelling(command)}: ${rest.map((field) => field.name).join(", ")}`,
       ).toBe(true);
     }
+
+    const search = COMMANDS.find((command) => command.id === "externalEntity.search")!;
+    expect(search.positionals.map((field) => [field.name, field.carriedIn])).toEqual([
+      ["source", "query"],
+      ["text", "query"],
+    ]);
+    expect(search.query.map((field) => field.name)).toEqual(["scopeRef"]);
   });
 });
 
@@ -241,7 +210,7 @@ describe("a command's fields against the schema", () => {
    * refers to it. Both list operations filter by profile, so the user can see
    * what is blocking the delete.
    */
-  it("lets both session list and agent list filter by profile", () => {
+  it("wires profile, assistant, conversation filters and conversation send stdin", () => {
     for (const words of [
       ["session", "list"],
       ["agent", "list"],
@@ -252,30 +221,19 @@ describe("a command's fields against the schema", () => {
       expect(field!.spelling).toBe("profile");
       expect(field!.resolves).toBe("profile.query");
     }
-  });
 
-  it("lets conversation list filter by assistant", () => {
-    const field = findCommandByWords(["conversation", "list"])?.query.find(
+    const assistantField = findCommandByWords(["conversation", "list"])?.query.find(
       (queryField) => queryField.name === "assistantId",
     );
-    expect(field).toBeDefined();
-    expect(field!.spelling).toBe("assistant");
-    expect(field!.resolves).toBe("assistant.query");
-  });
+    expect(assistantField).toMatchObject({ spelling: "assistant", resolves: "assistant.query" });
 
-  it("lets session list filter by conversation", () => {
-    const field = findCommandByWords(["session", "list"])?.query.find(
+    const convField = findCommandByWords(["session", "list"])?.query.find(
       (queryField) => queryField.name === "conversationId",
     );
-    expect(field).toBeDefined();
-    expect(field!.spelling).toBe("conversation");
-    expect(field!.resolves).toBe("conversation.query");
-  });
+    expect(convField).toMatchObject({ spelling: "conversation", resolves: "conversation.query" });
 
-  it("reads the text conversation send sends from stdin", () => {
     const send = findCommandByWords(["conversation", "send"]);
-    expect(send).toBeDefined();
-    expect(send!.payload.find((field) => field.name === "text")?.stdin).toBe(true);
+    expect(send?.payload.find((field) => field.name === "text")?.stdin).toBe(true);
   });
 
   it("takes at most one field from stdin, except the two passwords and the two lists of a Model Profile", () => {
@@ -471,13 +429,10 @@ describe("the placeholders a usage line shows", () => {
     "review-comment list": "<session-id>",
   };
 
-  it("names whose id a positional holds when the field name alone would not", () => {
+  it("formats named placeholders for special commands and <id> for all others", () => {
     expect(
       Object.fromEntries(Object.keys(NAMED).map((spelled) => [spelled, buildUsageShape(spelled)])),
     ).toEqual(NAMED);
-  });
-
-  it("spells every other positional <id>, and has none when the table has none", () => {
     for (const command of COMMANDS) {
       const spelled = readSpelling(command);
       if (spelled in NAMED) continue;

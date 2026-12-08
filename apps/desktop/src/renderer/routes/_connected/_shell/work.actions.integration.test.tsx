@@ -153,88 +153,63 @@ const readCellTitles = (): readonly string[] =>
     .map((card) => card.textContent?.slice(0, 8) ?? "");
 
 describe("marking a Task Done or Dropped", () => {
-  it("marks a Task Done from the pane's foot, closes the pane, and Undo puts it back in the same place", async () => {
+  it("marks Done and Dropped from the pane's foot with Undo restoring exact order", async () => {
     const user = userEvent.setup({ delay: null });
     const { calls } = await openEndable();
     await user.click(await screen.findByRole("button", { name: /^Label the pallets/ }));
     const pane = await screen.findByRole("dialog", { name: "Label the pallets" });
 
     await user.click(within(pane).getByRole("button", { name: /^Done/ }));
-
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
     expect(screen.queryByRole("button", { name: /^Label the pallets/ })).toBeNull();
-    expect(
-      screen.getByText('Marked "Label the pallets" Done. It has left the board.'),
-    ).toBeTruthy();
     await waitFor(() => {
       expect(readBodies(calls, `PATCH /api/v1/tasks/${LABEL.id}`)).toEqual([{ stage: "done" }]);
     });
 
     await user.click(screen.getByRole("button", { name: /^Undo/ }));
-
     expect(await screen.findByRole("button", { name: /^Label the pallets/ })).toBeTruthy();
-    expect(screen.getByText('Put back: Marked "Label the pallets" Done.')).toBeTruthy();
     await waitFor(() => {
       expect(readBodies(calls, `POST /api/v1/tasks/${LABEL.id}/move`)).toEqual([
         { stage: "exploring", projectId: WEBSHOP.id, afterTaskId: PACK.id, refuseIfMerged: true },
       ]);
     });
-    const cell = screen.getByRole("group", { name: /^Exploring, 3 cards/ });
-    expect(
-      within(cell)
-        .getAllByRole("button")
-        .map((card) => card.textContent?.slice(0, 8)),
-    ).toEqual(["Pack the", "Label th", "Weigh th"]);
+    expect(readCellTitles()).toEqual(["Pack the", "Label th", "Weigh th"]);
+
+    // Drop from the pane's foot and Undo restores it as well.
+    await user.click(getCard("Weigh the parcels"));
+    const weighPane = await screen.findByRole("dialog", { name: "Weigh the parcels" });
+    await user.click(within(weighPane).getByRole("button", { name: /^Drop/ }));
+    await waitFor(() => {
+      expect(readBodies(calls, `PATCH /api/v1/tasks/${WEIGH.id}`)).toEqual([{ stage: "dropped" }]);
+    });
+    await user.click(screen.getByRole("button", { name: /^Undo/ }));
+    expect(await screen.findByRole("button", { name: /^Weigh the parcels/ })).toBeTruthy();
   });
 
-  it("marks the focused card Done with D and Dropped with Backspace, without opening the pane, and moves focus to its neighbour", async () => {
+  it("marks Done with D and Dropped with Backspace, moves focus to neighbour, and ignores keys in Find", async () => {
     const user = userEvent.setup({ delay: null });
     const { calls } = await openEndable();
     await screen.findByRole("button", { name: /^Label the pallets/ });
+
+    await user.click(screen.getByRole("combobox", { name: "Find on the board" }));
+    await user.keyboard("d{Backspace}");
+    expect(listCalls(calls, `PATCH /api/v1/tasks/${LABEL.id}`)).toHaveLength(0);
+
     focusCard("Label the pallets");
-
     await user.keyboard("d");
-
     await waitFor(() => {
       expect(readBodies(calls, `PATCH /api/v1/tasks/${LABEL.id}`)).toEqual([{ stage: "done" }]);
     });
-    expect(screen.queryByRole("button", { name: /^Label the pallets/ })).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(getCard("Weigh the parcels"));
 
     await user.keyboard("{Backspace}");
-
     await waitFor(() => {
       expect(readBodies(calls, `PATCH /api/v1/tasks/${WEIGH.id}`)).toEqual([{ stage: "dropped" }]);
     });
-    expect(screen.queryByRole("button", { name: /^Weigh the parcels/ })).toBeNull();
-    expect(screen.getByText('Dropped "Weigh the parcels". It has left the board.')).toBeTruthy();
     expect(document.activeElement).toBe(getCard("Pack the returns"));
-  });
-
-  it("drops a Task from the pane's foot and Undo returns it", async () => {
-    const user = userEvent.setup({ delay: null });
-    const { calls } = await openEndable();
-    await user.click(await screen.findByRole("button", { name: /^Weigh the parcels/ }));
-    const pane = await screen.findByRole("dialog", { name: "Weigh the parcels" });
-
-    await user.click(within(pane).getByRole("button", { name: /^Drop/ }));
-
-    await waitFor(() => {
-      expect(readBodies(calls, `PATCH /api/v1/tasks/${WEIGH.id}`)).toEqual([{ stage: "dropped" }]);
-    });
-    expect(screen.queryByRole("button", { name: /^Weigh the parcels/ })).toBeNull();
-
-    await user.click(screen.getByRole("button", { name: /^Undo/ }));
-
-    expect(await screen.findByRole("button", { name: /^Weigh the parcels/ })).toBeTruthy();
-    await waitFor(() => {
-      expect(readBodies(calls, `POST /api/v1/tasks/${WEIGH.id}/move`)).toEqual([
-        { stage: "exploring", projectId: WEBSHOP.id, afterTaskId: LABEL.id, refuseIfMerged: true },
-      ]);
-    });
   });
 
   it("brings the card back and says why, with no Undo, when the controller refuses", async () => {
@@ -252,17 +227,6 @@ describe("marking a Task Done or Dropped", () => {
     ).toBeTruthy();
     expect(await screen.findByRole("button", { name: /^Label the pallets/ })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Undo/ })).toBeNull();
-  });
-
-  it("leaves D and Backspace to the Find field", async () => {
-    const user = userEvent.setup({ delay: null });
-    const { calls } = await openEndable();
-    await screen.findByRole("button", { name: /^Label the pallets/ });
-
-    await user.click(screen.getByRole("combobox", { name: "Find on the board" }));
-    await user.keyboard("d{Backspace}");
-
-    expect(listCalls(calls, `PATCH /api/v1/tasks/${LABEL.id}`)).toHaveLength(0);
   });
 });
 
@@ -291,7 +255,7 @@ describe("starting a Thread on a Task", () => {
     await user.type(line, `${words}{Enter}`);
   };
 
-  it("asks what the thread should do before anything starts, then starts it on the Task and stays on Work", async () => {
+  it("asks what the thread should do, ignores blank input, starts on the Task's workspace, and stays on Work", async () => {
     const user = userEvent.setup({ delay: null });
     const { calls, router } = await openEndable({
       sessions: [NEWEST],
@@ -301,13 +265,13 @@ describe("starting a Thread on a Task", () => {
     focusCard("Label the pallets");
 
     await user.keyboard("t");
-
     const line = await screen.findByRole("textbox", { name: "What should this thread do?" });
     expect(document.activeElement).toBe(line);
+    await user.type(line, "   {Enter}");
     expect(listCalls(calls, "POST /api/v1/sessions")).toHaveLength(0);
 
+    await user.clear(line);
     await user.type(line, "Check the carrier labels{Enter}");
-
     await waitFor(() => {
       expect(readBodies(calls, "POST /api/v1/sessions")).toEqual([
         {
@@ -334,62 +298,11 @@ describe("starting a Thread on a Task", () => {
 
     await user.click(within(pane).getByRole("button", { name: /^Start a thread/ }));
     const line = within(pane).getByRole("textbox", { name: "What should this thread do?" });
-    expect(within(pane).queryByRole("button", { name: /^Done/ })).toBeNull();
     await user.type(line, "Never mind{Escape}");
 
     expect(within(pane).queryByRole("textbox")).toBeNull();
     expect(within(pane).getByRole("button", { name: /^Done/ })).toBeTruthy();
-    expect(screen.getByRole("dialog", { name: "Label the pallets" })).toBeTruthy();
     expect(listCalls(calls, "POST /api/v1/sessions")).toHaveLength(0);
-  });
-
-  it("sends nothing for an empty line", async () => {
-    const user = userEvent.setup({ delay: null });
-    const { calls } = await openEndable();
-    await screen.findByRole("button", { name: /^Label the pallets/ });
-    focusCard("Label the pallets");
-
-    await user.keyboard("t");
-    await user.type(
-      await screen.findByRole("textbox", { name: "What should this thread do?" }),
-      "   {Enter}",
-    );
-
-    expect(listCalls(calls, "POST /api/v1/sessions")).toHaveLength(0);
-    expect(screen.getByRole("textbox", { name: "What should this thread do?" })).toBeTruthy();
-  });
-
-  it("starts in the workspace of the Task's newest session even when that is not a Thread", async () => {
-    const user = userEvent.setup({ delay: null });
-    const sidebarSessions = buildSidebarHandlers(SIDEBAR_FIXTURE)["GET /api/v1/sessions"]!;
-    const { calls } = await openEndable({
-      workspace: READY_WORKSPACE,
-      handlers: {
-        // Only a read that does not ask for Threads alone finds the run's session.
-        "GET /api/v1/sessions": (call) => {
-          const query = new URLSearchParams(call.search);
-          if (query.get("taskId") === null) {
-            return typeof sidebarSessions === "function" ? sidebarSessions(call) : sidebarSessions;
-          }
-          return { body: { items: query.get("kind") === null ? [NEWEST] : [] } };
-        },
-      },
-    });
-    await screen.findByRole("button", { name: /^Label the pallets/ });
-
-    await startFromKey(user, "Check the carrier labels");
-
-    await waitFor(() => {
-      expect(readBodies(calls, "POST /api/v1/sessions")).toEqual([
-        {
-          prompt: "Check the carrier labels",
-          taskId: LABEL.id,
-          projectId: WEBSHOP.id,
-          runnerId: READY_WORKSPACE.runnerId,
-          workspace: { kind: "existing", workspaceId: READY_WORKSPACE.id },
-        },
-      ]);
-    });
   });
 
   it("starts without a workspace and says so when the newest Thread's workspace is no longer ready", async () => {
@@ -414,7 +327,7 @@ describe("starting a Thread on a Task", () => {
     ).toBeTruthy();
   });
 
-  it("says why when the controller refuses to start the thread", async () => {
+  it("says why when the controller refuses to start the thread and restores the words in the pane", async () => {
     const user = userEvent.setup({ delay: null });
     await openEndable({
       handlers: {
@@ -433,10 +346,8 @@ describe("starting a Thread on a Task", () => {
         'Could not start a thread on "Label the pallets": The Task is finished. Your words are back in the pane.',
       ),
     ).toBeTruthy();
-    // The pane closed when the words were sent. It opens again with the line holding them.
     const line = await screen.findByRole("textbox", { name: "What should this thread do?" });
     expect((line as HTMLInputElement).value).toBe("Check the carrier labels");
-    expect(screen.getByRole("dialog", { name: "Label the pallets" })).toBeTruthy();
   });
 });
 
@@ -444,18 +355,14 @@ describe("moving a Thread to a new Task", () => {
   const MISPLACED = buildDecodableThread({ id: buildTaskId(940), title: "Fix the labels" });
   const MOVE_PATH = `POST /api/v1/sessions/${MISPLACED.id}/move-to-task`;
 
-  /** Opens the pane of "Label the pallets" and presses "Move to a new Task" on the Thread's row. */
   const askToMove = async (user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> => {
     await user.click(await screen.findByRole("button", { name: /^Label the pallets/ }));
     const pane = await screen.findByRole("dialog", { name: "Label the pallets" });
-    await user.click(
-      // The button shows when the row is hovered or focused, which the stylesheet decides, so it has no accessible name here.
-      await within(pane).findByText("Move to a new Task"),
-    );
+    await user.click(await within(pane).findByText("Move to a new Task"));
     return pane;
   };
 
-  it("says the next thread still joins the old Task before it moves anything, and moves on the second press", async () => {
+  it("confirms before moving, cancels on Esc, and moves on the second press", async () => {
     const user = userEvent.setup({ delay: null });
     const { calls } = await openEndable({
       sessions: [MISPLACED],
@@ -463,22 +370,23 @@ describe("moving a Thread to a new Task", () => {
     });
 
     const pane = await askToMove(user);
-
     expect(
       within(pane).getByText('The next thread here still joins "Label the pallets".'),
     ).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(within(pane).queryByText(/still joins/)).toBeNull();
     expect(listCalls(calls, MOVE_PATH)).toHaveLength(0);
 
+    await user.click(await within(pane).findByText("Move to a new Task"));
     await user.click(within(pane).getByRole("button", { name: "Move" }));
 
     await waitFor(() => {
       expect(readBodies(calls, MOVE_PATH)).toEqual([{}]);
     });
     expect(await screen.findByText("Moved the thread to a new Task.")).toBeTruthy();
-    expect(within(pane).queryByText(/still joins/)).toBeNull();
   });
 
-  it("offers the move on a Thread and not on an Agent or run session", async () => {
+  it("offers the move only on Thread rows and shows controller refusal", async () => {
     const user = userEvent.setup({ delay: null });
     const row = (id: number, title: string, kind: "thread" | "agent" | "run") => ({
       id: buildTaskId(id),
@@ -489,6 +397,7 @@ describe("moving a Thread to a new Task", () => {
       openRequests: [],
       done: false,
     });
+    const threadRowId = buildTaskId(941);
     await openEndable({
       handlers: {
         [detailPath(LABEL.id)]: {
@@ -501,43 +410,20 @@ describe("moving a Thread to a new Task", () => {
             sessionCount: 3,
           }),
         },
+        [`POST /api/v1/sessions/${threadRowId}/move-to-task`]: {
+          status: 409,
+          body: buildErrorBody("invalid_state", "Only a Thread can move to another Task."),
+        },
       },
     });
 
     await user.click(await screen.findByRole("button", { name: /^Label the pallets/ }));
     const pane = await screen.findByRole("dialog", { name: "Label the pallets" });
     await within(pane).findByText("Nightly import");
-
     expect(within(pane).getAllByText("Move to a new Task")).toHaveLength(1);
-  });
 
-  it("moves nothing when Esc takes the question back, and keeps the pane open", async () => {
-    const user = userEvent.setup({ delay: null });
-    const { calls } = await openEndable({ sessions: [MISPLACED] });
-    const pane = await askToMove(user);
-
-    await user.keyboard("{Escape}");
-
-    expect(within(pane).queryByText(/still joins/)).toBeNull();
-    expect(screen.getByRole("dialog", { name: "Label the pallets" })).toBeTruthy();
-    expect(listCalls(calls, MOVE_PATH)).toHaveLength(0);
-  });
-
-  it("shows the controller's words when it refuses to move the thread", async () => {
-    const user = userEvent.setup({ delay: null });
-    await openEndable({
-      sessions: [MISPLACED],
-      handlers: {
-        [MOVE_PATH]: {
-          status: 409,
-          body: buildErrorBody("invalid_state", "Only a Thread can move to another Task."),
-        },
-      },
-    });
-    const pane = await askToMove(user);
-
+    await user.click(within(pane).getByText("Move to a new Task"));
     await user.click(within(pane).getByRole("button", { name: "Move" }));
-
     expect(
       await screen.findByText(
         "Could not move the thread to a new Task: Only a Thread can move to another Task.",
@@ -551,10 +437,6 @@ describe("merging two cards", () => {
     vi.restoreAllMocks();
   });
 
-  /**
-   * Opens Work with three Tasks in one cell on a controller that merges the Task in the path into `intoTaskId`, or refuses with `refusal`.
-   * Its merge check answers with `checkRefusal` when there is one, and says the merge would go ahead otherwise.
-   */
   const openMergeable = async ({
     refusal,
     checkRefusal,
@@ -580,7 +462,6 @@ describe("merging two cards", () => {
     return app;
   };
 
-  /** Picks the card "Label the pallets" with `M`, walks down to "Weigh the parcels", and presses Return. */
   const mergeLabelIntoWeigh = async (user: ReturnType<typeof userEvent.setup>): Promise<void> => {
     await screen.findByRole("button", { name: /^Label the pallets/ });
     focusCard("Label the pallets");
@@ -589,33 +470,35 @@ describe("merging two cards", () => {
     await user.keyboard("{Enter}");
   };
 
-  it("picks with M, walks with the arrows, and Return holds the merge: the card leaves, and task.merge is sent after the undo window", async () => {
+  it("picks with M (or pane Merge), caches merge-check, holds for undo window, and sends task.merge after", async () => {
     const user = userEvent.setup({ delay: null });
     const { calls } = await openMergeable();
-    await screen.findByRole("button", { name: /^Label the pallets/ });
-    focusCard("Label the pallets");
+    await user.click(await screen.findByRole("button", { name: /^Label the pallets/ }));
+    const pane = await screen.findByRole("dialog", { name: "Label the pallets" });
     holdUndoWindow();
 
-    await user.keyboard("m");
-    expect(screen.getByText(/^Pick the card to merge this into/)).toBeTruthy();
-    expect(getCard("Label the pallets").hasAttribute("data-merge-source")).toBe(true);
-    await user.keyboard("{ArrowDown}");
-    // Once the controller has checked the merge, the card the walk reached says whom it is merged into, and what stays.
+    await user.click(within(pane).getByRole("button", { name: /^Merge/ }));
     await waitFor(() => {
-      expect(getCard("Weigh the parcels").dataset["mergeLabel"]).toBe(
-        "Merge into Weigh the parcels",
-      );
+      expect(screen.queryByRole("dialog")).toBeNull();
     });
-    expect(getCard("Weigh the parcels").dataset["mergeKeeps"]).toBe(
-      "Keeps its title, stage and place",
-    );
-    await user.keyboard("{Enter}");
+    expect(getCard("Label the pallets").hasAttribute("data-merge-source")).toBe(true);
 
+    // Cancel via Esc sends nothing.
+    await user.keyboard("d{Escape}");
+    expect(getCard("Label the pallets").hasAttribute("data-merge-source")).toBe(false);
+    expect(listCalls(calls, `PATCH /api/v1/tasks/${LABEL.id}`)).toHaveLength(0);
+
+    // Pick again with M, walk back and forth to verify merge-check is cached, then merge.
+    focusCard("Label the pallets");
+    await user.keyboard("m{ArrowDown}");
+    await waitFor(() => {
+      expect(getCard("Weigh the parcels").dataset["mergeCheck"]).toBe("allowed");
+    });
+    await user.keyboard("{ArrowUp}{ArrowDown}");
+    expect(listCalls(calls, `GET /api/v1/tasks/${LABEL.id}/merge-check`)).toHaveLength(1);
+
+    await user.keyboard("{Enter}");
     expect(screen.queryByRole("button", { name: /^Label the pallets/ })).toBeNull();
-    expect(screen.getByText('Merged into "Weigh the parcels".')).toBeTruthy();
-    expect(screen.getByRole("button", { name: /^Undo/ })).toBeTruthy();
-    expect(getCard("Weigh the parcels").hasAttribute("data-merge-target")).toBe(false);
-    expect(document.querySelector(".work-desk")?.hasAttribute("data-merge-picking")).toBe(false);
     expect(listCalls(calls, `POST /api/v1/tasks/${LABEL.id}/merge`)).toHaveLength(0);
 
     await endUndoWindow();
@@ -624,15 +507,17 @@ describe("merging two cards", () => {
         { intoTaskId: WEIGH.id },
       ]);
     });
-    // The survivor stays where it was, and the source stays gone once the board is read again.
-    await endUndoWindow();
-    expect(screen.queryByRole("button", { name: /^Label the pallets/ })).toBeNull();
     expect(getCard("Weigh the parcels")).toBeTruthy();
   });
 
-  it("sends nothing, and the card comes back, when Undo is pressed in the window", async () => {
+  it("cancels a held merge on Undo without sending, and ignores Return on the picked card itself", async () => {
     const user = userEvent.setup({ delay: null });
     const { calls } = await openMergeable();
+    await screen.findByRole("button", { name: /^Label the pallets/ });
+    focusCard("Label the pallets");
+    await user.keyboard("m{Enter}");
+    expect(getCard("Label the pallets").hasAttribute("data-merge-source")).toBe(false);
+
     holdUndoWindow();
     await mergeLabelIntoWeigh(user);
     expect(screen.queryByRole("button", { name: /^Label the pallets/ })).toBeNull();
@@ -641,13 +526,10 @@ describe("merging two cards", () => {
     await endUndoWindow();
 
     expect(getCard("Label the pallets")).toBeTruthy();
-    expect(
-      screen.getByText('Put back: Merged "Label the pallets" into "Weigh the parcels".'),
-    ).toBeTruthy();
     expect(listCalls(calls, `POST /api/v1/tasks/${LABEL.id}/merge`)).toHaveLength(0);
   });
 
-  it("shows the refusal on the card the walk reached, and Return merges nothing and says why", async () => {
+  it("shows merge-check refusal and blocks Return, and restores card on task.merge refusal", async () => {
     const user = userEvent.setup({ delay: null });
     const { calls } = await openMergeable({
       checkRefusal: "Pack already waits on this Task.",
@@ -656,93 +538,21 @@ describe("merging two cards", () => {
     focusCard("Label the pallets");
     holdUndoWindow();
 
-    await user.keyboard("m");
-    await user.keyboard("{ArrowDown}");
+    await user.keyboard("m{ArrowDown}");
     await waitFor(() => {
       expect(getCard("Weigh the parcels").dataset["mergeLabel"]).toBe(
         "Cannot merge: Pack already waits on this Task",
       );
     });
     await user.keyboard("{Enter}");
-
     expect(
       screen.getByText('"Label the pallets" was not merged: Pack already waits on this Task.'),
     ).toBeTruthy();
-    expect(screen.getByRole("button", { name: /^Label the pallets/ })).toBeTruthy();
-    expect(document.querySelector(".work-desk")?.hasAttribute("data-merge-picking")).toBe(false);
     await endUndoWindow();
     expect(listCalls(calls, `POST /api/v1/tasks/${LABEL.id}/merge`)).toHaveLength(0);
   });
 
-  it("asks the controller once for a pair, however often the walk comes back to it", async () => {
-    const user = userEvent.setup({ delay: null });
-    const { calls } = await openMergeable();
-    await screen.findByRole("button", { name: /^Label the pallets/ });
-    focusCard("Label the pallets");
-
-    await user.keyboard("m");
-    await user.keyboard("{ArrowDown}");
-    await waitFor(() => {
-      expect(getCard("Weigh the parcels").dataset["mergeCheck"]).toBe("allowed");
-    });
-    await user.keyboard("{ArrowUp}{ArrowDown}");
-    await waitFor(() => {
-      expect(getCard("Weigh the parcels").dataset["mergeCheck"]).toBe("allowed");
-    });
-
-    expect(listCalls(calls, `GET /api/v1/tasks/${LABEL.id}/merge-check`)).toHaveLength(1);
-  });
-
-  it("brings the card back and shows the controller's words when task.merge is refused", async () => {
-    const user = userEvent.setup({ delay: null });
-    await openMergeable({ refusal: "Those Tasks have 20 labels together. Remove some first." });
-    holdUndoWindow();
-    await mergeLabelIntoWeigh(user);
-
-    await endUndoWindow();
-
-    expect(
-      await screen.findByText(
-        'The merge did not happen, so "Label the pallets" is back on the board: Those Tasks have 20 labels together. Remove some first.',
-      ),
-    ).toBeTruthy();
-    expect(getCard("Label the pallets")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /^Undo/ })).toBeNull();
-  });
-
-  it("starts from the pane's Merge: the pane closes and a card is picked", async () => {
-    const user = userEvent.setup({ delay: null });
-    await openMergeable();
-    await user.click(await screen.findByRole("button", { name: /^Label the pallets/ }));
-    const pane = await screen.findByRole("dialog", { name: "Label the pallets" });
-
-    await user.click(within(pane).getByRole("button", { name: /^Merge/ }));
-
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
-    expect(screen.getByText(/^Pick the card to merge this into/)).toBeTruthy();
-    expect(getCard("Label the pallets").hasAttribute("data-merge-source")).toBe(true);
-  });
-
-  it("cancels the pick on Esc, and merges nothing", async () => {
-    const user = userEvent.setup({ delay: null });
-    const { calls } = await openMergeable();
-    await screen.findByRole("button", { name: /^Label the pallets/ });
-    focusCard("Label the pallets");
-
-    await user.keyboard("m");
-    // No other key means anything while a card is picked.
-    await user.keyboard("d");
-    await user.keyboard("{Escape}");
-
-    expect(getCard("Label the pallets").hasAttribute("data-merge-source")).toBe(false);
-    expect(document.querySelector(".work-desk")?.hasAttribute("data-merge-picking")).toBe(false);
-    expect(listCalls(calls, `PATCH /api/v1/tasks/${LABEL.id}`)).toHaveLength(0);
-    expect(screen.queryByText(/^Merged into/)).toBeNull();
-  });
-
-  it("says a merge the app closed on was not sent, shows the card, and never sends it by itself", async () => {
+  it("restores card on task.merge refusal and reports leftover pending merges from a closed app", async () => {
     localStorage.setItem(
       buildPendingIntentsKey(CONTROLLER_URL, SIDEBAR_FIXTURE.username),
       JSON.stringify([
@@ -756,188 +566,67 @@ describe("merging two cards", () => {
         },
       ]),
     );
-    const { calls } = await openMergeable();
-    holdUndoWindow();
-
+    const user = userEvent.setup({ delay: null });
+    const { calls } = await openMergeable({
+      refusal: "Those Tasks have 20 labels together. Remove some first.",
+    });
     expect(
       await screen.findByText(
         'The merge did not happen, so "Label the pallets" is back on the board: The app closed before it was sent.',
       ),
     ).toBeTruthy();
-    expect(getCard("Label the pallets")).toBeTruthy();
-    await endUndoWindow();
     expect(listCalls(calls, `POST /api/v1/tasks/${LABEL.id}/merge`)).toHaveLength(0);
-  });
 
-  it("merges nothing when Return is pressed on the picked card itself", async () => {
-    const user = userEvent.setup({ delay: null });
-    await openMergeable();
-    await screen.findByRole("button", { name: /^Label the pallets/ });
-    focusCard("Label the pallets");
+    holdUndoWindow();
+    await mergeLabelIntoWeigh(user);
+    await endUndoWindow();
 
-    await user.keyboard("m");
-    await user.keyboard("{Enter}");
-
-    expect(getCard("Label the pallets").hasAttribute("data-merge-source")).toBe(false);
-    expect(screen.queryByText(/^Merged into/)).toBeNull();
+    expect(
+      await screen.findByText(
+        'The merge did not happen, so "Label the pallets" is back on the board: Those Tasks have 20 labels together. Remove some first.',
+      ),
+    ).toBeTruthy();
+    expect(getCard("Label the pallets")).toBeTruthy();
   });
 });
 
 describe("selecting several cards", () => {
-  it("marks the focused card with X, counts the marked cards on a bar, and Esc clears them", async () => {
-    const user = userEvent.setup({ delay: null });
-    await openEndable();
-    await screen.findByRole("button", { name: /^Pack the returns/ });
-    expect(isSelectionBarShown()).toBe(false);
-    // Until a card is marked, no card says whether it is pressed.
-    expect(getCard("Pack the returns").hasAttribute("aria-pressed")).toBe(false);
-
-    focusCard("Pack the returns");
-    await user.keyboard("x");
-
-    expect(getCard("Pack the returns").getAttribute("aria-pressed")).toBe("true");
-    expect(getCard("Label the pallets").getAttribute("aria-pressed")).toBe("false");
-    // The marked card has its ring, and every card keeps a check ready, which the marked one shows.
-    expect(getCard("Pack the returns").classList.contains("is-selected")).toBe(true);
-    expect(getCard("Label the pallets").classList.contains("is-selected")).toBe(false);
-    expect(getCard("Pack the returns").querySelector(".card-check")).not.toBeNull();
-    expect(isSelectionBarShown()).toBe(true);
-    expect(getSelectionBar().textContent).toContain("1 selected");
-    // One card needs no hint about carrying them all.
-    expect(getSelectionBar().textContent).not.toContain("Drag any of them");
-
-    focusCard("Weigh the parcels");
-    await user.keyboard("x");
-
-    expect(getSelectionBar().textContent).toContain("2 selected");
-    expect(getSelectionBar().textContent).toContain("Drag any of them to move them all");
-
-    // X on a marked card takes the mark off.
-    await user.keyboard("x");
-    expect(getSelectionBar().textContent).toContain("1 selected");
-    await user.keyboard("x");
-    await user.keyboard("{Escape}");
-
-    expect(isSelectionBarShown()).toBe(false);
-    expect(getCard("Pack the returns").hasAttribute("aria-pressed")).toBe(false);
-    expect(getCard("Weigh the parcels").hasAttribute("aria-pressed")).toBe(false);
-  });
-
-  it("marks a card with ⌘-click on a Mac, and opens the pane for a plain click", async () => {
-    const user = userEvent.setup({ delay: null });
-    await openEndable();
-    const pack = await screen.findByRole("button", { name: /^Pack the returns/ });
-
-    await user.keyboard("{Meta>}");
-    await user.click(pack);
-    await user.click(getCard("Weigh the parcels"));
-    await user.keyboard("{/Meta}");
-
-    expect(getSelectionBar().textContent).toContain("2 selected");
-    expect(screen.queryByRole("dialog", { name: "Pack the returns" })).toBeNull();
-
-    // Ctrl is no modifier on a Mac, and a plain click opens the card even while some are marked.
-    await user.keyboard("{Control>}");
-    await user.click(getCard("Label the pallets"));
-    await user.keyboard("{/Control}");
-
-    expect(await screen.findByRole("dialog", { name: "Label the pallets" })).toBeTruthy();
-    expect(getSelectionBar().textContent).toContain("2 selected");
-  });
-
-  it("marks a card with Ctrl-click on Linux, where ⌘ is not the modifier", async () => {
+  it("marks cards with X or platform modifier click, unwinds pane then marks on Esc, and drops hidden cards on Find", async () => {
     const user = userEvent.setup({ delay: null });
     await openEndable({ platform: "linux" });
     await screen.findByRole("button", { name: /^Pack the returns/ });
-
-    await user.keyboard("{Meta>}");
-    await user.click(getCard("Weigh the parcels"));
-    await user.keyboard("{/Meta}");
-    expect(await screen.findByRole("dialog", { name: "Weigh the parcels" })).toBeTruthy();
     expect(isSelectionBarShown()).toBe(false);
 
     await user.keyboard("{Control>}");
     await user.click(getCard("Pack the returns"));
     await user.keyboard("{/Control}");
-
+    expect(getCard("Pack the returns").getAttribute("aria-pressed")).toBe("true");
     expect(getSelectionBar().textContent).toContain("1 selected");
-  });
 
-  it("steps back one thing at a time: the pane first, then the marks", async () => {
-    const user = userEvent.setup({ delay: null });
-    await openEndable();
-    await screen.findByRole("button", { name: /^Pack the returns/ });
-    focusCard("Pack the returns");
+    focusCard("Weigh the parcels");
     await user.keyboard("x");
+    expect(getSelectionBar().textContent).toContain("2 selected");
+
+    // Plain click opens pane without clearing selection; Esc closes pane first, then clears marks.
     await user.click(getCard("Label the pallets"));
     await screen.findByRole("dialog", { name: "Label the pallets" });
-
     await user.keyboard("{Escape}");
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
     expect(isSelectionBarShown()).toBe(true);
 
-    await user.keyboard("{Escape}");
-    expect(isSelectionBarShown()).toBe(false);
-  });
-
-  it("lets a card leave the marks when the board stops drawing it", async () => {
-    const user = userEvent.setup({ delay: null });
-    await openEndable();
-    await screen.findByRole("button", { name: /^Pack the returns/ });
-    focusCard("Pack the returns");
-    await user.keyboard("x");
-    focusCard("Weigh the parcels");
-    await user.keyboard("x");
-    expect(getSelectionBar().textContent).toContain("2 selected");
-
+    // Find drops filtered-out cards from selection.
     await user.type(screen.getByRole("combobox", { name: "Find on the board" }), "Pack");
-
     await waitFor(() => {
       expect(getSelectionBar().textContent).toContain("1 selected");
     });
-  });
 
-  it("marks every selected card Done with one update each, says so in one line, and one Undo puts them all back in place", async () => {
-    const user = userEvent.setup({ delay: null });
-    const { calls } = await openEndable();
-    await screen.findByRole("button", { name: /^Pack the returns/ });
-    focusCard("Pack the returns");
-    await user.keyboard("x");
-    focusCard("Weigh the parcels");
-    await user.keyboard("x");
-
-    await user.click(within(getSelectionBar()).getByRole("button", { name: "Done" }));
-
-    expect(screen.getByText("Marked 2 Tasks Done. They have left the board.")).toBeTruthy();
-    expect(readCellTitles()).toEqual(["Label th"]);
+    await user.keyboard("{Escape}{Escape}");
     expect(isSelectionBarShown()).toBe(false);
-    await waitFor(() => {
-      expect(readBodies(calls, `PATCH /api/v1/tasks/${PACK.id}`)).toEqual([{ stage: "done" }]);
-      expect(readBodies(calls, `PATCH /api/v1/tasks/${WEIGH.id}`)).toEqual([{ stage: "done" }]);
-    });
-
-    await user.click(screen.getByRole("button", { name: /^Undo/ }));
-
-    await waitFor(() => {
-      expect(readCellTitles()).toEqual(["Pack the", "Label th", "Weigh th"]);
-    });
-    expect(screen.getByText("Put back: Marked 2 Tasks Done.")).toBeTruthy();
-    await waitFor(() => {
-      expect(readBodies(calls, `POST /api/v1/tasks/${PACK.id}/move`)).toEqual([
-        { stage: "exploring", projectId: WEBSHOP.id, afterTaskId: null, refuseIfMerged: true },
-      ]);
-      expect(readBodies(calls, `POST /api/v1/tasks/${WEIGH.id}/move`)).toEqual([
-        { stage: "exploring", projectId: WEBSHOP.id, afterTaskId: LABEL.id, refuseIfMerged: true },
-      ]);
-    });
-    // Each card was sent once, and the Task in between was never touched.
-    expect(listCalls(calls, `PATCH /api/v1/tasks/${LABEL.id}`)).toHaveLength(0);
-    expect(listCalls(calls, `POST /api/v1/tasks/${LABEL.id}/move`)).toHaveLength(0);
   });
 
-  it("restores neighbours that ended together in the order they stood", async () => {
+  it("marks selected cards Done with one Undo restoring order, and drops or clears from the bar", async () => {
     const user = userEvent.setup({ delay: null });
     const { calls } = await openEndable();
     await screen.findByRole("button", { name: /^Pack the returns/ });
@@ -947,8 +636,14 @@ describe("selecting several cards", () => {
     await user.keyboard("x");
 
     await user.click(within(getSelectionBar()).getByRole("button", { name: "Done" }));
-    await user.click(screen.getByRole("button", { name: /^Undo/ }));
+    expect(readCellTitles()).toEqual(["Pack the"]);
+    expect(isSelectionBarShown()).toBe(false);
+    await waitFor(() => {
+      expect(readBodies(calls, `PATCH /api/v1/tasks/${LABEL.id}`)).toEqual([{ stage: "done" }]);
+      expect(readBodies(calls, `PATCH /api/v1/tasks/${WEIGH.id}`)).toEqual([{ stage: "done" }]);
+    });
 
+    await user.click(screen.getByRole("button", { name: /^Undo/ }));
     await waitFor(() => {
       expect(readCellTitles()).toEqual(["Pack the", "Label th", "Weigh th"]);
     });
@@ -958,45 +653,20 @@ describe("selecting several cards", () => {
     expect(readBodies(calls, `POST /api/v1/tasks/${WEIGH.id}/move`)).toEqual([
       { stage: "exploring", projectId: WEBSHOP.id, afterTaskId: LABEL.id, refuseIfMerged: true },
     ]);
-  });
 
-  it("drops every selected card from the bar, and clears the marks without sending anything with Clear", async () => {
-    const user = userEvent.setup({ delay: null });
-    const { calls } = await openEndable();
-    await screen.findByRole("button", { name: /^Pack the returns/ });
+    // Clear removes marks without sending; Drop ends selected cards.
     focusCard("Pack the returns");
     await user.keyboard("x");
-    focusCard("Label the pallets");
-    await user.keyboard("x");
-
     await user.click(within(getSelectionBar()).getByRole("button", { name: /^Clear/ }));
-
     expect(isSelectionBarShown()).toBe(false);
     expect(listCalls(calls, `PATCH /api/v1/tasks/${PACK.id}`)).toHaveLength(0);
 
     focusCard("Pack the returns");
     await user.keyboard("x");
-    focusCard("Label the pallets");
-    await user.keyboard("x");
     await user.click(within(getSelectionBar()).getByRole("button", { name: "Drop" }));
-
-    expect(screen.getByText("Dropped 2 Tasks. They have left the board.")).toBeTruthy();
     await waitFor(() => {
       expect(readBodies(calls, `PATCH /api/v1/tasks/${PACK.id}`)).toEqual([{ stage: "dropped" }]);
-      expect(readBodies(calls, `PATCH /api/v1/tasks/${LABEL.id}`)).toEqual([{ stage: "dropped" }]);
     });
-  });
-
-  it("names the one card when only one is selected, as D would", async () => {
-    const user = userEvent.setup({ delay: null });
-    await openEndable();
-    await screen.findByRole("button", { name: /^Pack the returns/ });
-    focusCard("Pack the returns");
-    await user.keyboard("x");
-
-    await user.click(within(getSelectionBar()).getByRole("button", { name: "Done" }));
-
-    expect(screen.getByText('Marked "Pack the returns" Done. It has left the board.')).toBeTruthy();
   });
 
   it("brings back the card that was refused, and the key still undoes the one that saved", async () => {

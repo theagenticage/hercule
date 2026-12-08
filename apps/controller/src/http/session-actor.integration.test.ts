@@ -14,7 +14,15 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import { Duration, Effect } from "effect";
-import type { Assistant, Conversation, Grant, Profile, Session, Task } from "@hercule/contract";
+import {
+  OPERATIONS,
+  type Assistant,
+  type Conversation,
+  type Grant,
+  type Profile,
+  type Session,
+  type Task,
+} from "@hercule/contract";
 import {
   spawnThreadUnder,
   spawnThreadWithGrants,
@@ -230,6 +238,31 @@ describe("what a session token may reach", () => {
 
       // Forbidden, and nothing happened: the task is still there.
       expect((await readTask(base, token, task.id)).id).toBe(task.id);
+
+      // A token that belongs to no session returns 401.
+      const unknown = await get(base, "/api/v1/tasks", "a-token-nobody-ever-minted");
+      expect(unknown.status).toBe(401);
+      expect((await parseRefusal(unknown)).code).toBe("unauthenticated");
+    });
+  });
+
+  it("refuses every grant-gated operation in OPERATIONS with 403 naming its declared grant", async () => {
+    await withFleet(async (arranged) => {
+      const empty = await createProfile(arranged, "no-grants", []);
+      const { token } = await spawnThreadUnder(arranged, empty);
+      const base = arranged.harness.base;
+      const sampleId = "0199e0e7-0000-7000-8000-000000000001";
+
+      for (const [opId, op] of Object.entries(OPERATIONS)) {
+        if (!op.requires.includes(".")) continue;
+        const path = op.path.replace(/:[a-zA-Z0-9_]+/g, sampleId);
+        const response = await send(op.method, base, path, { token });
+        expect(response.status, `${opId} (${op.method} ${path}) status`).toBe(403);
+        expect(await parseRefusal(response), `${opId} refusal`).toMatchObject({
+          code: "forbidden",
+          grant: op.requires,
+        });
+      }
     });
   });
 
@@ -262,19 +295,6 @@ describe("what a session token may reach", () => {
         token: arranged.token,
       });
       expect(asUser.status).toBe(400);
-    });
-  });
-
-  it("returns 401 for a token that belongs to no session", async () => {
-    await withFleet(async (arranged) => {
-      await spawnWorkerThread(arranged);
-      const response = await get(
-        arranged.harness.base,
-        "/api/v1/tasks",
-        "a-token-nobody-ever-minted",
-      );
-      expect(response.status).toBe(401);
-      expect((await parseRefusal(response)).code).toBe("unauthenticated");
     });
   });
 });
@@ -739,7 +759,7 @@ describe("a session on the assistant profile", () => {
     return { assistant: assistant!, conversation: conversation! };
   };
 
-  it("reads assistants and conversations", async () => {
+  it("reads assistants, conversations, and messages, and is forbidden agent.write mutations", async () => {
     await withFleet(async (arranged) => {
       const { token } = await spawnThreadUnder(
         arranged,
@@ -755,33 +775,10 @@ describe("a session on the assistant profile", () => {
       const readConversation = await get(base, `/api/v1/conversations/${conversation.id}`, token);
       expect(readConversation.status, await readConversation.clone().text()).toBe(200);
       expect(((await readConversation.json()) as Conversation).id).toBe(conversation.id);
-    });
-  });
-
-  it("reads a conversation's messages", async () => {
-    await withFleet(async (arranged) => {
-      const { token } = await spawnThreadUnder(
-        arranged,
-        await readProfileNamed(arranged, "assistant"),
-      );
-      const base = arranged.harness.base;
-      const { conversation } = await readDefaultAssistant(base, token);
 
       const messages = await get(base, `/api/v1/conversations/${conversation.id}/messages`, token);
-
       expect(messages.status, await messages.clone().text()).toBe(200);
       expect(await messages.json()).toEqual({ items: [] });
-    });
-  });
-
-  it("is forbidden to create or update an assistant, and the refusal names agent.write", async () => {
-    await withFleet(async (arranged) => {
-      const { token } = await spawnThreadUnder(
-        arranged,
-        await readProfileNamed(arranged, "assistant"),
-      );
-      const base = arranged.harness.base;
-      const { assistant } = await readDefaultAssistant(base, token);
 
       const created = await post(base, "/api/v1/assistants", { name: "Ada" }, token);
       expect(created.status).toBe(403);

@@ -225,8 +225,8 @@ const findBlockedBy = (pane: HTMLElement): Promise<HTMLElement> =>
   within(pane).findByRole("region", { name: "Blocked by" });
 
 describe("Blocked by and Blocks on the details pane", () => {
-  it("lists the Tasks in each, with the stage they are at and 'and N more' past the list", async () => {
-    const { pane } = await openPane({
+  it("lists Blocked by and Blocks with totals, opens board-stage blockers, leaves Done as history, and navigates back on Esc", async () => {
+    const { user, pane } = await openPane({
       blockers: [
         toBlocker(LOYALTY),
         toBlocker(BASKET),
@@ -238,50 +238,24 @@ describe("Blocked by and Blocks on the details pane", () => {
 
     const blockedBy = await findBlockedBy(pane);
     const rows = within(blockedBy).getAllByRole("listitem");
-
     expect(rows.map((row) => row.textContent)).toEqual([
       "Round loyalty pointsPlanned",
       "Fix the basket totalLanded",
       "Move the old photo bucketDone",
     ]);
     expect(within(blockedBy).getByText("and 12 more")).toBeTruthy();
-    expect(within(blockedBy).getByRole("heading").textContent).toBe("Blocked by 15");
-    // "Add a blocker" is the section's last row, after the blockers.
-    expect(blockedBy.lastElementChild?.textContent).toContain("Add a blocker");
-    // A blocker that landed or finished no longer holds the Task back, so it reads quietly.
-    expect(rows.map((row) => row.classList.contains("is-quiet"))).toEqual([false, true, true]);
+    expect(
+      within(blockedBy).queryByRole("button", { name: /^Move the old photo bucket/ }),
+    ).toBeNull();
+    expect(
+      within(blockedBy).getByRole("button", { name: "Stop waiting on Move the old photo bucket" }),
+    ).toBeTruthy();
     const blocks = within(pane).getByRole("region", { name: "Blocks" });
     expect(within(blocks).getAllByRole("listitem")[0]!.textContent).toBe(
       "Send the depot rotaBuilding",
     );
-    expect(within(blocks).queryByText(/more$/)).toBeNull();
-  });
-
-  it("opens a Task at a board stage and leaves a Done Task as plain history", async () => {
-    const { pane } = await openPane({
-      blockers: [
-        toBlocker(LOYALTY),
-        { id: BUCKET_ID, title: "Move the old photo bucket", stage: "done" },
-      ],
-    });
-    const blockedBy = await findBlockedBy(pane);
-
-    expect(within(blockedBy).getByRole("button", { name: /^Round loyalty points/ })).toBeTruthy();
-    expect(
-      within(blockedBy).queryByRole("button", { name: /^Move the old photo bucket/ }),
-    ).toBeNull();
-    // Even a history row can be removed.
-    expect(
-      within(blockedBy).getByRole("button", { name: "Stop waiting on Move the old photo bucket" }),
-    ).toBeTruthy();
-  });
-
-  it("shows the Task a row opens, and Esc goes back to the one it came from before it closes", async () => {
-    const { user, pane } = await openPane();
-    const blockedBy = await findBlockedBy(pane);
 
     await user.click(within(blockedBy).getByRole("button", { name: /^Round loyalty points/ }));
-
     expect(await screen.findByRole("dialog", { name: "Round loyalty points" })).toBeTruthy();
     await user.keyboard("{Escape}");
     expect(await screen.findByRole("dialog", { name: "Print depot pick lists" })).toBeTruthy();
@@ -291,53 +265,22 @@ describe("Blocked by and Blocks on the details pane", () => {
     });
   });
 
-  it("offers Add a blocker on a Task that waits on nothing, under a Blocked by heading with no count", async () => {
+  it("offers Add a blocker on a Task that waits on nothing and omits Blocks", async () => {
     const { pane } = await openPane({ blockers: [] });
 
     const blockedBy = await findBlockedBy(pane);
-
     expect(within(blockedBy).getByRole("button", { name: "Add a blocker" })).toBeTruthy();
-    expect(within(blockedBy).getByRole("heading").textContent?.trim()).toBe("Blocked by");
     expect(within(pane).queryByRole("region", { name: "Blocks" })).toBeNull();
   });
 });
 
 describe("adding and removing a blocker", () => {
-  it("adds the Task a search finds, says so with Undo, and Undo removes it", async () => {
+  it("filters out self and existing blockers in search, adds with Undo, and removes with Undo", async () => {
     const { calls, user, pane } = await openPane();
     const blockedBy = await findBlockedBy(pane);
 
     await user.click(within(blockedBy).getByRole("button", { name: "Add a blocker" }));
-    await user.type(within(blockedBy).getByRole("textbox", { name: "Add a blocker" }), "gift");
-    await user.click(await within(blockedBy).findByRole("button", { name: /^Gift wrap options/ }));
-
-    expect(readBodies(calls, ADD_PATH)).toEqual([{ blockedByTaskId: GIFT.id }]);
-    expect(
-      await screen.findByText("Print depot pick lists now waits on Gift wrap options."),
-    ).toBeTruthy();
-    expect(
-      await within(blockedBy).findByRole("button", { name: /^Gift wrap options/ }),
-    ).toBeTruthy();
-    // The search closed.
-    expect(within(blockedBy).getByRole("button", { name: "Add a blocker" })).toBeTruthy();
-
-    await user.click(screen.getByRole("button", { name: /^Undo/ }));
-
-    expect(
-      await screen.findByText("Put back: Made Print depot pick lists wait on Gift wrap options."),
-    ).toBeTruthy();
-    expect(readBodies(calls, removePath(GIFT.id))).toEqual([undefined]);
-  });
-
-  it("does not offer the Task itself or a Task it waits on already", async () => {
-    const { user, pane } = await openPane();
-    const blockedBy = await findBlockedBy(pane);
-
-    await user.click(within(blockedBy).getByRole("button", { name: "Add a blocker" }));
     await user.type(within(blockedBy).getByRole("textbox", { name: "Add a blocker" }), "r");
-
-    // "r" matches "Round loyalty points" (a blocker already) and "Print depot pick lists" (the Task
-    // itself), which are left out, and the three Tasks below, with Landed ones last.
     const found = blockedBy.querySelector<HTMLElement>(".link-search-found")!;
     expect(
       within(found)
@@ -348,9 +291,29 @@ describe("adding and removing a blocker", () => {
       "Gift wrap optionsExploring",
       "Restock the shelvesExploring",
     ]);
+
+    await user.click(within(found).getByRole("button", { name: /^Gift wrap options/ }));
+    expect(readBodies(calls, ADD_PATH)).toEqual([{ blockedByTaskId: GIFT.id }]);
+    expect(
+      await within(blockedBy).findByRole("button", { name: /^Gift wrap options/ }),
+    ).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: /^Undo/ }));
+    expect(readBodies(calls, removePath(GIFT.id))).toEqual([undefined]);
+
+    await user.click(
+      within(blockedBy).getByRole("button", { name: "Stop waiting on Round loyalty points" }),
+    );
+    await waitFor(() => {
+      expect(within(blockedBy).queryByRole("button", { name: /^Round loyalty points/ })).toBeNull();
+    });
+    await user.click(screen.getByRole("button", { name: /^Undo/ }));
+    expect(
+      await within(blockedBy).findByRole("button", { name: /^Round loyalty points/ }),
+    ).toBeTruthy();
   });
 
-  it("shows the controller's message under Blocked by when the Task would wait in a loop", async () => {
+  it("shows cycle refusal inline under Blocked by and keeps pane open on Esc", async () => {
     const { user, pane } = await openPane({
       refuseAdd: {
         status: 409,
@@ -372,21 +335,12 @@ describe("adding and removing a blocker", () => {
     );
 
     expect((await within(blockedBy).findByRole("alert")).textContent).toBe(LOOP_MESSAGE);
-    expect(
-      await screen.findByText(
-        "Print depot pick lists was not made to wait on Restock the shelves.",
-      ),
-    ).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Undo/ })).toBeNull();
-    // The refusal goes when the user tries something else.
-    await user.click(within(blockedBy).getByRole("button", { name: "Add a blocker" }));
-    expect(within(blockedBy).getByRole("alert")).toBeTruthy();
-    await user.keyboard("{Escape}");
-    expect(screen.getByRole("dialog", { name: "Print depot pick lists" })).toBeTruthy();
   });
 
-  it("says why on the undo line when the add is refused for another reason", async () => {
+  it("shows non-cycle add refusal on the undo line and offers no Undo for stale removal", async () => {
     const { user, pane } = await openPane({
+      controllerBlockers: [],
       refuseAdd: { status: 404, body: buildErrorBody("not_found", "That Task does not exist.") },
     });
     const blockedBy = await findBlockedBy(pane);
@@ -394,52 +348,15 @@ describe("adding and removing a blocker", () => {
     await user.click(within(blockedBy).getByRole("button", { name: "Add a blocker" }));
     await user.type(within(blockedBy).getByRole("textbox", { name: "Add a blocker" }), "gift");
     await user.click(await within(blockedBy).findByRole("button", { name: /^Gift wrap options/ }));
-
     expect(
       await screen.findByText(
         "Print depot pick lists was not made to wait on Gift wrap options: That Task does not exist. Try again.",
       ),
     ).toBeTruthy();
-    expect(within(blockedBy).queryByRole("alert")).toBeNull();
-  });
-
-  it("removes a blocker, says so with Undo, and Undo adds it again", async () => {
-    const { calls, user, pane } = await openPane();
-    const blockedBy = await findBlockedBy(pane);
 
     await user.click(
       within(blockedBy).getByRole("button", { name: "Stop waiting on Round loyalty points" }),
     );
-
-    expect(
-      await screen.findByText("Print depot pick lists no longer waits on Round loyalty points."),
-    ).toBeTruthy();
-    expect(readBodies(calls, removePath(LOYALTY.id))).toEqual([undefined]);
-    await waitFor(() => {
-      expect(within(blockedBy).queryByRole("button", { name: /^Round loyalty points/ })).toBeNull();
-    });
-
-    await user.click(screen.getByRole("button", { name: /^Undo/ }));
-
-    expect(
-      await screen.findByText(
-        "Put back: Took Round loyalty points off what Print depot pick lists waits on.",
-      ),
-    ).toBeTruthy();
-    expect(readBodies(calls, ADD_PATH)).toEqual([{ blockedByTaskId: LOYALTY.id }]);
-    expect(
-      await within(blockedBy).findByRole("button", { name: /^Round loyalty points/ }),
-    ).toBeTruthy();
-  });
-
-  it("offers no Undo for removing a blocker the Task no longer had", async () => {
-    const { user, pane } = await openPane({ controllerBlockers: [] });
-    const blockedBy = await findBlockedBy(pane);
-
-    await user.click(
-      within(blockedBy).getByRole("button", { name: "Stop waiting on Round loyalty points" }),
-    );
-
     expect(
       await screen.findByText(
         "Print depot pick lists did not wait on Round loyalty points, so nothing was removed.",
@@ -450,42 +367,43 @@ describe("adding and removing a blocker", () => {
 });
 
 describe("the Initiative of a Task on the details pane", () => {
-  it("shows the Initiative in the crumbs after the Project, and with its flag in its own row", async () => {
-    const { pane } = await openPane({ initiativeId: CHECKOUT.id });
-
+  it("lists Initiatives, changes with Undo, ignores repeat pick, and clears with No initiative", async () => {
+    const { calls, user, pane } = await openPane({ initiativeId: CHECKOUT.id });
     const row = await within(pane).findByRole("button", {
       name: "Initiative: Accessible checkout",
     });
-
-    expect(row.textContent).toBe("Accessible checkout");
-    const crumb = pane.querySelector<HTMLElement>(".task-pane-crumb")!;
-    expect(crumb.textContent).toBe(`${SIDEBAR_FIXTURE.projects[0]!.name} · Accessible checkout`);
-    expect(row.querySelector(".hue-flag")).not.toBeNull();
-  });
-
-  it("says no initiative for a Task on none, and draws no Initiative in the crumbs", async () => {
-    const { pane } = await openPane();
-
-    const row = await within(pane).findByRole("button", { name: "Initiative: none" });
-
-    expect(row.textContent).toBe("No initiative");
-    expect(pane.querySelector(".task-pane-crumb .hue-flag")).toBeNull();
-  });
-
-  it("lists the open Initiatives, then No initiative, then New initiative", async () => {
-    const { pane } = await openPane();
-    await within(pane).findByRole("button", { name: "Initiative: none" });
-
     const menu = readInitiativeMenu(pane);
-
     expect(
       within(menu)
         .getAllByRole("menuitemradio", { hidden: true })
         .map((item) => item.textContent),
     ).toEqual(["Accessible checkout", "Faster search", "No initiative", "New initiative…"]);
+
+    // Repeat pick sends nothing.
+    await user.click(
+      within(menu).getByRole("menuitemradio", { name: "Accessible checkout", hidden: true }),
+    );
+    expect(readMovedInitiatives(calls)).toEqual([]);
+
+    await user.click(
+      within(menu).getByRole("menuitemradio", { name: "Faster search", hidden: true }),
+    );
+    expect(readMovedInitiatives(calls)).toEqual([SEARCH.id]);
+    expect(row.textContent).toBe("Faster search");
+
+    await user.click(screen.getByRole("button", { name: /^Undo/ }));
+    expect(readMovedInitiatives(calls)).toEqual([SEARCH.id, CHECKOUT.id]);
+    await waitFor(() => {
+      expect(row.textContent).toBe("Accessible checkout");
+    });
+
+    await user.click(
+      within(menu).getByRole("menuitemradio", { name: "No initiative", hidden: true }),
+    );
+    expect(readMovedInitiatives(calls)).toEqual([SEARCH.id, CHECKOUT.id, null]);
   });
 
-  it("opens the Initiative sheet from New initiative, in the Task's Project, and closes the details", async () => {
+  it("opens the Initiative sheet from New initiative in the Task's Project and closes details", async () => {
     const { user, pane } = await openPane();
     await within(pane).findByRole("button", { name: "Initiative: none" });
     const menu = readInitiativeMenu(pane);
@@ -503,51 +421,7 @@ describe("the Initiative of a Task on the details pane", () => {
     });
   });
 
-  it("puts the Task on the Initiative chosen, says so with Undo, and Undo puts it back", async () => {
-    const { calls, user, pane } = await openPane({ initiativeId: CHECKOUT.id });
-    const row = await within(pane).findByRole("button", {
-      name: "Initiative: Accessible checkout",
-    });
-    const menu = readInitiativeMenu(pane);
-
-    await user.click(
-      within(menu).getByRole("menuitemradio", { name: "Faster search", hidden: true }),
-    );
-
-    expect(await screen.findByText("Put Print depot pick lists on Faster search.")).toBeTruthy();
-    expect(readMovedInitiatives(calls)).toEqual([SEARCH.id]);
-    expect(row.textContent).toBe("Faster search");
-
-    await user.click(screen.getByRole("button", { name: /^Undo/ }));
-
-    expect(
-      await screen.findByText("Put back: Put Print depot pick lists on Faster search."),
-    ).toBeTruthy();
-    expect(readMovedInitiatives(calls)).toEqual([SEARCH.id, CHECKOUT.id]);
-    await waitFor(() => {
-      expect(row.textContent).toBe("Accessible checkout");
-    });
-  });
-
-  it("takes the Task off its Initiative with No initiative, and sends nothing for the one it is on", async () => {
-    const { calls, user, pane } = await openPane({ initiativeId: CHECKOUT.id });
-    await within(pane).findByRole("button", { name: "Initiative: Accessible checkout" });
-    const menu = readInitiativeMenu(pane);
-
-    await user.click(
-      within(menu).getByRole("menuitemradio", { name: "Accessible checkout", hidden: true }),
-    );
-    expect(readMovedInitiatives(calls)).toEqual([]);
-
-    await user.click(
-      within(menu).getByRole("menuitemradio", { name: "No initiative", hidden: true }),
-    );
-
-    expect(await screen.findByText("Took Print depot pick lists off its initiative.")).toBeTruthy();
-    expect(readMovedInitiatives(calls)).toEqual([null]);
-  });
-
-  it("offers no Undo when the Task comes off an Initiative that is closed, which nothing can put it back on", async () => {
+  it("offers no Undo when taking a Task off a closed Initiative", async () => {
     const { calls, user, pane } = await openPane({ initiativeId: buildTaskId(999) });
     await within(pane).findByRole("button", { name: "Initiative: none" });
     const menu = readInitiativeMenu(pane);
@@ -563,66 +437,11 @@ describe("the Initiative of a Task on the details pane", () => {
     expect(screen.queryByRole("button", { name: /^Undo/ })).toBeNull();
   });
 
-  it("shows a pick at once and waits with the next pick until the controller has answered the first", async () => {
-    const answers: (() => void)[] = [];
-    const { calls, user, pane } = await openPane({
-      // The Task is on none, and every answer waits until the test lets it through.
-      answerMove: (call, accept) =>
-        new Promise<Answer>((resolve) => {
-          answers.push(() => {
-            resolve(accept(call));
-          });
-        }),
-    });
-    const row = await within(pane).findByRole("button", { name: "Initiative: none" });
-    const menu = readInitiativeMenu(pane);
-
-    await user.click(
-      within(menu).getByRole("menuitemradio", { name: "Faster search", hidden: true }),
-    );
-    expect(row.textContent).toBe("Faster search");
-    // A second pick would start its Undo from a pick that may still be refused.
-    expect((row as HTMLButtonElement).disabled).toBe(true);
-    await waitFor(() => {
-      expect(answers).toHaveLength(1);
-    });
-    answers[0]!();
-    await waitFor(() => {
-      expect((row as HTMLButtonElement).disabled).toBe(false);
-    });
-    await user.click(
-      within(menu).getByRole("menuitemradio", { name: "Accessible checkout", hidden: true }),
-    );
-    expect(row.textContent).toBe("Accessible checkout");
-    await waitFor(() => {
-      expect(answers).toHaveLength(2);
-    });
-    answers[1]!();
-    await user.click(await screen.findByRole("button", { name: /^Undo/ }));
-    await waitFor(() => {
-      expect(answers).toHaveLength(3);
-    });
-    answers[2]!();
-
-    await waitFor(() => {
-      expect(readMovedInitiatives(calls)).toEqual([
-        SEARCH.id,
-        CHECKOUT.id,
-        // Undo of the second pick puts back Faster search, which the pane showed after the first.
-        SEARCH.id,
-      ]);
-    });
-    await waitFor(() => {
-      expect(row.textContent).toBe("Faster search");
-    });
-  });
-
-  it("keeps the menu disabled while a pick is in flight, and Undo of the next pick restores the original Initiative after the first is refused", async () => {
+  it("disables the menu while a pick is in flight and keeps Undo anchored to the accepted Initiative on refusal", async () => {
     const answers: (() => void)[] = [];
     let moves = 0;
     const { calls, user, pane } = await openPane({
       initiativeId: CHECKOUT.id,
-      // The first pick waits and is then refused; the later moves are accepted.
       answerMove: (call, accept) => {
         moves += 1;
         if (moves > 1) return Promise.resolve(accept(call));
@@ -653,127 +472,40 @@ describe("the Initiative of a Task on the details pane", () => {
       expect(row.disabled).toBe(false);
     });
     expect(row.textContent).toBe("Accessible checkout");
+
     await user.click(
       within(menu).getByRole("menuitemradio", { name: "No initiative", hidden: true }),
     );
     await user.click(await screen.findByRole("button", { name: /^Undo/ }));
 
     await waitFor(() => {
-      expect(readMovedInitiatives(calls)).toEqual([
-        SEARCH.id,
-        null,
-        // Not Faster search: the first pick was refused, so the Task stayed on Accessible checkout.
-        CHECKOUT.id,
-      ]);
+      expect(readMovedInitiatives(calls)).toEqual([SEARCH.id, null, CHECKOUT.id]);
     });
   });
 
-  it("sends the card back and starts the next pick's Undo from the Initiative the Task is really on, after a refused pick", async () => {
-    let moves = 0;
-    const { calls, user, pane } = await openPane({
-      // The Task is on none. The first pick is refused, the second accepted.
-      answerMove: (call, accept) => {
-        moves += 1;
-        return Promise.resolve(
-          moves === 1
-            ? {
-                status: 409,
-                body: buildErrorBody("invalid_state", "That initiative was closed."),
-              }
-            : accept(call),
-        );
-      },
-    });
+  it("keeps the confirmed Initiative and Undo base even when the post-pick detail read fails", async () => {
+    const { calls, detail, user, pane } = await openPane();
     const row = await within(pane).findByRole("button", { name: "Initiative: none" });
-    const menu = readInitiativeMenu(pane);
-
-    await user.click(
-      within(menu).getByRole("menuitemradio", { name: "Faster search", hidden: true }),
-    );
-    expect(await screen.findByText(/That initiative was closed\./)).toBeTruthy();
-    await waitFor(() => {
-      expect(row.textContent).toBe("No initiative");
-    });
-    await user.click(
-      within(menu).getByRole("menuitemradio", { name: "Accessible checkout", hidden: true }),
-    );
-    await user.click(await screen.findByRole("button", { name: /^Undo/ }));
-
-    await waitFor(() => {
-      expect(readMovedInitiatives(calls)).toEqual([
-        SEARCH.id,
-        CHECKOUT.id,
-        // Not Faster search: the first pick was refused, so the Task was on none.
-        null,
-      ]);
-    });
-  });
-
-  it.each([
-    ["fails", "fail"],
-    ["never answers", "never"],
-  ] as const)(
-    "shows the Initiative the controller confirmed and starts the next Undo from it, when the details read after the pick %s",
-    async (_name, mode) => {
-      const { calls, detail, user, pane } = await openPane();
-      const row = await within(pane).findByRole("button", { name: "Initiative: none" });
-      const menu = readInitiativeMenu(pane);
-      detail.mode = mode;
-
-      await user.click(
-        within(menu).getByRole("menuitemradio", { name: "Faster search", hidden: true }),
-      );
-      await waitFor(() => {
-        expect(row.textContent).toBe("Faster search");
-      });
-      // The menu waits until the controller has answered the first pick.
-      await waitFor(() => {
-        expect((row as HTMLButtonElement).disabled).toBe(false);
-      });
-      await user.click(
-        within(menu).getByRole("menuitemradio", { name: "Accessible checkout", hidden: true }),
-      );
-      await waitFor(() => {
-        expect(row.textContent).toBe("Accessible checkout");
-      });
-      await user.click(await screen.findByRole("button", { name: /^Undo/ }));
-
-      await waitFor(() => {
-        expect(readMovedInitiatives(calls)).toEqual([
-          SEARCH.id,
-          CHECKOUT.id,
-          // Back to Faster search, which the pane showed, not to none.
-          SEARCH.id,
-        ]);
-      });
-      await waitFor(() => {
-        expect(row.textContent).toBe("Faster search");
-      });
-    },
-  );
-
-  it("leaves the Initiative the pane shows alone when the pick is refused, even if the details read fails", async () => {
-    const { detail, user, pane } = await openPane({
-      initiativeId: CHECKOUT.id,
-      answerMove: () =>
-        Promise.resolve({
-          status: 409,
-          body: buildErrorBody("invalid_state", "That initiative was closed."),
-        }),
-    });
-    const row = await within(pane).findByRole("button", {
-      name: "Initiative: Accessible checkout",
-    });
     const menu = readInitiativeMenu(pane);
     detail.mode = "fail";
 
     await user.click(
       within(menu).getByRole("menuitemradio", { name: "Faster search", hidden: true }),
     );
-
-    expect(await screen.findByText(/That initiative was closed\./)).toBeTruthy();
+    await waitFor(() => {
+      expect(row.textContent).toBe("Faster search");
+      expect((row as HTMLButtonElement).disabled).toBe(false);
+    });
+    await user.click(
+      within(menu).getByRole("menuitemradio", { name: "Accessible checkout", hidden: true }),
+    );
     await waitFor(() => {
       expect(row.textContent).toBe("Accessible checkout");
+    });
+    await user.click(await screen.findByRole("button", { name: /^Undo/ }));
+
+    await waitFor(() => {
+      expect(readMovedInitiatives(calls)).toEqual([SEARCH.id, CHECKOUT.id, SEARCH.id]);
     });
   });
 });

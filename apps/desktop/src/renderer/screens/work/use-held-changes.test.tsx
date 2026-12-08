@@ -1,9 +1,6 @@
 /**
  * Tests where `useHeldChanges` waits for a still hand: at the lanes that are
- * drawn, whatever the board is grouped by, and at every copy of a card. The
- * wait itself (distances, the drag veto) is tested in
- * `app/motion/still-hand.test.ts`; here the real wait runs on a fake clock, and
- * the pointer rests on an element through `:hover`.
+ * drawn, whatever the board is grouped by, and at every copy of a card.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render } from "@testing-library/react";
@@ -16,7 +13,6 @@ import { useHeldChanges, type HeldContext } from "./use-held-changes";
 const RETURNS = buildPlace("acme:project:returns", "Returns at the depots");
 const PRICING = buildPlace("acme:project:pricing", "Pricing rules");
 
-/** Returns a board of these cards that can be grouped by the places of `acme/project`. */
 const buildPlaceBoard = (...cards: readonly WorkCard[]): WorkBoard => ({
   ...buildBoard(...cards),
   places: [RETURNS, PRICING],
@@ -24,21 +20,11 @@ const buildPlaceBoard = (...cards: readonly WorkCard[]): WorkBoard => ({
 });
 
 const NO_DELAYS: ReadonlyMap<string, number> = new Map();
-
-/** The `data-testid` of the element the pointer rests on, or `null` while it rests on none. */
 let hoveredTestId: string | null = null;
-
 const release = vi.fn<(change: HeldChange) => void>();
 const beforeRelease = vi.fn<(change: HeldChange, context: HeldContext) => Promise<boolean>>();
-
-/** Returns the keys of the changes released so far, in order. */
 const releasedKeys = (): string[] => release.mock.calls.map(([change]) => change.key);
 
-/**
- * Draws lanes, each holding the cards of `lanes` in its Exploring cell (the
- * way the board does), and runs the hook over them. The cell of a lane is
- * `cell:<lane id>` and a card is `card:<lane id>:<card id>`.
- */
 function Harness({
   held,
   board,
@@ -83,7 +69,6 @@ beforeEach(() => {
   vi.useFakeTimers();
   hoveredTestId = null;
   beforeRelease.mockResolvedValue(true);
-  // The mock calls the real method with the element it was called on, so it needs no binding.
   // oxlint-disable-next-line typescript/unbound-method
   const matches = Element.prototype.matches;
   vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, selector) {
@@ -92,7 +77,7 @@ beforeEach(() => {
       : matches.call(this, selector);
   });
 });
-/** Hides or shows the window the way the browser does. */
+
 const setVisibility = (state: DocumentVisibilityState): void => {
   Object.defineProperty(document, "visibilityState", { value: state, configurable: true });
   document.dispatchEvent(new Event("visibilitychange"));
@@ -106,53 +91,45 @@ afterEach(() => {
   beforeRelease.mockReset();
 });
 
-/** Renders the harness, then lets the clock run for `ms` milliseconds. */
-const renderAndWait = async (props: Parameters<typeof Harness>[0], ms: number): Promise<void> => {
-  render(<Harness {...props} />);
+const renderAndWait = async (props: Parameters<typeof Harness>[0], ms: number) => {
+  const view = render(<Harness {...props} />);
   await act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
   });
+  return view;
 };
 
-describe("a Task that arrives while the board is grouped by an outside place", () => {
+describe("useHeldChanges", () => {
   const arrival = buildCard("arriving", { contextRefs: [RETURNS.ref] });
-  const held = [{ kind: "arrival", cardId: "arriving", key: buildArrivalKey("arriving") } as const];
-  const lanes = { [`place:${RETURNS.ref}`]: ["other"], "none:acme/project": [] };
-  const props = { held, board: buildPlaceBoard(arrival), lanes };
+  const arrivalHeld = [
+    { kind: "arrival", cardId: "arriving", key: buildArrivalKey("arriving") } as const,
+  ];
+  const placeProps = {
+    held: arrivalHeld,
+    board: buildPlaceBoard(arrival),
+    lanes: { [`place:${RETURNS.ref}`]: ["other"], "none:acme/project": [] },
+  };
 
-  it("waits while the pointer rests on the cell of its place's lane, for eight seconds at most", async () => {
+  it("waits up to 8s while pointer hovers target place cell, and releases immediately when hovering elsewhere", async () => {
     hoveredTestId = `cell:place:${RETURNS.ref}`;
-
-    await renderAndWait(props, 5_000);
+    const view = await renderAndWait(placeProps, 5_000);
     expect(release).not.toHaveBeenCalled();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(4_000);
     });
     expect(releasedKeys()).toContain(buildArrivalKey("arriving"));
-  });
+    view.unmount();
 
-  it("goes ahead at once when the pointer rests elsewhere", async () => {
+    release.mockReset();
     hoveredTestId = "cell:none:acme/project";
-
-    await renderAndWait(props, 0);
-
+    await renderAndWait(placeProps, 0);
     expect(releasedKeys()).toContain(buildArrivalKey("arriving"));
   });
-});
 
-describe("a window that hides while a change waits", () => {
-  const arrival = buildCard("arriving", { contextRefs: [RETURNS.ref] });
-  const held = [{ kind: "arrival", cardId: "arriving", key: buildArrivalKey("arriving") } as const];
-  const props = {
-    held,
-    board: buildPlaceBoard(arrival),
-    lanes: { [`place:${RETURNS.ref}`]: ["other"] },
-  };
-
-  it("releases nothing while it is hidden, and waits for a still hand again when it shows", async () => {
+  it("pauses release and timers while document is hidden and resumes when visible", async () => {
     hoveredTestId = `cell:place:${RETURNS.ref}`;
-    await renderAndWait(props, 1_000);
+    const view = await renderAndWait(placeProps, 1_000);
 
     setVisibility("hidden");
     hoveredTestId = null;
@@ -160,7 +137,6 @@ describe("a window that hides while a change waits", () => {
       await vi.advanceTimersByTimeAsync(20_000);
     });
     expect(release).not.toHaveBeenCalled();
-    // A hidden window does not poll for the hand either.
     expect(vi.getTimerCount()).toBe(0);
 
     setVisibility("visible");
@@ -168,54 +144,42 @@ describe("a window that hides while a change waits", () => {
       await vi.advanceTimersByTimeAsync(300);
     });
     expect(releasedKeys()).toEqual([buildArrivalKey("arriving")]);
-  });
+    view.unmount();
 
-  it("releases nothing that has no cause to show while it is hidden", async () => {
+    // Also holds changes arriving while already hidden.
+    release.mockReset();
     setVisibility("hidden");
-
-    await renderAndWait(props, 10_000);
+    await renderAndWait(placeProps, 10_000);
     expect(release).not.toHaveBeenCalled();
-
     setVisibility("visible");
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(releasedKeys()).toEqual([buildArrivalKey("arriving")]);
   });
-});
 
-describe("a run that fails on a Task drawn in two lanes", () => {
-  const failing = buildCard("failing", { contextRefs: [RETURNS.ref, PRICING.ref] });
-  const held = [{ kind: "failure", cardId: "failing", key: "failure:run-1" } as const];
-  const lanes = {
-    [`place:${PRICING.ref}`]: ["failing"],
-    [`place:${RETURNS.ref}`]: ["failing"],
-  };
-  const props = { held, board: buildPlaceBoard(failing), lanes };
+  it("waits while pointer hovers either copy of a card drawn in two lanes", async () => {
+    const failing = buildCard("failing", { contextRefs: [RETURNS.ref, PRICING.ref] });
+    const props = {
+      held: [{ kind: "failure", cardId: "failing", key: "failure:run-1" } as const],
+      board: buildPlaceBoard(failing),
+      lanes: { [`place:${PRICING.ref}`]: ["failing"], [`place:${RETURNS.ref}`]: ["failing"] },
+    };
 
-  it("waits while the pointer rests on the second copy of the card", async () => {
     hoveredTestId = `card:place:${RETURNS.ref}:failing`;
-
-    await renderAndWait(props, 5_000);
-
+    const first = await renderAndWait(props, 5_000);
     expect(release).not.toHaveBeenCalled();
-  });
+    first.unmount();
 
-  it("waits while the pointer rests on the first copy of the card", async () => {
     hoveredTestId = `card:place:${PRICING.ref}:failing`;
-
     await renderAndWait(props, 5_000);
-
     expect(release).not.toHaveBeenCalled();
   });
-});
 
-describe("a change that waits for something before it is released", () => {
-  const arrival = buildCard("arriving");
-  const held = [{ kind: "arrival", cardId: "arriving", key: buildArrivalKey("arriving") } as const];
-  const props = { held, board: buildBoard(arrival), lanes: { here: ["other"] } };
+  it("gates release on beforeRelease (true releases, false blocks, removed change aborts signal)", async () => {
+    const plain = buildCard("arriving");
+    const props = { held: arrivalHeld, board: buildBoard(plain), lanes: { here: ["other"] } };
 
-  it("gives beforeRelease the change and its card, and releases once it resolves true", async () => {
     let finish: (isReady: boolean) => void = () => undefined;
     beforeRelease.mockImplementation(
       () =>
@@ -224,60 +188,56 @@ describe("a change that waits for something before it is released", () => {
         }),
     );
 
-    await renderAndWait(props, 0);
+    const view = await renderAndWait(props, 0);
     expect(beforeRelease).toHaveBeenCalledOnce();
-    expect(beforeRelease.mock.calls[0]![0]).toBe(held[0]);
-    expect(beforeRelease.mock.calls[0]![1].card).toBe(arrival);
+    expect(beforeRelease.mock.calls[0]![0]).toBe(arrivalHeld[0]);
+    expect(beforeRelease.mock.calls[0]![1].card).toBe(plain);
     expect(release).not.toHaveBeenCalled();
-
     await act(async () => {
       finish(true);
       await vi.advanceTimersByTimeAsync(0);
     });
-    expect(release).toHaveBeenCalledExactlyOnceWith(held[0]);
-  });
+    expect(release).toHaveBeenCalledExactlyOnceWith(arrivalHeld[0]);
+    view.unmount();
 
-  it("never releases a change whose beforeRelease resolves false", async () => {
+    // Resolving false never releases.
+    release.mockReset();
     beforeRelease.mockResolvedValue(false);
-
-    await renderAndWait(props, 5_000);
-
+    const blocked = await renderAndWait(props, 5_000);
     expect(release).not.toHaveBeenCalled();
-  });
+    blocked.unmount();
 
-  it("aborts the signal beforeRelease got when the change is no longer held", async () => {
+    // Removing the held change aborts the signal passed to beforeRelease.
+    beforeRelease.mockReset();
     beforeRelease.mockImplementation(() => new Promise<boolean>(() => undefined));
-    const { rerender } = render(<Harness {...props} />);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
-    });
+    const { rerender } = await renderAndWait(props, 0);
     const { signal } = beforeRelease.mock.calls[0]![1];
     expect(signal.aborted).toBe(false);
-
     rerender(<Harness {...props} held={[]} />);
-
     expect(signal.aborted).toBe(true);
   });
 
-  it("starts the wait after its delay", async () => {
-    const delays = new Map([[buildArrivalKey("arriving"), 1_500]]);
+  it("respects startDelays and waits for an active drag to end before releasing", async () => {
+    const props = {
+      held: arrivalHeld,
+      board: buildBoard(buildCard("arriving")),
+      lanes: { here: ["other"] },
+    };
 
-    await renderAndWait({ ...props, startDelays: delays }, 1_499);
+    const delayed = await renderAndWait(
+      { ...props, startDelays: new Map([[buildArrivalKey("arriving"), 1_500]]) },
+      1_499,
+    );
     expect(beforeRelease).not.toHaveBeenCalled();
-
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1);
     });
     expect(releasedKeys()).toEqual([buildArrivalKey("arriving")]);
-  });
+    delayed.unmount();
 
-  it("waits for the drop of a drag, and releases after it", async () => {
-    const { rerender } = render(<Harness {...props} isCarrying />);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(5_000);
-    });
+    release.mockReset();
+    const { rerender } = await renderAndWait({ ...props, isCarrying: true }, 5_000);
     expect(release).not.toHaveBeenCalled();
-
     rerender(<Harness {...props} />);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(300);

@@ -77,15 +77,17 @@ const buildRequiresApprovalFromSource = (): ((mode: string, toolName: string) =>
 };
 
 describe("the requiresApproval copy inside the extension", () => {
-  const fromSource = buildRequiresApprovalFromSource();
+  it("gives the same result as the adapter for every mode and tool", () => {
+    const fromSource = buildRequiresApprovalFromSource();
 
-  for (const mode of MODES) {
-    for (const tool of TOOLS) {
-      it(`gives the same result as the adapter for ${tool} under ${mode}`, () => {
-        expect(fromSource(mode, tool)).toBe(requiresApproval(mode as AccessMode, tool));
-      });
+    for (const mode of MODES) {
+      for (const tool of TOOLS) {
+        expect(fromSource(mode, tool), `${mode} / ${tool}`).toBe(
+          requiresApproval(mode as AccessMode, tool),
+        );
+      }
     }
-  }
+  });
 });
 
 describe("where the extension reads the access mode from", () => {
@@ -97,7 +99,7 @@ describe("where the extension reads the access mode from", () => {
 describe("the MCP Gateway registration", () => {
   const GATEWAY_URL = "http://127.0.0.1:7421/mcp";
 
-  it("registers the gateway with the address the adapter set, the token as a reference pi expands itself, and deferred tools", () => {
+  it("registers the gateway with deferred tools and token ref when set, and nothing when unset", () => {
     const { mcpServers } = loadExtension({ [MCP_GATEWAY_URL_VARIABLE]: GATEWAY_URL });
 
     // The header holds the text `${HERCULE_TOKEN}`, not the token: pi reads
@@ -112,38 +114,28 @@ describe("the MCP Gateway registration", () => {
         },
       },
     ]);
-  });
-
-  it("registers nothing when the adapter set no address", () => {
     expect(loadExtension({}).mcpServers).toEqual([]);
   });
 
-  describe("when pi refuses the registration", () => {
+  it("keeps the approval hook and warns on session_start when pi refuses the registration", async () => {
     const env = { [MCP_GATEWAY_URL_VARIABLE]: GATEWAY_URL };
     const refusal = new Error('MCP server name "tools" is already registered');
+    const { handlers } = loadExtension(env, refusal);
 
-    it("keeps the approval hook, which pi would drop with the whole extension if the factory threw", () => {
-      const { handlers } = loadExtension(env, refusal);
+    expect(handlers.has("tool_call")).toBe(true);
 
-      expect(handlers.has("tool_call")).toBe(true);
-    });
+    const notices: Array<{ message: string; level: unknown }> = [];
+    const start = handlers.get("session_start");
+    expect(start, "the extension registered no session_start handler").toBeDefined();
+    await start!(
+      { type: "session_start", reason: "startup" },
+      { ui: { notify: (message: string, level: unknown) => notices.push({ message, level }) } },
+    );
 
-    it("warns the user once the session has started, with pi's own reason", async () => {
-      const { handlers } = loadExtension(env, refusal);
-      const notices: Array<{ message: string; level: unknown }> = [];
-
-      const start = handlers.get("session_start");
-      expect(start, "the extension registered no session_start handler").toBeDefined();
-      await start!(
-        { type: "session_start", reason: "startup" },
-        { ui: { notify: (message: string, level: unknown) => notices.push({ message, level }) } },
-      );
-
-      expect(notices).toHaveLength(1);
-      expect(notices[0]!.level).toBe("warning");
-      expect(notices[0]!.message).toContain("this thread has no MCP tools");
-      expect(notices[0]!.message).toContain(refusal.message);
-    });
+    expect(notices).toHaveLength(1);
+    expect(notices[0]!.level).toBe("warning");
+    expect(notices[0]!.message).toContain("this thread has no MCP tools");
+    expect(notices[0]!.message).toContain(refusal.message);
   });
 });
 
@@ -317,24 +309,18 @@ describe("the approval hook's dialog", () => {
     return JSON.parse(messages[0]!);
   };
 
-  it("carries the command of a shell call, as pi validated it", async () => {
+  it("carries validated command or path, omits write content, and drops non-string command/path", async () => {
     expect(await readDialogMessage("bash", { command: "rm -rf build", timeout: 5 })).toEqual({
       toolCallId: "call_1",
       toolName: "bash",
       command: "rm -rf build",
     });
-  });
-
-  it("carries the path of a file change, and leaves the content out", async () => {
     // A write's content can be megabytes, and the message is one RPC frame.
     expect(await readDialogMessage("write", { path: "42", content: "x".repeat(1000) })).toEqual({
       toolCallId: "call_1",
       toolName: "write",
       path: "42",
     });
-  });
-
-  it("leaves out a command or path that is not a string", async () => {
     expect(await readDialogMessage("mcp__jira__create", { path: 42, command: ["ls"] })).toEqual({
       toolCallId: "call_1",
       toolName: "mcp__jira__create",
@@ -416,34 +402,23 @@ describe("the mark files of tools that can write files", () => {
 describe("the compaction hook of a session with automatic compaction off", () => {
   const NO_COMPACTION_ENV = { [NO_AUTO_COMPACTION_VARIABLE]: "1" };
 
-  it.each(["threshold", "overflow"])(
-    "cancels a compaction pi starts by itself (%s)",
-    async (reason) => {
-      const hook = loadExtension(NO_COMPACTION_ENV).handlers.get("session_before_compact");
+  it("cancels automatic compactions, allows manual /compact, registers under full-access, and omits when unset", async () => {
+    const hook = loadExtension(NO_COMPACTION_ENV).handlers.get("session_before_compact");
+    expect(hook).toBeDefined();
 
-      expect(await hook?.({ type: "session_before_compact", reason }, {})).toEqual({
+    for (const reason of ["threshold", "overflow"]) {
+      expect(await hook!({ type: "session_before_compact", reason }, {}), reason).toEqual({
         cancel: true,
       });
-    },
-  );
-
-  it("lets a compaction the user asked for with /compact run", async () => {
-    const hook = loadExtension(NO_COMPACTION_ENV).handlers.get("session_before_compact");
-
-    expect(hook).toBeDefined();
+    }
     expect(await hook!({ type: "session_before_compact", reason: "manual" }, {})).toBeUndefined();
-  });
 
-  it("is registered under full access too", () => {
-    const { handlers } = loadExtension({
-      ...NO_COMPACTION_ENV,
-      [ACCESS_MODE_VARIABLE]: "full-access",
-    });
-
-    expect(handlers.has("session_before_compact")).toBe(true);
-  });
-
-  it("is not registered for a session that keeps pi's own compaction", () => {
+    expect(
+      loadExtension({
+        ...NO_COMPACTION_ENV,
+        [ACCESS_MODE_VARIABLE]: "full-access",
+      }).handlers.has("session_before_compact"),
+    ).toBe(true);
     expect(loadExtension({}).handlers.has("session_before_compact")).toBe(false);
   });
 });
@@ -451,28 +426,13 @@ describe("the compaction hook of a session with automatic compaction off", () =>
 describe("the submit_result tool of a session with an output schema", () => {
   const SCHEMA_ENV = { [OUTPUT_SCHEMA_VARIABLE]: JSON.stringify(OUTPUT_SCHEMA) };
 
-  it("is registered with the schema the adapter passed to the session", () => {
+  it("registers with the schema and terminates on execute, and is omitted without a schema", async () => {
     const tools = listRegisteredTools(SCHEMA_ENV);
-
     expect(tools.map((tool) => tool.name)).toEqual([SUBMIT_RESULT_TOOL]);
-    // The schema passes through unchanged. If the extension rewrote it, the
-    // runner would validate the answer against a different document.
     expect(tools[0]!.parameters).toMatchObject(OUTPUT_SCHEMA);
-  });
-
-  it("ends the agent's run when it is called", async () => {
-    const tools = listRegisteredTools(SCHEMA_ENV);
-
-    // Without this, the agent keeps working after it answers, and the turn's
-    // result has to wait until the agent stops on its own.
     expect(await tools[0]!.execute({ verdict: "accept", confidence: 0.9 }, {})).toMatchObject({
       terminate: true,
     });
-  });
-
-  it("is not registered for a session without a schema", () => {
-    // A Thread answers in prose. A `submit_result` tool on every session
-    // would be a tool the model can call with nothing to validate the call.
     expect(listRegisteredTools({})).toEqual([]);
   });
 });
@@ -480,37 +440,27 @@ describe("the submit_result tool of a session with an output schema", () => {
 describe("the subagent tool", () => {
   const SUBAGENTS_ENV = { [SUBAGENTS_VARIABLE]: "1" };
 
-  it("is registered for an agent that may start subagents, asking for a task and a prompt", () => {
+  it("registers when enabled (including full-access and alongside submit_result) and omits when disabled", () => {
     const tools = listRegisteredTools(SUBAGENTS_ENV);
-
     expect(tools.map((tool) => tool.name)).toEqual([SUBAGENT_TOOL]);
-    // The runner reads both fields from the call, so both must be required.
     expect(tools[0]!.parameters).toMatchObject({
       required: ["description", "prompt"],
       properties: { description: { type: "string" }, prompt: { type: "string" } },
     });
-  });
 
-  it("is registered under full access too", () => {
-    // A full-access agent registers no approval hook, but it delegates the
-    // same way as any other agent.
-    const tools = listRegisteredTools({ ...SUBAGENTS_ENV, [ACCESS_MODE_VARIABLE]: "full-access" });
+    expect(
+      listRegisteredTools({ ...SUBAGENTS_ENV, [ACCESS_MODE_VARIABLE]: "full-access" }).map(
+        (tool) => tool.name,
+      ),
+    ).toEqual([SUBAGENT_TOOL]);
 
-    expect(tools.map((tool) => tool.name)).toEqual([SUBAGENT_TOOL]);
-  });
+    expect(
+      listRegisteredTools({
+        ...SUBAGENTS_ENV,
+        [OUTPUT_SCHEMA_VARIABLE]: JSON.stringify(OUTPUT_SCHEMA),
+      }).map((tool) => tool.name),
+    ).toEqual([SUBMIT_RESULT_TOOL, SUBAGENT_TOOL]);
 
-  it("is registered beside submit_result for an agent with an output schema", () => {
-    const tools = listRegisteredTools({
-      ...SUBAGENTS_ENV,
-      [OUTPUT_SCHEMA_VARIABLE]: JSON.stringify(OUTPUT_SCHEMA),
-    });
-
-    expect(tools.map((tool) => tool.name)).toEqual([SUBMIT_RESULT_TOOL, SUBAGENT_TOOL]);
-  });
-
-  it("is not registered at the deepest level, where the variable is left out", () => {
-    // An agent there is not offered the tool, and the runner refuses a
-    // subagent request from that level anyway.
     expect(listRegisteredTools({})).toEqual([]);
     expect(listRegisteredTools({ [SUBAGENTS_VARIABLE]: "0" })).toEqual([]);
   });
@@ -556,46 +506,32 @@ describe("the subagent tool", () => {
     }
   };
 
-  it("asks the runner for a subagent through the dialog, with the call's request as JSON", async () => {
+  it("sends the subagent request through the dialog with abort signal and returns the final message", async () => {
     const reply: SubagentReply = { text: "There are 12." };
-    const { dialogs, signal } = await callSubagentTool(JSON.stringify(reply));
+    const { outcome, dialogs, signal } = await callSubagentTool(JSON.stringify(reply));
 
     expect(dialogs).toHaveLength(1);
-    // The runner recognises the dialog by its title, and reads the request
-    // from its placeholder.
     expect(dialogs[0]!.title).toBe(SUBAGENT_DIALOG);
     expect(JSON.parse(dialogs[0]!.placeholder)).toEqual({
       toolCallId: CALL_ID,
       description: "Count the tests",
       prompt: "Count the test files in src.",
     });
-    // Without the signal, an aborted turn leaves the call waiting forever.
     expect(dialogs[0]!.options).toEqual({ signal });
-  });
-
-  it("returns the subagent's final message as the call's result", async () => {
-    const reply: SubagentReply = { text: "There are 12." };
-    const { outcome } = await callSubagentTool(JSON.stringify(reply));
-
     expect(outcome).toEqual({
       result: { content: [{ type: "text", text: "There are 12." }], details: {} },
     });
   });
 
-  it("fails the call with the runner's error, so the agent sees what went wrong", async () => {
+  it("fails the call on runner error or cancelled/empty dialog reply", async () => {
     const reply: SubagentReply = { error: "The subagent's pi process exited." };
-    const { outcome } = await callSubagentTool(JSON.stringify(reply));
-
-    expect("error" in outcome && outcome.error).toBeInstanceOf(Error);
-    expect("error" in outcome && (outcome.error as Error).message).toBe(
+    const errored = await callSubagentTool(JSON.stringify(reply));
+    expect("error" in errored.outcome && errored.outcome.error).toBeInstanceOf(Error);
+    expect("error" in errored.outcome && (errored.outcome.error as Error).message).toBe(
       "The subagent's pi process exited.",
     );
-  });
 
-  it("fails the call when the dialog gets no answer", async () => {
-    // pi gives no answer when the turn was aborted or the dialog cancelled.
-    const { outcome } = await callSubagentTool(undefined);
-
-    expect("error" in outcome && outcome.error).toBeInstanceOf(Error);
+    const cancelled = await callSubagentTool(undefined);
+    expect("error" in cancelled.outcome && cancelled.outcome.error).toBeInstanceOf(Error);
   });
 });

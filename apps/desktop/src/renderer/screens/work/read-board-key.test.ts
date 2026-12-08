@@ -12,52 +12,57 @@ const press = (key: string, held: Partial<DeskKeyPress> = {}): DeskKeyPress => (
 });
 
 describe("readBoardKey", () => {
-  it.each([
-    [press("ArrowUp"), { kind: "walk", walk: "up" }],
-    [press("ArrowLeft"), { kind: "walk", walk: "left" }],
-    [press("h"), { kind: "walk", walk: "left" }],
-    [press("j"), { kind: "walk", walk: "down" }],
-    [press("k"), { kind: "walk", walk: "up" }],
-    [press("l"), { kind: "walk", walk: "right" }],
-    [press("["), { kind: "walk", walk: "previousLane" }],
-    [press("]"), { kind: "walk", walk: "nextLane" }],
-    [press("Enter"), { kind: "open-card" }],
-    [press(" "), { kind: "open-card" }],
-    [press("ArrowLeft", { shiftKey: true }), { kind: "shift-stage", direction: -1 }],
-    [press("ArrowRight", { shiftKey: true }), { kind: "shift-stage", direction: 1 }],
-    [press("1"), { kind: "pick-stage", stage: "exploring" }],
-    [press("5"), { kind: "pick-stage", stage: "landed" }],
-    [press("a"), { kind: "add" }],
-    [press("d"), { kind: "end", stage: "done" }],
-    [press("Backspace"), { kind: "end", stage: "dropped" }],
-    [press("Delete"), { kind: "end", stage: "dropped" }],
-    [press("t"), { kind: "start-thread" }],
-    [press("m"), { kind: "merge" }],
-    [press("x"), { kind: "select" }],
-    [press("X", { shiftKey: true }), null],
-    [press("f"), { kind: "fold-lane" }],
-    [press("F", { shiftKey: true }), { kind: "fold-all-lanes" }],
-    [press("/"), { kind: "find" }],
-    [press("?", { shiftKey: true }), { kind: "toggle-keys-sheet" }],
-    [press("Escape"), { kind: "step-back" }],
-  ])("reads %j as %j", (pressed, command) => {
-    expect(readBoardKey(pressed, true)).toEqual(command);
+  it("maps navigation, stage, action, fold, and sheet keys", () => {
+    const cases: ReadonlyArray<readonly [DeskKeyPress, ReturnType<typeof readBoardKey>]> = [
+      [press("ArrowUp"), { kind: "walk", walk: "up" }],
+      [press("ArrowLeft"), { kind: "walk", walk: "left" }],
+      [press("h"), { kind: "walk", walk: "left" }],
+      [press("j"), { kind: "walk", walk: "down" }],
+      [press("k"), { kind: "walk", walk: "up" }],
+      [press("l"), { kind: "walk", walk: "right" }],
+      [press("["), { kind: "walk", walk: "previousLane" }],
+      [press("]"), { kind: "walk", walk: "nextLane" }],
+      [press("Enter"), { kind: "open-card" }],
+      [press(" "), { kind: "open-card" }],
+      [press("ArrowLeft", { shiftKey: true }), { kind: "shift-stage", direction: -1 }],
+      [press("ArrowRight", { shiftKey: true }), { kind: "shift-stage", direction: 1 }],
+      [press("1"), { kind: "pick-stage", stage: "exploring" }],
+      [press("5"), { kind: "pick-stage", stage: "landed" }],
+      [press("a"), { kind: "add" }],
+      [press("d"), { kind: "end", stage: "done" }],
+      [press("Backspace"), { kind: "end", stage: "dropped" }],
+      [press("Delete"), { kind: "end", stage: "dropped" }],
+      [press("t"), { kind: "start-thread" }],
+      [press("m"), { kind: "merge" }],
+      [press("x"), { kind: "select" }],
+      [press("X", { shiftKey: true }), null],
+      [press("f"), { kind: "fold-lane" }],
+      [press("F", { shiftKey: true }), { kind: "fold-all-lanes" }],
+      [press("/"), { kind: "find" }],
+      [press("?", { shiftKey: true }), { kind: "toggle-keys-sheet" }],
+      [press("Escape"), { kind: "step-back" }],
+    ];
+    for (const [pressed, command] of cases) {
+      expect(readBoardKey(pressed, true)).toEqual(command);
+    }
   });
 
-  it.each(["6", "0", "w", "Tab"])(
-    "does not use %s, which later slices own or nobody does",
-    (key) => {
-      expect(readBoardKey(press(key), true)).toBeNull();
-    },
-  );
-
-  it("does not use Shift with the up and down arrows, or with a letter that is not F", () => {
-    expect(readBoardKey(press("ArrowUp", { shiftKey: true }), true)).toBeNull();
-    expect(readBoardKey(press("H", { shiftKey: true }), true)).toBeNull();
-    expect(readBoardKey(press("A", { shiftKey: true }), true)).toBeNull();
+  it("ignores unmapped keys and disallowed Shift combinations", () => {
+    for (const pressed of [
+      press("6"),
+      press("0"),
+      press("w"),
+      press("Tab"),
+      press("ArrowUp", { shiftKey: true }),
+      press("H", { shiftKey: true }),
+      press("A", { shiftKey: true }),
+      press("Backspace", { shiftKey: true }),
+    ]) {
+      expect(readBoardKey(pressed, true)).toBeNull();
+    }
   });
 
-  it("turns off the keys that type a character with the single-keys switch, and no other", () => {
+  it("turns off character-typing keys with the single-keys switch, and keeps navigation keys", () => {
     const typed = [
       "h",
       "j",
@@ -91,11 +96,7 @@ describe("readBoardKey", () => {
     expect(readBoardKey(press("Escape"), false)).toEqual({ kind: "step-back" });
   });
 
-  it("does not drop a card for Shift and Backspace", () => {
-    expect(readBoardKey(press("Backspace", { shiftKey: true }), true)).toBeNull();
-  });
-
-  it("keeps a key with ⌘, Ctrl or Alt held for the app, Undo's included", () => {
+  it("keeps keys with Meta, Ctrl, or Alt held for the app", () => {
     for (const held of [{ metaKey: true }, { ctrlKey: true }, { altKey: true }]) {
       expect(readBoardKey(press("a", held), true)).toBeNull();
       expect(readBoardKey(press("ArrowRight", held), true)).toBeNull();

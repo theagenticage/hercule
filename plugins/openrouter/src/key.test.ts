@@ -127,14 +127,17 @@ describe("parseKeyBody", () => {
     );
   });
 
-  it.each([
-    ["no body", null],
-    ["no data", {}],
-    ["an error answer", { error: { message: "User not found.", code: 401 } }],
-    ["no usage", { data: { limit: 100, limit_remaining: 74.5 } }],
-    ["a limit that is not a number", withData({ limit: "100" })],
-    ["an expiry that is not a date", withData({ expires_at: "never" })],
-  ])("throws on %s", (_name, body) => {
-    expect(() => parseKeyBody(body, TAKEN_AT)).toThrow();
+  it("throws on missing, error, or malformed key responses", () => {
+    const cases: ReadonlyArray<readonly [string, unknown]> = [
+      ["no body", null],
+      ["no data", {}],
+      ["an error answer", { error: { message: "User not found.", code: 401 } }],
+      ["no usage", { data: { limit: 100, limit_remaining: 74.5 } }],
+      ["a limit that is not a number", withData({ limit: "100" })],
+      ["an expiry that is not a date", withData({ expires_at: "never" })],
+    ];
+    for (const [label, body] of cases) {
+      expect(() => parseKeyBody(body, TAKEN_AT), label).toThrow();
+    }
   });
 });

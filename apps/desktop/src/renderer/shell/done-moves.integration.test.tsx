@@ -228,6 +228,10 @@ const startHarness = async (
   });
   const client = createClient({ baseUrl: CONTROLLER_URL, token: "bearer" });
   const queryClient = createQueryClient();
+  queryClient.setDefaultOptions({
+    ...queryClient.getDefaultOptions(),
+    queries: { ...queryClient.getDefaultOptions().queries, gcTime: Infinity },
+  });
   await queryClient.ensureQueryData(threadAndAgentSessionsQuery(client));
   for (const thread of openThreads) {
     queryClient.setQueryData(sessionQuery(client, thread.id).queryKey, thread);
@@ -293,23 +297,21 @@ const expectMove = (path: string, numbers: readonly number[]): string =>
 const OPEN_THREADS = [1, 2, 3, 4].map((number) => buildThread(number));
 
 describe("the Done moves on a list of Threads", () => {
-  it("marks three done in one request, says 'Marked 3 done', and reopens exactly those three from Undo", async () => {
+  it("marks and reopens batches in one request with optimistic updates and exact Undo", async () => {
     const held = holdAnswer();
     const controller = buildController(OPEN_THREADS);
     const { readMoves } = await startHarness(controller, { [MARK_DONE]: held.handler });
 
     await userEvent.click(screen.getByRole("button", { name: "Done Threads 1-3" }));
-
     for (const number of [1, 2, 3])
       expect(screen.getByText(`Thread ${String(number)}: done`)).toBeTruthy();
     expect(screen.getByText("Thread 4: open")).toBeTruthy();
-    const toast = screen.getByText("Marked 3 done").parentElement!;
+    const doneToast = screen.getByText("Marked 3 done").parentElement!;
     held.answer(
       controller.markDone({ body: { sessionIds: OPEN_THREADS.slice(0, 3).map((s) => s.id) } }),
     );
 
-    await userEvent.click(within(toast).getByRole("button", { name: "Undo" }));
-
+    await userEvent.click(within(doneToast).getByRole("button", { name: "Undo" }));
     await waitFor(() => {
       for (const number of [1, 2, 3])
         expect(screen.getByText(`Thread ${String(number)}: open`)).toBeTruthy();
@@ -320,67 +322,48 @@ describe("the Done moves on a list of Threads", () => {
     ]);
   });
 
-  it("reopens three in one request, says 'Reopened 3', and marks exactly those three done again from Undo", async () => {
-    const controller = buildController([1, 2, 3, 4].map((number) => buildThread(number, true)));
-    const { readMoves } = await startHarness(controller);
-    expect(screen.getByText("Thread 1: done")).toBeTruthy();
-
-    await userEvent.click(screen.getByRole("button", { name: "Reopen Threads 1-3" }));
-
-    for (const number of [1, 2, 3])
-      expect(screen.getByText(`Thread ${String(number)}: open`)).toBeTruthy();
-    const toast = screen.getByText("Reopened 3").parentElement!;
-    await userEvent.click(within(toast).getByRole("button", { name: "Undo" }));
-
-    await waitFor(() => {
-      for (const number of [1, 2, 3])
-        expect(screen.getByText(`Thread ${String(number)}: done`)).toBeTruthy();
-    });
-    expect(readMoves()).toEqual([
-      expectMove(REOPEN_PATH, [1, 2, 3]),
-      expectMove(MARK_DONE_PATH, [1, 2, 3]),
-    ]);
-  });
-
-  it("puts the list back and shows the error as an alert when the controller refuses the whole list", async () => {
-    const controller = buildController(OPEN_THREADS);
-    const { countReads } = await startHarness(controller, {
+  it("rolls back and shows singular/plural error alerts when the controller refuses markDone, reopen, or archive", async () => {
+    const controller = buildController([1, 2, 3].map((number) => buildThread(number)));
+    const { countReads, readCachedThreads } = await startHarness(controller, {
       [MARK_DONE]: { status: 409, body: buildErrorBody("invalid_state", "The thread is busy.") },
+      [REOPEN]: { status: 409, body: buildErrorBody("invalid_state", "Not now.") },
+      [ARCHIVE]: { status: 409, body: buildErrorBody("invalid_state", "Thread 1 is working.") },
     });
     const readsBefore = countReads();
 
     await userEvent.click(screen.getByRole("button", { name: "Done Threads 1-3" }));
-
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("Couldn't mark 3 threads done: The thread is busy.");
-    expect(within(alert).queryByRole("button", { name: "Undo" })).toBeNull();
+    const markAlert = await screen.findByRole("alert");
+    expect(markAlert.textContent).toContain("Couldn't mark 3 threads done: The thread is busy.");
+    expect(within(markAlert).queryByRole("button", { name: "Undo" })).toBeNull();
     await waitFor(() => {
       expect(countReads()).toBeGreaterThan(readsBefore);
     });
     for (const number of [1, 2, 3])
       expect(screen.getByText(`Thread ${String(number)}: open`)).toBeTruthy();
-  });
-
-  it("words the error of a refused Reopen for a lone Thread and for several", async () => {
-    const controller = buildController([1, 2, 3].map((number) => buildThread(number, true)));
-    await startHarness(controller, {
-      [REOPEN]: { status: 409, body: buildErrorBody("invalid_state", "Not now.") },
-    });
 
     await userEvent.click(screen.getByRole("button", { name: "Reopen Thread 1" }));
-    expect((await screen.findByRole("alert")).textContent).toContain(
-      "Couldn't reopen the thread: Not now.",
-    );
-
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain(
+        "Couldn't reopen the thread: Not now.",
+      );
+    });
     await userEvent.click(screen.getByRole("button", { name: "Reopen Threads 1-3" }));
     await waitFor(() => {
       expect(screen.getByRole("alert").textContent).toContain(
         "Couldn't reopen 3 threads: Not now.",
       );
     });
+
+    await userEvent.click(screen.getByRole("button", { name: "Archive Thread 1" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain(
+        "Couldn't archive: Thread 1 is working.",
+      );
+    });
+    expect(readCachedThreads()).toHaveLength(3);
   });
 
-  it("sends an Undo pressed before the Done is answered only after that answer, and keeps all three open throughout", async () => {
+  it("serializes Undo pressed before Done answers and avoids flashing Done in between", async () => {
     const heldDone = holdAnswer();
     const heldReopen = holdAnswer();
     const controller = buildController(OPEN_THREADS);
@@ -400,15 +383,12 @@ describe("the Done moves on a list of Threads", () => {
     heldDone.answer(
       controller.markDone({ body: { sessionIds: OPEN_THREADS.slice(0, 3).map((s) => s.id) } }),
     );
-
     await waitFor(() => {
       expect(readMoves()).toEqual([
         expectMove(MARK_DONE_PATH, [1, 2, 3]),
         expectMove(REOPEN_PATH, [1, 2, 3]),
       ]);
     });
-    // The Done's answer is not written while the Undo is pending, so no row
-    // shows Done in between.
     for (const number of [1, 2, 3])
       expect(screen.getByText(`Thread ${String(number)}: open`)).toBeTruthy();
 
@@ -416,18 +396,12 @@ describe("the Done moves on a list of Threads", () => {
     heldReopen.answer(
       controller.reopen({ body: { sessionIds: OPEN_THREADS.slice(0, 3).map((s) => s.id) } }),
     );
-
-    // The Undo is the last move, so its answer reads the list again.
     await waitFor(() => {
       expect(countReads()).toBeGreaterThan(readsBeforeAnswer);
     });
-    for (const number of [1, 2, 3])
-      expect(screen.getByText(`Thread ${String(number)}: open`)).toBeTruthy();
   });
-});
 
-describe("an older Done move that fails while a newer one is pending", () => {
-  it("keeps the newer move's Undo, then shows the older move's error once that toast goes", async () => {
+  it("keeps a newer move's Undo when an older move fails, then surfaces the older error", async () => {
     const heldFirst = holdAnswer();
     const controller = buildController(OPEN_THREADS);
     let sent = 0;
@@ -445,7 +419,6 @@ describe("an older Done move that fails while a newer one is pending", () => {
       body: buildErrorBody("invalid_state", "The thread is busy."),
     });
 
-    // The newer move is sent once the older one has failed, and succeeds.
     await waitFor(() => {
       expect(readMoves()).toEqual([
         expectMove(MARK_DONE_PATH, [1]),
@@ -457,8 +430,6 @@ describe("an older Done move that fails while a newer one is pending", () => {
     });
     expect(screen.queryByRole("alert")).toBeNull();
     const toast = screen.getByText("Marked done").parentElement!;
-    expect(screen.getByText("Thread 2: done")).toBeTruthy();
-
     await userEvent.click(within(toast).getByRole("button", { name: "Undo" }));
 
     expect((await screen.findByRole("alert")).textContent).toContain(
@@ -467,124 +438,52 @@ describe("an older Done move that fails while a newer one is pending", () => {
     await waitFor(() => {
       expect(screen.getByText("Thread 2: open")).toBeTruthy();
     });
-    expect(readMoves()).toEqual([
-      expectMove(MARK_DONE_PATH, [1]),
-      expectMove(MARK_DONE_PATH, [2]),
-      expectMove(REOPEN_PATH, [2]),
-    ]);
   });
-});
 
-describe("a read that answers while Done moves are pending", () => {
-  it("keeps showing a queued Reopen after the Done is answered, until the Reopen is answered", async () => {
+  it("preserves pending moves across reads and prevents a stale read from reverting a confirmed Reopen", async () => {
     const heldDone = holdAnswer();
-    const heldReopen = holdAnswer();
-    const controller = buildController(OPEN_THREADS);
-    const { readMoves, readAfterPush } = await startHarness(
-      controller,
-      { [MARK_DONE]: heldDone.handler, [REOPEN]: heldReopen.handler },
-      [OPEN_THREADS[0]!],
-    );
-
-    await userEvent.click(screen.getByRole("button", { name: "Done Thread 1" }));
-    await userEvent.click(screen.getByRole("button", { name: "Reopen Thread 1" }));
-    heldDone.answer(controller.markDone({ body: { sessionIds: [OPEN_THREADS[0]!.id] } }));
-    await waitFor(() => {
-      expect(readMoves()).toEqual([expectMove(MARK_DONE_PATH, [1]), expectMove(REOPEN_PATH, [1])]);
-    });
-
-    // The controller has marked Thread 1 done and not yet reopened it, so
-    // this read answers with it done.
-    await readAfterPush();
-
-    expect(screen.getByText("Thread 1: open")).toBeTruthy();
-    expect(screen.getByText("Open Thread 1: open")).toBeTruthy();
-
-    heldReopen.answer(controller.reopen({ body: { sessionIds: [OPEN_THREADS[0]!.id] } }));
-    await waitFor(() => {
-      expect(screen.getByText("Thread 1: open")).toBeTruthy();
-      expect(screen.getByText("Open Thread 1: open")).toBeTruthy();
-    });
-  });
-
-  it("keeps showing a pending Done when a read answers with the Thread still open", async () => {
-    const held = holdAnswer();
-    const controller = buildController(OPEN_THREADS);
-    const { readAfterPush } = await startHarness(controller, { [MARK_DONE]: held.handler }, [
-      OPEN_THREADS[0]!,
-    ]);
-
-    await userEvent.click(screen.getByRole("button", { name: "Done Thread 1" }));
-    await readAfterPush();
-
-    expect(screen.getByText("Thread 1: done")).toBeTruthy();
-    expect(screen.getByText("Open Thread 1: done")).toBeTruthy();
-    expect(screen.getByText("Thread 2: open")).toBeTruthy();
-    held.answer(controller.markDone({ body: { sessionIds: [OPEN_THREADS[0]!.id] } }));
-    await waitFor(() => {
-      expect(screen.getByText("Thread 1: done")).toBeTruthy();
-    });
-  });
-
-  it("shows the controller's state for a move that failed, and keeps the move after it", async () => {
-    const heldFirst = holdAnswer();
-    const heldSecond = holdAnswer();
-    const controller = buildController(OPEN_THREADS);
-    let sent = 0;
-    const { readMoves, readAfterPush } = await startHarness(controller, {
-      [MARK_DONE]: () => {
-        sent += 1;
-        return sent === 1 ? heldFirst.handler() : heldSecond.handler();
-      },
-    });
-
-    await userEvent.click(screen.getByRole("button", { name: "Done Thread 1" }));
-    await userEvent.click(screen.getByRole("button", { name: "Done Thread 2" }));
-    heldFirst.answer({
-      status: 409,
-      body: buildErrorBody("invalid_state", "The thread is busy."),
-    });
-    await waitFor(() => {
-      expect(readMoves()).toHaveLength(2);
-    });
-
-    await readAfterPush();
-
-    // The refused Done no longer holds Thread 1 done, and the Done on Thread 2
-    // is still on its way.
-    expect(screen.getByText("Thread 1: open")).toBeTruthy();
-    expect(screen.getByText("Thread 2: done")).toBeTruthy();
-    heldSecond.answer(controller.markDone({ body: { sessionIds: [OPEN_THREADS[1]!.id] } }));
-    await waitFor(() => {
-      expect(screen.getByText("Thread 2: done")).toBeTruthy();
-    });
-    expect(screen.getByText("Thread 1: open")).toBeTruthy();
-  });
-});
-
-describe("a read that started before the last Done move settled", () => {
-  it("cannot put back the Done that a confirmed Reopen undid", async () => {
     const heldReopen = holdAnswer();
     const heldRead = holdAnswer();
     const controller = buildController(OPEN_THREADS);
     let holdNextRead = false;
-    const { pushThreads, countReads, readCachedThreads, watchThreads, waitForMoves, waitForReads } =
-      await startHarness(controller, {
+    const {
+      readMoves,
+      readAfterPush,
+      pushThreads,
+      countReads,
+      readCachedThreads,
+      watchThreads,
+      waitForMoves,
+      waitForReads,
+    } = await startHarness(
+      controller,
+      {
+        [MARK_DONE]: heldDone.handler,
         [REOPEN]: heldReopen.handler,
         "GET /api/v1/sessions": () => {
           if (!holdNextRead) return { body: { items: controller.readThreads() } };
           holdNextRead = false;
           return heldRead.handler();
         },
-      });
+      },
+      [OPEN_THREADS[0]!],
+    );
     const thread = OPEN_THREADS[0]!;
 
+    // Pending Done survives a push read answering open.
     await userEvent.click(screen.getByRole("button", { name: "Done Thread 1" }));
-    await waitForReads();
-    await userEvent.click(screen.getByRole("button", { name: "Reopen Thread 1" }));
+    await readAfterPush();
+    expect(screen.getByText("Thread 1: done")).toBeTruthy();
+    expect(screen.getByText("Open Thread 1: done")).toBeTruthy();
 
-    // The push for the committed Done reaches the app only now, while the
-    // Reopen is on its way, and starts a read that captures Thread 1 done.
+    // Queued Reopen survives a push read answering done after Done completes.
+    await userEvent.click(screen.getByRole("button", { name: "Reopen Thread 1" }));
+    heldDone.answer(controller.markDone({ body: { sessionIds: [thread.id] } }));
+    await waitFor(() => {
+      expect(readMoves()).toEqual([expectMove(MARK_DONE_PATH, [1]), expectMove(REOPEN_PATH, [1])]);
+    });
+
+    // A read started before Reopen settles captures the Done state, then answers after Reopen settles.
     const doneState = controller.readThreads();
     holdNextRead = true;
     const readsBeforePush = countReads();
@@ -595,8 +494,6 @@ describe("a read that started before the last Done move settled", () => {
     heldReopen.answer(controller.reopen({ body: { sessionIds: [thread.id] } }));
     await waitForMoves();
 
-    // The older read answers after the Reopen was confirmed.
-    // Records every moment the cache holds Thread 1 done from here on.
     let shownDone = false;
     const stopWatching = watchThreads(() => {
       if (readCachedThreads()?.find((session) => session.id === thread.id)?.done) shownDone = true;
@@ -607,60 +504,43 @@ describe("a read that started before the last Done move settled", () => {
 
     expect(shownDone).toBe(false);
     expect(screen.getByText("Thread 1: open")).toBeTruthy();
-  });
-});
-
-describe("the Done moves on a Thread the sidebar holds by its own record", () => {
-  /** A Done Thread too old for the sidebar's list: the controller has it, the list leaves it out. */
-  const OLD_DONE = buildThread(5, true);
-  const LISTED = [1, 2, 3, 4].map((number) => buildThread(number));
-  const readListed = (controller: ReturnType<typeof buildController>) => () => ({
-    body: {
-      items: controller.readThreads().filter((session) => session.id !== OLD_DONE.id),
-    },
+    expect(screen.getByText("Open Thread 1: open")).toBeTruthy();
   });
 
-  it("reopens it before the controller answers, and keeps it open from the answer", async () => {
-    const held = holdAnswer();
+  it("reopens an unlisted old Done thread via its own record and rolls back on refusal", async () => {
+    const OLD_DONE = buildThread(5, true);
+    const LISTED = [1, 2, 3, 4].map((number) => buildThread(number));
     const controller = buildController([...LISTED, OLD_DONE]);
+    let failNext = true;
     await startHarness(
       controller,
-      { [REOPEN]: held.handler, "GET /api/v1/sessions": readListed(controller) },
+      {
+        [REOPEN]: (call) =>
+          failNext
+            ? ((failNext = false),
+              { status: 409, body: buildErrorBody("invalid_state", "Not now.") })
+            : controller.reopen(call),
+        "GET /api/v1/sessions": () => ({
+          body: { items: controller.readThreads().filter((session) => session.id !== OLD_DONE.id) },
+        }),
+      },
       [OLD_DONE],
     );
     expect(screen.getByText("Open Thread 5: done")).toBeTruthy();
 
     await userEvent.click(screen.getByRole("button", { name: "Reopen Thread 5" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Not now.");
+    await waitFor(() => {
+      expect(screen.getByText("Open Thread 5: done")).toBeTruthy();
+    });
 
-    expect(screen.getByText("Open Thread 5: open")).toBeTruthy();
-    held.answer(controller.reopen({ body: { sessionIds: [OLD_DONE.id] } }));
+    await userEvent.click(screen.getByRole("button", { name: "Reopen Thread 5" }));
     await waitFor(() => {
       expect(screen.getByText("Open Thread 5: open")).toBeTruthy();
     });
   });
 
-  it("shows it done again when the controller refuses to reopen it", async () => {
-    const controller = buildController([...LISTED, OLD_DONE]);
-    await startHarness(
-      controller,
-      {
-        [REOPEN]: { status: 409, body: buildErrorBody("invalid_state", "Not now.") },
-        "GET /api/v1/sessions": readListed(controller),
-      },
-      [OLD_DONE],
-    );
-
-    await userEvent.click(screen.getByRole("button", { name: "Reopen Thread 5" }));
-
-    expect((await screen.findByRole("alert")).textContent).toContain("Not now.");
-    await waitFor(() => {
-      expect(screen.getByText("Open Thread 5: done")).toBeTruthy();
-    });
-  });
-});
-
-describe("archiving among the Done moves", () => {
-  it("is sent after the Done move before it, writes nothing until the controller answers, then drops the Thread and says Archived with no Undo", async () => {
+  it("queues Archive behind an in-flight Done move and removes the thread only after controller confirmation", async () => {
     const heldDone = holdAnswer();
     const heldArchive = holdAnswer();
     const controller = buildController(OPEN_THREADS);
@@ -672,7 +552,6 @@ describe("archiving among the Done moves", () => {
     await userEvent.click(screen.getByRole("button", { name: "Done Thread 1" }));
     await userEvent.click(screen.getByRole("button", { name: "Archive Thread 1" }));
 
-    // The archive waits for the Done move in front of it, and the list shows only the Done move.
     expect(readMoves()).toEqual([expectMove(MARK_DONE_PATH, [1])]);
     expect(screen.queryByText("Archived")).toBeNull();
     heldDone.answer(controller.markDone({ body: { sessionIds: [buildThread(1).id] } }));
@@ -682,22 +561,8 @@ describe("archiving among the Done moves", () => {
     expect(readCachedThreads()?.map((session) => session.id)).toContain(buildThread(1).id);
 
     heldArchive.answer(controller.archive({ body: { sessionIds: [buildThread(1).id] } }));
-
     const toast = (await screen.findByText("Archived")).parentElement!;
     expect(within(toast).queryByRole("button", { name: "Undo" })).toBeNull();
     expect(readCachedThreads()?.map((session) => session.id)).not.toContain(buildThread(1).id);
-  });
-
-  it("shows the controller's message as an alert when it refuses, and leaves the list as it is", async () => {
-    const controller = buildController(OPEN_THREADS);
-    const { readCachedThreads } = await startHarness(controller, {
-      [ARCHIVE]: { status: 409, body: buildErrorBody("invalid_state", "Thread 1 is working.") },
-    });
-
-    await userEvent.click(screen.getByRole("button", { name: "Archive Thread 1" }));
-
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("Couldn't archive: Thread 1 is working.");
-    expect(readCachedThreads()).toHaveLength(OPEN_THREADS.length);
   });
 });

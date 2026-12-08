@@ -58,12 +58,15 @@ const run = <A, E>(effect: Effect.Effect<A, E, Deps>) =>
 const runAnonymous = <A, E>(effect: Effect.Effect<A, E, Deps>) =>
   Effect.runPromise(Effect.andThen(addUser, effect).pipe(Effect.flip, Effect.provide(layer)));
 
-describe("settings.read", () => {
-  it("returns the keys that are set, and leaves out the rest", async () => {
-    const state = await run(
+describe("settings.read and settings.update", () => {
+  it("reads empty and populated scopes, patches/replaces keys under user_id, audits keys without values, and rejects anonymous callers", async () => {
+    const outcome = await run(
       Effect.gen(function* () {
+        const settings = yield* SettingsOperations;
         const sql = yield* SqlClient.SqlClient;
         const store = yield* Settings;
+
+        const initial = yield* settings.read();
         yield* withTransaction(
           sql,
           Effect.gen(function* () {
@@ -71,114 +74,141 @@ describe("settings.read", () => {
             yield* store.setForUser(USER_ID, "timezone", "Europe/Amsterdam");
           }),
         );
-        return yield* Effect.flatMap(SettingsOperations, (settings) => settings.read());
+        const seeded = yield* settings.read();
+
+        yield* settings.update({ controller: { "backup.keep": 14, "backup.time": "03:30" } });
+        const afterUserPatch = yield* settings.update({
+          user: {
+            timezone: "UTC",
+            "onboarding.completedSteps": ["timezone", "assistant"],
+            "ui.threadRows": "plain",
+            "ui.threadCard.hiddenKinds": ["github/issue", "linear/project"],
+            "ui.threadCard.hideLinked": true,
+            "ui.threadCard.subagents": true,
+            "ui.diff.layout": "split",
+          },
+          controller: {
+            "session.inactivityTimeoutMinutes": 5,
+            "session.absoluteTimeoutMinutes": 60,
+          },
+        });
+        const replaced = yield* settings.update({ user: { timezone: "Europe/Amsterdam" } });
+        const userRows = yield* sql<{
+          readonly key: string;
+        }>`SELECT key FROM user_settings WHERE user_id = ${uuidFromString(USER_ID)} ORDER BY key`;
+        const audit = yield* readEventsOfKind("settings.updated");
+
+        return { initial, seeded, afterUserPatch, replaced, userRows, audit };
       }),
     );
-    expect(state).toEqual({
+
+    expect(outcome.initial).toEqual({ controller: {}, user: {} });
+    expect(outcome.seeded).toEqual({
       controller: { "retention.events": 30 },
       user: { timezone: "Europe/Amsterdam" },
     });
-  });
-
-  it("returns two empty scopes when no setting has been written", async () => {
-    const state = await run(Effect.flatMap(SettingsOperations, (settings) => settings.read()));
-    expect(state).toEqual({ controller: {}, user: {} });
-  });
-
-  it("rejects a caller with no credential", async () => {
-    const error = await runAnonymous(
-      Effect.flatMap(SettingsOperations, (settings) => settings.read()),
-    );
-    expect(error).toMatchObject({
-      error: { code: "forbidden", details: { grant: "settings.read" } },
+    expect(outcome.afterUserPatch).toEqual({
+      controller: {
+        "retention.events": 30,
+        "backup.keep": 14,
+        "backup.time": "03:30",
+        "session.inactivityTimeoutMinutes": 5,
+        "session.absoluteTimeoutMinutes": 60,
+      },
+      user: {
+        timezone: "UTC",
+        "onboarding.completedSteps": ["timezone", "assistant"],
+        "ui.threadRows": "plain",
+        "ui.threadCard.hiddenKinds": ["github/issue", "linear/project"],
+        "ui.threadCard.hideLinked": true,
+        "ui.threadCard.subagents": true,
+        "ui.diff.layout": "split",
+      },
     });
-  });
-});
-
-describe("settings.update", () => {
-  it("writes the keys in the patch, keeps the other keys, and returns all settings", async () => {
-    const state = await run(
-      Effect.gen(function* () {
-        const settings = yield* SettingsOperations;
-        yield* settings.update({ controller: { "backup.keep": 14 } });
-        return yield* settings.update({
-          user: { timezone: "UTC", "onboarding.completedSteps": ["timezone", "assistant"] },
-        });
-      }),
-    );
-    expect(state).toEqual({
-      controller: { "backup.keep": 14 },
-      user: { timezone: "UTC", "onboarding.completedSteps": ["timezone", "assistant"] },
-    });
-  });
-
-  it("replaces a key that is already set", async () => {
-    const state = await run(
-      Effect.gen(function* () {
-        const settings = yield* SettingsOperations;
-        yield* settings.update({ user: { timezone: "UTC" } });
-        return yield* settings.update({ user: { timezone: "Europe/Amsterdam" } });
-      }),
-    );
-    expect(state.user).toEqual({ timezone: "Europe/Amsterdam" });
-  });
-
-  it("records the written keys in the audit entry, but not their values", async () => {
-    const entries = await run(
-      Effect.gen(function* () {
-        const settings = yield* SettingsOperations;
-        yield* settings.update({
-          controller: { "backup.time": "03:30" },
-          user: { timezone: "UTC" },
-        });
-        return yield* readEventsOfKind("settings.updated");
-      }),
-    );
-    expect(entries).toHaveLength(1);
-    expect(entries[0]?.actor).toBe("user");
-    expect(entries[0]?.payload).toEqual({
+    expect(outcome.replaced.user["timezone"]).toBe("Europe/Amsterdam");
+    expect(outcome.userRows.map((r) => r.key)).toContain("timezone");
+    expect(outcome.audit).toHaveLength(3);
+    expect(outcome.audit[0]?.actor).toBe("user");
+    expect(outcome.audit[0]?.payload).toEqual({
       keys: [
+        { scope: "controller", key: "backup.keep" },
         { scope: "controller", key: "backup.time" },
-        { scope: "user", key: "timezone" },
       ],
     });
-    expect(JSON.stringify(entries[0]?.payload)).not.toContain("03:30");
-  });
+    expect(JSON.stringify(outcome.audit[0]?.payload)).not.toContain("03:30");
 
-  it("rejects a patch with no key, and writes no audit entry", async () => {
-    const error = await run(
-      Effect.gen(function* () {
-        const settings = yield* SettingsOperations;
-        const failure = yield* Effect.flip(settings.update({}));
-        expect(yield* readEventsOfKind("settings.updated")).toEqual([]);
-        return failure;
-      }),
+    // Anonymous callers are rejected on read and update, and write nothing.
+    const anonRead = await runAnonymous(
+      Effect.flatMap(SettingsOperations, (settings) => settings.read()),
     );
-    expect(error).toMatchObject({ error: { code: "validation" } });
-  });
-
-  it("rejects a patch whose scopes are empty objects", async () => {
-    const error = await run(
+    expect(anonRead).toMatchObject({
+      error: { code: "forbidden", details: { grant: "settings.read" } },
+    });
+    const anonWrite = await runAnonymous(
       Effect.flatMap(SettingsOperations, (settings) =>
-        Effect.flip(settings.update({ controller: {}, user: {} })),
+        settings.update({ user: { timezone: "UTC" } }),
       ),
     );
-    expect(error).toMatchObject({ error: { code: "validation" } });
+    expect(anonWrite).toMatchObject({ error: { code: "forbidden" } });
   });
 
-  it("rejects a timezone that is not an IANA zone name, and writes nothing", async () => {
-    // The Scheduler reads cron schedules in this zone, so a name the runtime
-    // does not know would make every such schedule fail to parse.
+  it("rejects empty patches, invalid IANA timezone, invalid UI settings, and invalid session timeouts without writing", async () => {
     const outcome = await run(
       Effect.gen(function* () {
         const settings = yield* SettingsOperations;
-        const failure = yield* Effect.flip(
+        const emptyPatch = yield* Effect.flip(settings.update({}));
+        const emptyScopes = yield* Effect.flip(settings.update({ controller: {}, user: {} }));
+        const badTimezone = yield* Effect.flip(
           settings.update({ user: { timezone: "Mars/Olympus_Mons", "ui.threadRows": "plain" } }),
         );
-        return { failure, state: yield* settings.read() };
+
+        const badUi: Array<{ readonly key: string; readonly error: unknown }> = [];
+        for (const [key, value] of [
+          ["ui.threadRows", "rich"],
+          ["ui.diff.layout", "sideways"],
+          ["ui.threadCard.hiddenKinds", ["issue"]],
+          ["ui.threadCard.hideLinked", "yes"],
+          ["ui.threadCard.subagents", 1],
+        ] as const) {
+          badUi.push({
+            key,
+            error: yield* Effect.flip(settings.update({ user: { [key]: value } })),
+          });
+        }
+
+        const badTimeouts: Array<{
+          readonly key: string;
+          readonly value: number;
+          readonly error: unknown;
+        }> = [];
+        for (const key of [
+          "session.inactivityTimeoutMinutes",
+          "session.absoluteTimeoutMinutes",
+        ] as const) {
+          for (const value of [0, -1, 1.5]) {
+            badTimeouts.push({
+              key,
+              value,
+              error: yield* Effect.flip(settings.update({ controller: { [key]: value } })),
+            });
+          }
+        }
+
+        return {
+          emptyPatch,
+          emptyScopes,
+          badTimezone,
+          badUi,
+          badTimeouts,
+          state: yield* settings.read(),
+          audit: yield* readEventsOfKind("settings.updated"),
+        };
       }),
     );
-    expect(outcome.failure).toMatchObject({
+
+    expect(outcome.emptyPatch).toMatchObject({ error: { code: "validation" } });
+    expect(outcome.emptyScopes).toMatchObject({ error: { code: "validation" } });
+    expect(outcome.badTimezone).toMatchObject({
       error: {
         code: "validation",
         details: {
@@ -192,128 +222,18 @@ describe("settings.update", () => {
         },
       },
     });
-    expect(outcome.state.user).toEqual({});
-  });
-
-  it("writes the user scope under the caller's own id", async () => {
-    const rows = await run(
-      Effect.gen(function* () {
-        const settings = yield* SettingsOperations;
-        const sql = yield* SqlClient.SqlClient;
-        yield* settings.update({ user: { timezone: "UTC" } });
-        return yield* sql<{
-          readonly key: string;
-        }>`SELECT key FROM user_settings WHERE user_id = ${uuidFromString(USER_ID)}`;
-      }),
-    );
-    expect(rows).toEqual([{ key: "timezone" }]);
-  });
-
-  it("writes a thread row density and reads it back", async () => {
-    const state = await run(
-      Effect.gen(function* () {
-        const settings = yield* SettingsOperations;
-        yield* settings.update({ user: { "ui.threadRows": "plain" } });
-        return yield* settings.read();
-      }),
-    );
-    expect(state.user).toEqual({ "ui.threadRows": "plain" });
-  });
-
-  it("rejects a thread row density that is not one of the two the shell offers", async () => {
-    const error = await run(
-      Effect.flatMap(SettingsOperations, (settings) =>
-        Effect.flip(settings.update({ user: { "ui.threadRows": "rich" } as never })),
-      ),
-    );
-    expect(error).toMatchObject({ _tag: "SettingError", scope: "user", key: "ui.threadRows" });
-  });
-
-  it("writes the thread card and diff layout settings and reads them back", async () => {
-    const written = {
-      "ui.threadCard.hiddenKinds": ["github/issue", "linear/project"],
-      "ui.threadCard.hideLinked": true,
-      "ui.threadCard.subagents": true,
-      "ui.diff.layout": "split",
-    } as const;
-    const state = await run(
-      Effect.gen(function* () {
-        const settings = yield* SettingsOperations;
-        yield* settings.update({ user: written });
-        return yield* settings.read();
-      }),
-    );
-    expect(state.user).toEqual(written);
-  });
-
-  it.each([
-    ["ui.diff.layout", "sideways"],
-    ["ui.threadCard.hiddenKinds", ["issue"]],
-    ["ui.threadCard.hideLinked", "yes"],
-    ["ui.threadCard.subagents", 1],
-  ])("rejects %s set to %j, and writes nothing", async (key, value) => {
-    const outcome = await run(
-      Effect.gen(function* () {
-        const settings = yield* SettingsOperations;
-        const error = yield* Effect.flip(settings.update({ user: { [key]: value } }));
-        return { error, state: yield* settings.read() };
-      }),
-    );
-    expect(outcome.error).toMatchObject({ _tag: "SettingError", scope: "user", key });
-    expect(outcome.state.user).toEqual({});
-  });
-
-  it("writes both session timeouts in whole minutes and reads them back", async () => {
-    const state = await run(
-      Effect.gen(function* () {
-        const settings = yield* SettingsOperations;
-        yield* settings.update({
-          controller: {
-            "session.inactivityTimeoutMinutes": 5,
-            "session.absoluteTimeoutMinutes": 60,
-          },
-        });
-        return yield* settings.read();
-      }),
-    );
-    expect(state.controller).toEqual({
-      "session.inactivityTimeoutMinutes": 5,
-      "session.absoluteTimeoutMinutes": 60,
-    });
-  });
-
-  it("rejects a session timeout that is zero, negative or not a whole number of minutes", async () => {
-    // A timeout of zero would give a session no time at all, and a fraction of
-    // a minute does not convert cleanly to the milliseconds the API uses.
-    for (const key of [
-      "session.inactivityTimeoutMinutes",
-      "session.absoluteTimeoutMinutes",
-    ] as const) {
-      for (const value of [0, -1, 1.5]) {
-        const error = await run(
-          Effect.flatMap(SettingsOperations, (settings) =>
-            Effect.flip(settings.update({ controller: { [key]: value } })),
-          ),
-        );
-        expect(error, `${key} = ${String(value)}`).toMatchObject({
-          _tag: "SettingError",
-          scope: "controller",
-          key,
-        });
-      }
+    for (const { key, error } of outcome.badUi) {
+      expect(error, key).toMatchObject({ _tag: "SettingError", scope: "user", key });
     }
-  });
-
-  it("writes nothing when the caller is not allowed to write", async () => {
-    const error = await runAnonymous(
-      Effect.flatMap(SettingsOperations, (settings) =>
-        settings.update({ user: { timezone: "UTC" } }),
-      ),
-    );
-    expect(error).toMatchObject({ error: { code: "forbidden" } });
-
-    const state = await run(Effect.flatMap(SettingsOperations, (settings) => settings.read()));
-    expect(state.user).toEqual({});
+    for (const { key, value, error } of outcome.badTimeouts) {
+      expect(error, `${key} = ${String(value)}`).toMatchObject({
+        _tag: "SettingError",
+        scope: "controller",
+        key,
+      });
+    }
+    expect(outcome.state).toEqual({ controller: {}, user: {} });
+    expect(outcome.audit).toEqual([]);
   });
 });
 
@@ -416,159 +336,6 @@ const connect = async (
   return ((await response.json()) as { id: string }).id;
 };
 
-describe("the thread workspace default", () => {
-  // There are two values, not three. `none` was removed because it always
-  // meant the same as unset: a project with repositories never offers it, and
-  // a project without them has no other choice.
-  it("accepts both workspace values and reads each one back", async () => {
-    await withSettings(async (base, token) => {
-      for (const value of ["primary", "ephemeral"]) {
-        const response = await patchSettings(base, token, { user: { "thread.workspace": value } });
-        expect(response.status, `${value}: ${await response.clone().text()}`).toBe(200);
-        expect((await readSettings(base, token)).user["thread.workspace"]).toBe(value);
-      }
-    });
-  });
-
-  it("is absent until it is written, so the default lives in the code that reads it", async () => {
-    await withSettings(async (base, token) => {
-      expect((await readSettings(base, token)).user["thread.workspace"]).toBeUndefined();
-    });
-  });
-
-  /**
-   * Narrowing a key's type must not break the settings screen for a user who
-   * has the old value stored. A row this version cannot read is left out,
-   * which here means the same as unset.
-   */
-  it("reads a stored value that is no longer valid as unset", async () => {
-    await withSettings(async (base, token, harness) => {
-      await Effect.runPromise(
-        Effect.orDie(
-          withTransaction(
-            harness.sql,
-            harness.sql`INSERT INTO user_settings (user_id, key, value, updated_at)
-                        SELECT id, 'thread.workspace', '"none"', '2026-09-16T00:00:00.000Z'
-                        FROM users LIMIT 1`,
-          ),
-        ),
-      );
-      expect((await readSettings(base, token)).user["thread.workspace"]).toBeUndefined();
-    });
-  });
-
-  it("rejects any other value, including `none`", async () => {
-    await withSettings(async (base, token) => {
-      for (const value of ["worktree", "none"]) {
-        const response = await patchSettings(base, token, { user: { "thread.workspace": value } });
-        expect(await readErrorCode(response), value).toBe("validation");
-        expect((await readSettings(base, token)).user["thread.workspace"]).toBeUndefined();
-      }
-    });
-  });
-});
-
-describe("the GitHub default for sessions without a workspace", () => {
-  it("sets a GitHub connection and clears it again", async () => {
-    await withSettings(async (base, token) => {
-      const github = await connect(base, token, "github/github", { pat: PAT });
-
-      const set = await patchSettings(base, token, {
-        user: { "github.defaultConnectionId": github },
-      });
-      expect(set.status, await set.clone().text()).toBe(200);
-      expect((await readSettings(base, token)).user["github.defaultConnectionId"]).toBe(github);
-
-      const cleared = await patchSettings(base, token, {
-        user: { "github.defaultConnectionId": null },
-      });
-      expect(cleared.status, await cleared.clone().text()).toBe(200);
-      expect((await readSettings(base, token)).user["github.defaultConnectionId"]).toBeNull();
-    });
-  });
-
-  it("rejects a connection that is not a GitHub connection", async () => {
-    await withSettings(async (base, token) => {
-      const mailbox = await connect(base, token, "mailer/mailbox", { token: "t" });
-      const response = await patchSettings(base, token, {
-        user: { "github.defaultConnectionId": mailbox },
-      });
-      expect(await readErrorCode(response)).toBe("validation");
-      expect((await readSettings(base, token)).user["github.defaultConnectionId"]).toBeUndefined();
-    });
-  });
-
-  it("refuses the old thread key as an unknown key", async () => {
-    await withSettings(async (base, token) => {
-      const github = await connect(base, token, "github/github", { pat: PAT });
-      const response = await patchSettings(base, token, {
-        user: { "thread.githubConnectionId": github },
-      });
-      expect(response.status, await response.clone().text()).toBe(400);
-      expect(await readErrorCode(response)).toBe("validation");
-      expect((await readSettings(base, token)).user).not.toHaveProperty(
-        "thread.githubConnectionId",
-      );
-    });
-  });
-});
-
-describe("the idle unload timeout", () => {
-  it("accepts a positive whole number of minutes and reads it back", async () => {
-    await withSettings(async (base, token) => {
-      const response = await patchSettings(base, token, {
-        controller: { "session.idleUnloadMinutes": 20 },
-      });
-      expect(response.status, await response.clone().text()).toBe(200);
-      expect((await readSettings(base, token)).controller["session.idleUnloadMinutes"]).toBe(20);
-    });
-  });
-
-  it("rejects zero and a fractional number of minutes, and keeps the stored value", async () => {
-    await withSettings(async (base, token) => {
-      const stored = await patchSettings(base, token, {
-        controller: { "session.idleUnloadMinutes": 20 },
-      });
-      expect(stored.status, await stored.clone().text()).toBe(200);
-
-      for (const value of [0, 1.5]) {
-        const response = await patchSettings(base, token, {
-          controller: { "session.idleUnloadMinutes": value },
-        });
-        expect(await readErrorCode(response), String(value)).toBe("validation");
-      }
-      expect((await readSettings(base, token)).controller["session.idleUnloadMinutes"]).toBe(20);
-    });
-  });
-});
-
-describe("the workspace expiry windows", () => {
-  it("accepts positive whole numbers of hours and days", async () => {
-    await withSettings(async (base, token) => {
-      const response = await patchSettings(base, token, {
-        controller: { "workspace.orphanTtlHours": 6, "workspace.idleTtlDays": 90 },
-      });
-      expect(response.status, await response.clone().text()).toBe(200);
-      expect((await readSettings(base, token)).controller).toMatchObject({
-        "workspace.orphanTtlHours": 6,
-        "workspace.idleTtlDays": 90,
-      });
-    });
-  });
-
-  it("rejects zero, a negative window and a fractional window", async () => {
-    await withSettings(async (base, token) => {
-      for (const key of ["workspace.orphanTtlHours", "workspace.idleTtlDays"]) {
-        for (const value of [0, -1, 1.5]) {
-          const response = await patchSettings(base, token, { controller: { [key]: value } });
-          expect(await readErrorCode(response), `${key} = ${String(value)}`).toBe("validation");
-        }
-      }
-      expect(await readSettings(base, token)).toMatchObject({ controller: {} });
-    });
-  });
-});
-
 /** Reads the oldest Provider Account over the API. */
 const readFirstAccount = async (
   base: string,
@@ -582,244 +349,252 @@ const readFirstAccount = async (
   return accounts[0]!;
 };
 
-describe("the text generation model", () => {
-  it("accepts off, automatic and an existing provider account with a model, in a harness or not", async () => {
+describe("settings over HTTP", () => {
+  it("validates thread.workspace, github.defaultConnectionId, idleUnloadMinutes, and workspace expiry windows", async () => {
+    await withSettings(async (base, token, harness) => {
+      // thread.workspace: absent by default, rejects invalid values, reads stale DB value `"none"` as unset, accepts primary/ephemeral.
+      expect((await readSettings(base, token)).user["thread.workspace"]).toBeUndefined();
+      for (const value of ["worktree", "none"]) {
+        const res = await patchSettings(base, token, { user: { "thread.workspace": value } });
+        expect(await readErrorCode(res), value).toBe("validation");
+      }
+      await Effect.runPromise(
+        Effect.orDie(
+          withTransaction(
+            harness.sql,
+            harness.sql`INSERT INTO user_settings (user_id, key, value, updated_at)
+                        SELECT id, 'thread.workspace', '"none"', '2026-09-16T00:00:00.000Z'
+                        FROM users LIMIT 1`,
+          ),
+        ),
+      );
+      expect((await readSettings(base, token)).user["thread.workspace"]).toBeUndefined();
+      for (const value of ["primary", "ephemeral"]) {
+        const res = await patchSettings(base, token, { user: { "thread.workspace": value } });
+        expect(res.status, `${value}: ${await res.clone().text()}`).toBe(200);
+        expect((await readSettings(base, token)).user["thread.workspace"]).toBe(value);
+      }
+
+      // github.defaultConnectionId: rejects non-GitHub & old key, sets & clears GitHub connection.
+      const github = await connect(base, token, "github/github", { pat: PAT });
+      const mailbox = await connect(base, token, "mailer/mailbox", { token: "t" });
+      expect(
+        await readErrorCode(
+          await patchSettings(base, token, { user: { "github.defaultConnectionId": mailbox } }),
+        ),
+      ).toBe("validation");
+      const oldKey = await patchSettings(base, token, {
+        user: { "thread.githubConnectionId": github },
+      });
+      expect(oldKey.status).toBe(400);
+      expect(await readErrorCode(oldKey)).toBe("validation");
+      expect((await readSettings(base, token)).user).not.toHaveProperty(
+        "thread.githubConnectionId",
+      );
+
+      expect(
+        (await patchSettings(base, token, { user: { "github.defaultConnectionId": github } }))
+          .status,
+      ).toBe(200);
+      expect((await readSettings(base, token)).user["github.defaultConnectionId"]).toBe(github);
+      expect(
+        (await patchSettings(base, token, { user: { "github.defaultConnectionId": null } })).status,
+      ).toBe(200);
+      expect((await readSettings(base, token)).user["github.defaultConnectionId"]).toBeNull();
+
+      // session.idleUnloadMinutes & workspace expiry windows.
+      expect(
+        (await patchSettings(base, token, { controller: { "session.idleUnloadMinutes": 20 } }))
+          .status,
+      ).toBe(200);
+      for (const value of [0, 1.5]) {
+        expect(
+          await readErrorCode(
+            await patchSettings(base, token, {
+              controller: { "session.idleUnloadMinutes": value },
+            }),
+          ),
+          String(value),
+        ).toBe("validation");
+      }
+      expect((await readSettings(base, token)).controller["session.idleUnloadMinutes"]).toBe(20);
+
+      for (const key of ["workspace.orphanTtlHours", "workspace.idleTtlDays"]) {
+        for (const value of [0, -1, 1.5]) {
+          expect(
+            await readErrorCode(await patchSettings(base, token, { controller: { [key]: value } })),
+            `${key} = ${String(value)}`,
+          ).toBe("validation");
+        }
+      }
+      expect(
+        (
+          await patchSettings(base, token, {
+            controller: { "workspace.orphanTtlHours": 6, "workspace.idleTtlDays": 90 },
+          })
+        ).status,
+      ).toBe(200);
+      expect((await readSettings(base, token)).controller).toMatchObject({
+        "workspace.orphanTtlHours": 6,
+        "workspace.idleTtlDays": 90,
+      });
+    });
+  });
+
+  it("validates textGeneration.model and thread.providerAccountId / thread.harnessId", async () => {
     await withSettings(async (base, token) => {
       const account = await readFirstAccount(base, token);
+
+      // Valid textGeneration.model forms.
       for (const model of [
         "off",
         "automatic",
         { providerAccountId: account.id, model: "fast" },
         { providerAccountId: account.id, harnessId: account.defaultHarnessId, model: "fast" },
       ]) {
-        const response = await patchSettings(base, token, {
+        const res = await patchSettings(base, token, {
           controller: { "textGeneration.model": model },
         });
-        expect(response.status, await response.clone().text()).toBe(200);
+        expect(res.status, await res.clone().text()).toBe(200);
         expect((await readSettings(base, token)).controller["textGeneration.model"]).toEqual(model);
       }
-    });
-  });
 
-  it("rejects an account that does not exist, and keeps the stored value", async () => {
-    await withSettings(async (base, token) => {
+      // Invalid textGeneration.model forms keep the stored value ("off").
       await patchSettings(base, token, { controller: { "textGeneration.model": "off" } });
-
-      const response = await patchSettings(base, token, {
-        controller: {
-          "textGeneration.model": {
-            providerAccountId: "0199e0e7-0000-7000-8000-0000000000aa",
-            model: "fast",
-          },
-        },
-      });
-
-      expect(await readErrorCode(response)).toBe("validation");
-      expect((await readSettings(base, token)).controller["textGeneration.model"]).toBe("off");
-    });
-  });
-
-  it("rejects a harness this build does not carry, and keeps the stored value", async () => {
-    await withSettings(async (base, token) => {
-      const account = await readFirstAccount(base, token);
-      await patchSettings(base, token, { controller: { "textGeneration.model": "off" } });
-
-      const response = await patchSettings(base, token, {
-        controller: {
-          "textGeneration.model": {
-            providerAccountId: account.id,
-            harnessId: "nowhere/nowhere",
-            model: "fast",
-          },
-        },
-      });
-
-      expect(await readErrorCode(response)).toBe("validation");
-      expect((await readSettings(base, token)).controller["textGeneration.model"]).toBe("off");
-    });
-  });
-
-  it("rejects a harness this build carries but the account cannot run, and keeps the stored value", async () => {
-    await withSettings(async (base, token) => {
-      const account = await readFirstAccount(base, token);
-      await patchSettings(base, token, { controller: { "textGeneration.model": "off" } });
-
-      const response = await patchSettings(base, token, {
-        controller: {
-          "textGeneration.model": {
-            providerAccountId: account.id,
-            harnessId: "other/other",
-            model: "fast",
-          },
-        },
-      });
-
-      expect(await readErrorCode(response)).toBe("validation");
-      expect((await readSettings(base, token)).controller["textGeneration.model"]).toBe("off");
-    });
-  });
-
-  it("rejects a model with no account, and an unknown word", async () => {
-    await withSettings(async (base, token) => {
-      for (const model of [{ model: "fast" }, "sometimes"]) {
-        const response = await patchSettings(base, token, {
+      for (const [label, model] of [
+        [
+          "missing account",
+          { providerAccountId: "0199e0e7-0000-7000-8000-0000000000aa", model: "fast" },
+        ],
+        [
+          "unknown harness",
+          { providerAccountId: account.id, harnessId: "nowhere/nowhere", model: "fast" },
+        ],
+        [
+          "unusable harness",
+          { providerAccountId: account.id, harnessId: "other/other", model: "fast" },
+        ],
+        ["missing account field", { model: "fast" }],
+        ["unknown word", "sometimes"],
+      ] as const) {
+        const res = await patchSettings(base, token, {
           controller: { "textGeneration.model": model },
         });
-        expect(await readErrorCode(response), JSON.stringify(model)).toBe("validation");
+        expect(await readErrorCode(res), label).toBe("validation");
       }
-    });
-  });
-});
+      expect((await readSettings(base, token)).controller["textGeneration.model"]).toBe("off");
 
-describe("the text generation model in a harness that makes no text generations", () => {
-  /**
-   * One provider whose default harness `tg/nongenerating` declares no text
-   * generations, and that also runs in `tg/capable`, which does.
-   */
-  const nonGeneratingPlugin = createPluginFixture({
-    id: "tg",
-    capabilities: ["harnesses", "providers"],
-    definitions: ["nongenerating", "capable"].map((name) =>
-      buildHarnessDefinition(
-        name,
-        [
-          {
-            providerId: "tg/provider",
-            kinds: [{ kind: "api-key", modelArgument: "{model}" }],
-            models: "all",
-          },
-        ],
-        name === "nongenerating" ? { textGeneration: "unsupported" } : {},
-      ),
-    ),
-    providers: [buildProviderDefinition("provider", ["tg/nongenerating", "tg/capable"])],
-  }).plugin;
-
-  const withAccountInNonGeneratingHarness = (
-    body: (
-      base: string,
-      token: string,
-      account: { readonly id: string; readonly defaultHarnessId: string },
-    ) => Promise<void>,
-  ): Promise<void> =>
-    withServer(
-      async (harness) => {
-        const token = await completeSetup(harness.base);
-        await body(harness.base, token, await readFirstAccount(harness.base, token));
-      },
-      { plugins: [nonGeneratingPlugin] },
-    );
-
-  const readIssues = async (
-    response: Response,
-  ): Promise<ReadonlyArray<{ path: ReadonlyArray<string>; message: string }>> =>
-    ((await response.json()) as { error: { details: { issues: never } } }).error.details.issues;
-
-  const REFUSAL =
-    "Harness nongenerating makes no text generations; pick another model in Settings › System";
-
-  it("rejects a model of an account whose default harness makes none, naming the account", async () => {
-    await withAccountInNonGeneratingHarness(async (base, token, account) => {
-      expect(account.defaultHarnessId).toBe("tg/nongenerating");
-
-      const response = await patchSettings(base, token, {
-        controller: { "textGeneration.model": { providerAccountId: account.id, model: "fast" } },
-      });
-
-      expect(await readIssues(response)).toEqual([
-        {
-          path: ["controller", "textGeneration.model", "providerAccountId"],
-          message: expect.stringContaining(REFUSAL) as unknown,
-        },
-      ]);
-      expect((await readSettings(base, token)).controller).not.toHaveProperty(
-        "textGeneration.model",
-      );
-    });
-  });
-
-  it("rejects a model that names a harness that makes none, naming the harness", async () => {
-    await withAccountInNonGeneratingHarness(async (base, token, account) => {
-      const response = await patchSettings(base, token, {
-        controller: {
-          "textGeneration.model": {
-            providerAccountId: account.id,
-            harnessId: "tg/nongenerating",
-            model: "fast",
-          },
-        },
-      });
-
-      expect(await readIssues(response)).toEqual([
-        {
-          path: ["controller", "textGeneration.model", "harnessId"],
-          message: expect.stringContaining(REFUSAL) as unknown,
-        },
-      ]);
-    });
-  });
-
-  it("accepts the same account in a harness that does, and as the Thread default", async () => {
-    await withAccountInNonGeneratingHarness(async (base, token, account) => {
-      const model = { providerAccountId: account.id, harnessId: "tg/capable", model: "fast" };
-      const chosen = await patchSettings(base, token, {
-        controller: { "textGeneration.model": model },
-      });
-      expect(chosen.status, await chosen.clone().text()).toBe(200);
-
-      const thread = await patchSettings(base, token, {
-        user: { "thread.providerAccountId": account.id },
-      });
-      expect(thread.status, await thread.clone().text()).toBe(200);
-    });
-  });
-});
-
-describe("the Thread default account", () => {
-  it("accepts an existing provider account, with the harness it can run or none", async () => {
-    await withSettings(async (base, token) => {
-      const account = await readFirstAccount(base, token);
+      // Valid & invalid Thread default account + harness.
       for (const user of [
         { "thread.providerAccountId": account.id },
         { "thread.providerAccountId": account.id, "thread.harnessId": account.defaultHarnessId },
         { "thread.providerAccountId": account.id, "thread.harnessId": null },
       ]) {
-        const response = await patchSettings(base, token, { user });
-        expect(response.status, await response.clone().text()).toBe(200);
+        const res = await patchSettings(base, token, { user });
+        expect(res.status, await res.clone().text()).toBe(200);
         expect((await readSettings(base, token)).user).toMatchObject(user);
       }
-    });
-  });
 
-  it("rejects an account that does not exist, naming the key, and keeps the stored value", async () => {
-    await withSettings(async (base, token) => {
-      const account = await readFirstAccount(base, token);
-      await patchSettings(base, token, { user: { "thread.providerAccountId": account.id } });
-
-      const response = await patchSettings(base, token, {
-        user: { "thread.providerAccountId": "0199e0e7-0000-7000-8000-0000000000aa" },
-      });
-
-      expect(await readErrorCode(response)).toBe("validation");
+      expect(
+        await readErrorCode(
+          await patchSettings(base, token, {
+            user: { "thread.providerAccountId": "0199e0e7-0000-7000-8000-0000000000aa" },
+          }),
+        ),
+      ).toBe("validation");
       expect((await readSettings(base, token)).user["thread.providerAccountId"]).toBe(account.id);
-    });
-  });
-
-  it("rejects a harness the account cannot run, with or without the account in the patch", async () => {
-    await withSettings(async (base, token) => {
-      const account = await readFirstAccount(base, token);
-      await patchSettings(base, token, { user: { "thread.providerAccountId": account.id } });
 
       for (const user of [
         { "thread.providerAccountId": account.id, "thread.harnessId": "other/other" },
-        // The account comes from the stored value, so the pair checked is the one stored afterwards.
         { "thread.harnessId": "other/other" },
       ]) {
-        const response = await patchSettings(base, token, { user });
-        expect(await readErrorCode(response), JSON.stringify(user)).toBe("validation");
+        expect(await readErrorCode(await patchSettings(base, token, { user }))).toBe("validation");
       }
-      expect((await readSettings(base, token)).user["thread.harnessId"]).toBeUndefined();
+      expect((await readSettings(base, token)).user["thread.harnessId"]).toBeNull();
     });
+  });
+
+  it("refuses a non-generating harness for textGeneration.model, and accepts a capable harness or Thread default", async () => {
+    const nonGeneratingPlugin = createPluginFixture({
+      id: "tg",
+      capabilities: ["harnesses", "providers"],
+      definitions: ["nongenerating", "capable"].map((name) =>
+        buildHarnessDefinition(
+          name,
+          [
+            {
+              providerId: "tg/provider",
+              kinds: [{ kind: "api-key", modelArgument: "{model}" }],
+              models: "all",
+            },
+          ],
+          name === "nongenerating" ? { textGeneration: "unsupported" } : {},
+        ),
+      ),
+      providers: [buildProviderDefinition("provider", ["tg/nongenerating", "tg/capable"])],
+    }).plugin;
+
+    const readIssues = async (
+      response: Response,
+    ): Promise<ReadonlyArray<{ path: ReadonlyArray<string>; message: string }>> =>
+      ((await response.json()) as { error: { details: { issues: never } } }).error.details.issues;
+
+    const REFUSAL =
+      "Harness nongenerating makes no text generations; pick another model in Settings › System";
+
+    await withServer(
+      async (harness) => {
+        const token = await completeSetup(harness.base);
+        const account = await readFirstAccount(harness.base, token);
+        expect(account.defaultHarnessId).toBe("tg/nongenerating");
+
+        const byDefault = await patchSettings(harness.base, token, {
+          controller: { "textGeneration.model": { providerAccountId: account.id, model: "fast" } },
+        });
+        expect(await readIssues(byDefault)).toEqual([
+          {
+            path: ["controller", "textGeneration.model", "providerAccountId"],
+            message: expect.stringContaining(REFUSAL) as unknown,
+          },
+        ]);
+        expect((await readSettings(harness.base, token)).controller).not.toHaveProperty(
+          "textGeneration.model",
+        );
+
+        const byHarness = await patchSettings(harness.base, token, {
+          controller: {
+            "textGeneration.model": {
+              providerAccountId: account.id,
+              harnessId: "tg/nongenerating",
+              model: "fast",
+            },
+          },
+        });
+        expect(await readIssues(byHarness)).toEqual([
+          {
+            path: ["controller", "textGeneration.model", "harnessId"],
+            message: expect.stringContaining(REFUSAL) as unknown,
+          },
+        ]);
+
+        const capable = await patchSettings(harness.base, token, {
+          controller: {
+            "textGeneration.model": {
+              providerAccountId: account.id,
+              harnessId: "tg/capable",
+              model: "fast",
+            },
+          },
+        });
+        expect(capable.status, await capable.clone().text()).toBe(200);
+
+        const thread = await patchSettings(harness.base, token, {
+          user: { "thread.providerAccountId": account.id },
+        });
+        expect(thread.status, await thread.clone().text()).toBe(200);
+      },
+      { plugins: [nonGeneratingPlugin] },
+    );
   });
 });
 

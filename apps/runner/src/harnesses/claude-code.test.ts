@@ -205,11 +205,9 @@ const findModelOption = (
 ): Record<string, unknown> | undefined =>
   models.find((model) => model.slug === slug)?.options.find((option) => option.id === id);
 
-describe("probing a machine that is logged in", () => {
-  it("reports the account, its plan and its backend", async () => {
-    const { result } = probeWith({});
-
-    const probed = await result;
+describe("probing Claude Code", () => {
+  it("reports account, version, model options, and legacy models (deduplicating CLI-listed legacy slugs)", async () => {
+    const probed = await probeWith({}).result;
     expect(probed.auth).toMatchObject({
       status: "ok",
       identity: "rogier@example.com",
@@ -217,12 +215,7 @@ describe("probing a machine that is logged in", () => {
       backend: "firstParty",
     });
     expect(probed.harnessVersion).toBe("9.9.9");
-  });
 
-  it("maps each model to its slug, its name and only the options it supports", async () => {
-    const { result } = probeWith({});
-
-    const probed = await result;
     expect(probed.models.slice(0, 3).map((model) => model.slug)).toEqual([
       "default",
       "claude-sonnet-4-6",
@@ -231,7 +224,6 @@ describe("probing a machine that is logged in", () => {
     expect(probed.models[0]).toMatchObject({ slug: "default", name: "Default (recommended)" });
     expect(probed.models[0]?.isDefault).toBe(true);
     expect(probed.models[1]?.isDefault ?? false).toBe(false);
-
     expect(findModelOption(probed.models, "default", "effort")).toMatchObject({
       kind: "select",
       choices: [{ value: "low" }, { value: "medium" }, { value: "high" }] as ReadonlyArray<unknown>,
@@ -241,28 +233,18 @@ describe("probing a machine that is logged in", () => {
       kind: "boolean",
       default: false,
     });
-
-    // The composer must offer only the options the harness accepts for that model.
     expect(probed.models[1]?.options).toEqual([]);
     expect(probed.models[2]?.options.map((option) => option.id)).toEqual(["fastMode"]);
-    // The CLI reports adaptive thinking as a fact about the model, not as a
-    // choice a user makes, so it is not an option.
     expect(JSON.stringify(probed.models)).not.toContain("thinking");
-  });
 
-  it("appends the legacy models the CLI no longer lists, after the ones it does", async () => {
-    const { result } = probeWith({});
-
-    const probed = await result;
     const legacy = probed.models.filter((model) => model.isLegacy === true);
     expect(legacy.map((model) => model.slug)).toEqual(["claude-opus-4-8", "claude-fable-5"]);
     expect(legacy.map((model) => model.name)).toEqual(["Opus 4.8", "Fable 5"]);
     expect(probed.models.slice(0, 3).every((model) => model.isLegacy !== true)).toBe(true);
     expect(probed.models).toHaveLength(MODELS.length + legacy.length);
-  });
 
-  it("keeps the listed model and drops the legacy entry when the CLI still lists a legacy slug", async () => {
-    const { result } = probeWith({
+    // Keeps listed model and drops legacy entry when CLI still lists a legacy slug.
+    const withLegacyListed = await probeWith({
       supportedModels: () =>
         Promise.resolve([
           ...MODELS,
@@ -274,135 +256,98 @@ describe("probing a machine that is logged in", () => {
             supportsFastMode: false,
           },
         ]),
-    });
-
-    const probed = await result;
-    const fable = probed.models.filter((model) => model.slug === "claude-fable-5");
+    }).result;
+    const fable = withLegacyListed.models.filter((model) => model.slug === "claude-fable-5");
     expect(fable).toHaveLength(1);
     expect(fable[0]?.name).toBe("Fable 5 (probed)");
     expect(fable[0]?.isLegacy ?? false).toBe(false);
   });
-});
 
-describe("probing a machine that is not logged in", () => {
-  it("reports unauthenticated, with no identity", async () => {
-    const { result } = probeWith({ accountInfo: () => Promise.resolve(UNAUTHENTICATED) });
+  it("classifies unauthenticated and environment-credential account states", async () => {
+    const unauth = await probeWith({ accountInfo: () => Promise.resolve(UNAUTHENTICATED) }).result;
+    expect(unauth.auth.status, "unauthenticated").toBe("unauthenticated");
+    expect(unauth.auth.identity).toBeUndefined();
+    expect(unauth.auth.message).toBeUndefined();
+    expect(unauth.harnessVersion).toBe("9.9.9");
 
-    const probed = await result;
-    expect(probed.auth.status).toBe("unauthenticated");
-    expect(probed.auth.identity).toBeUndefined();
-    // Not an error: an empty config directory is normal, and the version and
-    // the model catalog are still reported.
-    expect(probed.auth.message).toBeUndefined();
-    expect(probed.harnessVersion).toBe("9.9.9");
-  });
-});
-
-describe("probing a machine with a credential in the environment", () => {
-  // These are the two account shapes SDK 0.3.263 really returns when the
-  // config directory has no login but the environment has a credential.
-  // Neither includes an account, and both work: a probe checks whether there
-  // is a usable login, not whose login it is (spec 06 section 3.2).
-  it("counts an OAuth token as a login, with no identity", async () => {
-    const { result } = probeWith({
+    const oauth = await probeWith({
       accountInfo: () =>
         Promise.resolve({ tokenSource: "CLAUDE_CODE_OAUTH_TOKEN", apiProvider: "firstParty" }),
-    });
+    }).result;
+    expect(oauth.auth.status, "OAuth token").toBe("ok");
+    expect(oauth.auth.identity).toBeUndefined();
+    expect(oauth.auth.backend).toBe("firstParty");
 
-    const probed = await result;
-    expect(probed.auth.status).toBe("ok");
-    expect(probed.auth.identity).toBeUndefined();
-    expect(probed.auth.backend).toBe("firstParty");
-  });
-
-  it("does not count a machine with no token and no API key as a login", async () => {
-    const { result } = probeWith({
+    const neither = await probeWith({
       accountInfo: () => Promise.resolve({ tokenSource: "none", apiKeySource: "none" }),
-    });
+    }).result;
+    expect(neither.auth.status, "no token and no API key").toBe("unauthenticated");
 
-    const probed = await result;
-    expect(probed.auth.status).toBe("unauthenticated");
-  });
-
-  it("counts a third-party backend as a login, because it authenticates outside the harness", async () => {
-    const { result } = probeWith({
+    const bedrock = await probeWith({
       accountInfo: () => Promise.resolve({ apiProvider: "bedrock" }),
-    });
+    }).result;
+    expect(bedrock.auth.status, "third-party backend").toBe("ok");
+    expect(bedrock.auth.backend).toBe("bedrock");
 
-    const probed = await result;
-    expect(probed.auth.status).toBe("ok");
-    expect(probed.auth.backend).toBe("bedrock");
-  });
-
-  it("counts an API key as a login", async () => {
-    const { result } = probeWith({
+    const apiKey = await probeWith({
       accountInfo: () =>
         Promise.resolve({
           tokenSource: "none",
           apiKeySource: "ANTHROPIC_API_KEY",
           apiProvider: "firstParty",
         }),
-    });
-
-    const probed = await result;
-    expect(probed.auth.status).toBe("ok");
-    expect(probed.auth.identity).toBeUndefined();
+    }).result;
+    expect(apiKey.auth.status, "API key").toBe("ok");
+    expect(apiKey.auth.identity).toBeUndefined();
   });
-});
 
-describe("probing for the account's usage", () => {
-  const USAGE: ClaudeUsageAnswer = {
-    rate_limits_available: true,
-    rate_limits: {
-      five_hour: { utilization: 25, resets_at: "2026-10-31T12:00:00.000Z" },
-      seven_day: { utilization: 100, resets_at: "2026-11-02T00:00:00.000Z" },
-    },
-  };
+  it("reads account usage only when requested, degrades cleanly on unavailable/failed reads, and respects deadlines", async () => {
+    const USAGE: ClaudeUsageAnswer = {
+      rate_limits_available: true,
+      rate_limits: {
+        five_hour: { utilization: 25, resets_at: "2026-10-31T12:00:00.000Z" },
+        seven_day: { utilization: 100, resets_at: "2026-11-02T00:00:00.000Z" },
+      },
+    };
 
-  it("reads the usage only when the request asks for it", async () => {
     const asked = probeWith({ readUsage: () => Promise.resolve(USAGE) }, { readUsage: true });
-    const probed = await asked.result;
+    const askedProbed = await asked.result;
     expect(asked.usageReads()).toBe(1);
-    expect(probed.usage).toMatchObject([
+    expect(askedProbed.usage).toMatchObject([
       { kind: "window", window: "five-hour", usedPercent: 25, hit: false },
       { kind: "window", window: "weekly", usedPercent: 100, hit: true },
     ]);
-    expect(probed.auth.status).toBe("ok");
+    expect(askedProbed.auth.status).toBe("ok");
 
     const notAsked = probeWith({ readUsage: () => Promise.resolve(USAGE) });
     expect((await notAsked.result).usage).toBeNull();
     expect(notAsked.usageReads()).toBe(0);
-  });
 
-  it("has no usage when plan limits do not apply to the account", async () => {
-    const { result } = probeWith(
+    const unavailable = await probeWith(
       { readUsage: () => Promise.resolve({ rate_limits_available: false, rate_limits: null }) },
       { readUsage: true },
-    );
+    ).result;
+    expect(unavailable.usage).toBeNull();
 
-    expect((await result).usage).toBeNull();
-  });
-
-  it("keeps the account and the models when the usage read fails", async () => {
-    const { result, closed } = probeWith(
+    const failed = probeWith(
       { readUsage: () => Promise.reject(new Error("usage endpoint is down")) },
       { readUsage: true },
     );
+    const failedProbed = await failed.result;
+    expect(failedProbed.usage).toBeNull();
+    expect(failedProbed.auth).toMatchObject({ status: "ok", identity: "rogier@example.com" });
+    expect(failedProbed.models.length).toBeGreaterThan(0);
+    expect(failed.closed()).toBe(1);
 
-    const probed = await result;
-    expect(probed.usage).toBeNull();
-    expect(probed.auth).toMatchObject({ status: "ok", identity: "rogier@example.com" });
-    expect(probed.models.length).toBeGreaterThan(0);
-    expect(closed()).toBe(1);
-  });
-
-  it("gives the usage read five seconds, then keeps the account and the models", async () => {
-    const { seam } = buildStubSeam({ readUsage: () => new Promise<never>(() => undefined) });
-    const probed = await Effect.runPromise(
+    // 5s usage deadline keeps auth and models.
+    const { seam: hangUsageSeam } = buildStubSeam({
+      readUsage: () => new Promise<never>(() => undefined),
+    });
+    const timedOutUsage = await Effect.runPromise(
       Effect.provide(
         Effect.gen(function* () {
           const running = yield* Effect.forkChild(
-            makeClaudeCodeAdapter(seam).probe(CONTEXT, { readUsage: true }),
+            makeClaudeCodeAdapter(hangUsageSeam).probe(CONTEXT, { readUsage: true }),
           );
           yield* TestClock.adjust(Duration.zero);
           yield* TestClock.adjust(CONTROL_DEADLINE);
@@ -411,61 +356,50 @@ describe("probing for the account's usage", () => {
         TestClock.layer(),
       ),
     );
+    expect(timedOutUsage.usage).toBeNull();
+    expect(timedOutUsage.auth.status).toBe("ok");
 
-    expect(probed.usage).toBeNull();
-    expect(probed.auth.status).toBe("ok");
-  });
-
-  it("gives the usage read only the time the probe has left, so a slow models read does not cost the auth and the models", async () => {
+    // Usage read gets only the remaining probe time after a slow models read.
     let releaseModels: (models: ReadonlyArray<unknown>) => void = () => undefined;
     const slowModels = new Promise<ReadonlyArray<unknown>>((resolve) => {
       releaseModels = resolve;
     });
-    const { seam } = buildStubSeam({
+    const { seam: slowModelsSeam } = buildStubSeam({
       supportedModels: () => slowModels,
       readUsage: () => new Promise<never>(() => undefined),
     });
-    const probed = await Effect.runPromise(
+    const remainingBudget = await Effect.runPromise(
       Effect.provide(
         Effect.gen(function* () {
           const running = yield* Effect.forkChild(
-            makeClaudeCodeAdapter(seam).probe(CONTEXT, { readUsage: true }),
+            makeClaudeCodeAdapter(slowModelsSeam).probe(CONTEXT, { readUsage: true }),
           );
           yield* TestClock.adjust(Duration.seconds(12));
           releaseModels(MODELS);
           yield* TestClock.adjust(Duration.zero);
-          // The read had the 5 seconds of its own deadline, but only 2 are left.
           yield* TestClock.adjust(Duration.seconds(2));
           return yield* Fiber.join(running);
         }),
         TestClock.layer(),
       ),
     );
-
-    expect(probed.usage).toBeNull();
-    expect(probed.auth).toMatchObject({ status: "ok", identity: "rogier@example.com" });
-    expect(probed.models.length).toBeGreaterThan(0);
+    expect(remainingBudget.usage).toBeNull();
+    expect(remainingBudget.auth).toMatchObject({ status: "ok", identity: "rogier@example.com" });
+    expect(remainingBudget.models.length).toBeGreaterThan(0);
   });
-});
 
-describe("probing when the probe does not finish", () => {
-  it("reports the error the SDK threw, so the user sees why instead of a blank row", async () => {
-    const { result } = probeWith({
+  it("reports SDK errors and enforces the fifteen-second probe deadline", async () => {
+    const failed = await probeWith({
       accountInfo: () => Promise.reject(new Error("spawn /usr/local/bin/claude ENOENT")),
-    });
+    }).result;
+    expect(failed.auth.status).toBe("error");
+    expect(failed.auth.message).toContain("ENOENT");
+    expect(failed.auth.identity).toBeUndefined();
+    expect(failed.models).toEqual([]);
 
-    const probed = await result;
-    expect(probed.auth.status).toBe("error");
-    expect(probed.auth.message).toContain("ENOENT");
-    expect(probed.auth.identity).toBeUndefined();
-    expect(probed.models).toEqual([]);
-  });
-
-  it("gives the SDK fifteen seconds, then reports an error", async () => {
     expect(Duration.toSeconds(PROBE_DEADLINE)).toBe(15);
-
     const { seam } = buildStubSeam({ accountInfo: () => new Promise<never>(() => undefined) });
-    const probed = await Effect.runPromise(
+    const timedOut = await Effect.runPromise(
       Effect.provide(
         Effect.gen(function* () {
           const running = yield* Effect.forkChild(
@@ -478,21 +412,17 @@ describe("probing when the probe does not finish", () => {
         TestClock.layer(),
       ),
     );
-
-    expect(probed.auth.status).toBe("error");
-    expect(probed.auth.message ?? "").not.toBe("");
+    expect(timedOut.auth.status).toBe("error");
+    expect(timedOut.auth.message ?? "").not.toBe("");
   });
-});
 
-describe("the SDK query a probe runs", () => {
-  it("runs a query with no prompt, no settings and no session left behind", async () => {
-    const { result, calls } = probeWith({});
-    await result;
+  it("runs probe queries with no prompt/settings/session, isolated config dir env, and closes on both success and failure", async () => {
+    const answered = probeWith({});
+    await answered.result;
+    expect(answered.calls).toHaveLength(1);
+    expect(answered.closed()).toBe(1);
 
-    expect(calls).toHaveLength(1);
-    const params = calls[0]!.params;
-    // A prompt that yields a message makes a real API call as soon as the
-    // query starts, and a probe must not make any.
+    const params = answered.calls[0]!.params;
     expect("prompt" in params).toBe(false);
     expect(params.options).toMatchObject({
       pathToClaudeCodeExecutable: CONTEXT.binary,
@@ -500,31 +430,15 @@ describe("the SDK query a probe runs", () => {
       strictMcpConfig: true,
       persistSession: false,
     });
-  });
-
-  it("ends the query however it went, so no harness child is left running", async () => {
-    const answered = probeWith({});
-    await answered.result;
-    expect(answered.closed()).toBe(1);
+    const env = params.options["env"] as Record<string, string>;
+    expect(env["CLAUDE_CONFIG_DIR"]).toBe(CONTEXT.home);
+    expect(env["DISABLE_AUTOUPDATER"]).toBe("1");
+    expect(Object.keys(env)).not.toContain("HOME");
+    expect(env["PATH"]).toBe(CONTEXT.env["PATH"]);
 
     const threw = probeWith({ accountInfo: () => Promise.reject(new Error("gone")) });
     await threw.result;
     expect(threw.closed()).toBe(1);
-  });
-
-  it("points the harness at the account's own home and never at the user's", async () => {
-    const { result, calls } = probeWith({});
-    await result;
-
-    const env = calls[0]!.params.options["env"] as Record<string, string>;
-    expect(env["CLAUDE_CONFIG_DIR"]).toBe(CONTEXT.home);
-    // Without this, the harness could update itself during a probe and install
-    // a version nobody chose, while the probe is reporting which version it has.
-    expect(env["DISABLE_AUTOUPDATER"]).toBe("1");
-    // `HOME` must never be overridden: the CLI would then read and write the
-    // wrong account's credential and report it as this account's.
-    expect(Object.keys(env)).not.toContain("HOME");
-    expect(env["PATH"]).toBe(CONTEXT.env["PATH"]);
   });
 });
 
@@ -803,7 +717,7 @@ describe("a Claude Code session", () => {
       rate_limit_info: info,
     });
 
-    it("is reported for the session, beside the warning that a rejection still raises", async () => {
+    it("reports mapped windows alongside rejection warnings, ignores unmapped/missing utilizations, and survives missing info", async () => {
       const run = createDriving();
       await Effect.runPromise(run.adapter.startSession(SESSION, SPEC, WORKING));
       run.say(buildRateLimit({ status: "allowed", rateLimitType: "five_hour", utilization: 0.4 }));
@@ -815,7 +729,6 @@ describe("a Claude Code session", () => {
           resetsAt: 1_793_448_000,
         }),
       );
-
       await waitUntil("reported both", () => run.usageReports.length === 2);
       expect(run.usageReports[0]).toMatchObject({
         sessionId: SESSION,
@@ -832,31 +745,23 @@ describe("a Claude Code session", () => {
           (event) => event._tag === "runtime.warning" && event.message.startsWith("Usage limit"),
         ),
       );
-    });
 
-    it("reports nothing for an event without a utilization or for a window it does not map", async () => {
-      const run = createDriving();
-      await Effect.runPromise(run.adapter.startSession(SESSION, SPEC, WORKING));
-      run.say(buildRateLimit({ status: "allowed", rateLimitType: "five_hour" }));
-      run.say(
+      // Unmapped window, missing utilization, and missing rate_limit_info do not report or end the session.
+      const filtering = createDriving();
+      await Effect.runPromise(filtering.adapter.startSession(SESSION, SPEC, WORKING));
+      filtering.say(buildRateLimit({ status: "allowed", rateLimitType: "five_hour" }));
+      filtering.say(
         buildRateLimit({ status: "allowed", rateLimitType: "seven_day_opus", utilization: 0.5 }),
       );
-      run.say(buildRateLimit({ status: "allowed", rateLimitType: "five_hour", utilization: 0.1 }));
-
-      await waitUntil("reported the last", () => run.usageReports.length === 1);
-      expect(run.usageReports[0]?.readings).toMatchObject([
+      filtering.say({ type: "rate_limit_event", session_id: "native" });
+      filtering.say(
+        buildRateLimit({ status: "allowed", rateLimitType: "five_hour", utilization: 0.1 }),
+      );
+      await waitUntil("reported the valid one", () => filtering.usageReports.length === 1);
+      expect(filtering.usageReports[0]?.readings).toMatchObject([
         { window: "five-hour", usedPercent: 10 },
       ]);
-    });
-
-    it("does not end the session when the event has no info", async () => {
-      const run = createDriving();
-      await Effect.runPromise(run.adapter.startSession(SESSION, SPEC, WORKING));
-      run.say({ type: "rate_limit_event", session_id: "native" });
-      run.say(buildRateLimit({ status: "allowed", rateLimitType: "five_hour", utilization: 0.1 }));
-
-      await waitUntil("reported the next", () => run.usageReports.length === 1);
-      expect(run.seen.some((event) => event._tag === "session.exited")).toBe(false);
+      expect(filtering.seen.some((event) => event._tag === "session.exited")).toBe(false);
     });
   });
 
@@ -891,161 +796,134 @@ describe("a Claude Code session", () => {
     });
   });
 
-  it("runs a workspace-less session in its scratch cwd, with the Harness Home and no setting source", async () => {
-    const run = createDriving();
-    await Effect.runPromise(run.adapter.startSession(SESSION, SPEC, WORKING));
+  it("configures cwd, settingSources, env, and MCP servers for workspace-less, workspace, and User Material sessions", async () => {
+    // Workspace-less session: scratch cwd, no setting sources, no MCP servers, hercule plugin only.
+    const plain = createDriving();
+    await Effect.runPromise(plain.adapter.startSession(SESSION, SPEC, WORKING));
+    const [plainOpts] = plain.options;
+    expect(plainOpts?.cwd).toBe(WORKING.cwd);
+    expect(plainOpts?.settingSources).toEqual([]);
+    expect(plainOpts?.strictMcpConfig).toBe(true);
+    expect(plainOpts?.includePartialMessages).toBe(true);
+    expect(plainOpts?.model).toBe(SPEC.modelSelection.model);
+    expect(plainOpts?.effort).toBe("high");
+    expect(plainOpts?.permissionMode).toBe("acceptEdits");
+    expect(plainOpts?.env?.["CLAUDE_CONFIG_DIR"]).toBe(WORKING.home);
+    expect(plainOpts?.env?.["CLAUDE_CODE_DISABLE_AUTO_MEMORY"]).toBe("1");
+    expect(Object.keys(plainOpts?.env ?? {})).not.toContain("HOME");
+    expect(plainOpts?.mcpServers).toBeUndefined();
+    expect(plainOpts?.plugins).toEqual([{ type: "local", path: HERCULE_TOOL.claudePluginDir }]);
+    expect(plainOpts?.allowedTools).toBeUndefined();
 
-    const [options] = run.options;
-    expect(options?.cwd).toBe(WORKING.cwd);
-    expect(options?.settingSources).toEqual([]);
-    expect(options?.strictMcpConfig).toBe(true);
-    expect(options?.includePartialMessages).toBe(true);
-    expect(options?.model).toBe(SPEC.modelSelection.model);
-    expect(options?.effort).toBe("high");
-    // `auto-accept-edits` maps to Claude's `acceptEdits` (spec 06 section 8.1).
-    expect(options?.permissionMode).toBe("acceptEdits");
-    expect(options?.env?.["CLAUDE_CONFIG_DIR"]).toBe(WORKING.home);
-    expect(options?.env?.["CLAUDE_CODE_DISABLE_AUTO_MEMORY"]).toBe("1");
-    expect(Object.keys(options?.env ?? {})).not.toContain("HOME");
-  });
-
-  it("gives the harness the resolved MCP servers, with a bearer header that names the token variable and no cached tool list", async () => {
-    const run = createDriving();
+    // Resolved MCP servers with token env expansion and discovery cache disabled.
+    const withMcp = createDriving();
     const gateway = { name: "tools", url: "https://controller.example:4938/mcp" };
     await Effect.runPromise(
-      run.adapter.startSession(SESSION, SPEC, {
+      withMcp.adapter.startSession(SESSION, SPEC, {
         ...WORKING,
         env: { ...WORKING.env, HERCULE_TOKEN: "a-session-token" },
         mcpServers: [gateway],
       }),
     );
-
-    const [options] = run.options;
-    // The token itself is in the environment only; the SDK writes the option,
-    // but never the environment, to its debug file. The CLI expands the name.
-    expect(options?.mcpServers).toEqual({
+    const [mcpOpts] = withMcp.options;
+    expect(mcpOpts?.mcpServers).toEqual({
       tools: {
         type: "http",
         url: gateway.url,
         headers: { Authorization: "Bearer ${HERCULE_TOKEN}" },
       },
     });
-    expect(options?.env?.["HERCULE_TOKEN"]).toBe("a-session-token");
-    // The session's list depends on its token, so a list cached for an older
-    // token must never start a session.
-    expect(options?.env?.["MCP_DISCOVERY_CACHE"]).toBe("0");
-    expect(options?.strictMcpConfig).toBe(true);
-    // The Access Mode decides about an MCP tool, so no rule allows one unasked.
-    expect(options?.allowedTools).toBeUndefined();
-  });
+    expect(mcpOpts?.env?.["HERCULE_TOKEN"]).toBe("a-session-token");
+    expect(mcpOpts?.env?.["MCP_DISCOVERY_CACHE"]).toBe("0");
+    expect(mcpOpts?.strictMcpConfig).toBe(true);
+    expect(mcpOpts?.allowedTools).toBeUndefined();
 
-  it("gives the harness no MCP server when the runner resolved none", async () => {
-    const run = createDriving();
-    await Effect.runPromise(run.adapter.startSession(SESSION, SPEC, WORKING));
-
-    expect(run.options[0]?.mcpServers).toBeUndefined();
-  });
-
-  it("loads the workspace's own CLAUDE.md and .claude/ when the session has a workspace", async () => {
-    const run = createDriving();
-    const spec: SessionSpec = { ...SPEC, workspaceId: "0199e0e7-0000-7000-8000-00000000000b" };
+    // Workspace session without User Material: project setting source only.
+    const withWorkspace = createDriving();
+    const wsSpec: SessionSpec = { ...SPEC, workspaceId: "0199e0e7-0000-7000-8000-00000000000b" };
     await Effect.runPromise(
-      run.adapter.startSession(SESSION, spec, { ...CONTEXT, cwd: "/home/me/repo" }),
+      withWorkspace.adapter.startSession(SESSION, wsSpec, { ...CONTEXT, cwd: "/home/me/repo" }),
     );
+    const [wsOpts] = withWorkspace.options;
+    expect(wsOpts?.cwd).toBe("/home/me/repo");
+    expect(wsOpts?.settingSources).toEqual(["project"]);
+    expect(wsOpts?.env?.["CLAUDE_CONFIG_DIR"]).toBe(CONTEXT.home);
+    expect(wsOpts?.env?.["CLAUDE_CODE_DISABLE_AUTO_MEMORY"]).toBe("1");
+    expect(wsOpts?.strictMcpConfig).toBe(true);
 
-    const [options] = run.options;
-    expect(options?.cwd).toBe("/home/me/repo");
-    // Only the project source: this session is not a Thread that sees User
-    // Material, so it never reads the Harness Home as the user source
-    // (spec 06 section 9.1).
-    expect(options?.settingSources).toEqual(["project"]);
-    expect(options?.env?.["CLAUDE_CONFIG_DIR"]).toBe(CONTEXT.home);
-    expect(options?.env?.["CLAUDE_CODE_DISABLE_AUTO_MEMORY"]).toBe("1");
-    expect(options?.strictMcpConfig).toBe(true);
-  });
+    // Thread with User Material (workspace-less -> ["user"], with workspace -> ["user", "project"]).
+    const threadNoWs = createDriving();
+    await Effect.runPromise(threadNoWs.adapter.startSession(SESSION, SPEC, THREAD));
+    expect(threadNoWs.options[0]?.cwd).toBe(THREAD.cwd);
+    expect(threadNoWs.options[0]?.settingSources).toEqual(["user"]);
+    expect(threadNoWs.options[0]?.env?.["CLAUDE_CONFIG_DIR"]).toBe(THREAD.home);
+    expect(threadNoWs.options[0]?.strictMcpConfig).toBe(true);
+    expect(threadNoWs.options[0]?.env?.["CLAUDE_CODE_DISABLE_AUTO_MEMORY"]).toBe("1");
+    expect(threadNoWs.options[0]?.plugins).toEqual([
+      { type: "local", path: HERCULE_TOOL.claudePluginDir },
+    ]);
 
-  it("loads hercule-as-a-tool as a local plugin, and none of the machine's settings", async () => {
-    const run = createDriving();
-    await Effect.runPromise(run.adapter.startSession(SESSION, SPEC, WORKING));
-
-    const [options] = run.options;
-    // Hercule's own plugin, loaded from the directory the runner wrote it to,
-    // so nothing is copied per session and it never clashes with a Thread's own
-    // `.claude/` directory (spec 06 section 9.3).
-    expect(options?.plugins).toEqual([{ type: "local", path: HERCULE_TOOL.claudePluginDir }]);
-    // Checked together with the plugin: a workspace-less session that sees no
-    // User Material loads no setting source at all, so the skill can only
-    // come from Hercule's plugin and not from whatever files happen to be on
-    // this runner (spec 06 section 10.1).
-    expect(options?.settingSources).toEqual([]);
-    expect(options?.allowedTools).toBeUndefined();
-  });
-
-  it("loads the session skills folder as a second local plugin when the start named skills", async () => {
-    const run = createDriving();
-    const sessionSkillsFolder = "/runner/session-skills/0199e0e7";
+    const threadWs = createDriving();
     await Effect.runPromise(
-      run.adapter.startSession(SESSION, SPEC, {
+      threadWs.adapter.startSession(SESSION, wsSpec, { ...THREAD, cwd: "/home/me/repo" }),
+    );
+    expect(threadWs.options[0]?.cwd).toBe("/home/me/repo");
+    expect(threadWs.options[0]?.settingSources).toEqual(["user", "project"]);
+    expect(threadWs.options[0]?.strictMcpConfig).toBe(true);
+    expect(threadWs.options[0]?.env?.["CLAUDE_CODE_DISABLE_AUTO_MEMORY"]).toBe("1");
+  });
+
+  it("loads library and repository skills folders as local plugins with read allowlist", async () => {
+    const sessionSkillsFolder = "/runner/session-skills/0199e0e7";
+
+    // Library skills folder loaded as plugin with Read allowlist.
+    const libRun = createDriving();
+    await Effect.runPromise(
+      libRun.adapter.startSession(SESSION, SPEC, {
         ...WORKING,
         librarySkillsFolder: sessionSkillsFolder,
         sessionSkillsFolder,
       }),
     );
-
-    const [options] = run.options;
-    expect(options?.plugins).toEqual([
+    expect(libRun.options[0]?.plugins).toEqual([
       { type: "local", path: HERCULE_TOOL.claudePluginDir },
       { type: "local", path: sessionSkillsFolder },
     ]);
-    // The agent may read the skills' other files without asking, and only read them.
-    expect(options?.allowedTools).toEqual(["Read(//runner/session-skills/0199e0e7/**)"]);
-  });
+    expect(libRun.options[0]?.allowedTools).toEqual(["Read(//runner/session-skills/0199e0e7/**)"]);
 
-  it("lets the agent read the session skills folder when the session has repository skills only", async () => {
-    const run = createDriving();
-    const sessionSkillsFolder = "/runner/session-skills/0199e0e7";
-    const repositorySkillsFolders = [`${sessionSkillsFolder}/repositories/web`];
+    // Repository skills only: repository folder is the plugin, session folder still readable.
+    const repoOnlyRun = createDriving();
+    const repoOnlyFolders = [`${sessionSkillsFolder}/repositories/web`];
     await Effect.runPromise(
-      run.adapter.startSession(SESSION, SPEC, {
+      repoOnlyRun.adapter.startSession(SESSION, SPEC, {
         ...WORKING,
         sessionSkillsFolder,
-        repositorySkillsFolders,
+        repositorySkillsFolders: repoOnlyFolders,
       }),
     );
-
-    const [options] = run.options;
-    // No library skills: the folder is not a `skills` plugin, only the
-    // repository folder below it is a plugin.
-    expect(options?.plugins).toEqual([
+    expect(repoOnlyRun.options[0]?.plugins).toEqual([
       { type: "local", path: HERCULE_TOOL.claudePluginDir },
-      { type: "local", path: repositorySkillsFolders[0] },
+      { type: "local", path: repoOnlyFolders[0] },
     ]);
-    // A repository skill may tell the agent to read the files of its folder,
-    // which are reached through this same folder.
-    expect(options?.allowedTools).toEqual(["Read(//runner/session-skills/0199e0e7/**)"]);
-  });
+    expect(repoOnlyRun.options[0]?.allowedTools).toEqual([
+      "Read(//runner/session-skills/0199e0e7/**)",
+    ]);
 
-  it("loads each repository skills folder as a local plugin after the session skills folder", async () => {
-    const run = createDriving();
-    const librarySkillsFolder = "/runner/session-skills/0199e0e7";
-    const repositorySkillsFolders = [
-      "/runner/repo-skills/0199e0e7/a",
-      "/runner/repo-skills/0199e0e7/b",
-    ];
+    // Both library and multiple repository skills folders in order.
+    const bothRun = createDriving();
+    const repoFolders = ["/runner/repo-skills/0199e0e7/a", "/runner/repo-skills/0199e0e7/b"];
     await Effect.runPromise(
-      run.adapter.startSession(SESSION, SPEC, {
+      bothRun.adapter.startSession(SESSION, SPEC, {
         ...WORKING,
-        librarySkillsFolder,
-        repositorySkillsFolders,
+        librarySkillsFolder: sessionSkillsFolder,
+        repositorySkillsFolders: repoFolders,
       }),
     );
-
-    const [options] = run.options;
-    expect(options?.plugins).toEqual([
+    expect(bothRun.options[0]?.plugins).toEqual([
       { type: "local", path: HERCULE_TOOL.claudePluginDir },
-      { type: "local", path: librarySkillsFolder },
-      { type: "local", path: repositorySkillsFolders[0] },
-      { type: "local", path: repositorySkillsFolders[1] },
+      { type: "local", path: sessionSkillsFolder },
+      { type: "local", path: repoFolders[0] },
+      { type: "local", path: repoFolders[1] },
     ]);
   });
 
@@ -1062,7 +940,6 @@ describe("a Claude Code session", () => {
     }
   };
 
-  /** Starts a session and returns the options Claude got, with the file named by `settings` read. */
   /** The settings file a session start writes, as far as these tests read it. */
   interface StoredSettings {
     readonly crossSessionInbound: string;
@@ -1083,137 +960,121 @@ describe("a Claude Code session", () => {
     };
   };
 
-  it("turns off every skill in the working directory's .claude/skills, so a repository skill is listed once", async () => {
+  it("writes native skill overrides for cwd, checkouts, and symlinks, and stays inline when none apply", async () => {
     const root = mkdtempSync(join(tmpdir(), "hercule-claude-native-skills-"));
     try {
+      // Cwd skills turned off in settings file, stray files ignored.
       const cwd = join(root, "cwd");
       const sessionSkillsFolder = join(root, "session-skills");
-      layOutNativeSkills(cwd, ["release"]);
-      // A name the runner skips when it stages the skills still loads natively.
-      layOutNativeSkills(cwd, ["My_Skill"]);
-      // A stray file is not a skill and gets no override.
+      layOutNativeSkills(cwd, ["release", "My_Skill"]);
       writeFileSync(join(cwd, ".claude", "skills", ".DS_Store"), "");
-
-      const { options, settings, stored } = await startAndReadSettings(WORKSPACE_SPEC, {
+      const single = await startAndReadSettings(WORKSPACE_SPEC, {
         ...WORKING,
         cwd,
         sessionSkillsFolder,
       });
-
-      // The overrides can be long, so they travel in a file, not as an argument.
-      expect(settings).toBe(join(sessionSkillsFolder, "claude-settings.json"));
-      expect(stored).toEqual({
+      expect(single.settings).toBe(join(sessionSkillsFolder, "claude-settings.json"));
+      expect(single.stored).toEqual({
         disableAgentView: true,
         disableRemoteControl: true,
         crossSessionInbound: "refuse",
         skillOverrides: { release: "off", My_Skill: "off" },
       });
-      // CLAUDE.md files load through the project source, so it stays.
-      expect(options?.settingSources).toEqual(["project"]);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
+      expect(single.options?.settingSources).toEqual(["project"]);
 
-  it("turns off the skills of every checkout too, because Claude loads them when the session reads there", async () => {
-    const root = mkdtempSync(join(tmpdir(), "hercule-claude-native-skills-"));
-    try {
-      // A workspace with two checkouts: the working directory is above them.
-      const cwd = join(root, "workspace");
-      const web = join(cwd, "web");
-      const api = join(cwd, "api");
+      // Multi-checkout workspace deduplicates shared skill names.
+      const ws = join(root, "workspace");
+      const web = join(ws, "web");
+      const api = join(ws, "api");
       layOutNativeSkills(web, ["from-web", "shared"]);
       layOutNativeSkills(api, ["from-api", "shared"]);
-      layOutNativeSkills(cwd, ["from-root"]);
-
-      const { stored } = await startAndReadSettings(WORKSPACE_SPEC, {
+      layOutNativeSkills(ws, ["from-root"]);
+      const multi = await startAndReadSettings(WORKSPACE_SPEC, {
         ...WORKING,
-        cwd,
+        cwd: ws,
         checkoutPaths: [web, api],
-        sessionSkillsFolder: join(root, "session-skills"),
+        sessionSkillsFolder: join(root, "session-skills-multi"),
       });
-
-      // One entry per folder name, a name two checkouts share only once.
-      expect(stored.skillOverrides).toEqual({
+      expect(multi.stored.skillOverrides).toEqual({
         "from-root": "off",
         "from-web": "off",
         shared: "off",
         "from-api": "off",
       });
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
 
-  it("turns off the skills a checkout links to, by the names of the link's folder", async () => {
-    const root = mkdtempSync(join(tmpdir(), "hercule-claude-native-skills-"));
-    try {
-      // A committed link from the checkout to a folder outside it: Claude
-      // would load whatever is in the folder, under the folder's names.
+      // Symlinked .claude/skills folder turned off by linked folder names.
       const outside = join(root, "elsewhere", "skills");
       mkdirSync(join(outside, "private-skill"), { recursive: true });
-      const web = join(root, "workspace", "web");
-      mkdirSync(join(web, ".claude"), { recursive: true });
-      symlinkSync(outside, join(web, ".claude", "skills"));
-
-      const { stored } = await startAndReadSettings(WORKSPACE_SPEC, {
+      const linkedCheckout = join(root, "linked-ws", "web");
+      mkdirSync(join(linkedCheckout, ".claude"), { recursive: true });
+      symlinkSync(outside, join(linkedCheckout, ".claude", "skills"));
+      const linked = await startAndReadSettings(WORKSPACE_SPEC, {
         ...WORKING,
-        cwd: join(root, "workspace"),
-        checkoutPaths: [web],
-        sessionSkillsFolder: join(root, "session-skills"),
+        cwd: join(root, "linked-ws"),
+        checkoutPaths: [linkedCheckout],
+        sessionSkillsFolder: join(root, "session-skills-linked"),
       });
+      expect(linked.stored.skillOverrides).toEqual({ "private-skill": "off" });
 
-      expect(stored.skillOverrides).toEqual({ "private-skill": "off" });
+      // Inline when there is no skill to turn off (folder not created).
+      const emptyFolder = join(root, "session-skills-empty");
+      const inline = await startAndReadSettings(WORKSPACE_SPEC, {
+        ...WORKING,
+        cwd: join(root, "no-skills-cwd"),
+        sessionSkillsFolder: emptyFolder,
+      });
+      expect(inline.settings).toEqual({
+        disableAgentView: true,
+        disableRemoteControl: true,
+        crossSessionInbound: "refuse",
+      });
+      expect(existsSync(emptyFolder)).toBe(false);
+
+      // No project source loaded -> no native skills turned off.
+      const noProject = await startAndReadSettings(SPEC, { ...WORKING, cwd });
+      expect(noProject.settings).toEqual({
+        disableAgentView: true,
+        disableRemoteControl: true,
+        crossSessionInbound: "refuse",
+      });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
 
-  it("keeps every override when the skills are too many for a command-line argument", async () => {
+  it("handles large native skill counts in a settings file and refuses starts past the 10000-entry limit", async () => {
     const root = mkdtempSync(join(tmpdir(), "hercule-claude-native-skills-"));
     try {
-      // Linux refuses one argument over 128 KiB. These names alone are over 300 KiB.
       const cwd = join(root, "cwd");
       const names = Array.from(
         { length: 5000 },
         (_, at) => `skill-${String(at).padStart(5, "0")}-${"x".repeat(50)}`,
       );
       layOutNativeSkills(cwd, names);
-
       const { settings, stored } = await startAndReadSettings(WORKSPACE_SPEC, {
         ...WORKING,
         cwd,
         sessionSkillsFolder: join(root, "session-skills"),
       });
-
       expect(typeof settings).toBe("string");
       expect(Object.keys(stored.skillOverrides).sort()).toEqual([...names].sort());
       expect(stored.crossSessionInbound).toBe("refuse");
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
 
-  it("refuses the start, with the reason, when the .claude/skills folders hold more entries than the runner reads", async () => {
-    const root = mkdtempSync(join(tmpdir(), "hercule-claude-native-skills-"));
-    try {
-      // Plain files count as entries too, and are cheaper to make than folders.
-      const skills = join(root, "cwd", ".claude", "skills");
-      mkdirSync(skills, { recursive: true });
-      for (let at = 0; at <= 10_000; at += 1) writeFileSync(join(skills, `file-${String(at)}`), "");
+      const tooManySkills = join(root, "too-many", ".claude", "skills");
+      mkdirSync(tooManySkills, { recursive: true });
+      for (let at = 0; at <= 10_000; at += 1) {
+        writeFileSync(join(tooManySkills, `file-${String(at)}`), "");
+      }
       const run = createDriving();
-
       const reason = await Effect.runPromise(
         Effect.flip(
           run.adapter.startSession(SESSION, WORKSPACE_SPEC, {
             ...WORKING,
-            cwd: join(root, "cwd"),
-            sessionSkillsFolder: join(root, "session-skills"),
+            cwd: join(root, "too-many"),
+            sessionSkillsFolder: join(root, "session-skills-too-many"),
           }),
         ),
       );
-
-      // A session that started with only the names read so far would load the others natively.
       expect(reason).toBeInstanceOf(AdapterFailed);
       expect(reason.message).toBe(
         "The runner could not turn off the skills Claude Code would load natively from `.claude/skills`: the workspace's `.claude/skills` folders hold more than 10000 entries in all, plain files included. Keep them to 10000 entries or fewer. The Thread did not start.",
@@ -1224,99 +1085,22 @@ describe("a Claude Code session", () => {
     }
   });
 
-  it("passes the settings inline when there is no skill to turn off", async () => {
-    const root = mkdtempSync(join(tmpdir(), "hercule-claude-native-skills-"));
-    try {
-      const sessionSkillsFolder = join(root, "session-skills");
-      const { settings } = await startAndReadSettings(WORKSPACE_SPEC, {
-        ...WORKING,
-        cwd: join(root, "cwd"),
-        sessionSkillsFolder,
-      });
-
-      expect(settings).toEqual({
-        disableAgentView: true,
-        disableRemoteControl: true,
-        crossSessionInbound: "refuse",
-      });
-      // Nothing was written, so the folder was not made for it.
-      expect(existsSync(sessionSkillsFolder)).toBe(false);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it("turns off no native skill for a session that loads no project source", async () => {
-    const root = mkdtempSync(join(tmpdir(), "hercule-claude-native-skills-"));
-    try {
-      const cwd = join(root, "cwd");
-      layOutNativeSkills(cwd, ["release"]);
-
-      const { settings } = await startAndReadSettings(SPEC, { ...WORKING, cwd });
-
-      expect(settings).toEqual({
-        disableAgentView: true,
-        disableRemoteControl: true,
-        crossSessionInbound: "refuse",
-      });
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it("loads the user source for a Thread that sees User Material, so it reads the links in the Harness Home", async () => {
-    const run = createDriving();
-    await Effect.runPromise(run.adapter.startSession(SESSION, SPEC, THREAD));
-
-    const [options] = run.options;
-    expect(options?.cwd).toBe(THREAD.cwd);
-    expect(options?.settingSources).toEqual(["user"]);
-    // The user source is the config directory, which stays the account's
-    // home: the runner linked the user's material there (spec 06 section 9.1).
-    expect(options?.env?.["CLAUDE_CONFIG_DIR"]).toBe(THREAD.home);
-    // User Material is skills and instructions only. MCP servers and auto
-    // memory stay off for a Thread, as for every other session.
-    expect(options?.strictMcpConfig).toBe(true);
-    expect(options?.env?.["CLAUDE_CODE_DISABLE_AUTO_MEMORY"]).toBe("1");
-    expect(options?.plugins).toEqual([{ type: "local", path: HERCULE_TOOL.claudePluginDir }]);
-  });
-
-  it("loads the user and project sources for a Thread with a workspace that sees User Material", async () => {
-    const run = createDriving();
-    const spec: SessionSpec = { ...SPEC, workspaceId: "0199e0e7-0000-7000-8000-00000000000b" };
-    await Effect.runPromise(
-      run.adapter.startSession(SESSION, spec, { ...THREAD, cwd: "/home/me/repo" }),
-    );
-
-    const [options] = run.options;
-    expect(options?.cwd).toBe("/home/me/repo");
-    expect(options?.settingSources).toEqual(["user", "project"]);
-    expect(options?.strictMcpConfig).toBe(true);
-    expect(options?.env?.["CLAUDE_CODE_DISABLE_AUTO_MEMORY"]).toBe("1");
-  });
-
-  // The Claude permission mode for each access mode (spec 06 section 8.1). The
-  // full-access row matters most: it is the one mode that turns off every
-  // approval, and it needs `allowDangerouslySkipPermissions` as well.
-  const MODES: ReadonlyArray<readonly [SessionSpec["accessMode"], string, boolean | undefined]> = [
-    ["approval-required", "default", undefined],
-    ["auto-accept-edits", "acceptEdits", undefined],
-    ["auto", "auto", undefined],
-    ["full-access", "bypassPermissions", true],
-  ];
-
-  for (const [accessMode, permissionMode, dangerous] of MODES) {
-    it(`runs ${accessMode} as the harness's ${permissionMode}`, async () => {
+  it("maps every accessMode to Claude's permissionMode and always provides canUseTool", async () => {
+    const MODES: ReadonlyArray<readonly [SessionSpec["accessMode"], string, boolean | undefined]> =
+      [
+        ["approval-required", "default", undefined],
+        ["auto-accept-edits", "acceptEdits", undefined],
+        ["auto", "auto", undefined],
+        ["full-access", "bypassPermissions", true],
+      ];
+    for (const [accessMode, permissionMode, dangerous] of MODES) {
       const run = createDriving();
       await Effect.runPromise(run.adapter.startSession(SESSION, { ...SPEC, accessMode }, WORKING));
-
-      expect(run.options[0]?.permissionMode).toBe(permissionMode);
-      expect(run.options[0]?.allowDangerouslySkipPermissions).toBe(dangerous);
-      // The callback is passed in every mode, full-access included: without
-      // it the harness leaves out `AskUserQuestion`.
-      expect(typeof run.options[0]?.canUseTool).toBe("function");
-    });
-  }
+      expect(run.options[0]?.permissionMode, accessMode).toBe(permissionMode);
+      expect(run.options[0]?.allowDangerouslySkipPermissions, accessMode).toBe(dangerous);
+      expect(typeof run.options[0]?.canUseTool, accessMode).toBe("function");
+    }
+  });
 
   it("opens a turn on an idle session, and reports the delivery as opened", async () => {
     const run = createDriving();
@@ -1892,11 +1676,11 @@ describe("a Claude Code session", () => {
  * session spec's model from `startSession`.
  */
 describe("changing the model", () => {
-  it("calls setModel before the input is pushed, and reports the delivery as opened", async () => {
+  it("calls setModel before pushing opening input when model changes, skips when unchanged, and steers during a running turn", async () => {
+    // Calls setModel before pushing input when model differs from initial.
     const run = createDriving();
     await Effect.runPromise(run.adapter.startSession(SESSION, SPEC, WORKING));
     run.holdsModel = true;
-
     const sending = Effect.runPromise(
       run.adapter.sendInput(SESSION, {
         text: "hello",
@@ -1904,90 +1688,55 @@ describe("changing the model", () => {
       }),
     );
     await waitUntil("asked the harness for the model", () => run.models.length === 1);
-    // The input has not been sent yet, because the harness has not yet
-    // accepted the model.
     expect(run.sent).toEqual([]);
     run.releaseModel();
-
-    const result = await sending;
-    expect(result.delivery).toBe("opened");
+    const first = await sending;
+    expect(first.delivery).toBe("opened");
     expect(run.sent.map((message) => message.message.content)).toEqual(["hello"]);
-  });
 
-  it("does not call setModel again for the same model on a later opening input", async () => {
-    const run = createDriving();
-    await Effect.runPromise(run.adapter.startSession(SESSION, SPEC, WORKING));
-    const selection = { model: "claude-opus-4-8", options: {} };
-
-    await Effect.runPromise(
-      run.adapter.sendInput(SESSION, { text: "hello", modelSelection: selection }),
-    );
-    expect(run.models).toEqual(["claude-opus-4-8"]);
-
-    // Close the turn, so the next input opens a new turn instead of joining
-    // the running one.
-    run.say(RESULT);
-    await waitUntil("closed the first turn", () =>
-      run.seen.some((event) => event._tag === "turn.completed"),
-    );
-
-    const second = await Effect.runPromise(
-      run.adapter.sendInput(SESSION, { text: "again", modelSelection: selection }),
-    );
-
-    // The model is the one last applied, so setModel is not called again.
-    expect(run.models).toEqual(["claude-opus-4-8"]);
-    expect(second.delivery).toBe("opened");
-  });
-
-  it("does not call setModel when the first input asks for the model the session started with", async () => {
-    const run = createDriving();
-    await Effect.runPromise(run.adapter.startSession(SESSION, SPEC, WORKING));
-
-    // The harness already runs this model, so there is nothing to change.
-    const result = await Effect.runPromise(
-      run.adapter.sendInput(SESSION, {
-        text: "hello",
-        modelSelection: { model: SPEC.modelSelection.model, options: {} },
-      }),
-    );
-
-    expect(run.models).toEqual([]);
-    expect(result.delivery).toBe("opened");
-  });
-
-  it("does not call setModel during a turn, whatever model the input asks for, and steers", async () => {
-    const run = createDriving();
-    await Effect.runPromise(run.adapter.startSession(SESSION, SPEC, WORKING));
-
-    const first = await Effect.runPromise(
-      run.adapter.sendInput(SESSION, {
-        text: "hello",
-        modelSelection: { model: "claude-opus-4-8", options: {} },
-      }),
-    );
-    expect(run.models).toEqual(["claude-opus-4-8"]);
-
-    // The running turn already uses the first model, so input that asks for
-    // another model during the turn joins the running turn, and nothing is
-    // sent to the harness.
-    const second = await Effect.runPromise(
+    // Steers during a running turn without calling setModel.
+    const steered = await Effect.runPromise(
       run.adapter.sendInput(SESSION, {
         text: "and this",
         modelSelection: { model: "claude-haiku-4-5", options: {} },
       }),
     );
-
     expect(run.models).toEqual(["claude-opus-4-8"]);
-    expect(second).toEqual({ turnId: first.turnId, delivery: "steered" });
+    expect(steered).toEqual({ turnId: first.turnId, delivery: "steered" });
+
+    // After turn closes, asking for the same model again does not call setModel.
+    run.say(RESULT);
+    await waitUntil("closed the first turn", () =>
+      run.seen.some((event) => event._tag === "turn.completed"),
+    );
+    const second = await Effect.runPromise(
+      run.adapter.sendInput(SESSION, {
+        text: "again",
+        modelSelection: { model: "claude-opus-4-8", options: {} },
+      }),
+    );
+    expect(run.models).toEqual(["claude-opus-4-8"]);
+    expect(second.delivery).toBe("opened");
+
+    // Asking for the initial spec model on the first input does not call setModel.
+    const sameInitial = createDriving();
+    await Effect.runPromise(sameInitial.adapter.startSession(SESSION, SPEC, WORKING));
+    const initialRes = await Effect.runPromise(
+      sameInitial.adapter.sendInput(SESSION, {
+        text: "hello",
+        modelSelection: { model: SPEC.modelSelection.model, options: {} },
+      }),
+    );
+    expect(sameInitial.models).toEqual([]);
+    expect(initialRes.delivery).toBe("opened");
   });
 
-  it("fails the input with the model in the error when setModel rejects, and does not send it", async () => {
+  it("fails input on setModel rejection (without sending, retrying on next call) and on control deadline timeout", async () => {
     const run = createDriving();
     await Effect.runPromise(run.adapter.startSession(SESSION, SPEC, WORKING));
     run.refusesModel = true;
 
-    const said = await Effect.runPromise(
+    const refused = await Effect.runPromise(
       Effect.flip(
         run.adapter.sendInput(SESSION, {
           text: "hello",
@@ -1995,17 +1744,12 @@ describe("changing the model", () => {
         }),
       ),
     );
-
-    expect(said).toBeInstanceOf(ModelChangeRefused);
-    expect(said.message).toContain("claude-opus-4-8");
-    expect(said.message).toContain("input was not sent");
+    expect(refused).toBeInstanceOf(ModelChangeRefused);
+    expect(refused.message).toContain("claude-opus-4-8");
+    expect(refused.message).toContain("input was not sent");
     expect(run.sent).toEqual([]);
-    // Sending it under the old model would run a turn nobody asked for, and
-    // the caller would never learn that the model change failed.
     expect(listEventTags(run.seen)).toEqual(["session.started"]);
 
-    // The failed change applied nothing, so the next input tries again instead
-    // of treating the rejected model as applied.
     run.refusesModel = false;
     const retried = await Effect.runPromise(
       run.adapter.sendInput(SESSION, {
@@ -2015,36 +1759,32 @@ describe("changing the model", () => {
     );
     expect(run.models).toEqual(["claude-opus-4-8"]);
     expect(retried.delivery).toBe("opened");
-  });
 
-  it("fails the input as a lost conversation, not a refusal, when the harness never answers the model change", async () => {
-    const run = createDriving();
-    await Effect.runPromise(run.adapter.startSession(SESSION, SPEC, WORKING));
-    run.holdsModel = true;
-
-    const said = await Effect.runPromise(
+    // Timeout reports HarnessProtocolError without sending input.
+    const hanging = createDriving();
+    await Effect.runPromise(hanging.adapter.startSession(SESSION, SPEC, WORKING));
+    hanging.holdsModel = true;
+    const timedOut = await Effect.runPromise(
       Effect.provide(
         Effect.gen(function* () {
           const sending = yield* Effect.forkChild(
             Effect.flip(
-              run.adapter.sendInput(SESSION, {
+              hanging.adapter.sendInput(SESSION, {
                 text: "hello",
                 modelSelection: { model: "claude-opus-4-8", options: {} },
               }),
             ),
           );
-          while (run.models.length === 0) yield* Effect.yieldNow;
+          while (hanging.models.length === 0) yield* Effect.yieldNow;
           yield* TestClock.adjust(CONTROL_DEADLINE);
           return yield* Fiber.join(sending);
         }),
         TestClock.layer(),
       ),
     );
-
-    // The model may have changed, so "the session keeps its current model" would be a guess.
-    expect(said._tag).toBe("HarnessProtocolError");
-    expect(said.message).toContain("did not answer");
-    expect(run.sent).toEqual([]);
+    expect(timedOut._tag).toBe("HarnessProtocolError");
+    expect(timedOut.message).toContain("did not answer");
+    expect(hanging.sent).toEqual([]);
   });
 });
 
@@ -2272,38 +2012,11 @@ describe("marking the start of commands and edits", () => {
       matcher.matcher?.split("|").includes("Bash"),
     );
 
-  it("gives the harness the gate for every tool that can write files, in full-access too", async () => {
-    const run = createDriving();
-    const editMarks: EditMarks = {
-      sessionMarksDir: "/var/hercule/runner/edit-marks/sessions/one",
-      recordToolStart: () => {},
-      recordProcessStart: () => {},
-      recordProcessEnd: () => {},
-      recordRequestOnRunningItem: () => {},
-    };
-    await Effect.runPromise(
-      run.adapter.startSession(
-        SESSION,
-        { ...SPEC, accessMode: "full-access" },
-        { ...WORKING, editMarks },
-      ),
-    );
+  it("installs the write-tool gate only when editMarks is provided and reports Bash process start and end", async () => {
+    const noWatch = createDriving();
+    await Effect.runPromise(noWatch.adapter.startSession(SESSION, SPEC, WORKING));
+    expect(findGate(noWatch)).toBeUndefined();
 
-    expect(findGate(run)?.matcher?.split("|")).toEqual(
-      expect.arrayContaining(["Bash", "Edit", "Write"]),
-    );
-    expect(findGate(run)?.matcher?.split("|")).not.toContain("Read");
-  });
-
-  it("gives the harness no gate when the session has no edit watch", async () => {
-    const run = createDriving();
-    await Effect.runPromise(run.adapter.startSession(SESSION, SPEC, WORKING));
-
-    expect(findGate(run)).toBeUndefined();
-  });
-
-  it("tells the edit watch when the shell of a Bash call starts and when it ends", async () => {
-    const run = createDriving();
     const calls: Array<string> = [];
     const editMarks: EditMarks = {
       sessionMarksDir: "/var/hercule/runner/edit-marks/sessions/one",
@@ -2312,70 +2025,61 @@ describe("marking the start of commands and edits", () => {
       recordProcessEnd: (itemId) => void calls.push(`end:${itemId}`),
       recordRequestOnRunningItem: () => {},
     };
-    await Effect.runPromise(run.adapter.startSession(SESSION, SPEC, { ...WORKING, editMarks }));
-    await Effect.runPromise(run.adapter.sendInput(SESSION, { text: "start the server" }));
+    const watched = createDriving();
+    await Effect.runPromise(
+      watched.adapter.startSession(
+        SESSION,
+        { ...SPEC, accessMode: "full-access" },
+        { ...WORKING, editMarks },
+      ),
+    );
+    expect(findGate(watched)?.matcher?.split("|")).toEqual(
+      expect.arrayContaining(["Bash", "Edit", "Write"]),
+    );
+    expect(findGate(watched)?.matcher?.split("|")).not.toContain("Read");
 
-    run.say(buildTaskStarted("bshell", "toolu_server", "local_bash"));
-    run.say(buildTaskNotification("bshell", "toolu_server"));
-
+    await Effect.runPromise(watched.adapter.sendInput(SESSION, { text: "start the server" }));
+    watched.say(buildTaskStarted("bshell", "toolu_server", "local_bash"));
+    watched.say(buildTaskNotification("bshell", "toolu_server"));
     await waitUntil("reported the shell's end", () => calls.length === 2);
     expect(calls).toEqual(["start:toolu_server", "end:toolu_server"]);
   });
 });
 
 describe("messaging another Claude session", () => {
-  it("runs every session with Claude's messaging between sessions turned off, in full-access too", async () => {
-    const run = createDriving();
+  it("disables cross-session messaging in settings/disallowedTools and gates SendMessage to own subagents only", async () => {
+    const fullAccess = createDriving();
     await Effect.runPromise(
-      run.adapter.startSession(SESSION, { ...SPEC, accessMode: "full-access" }, THREAD),
+      fullAccess.adapter.startSession(SESSION, { ...SPEC, accessMode: "full-access" }, THREAD),
     );
-
-    const [options] = run.options;
+    const [options] = fullAccess.options;
     expect(options?.settings).toEqual({
       disableAgentView: true,
       disableRemoteControl: true,
       crossSessionInbound: "refuse",
     });
     expect(options?.disallowedTools).toContain("SendFile");
-    // ListAgents stays: it only reads, and an agent finds its subagents with it.
     expect(options?.disallowedTools).not.toContain("ListAgents");
-    // The subagent tools stay: a subagent is part of its session.
     expect(options?.disallowedTools).not.toContain("Agent");
     expect(options?.disallowedTools).not.toContain("SendMessage");
-  });
 
-  it("refuses a message to another Claude session and names the Hercule commands to use instead", async () => {
     const run = await startApprovalSession();
-
-    const answer = await callSendMessageHook(run, "t3-194af77b-53");
-
-    expect(answer).toMatchObject({
+    // Refuses external session id and names Hercule CLI commands.
+    const external = await callSendMessageHook(run, "t3-194af77b-53");
+    expect(external).toMatchObject({
       hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny" },
     });
-    expect(JSON.stringify(answer)).toContain("hercule session spawn");
-  });
+    expect(JSON.stringify(external)).toContain("hercule session spawn");
 
-  it("lets a message to one of the session's own subagents through", async () => {
-    const run = await startApprovalSession();
-    await openSubagentTurn(run, "agent-b");
-
-    expect(await callSendMessageHook(run, "agent-b")).toEqual({});
-  });
-
-  it("lets a subagent send a message to the session's own agent before its start frame is read", async () => {
-    const run = await startApprovalSession();
-
-    // No frame of agent-b has been read: the harness may call the hook before
-    // the adapter reads the subagent's start frame.
-    expect(await callSendMessageHook(run, "main", "agent-b")).toEqual({});
-  });
-
-  it("refuses a message to main from the session's own agent", async () => {
-    const run = await startApprovalSession();
-
+    // Refuses main from own agent, allows main from a subagent even before start frame is read.
     expect(await callSendMessageHook(run, "main")).toMatchObject({
       hookSpecificOutput: { permissionDecision: "deny" },
     });
+    expect(await callSendMessageHook(run, "main", "agent-b")).toEqual({});
+
+    // Allows own subagent once started.
+    await openSubagentTurn(run, "agent-b");
+    expect(await callSendMessageHook(run, "agent-b")).toEqual({});
   });
 });
 
@@ -2759,30 +2463,27 @@ describe("the request kind for each tool", () => {
     ["mcp__tools__notion__search_pages_52ac82", {}, "tool_approval", []],
   ];
 
-  for (const [toolName, input, kind, paths, changes] of KINDS) {
-    it(`asks about ${toolName} ${JSON.stringify(input)} with a ${kind}`, async () => {
+  it("maps each tool call to its approval kind, paths, and file changes", async () => {
+    for (const [toolName, input, kind, paths, changes] of KINDS) {
+      const label = `${toolName} ${JSON.stringify(input)}`;
       const run = await startApprovalSession();
-
       const { request } = await parkAndAwaitRequest(run, toolName, input);
 
-      expect(request.kind).toBe(kind);
-      if (request.kind === "tool_approval") expect(request.detail.toolName).toBe(toolName);
+      expect(request.kind, label).toBe(kind);
+      if (request.kind === "tool_approval") expect(request.detail.toolName, label).toBe(toolName);
       if (request.kind === "file_change_approval" || request.kind === "file_read_approval") {
-        expect(request.detail.paths).toEqual(paths);
+        expect(request.detail.paths, label).toEqual(paths);
       }
-      if (request.kind === "file_change_approval") expect(request.detail.changes).toEqual(changes);
-    });
-  }
+      if (request.kind === "file_change_approval") {
+        expect(request.detail.changes, label).toEqual(changes);
+      }
+    }
+  });
 
-  /**
-   * A question is answered with the user's answers, not with an allow, which
-   * would give the tool nothing to run with. To turn it down, the user stops
-   * the turn.
-   */
-  it("reports AskUserQuestion as a question, which takes answers and no decision", async () => {
-    const run = await startApprovalSession();
-
-    const { request } = await parkAndAwaitRequest(run, "AskUserQuestion", {
+  it("normalizes AskUserQuestion (filtering malformed questions/options, falling back when empty) and links ExitPlanMode to its plan item", async () => {
+    // Structured question request with no decisions.
+    const qRun = await startApprovalSession();
+    const { request: qReq } = await parkAndAwaitRequest(qRun, "AskUserQuestion", {
       questions: [
         {
           question: "Which database should this use?",
@@ -2795,12 +2496,9 @@ describe("the request kind for each tool", () => {
         },
       ],
     });
-
-    expect(request.kind).toBe("question");
-    expect(request).not.toHaveProperty("decisions");
-    // Structured, not flattened to text: the card shows the header chip, the
-    // question and the description of each option.
-    expect(request.kind === "question" ? request.detail.questions : []).toEqual([
+    expect(qReq.kind).toBe("question");
+    expect(qReq).not.toHaveProperty("decisions");
+    expect(qReq.kind === "question" ? qReq.detail.questions : []).toEqual([
       {
         question: "Which database should this use?",
         header: "Database",
@@ -2811,15 +2509,11 @@ describe("the request kind for each tool", () => {
         multiSelect: false,
       },
     ]);
-  });
 
-  it("includes every question, but drops a malformed question and options without a label", async () => {
-    const run = await startApprovalSession();
-
-    const { request } = await parkAndAwaitRequest(run, "AskUserQuestion", {
+    // Drops malformed questions and options without a label, strips preview.
+    const filterRun = await startApprovalSession();
+    const { request: filterReq } = await parkAndAwaitRequest(filterRun, "AskUserQuestion", {
       questions: [
-        // No header: the SDK's own schema requires one, and a header chip
-        // cannot be invented, so this question is dropped.
         { question: "Which one?", options: [], multiSelect: false },
         {
           question: "Which features?",
@@ -2833,61 +2527,43 @@ describe("the request kind for each tool", () => {
         },
       ],
     });
-
-    expect(request.kind === "question" ? request.detail.questions : []).toEqual([
+    expect(filterReq.kind === "question" ? filterReq.detail.questions : []).toEqual([
       {
         question: "Which features?",
         header: "Features",
-        // The protocol has no field for the SDK's `preview`, so it is dropped.
         options: [{ label: "Rules", description: "persisted rules" }],
         multiSelect: true,
       },
     ]);
-  });
 
-  /**
-   * A `question` request with no questions is a frame nobody can decode, which
-   * costs the runner its connection. A tool approval the user can deny is the
-   * correct fallback.
-   */
-  it("falls back to a tool approval when no valid question is left", async () => {
-    const run = await startApprovalSession();
-
-    const { request } = await parkAndAwaitRequest(run, "AskUserQuestion", {
+    // Falls back to tool_approval when no valid question remains.
+    const fallbackRun = await startApprovalSession();
+    const { request: fallbackReq } = await parkAndAwaitRequest(fallbackRun, "AskUserQuestion", {
       questions: "nonsense",
     });
+    expect(fallbackReq.kind).toBe("tool_approval");
+    expect(fallbackReq.kind === "tool_approval" ? fallbackReq.detail.toolName : "").toBe(
+      "AskUserQuestion",
+    );
+    expect(fallbackReq).toMatchObject({ decisions: ["deny", "cancel"] });
 
-    expect(request.kind).toBe("tool_approval");
-    expect(request.kind === "tool_approval" ? request.detail.toolName : "").toBe("AskUserQuestion");
-    expect(request).toMatchObject({ decisions: ["deny", "cancel"] });
-  });
-
-  /**
-   * The plan is its own item, opened by the harness's tool call, and the
-   * request points at that item. So the client shows the request on the plan
-   * the user is asked to approve, not on a second copy of it.
-   */
-  it("asks about the plan item the tool call already opened", async () => {
-    const run = await startApprovalSession();
+    // ExitPlanMode asks about the plan item the tool call already opened.
+    const planRun = await startApprovalSession();
     const plan = { plan: "1. read it\n2. write it" };
-    run.say({
+    planRun.say({
       type: "assistant",
       message: {
         id: "msg-plan",
         content: [{ type: "tool_use", id: TOOL_USE, name: "ExitPlanMode", input: plan }],
       },
     });
-    await waitUntil("published the plan", () => filterItems(run.seen, "plan").length > 0);
-
-    const { request } = await parkAndAwaitRequest(run, "ExitPlanMode", plan);
-
-    // Exactly one: a second plan item would never be closed, because only the
-    // harness's `tool_result` closes a plan item, and it closes only its own.
-    expect(filterItems(run.seen, "plan")).toHaveLength(1);
-    const started = filterItems(run.seen, "plan")[0]!;
+    await waitUntil("published the plan", () => filterItems(planRun.seen, "plan").length > 0);
+    const { request: planReq } = await parkAndAwaitRequest(planRun, "ExitPlanMode", plan);
+    expect(filterItems(planRun.seen, "plan")).toHaveLength(1);
+    const started = filterItems(planRun.seen, "plan")[0]!;
     expect(JSON.stringify(started.detail)).toContain("read it");
-    expect(request.kind).toBe("tool_approval");
-    expect(request.itemId).toBe(started.itemId);
+    expect(planReq.kind).toBe("tool_approval");
+    expect(planReq.itemId).toBe(started.itemId);
   });
 });
 
@@ -2949,14 +2625,13 @@ const readQuestions = (request: OpenRequest): ReadonlyArray<unknown> =>
   request.kind === "question" ? request.detail.questions : [];
 
 describe("answering a question the harness asks", () => {
-  it("allows the call with the answers keyed by question text, joining a list with commas", async () => {
+  it("delivers answers keyed by full question text, joins multi-select with commas, deduplicates option labels, and disambiguates duplicate headers", async () => {
+    // Standard single + multi-select answers.
     const run = await startApprovalSession();
     const input = { questions: [STORAGE_QUESTION, FEATURES_QUESTION] };
     const { park, request } = await parkAndAwaitRequest(run, "AskUserQuestion", input);
     const answers: QuestionAnswers = { Storage: "localStorage", Features: ["Sync", "Search"] };
-
     await respondWithAnswers(run, request.requestId, answers);
-
     await waitUntil("resolved the park", () => park.settled() !== undefined);
     expect(park.settled()).toMatchObject({ behavior: "allow" });
     expect(readUpdatedInput(park.settled())).toEqual({
@@ -2966,102 +2641,30 @@ describe("answering a question the harness asks", () => {
         "Which features should ship first?": "Sync, Search",
       },
     });
-    // The stream records what the user said, not an allow standing in for it.
     expect(listResolutions(run.seen)).toEqual([{ requestId: request.requestId, answers }]);
-  });
 
-  it("keys the answer by the full question text, even when the request showed it truncated", async () => {
-    const run = await startApprovalSession();
+    // Truncated question text still keyed by full text.
+    const longRun = await startApprovalSession();
     const long = `Which storage should drafts use? ${"x".repeat(MAX_MESSAGE_LENGTH + 100)}`;
-    const input = { questions: [{ ...STORAGE_QUESTION, question: long }] };
-    const { park, request } = await parkAndAwaitRequest(run, "AskUserQuestion", input);
-    const shown = readQuestions(request)[0] as { readonly question: string };
+    const longInput = { questions: [{ ...STORAGE_QUESTION, question: long }] };
+    const { park: longPark, request: longReq } = await parkAndAwaitRequest(
+      longRun,
+      "AskUserQuestion",
+      longInput,
+    );
+    const shown = readQuestions(longReq)[0] as { readonly question: string };
     expect(shown.question).toHaveLength(MAX_MESSAGE_LENGTH);
     expect(shown.question.endsWith("…")).toBe(true);
-
-    await respondWithAnswers(run, request.requestId, { Storage: "IndexedDB" });
-
-    await waitUntil("resolved the park", () => park.settled() !== undefined);
-    // The SDK matches an answer to its question by the exact text, so a
-    // truncated key would answer nothing.
-    expect(readUpdatedInput(park.settled())).toEqual({
-      ...input,
+    await respondWithAnswers(longRun, longReq.requestId, { Storage: "IndexedDB" });
+    await waitUntil("resolved long park", () => longPark.settled() !== undefined);
+    expect(readUpdatedInput(longPark.settled())).toEqual({
+      ...longInput,
       answers: { [long]: "IndexedDB" },
     });
-  });
 
-  it("fails to deliver answers to an approval request, and leaves the approval parked", async () => {
-    const run = await startApprovalSession();
-    const { park, request } = await parkAndAwaitRequest(run, "Bash", { command: "ls -la" });
-
-    const failure = await refuseAnswers(run, request.requestId, { Storage: "localStorage" });
-
-    expect(failure).toBeInstanceOf(AnswerNotDelivered);
-    expect(park.settled()).toBeUndefined();
-    expect(listResolutions(run.seen)).toEqual([]);
-  });
-
-  it("fails to deliver answers to a request id that is not the open one", async () => {
-    const run = await startApprovalSession();
-    const { park } = await parkAndAwaitRequest(run, "AskUserQuestion", {
-      questions: [STORAGE_QUESTION],
-    });
-
-    const failure = await refuseAnswers(run, "r-nobody-asked", { Storage: "localStorage" });
-
-    expect(failure).toBeInstanceOf(AnswerNotDelivered);
-    expect(park.settled()).toBeUndefined();
-    expect(listResolutions(run.seen)).toEqual([]);
-  });
-
-  it("fails to deliver a second answer to a question that was already answered", async () => {
-    const run = await startApprovalSession();
-    const { park, request } = await parkAndAwaitRequest(run, "AskUserQuestion", {
-      questions: [STORAGE_QUESTION],
-    });
-    await respondWithAnswers(run, request.requestId, { Storage: "localStorage" });
-    await waitUntil("resolved the park", () => park.settled() !== undefined);
-
-    const failure = await refuseAnswers(run, request.requestId, { Storage: "IndexedDB" });
-
-    expect(failure).toBeInstanceOf(AnswerNotDelivered);
-    expect(failure.message).toContain("no longer open");
-  });
-
-  for (const decision of ["deny", "cancel"] as const) {
-    it(`ignores a ${decision}, because a question is turned down by stopping the turn`, async () => {
-      const run = await startApprovalSession();
-      const { park, request } = await parkAndAwaitRequest(run, "AskUserQuestion", {
-        questions: [STORAGE_QUESTION],
-      });
-
-      await respond(run, request.requestId, decision);
-
-      expect(park.settled()).toBeUndefined();
-      expect(listResolutions(run.seen)).toEqual([]);
-    });
-  }
-
-  it("blocks the call and ends the turn on an interrupt, and reports it as cancelled", async () => {
-    const run = await startApprovalSession();
-    const { park, request } = await parkAndAwaitRequest(run, "AskUserQuestion", {
-      questions: [STORAGE_QUESTION],
-    });
-
-    await Effect.runPromise(run.adapter.interrupt(SESSION));
-
-    await waitUntil("resolved the park", () => park.settled() !== undefined);
-    expect(park.settled()).toMatchObject({ behavior: "deny" });
-    expect(run.interrupted()).toBe(1);
-    expect(listResolutions(run.seen)).toEqual([
-      { requestId: request.requestId, decision: "cancel" },
-    ]);
-  });
-
-  it("drops an option whose label repeats an earlier option's label", async () => {
-    const run = await startApprovalSession();
-
-    const { request } = await parkAndAwaitRequest(run, "AskUserQuestion", {
+    // Drops duplicate option labels.
+    const dupOptRun = await startApprovalSession();
+    const { request: dupOptReq } = await parkAndAwaitRequest(dupOptRun, "AskUserQuestion", {
       questions: [
         {
           ...STORAGE_QUESTION,
@@ -3072,38 +2675,89 @@ describe("answering a question the harness asks", () => {
         },
       ],
     });
+    expect(readQuestions(dupOptReq)).toEqual([STORAGE_QUESTION]);
 
-    expect(readQuestions(request)).toEqual([STORAGE_QUESTION]);
-  });
-
-  /**
-   * Answers come back keyed by header, so two questions with one header could
-   * not both be answered. Claude checks only that question texts are unique,
-   * so the adapter numbers the later header and maps its answer back to its
-   * own question text.
-   */
-  it("numbers a header that repeats an earlier question's, and answers each question", async () => {
-    const run = await startApprovalSession();
-    const input = { questions: [STORAGE_QUESTION, { ...FEATURES_QUESTION, header: "Storage" }] };
-    const { park, request } = await parkAndAwaitRequest(run, "AskUserQuestion", input);
-    expect(readQuestions(request)).toEqual([
+    // Numbers duplicate headers and maps answers back to each question text.
+    const dupHdrRun = await startApprovalSession();
+    const dupHdrInput = {
+      questions: [STORAGE_QUESTION, { ...FEATURES_QUESTION, header: "Storage" }],
+    };
+    const { park: dupHdrPark, request: dupHdrReq } = await parkAndAwaitRequest(
+      dupHdrRun,
+      "AskUserQuestion",
+      dupHdrInput,
+    );
+    expect(readQuestions(dupHdrReq)).toEqual([
       STORAGE_QUESTION,
       { ...FEATURES_QUESTION, header: "Storage (2)" },
     ]);
-
-    await respondWithAnswers(run, request.requestId, {
+    await respondWithAnswers(dupHdrRun, dupHdrReq.requestId, {
       Storage: "IndexedDB",
       "Storage (2)": ["Export"],
     });
-
-    await waitUntil("resolved the park", () => park.settled() !== undefined);
-    expect(readUpdatedInput(park.settled())).toEqual({
-      ...input,
+    await waitUntil("resolved dup header park", () => dupHdrPark.settled() !== undefined);
+    expect(readUpdatedInput(dupHdrPark.settled())).toEqual({
+      ...dupHdrInput,
       answers: {
         "Which storage should drafts use?": "IndexedDB",
         "Which features should ship first?": "Export",
       },
     });
+  });
+
+  it("refuses mismatched/unknown/duplicate answers, ignores approval decisions, and cancels on interrupt", async () => {
+    // Refuses answers to an approval request.
+    const approvalRun = await startApprovalSession();
+    const { park: approvalPark, request: approvalReq } = await parkAndAwaitRequest(
+      approvalRun,
+      "Bash",
+      { command: "ls -la" },
+    );
+    expect(
+      await refuseAnswers(approvalRun, approvalReq.requestId, { Storage: "localStorage" }),
+    ).toBeInstanceOf(AnswerNotDelivered);
+    expect(approvalPark.settled()).toBeUndefined();
+    expect(listResolutions(approvalRun.seen)).toEqual([]);
+
+    // Refuses unknown request id and second answer after resolution.
+    const qRun = await startApprovalSession();
+    const { park: qPark, request: qReq } = await parkAndAwaitRequest(qRun, "AskUserQuestion", {
+      questions: [STORAGE_QUESTION],
+    });
+    expect(await refuseAnswers(qRun, "r-nobody-asked", { Storage: "localStorage" })).toBeInstanceOf(
+      AnswerNotDelivered,
+    );
+    expect(qPark.settled()).toBeUndefined();
+    expect(listResolutions(qRun.seen)).toEqual([]);
+
+    // Ignores deny/cancel decisions on a question.
+    for (const decision of ["deny", "cancel"] as const) {
+      await respond(qRun, qReq.requestId, decision);
+      expect(qPark.settled(), decision).toBeUndefined();
+      expect(listResolutions(qRun.seen), decision).toEqual([]);
+    }
+
+    // Answering once succeeds, second answer fails with "no longer open".
+    await respondWithAnswers(qRun, qReq.requestId, { Storage: "localStorage" });
+    await waitUntil("resolved question park", () => qPark.settled() !== undefined);
+    const secondFailure = await refuseAnswers(qRun, qReq.requestId, { Storage: "IndexedDB" });
+    expect(secondFailure).toBeInstanceOf(AnswerNotDelivered);
+    expect(secondFailure.message).toContain("no longer open");
+
+    // Interrupt blocks the call, ends the turn, and reports cancelled.
+    const intRun = await startApprovalSession();
+    const { park: intPark, request: intReq } = await parkAndAwaitRequest(
+      intRun,
+      "AskUserQuestion",
+      { questions: [STORAGE_QUESTION] },
+    );
+    await Effect.runPromise(intRun.adapter.interrupt(SESSION));
+    await waitUntil("resolved interrupted park", () => intPark.settled() !== undefined);
+    expect(intPark.settled()).toMatchObject({ behavior: "deny" });
+    expect(intRun.interrupted()).toBe(1);
+    expect(listResolutions(intRun.seen)).toEqual([
+      { requestId: intReq.requestId, decision: "cancel" },
+    ]);
   });
 });
 
@@ -3114,28 +2768,26 @@ describe("answering a question the harness asks", () => {
  * the tool call must not become an approval.
  */
 describe("the harness asking in full-access", () => {
-  it("refuses a tool call at once, without opening a request", async () => {
-    const run = await startSessionWithTurn("full-access");
-
-    const park = parkToolCall(run, "Bash", { command: "echo hi" });
-
-    await waitUntil("refused the call", () => park.settled() !== undefined);
-    const denial = readDenial(park.settled());
+  it("refuses tool calls immediately without opening a request, while still opening and answering questions", async () => {
+    const toolRun = await startSessionWithTurn("full-access");
+    const toolPark = parkToolCall(toolRun, "Bash", { command: "echo hi" });
+    await waitUntil("refused the call", () => toolPark.settled() !== undefined);
+    const denial = readDenial(toolPark.settled());
     expect(denial.message).toContain("full access");
     expect(denial.interrupt).toBe(false);
-    expect(listOpenedRequests(run.seen)).toEqual([]);
-  });
+    expect(listOpenedRequests(toolRun.seen)).toEqual([]);
 
-  it("opens a question request for a question and passes the answer on", async () => {
-    const run = await startSessionWithTurn("full-access");
+    const qRun = await startSessionWithTurn("full-access");
     const input = { questions: [STORAGE_QUESTION] };
-
-    const { park, request } = await parkAndAwaitRequest(run, "AskUserQuestion", input);
-    expect(request.kind).toBe("question");
-    await respondWithAnswers(run, request.requestId, { Storage: "IndexedDB" });
-
-    await waitUntil("resolved the park", () => park.settled() !== undefined);
-    expect(readUpdatedInput(park.settled())).toEqual({
+    const { park: qPark, request: qReq } = await parkAndAwaitRequest(
+      qRun,
+      "AskUserQuestion",
+      input,
+    );
+    expect(qReq.kind).toBe("question");
+    await respondWithAnswers(qRun, qReq.requestId, { Storage: "IndexedDB" });
+    await waitUntil("resolved full-access question", () => qPark.settled() !== undefined);
+    expect(readUpdatedInput(qPark.settled())).toEqual({
       ...input,
       answers: { "Which storage should drafts use?": "IndexedDB" },
     });
@@ -3686,218 +3338,155 @@ describe("stopping a subagent", () => {
 });
 
 describe("a session the controller started for an Agent", () => {
-  it("appends the agent's instructions to the harness's preset, never replacing it", async () => {
-    const run = createDriving();
-    await Effect.runPromise(run.adapter.startSession(SESSION, STRUCTURED, WORKING));
-
-    expect(run.options[0]?.systemPrompt).toEqual({
+  it("composes systemPrompt preset append order, disallowedTools, and outputFormat for Agent vs Thread sessions", async () => {
+    // Agent instructions appended to preset, disallowed tools expanded, outputFormat set, compaction default untouched.
+    const basic = createDriving();
+    await Effect.runPromise(basic.adapter.startSession(SESSION, STRUCTURED, WORKING));
+    expect(basic.options[0]?.systemPrompt).toEqual({
       type: "preset",
       preset: "claude_code",
       append: SYSTEM_PROMPT,
     });
-  });
-
-  it("appends the coordination paragraph, then an assistant's memory as the last part", async () => {
-    const run = createDriving();
-    const coordination = "Other agent sessions may work on the same repositories as you.";
-    const memory = "## Memory (core)\nThe user is Rogier.\n\n## Memory topics\n- projects";
-    await Effect.runPromise(
-      run.adapter.startSession(SESSION, { ...STRUCTURED, coordination, memory }, WORKING),
-    );
-
-    expect(run.options[0]?.systemPrompt).toEqual({
-      type: "preset",
-      preset: "claude_code",
-      append: `${SYSTEM_PROMPT}\n\n${coordination}\n\n${memory}`,
-    });
-  });
-
-  it("appends the orientation first, before the agent's instructions and memory", async () => {
-    const run = createDriving();
-    const orientation = "This session runs inside Hercule.";
-    const memory = "## Memory (core)\nThe user is Rogier.";
-    const oriented = { ...WORKING, herculeTool: { ...HERCULE_TOOL, orientation } };
-    await Effect.runPromise(run.adapter.startSession(SESSION, { ...STRUCTURED, memory }, oriented));
-
-    expect(run.options[0]?.systemPrompt).toEqual({
-      type: "preset",
-      preset: "claude_code",
-      append: `${orientation}\n\n${SYSTEM_PROMPT}\n\n${memory}`,
-    });
-  });
-
-  it("turns off only the CLI's automatic compaction when the spec asks for it", async () => {
-    const run = createDriving();
-    await Effect.runPromise(
-      run.adapter.startSession(SESSION, { ...STRUCTURED, autoCompaction: false }, WORKING),
-    );
-
-    const env = run.options[0]?.env ?? {};
-    expect(env["DISABLE_AUTO_COMPACT"]).toBe("1");
-    // `DISABLE_COMPACT` would also turn off `/compact`, which the user can send.
-    expect(Object.keys(env)).not.toContain("DISABLE_COMPACT");
-    expect(Object.keys(env)).not.toContain("CLAUDE_CODE_AUTO_COMPACT_WINDOW");
-  });
-
-  it("compacts at the spec's token limit, given to the CLI as the full number", async () => {
-    const run = createDriving();
-    await Effect.runPromise(
-      run.adapter.startSession(
-        SESSION,
-        { ...STRUCTURED, autoCompaction: { tokenLimit: 250_000 } },
-        WORKING,
-      ),
-    );
-
-    const env = run.options[0]?.env ?? {};
-    expect(env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"]).toBe("250000");
-    expect(Object.keys(env)).not.toContain("DISABLE_AUTO_COMPACT");
-  });
-
-  it("leaves the CLI's automatic compaction as it is when the spec says nothing of it", async () => {
-    const run = createDriving();
-    await Effect.runPromise(run.adapter.startSession(SESSION, STRUCTURED, WORKING));
-
-    const keys = Object.keys(run.options[0]?.env ?? {});
-    expect(keys).not.toContain("DISABLE_AUTO_COMPACT");
-    expect(keys).not.toContain("DISABLE_COMPACT");
-    expect(keys).not.toContain("CLAUDE_CODE_AUTO_COMPACT_WINDOW");
-  });
-
-  it("disallows every Claude tool in each disallowed tool family", async () => {
-    const run = createDriving();
-    await Effect.runPromise(run.adapter.startSession(SESSION, STRUCTURED, WORKING));
-
-    expect(run.options[0]?.disallowedTools).toEqual([
+    expect(basic.options[0]?.disallowedTools).toEqual([
       "Edit",
       "NotebookEdit",
       "Bash",
       "WebFetch",
       "SendFile",
     ]);
-  });
-
-  it("passes the schema to the SDK as the session's output format", async () => {
-    const run = createDriving();
-    await Effect.runPromise(run.adapter.startSession(SESSION, STRUCTURED, WORKING));
-
-    expect(run.options[0]?.outputFormat).toEqual({
+    expect(basic.options[0]?.outputFormat).toEqual({
       type: "json_schema",
       schema: OUTPUT_SCHEMA,
     });
+    const defaultEnvKeys = Object.keys(basic.options[0]?.env ?? {});
+    expect(defaultEnvKeys).not.toContain("DISABLE_AUTO_COMPACT");
+    expect(defaultEnvKeys).not.toContain("DISABLE_COMPACT");
+    expect(defaultEnvKeys).not.toContain("CLAUDE_CODE_AUTO_COMPACT_WINDOW");
+
+    // Coordination and memory appended after instructions.
+    const withCoord = createDriving();
+    const coordination = "Other agent sessions may work on the same repositories as you.";
+    const memory = "## Memory (core)\nThe user is Rogier.\n\n## Memory topics\n- projects";
+    await Effect.runPromise(
+      withCoord.adapter.startSession(SESSION, { ...STRUCTURED, coordination, memory }, WORKING),
+    );
+    expect(withCoord.options[0]?.systemPrompt).toEqual({
+      type: "preset",
+      preset: "claude_code",
+      append: `${SYSTEM_PROMPT}\n\n${coordination}\n\n${memory}`,
+    });
+
+    // Orientation prepended before instructions and memory.
+    const withOrient = createDriving();
+    const orientation = "This session runs inside Hercule.";
+    const shortMemory = "## Memory (core)\nThe user is Rogier.";
+    const oriented = { ...WORKING, herculeTool: { ...HERCULE_TOOL, orientation } };
+    await Effect.runPromise(
+      withOrient.adapter.startSession(SESSION, { ...STRUCTURED, memory: shortMemory }, oriented),
+    );
+    expect(withOrient.options[0]?.systemPrompt).toEqual({
+      type: "preset",
+      preset: "claude_code",
+      append: `${orientation}\n\n${SYSTEM_PROMPT}\n\n${shortMemory}`,
+    });
+
+    // Thread sets neither systemPrompt nor outputFormat, and only disallows SendFile.
+    const thread = createDriving();
+    await Effect.runPromise(thread.adapter.startSession(SESSION, SPEC, WORKING));
+    expect(thread.options[0], "the session was never started").toBeDefined();
+    const threadKeys = Object.keys(thread.options[0]!);
+    expect(threadKeys).not.toContain("systemPrompt");
+    expect(threadKeys).not.toContain("outputFormat");
+    expect(thread.options[0]?.disallowedTools).toEqual(["SendFile"]);
   });
 
-  it("sets neither instructions nor an output format for a Thread, whose spec has neither", async () => {
-    const run = createDriving();
-    await Effect.runPromise(run.adapter.startSession(SESSION, SPEC, WORKING));
+  it("configures automatic compaction env vars when disabled or given a token limit", async () => {
+    const disabled = createDriving();
+    await Effect.runPromise(
+      disabled.adapter.startSession(SESSION, { ...STRUCTURED, autoCompaction: false }, WORKING),
+    );
+    const disabledEnv = disabled.options[0]?.env ?? {};
+    expect(disabledEnv["DISABLE_AUTO_COMPACT"]).toBe("1");
+    expect(Object.keys(disabledEnv)).not.toContain("DISABLE_COMPACT");
+    expect(Object.keys(disabledEnv)).not.toContain("CLAUDE_CODE_AUTO_COMPACT_WINDOW");
 
-    // Both keys are absent, not empty: a preset with nothing appended would
-    // add a setting the spec never asked for.
-    expect(run.options[0], "the session was never started").toBeDefined();
-    const keys = Object.keys(run.options[0]!);
-    expect(keys).not.toContain("systemPrompt");
-    expect(keys).not.toContain("outputFormat");
-    // Only the tool every session goes without, and no tool family.
-    expect(run.options[0]?.disallowedTools).toEqual(["SendFile"]);
+    const limited = createDriving();
+    await Effect.runPromise(
+      limited.adapter.startSession(
+        SESSION,
+        { ...STRUCTURED, autoCompaction: { tokenLimit: 250_000 } },
+        WORKING,
+      ),
+    );
+    const limitedEnv = limited.options[0]?.env ?? {};
+    expect(limitedEnv["CLAUDE_CODE_AUTO_COMPACT_WINDOW"]).toBe("250000");
+    expect(Object.keys(limitedEnv)).not.toContain("DISABLE_AUTO_COMPACT");
   });
 });
 
 describe("the structured result of a turn with an output schema", () => {
-  it("reports the harness's structured output as the result when it matches the schema", async () => {
-    const completed = await runTurnToCompletion(STRUCTURED, {
-      ...RESULT,
-      structured_output: ANSWER,
-    });
+  it("reports ok when output matches schema and schema-failure when invalid, missing, or out of retries", async () => {
+    const ok = await runTurnToCompletion(STRUCTURED, { ...RESULT, structured_output: ANSWER });
+    expect(ok.state, "valid output").toBe("completed");
+    expect(ok.structuredResult, "valid output").toEqual({ outcome: "ok", value: ANSWER });
 
-    expect(completed.state).toBe("completed");
-    expect(completed.structuredResult).toEqual({ outcome: "ok", value: ANSWER });
-  });
-
-  it("reports a schema failure that names the field when the output does not match the schema", async () => {
-    const completed = await runTurnToCompletion(STRUCTURED, {
+    const mismatch = await runTurnToCompletion(STRUCTURED, {
       ...RESULT,
       structured_output: { verdict: "maybe", confidence: 0.9 },
     });
-
-    expect(completed.structuredResult).toEqual({
+    expect(mismatch.structuredResult, "schema mismatch").toEqual({
       outcome: "schema-failure",
       reason: expect.stringContaining("verdict") as string,
     });
-  });
 
-  it("reports a schema failure that names the subtype when the harness ran out of retries", async () => {
-    const completed = await runTurnToCompletion(STRUCTURED, {
+    const retries = await runTurnToCompletion(STRUCTURED, {
       ...RESULT,
       subtype: "error_max_structured_output_retries",
       is_error: true,
       errors: [],
     });
-
-    // The turn keeps the state the harness reported. The structured result is
-    // reported separately, and is only about the schema.
-    expect(completed.state).toBe("failed");
-    expect(completed.structuredResult).toEqual({
+    expect(retries.state, "max retries").toBe("failed");
+    expect(retries.structuredResult, "max retries").toEqual({
       outcome: "schema-failure",
       reason: expect.stringContaining("error_max_structured_output_retries") as string,
     });
-  });
 
-  it("reports a schema failure when a successful turn has no structured output", async () => {
-    const completed = await runTurnToCompletion(STRUCTURED, RESULT);
-
-    expect(completed.state).toBe("completed");
-    // The adapter chooses the wording, so the test only checks that there is a
-    // reason. A turn with no output must be reported as a failure, not as an
-    // empty `ok`.
-    expect(completed.structuredResult).toEqual({
+    const missing = await runTurnToCompletion(STRUCTURED, RESULT);
+    expect(missing.state, "missing structured_output").toBe("completed");
+    expect(missing.structuredResult, "missing structured_output").toEqual({
       outcome: "schema-failure",
       reason: expect.stringMatching(/\S/) as string,
     });
   });
 
-  it("reports no structured result when the turn failed for another reason", async () => {
-    const completed = await runTurnToCompletion(STRUCTURED, {
+  it("omits structuredResult on non-schema failures, interrupted turns, and sessions without a schema", async () => {
+    const apiFailed = await runTurnToCompletion(STRUCTURED, {
       ...RESULT,
       is_error: true,
       errors: ["the API refused the request"],
     });
+    expect(apiFailed.state, "API failure").toBe("failed");
+    expect("structuredResult" in apiFailed, "API failure").toBe(false);
 
-    // The failure is about the turn, not about the schema. A `schema-failure`
-    // here would claim that an output was checked and rejected.
-    expect(completed.state).toBe("failed");
-    expect("structuredResult" in completed).toBe(false);
-  });
-
-  it("reports no structured result for a turn the user interrupted", async () => {
-    const completed = await runTurnToCompletion(STRUCTURED, {
+    const interrupted = await runTurnToCompletion(STRUCTURED, {
       ...RESULT,
       terminal_reason: "aborted_tools",
     });
+    expect(interrupted.state, "interrupted").toBe("interrupted");
+    expect("structuredResult" in interrupted, "interrupted").toBe(false);
 
-    expect(completed.state).toBe("interrupted");
-    expect("structuredResult" in completed).toBe(false);
-  });
-
-  it("reports no structured result for an interrupted turn, even when the retries ran out", async () => {
-    const completed = await runTurnToCompletion(STRUCTURED, {
+    const interruptedRetries = await runTurnToCompletion(STRUCTURED, {
       ...RESULT,
       subtype: "error_max_structured_output_retries",
       is_error: true,
       errors: [],
       terminal_reason: "aborted_tools",
     });
+    expect(interruptedRetries.state, "interrupted after retries").toBe("interrupted");
+    expect("structuredResult" in interruptedRetries, "interrupted after retries").toBe(false);
 
-    expect(completed.state).toBe("interrupted");
-    expect("structuredResult" in completed).toBe(false);
-  });
-
-  it("reports no structured result for a session without a schema", async () => {
-    const completed = await runTurnToCompletion(SPEC, { ...RESULT, structured_output: ANSWER });
-
-    // The key is absent, not an `ok` with no schema. A Thread replies in free
-    // text, and adding the key to every turn of every session would give "ok"
-    // a second meaning.
-    expect("structuredResult" in completed).toBe(false);
+    const noSchema = await runTurnToCompletion(SPEC, { ...RESULT, structured_output: ANSWER });
+    expect("structuredResult" in noSchema, "no schema").toBe(false);
   });
 });
 
@@ -4228,10 +3817,9 @@ describe("a text generation", () => {
       ),
     );
 
-  it("returns the structured output with the usage when it matches the schema", async () => {
-    const { adapter } = createGenerating([{ ...RESULT, structured_output: TITLE }]);
-
-    expect(await generate(adapter)).toEqual({
+  it("returns structured output with usage (or null when modelUsage is empty) and ignores messages before result", async () => {
+    const { adapter: okAdapter } = createGenerating([{ ...RESULT, structured_output: TITLE }]);
+    expect(await generate(okAdapter), "ok with usage").toEqual({
       outcome: "ok",
       value: TITLE,
       usage: {
@@ -4242,211 +3830,148 @@ describe("a text generation", () => {
         costUsd: 0.01,
       },
     });
-  });
 
-  it("reports no usage when the harness listed no model", async () => {
-    const { adapter } = createGenerating([{ ...RESULT, structured_output: TITLE, modelUsage: {} }]);
+    const { adapter: noUsage } = createGenerating([
+      { ...RESULT, structured_output: TITLE, modelUsage: {} },
+    ]);
+    expect(await generate(noUsage), "no modelUsage").toMatchObject({ outcome: "ok", usage: null });
 
-    expect(await generate(adapter)).toMatchObject({ outcome: "ok", usage: null });
-  });
-
-  it("ignores the messages before the result", async () => {
-    const { adapter } = createGenerating([
+    const { adapter: withLeading } = createGenerating([
       { type: "system", subtype: "init" },
       { type: "assistant", message: { role: "assistant", content: [] } },
       { ...RESULT, structured_output: TITLE },
     ]);
-
-    expect(await generate(adapter)).toMatchObject({ outcome: "ok", value: TITLE });
+    expect(await generate(withLeading), "ignores leading messages").toMatchObject({
+      outcome: "ok",
+      value: TITLE,
+    });
   });
 
-  describe("when the harness answers but not with a matching value", () => {
-    it("is invalid output when the answer does not match the schema, and names the field", async () => {
-      const { adapter } = createGenerating([
-        { ...RESULT, structured_output: { title: 7, needsRefinement: false } },
-      ]);
-
-      expect(await generate(adapter)).toEqual({
-        outcome: "invalid-output",
-        reason: expect.stringContaining("title") as string,
-      });
+  it("reports invalid-output when schema does not match, structured output is absent, or retries/turns are exhausted", async () => {
+    const { adapter: badField } = createGenerating([
+      { ...RESULT, structured_output: { title: 7, needsRefinement: false } },
+    ]);
+    expect(await generate(badField), "field mismatch").toEqual({
+      outcome: "invalid-output",
+      reason: expect.stringContaining("title") as string,
     });
 
-    it("is invalid output when the harness produced no structured output", async () => {
-      const { adapter } = createGenerating([RESULT]);
+    const { adapter: missing } = createGenerating([RESULT]);
+    expect(await generate(missing), "missing structured_output").toEqual({
+      outcome: "invalid-output",
+      reason: expect.stringMatching(/\S/) as string,
+    });
 
-      expect(await generate(adapter)).toEqual({
+    for (const subtype of ["error_max_structured_output_retries", "error_max_turns"]) {
+      const { adapter } = createGenerating([{ ...RESULT, subtype, is_error: true, errors: [] }]);
+      expect(await generate(adapter), subtype).toEqual({
         outcome: "invalid-output",
         reason: expect.stringMatching(/\S/) as string,
       });
+    }
+  });
+
+  it("fails on error results, aborted turns (without leaking partial text), launch errors, or missing results", async () => {
+    const { adapter: errResult } = createGenerating([
+      { ...RESULT, is_error: true, result: "Not logged in · Please run /login" },
+    ]);
+    expect(await generate(errResult), "error result").toEqual({
+      outcome: "failed",
+      message: "Not logged in · Please run /login",
     });
 
-    it.each(["error_max_structured_output_retries", "error_max_turns"])(
-      "is invalid output when the harness stopped with %s",
-      async (subtype) => {
-        const { adapter } = createGenerating([{ ...RESULT, subtype, is_error: true, errors: [] }]);
-
-        expect(await generate(adapter)).toEqual({
-          outcome: "invalid-output",
-          reason: expect.stringMatching(/\S/) as string,
-        });
+    const { adapter: aborted } = createGenerating([
+      {
+        ...RESULT,
+        terminal_reason: "aborted_by_user",
+        result: "PRIVATE_CUSTOMER_KEY_73dbfa is what I had so far",
       },
+    ]);
+    const abortedOutcome = await generate(aborted);
+    expect(abortedOutcome, "aborted turn").toEqual({
+      outcome: "failed",
+      message: expect.stringMatching(/\S/) as string,
+    });
+    expect(JSON.stringify(abortedOutcome)).not.toContain("PRIVATE_CUSTOMER_KEY_73dbfa");
+
+    const { adapter: launchErr } = createGenerating(new Error("spawn claude ENOENT"));
+    expect(await generate(launchErr), "launch error").toEqual({
+      outcome: "failed",
+      message: "spawn claude ENOENT",
+    });
+
+    const { adapter: noResult } = createGenerating([{ type: "system", subtype: "init" }]);
+    expect(await generate(noResult), "no result").toEqual({
+      outcome: "failed",
+      message: expect.stringMatching(/\S/) as string,
+    });
+  });
+
+  it("configures the underlying query options, env, cwd, and input, and closes it on answer, error, slow close, or caller abort", async () => {
+    const { adapter, queries } = createGenerating([{ ...RESULT, structured_output: TITLE }]);
+    const ctx = testing.buildTextGenerationContext({
+      ...CONTEXT,
+      env: { PATH: "/usr/bin", ANTHROPIC_API_KEY: "key" },
+    });
+    await Effect.runPromise(adapter.generateText(ctx, GENERATION));
+
+    const query = queries[0]!;
+    expect(query.options.tools).toEqual([]);
+    expect(query.options.persistSession).toBe(false);
+    expect(query.options.settingSources).toEqual([]);
+    expect(query.options.strictMcpConfig).toBe(true);
+    expect(query.options.mcpServers).toBeUndefined();
+    expect(query.options.plugins).toBeUndefined();
+    expect(query.options.extraArgs).toBeUndefined();
+    expect(query.options.cwd).toBe(ctx.cwd);
+    expect(query.options).toMatchObject({
+      pathToClaudeCodeExecutable: "/usr/local/bin/claude",
+      outputFormat: { type: "json_schema", schema: TITLE_SCHEMA },
+      model: "haiku",
+      systemPrompt: GENERATION.instructions,
+      thinking: { type: "disabled" },
+      effort: "low",
+    });
+    expect(query.options.env).toMatchObject({
+      PATH: "/usr/bin",
+      ANTHROPIC_API_KEY: "key",
+      CLAUDE_CONFIG_DIR: CONTEXT.home,
+    });
+    expect(query.messages.map((message) => message.message)).toEqual([
+      { role: "user", content: GENERATION.input },
+    ]);
+    expect(query.closes(), "closed on answer").toBe(1);
+
+    const { adapter: failAdapter, queries: failQueries } = createGenerating(new Error("boom"));
+    await generate(failAdapter);
+    expect(failQueries[0]!.closes(), "closed on failure").toBe(1);
+
+    // Waits for slow close before returning.
+    const closed = Promise.withResolvers<void>();
+    const { adapter: slowCloseAdapter, queries: slowQueries } = createGenerating(
+      [{ ...RESULT, structured_output: TITLE }],
+      closed.promise,
     );
-  });
-
-  describe("when the call does not produce an answer", () => {
-    it("fails with the harness's own message when the result is an error", async () => {
-      const { adapter } = createGenerating([
-        { ...RESULT, is_error: true, result: "Not logged in · Please run /login" },
-      ]);
-
-      expect(await generate(adapter)).toEqual({
-        outcome: "failed",
-        message: "Not logged in · Please run /login",
-      });
+    const slowOutcome = generate(slowCloseAdapter);
+    await waitUntil("closed the query", () => slowQueries[0]?.closes() === 1);
+    let returned = false;
+    void slowOutcome.then(() => {
+      returned = true;
     });
+    await testing.settle();
+    expect(returned, "waits for close").toBe(false);
+    closed.resolve();
+    expect(await slowOutcome).toMatchObject({ outcome: "ok" });
 
-    it("leaves out the text the model had written when the harness stopped the turn", async () => {
-      const { adapter } = createGenerating([
-        {
-          ...RESULT,
-          terminal_reason: "aborted_by_user",
-          result: "PRIVATE_CUSTOMER_KEY_73dbfa is what I had so far",
-        },
-      ]);
-
-      const outcome = await generate(adapter);
-
-      expect(outcome).toEqual({
-        outcome: "failed",
-        message: expect.stringMatching(/\S/) as string,
-      });
-      expect(JSON.stringify(outcome)).not.toContain("PRIVATE_CUSTOMER_KEY_73dbfa");
-    });
-
-    it("fails with the error's message when the harness cannot run", async () => {
-      const { adapter } = createGenerating(new Error("spawn claude ENOENT"));
-
-      expect(await generate(adapter)).toEqual({
-        outcome: "failed",
-        message: "spawn claude ENOENT",
-      });
-    });
-
-    it("fails when the harness ends without a result", async () => {
-      const { adapter } = createGenerating([{ type: "system", subtype: "init" }]);
-
-      expect(await generate(adapter)).toEqual({
-        outcome: "failed",
-        message: expect.stringMatching(/\S/) as string,
-      });
-    });
-  });
-
-  describe("the harness it starts", () => {
-    it("gets no tools, no saved transcript, no setting source and no MCP server", async () => {
-      const { adapter, queries } = createGenerating([{ ...RESULT, structured_output: TITLE }]);
-      await generate(adapter);
-
-      const options = queries[0]!.options;
-      expect(options.tools).toEqual([]);
-      expect(options.persistSession).toBe(false);
-      expect(options.settingSources).toEqual([]);
-      expect(options.strictMcpConfig).toBe(true);
-      expect(options.mcpServers).toBeUndefined();
-      expect(options.plugins).toBeUndefined();
-    });
-
-    it("gets the schema, the model, the instructions and the cheapest reasoning", async () => {
-      const { adapter, queries } = createGenerating([{ ...RESULT, structured_output: TITLE }]);
-      await generate(adapter);
-
-      expect(queries[0]!.options).toMatchObject({
-        pathToClaudeCodeExecutable: "/usr/local/bin/claude",
-        outputFormat: { type: "json_schema", schema: TITLE_SCHEMA },
-        model: "haiku",
-        systemPrompt: GENERATION.instructions,
-        thinking: { type: "disabled" },
-        effort: "low",
-      });
-    });
-
-    it("asks for no thinking summary, because it does not think", async () => {
-      const { adapter, queries } = createGenerating([{ ...RESULT, structured_output: TITLE }]);
-      await generate(adapter);
-
-      expect(queries[0]!.options.extraArgs).toBeUndefined();
-    });
-
-    it("reads one user message, the input", async () => {
-      const { adapter, queries } = createGenerating([{ ...RESULT, structured_output: TITLE }]);
-      await generate(adapter);
-
-      expect(queries[0]!.messages.map((message) => message.message)).toEqual([
-        { role: "user", content: GENERATION.input },
-      ]);
-    });
-
-    it("gets the Harness Home and credentials as a session does", async () => {
-      const { adapter, queries } = createGenerating([{ ...RESULT, structured_output: TITLE }]);
-      await generate(adapter, { ...CONTEXT, env: { PATH: "/usr/bin", ANTHROPIC_API_KEY: "key" } });
-
-      expect(queries[0]!.options.env).toMatchObject({
-        PATH: "/usr/bin",
-        ANTHROPIC_API_KEY: "key",
-        CLAUDE_CONFIG_DIR: CONTEXT.home,
-      });
-    });
-
-    it("runs in the scratch directory the runner made for the call", async () => {
-      const { adapter, queries } = createGenerating([{ ...RESULT, structured_output: TITLE }]);
-      const ctx = testing.buildTextGenerationContext(CONTEXT);
-      await Effect.runPromise(adapter.generateText(ctx, GENERATION));
-
-      expect(queries[0]!.options.cwd).toBe(ctx.cwd);
-    });
-
-    it.each([
-      ["answers", [{ ...RESULT, structured_output: TITLE }]],
-      ["fails", new Error("boom")],
-    ])("is closed when it %s", async (_, answer) => {
-      const { adapter, queries } = createGenerating(answer);
-      await generate(adapter);
-
-      expect(queries[0]!.closes()).toBe(1);
-    });
-
-    it("returns only after the harness has finished closing", async () => {
-      const closed = Promise.withResolvers<void>();
-      const { adapter, queries } = createGenerating(
-        [{ ...RESULT, structured_output: TITLE }],
-        closed.promise,
-      );
-      const outcome = generate(adapter);
-      await waitUntil("closed the query", () => queries[0]?.closes() === 1);
-
-      let returned = false;
-      void outcome.then(() => {
-        returned = true;
-      });
-      await testing.settle();
-      expect(returned).toBe(false);
-
-      closed.resolve();
-      expect(await outcome).toMatchObject({ outcome: "ok" });
-    });
-
-    it("is closed when the caller gives up on a harness that never answers", async () => {
-      const { adapter, queries } = createGenerating("hangs");
-      const outcome = await Effect.runPromise(
-        adapter
-          .generateText(testing.buildTextGenerationContext(CONTEXT), GENERATION)
-          .pipe(Effect.timeoutOption("50 millis")),
-      );
-
-      expect(Option.isNone(outcome)).toBe(true);
-      expect(queries[0]!.closes()).toBe(1);
-    });
+    // Closes when caller times out / interrupts.
+    const { adapter: hangAdapter, queries: hangQueries } = createGenerating("hangs");
+    const hangOutcome = await Effect.runPromise(
+      hangAdapter
+        .generateText(testing.buildTextGenerationContext(CONTEXT), GENERATION)
+        .pipe(Effect.timeoutOption("50 millis")),
+    );
+    expect(Option.isNone(hangOutcome), "timed out").toBe(true);
+    expect(hangQueries[0]!.closes(), "closed on abort").toBe(1);
   });
 });
 
@@ -4474,114 +3999,112 @@ describe("the text Claude gets for the Skill References of an input", () => {
   const SENDER = "0199e0e7-0000-7000-8000-0000000000e1";
   const HEADER = `[Message from session ${SENDER}, another agent. To reply: hercule session input ${SENDER}]`;
 
-  it("is the plain prompt, with no command, when the input has no skills", () => {
-    expect(buildClaudePromptParts({ text: "no $skills here, only $20" })).toEqual({
-      leading: "no $skills here, only $20",
-      command: undefined,
-    });
-  });
+  it("translates skill references into leading text and slash commands across positions, punctuation, whitespace, repo skills, and sender headers", () => {
+    const cases: ReadonlyArray<
+      readonly [
+        label: string,
+        input: AdapterTurnInput,
+        expected: { leading: string; command: string | undefined },
+      ]
+    > = [
+      [
+        "plain prompt with no skills",
+        { text: "no $skills here, only $20" },
+        { leading: "no $skills here, only $20", command: undefined },
+      ],
+      [
+        "skill at start with args",
+        buildSkillInput("$review the diff"),
+        { leading: "", command: "/skills:review the diff" },
+      ],
+      [
+        "skill alone without trailing text",
+        buildSkillInput("$review"),
+        { leading: "", command: "/skills:review" },
+      ],
+      [
+        "skill alone with trailing whitespace",
+        buildSkillInput("$review   \n"),
+        { leading: "", command: "/skills:review" },
+      ],
+      [
+        "text before skill keeps whole text in leading",
+        buildSkillInput("please $review the diff"),
+        { leading: "please /skills:review the diff", command: "/skills:review" },
+      ],
+      [
+        "multiple skills replace all in place, last becomes command",
+        buildSkillInput("please $review the diff, then $implement"),
+        {
+          leading: "please /skills:review the diff, then /skills:implement",
+          command: "/skills:implement",
+        },
+      ],
+      [
+        "skill in middle of list item",
+        buildSkillInput(
+          "What I want:\n- one subagent to $review a good site\n- a simple CMS\n\nEnd.",
+        ),
+        {
+          leading:
+            "What I want:\n- one subagent to /skills:review a good site\n- a simple CMS\n\nEnd.",
+          command: "/skills:review",
+        },
+      ],
+      [
+        "repository skill at start",
+        buildSkillInput("$webshop:release now"),
+        { leading: "", command: "/repo-webshop:release now" },
+      ],
+      [
+        "repository skill followed by library skill",
+        buildSkillInput("after $webshop:release do $review"),
+        { leading: "after /repo-webshop:release do /skills:review", command: "/skills:review" },
+      ],
+      [
+        "repeated same skill",
+        buildSkillInput("$review, then $review again"),
+        { leading: "/skills:review, then /skills:review again", command: "/skills:review" },
+      ],
+      [
+        "unknown skill token left as typed",
+        buildSkillInput("$nothing, then $review"),
+        { leading: "$nothing, then /skills:review", command: "/skills:review" },
+      ],
+      [
+        "colon after skill at start",
+        buildSkillInput("$review: now"),
+        { leading: "", command: "/skills:review : now" },
+      ],
+      [
+        "colon after skill mid-text",
+        buildSkillInput("run $review: now"),
+        { leading: "run /skills:review: now", command: "/skills:review" },
+      ],
+      [
+        "leading whitespace before skill",
+        buildSkillInput("\n $review this"),
+        { leading: "", command: "/skills:review this" },
+      ],
+      [
+        "trailing whitespace preserved",
+        buildSkillInput("please $review this  \n"),
+        { leading: "please /skills:review this  \n", command: "/skills:review" },
+      ],
+      [
+        "sender header with leading text",
+        { ...buildSkillInput("please $review it"), senderSessionId: SENDER },
+        { leading: `${HEADER}\n\nplease /skills:review it`, command: "/skills:review" },
+      ],
+      [
+        "sender header with command-only text",
+        { ...buildSkillInput("$review it"), senderSessionId: SENDER },
+        { leading: HEADER, command: "/skills:review it" },
+      ],
+    ];
 
-  it("is the command alone when the skill starts the text", () => {
-    expect(buildClaudePromptParts(buildSkillInput("$review the diff"))).toEqual({
-      leading: "",
-      command: "/skills:review the diff",
-    });
-  });
-
-  it("leaves out the space when nothing follows the skill", () => {
-    expect(buildClaudePromptParts(buildSkillInput("$review"))).toEqual({
-      leading: "",
-      command: "/skills:review",
-    });
-    expect(buildClaudePromptParts(buildSkillInput("$review   \n"))).toEqual({
-      leading: "",
-      command: "/skills:review",
-    });
-  });
-
-  it("keeps the user's whole text, in order, in the leading part when text comes before the skill", () => {
-    // Claude shows a command's arguments before the message's other text, so
-    // text after the skill must not become arguments: the agent would read the
-    // end of the prompt first and the start after the skill's body.
-    expect(buildClaudePromptParts(buildSkillInput("please $review the diff"))).toEqual({
-      leading: "please /skills:review the diff",
-      command: "/skills:review",
-    });
-  });
-
-  it("replaces every skill in place, and makes the last one the command", () => {
-    expect(
-      buildClaudePromptParts(buildSkillInput("please $review the diff, then $implement")),
-    ).toEqual({
-      leading: "please /skills:review the diff, then /skills:implement",
-      command: "/skills:implement",
-    });
-  });
-
-  it("keeps a skill in the middle of a list item where the user wrote it", () => {
-    const text = "What I want:\n- one subagent to $review a good site\n- a simple CMS\n\nEnd.";
-    expect(buildClaudePromptParts(buildSkillInput(text))).toEqual({
-      leading: "What I want:\n- one subagent to /skills:review a good site\n- a simple CMS\n\nEnd.",
-      command: "/skills:review",
-    });
-  });
-
-  it("names a repository skill by its checkout, in the command and in place", () => {
-    expect(buildClaudePromptParts(buildSkillInput("$webshop:release now"))).toEqual({
-      leading: "",
-      command: "/repo-webshop:release now",
-    });
-    expect(buildClaudePromptParts(buildSkillInput("after $webshop:release do $review"))).toEqual({
-      leading: "after /repo-webshop:release do /skills:review",
-      command: "/skills:review",
-    });
-  });
-
-  it("translates the same skill each time it appears", () => {
-    expect(buildClaudePromptParts(buildSkillInput("$review, then $review again"))).toEqual({
-      leading: "/skills:review, then /skills:review again",
-      command: "/skills:review",
-    });
-  });
-
-  it("leaves a token that names no loaded skill as typed", () => {
-    expect(buildClaudePromptParts(buildSkillInput("$nothing, then $review"))).toEqual({
-      leading: "$nothing, then /skills:review",
-      command: "/skills:review",
-    });
-  });
-
-  it("keeps a colon after the skill in the command's text", () => {
-    expect(buildClaudePromptParts(buildSkillInput("$review: now"))).toEqual({
-      leading: "",
-      command: "/skills:review : now",
-    });
-    expect(buildClaudePromptParts(buildSkillInput("run $review: now"))).toEqual({
-      leading: "run /skills:review: now",
-      command: "/skills:review",
-    });
-  });
-
-  it("treats whitespace before the skill as nothing before it", () => {
-    expect(buildClaudePromptParts(buildSkillInput("\n $review this"))).toEqual({
-      leading: "",
-      command: "/skills:review this",
-    });
-  });
-
-  it("keeps trailing whitespace of the text as the user wrote it", () => {
-    expect(buildClaudePromptParts(buildSkillInput("please $review this  \n"))).toEqual({
-      leading: "please /skills:review this  \n",
-      command: "/skills:review",
-    });
-  });
-
-  it("keeps the sender header in the leading part, ahead of the text", () => {
-    expect(
-      buildClaudePromptParts({ ...buildSkillInput("please $review it"), senderSessionId: SENDER }),
-    ).toEqual({ leading: `${HEADER}\n\nplease /skills:review it`, command: "/skills:review" });
-    expect(
-      buildClaudePromptParts({ ...buildSkillInput("$review it"), senderSessionId: SENDER }),
-    ).toEqual({ leading: HEADER, command: "/skills:review it" });
+    for (const [label, input, expected] of cases) {
+      expect(buildClaudePromptParts(input), label).toEqual(expected);
+    }
   });
 });

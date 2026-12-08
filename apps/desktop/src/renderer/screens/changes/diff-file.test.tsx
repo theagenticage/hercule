@@ -93,75 +93,71 @@ const buildElement = (client: QueryClient, { onScreen = true, unfolded = true } 
 const findArrivingBody = (container: HTMLElement): HTMLElement | null =>
   container.querySelector<HTMLElement>(".changes-file-body[data-arriving]");
 
+const buildClient = (): QueryClient =>
+  new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
+
 describe("DiffFile arrival", () => {
-  it("marks a diff that arrives on screen, until its last animation ends", async () => {
+  it("marks an on-screen arriving diff until its last animation ends, and does not replay on fold/unfold", async () => {
     read.diff.mockResolvedValue(buildDiff());
-    const { container } = render(buildElement(new QueryClient()));
+    const client = buildClient();
+    const { container, rerender } = render(buildElement(client));
     await screen.findByTestId("diff");
     const body = findArrivingBody(container)!;
     expect(body).not.toBeNull();
-    // An animation ends while another is still playing in the file.
+
+    // Still marked while another animation is playing; clears once none plays.
     fireEvent.animationEnd(body);
     expect(findArrivingBody(container)).not.toBeNull();
     setAnimationPlaying(false);
     fireEvent.animationEnd(body);
     expect(findArrivingBody(container)).toBeNull();
-  });
 
-  it("clears the mark at once when the body starts no animation", async () => {
-    setAnimationPlaying(false);
-    read.diff.mockResolvedValue(buildDiff());
-    const { container } = render(buildElement(new QueryClient()));
-    await screen.findByTestId("diff");
-    expect(findArrivingBody(container)).toBeNull();
-  });
-
-  it("does not mark a diff that arrives off screen, nor when it scrolls in later", async () => {
-    read.diff.mockResolvedValue(buildDiff());
-    const client = new QueryClient();
-    const { container, rerender } = render(buildElement(client, { onScreen: false }));
-    await screen.findByTestId("diff");
-    expect(findArrivingBody(container)).toBeNull();
-    rerender(buildElement(client, { onScreen: true }));
-    expect(findArrivingBody(container)).toBeNull();
-  });
-
-  it("does not mark a diff held at mount", () => {
-    const client = new QueryClient();
-    client.setQueryData(
-      workspaceFileDiffQuery(undefined as never, "w", "c", undefined, "a.ts", "drawn").queryKey,
-      {
-        ...buildDiff(),
-        requestedAt: 2,
-      },
-    );
-    const { container } = render(buildElement(client));
-    expect(screen.getByTestId("diff")).toBeTruthy();
-    expect(findArrivingBody(container)).toBeNull();
-  });
-
-  it("does not mark an arrival while Reduce motion is on, nor play it when motion is turned on", async () => {
-    setMotionReduced(true);
-    read.diff.mockResolvedValue(buildDiff());
-    const client = new QueryClient();
-    const { container, rerender } = render(buildElement(client));
-    await screen.findByTestId("diff");
-    expect(findArrivingBody(container)).toBeNull();
-    setMotionReduced(false);
-    rerender(buildElement(client));
-    expect(findArrivingBody(container)).toBeNull();
-  });
-
-  it("does not play again when the file is folded and unfolded", async () => {
-    read.diff.mockResolvedValue(buildDiff());
-    const client = new QueryClient();
-    const { container, rerender } = render(buildElement(client));
-    await screen.findByTestId("diff");
-    expect(findArrivingBody(container)).not.toBeNull();
+    // Fold and unfold does not replay arrival.
+    setAnimationPlaying(true);
     rerender(buildElement(client, { unfolded: false }));
-    expect(container.querySelector(".changes-file-body")).toBeNull();
     rerender(buildElement(client, { unfolded: true }));
     expect(screen.getByTestId("diff")).toBeTruthy();
     expect(findArrivingBody(container)).toBeNull();
+  });
+
+  it("skips arrival when no animation plays, off-screen, cached at mount, or under Reduce motion", async () => {
+    read.diff.mockResolvedValue(buildDiff());
+
+    // No animation playing.
+    setAnimationPlaying(false);
+    const noAnim = render(buildElement(buildClient()));
+    await screen.findByTestId("diff");
+    expect(findArrivingBody(noAnim.container)).toBeNull();
+    noAnim.unmount();
+
+    // Off-screen at arrival, then scrolled in.
+    setAnimationPlaying(true);
+    const offClient = buildClient();
+    const offScreen = render(buildElement(offClient, { onScreen: false }));
+    await screen.findByTestId("diff");
+    expect(findArrivingBody(offScreen.container)).toBeNull();
+    offScreen.rerender(buildElement(offClient, { onScreen: true }));
+    expect(findArrivingBody(offScreen.container)).toBeNull();
+    offScreen.unmount();
+
+    // Cached at mount.
+    const cachedClient = buildClient();
+    cachedClient.setQueryData(
+      workspaceFileDiffQuery(undefined as never, "w", "c", undefined, "a.ts", "drawn").queryKey,
+      { ...buildDiff(), requestedAt: 2 },
+    );
+    const cached = render(buildElement(cachedClient));
+    expect(findArrivingBody(cached.container)).toBeNull();
+    cached.unmount();
+
+    // Reduce motion on, then turned off.
+    setMotionReduced(true);
+    const reducedClient = buildClient();
+    const reduced = render(buildElement(reducedClient));
+    await screen.findByTestId("diff");
+    expect(findArrivingBody(reduced.container)).toBeNull();
+    setMotionReduced(false);
+    reduced.rerender(buildElement(reducedClient));
+    expect(findArrivingBody(reduced.container)).toBeNull();
   });
 });

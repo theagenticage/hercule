@@ -37,45 +37,51 @@ describe("WorkflowActionContribution", () => {
 describe("HarnessReleaseSource", () => {
   const decode = Schema.decodeUnknownOption(HarnessReleaseSource);
 
-  it.each(["@openai/codex", "plain-tool", "a.b_c~d", "@scope/a"])(
-    "accepts the package %s",
-    (name) => {
-      expect(decode({ kind: "npm", package: name })._tag).toBe("Some");
-    },
-  );
-
-  it.each([
-    "..",
-    ".hidden",
-    "_private",
-    "Upper",
-    "@Scope/name",
-    "@scope/",
-    "a/b",
-    "a b",
-    "",
-    "a".repeat(215),
-  ])("refuses the package name %j", (name) => {
-    expect(decode({ kind: "npm", package: name })._tag).toBe("None");
+  it("accepts valid npm package names and refuses invalid ones", () => {
+    for (const name of ["@openai/codex", "plain-tool", "a.b_c~d", "@scope/a"]) {
+      expect(decode({ kind: "npm", package: name })._tag, `accept ${name}`).toBe("Some");
+    }
+    for (const name of [
+      "..",
+      ".hidden",
+      "_private",
+      "Upper",
+      "@Scope/name",
+      "@scope/",
+      "a/b",
+      "a b",
+      "",
+      "a".repeat(215),
+    ]) {
+      expect(decode({ kind: "npm", package: name })._tag, `refuse ${JSON.stringify(name)}`).toBe(
+        "None",
+      );
+    }
   });
 
-  it.each(["owner/name", "a.b/c_d-e"])("accepts the GitHub repository %s", (repository) => {
-    expect(decode({ kind: "github-releases", repository })._tag).toBe("Some");
-  });
-
-  it.each([
-    "owner",
-    "owner/",
-    "/name",
-    "a/b/c",
-    "../x",
-    "./x",
-    "owner/..",
-    "owner/.",
-    "owner/na me",
-    "https://github.com/a/b",
-    `${"a".repeat(39)}/${"b".repeat(101)}`,
-  ])("refuses the GitHub repository %j", (repository) => {
-    expect(decode({ kind: "github-releases", repository })._tag).toBe("None");
+  it("accepts valid GitHub repositories and refuses invalid ones", () => {
+    for (const repository of ["owner/name", "a.b/c_d-e"]) {
+      expect(decode({ kind: "github-releases", repository })._tag, `accept ${repository}`).toBe(
+        "Some",
+      );
+    }
+    for (const repository of [
+      "owner",
+      "owner/",
+      "/name",
+      "a/b/c",
+      "../x",
+      "./x",
+      "owner/..",
+      "owner/.",
+      "owner/na me",
+      "https://github.com/a/b",
+      `${"a".repeat(39)}/${"b".repeat(101)}`,
+    ]) {
+      expect(
+        decode({ kind: "github-releases", repository })._tag,
+        `refuse ${JSON.stringify(repository)}`,
+      ).toBe("None");
+    }
   });
 });

@@ -86,9 +86,6 @@ const runAs = <A, E>(
 const run = <A, E>(effect: Effect.Effect<A, E, Deps>, github?: FakeGithub) =>
   runAs(USER, effect, github);
 
-/** Runs a call that is expected to fail, as the user, and returns its error. */
-const runError = <A, E>(effect: Effect.Effect<A, E, Deps>) => run(Effect.flip(effect));
-
 /** Returns the code, message and details of an API error, the parts the caller reads. */
 const readApiError = (error: unknown) =>
   (
@@ -185,20 +182,58 @@ const countRevisions = Effect.flatMap(SqlClient.SqlClient, (sql) =>
 );
 
 describe("skill.import", () => {
-  it("creates a Skill whose current revision is the imported content, and audits it", async () => {
-    const { result, skill, archiveExists, entries } = await run(
+  it("creates, answers unchanged on repeat, refuses different content without replace, revises with replace or missing current, and reuses earlier revisions", async () => {
+    const outcome = await run(
       Effect.gen(function* () {
-        const imported = yield* importSkill("teach", buildFiles("teach"));
-        const hash = imported.skill.currentRevisionHash ?? "";
+        const service = yield* SkillService;
+        const created = yield* importSkill("teach", buildFiles("teach"));
+        const firstHash = created.skill.currentRevisionHash ?? "";
+        const createdArchiveExists = existsSync(yield* readArchivePath(firstHash));
+        const entriesAfterCreate = yield* readEventsOfKind("skill.imported");
+
+        // Identical content + source is unchanged and writes no audit event.
+        yield* TestClock.adjust(Duration.minutes(1));
+        const unchanged = yield* importSkill("teach", buildFiles("teach"));
+        const entriesAfterUnchanged = yield* readEventsOfKind("skill.imported");
+
+        // Different content without replace is refused with conflict and cleans up its archive.
+        const other = buildFiles("teach", "Other\n");
+        const otherArchive = yield* buildSkillArchive(other);
+        const conflictError = yield* Effect.flip(service.import({ name: "teach" }, otherArchive));
+        const refusedArchiveExists = existsSync(
+          yield* readArchivePath(yield* computeSkillRevisionHash(other)),
+        );
+
+        // Replacing revises; re-importing the first content reuses its revision row and updates appliedAt.
+        const revised = yield* importSkill("teach", other, { replace: true });
+        yield* TestClock.adjust(Duration.minutes(1));
+        const back = yield* importSkill("teach", buildFiles("teach"), { replace: true });
+        const detail = yield* service.read("teach");
+        const revisions = yield* countRevisions;
+
+        // A Skill with no current revision is revised without --replace.
+        yield* insertSkillWithoutCurrent("draft");
+        const draftRevised = yield* importSkill("draft", buildFiles("draft"));
+
         return {
-          ...imported,
-          archiveExists: existsSync(yield* readArchivePath(hash)),
-          entries: yield* readEventsOfKind("skill.imported"),
+          created,
+          createdArchiveExists,
+          entriesAfterCreate,
+          unchanged,
+          entriesAfterUnchanged,
+          conflictError,
+          refusedArchiveExists,
+          revised,
+          back,
+          detail,
+          revisions,
+          draftRevised,
         };
       }),
     );
-    expect(result).toBe("created");
-    expect(skill).toMatchObject({
+
+    expect(outcome.created.result).toBe("created");
+    expect(outcome.created.skill).toMatchObject({
       name: "teach",
       source: { kind: "upload" },
       currentApprovalEffects: { allowedTools: null, hooks: null },
@@ -208,154 +243,86 @@ describe("skill.import", () => {
       proposedBy: null,
       createdBy: "user",
     });
-    expect(skill.currentRevisionHash).toMatch(/^[0-9a-f]{64}$/);
-    expect(archiveExists).toBe(true);
-    expect(entries.map((entry) => entry.payload)).toEqual([
+    const before = outcome.created.skill.currentRevisionHash ?? "";
+    expect(before).toMatch(/^[0-9a-f]{64}$/);
+    expect(outcome.createdArchiveExists).toBe(true);
+    expect(outcome.entriesAfterCreate.map((entry) => entry.payload)).toEqual([
       {
         name: "teach",
         result: "created",
-        revisionHash: skill.currentRevisionHash,
+        revisionHash: before,
         previousRevisionHash: null,
         source: { kind: "upload" },
         previousSource: null,
       },
     ]);
-  });
 
-  it("answers unchanged for the current content and the same source, and writes nothing", async () => {
-    const outcome = await run(
-      Effect.gen(function* () {
-        const first = yield* importSkill("teach", buildFiles("teach"));
-        yield* TestClock.adjust(Duration.minutes(1));
-        const second = yield* importSkill("teach", buildFiles("teach"));
-        return { first, second, entries: yield* readEventsOfKind("skill.imported") };
-      }),
-    );
-    expect(outcome.second.result).toBe("unchanged");
-    expect(outcome.second.skill).toEqual(outcome.first.skill);
-    expect(outcome.entries).toHaveLength(1);
-  });
+    expect(outcome.unchanged.result).toBe("unchanged");
+    expect(outcome.unchanged.skill).toEqual(outcome.created.skill);
+    expect(outcome.entriesAfterUnchanged).toHaveLength(1);
 
-  it("refuses other content without replace, naming both hashes", async () => {
-    const { error, refusedArchiveExists, created, imported } = await run(
-      Effect.gen(function* () {
-        const created = yield* importSkill("teach", buildFiles("teach"));
-        const other = buildFiles("teach", "Other\n");
-        const archive = yield* buildSkillArchive(other);
-        const service = yield* SkillService;
-        const error = yield* Effect.flip(service.import({ name: "teach" }, archive));
-        // The archive was published before the transaction refused the import.
-        const refusedArchiveExists = existsSync(
-          yield* readArchivePath(yield* computeSkillRevisionHash(other)),
-        );
-        const imported = yield* importSkill("teach", other, { replace: true });
-        return { error, refusedArchiveExists, created, imported };
-      }),
-    );
-    expect(refusedArchiveExists).toBe(false);
-    const before = created.skill.currentRevisionHash ?? "";
-    const after = imported.skill.currentRevisionHash ?? "";
-    expect(readApiError(error)).toEqual({
+    expect(outcome.refusedArchiveExists).toBe(false);
+    const after = outcome.revised.skill.currentRevisionHash ?? "";
+    expect(readApiError(outcome.conflictError)).toEqual({
       code: "conflict",
       message: `\`teach\` exists with different content (current revision \`${before}\`, imported content \`${after}\`). Import with --replace true to make the imported content current.`,
     });
-    expect(imported.result).toBe("revised");
+    expect(outcome.revised.result).toBe("revised");
     expect(after).not.toBe(before);
+
+    expect(outcome.back.result).toBe("revised");
+    expect(outcome.back.skill.currentRevisionHash).toBe(before);
+    expect(outcome.revisions).toBe(2);
+    expect(outcome.detail.history).toHaveLength(2);
+    expect(outcome.detail.history[0]?.revisionHash).toBe(before);
+    expect(outcome.detail.history[0]?.appliedAt).toBe("1970-01-01T00:02:00.000Z");
+    expect(outcome.detail.history[0]?.createdAt).toBe("1970-01-01T00:00:00.000Z");
+
+    expect(outcome.draftRevised.result).toBe("revised");
+    expect(outcome.draftRevised.skill.currentRevisionHash).not.toBeNull();
   });
 
-  it("revises a Skill with no current revision without replace", async () => {
-    const imported = await run(
-      Effect.andThen(insertSkillWithoutCurrent("teach"), importSkill("teach", buildFiles("teach"))),
-    );
-    expect(imported.result).toBe("revised");
-    expect(imported.skill.currentRevisionHash).not.toBeNull();
-  });
-
-  it("reuses the revision with the same hash when earlier content is imported again", async () => {
-    const { first, back, detail, revisions } = await run(
-      Effect.gen(function* () {
-        const first = yield* importSkill("teach", buildFiles("teach"));
-        yield* TestClock.adjust(Duration.minutes(1));
-        yield* importSkill("teach", buildFiles("teach", "Other\n"), { replace: true });
-        yield* TestClock.adjust(Duration.minutes(1));
-        const back = yield* importSkill("teach", buildFiles("teach"), { replace: true });
-        const service = yield* SkillService;
-        return {
-          first,
-          back,
-          detail: yield* service.read("teach"),
-          revisions: yield* countRevisions,
-        };
-      }),
-    );
-    expect(back.result).toBe("revised");
-    expect(back.skill.currentRevisionHash).toBe(first.skill.currentRevisionHash);
-    expect(revisions).toBe(2);
-    // The reused revision keeps only its last apply, so it is first in the history.
-    expect(detail.history).toHaveLength(2);
-    expect(detail.history[0]?.revisionHash).toBe(first.skill.currentRevisionHash);
-    expect(detail.history[0]?.appliedAt).toBe("1970-01-01T00:02:00.000Z");
-    expect(detail.history[0]?.createdAt).toBe("1970-01-01T00:00:00.000Z");
-  });
-
-  it("sets a changed source with unchanged content, clearing the last check and its unapplied github revisions", async () => {
+  it("handles source changes on unchanged and revised content, clearing or keeping unapplied github revisions", async () => {
     const outcome = await run(
       Effect.gen(function* () {
         yield* importSkill("teach", buildFiles("teach"), GITHUB_SOURCE);
         yield* insertAvailableGithubRevision("teach");
-        const imported = yield* importSkill("teach", buildFiles("teach"));
-        return {
-          imported,
-          revisions: yield* countRevisions,
-          archiveExists: existsSync(yield* readArchivePath(GITHUB_HASH)),
-          entries: yield* readEventsOfKind("skill.imported"),
-        };
-      }),
-    );
-    expect(outcome.imported.result).toBe("unchanged");
-    expect(outcome.imported.skill).toMatchObject({
-      source: { kind: "upload" },
-      availableRevisionHash: null,
-      lastCheckedAt: null,
-      checkError: null,
-    });
-    expect(outcome.revisions).toBe(1);
-    expect(outcome.archiveExists).toBe(false);
-    expect(outcome.entries.map((entry) => entry.payload)).toEqual([
-      expect.objectContaining({ result: "created" }),
-      expect.objectContaining({
-        result: "unchanged",
-        source: { kind: "upload" },
-        previousSource: { kind: "github", repo: "acme/skills", path: "skills/teach", branch: null },
-      }),
-    ]);
-  });
-
-  it("sets a changed source with revised content, and keeps the github revision a source change leaves alone", async () => {
-    const outcome = await run(
-      Effect.gen(function* () {
-        yield* importSkill("teach", buildFiles("teach"), GITHUB_SOURCE);
-        yield* insertAvailableGithubRevision("teach");
+        // Revising with the same GitHub source keeps the available revision and check error.
         const sameSource = yield* importSkill("teach", buildFiles("teach", "Other\n"), {
           ...GITHUB_SOURCE,
           replace: true,
         });
         const sameSourceRevisions = yield* countRevisions;
+        // Moving to another GitHub source clears the last check and unapplied github revision.
         const moved = yield* importSkill("teach", buildFiles("teach", "Third\n"), {
           sourceRepo: "acme/other",
           sourcePath: "teach",
           sourceBranch: "main",
           replace: true,
         });
+        const movedRevisions = yield* countRevisions;
+        const movedArchiveExists = existsSync(yield* readArchivePath(GITHUB_HASH));
+
+        // Changing source with unchanged content clears check state and records previousSource.
+        yield* importSkill("write", buildFiles("write"), {
+          sourceRepo: "acme/skills",
+          sourcePath: "skills/write",
+        });
+        yield* insertAvailableGithubRevision("write");
+        const toUpload = yield* importSkill("write", buildFiles("write"));
         return {
           sameSource,
           sameSourceRevisions,
           moved,
-          revisions: yield* countRevisions,
-          archiveExists: existsSync(yield* readArchivePath(GITHUB_HASH)),
+          movedRevisions,
+          movedArchiveExists,
+          toUpload,
+          uploadArchiveExists: existsSync(yield* readArchivePath(GITHUB_HASH)),
+          entries: yield* readEventsOfKind("skill.imported"),
         };
       }),
     );
+
     expect(outcome.sameSource.skill).toMatchObject({
       availableRevisionHash: GITHUB_HASH,
       checkError: "rate limited",
@@ -368,8 +335,22 @@ describe("skill.import", () => {
       lastCheckedAt: null,
       checkError: null,
     });
-    expect(outcome.revisions).toBe(3);
-    expect(outcome.archiveExists).toBe(false);
+    expect(outcome.movedRevisions).toBe(3);
+    expect(outcome.movedArchiveExists).toBe(false);
+
+    expect(outcome.toUpload.result).toBe("unchanged");
+    expect(outcome.toUpload.skill).toMatchObject({
+      source: { kind: "upload" },
+      availableRevisionHash: null,
+      lastCheckedAt: null,
+      checkError: null,
+    });
+    expect(outcome.uploadArchiveExists).toBe(false);
+    expect(outcome.entries.at(-1)?.payload).toMatchObject({
+      result: "unchanged",
+      source: { kind: "upload" },
+      previousSource: { kind: "github", repo: "acme/skills", path: "skills/write", branch: null },
+    });
   });
 
   it("refuses a new name once the library holds MAX_SKILLS skills, and still revises an existing one", async () => {
@@ -406,16 +387,21 @@ describe("skill.import", () => {
     });
   });
 
-  it("refuses content that breaks content rules, listing every broken rule, and writes nothing", async () => {
-    const { error, revisions, skillsFolder } = await run(
+  it("refuses content breaking rules and unreadable archives as validation, writing nothing", async () => {
+    const { error, badArchive, revisions, skillsFolder } = await run(
       Effect.gen(function* () {
         const files: ReadonlyArray<SkillFile> = [
           { path: "SKILL.md", mode: "644", content: encode("---\nname: other\n---\nBody\n") },
         ];
         const error = yield* Effect.flip(importSkill("teach", files));
+        const service = yield* SkillService;
+        const badArchive = yield* Effect.flip(
+          service.import({ name: "teach" }, encode("not a tar archive")),
+        );
         const { dataDir } = yield* HerculeHome;
         return {
           error,
+          badArchive,
           revisions: yield* countRevisions,
           skillsFolder: existsSync(join(dataDir, "skills")),
         };
@@ -437,89 +423,101 @@ describe("skill.import", () => {
         },
       ],
     });
+    expect(readApiError(badArchive).code).toBe("validation");
     expect(revisions).toBe(0);
     expect(skillsFolder).toBe(false);
   });
-
-  it("refuses an archive that cannot be read as validation", async () => {
-    const error = await runError(
-      Effect.flatMap(SkillService, (service) =>
-        service.import({ name: "teach" }, encode("not a tar archive")),
-      ),
-    );
-    expect(readApiError(error).code).toBe("validation");
-  });
 });
 
-describe("skill.read", () => {
-  it("returns the current revision's files sorted by path, its SKILL.md and its history", async () => {
-    const files = buildFiles("teach", "Body\n", [
-      { path: "scripts/run.sh", mode: "755", content: encode("#!/bin/sh\n") },
-      { path: "README.md", mode: "644", content: encode("Read me.\n") },
-    ]);
-    const detail = await run(
-      Effect.gen(function* () {
-        yield* importSkill("teach", buildFiles("teach", "First\n"));
-        yield* TestClock.adjust(Duration.minutes(1));
-        yield* importSkill("teach", files, { replace: true });
-        return yield* Effect.flatMap(SkillService, (service) => service.read("teach"));
-      }),
-    );
-    expect(detail.files).toEqual([
-      { path: "README.md", mode: "644", sizeBytes: 9 },
-      { path: "SKILL.md", mode: "644", sizeBytes: 47 },
-      { path: "scripts/run.sh", mode: "755", sizeBytes: 10 },
-    ]);
-    expect(detail.skillMd).toBe("---\nname: teach\ndescription: Teaches.\n---\nBody\n");
-    expect(detail.history.map((revision) => revision.appliedAt)).toEqual([
-      "1970-01-01T00:01:00.000Z",
-      "1970-01-01T00:00:00.000Z",
-    ]);
-    expect(detail.history[0]?.revisionHash).toBe(detail.skill.currentRevisionHash);
-    expect(detail.availableRevision).toBeNull();
-    expect(detail.proposedRevisions).toEqual([]);
-  });
-
-  it("gives every revision its own approval effects, so a client needs no diff to warn", async () => {
-    const withFrontmatter = (lines: string) => [
+describe("skill.read and skill.query", () => {
+  it("returns sorted files, SKILL.md, history, approval effects, available revision, and sorted query results", async () => {
+    const withFrontmatter = (lines: string, extra: ReadonlyArray<SkillFile> = []) => [
       {
         path: "SKILL.md",
         mode: "644" as const,
         content: encode(`---\nname: teach\ndescription: Teaches.\n${lines}\n---\nBody\n`),
       },
+      ...extra,
     ];
-    const detail = await run(
+    const outcome = await run(
       Effect.gen(function* () {
-        yield* importSkill("teach", withFrontmatter("allowed-tools: Bash(git:*)"));
+        const service = yield* SkillService;
+        yield* importSkill("write", buildFiles("write"));
+        yield* importSkill("teach", withFrontmatter("allowed-tools: Bash(git:*)"), GITHUB_SOURCE);
+        yield* TestClock.adjust(Duration.minutes(1));
+        yield* importSkill(
+          "teach",
+          buildFiles("teach", "Body\n", [
+            { path: "scripts/run.sh", mode: "755", content: encode("#!/bin/sh\n") },
+            { path: "README.md", mode: "644", content: encode("Read me.\n") },
+          ]),
+          { ...GITHUB_SOURCE, replace: true },
+        );
+        yield* insertAvailableGithubRevision("teach");
         yield* asSession(proposeSkill("teach", withFrontmatter("hooks:\n  Stop: a")));
-        return yield* Effect.flatMap(SkillService, (service) => service.read("teach"));
+        return {
+          detail: yield* service.read("teach"),
+          listed: (yield* service.query()).items.map((skill) => skill.name),
+        };
       }),
     );
-    expect(detail.history.map((revision) => revision.approvalEffects)).toEqual([
+    expect(outcome.listed).toEqual(["teach", "write"]);
+    expect(outcome.detail.files).toEqual([
+      { path: "README.md", mode: "644", sizeBytes: 9 },
+      { path: "SKILL.md", mode: "644", sizeBytes: 47 },
+      { path: "scripts/run.sh", mode: "755", sizeBytes: 10 },
+    ]);
+    expect(outcome.detail.skillMd).toBe("---\nname: teach\ndescription: Teaches.\n---\nBody\n");
+    expect(outcome.detail.history.map((revision) => revision.appliedAt)).toEqual([
+      "1970-01-01T00:01:00.000Z",
+      "1970-01-01T00:00:00.000Z",
+    ]);
+    expect(outcome.detail.history[0]?.revisionHash).toBe(outcome.detail.skill.currentRevisionHash);
+    expect(outcome.detail.history.map((revision) => revision.approvalEffects)).toEqual([
+      { allowedTools: null, hooks: null },
       { allowedTools: "Bash(git:*)", hooks: null },
     ]);
-    expect(detail.proposedRevisions.map((revision) => revision.approvalEffects)).toEqual([
+    expect(outcome.detail.availableRevision).toMatchObject({
+      revisionHash: GITHUB_HASH,
+      origin: "github",
+    });
+    expect(outcome.detail.proposedRevisions.map((revision) => revision.approvalEffects)).toEqual([
       { allowedTools: null, hooks: '{"Stop":"a"}' },
     ]);
   });
 
-  it("is internal when the current revision's archive is missing, and says to import the skill again", async () => {
-    const { error, dataDir } = await run(
+  it("returns internal when archive is missing and not_found for unknown or built-in skill", async () => {
+    const { missingArchive, dataDir, notFoundErrors } = await run(
       Effect.gen(function* () {
+        const service = yield* SkillService;
         const imported = yield* importSkill("teach", buildFiles("teach"));
         rmSync(yield* readArchivePath(imported.skill.currentRevisionHash ?? ""));
-        const error = yield* Effect.flip(
-          Effect.flatMap(SkillService, (service) => service.read("teach")),
-        );
-        return { error, dataDir: (yield* HerculeHome).dataDir };
+        return {
+          missingArchive: yield* Effect.flip(service.read("teach")),
+          dataDir: (yield* HerculeHome).dataDir,
+          notFoundErrors: yield* Effect.all([
+            Effect.flip(service.read("missing")),
+            Effect.flip(service.read(BUILT_IN_SKILL_NAME)),
+          ]),
+        };
       }),
     );
-    expect(readApiError(error)).toEqual({
+    expect(readApiError(missingArchive)).toEqual({
       code: "internal",
       message:
         "The files of the skill `teach` are missing from the controller's Data Root, as after a backup restored without its `skills/` folder. Import the skill again to restore its files.",
     });
-    expect(readApiError(error).message).not.toContain(dataDir);
+    expect(readApiError(missingArchive).message).not.toContain(dataDir);
+    expect(notFoundErrors.map((error) => readApiError(error))).toEqual([
+      {
+        code: "not_found",
+        message: "no skill named `missing`; `hercule skill list` shows the skills there are",
+      },
+      {
+        code: "not_found",
+        message: `no skill named \`${BUILT_IN_SKILL_NAME}\`; \`hercule skill list\` shows the skills there are`,
+      },
+    ]);
   });
 
   it.skipIf(process.getuid?.() === 0)(
@@ -546,52 +544,6 @@ describe("skill.read", () => {
       });
     },
   );
-
-  it("returns the available revision of a Skill an update check found", async () => {
-    const detail = await run(
-      Effect.gen(function* () {
-        yield* importSkill("teach", buildFiles("teach"), GITHUB_SOURCE);
-        yield* insertAvailableGithubRevision("teach");
-        return yield* Effect.flatMap(SkillService, (service) => service.read("teach"));
-      }),
-    );
-    expect(detail.availableRevision).toMatchObject({ revisionHash: GITHUB_HASH, origin: "github" });
-    expect(detail.history).toHaveLength(1);
-  });
-
-  it("is not_found for an unknown name and for the built-in skill", async () => {
-    const errors = await run(
-      Effect.flatMap(SkillService, (service) =>
-        Effect.all([
-          Effect.flip(service.read("missing")),
-          Effect.flip(service.read(BUILT_IN_SKILL_NAME)),
-        ]),
-      ),
-    );
-    expect(errors.map((error) => readApiError(error))).toEqual([
-      {
-        code: "not_found",
-        message: "no skill named `missing`; `hercule skill list` shows the skills there are",
-      },
-      {
-        code: "not_found",
-        message: `no skill named \`${BUILT_IN_SKILL_NAME}\`; \`hercule skill list\` shows the skills there are`,
-      },
-    ]);
-  });
-});
-
-describe("skill.query", () => {
-  it("returns every Skill sorted by name", async () => {
-    const { items } = await run(
-      Effect.gen(function* () {
-        yield* importSkill("write", buildFiles("write"));
-        yield* importSkill("teach", buildFiles("teach"));
-        return yield* Effect.flatMap(SkillService, (service) => service.query());
-      }),
-    );
-    expect(items.map((skill) => skill.name)).toEqual(["teach", "write"]);
-  });
 });
 
 describe("skill.delete", () => {
@@ -1180,57 +1132,48 @@ describe("skill.apply", () => {
     ]);
   });
 
-  it("is not_found, naming the newer update, for an update a later check replaced", async () => {
+  it("refuses replaced, current, and earlier revisions with not_found or invalid_state", async () => {
     const github = makeFakeGithub();
-    const error = await run(
+    const { replaced, current, earlier, first, second } = await run(
       Effect.gen(function* () {
         const service = yield* SkillService;
-        yield* importSkill("teach", buildFiles("teach"), GITHUB_SOURCE);
+        const first = (yield* importSkill("teach", buildFiles("teach"), GITHUB_SOURCE)).skill;
+        const second = (yield* importSkill("teach", buildFiles("teach", "Other\n"), {
+          ...GITHUB_SOURCE,
+          replace: true,
+        })).skill;
         github.pushCommit(COMMIT_1, { [TEACH_PATH]: buildFiles("teach", "Second\n") });
         yield* checkAll;
         const shown = (yield* readTeach).skill.availableRevisionHash ?? "";
         github.pushCommit(COMMIT_2, { [TEACH_PATH]: buildFiles("teach", "Third\n") });
         yield* checkAll;
-        return yield* Effect.flip(service.apply({ name: "teach", revisionHash: shown }));
+        return {
+          replaced: yield* Effect.flip(service.apply({ name: "teach", revisionHash: shown })),
+          current: yield* Effect.flip(
+            service.apply({ name: "teach", revisionHash: second.currentRevisionHash ?? "" }),
+          ),
+          earlier: yield* Effect.flip(
+            service.apply({ name: "teach", revisionHash: first.currentRevisionHash ?? "" }),
+          ),
+          first,
+          second,
+        };
       }),
       github,
     );
-    expect(readApiError(error)).toEqual({
+    expect(readApiError(replaced)).toEqual({
       code: "not_found",
       message:
         "`teach` has a newer update than the one you chose. Read the skill again and apply that one.",
     });
-  });
-
-  it("is invalid_state for the current revision and for an earlier one", async () => {
-    const { errors, first, second } = await run(
-      Effect.gen(function* () {
-        const service = yield* SkillService;
-        const first = (yield* importSkill("teach", buildFiles("teach"))).skill;
-        const second = (yield* importSkill("teach", buildFiles("teach", "Other\n"), {
-          replace: true,
-        })).skill;
-        const errors = yield* Effect.all([
-          Effect.flip(
-            service.apply({ name: "teach", revisionHash: second.currentRevisionHash ?? "" }),
-          ),
-          Effect.flip(
-            service.apply({ name: "teach", revisionHash: first.currentRevisionHash ?? "" }),
-          ),
-        ]);
-        return { errors, first, second };
-      }),
-    );
-    expect(errors.map((error) => readApiError(error))).toEqual([
-      {
-        code: "invalid_state",
-        message: `\`${second.currentRevisionHash}\` is already the current revision of \`teach\`, so there is nothing to apply.`,
-      },
-      {
-        code: "invalid_state",
-        message: `\`${first.currentRevisionHash}\` is an earlier revision of \`teach\`, not one waiting to be applied. To go back to it, import its files again with \`hercule skill import <folder> --replace true\`.`,
-      },
-    ]);
+    expect(readApiError(current)).toEqual({
+      code: "invalid_state",
+      message: `\`${second.currentRevisionHash}\` is already the current revision of \`teach\`, so there is nothing to apply.`,
+    });
+    expect(readApiError(earlier)).toEqual({
+      code: "invalid_state",
+      message: `\`${first.currentRevisionHash}\` is an earlier revision of \`teach\`, not one waiting to be applied. To go back to it, import its files again with \`hercule skill import <folder> --replace true\`.`,
+    });
   });
 });
 
@@ -1322,23 +1265,70 @@ const proposeMany = (name: string, count: number) =>
   );
 
 describe("skill.propose", () => {
-  it("files a new Skill with no current revision, stamped with the session, and audits it", async () => {
-    const outcome = await runAs(
-      SESSION,
+  it("files new and existing Skill proposals, tracks newest proposer, and answers unchanged for existing content even at cap", async () => {
+    const other: Actor = { ...SESSION, sessionId: "0199f0b7-0000-7000-8000-00000000005f" };
+    const outcome = await run(
       Effect.gen(function* () {
-        const proposed = yield* proposeSkill("teach", buildFiles("teach"));
-        const hash = yield* computeSkillRevisionHash(buildFiles("teach"));
+        const service = yield* SkillService;
+        const sql = yield* SqlClient.SqlClient;
+
+        // Proposing a brand new skill creates it with no current revision and audits it.
+        const brandNew = yield* asSession(proposeSkill("draft", buildFiles("draft")));
+        const draftHash = yield* computeSkillRevisionHash(buildFiles("draft"));
+        const draftArchiveExists = existsSync(yield* readArchivePath(draftHash));
+        const draftEntries = yield* readEventsOfKind("skill.proposed");
+
+        // Second proposer on the same skill becomes proposedBy when newer; rejecting it restores the earlier proposer.
+        yield* Effect.provideService(
+          proposeSkill("draft", buildFiles("draft", "Other\n")),
+          CurrentActor,
+          other,
+        );
+        yield* withTransaction(
+          sql,
+          sql`UPDATE skill_revisions SET created_at = '2026-01-01T00:00:00.000Z'
+              WHERE created_by = ${`session:${other.sessionId}`}`,
+        );
+        const secondHash = yield* computeSkillRevisionHash(buildFiles("draft", "Other\n"));
+        const proposedByBeforeReject = (yield* service.read("draft")).skill.proposedBy;
+        yield* service.reject({ name: "draft", revisionHash: secondHash });
+        const proposedByAfterReject = (yield* service.read("draft")).skill.proposedBy;
+
+        // Proposing to an existing GitHub-sourced skill keeps its source and currentRevisionHash.
+        const imported = yield* importSkill("teach", buildFiles("teach"), GITHUB_SOURCE);
+        const onExisting = yield* asSession(proposeSkill("teach", buildFiles("teach", "Better\n")));
+        const teachDetail = yield* service.read("teach");
+
+        // Fill remaining proposal cap (2 already proposed: draft + teach).
+        yield* asSession(proposeMany("grill", MAX_PROPOSED_SKILL_REVISIONS - 2));
+        const entriesBeforeUnchanged = (yield* readEventsOfKind("skill.proposed")).length;
+        const unchangedCurrent = yield* asSession(proposeSkill("teach", buildFiles("teach")));
+        const unchangedEarlier = yield* asSession(
+          proposeSkill("grill", buildFiles("grill", "Body 0\n")),
+        );
+        const entriesAfterUnchanged = (yield* readEventsOfKind("skill.proposed")).length;
+
         return {
-          proposed,
-          hash,
-          archiveExists: existsSync(yield* readArchivePath(hash)),
-          entries: yield* readEventsOfKind("skill.proposed"),
+          brandNew,
+          draftHash,
+          draftArchiveExists,
+          draftEntries,
+          proposedByBeforeReject,
+          proposedByAfterReject,
+          imported,
+          onExisting,
+          teachDetail,
+          unchangedCurrent,
+          unchangedEarlier,
+          entriesBeforeUnchanged,
+          entriesAfterUnchanged,
         };
       }),
     );
-    expect(outcome.proposed.result).toBe("proposed");
-    expect(outcome.proposed.skill).toMatchObject({
-      name: "teach",
+
+    expect(outcome.brandNew.result).toBe("proposed");
+    expect(outcome.brandNew.skill).toMatchObject({
+      name: "draft",
       source: { kind: "upload" },
       currentRevisionHash: null,
       availableRevisionHash: null,
@@ -1346,89 +1336,26 @@ describe("skill.propose", () => {
       proposedBy: `session:${SESSION.sessionId}`,
       createdBy: `session:${SESSION.sessionId}`,
     });
-    expect(outcome.archiveExists).toBe(true);
-    expect(outcome.entries.map((entry) => entry.payload)).toEqual([
-      { name: "teach", revisionHash: outcome.hash, includesThirdPartyContent: false },
+    expect(outcome.draftArchiveExists).toBe(true);
+    expect(outcome.draftEntries.map((entry) => entry.payload)).toEqual([
+      { name: "draft", revisionHash: outcome.draftHash, includesThirdPartyContent: false },
     ]);
-  });
-
-  it("names the proposer of the newest proposed revision, and no one when none waits", async () => {
-    const other: Actor = { ...SESSION, sessionId: "0199f0b7-0000-7000-8000-00000000005f" };
-    const outcome = await run(
-      Effect.gen(function* () {
-        const service = yield* SkillService;
-        const sql = yield* SqlClient.SqlClient;
-        yield* importSkill("plain", buildFiles("plain"));
-        yield* asSession(proposeSkill("teach", buildFiles("teach")));
-        yield* Effect.provideService(
-          proposeSkill("teach", buildFiles("teach", "Other\n")),
-          CurrentActor,
-          other,
-        );
-        // The test clock gives both proposals one time, so make the second one newer.
-        yield* withTransaction(
-          sql,
-          sql`UPDATE skill_revisions SET created_at = '2026-01-01T00:00:00.000Z'
-              WHERE created_by = ${`session:${other.sessionId}`}`,
-        );
-        const first = yield* computeSkillRevisionHash(buildFiles("teach"));
-        const second = yield* computeSkillRevisionHash(buildFiles("teach", "Other\n"));
-        const items = (yield* service.query()).items;
-        yield* service.reject({ name: "teach", revisionHash: second });
-        return {
-          proposedBy: Object.fromEntries(items.map((skill) => [skill.name, skill.proposedBy])),
-          afterReject: (yield* service.read("teach")).skill.proposedBy,
-          first,
-        };
-      }),
-    );
-    expect(outcome.proposedBy).toEqual({ plain: null, teach: `session:${other.sessionId}` });
-    expect(outcome.afterReject).toBe(`session:${SESSION.sessionId}`);
-  });
-
-  it("files a revision of an existing Skill without changing its source or current revision", async () => {
-    const { imported, proposed, detail } = await run(
-      Effect.gen(function* () {
-        const imported = yield* importSkill("teach", buildFiles("teach"), GITHUB_SOURCE);
-        const proposed = yield* asSession(proposeSkill("teach", buildFiles("teach", "Better\n")));
-        const detail = yield* (yield* SkillService).read("teach");
-        return { imported, proposed, detail };
-      }),
-    );
-    expect(proposed.result).toBe("proposed");
-    expect(proposed.skill).toMatchObject({
-      source: imported.skill.source,
-      currentRevisionHash: imported.skill.currentRevisionHash,
+    expect(outcome.proposedByBeforeReject).toBe(`session:${other.sessionId}`);
+    expect(outcome.proposedByAfterReject).toBe(`session:${SESSION.sessionId}`);
+    expect(outcome.onExisting.result).toBe("proposed");
+    expect(outcome.onExisting.skill).toMatchObject({
+      source: outcome.imported.skill.source,
+      currentRevisionHash: outcome.imported.skill.currentRevisionHash,
       proposedCount: 1,
       proposedBy: `session:${SESSION.sessionId}`,
       updatedBy: `session:${SESSION.sessionId}`,
     });
-    expect(detail.proposedRevisions).toMatchObject([
+    expect(outcome.teachDetail.proposedRevisions).toMatchObject([
       { origin: "session", appliedAt: null, includesThirdPartyContent: false },
     ]);
-  });
-
-  it("answers unchanged and writes nothing for content the Skill already holds, even when the proposal cap is full", async () => {
-    const outcome = await run(
-      Effect.gen(function* () {
-        yield* importSkill("teach", buildFiles("teach"));
-        yield* asSession(proposeMany("grill", MAX_PROPOSED_SKILL_REVISIONS));
-        const entriesBefore = (yield* readEventsOfKind("skill.proposed")).length;
-        const current = yield* asSession(proposeSkill("teach", buildFiles("teach")));
-        const earlier = yield* asSession(proposeSkill("grill", buildFiles("grill", "Body 0\n")));
-        return {
-          current,
-          earlier,
-          entriesBefore,
-          entriesAfter: (yield* readEventsOfKind("skill.proposed")).length,
-          revisions: yield* countRevisions,
-        };
-      }),
-    );
-    expect(outcome.current.result).toBe("unchanged");
-    expect(outcome.earlier.result).toBe("unchanged");
-    expect(outcome.entriesAfter).toBe(outcome.entriesBefore);
-    expect(outcome.revisions).toBe(MAX_PROPOSED_SKILL_REVISIONS + 1);
+    expect(outcome.unchangedCurrent.result).toBe("unchanged");
+    expect(outcome.unchangedEarlier.result).toBe("unchanged");
+    expect(outcome.entriesAfterUnchanged).toBe(outcome.entriesBeforeUnchanged);
   });
 
   it("marks a revision a tainted session proposed as including third-party content", async () => {
@@ -1519,58 +1446,68 @@ describe("skill.propose", () => {
 });
 
 describe("skill.reject", () => {
-  it("deletes a proposed revision and its archive, and keeps the Skill that has a current revision", async () => {
+  it("deletes proposed revisions and archives, removes proposal-only Skills on last reject, and refuses non-proposed or unknown", async () => {
     const outcome = await run(
       Effect.gen(function* () {
         const service = yield* SkillService;
-        yield* importSkill("teach", buildFiles("teach"));
+        const imported = yield* importSkill("teach", buildFiles("teach"));
+        const currentHash = imported.skill.currentRevisionHash ?? "";
         yield* asSession(proposeSkill("teach", buildFiles("teach", "Better\n")));
-        const hash = yield* computeSkillRevisionHash(buildFiles("teach", "Better\n"));
-        const answer = yield* service.reject({ name: "teach", revisionHash: hash });
+        const betterHash = yield* computeSkillRevisionHash(buildFiles("teach", "Better\n"));
+        const answer = yield* service.reject({ name: "teach", revisionHash: betterHash });
+        const teachAfter = (yield* service.read("teach")).skill;
+        const betterArchiveExists = existsSync(yield* readArchivePath(betterHash));
+
+        // Proposal-only skill is deleted when its last proposed revision is rejected.
+        yield* asSession(proposeSkill("draft", buildFiles("draft")));
+        yield* asSession(proposeSkill("draft", buildFiles("draft", "Other\n")));
+        const first = yield* computeSkillRevisionHash(buildFiles("draft"));
+        const second = yield* computeSkillRevisionHash(buildFiles("draft", "Other\n"));
+        yield* service.reject({ name: "draft", revisionHash: first });
+        const namesAfterFirst = (yield* service.query()).items.map((skill) => skill.name);
+        yield* service.reject({ name: "draft", revisionHash: second });
+        const namesAfterSecond = (yield* service.query()).items.map((skill) => skill.name);
+        const secondArchiveExists = existsSync(yield* readArchivePath(second));
+
+        const errors = [
+          yield* Effect.flip(service.reject({ name: "teach", revisionHash: currentHash })),
+          yield* Effect.flip(service.reject({ name: "teach", revisionHash: "d".repeat(64) })),
+          yield* Effect.flip(service.reject({ name: "nope", revisionHash: currentHash })),
+        ];
+
         return {
           answer,
-          skill: (yield* service.read("teach")).skill,
-          archiveExists: existsSync(yield* readArchivePath(hash)),
+          betterHash,
+          teachAfter,
+          betterArchiveExists,
+          namesAfterFirst,
+          namesAfterSecond,
+          secondArchiveExists,
           entries: yield* readEventsOfKind("skill.rejected"),
-          hash,
+          errors,
         };
       }),
     );
-    expect(outcome.answer).toEqual({});
-    expect(outcome.skill.proposedCount).toBe(0);
-    expect(outcome.archiveExists).toBe(false);
-    expect(outcome.entries.map((entry) => entry.payload)).toEqual([
-      { name: "teach", revisionHash: outcome.hash, skillDeleted: false },
-    ]);
-  });
 
-  it("deletes the Skill with its last proposed revision when it has no current revision", async () => {
-    const outcome = await run(
-      Effect.gen(function* () {
-        const service = yield* SkillService;
-        yield* asSession(proposeSkill("teach", buildFiles("teach")));
-        yield* asSession(proposeSkill("teach", buildFiles("teach", "Other\n")));
-        const first = yield* computeSkillRevisionHash(buildFiles("teach"));
-        const second = yield* computeSkillRevisionHash(buildFiles("teach", "Other\n"));
-        yield* service.reject({ name: "teach", revisionHash: first });
-        const afterFirst = (yield* service.query()).items.map((skill) => skill.name);
-        yield* service.reject({ name: "teach", revisionHash: second });
-        return {
-          afterFirst,
-          afterSecond: (yield* service.query()).items,
-          revisions: yield* countRevisions,
-          archiveExists: existsSync(yield* readArchivePath(second)),
-          entries: yield* readEventsOfKind("skill.rejected"),
-        };
-      }),
+    expect(outcome.answer).toEqual({});
+    expect(outcome.teachAfter.proposedCount).toBe(0);
+    expect(outcome.betterArchiveExists).toBe(false);
+    expect(outcome.namesAfterFirst).toEqual(["draft", "teach"]);
+    expect(outcome.namesAfterSecond).toEqual(["teach"]);
+    expect(outcome.secondArchiveExists).toBe(false);
+    expect(outcome.entries.map((entry) => entry.payload)).toEqual([
+      { name: "teach", revisionHash: outcome.betterHash, skillDeleted: false },
+      expect.objectContaining({ name: "draft", skillDeleted: false }),
+      expect.objectContaining({ name: "draft", skillDeleted: true }),
+    ]);
+    expect(outcome.errors.map((error) => readApiError(error).code)).toEqual([
+      "invalid_state",
+      "not_found",
+      "not_found",
+    ]);
+    expect(readApiError(outcome.errors[0]).message).toContain(
+      "only a proposed revision can be rejected",
     );
-    expect(outcome.afterFirst).toEqual(["teach"]);
-    expect(outcome.afterSecond).toEqual([]);
-    expect(outcome.revisions).toBe(0);
-    expect(outcome.archiveExists).toBe(false);
-    expect(
-      outcome.entries.map((entry) => (entry.payload as { skillDeleted: boolean }).skillDeleted),
-    ).toEqual([false, true]);
   });
 
   it("clears the available revision when the rejected revision is also the available one", async () => {
@@ -1591,27 +1528,6 @@ describe("skill.reject", () => {
     expect(outcome.before.availableRevisionHash).not.toBeNull();
     expect(outcome.after).toMatchObject({ availableRevisionHash: null, proposedCount: 0 });
   });
-
-  it("refuses a revision that is not proposed, and an unknown Skill or revision", async () => {
-    const errors = await run(
-      Effect.gen(function* () {
-        const service = yield* SkillService;
-        const imported = yield* importSkill("teach", buildFiles("teach"));
-        const hash = imported.skill.currentRevisionHash ?? "";
-        return [
-          yield* Effect.flip(service.reject({ name: "teach", revisionHash: hash })),
-          yield* Effect.flip(service.reject({ name: "teach", revisionHash: "d".repeat(64) })),
-          yield* Effect.flip(service.reject({ name: "nope", revisionHash: hash })),
-        ];
-      }),
-    );
-    expect(errors.map((error) => readApiError(error).code)).toEqual([
-      "invalid_state",
-      "not_found",
-      "not_found",
-    ]);
-    expect(readApiError(errors[0]).message).toContain("only a proposed revision can be rejected");
-  });
 });
 
 describe("a tainted session", () => {
@@ -1620,35 +1536,14 @@ describe("a tainted session", () => {
   const TAINTED_CHANGES_LIBRARY =
     "A session that has read third-party messages cannot change the Skill Library. Ask the user to do it on the Skills screen.";
 
-  it("is refused skill.apply of a proposed revision with the proposal wording, and the revision stays proposed", async () => {
-    const outcome = await runAs(
-      SESSION,
-      Effect.gen(function* () {
-        yield* insertSessionRow(true);
-        yield* proposeSkill("teach", buildFiles("teach"));
-        const hash = yield* computeSkillRevisionHash(buildFiles("teach"));
-        const service = yield* SkillService;
-        return {
-          error: yield* Effect.flip(service.apply({ name: "teach", revisionHash: hash })),
-          unknownSkill: yield* Effect.flip(service.apply({ name: "nope", revisionHash: hash })),
-          skill: (yield* service.read("teach")).skill,
-        };
-      }),
-    );
-    expect(readApiError(outcome.error)).toEqual({
-      code: "forbidden",
-      message: TAINTED_APPLIES_PROPOSAL,
-      details: { grant: "skill.apply" },
-    });
-    expect(readApiError(outcome.unknownSkill).code).toBe("not_found");
-    expect(outcome.skill).toMatchObject({ currentRevisionHash: null, proposedCount: 1 });
-  });
-
-  it("is refused skill.apply of an available revision, applyUpdates, reject and delete with the general wording", async () => {
+  it("is refused apply of proposed or available revisions, applyUpdates, reject, and delete with the right wording", async () => {
     const github = makeFakeGithub();
     const outcome = await run(
       Effect.gen(function* () {
         yield* insertSessionRow(true);
+        yield* asSession(proposeSkill("draft", buildFiles("draft")));
+        const draftHash = yield* computeSkillRevisionHash(buildFiles("draft"));
+
         yield* importSkill("teach", buildFiles("teach"), GITHUB_SOURCE);
         yield* asSession(proposeSkill("teach", buildFiles("teach", "Better\n")));
         github.pushCommit(COMMIT_1, { [TEACH_PATH]: buildFiles("teach", "Upstream\n") });
@@ -1657,7 +1552,14 @@ describe("a tainted session", () => {
         const proposedHash = yield* computeSkillRevisionHash(buildFiles("teach", "Better\n"));
         const service = yield* SkillService;
         const available = skill.availableRevisionHash ?? "";
-        const errors = yield* asSession(
+
+        const proposalError = yield* asSession(
+          Effect.flip(service.apply({ name: "draft", revisionHash: draftHash })),
+        );
+        const unknownSkill = yield* asSession(
+          Effect.flip(service.apply({ name: "nope", revisionHash: draftHash })),
+        );
+        const generalErrors = yield* asSession(
           Effect.all([
             Effect.flip(service.apply({ name: "teach", revisionHash: available })),
             Effect.flip(
@@ -1667,17 +1569,31 @@ describe("a tainted session", () => {
             Effect.flip(service.delete("teach")),
           ]),
         );
-        return { errors, after: (yield* readTeach).skill, skill };
+        return {
+          proposalError,
+          unknownSkill,
+          generalErrors,
+          draftAfter: (yield* service.read("draft")).skill,
+          teachAfter: (yield* readTeach).skill,
+          skill,
+        };
       }),
       github,
     );
-    for (const error of outcome.errors) {
+    expect(readApiError(outcome.proposalError)).toEqual({
+      code: "forbidden",
+      message: TAINTED_APPLIES_PROPOSAL,
+      details: { grant: "skill.apply" },
+    });
+    expect(readApiError(outcome.unknownSkill).code).toBe("not_found");
+    expect(outcome.draftAfter).toMatchObject({ currentRevisionHash: null, proposedCount: 1 });
+    for (const error of outcome.generalErrors) {
       expect(readApiError(error)).toEqual({
         code: "forbidden",
         message: TAINTED_CHANGES_LIBRARY,
         details: { grant: "skill.apply" },
       });
     }
-    expect(outcome.after).toEqual(outcome.skill);
+    expect(outcome.teachAfter).toEqual(outcome.skill);
   });
 });

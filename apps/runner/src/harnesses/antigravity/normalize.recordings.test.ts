@@ -135,16 +135,28 @@ const RECORDINGS_WITHOUT_A_SESSION: ReadonlyArray<string> = [
 ];
 
 describe("every recording through the normalizer", () => {
-  for (const name of RECORDING_NAMES.filter((n) => !RECORDINGS_WITHOUT_A_SESSION.includes(n))) {
-    it(`${name}: the event stream holds together`, () => {
+  it("keeps the event stream coherent with no synthetic turns during prompts across every recording", () => {
+    const names = RECORDING_NAMES.filter((n) => !RECORDINGS_WITHOUT_A_SESSION.includes(n));
+    expect(names.length).toBeGreaterThan(0);
+
+    for (const name of names) {
       const parts = splitProcesses(readRecording(name));
-      for (const part of parts) {
+      for (const [partIndex, part] of parts.entries()) {
         const { events, openedWhilePromptOpen } = playProcess(part);
 
-        expectEventStreamToHoldTogether(events);
+        try {
+          expectEventStreamToHoldTogether(events);
+        } catch (error) {
+          throw new Error(`recording ${name} (part ${partIndex}): ${String(error)}`, {
+            cause: error,
+          });
+        }
 
-        expect(openedWhilePromptOpen, "no synthetic turn while a prompt is open").toEqual([]);
+        expect(
+          openedWhilePromptOpen,
+          `${name} (part ${partIndex}): no synthetic turn while a prompt is open`,
+        ).toEqual([]);
       }
-    });
-  }
+    }
+  });
 });

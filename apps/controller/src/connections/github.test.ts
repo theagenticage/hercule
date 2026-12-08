@@ -174,211 +174,194 @@ const answerRefreshWithNewToken = (): void => {
 };
 
 describe("the refreshing read of a GitHub Connection's token", () => {
-  it("returns a token that is outside the refresh margin as it is, with its expiry", async () => {
-    const tokens = {
-      accessToken: "stored-token",
-      refreshToken: "refresh-1",
-      expiresAt: expiresAt(HOUR),
-    };
-
-    const read = await run({ tokens }, readToken);
-
-    expect(read).toEqual({ token: "stored-token", login: LOGIN, expiresAt: expiresAt(HOUR) });
-    expect(provider?.tokenRequests).toEqual([]);
-  });
-
-  it("refreshes a token inside the refresh margin, and returns the new token with the new expiry", async () => {
-    const tokens = {
-      accessToken: "stored-token",
-      refreshToken: "refresh-1",
-      expiresAt: expiresAt(5 * MINUTE),
-    };
-
-    const { first, second } = await run({ tokens }, (id) =>
-      Effect.gen(function* () {
-        answerRefreshWithNewToken();
-        const first = yield* readToken(id);
-        const second = yield* readToken(id);
-        return { first, second };
-      }),
+  it("returns fresh, pasted, non-expiring, and error-status tokens without refreshing, and refreshes tokens inside the margin", async () => {
+    const fresh = await run(
+      {
+        tokens: {
+          accessToken: "stored-token",
+          refreshToken: "refresh-1",
+          expiresAt: expiresAt(HOUR),
+        },
+      },
+      readToken,
     );
+    expect(fresh).toEqual({ token: "stored-token", login: LOGIN, expiresAt: expiresAt(HOUR) });
+    expect(provider?.tokenRequests).toEqual([]);
 
+    const { first, second } = await run(
+      {
+        tokens: {
+          accessToken: "stored-token",
+          refreshToken: "refresh-1",
+          expiresAt: expiresAt(5 * MINUTE),
+        },
+      },
+      (id) =>
+        Effect.gen(function* () {
+          answerRefreshWithNewToken();
+          const first = yield* readToken(id);
+          const second = yield* readToken(id);
+          return { first, second };
+        }),
+    );
     const refreshed = { token: "refreshed-token", login: LOGIN, expiresAt: expiresAt(8 * HOUR) };
     expect(first).toEqual(refreshed);
-    // The new tokens were stored, so the second read does not refresh again.
     expect(second).toEqual(refreshed);
     expect(provider?.tokenRequests).toEqual([
       { grant_type: "refresh_token", refresh_token: "refresh-1", client_id: "device-client-1" },
     ]);
+
+    expect(await run({ pat: "pasted-token" }, readToken)).toEqual({
+      token: "pasted-token",
+      login: LOGIN,
+      expiresAt: undefined,
+    });
+    expect(await run({ tokens: { accessToken: "stored-token" } }, readToken)).toEqual({
+      token: "stored-token",
+      login: LOGIN,
+      expiresAt: undefined,
+    });
+    expect(await run({ status: "error", pat: "pasted-token" }, readToken)).toMatchObject({
+      token: "pasted-token",
+    });
   });
 
-  it("returns a pasted token with no expiry", async () => {
-    const read = await run({ pat: "pasted-token" }, readToken);
-
-    expect(read).toEqual({ token: "pasted-token", login: LOGIN, expiresAt: undefined });
-  });
-
-  it("returns a token set that has no expiry with no expiry", async () => {
-    const read = await run({ tokens: { accessToken: "stored-token" } }, readToken);
-
-    expect(read).toEqual({ token: "stored-token", login: LOGIN, expiresAt: undefined });
-  });
-
-  it("still reads the token of a Connection whose status is error", async () => {
-    const read = await run({ status: "error", pat: "pasted-token" }, readToken);
-
-    expect(read).toMatchObject({ token: "pasted-token" });
-  });
-
-  it("refuses a Connection that was deleted", async () => {
-    const failure = await run({}, () =>
-      Effect.flip(readToken("0199e0e7-0000-7000-8000-000000000000")),
-    );
-
-    expect(failure).toMatchObject({
+  it("refuses deleted, disabled, needs-reauth, and empty Connections with actionable reasons", async () => {
+    expect(
+      await run({}, () => Effect.flip(readToken("0199e0e7-0000-7000-8000-000000000000"))),
+    ).toMatchObject({
       _tag: "GithubTokenUnavailable",
       reason: "the session's GitHub Connection no longer exists",
     });
-  });
 
-  it("refuses a disabled Connection, even when it holds a pasted token", async () => {
-    const failure = await run({ status: "disabled", pat: "pasted-token" }, (id) =>
-      Effect.flip(readToken(id)),
-    );
-
-    expect(failure).toMatchObject({
+    expect(
+      await run({ status: "disabled", pat: "pasted-token" }, (id) => Effect.flip(readToken(id))),
+    ).toMatchObject({
       _tag: "GithubTokenUnavailable",
       reason: "the Connection 'octocat' is disabled in Settings → Connections",
     });
-  });
 
-  it("refuses a Connection that needs reauth, even when it holds a pasted token and a fresh token set", async () => {
-    const tokens = { accessToken: "stored-token", expiresAt: expiresAt(HOUR) };
-
-    const failure = await run({ status: "needs-reauth", pat: "pasted-token", tokens }, (id) =>
-      Effect.flip(readToken(id)),
-    );
-
-    expect(failure).toMatchObject({
+    expect(
+      await run(
+        {
+          status: "needs-reauth",
+          pat: "pasted-token",
+          tokens: { accessToken: "stored-token", expiresAt: expiresAt(HOUR) },
+        },
+        (id) => Effect.flip(readToken(id)),
+      ),
+    ).toMatchObject({
       _tag: "GithubTokenUnavailable",
       reason: "the Connection 'octocat' needs reconnecting in Settings → Connections",
     });
-  });
 
-  it("refuses a Connection that holds no token", async () => {
-    const failure = await run({}, (id) => Effect.flip(readToken(id)));
-
-    expect(failure).toMatchObject({
+    expect(await run({}, (id) => Effect.flip(readToken(id)))).toMatchObject({
       reason: "the Connection 'octocat' needs reconnecting in Settings → Connections",
     });
   });
 
-  it("asks to reconnect, and marks the Connection needs-reauth, when GitHub refuses the refresh", async () => {
-    const tokens = {
-      accessToken: "stored-token",
-      refreshToken: "refresh-1",
-      expiresAt: expiresAt(5 * MINUTE),
-    };
-
-    const { failure, status } = await run({ tokens }, (id) =>
-      Effect.gen(function* () {
-        if (provider === undefined) throw new Error("run first");
-        provider.answers.token = () => buildJsonResponse({ error: "invalid_grant" }, 400);
-        const failure = yield* Effect.flip(readToken(id));
-        return { failure, status: yield* readStatus(id) };
-      }),
+  it("handles refresh refusal, unreachable expired refresh, and unreachable unexpired fallback", async () => {
+    const refused = await run(
+      {
+        tokens: {
+          accessToken: "stored-token",
+          refreshToken: "refresh-1",
+          expiresAt: expiresAt(5 * MINUTE),
+        },
+      },
+      (id) =>
+        Effect.gen(function* () {
+          if (provider === undefined) throw new Error("run first");
+          provider.answers.token = () => buildJsonResponse({ error: "invalid_grant" }, 400);
+          const failure = yield* Effect.flip(readToken(id));
+          return { failure, status: yield* readStatus(id) };
+        }),
     );
-
-    expect(failure).toMatchObject({
+    expect(refused.failure).toMatchObject({
       _tag: "GithubTokenUnavailable",
       reason: "the Connection 'octocat' needs reconnecting in Settings → Connections",
     });
-    expect(status).toBe("needs-reauth");
-  });
+    expect(refused.status).toBe("needs-reauth");
 
-  it("says GitHub could not be reached, and leaves the status alone, when the refresh cannot reach it and the token has expired", async () => {
-    const tokens = {
-      accessToken: "stored-token",
-      refreshToken: "refresh-1",
-      expiresAt: expiresAt(-MINUTE),
-    };
-
-    const { failure, status } = await run({ tokens }, (id) =>
-      Effect.gen(function* () {
-        yield* Effect.promise(async () => provider?.stop());
-        const failure = yield* Effect.flip(readToken(id));
-        return { failure, status: yield* readStatus(id) };
-      }),
+    const unreachableExpired = await run(
+      {
+        tokens: {
+          accessToken: "stored-token",
+          refreshToken: "refresh-1",
+          expiresAt: expiresAt(-MINUTE),
+        },
+      },
+      (id) =>
+        Effect.gen(function* () {
+          yield* Effect.promise(async () => provider?.stop());
+          const failure = yield* Effect.flip(readToken(id));
+          return { failure, status: yield* readStatus(id) };
+        }),
     );
-
-    expect(failure).toMatchObject({
+    expect(unreachableExpired.failure).toMatchObject({
       _tag: "GithubTokenUnavailable",
       reason: "GitHub could not be reached to refresh the Connection 'octocat'",
     });
-    expect(status).toBe("connected");
-  });
+    expect(unreachableExpired.status).toBe("connected");
 
-  it("returns the token held, with its expiry, when the refresh cannot reach GitHub but the token has not expired yet", async () => {
-    const tokens = {
-      accessToken: "stored-token",
-      refreshToken: "refresh-1",
-      expiresAt: expiresAt(5 * MINUTE),
-    };
-
-    const { read, status } = await run({ tokens }, (id) =>
-      Effect.gen(function* () {
-        yield* Effect.promise(async () => provider?.stop());
-        const read = yield* readToken(id);
-        return { read, status: yield* readStatus(id) };
-      }),
+    const unreachableValid = await run(
+      {
+        tokens: {
+          accessToken: "stored-token",
+          refreshToken: "refresh-1",
+          expiresAt: expiresAt(5 * MINUTE),
+        },
+      },
+      (id) =>
+        Effect.gen(function* () {
+          yield* Effect.promise(async () => provider?.stop());
+          const read = yield* readToken(id);
+          return { read, status: yield* readStatus(id) };
+        }),
     );
-
-    expect(read).toEqual({ token: "stored-token", login: LOGIN, expiresAt: expiresAt(5 * MINUTE) });
-    expect(status).toBe("connected");
+    expect(unreachableValid.read).toEqual({
+      token: "stored-token",
+      login: LOGIN,
+      expiresAt: expiresAt(5 * MINUTE),
+    });
+    expect(unreachableValid.status).toBe("connected");
   });
 });
 
 describe("the plain read of a GitHub Connection's token", () => {
-  it("returns a pasted token", async () => {
-    const found = await run({ pat: "pasted-token" }, findToken);
-
-    expect(found).toEqual(
+  it("returns pasted and unexpired tokens, and returns none for expired, disabled, or needs-reauth Connections", async () => {
+    expect(await run({ pat: "pasted-token" }, findToken)).toEqual(
       Option.some({ token: "pasted-token", login: LOGIN, expiresAt: undefined }),
     );
-  });
-
-  it("returns a token inside the refresh margin, since it has not expired yet", async () => {
-    const tokens = {
-      accessToken: "stored-token",
-      refreshToken: "refresh-1",
-      expiresAt: expiresAt(5 * MINUTE),
-    };
-
-    const found = await run({ tokens }, findToken);
-
-    expect(found).toEqual(
+    expect(
+      await run(
+        {
+          tokens: {
+            accessToken: "stored-token",
+            refreshToken: "refresh-1",
+            expiresAt: expiresAt(5 * MINUTE),
+          },
+        },
+        findToken,
+      ),
+    ).toEqual(
       Option.some({ token: "stored-token", login: LOGIN, expiresAt: expiresAt(5 * MINUTE) }),
     );
+    expect(
+      await run(
+        {
+          tokens: {
+            accessToken: "stored-token",
+            refreshToken: "refresh-1",
+            expiresAt: expiresAt(-MINUTE),
+          },
+        },
+        findToken,
+      ),
+    ).toEqual(Option.none());
+
+    for (const status of ["disabled", "needs-reauth"] as const) {
+      expect(await run({ status, pat: "pasted-token" }, findToken), status).toEqual(Option.none());
+    }
   });
-
-  it("returns no token once it has expired", async () => {
-    const tokens = {
-      accessToken: "stored-token",
-      refreshToken: "refresh-1",
-      expiresAt: expiresAt(-MINUTE),
-    };
-
-    const found = await run({ tokens }, findToken);
-
-    expect(found).toEqual(Option.none());
-  });
-
-  it.each(["disabled", "needs-reauth"] as const)(
-    "returns no token for a %s Connection, even when it holds a pasted token",
-    async (status) => {
-      const found = await run({ status, pat: "pasted-token" }, findToken);
-
-      expect(found).toEqual(Option.none());
-    },
-  );
 });

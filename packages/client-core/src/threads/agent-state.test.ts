@@ -35,63 +35,50 @@ const SESSION = buildSession({
   ],
 });
 
-describe("buildSessionAgentState", () => {
-  it("keeps only the Requests the session's own agent asked, oldest first", () => {
-    expect(buildSessionAgentState(SESSION).openRequests.map((r) => r.requestId)).toEqual(["r-2"]);
-  });
+describe("agent-state", () => {
+  it("builds session agent state: filters own requests, maps status to working/mayBeRunningTurn, and reads model", () => {
+    const state = buildSessionAgentState(SESSION);
+    expect(state.openRequests.map((r) => r.requestId)).toEqual(["r-2"]);
+    expect(state.model).toBe(SESSION.modelSelection.model);
 
-  it.each([
-    ["starting", true, true],
-    ["busy", true, true],
-    ["idle", false, true],
-    ["queued", false, false],
-    ["exited", false, false],
-  ] as const)(
-    "reads a %s session as working=%s, mayBeRunningTurn=%s",
-    (status, working, running) => {
-      expect(buildSessionAgentState({ ...SESSION, status })).toMatchObject({
+    const statusCases = [
+      ["starting", true, true],
+      ["busy", true, true],
+      ["idle", false, true],
+      ["queued", false, false],
+      ["exited", false, false],
+    ] as const;
+    for (const [status, working, mayBeRunningTurn] of statusCases) {
+      expect(buildSessionAgentState({ ...SESSION, status }), status).toMatchObject({
         working,
-        mayBeRunningTurn: running,
+        mayBeRunningTurn,
       });
-    },
-  );
-
-  it("takes the session's model", () => {
-    expect(buildSessionAgentState(SESSION).model).toBe(SESSION.modelSelection.model);
+    }
   });
-});
 
-describe("buildSubagentAgentState", () => {
-  it("keeps only the Requests the subagent asked", () => {
+  it("builds subagent agent state: filters subagent requests, derives working/mayBeRunningTurn, and falls back to session model", () => {
     expect(buildSubagentAgentState(SUBAGENT, SESSION).openRequests.map((r) => r.requestId)).toEqual(
       ["r-1"],
     );
-  });
-
-  it("works while the subagent runs, and not after it ended", () => {
     expect(buildSubagentAgentState(SUBAGENT, SESSION).working).toBe(true);
     expect(buildSubagentAgentState({ ...SUBAGENT, status: "completed" }, SESSION).working).toBe(
       false,
     );
-  });
 
-  it.each([
-    ["running", "idle", true],
-    ["stopped", "idle", false],
-    ["completed", "busy", false],
-    ["running", "exited", false],
-  ] as const)(
-    "reads a %s subagent of a %s session as mayBeRunningTurn=%s",
-    (subagentStatus, sessionStatus, expected) => {
+    const turnCases = [
+      ["running", "idle", true],
+      ["stopped", "idle", false],
+      ["completed", "busy", false],
+      ["running", "exited", false],
+    ] as const;
+    for (const [subagentStatus, sessionStatus, expected] of turnCases) {
       const state = buildSubagentAgentState(
         { ...SUBAGENT, status: subagentStatus },
         { ...SESSION, status: sessionStatus },
       );
-      expect(state.mayBeRunningTurn).toBe(expected);
-    },
-  );
+      expect(state.mayBeRunningTurn, `${subagentStatus}/${sessionStatus}`).toBe(expected);
+    }
 
-  it("takes the subagent's model, and the session's when the subagent names none", () => {
     expect(buildSubagentAgentState({ ...SUBAGENT, model: "claude-haiku-5" }, SESSION).model).toBe(
       "claude-haiku-5",
     );

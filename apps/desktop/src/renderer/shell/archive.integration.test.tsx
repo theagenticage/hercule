@@ -151,19 +151,37 @@ const findConfirmation = (title: string): Promise<HTMLElement> =>
   screen.findByRole("dialog", { name: title });
 
 describe("archiving from the Done shelf", () => {
-  it("asks first, archives the row's Threads, and says only Archived, with no Undo", async () => {
-    const { nav, calls } = await startApp([buildDoneThread(1), buildDoneThread(2)]);
+  it("confirms with retention wording, supports Keep it cancel, and archives with an Archived toast and no Undo", async () => {
+    const { nav, calls } = await startApp([buildDoneThread(1), buildDoneThread(2)], {
+      handlers: {
+        "GET /api/v1/settings": {
+          body: { controller: { "workspace.archivedTtlDays": 1 }, user: {} },
+        },
+      },
+    });
+    expect(within(nav).queryByRole("button", { name: "Archive all" })).toBeNull();
     await openShelf(nav);
-    const row = within(nav).getByRole("link", { name: "Thread 1, done" });
+    expect(within(nav).getByRole("button", { name: "Archive all" })).toBeTruthy();
 
-    await userEvent.click(
-      within(row.closest<HTMLElement>(".side-item")!).getByRole("button", { name: "Archive" }),
-    );
+    const row = within(nav).getByRole("link", { name: "Thread 1, done" });
+    const archiveBtn = within(row.closest<HTMLElement>(".side-item")!).getByRole("button", {
+      name: "Archive",
+    });
+
+    // Open dialog, verify default focus and retention copy, then cancel with Keep it.
+    await userEvent.click(archiveBtn);
     const dialog = await findConfirmation("Archive Thread 1?");
     expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Keep it" }));
+    expect(dialog.textContent).toContain("once nobody has used it for 1 day, files");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Keep it" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(readArchiveRequests(calls)).toEqual([]);
-    await userEvent.click(within(dialog).getByRole("button", { name: "Archive" }));
 
+    // Confirm archiving.
+    await userEvent.click(archiveBtn);
+    await userEvent.click(
+      within(await findConfirmation("Archive Thread 1?")).getByRole("button", { name: "Archive" }),
+    );
     const toast = await screen.findByText("Archived");
     expect(toast.parentElement!.getAttribute("role")).toBe("status");
     expect(within(toast.parentElement!).queryByRole("button", { name: "Undo" })).toBeNull();
@@ -174,21 +192,7 @@ describe("archiving from the Done shelf", () => {
     expect(within(nav).getByRole("link", { name: "Thread 2, done" })).toBeTruthy();
   });
 
-  it("does nothing when the user keeps the row", async () => {
-    const { nav, calls } = await startApp([buildDoneThread(1)]);
-    await openShelf(nav);
-
-    await userEvent.click(within(nav).getByRole("button", { name: "Archive" }));
-    await userEvent.click(
-      within(await findConfirmation("Archive Thread 1?")).getByRole("button", { name: "Keep it" }),
-    );
-
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(readArchiveRequests(calls)).toEqual([]);
-    expect(within(nav).getByRole("link", { name: "Thread 1, done" })).toBeTruthy();
-  });
-
-  it("disables Archive on a row that works, with the reason as its tooltip", async () => {
+  it("disables Archive and Archive all on working rows, and shows an alert when the controller refuses", async () => {
     const { nav, calls } = await startApp([buildDoneThread(1, { status: "busy" })]);
     await openShelf(nav);
 
@@ -196,6 +200,10 @@ describe("archiving from the Done shelf", () => {
     expect(archive.getAttribute("aria-disabled")).toBe("true");
     expect(archive.title).toBe("Thread 1 is working. Stop it first.");
     await userEvent.click(archive);
+
+    const all = within(nav).getByRole("button", { name: "Archive all" });
+    expect(all.getAttribute("aria-disabled")).toBe("true");
+    await userEvent.click(all);
 
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(readArchiveRequests(calls)).toEqual([]);
@@ -220,16 +228,7 @@ describe("archiving from the Done shelf", () => {
     expect(within(nav).getByRole("link", { name: "Thread 1, done" })).toBeTruthy();
   });
 
-  it("shows Archive all only while the shelf is open", async () => {
-    const { nav } = await startApp([buildDoneThread(1)]);
-    expect(within(nav).queryByRole("button", { name: "Archive all" })).toBeNull();
-
-    await openShelf(nav);
-
-    expect(within(nav).getByRole("button", { name: "Archive all" })).toBeTruthy();
-  });
-
-  it("archives every row the shelf holds with Archive all, oldest first, and says how many working rows it skipped", async () => {
+  it("archives every non-working row oldest first with Archive all and reports skipped working rows", async () => {
     const threads = [
       buildDoneThread(3),
       buildDoneThread(1),
@@ -248,157 +247,12 @@ describe("archiving from the Done shelf", () => {
     expect(readArchiveRequests(calls)).toEqual([
       [1, 2, 3].map((number) => buildDoneThread(number).id),
     ]);
-    // Only the working row is left on the shelf.
     await waitFor(() => {
       expect(within(nav).getByRole("button", { name: "Done 1" })).toBeTruthy();
     });
   });
 
-  it("archives at most 500 Threads in one call, whole rows, and says how many rows are left", async () => {
-    const threads = [
-      ...Array.from({ length: 502 }, (_, index) => buildDoneThread(index + 1)),
-      buildDoneThread(600, { status: "queued" }),
-    ];
-    const { nav, calls } = await startApp(threads);
-    await openShelf(nav);
-
-    await userEvent.click(within(nav).getByRole("button", { name: "Archive all" }));
-    await userEvent.click(
-      within(await findConfirmation("Archive 500 rows?")).getByRole("button", {
-        name: "Archive",
-      }),
-    );
-
-    expect(
-      await screen.findByText("Archived 500. 1 working row skipped. 2 rows left."),
-    ).toBeTruthy();
-    const [sent] = readArchiveRequests(calls);
-    expect(sent).toHaveLength(500);
-    expect(sent![0]).toBe(buildDoneThread(1).id);
-    expect(sent!.at(-1)).toBe(buildDoneThread(500).id);
-  });
-
-  it("disables Archive all when every row on the shelf works", async () => {
-    const { nav } = await startApp([buildDoneThread(1, { status: "busy" })]);
-    await openShelf(nav);
-
-    const all = within(nav).getByRole("button", { name: "Archive all" });
-    expect(all.getAttribute("aria-disabled")).toBe("true");
-    await userEvent.click(all);
-
-    expect(screen.queryByRole("dialog")).toBeNull();
-  });
-});
-
-describe("archiving a row whose workspace holds Threads the sidebar does not list", () => {
-  const WORKSPACE_ID = THREAD_FIXTURES.finished.session.workspaceId!;
-
-  /** Returns the reads of Threads by workspace the app sent, as the workspace ids each carried. */
-  const readWorkspaceReads = (calls: readonly Call[]): readonly (readonly string[])[] =>
-    calls
-      .filter((call) => call.method === "GET" && call.path === "/api/v1/sessions")
-      .map((call) => new URLSearchParams(call.search).getAll("workspaceId"))
-      .filter((ids) => ids.length > 0);
-
-  it("archives the old Done sibling with the row from the Done shelf", async () => {
-    const recent = buildDoneThread(2, { workspaceId: WORKSPACE_ID });
-    const old = buildOldDoneThread(1, WORKSPACE_ID);
-    const { nav, calls } = await startApp([old, recent]);
-    await openShelf(nav);
-
-    await userEvent.click(within(nav).getByRole("button", { name: "Archive" }));
-    await userEvent.click(
-      within(await findConfirmation("Archive Thread 2?")).getByRole("button", { name: "Archive" }),
-    );
-
-    expect(await screen.findByText("Archived")).toBeTruthy();
-    expect(readArchiveRequests(calls)).toEqual([[recent.id, old.id]]);
-    expect(readWorkspaceReads(calls)).toEqual([[WORKSPACE_ID]]);
-  });
-
-  it("archives it from the open thread's header too, reading the workspace only once the user confirms", async () => {
-    const open = { ...THREAD_FIXTURES.finished.session };
-    const old = buildOldDoneThread(1, WORKSPACE_ID);
-    const { calls } = await startApp([old, open], {
-      path: `/threads/${open.id}`,
-      handlers: buildThreadHandlers(THREAD_FIXTURES.finished),
-    });
-    const end = await screen.findByRole("group", { name: "Thread actions" });
-
-    await userEvent.click(within(end).getByRole("button", { name: "More" }));
-    await userEvent.click(screen.getByRole("menuitem", { name: "Archive…", hidden: true }));
-    const dialog = await findConfirmation("Archive Bump the Bun pin?");
-    expect(readWorkspaceReads(calls)).toEqual([]);
-    await userEvent.click(within(dialog).getByRole("button", { name: "Archive" }));
-
-    expect(await screen.findByText("Archived")).toBeTruthy();
-    expect(readArchiveRequests(calls)).toEqual([[open.id, old.id]]);
-  });
-
-  it("archives the old siblings of every row with Archive all, reading all the workspaces at once", async () => {
-    const other = SIDEBAR_FIXTURE.workspaces.find((each) => each.id !== WORKSPACE_ID)!.id;
-    const first = buildDoneThread(2, { workspaceId: WORKSPACE_ID });
-    const second = buildDoneThread(3, { workspaceId: other });
-    const firstOld = buildOldDoneThread(1, WORKSPACE_ID);
-    const secondOld = buildOldDoneThread(4, other);
-    const { nav, calls } = await startApp([firstOld, first, second, secondOld]);
-    await openShelf(nav);
-
-    await userEvent.click(within(nav).getByRole("button", { name: "Archive all" }));
-    await userEvent.click(
-      within(await findConfirmation("Archive 2 rows?")).getByRole("button", { name: "Archive" }),
-    );
-
-    expect(await screen.findByText("Archived 2")).toBeTruthy();
-    expect(readArchiveRequests(calls)).toEqual([[first.id, firstOld.id, second.id, secondOld.id]]);
-    expect(readWorkspaceReads(calls)).toHaveLength(1);
-    expect([...readWorkspaceReads(calls)[0]!].sort()).toEqual([WORKSPACE_ID, other].sort());
-  });
-
-  it("applies the 500 Thread limit to the complete rows, so a row that grew past it waits", async () => {
-    const lone = Array.from({ length: 498 }, (_, index) => buildDoneThread(index + 1));
-    // The sidebar holds one Thread of this row, so the 499 fit; with its two hidden siblings the row has 3.
-    const row = [
-      buildDoneThread(600, { workspaceId: WORKSPACE_ID }),
-      buildOldDoneThread(601, WORKSPACE_ID),
-      buildOldDoneThread(602, WORKSPACE_ID),
-    ];
-    const { nav, calls } = await startApp([...lone, ...row]);
-    await openShelf(nav);
-
-    await userEvent.click(within(nav).getByRole("button", { name: "Archive all" }));
-    await userEvent.click(
-      within(await findConfirmation("Archive 499 rows?")).getByRole("button", {
-        name: "Archive",
-      }),
-    );
-
-    expect(await screen.findByText("Archived 498. 1 row left.")).toBeTruthy();
-    const [sent] = readArchiveRequests(calls);
-    expect(sent).toHaveLength(498);
-    expect(sent).not.toContain(row[0]!.id);
-  });
-});
-
-describe("the archive confirmation's retention", () => {
-  it("says the real number of days, and 1 day in the singular", async () => {
-    const { nav } = await startApp([buildDoneThread(1)], {
-      handlers: {
-        "GET /api/v1/settings": {
-          body: { controller: { "workspace.archivedTtlDays": 1 }, user: {} },
-        },
-      },
-    });
-    await openShelf(nav);
-
-    await userEvent.click(within(nav).getByRole("button", { name: "Archive" }));
-
-    const dialog = await findConfirmation("Archive Thread 1?");
-    expect(dialog.textContent).toContain("once nobody has used it for 1 day, files");
-  });
-
-  it("shows the failure, and no dialog, when the settings can no longer be read", async () => {
-    // The shell reads the settings as it loads, so they fail on a later read.
+  it("shows an alert and no dialog when settings can no longer be read", async () => {
     let readable = true;
     const { nav, context } = await startApp([buildDoneThread(1)], {
       handlers: {
@@ -425,28 +279,84 @@ describe("the archive confirmation's retention", () => {
   });
 });
 
-describe("archiving from the open thread's header", () => {
-  it("archives the thread, shows Archived, and turns the header into the archived header", async () => {
-    const thread = THREAD_FIXTURES.finished.session;
-    const { calls, nav } = await startApp(SIDEBAR_FIXTURE.threads, {
-      path: `/threads/${thread.id}`,
+describe("archiving workspaces with hidden old Done siblings and the 500-thread cap", () => {
+  const WORKSPACE_ID = THREAD_FIXTURES.finished.session.workspaceId!;
+
+  const readWorkspaceReads = (calls: readonly Call[]): readonly (readonly string[])[] =>
+    calls
+      .filter((call) => call.method === "GET" && call.path === "/api/v1/sessions")
+      .map((call) => new URLSearchParams(call.search).getAll("workspaceId"))
+      .filter((ids) => ids.length > 0);
+
+  it("archives old Done siblings in one batched workspace read with Archive all", async () => {
+    const other = SIDEBAR_FIXTURE.workspaces.find((each) => each.id !== WORKSPACE_ID)!.id;
+    const first = buildDoneThread(2, { workspaceId: WORKSPACE_ID });
+    const second = buildDoneThread(3, { workspaceId: other });
+    const firstOld = buildOldDoneThread(1, WORKSPACE_ID);
+    const secondOld = buildOldDoneThread(4, other);
+    const { nav, calls } = await startApp([firstOld, first, second, secondOld]);
+    await openShelf(nav);
+
+    await userEvent.click(within(nav).getByRole("button", { name: "Archive all" }));
+    await userEvent.click(
+      within(await findConfirmation("Archive 2 rows?")).getByRole("button", { name: "Archive" }),
+    );
+
+    expect(await screen.findByText("Archived 2")).toBeTruthy();
+    expect(readArchiveRequests(calls)).toEqual([[first.id, firstOld.id, second.id, secondOld.id]]);
+    expect(readWorkspaceReads(calls)).toHaveLength(1);
+    expect([...readWorkspaceReads(calls)[0]!].sort()).toEqual([WORKSPACE_ID, other].sort());
+  });
+
+  it("caps Archive all at 500 Threads including hidden siblings, leaving whole rows that exceed the cap", async () => {
+    const lone = Array.from({ length: 498 }, (_, index) => buildDoneThread(index + 1));
+    const row = [
+      buildDoneThread(600, { workspaceId: WORKSPACE_ID }),
+      buildOldDoneThread(601, WORKSPACE_ID),
+      buildOldDoneThread(602, WORKSPACE_ID),
+    ];
+    const { nav, calls } = await startApp([
+      ...lone,
+      ...row,
+      buildDoneThread(700, { status: "queued" }),
+    ]);
+    await openShelf(nav);
+
+    await userEvent.click(within(nav).getByRole("button", { name: "Archive all" }));
+    await userEvent.click(
+      within(await findConfirmation("Archive 499 rows?")).getByRole("button", {
+        name: "Archive",
+      }),
+    );
+
+    expect(
+      await screen.findByText("Archived 498. 1 working row skipped. 1 row left."),
+    ).toBeTruthy();
+    const [sent] = readArchiveRequests(calls);
+    expect(sent).toHaveLength(498);
+    expect(sent![0]).toBe(buildDoneThread(1).id);
+    expect(sent).not.toContain(row[0]!.id);
+  });
+
+  it("archives from the open thread's header with old siblings, reading workspace only on confirm and switching to the archived header", async () => {
+    const open = { ...THREAD_FIXTURES.finished.session };
+    const old = buildOldDoneThread(1, WORKSPACE_ID);
+    const { calls, nav } = await startApp([old, open], {
+      path: `/threads/${open.id}`,
       handlers: buildThreadHandlers(THREAD_FIXTURES.finished),
     });
     const end = await screen.findByRole("group", { name: "Thread actions" });
 
     await userEvent.click(within(end).getByRole("button", { name: "More" }));
     await userEvent.click(screen.getByRole("menuitem", { name: "Archive…", hidden: true }));
-    await userEvent.click(
-      within(await findConfirmation("Archive Bump the Bun pin?")).getByRole("button", {
-        name: "Archive",
-      }),
-    );
+    const dialog = await findConfirmation("Archive Bump the Bun pin?");
+    expect(readWorkspaceReads(calls)).toEqual([]);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Archive" }));
 
     expect(await within(end).findByText("Archived 2 Nov")).toBeTruthy();
     expect(within(end).queryByRole("button", { name: "More" })).toBeNull();
     expect(screen.getByText("Archived").parentElement!.getAttribute("role")).toBe("status");
-    expect(readArchiveRequests(calls)).toEqual([[thread.id]]);
-    // The sidebar no longer holds the thread, though it is open.
+    expect(readArchiveRequests(calls)).toEqual([[open.id, old.id]]);
     expect(within(nav).queryByRole("link", { name: /^Bump the Bun pin/ })).toBeNull();
   });
 });

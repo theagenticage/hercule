@@ -65,59 +65,50 @@ const roundTripError = (electron: ElectronSafeStorageCalls, platform: DesktopPla
   );
 
 describe("the SafeStorage layer on Linux", () => {
-  it.each(["basic_text", "unknown"] as const)(
-    "never encrypts under the %s backend, even when Electron reports it as available",
-    async (backend) => {
+  it("refuses plaintext/unknown backends and unavailable keyrings", async () => {
+    for (const backend of ["basic_text", "unknown"] as const) {
       const { electron, calls } = makeFakeElectron("linux", { backend, available: true });
       const error = await roundTripError(electron, "linux");
       expect(error.message).toContain("no keyring");
-      // The key store cannot be used this time; the key is not known to have changed.
       expect(error.unavailable).toBe(true);
       expect(error.advice).toContain("gnome-keyring or KeePassXC");
-      // `isEncryptionAvailable` comes first: it is what selects the backend.
       expect(calls).toEqual(["isEncryptionAvailable", "getSelectedStorageBackend"]);
-    },
-  );
+    }
 
-  it("fails when the keyring backend is selected but Electron cannot reach the keyring", async () => {
     const { electron, calls } = makeFakeElectron("linux", {
       backend: "gnome_libsecret",
       available: false,
     });
-    const exit = await roundTrip(electron, "linux");
-    expect(String(exit)).toContain("keyring is not available");
+    expect(String(await roundTrip(electron, "linux"))).toContain("keyring is not available");
     expect(calls).not.toContain("encryptString");
   });
 
-  it.each(["gnome_libsecret", "kwallet5", "kwallet6"] as const)(
-    "encrypts with the %s backend when it is available",
-    async (backend) => {
+  it("encrypts with available keyring backends (gnome_libsecret, kwallet5, kwallet6)", async () => {
+    for (const backend of ["gnome_libsecret", "kwallet5", "kwallet6"] as const) {
       const { electron, calls } = makeFakeElectron("linux", { backend, available: true });
-      expect(await roundTrip(electron, "linux")).toEqual(Exit.succeed("secret"));
+      expect(await roundTrip(electron, "linux"), backend).toEqual(Exit.succeed("secret"));
       expect(calls).not.toContain("setUsePlainTextEncryption(true)");
-    },
-  );
-});
-
-describe("the SafeStorage layer on macOS", () => {
-  it("calls only encrypt and decrypt", async () => {
-    const { electron, calls } = makeFakeElectron("mac", { backend: "basic_text", available: true });
-    expect(await roundTrip(electron, "mac")).toEqual(Exit.succeed("secret"));
-    expect(calls).toEqual(["encryptString", "decryptString"]);
+    }
   });
 });
 
-describe("the SafeStorage layer's key store name", () => {
-  it.each([
-    ["mac", "Keychain"],
-    ["linux", "keyring"],
-  ] as const)("is the %s platform's: %s", async (platform, name) => {
-    const { electron } = makeFakeElectron(platform, { backend: "basic_text", available: false });
-    const keyStoreName = await Effect.runPromise(
-      SafeStorage.use((safeStorage) => Effect.succeed(safeStorage.keyStoreName)).pipe(
-        Effect.provide(makeSafeStorageLayer(electron, platform)),
-      ),
-    );
-    expect(keyStoreName).toBe(name);
+describe("the SafeStorage layer on macOS and key store names", () => {
+  it("calls only encrypt/decrypt on macOS and reports platform key store names", async () => {
+    const { electron, calls } = makeFakeElectron("mac", { backend: "basic_text", available: true });
+    expect(await roundTrip(electron, "mac")).toEqual(Exit.succeed("secret"));
+    expect(calls).toEqual(["encryptString", "decryptString"]);
+
+    for (const [platform, name] of [
+      ["mac", "Keychain"],
+      ["linux", "keyring"],
+    ] as const) {
+      const fake = makeFakeElectron(platform, { backend: "basic_text", available: false });
+      const keyStoreName = await Effect.runPromise(
+        SafeStorage.use((safeStorage) => Effect.succeed(safeStorage.keyStoreName)).pipe(
+          Effect.provide(makeSafeStorageLayer(fake.electron, platform)),
+        ),
+      );
+      expect(keyStoreName).toBe(name);
+    }
   });
 });

@@ -321,22 +321,15 @@ const start = async (
 };
 
 describe("who gets the files", () => {
-  it("gives the files of a command to the session that ran it, while the other is idle", async () => {
-    const { repository, connection, runCommand, listMarkFiles } = await start();
+  it("credits a session's command while another session is idle or makes no changes", async () => {
+    const { repository, connection, runCommand, runListedCommand, listMarkFiles } = await start();
+    await runListedCommand(REVIEWER, "r-1");
     runCommand(WORKER, "c-1", () => write(repository, "sed.txt"));
     // The mark was read and deleted when the item started.
     expect(listMarkFiles(WORKER)).toEqual([]);
     await vi.waitFor(() => expect(connection.paths(WORKER)).toEqual(["sed.txt"]));
-    expect(connection.paths(REVIEWER)).toEqual([]);
-  });
-
-  it("gives nothing to a reviewer whose commands change nothing, and does not blame it for the worker's next command", async () => {
-    const { repository, connection, runCommand, runListedCommand } = await start();
-    await runListedCommand(REVIEWER, "r-1");
-    runCommand(WORKER, "c-1", () => write(repository, "later.txt"));
-    await vi.waitFor(() => expect(connection.paths()).toEqual(["later.txt"]));
     expect(connection.frames).toHaveLength(1);
-    expect(connection.paths(WORKER)).toEqual(["later.txt"]);
+    expect(connection.paths(REVIEWER)).toEqual([]);
   });
 
   it("gives each session its own file when their commands overlap but the writes do not", async () => {
@@ -379,72 +372,80 @@ describe("who gets the files", () => {
     await vi.waitFor(() => expect(connection.paths()).toEqual(["alone.txt"]));
   });
 
-  it.each([
-    ["counts an edit tool item like a command", "file_change", ["a.txt"]],
-    ["does not count an item that cannot write files", "tool_call", []],
-  ])("%s", async (_, kind, expected) => {
-    const { repository, connection, complete, runListedCommand } = await start({
-      sessions: [WORKER],
-    });
-    // The item has no mark, so its window starts when the session joined.
-    write(repository, "a.txt");
-    complete(WORKER, "e-1", kind);
-    await runListedCommand(WORKER, "c-2");
-    await vi.waitFor(() => expect(connection.paths(WORKER)).toEqual(expected));
+  it("counts file_change items like commands and ignores tool_call items", async () => {
+    for (const [label, kind, expected] of [
+      ["counts an edit tool item like a command", "file_change", ["a.txt"]],
+      ["does not count an item that cannot write files", "tool_call", []],
+    ] as const) {
+      const { repository, connection, complete, runListedCommand } = await start({
+        sessions: [WORKER],
+      });
+      // The item has no mark, so its window starts when the session joined.
+      write(repository, "a.txt");
+      complete(WORKER, "e-1", kind);
+      await runListedCommand(WORKER, "c-2");
+      await vi.waitFor(() => expect(connection.paths(WORKER), label).toEqual(expected));
+    }
   });
 
-  it("gives the files to a session whose item completes with no mark, and logs the unknown start", async () => {
-    const { repository, connection, complete, warnLogs } = await start({ sessions: [WORKER] });
-    write(repository, "background.txt");
-    complete(WORKER, "c-1");
-    await vi.waitFor(() => expect(connection.paths(WORKER)).toEqual(["background.txt"]));
-    expect(warnLogs).toEqual([
-      `The start of a command or edit of session ${WORKER} is unknown, because the harness's start hook did not record it. It is taken to have started when the session joined the workspace`,
-    ]);
+  it("handles unknown start marks, in-memory start marks, and unowned writes", async () => {
+    // 1. Unknown start mark falls back to session join and logs a warning.
+    {
+      const { repository, connection, complete, warnLogs } = await start({ sessions: [WORKER] });
+      write(repository, "background.txt");
+      complete(WORKER, "c-1");
+      await vi.waitFor(() =>
+        expect(connection.paths(WORKER), "unknown start").toEqual(["background.txt"]),
+      );
+      expect(warnLogs).toEqual([
+        `The start of a command or edit of session ${WORKER} is unknown, because the harness's start hook did not record it. It is taken to have started when the session joined the workspace`,
+      ]);
+    }
+
+    // 2. In-memory start mark (Claude Code's gate) scopes writes to after recordToolStart.
+    {
+      const { repository, connection, watch, observe, complete, waitForClockTick } = await start();
+      write(repository, "before.txt");
+      waitForClockTick();
+      watch.recordToolStart(WORKER, "c-1", undefined);
+      observe(itemStarted(WORKER, "c-1"));
+      write(repository, "during.txt");
+      waitForClockTick();
+      complete(WORKER, "c-1");
+      await vi.waitFor(() =>
+        expect(connection.paths(WORKER), "in-memory mark").toEqual(["during.txt"]),
+      );
+    }
+
+    // 3. Writes outside any command window are dropped and logged.
+    {
+      const { repository, connection, runListedCommand, logs } = await start();
+      await runListedCommand(WORKER, "c-1");
+      write(repository, "ghost.txt");
+      await runListedCommand(REVIEWER, "r-1");
+      expect(connection.paths(), "unowned write").toEqual([]);
+      expect(logs.some((line) => line.includes("no session's command was running"))).toBe(true);
+    }
   });
 
-  it("starts a window at a start mark recorded in memory, as Claude Code's gate records it", async () => {
-    const { repository, connection, watch, observe, complete, waitForClockTick } = await start();
-    write(repository, "before.txt");
-    waitForClockTick();
-    watch.recordToolStart(WORKER, "c-1", undefined);
-    observe(itemStarted(WORKER, "c-1"));
-    write(repository, "during.txt");
-    waitForClockTick();
-    complete(WORKER, "c-1");
-    await vi.waitFor(() => expect(connection.paths(WORKER)).toEqual(["during.txt"]));
-  });
-
-  it("drops a file that no window holds and logs it", async () => {
-    const { repository, connection, runListedCommand, logs } = await start();
-    await runListedCommand(WORKER, "c-1");
-    // The user's editor writes between two commands.
-    write(repository, "ghost.txt");
-    await runListedCommand(REVIEWER, "r-1");
-    expect(connection.paths()).toEqual([]);
-    expect(logs.some((line) => line.includes("no session's command was running"))).toBe(true);
-  });
-
-  it("gives a deleted file to the one session whose command ran since the previous listing", async () => {
-    const { repository, connection, runCommand } = await start();
-    runCommand(WORKER, "c-1", () => rmSync(join(repository.dir, "kept.txt")));
-    await vi.waitFor(() => expect(connection.paths(WORKER)).toEqual(["kept.txt"]));
-  });
-
-  it("gives the files of a moved directory to the one session whose command ran since the previous listing", async () => {
-    // A rename keeps each file's ctime, so new-dir/f.txt has a ctime from
-    // before the watch started.
+  it("credits deleted files and moved directories to the one session whose command ran", async () => {
+    // A rename keeps each file's ctime, so new-dir/f.txt has a ctime from before the watch started.
     const { repository, connection, runCommand } = await start({
-      prepare: (repository) => {
-        mkdirSync(join(repository.dir, "old-dir"));
-        write(repository, "old-dir/f.txt");
+      prepare: (repo) => {
+        mkdirSync(join(repo.dir, "old-dir"));
+        write(repo, "old-dir/f.txt");
       },
     });
-    runCommand(WORKER, "c-1", () =>
-      renameSync(join(repository.dir, "old-dir"), join(repository.dir, "new-dir")),
-    );
+    runCommand(WORKER, "c-1", () => {
+      rmSync(join(repository.dir, "kept.txt"));
+      renameSync(join(repository.dir, "old-dir"), join(repository.dir, "new-dir"));
+    });
     await vi.waitFor(() =>
-      expect(connection.paths(WORKER).sort()).toEqual(["new-dir/f.txt", "old-dir/f.txt"]),
+      expect(connection.paths(WORKER).sort()).toEqual([
+        "kept.txt",
+        "new-dir/f.txt",
+        "old-dir/f.txt",
+      ]),
     );
   });
 
@@ -502,35 +503,36 @@ describe("a git command that may import content", () => {
 });
 
 describe("a command that waits to be allowed", () => {
-  it("holds writes from the allow on, not from its mark", async () => {
-    const { repository, connection, watch, markStart, observe, complete, waitForClockTick } =
-      await start();
-    markStart(REVIEWER, "r-1");
-    observe(requestOpened(REVIEWER, "q-1", "r-1"));
-    markStart(WORKER, "c-1");
-    write(repository, "a.txt");
-    waitForClockTick();
-    watch.takeAllowMark(REVIEWER, "q-1");
-    observe(requestResolved(REVIEWER, "q-1", "allow"));
-    write(repository, "b.txt");
-    complete(WORKER, "c-1");
-    complete(REVIEWER, "r-1");
-    // a.txt was written before the allow, so only the worker's window holds
-    // it. Both windows hold b.txt.
-    await vi.waitFor(() => expect(connection.paths(WORKER)).toEqual(["a.txt"]));
-    expect(connection.paths(REVIEWER)).toEqual([]);
-  });
+  it("holds writes from allow onward and forgets a denied request", async () => {
+    // 1. Allowed request: holds writes only from takeAllowMark onward.
+    {
+      const { repository, connection, watch, markStart, observe, complete, waitForClockTick } =
+        await start();
+      markStart(REVIEWER, "r-1");
+      observe(requestOpened(REVIEWER, "q-1", "r-1"));
+      markStart(WORKER, "c-1");
+      write(repository, "a.txt");
+      waitForClockTick();
+      watch.takeAllowMark(REVIEWER, "q-1");
+      observe(requestResolved(REVIEWER, "q-1", "allow"));
+      write(repository, "b.txt");
+      complete(WORKER, "c-1");
+      complete(REVIEWER, "r-1");
+      await vi.waitFor(() => expect(connection.paths(WORKER), "allowed").toEqual(["a.txt"]));
+      expect(connection.paths(REVIEWER), "allowed reviewer").toEqual([]);
+    }
 
-  it("forgets a command whose Request was denied", async () => {
-    const { repository, connection, markStart, observe, complete, runListedCommand } =
-      await start();
-    markStart(REVIEWER, "r-1");
-    observe(requestOpened(REVIEWER, "q-1", "r-1"));
-    observe(requestResolved(REVIEWER, "q-1", "deny"));
-    // Claude Code reports a denied tool as failed, not declined.
-    complete(REVIEWER, "r-1", "command_execution", "failed");
-    await runListedCommand(WORKER, "c-1", () => write(repository, "a.txt"));
-    expect(connection.paths(WORKER)).toEqual(["a.txt"]);
+    // 2. Denied request: forgotten so it does not overlap with another session's write.
+    {
+      const { repository, connection, markStart, observe, complete, runListedCommand } =
+        await start();
+      markStart(REVIEWER, "r-1");
+      observe(requestOpened(REVIEWER, "q-1", "r-1"));
+      observe(requestResolved(REVIEWER, "q-1", "deny"));
+      complete(REVIEWER, "r-1", "command_execution", "failed");
+      await runListedCommand(WORKER, "c-1", () => write(repository, "a.txt"));
+      expect(connection.paths(WORKER), "denied").toEqual(["a.txt"]);
+    }
   });
 });
 
@@ -578,21 +580,23 @@ describe("when a window ends", () => {
 
   // A harness can report a turn's end before the start of a command that
   // already runs, and an old turn's end after the next turn's gate.
-  it.each([
-    ["before its item started", false],
-    ["after its item started", true],
-  ])("keeps a command's window open when a turn's end arrives %s", async (_, started) => {
-    const { repository, connection, markStart, observe, complete, findLogs } = await start();
-    markStart(WORKER, "c-1");
-    observe(turnCompleted(WORKER));
-    if (started) observe(itemStarted(WORKER, "c-1"));
-    markStart(REVIEWER, "r-1");
-    write(repository, "late.txt");
-    complete(REVIEWER, "r-1");
-    await vi.waitFor(() =>
-      expect(findLogs("commands of several sessions were running")).toHaveLength(1),
-    );
-    expect(connection.paths()).toEqual([]);
+  it("keeps a command's window open when a turn's end arrives before or after its item started", async () => {
+    for (const [label, started] of [
+      ["before its item started", false],
+      ["after its item started", true],
+    ] as const) {
+      const { repository, connection, markStart, observe, complete, findLogs } = await start();
+      markStart(WORKER, "c-1");
+      observe(turnCompleted(WORKER));
+      if (started) observe(itemStarted(WORKER, "c-1"));
+      markStart(REVIEWER, "r-1");
+      write(repository, "late.txt");
+      complete(REVIEWER, "r-1");
+      await vi.waitFor(() =>
+        expect(findLogs("commands of several sessions were running"), label).toHaveLength(1),
+      );
+      expect(connection.paths(), label).toEqual([]);
+    }
   });
 
   it("keeps a window open while its process runs, and closes it when the process ends", async () => {
@@ -611,43 +615,51 @@ describe("when a window ends", () => {
     expect(connection.paths(WORKER)).toEqual(["a.txt"]);
   });
 
-  it("attributes the partial edits of a session that exits in the middle of a command", async () => {
-    const { repository, connection, markStart, remove, state } = await start({
-      sessions: [WORKER],
-    });
-    markStart(WORKER, "c-1");
-    write(repository, "partial.txt");
-    remove(WORKER);
-    await vi.waitFor(() => expect(connection.paths(WORKER)).toEqual(["partial.txt"]));
-    await vi.waitFor(() => expect(state.ended).toBe(1));
-  });
+  it("handles mid-command session exits: attributes unshared edits, drops shared edits, and ignores post-exit marks", async () => {
+    // 1. Unshared partial edits attributed and watch ends.
+    {
+      const { repository, connection, markStart, remove, state } = await start({
+        sessions: [WORKER],
+      });
+      markStart(WORKER, "c-1");
+      write(repository, "partial.txt");
+      remove(WORKER);
+      await vi.waitFor(() =>
+        expect(connection.paths(WORKER), "partial edits").toEqual(["partial.txt"]),
+      );
+      await vi.waitFor(() => expect(state.ended, "watch ended").toBe(1));
+    }
 
-  it("drops the files that a session exiting in the middle of a command shares with another session's command", async () => {
-    const { repository, connection, markStart, remove, findLogs } = await start();
-    markStart(WORKER, "c-1");
-    markStart(REVIEWER, "r-1");
-    write(repository, "who.txt");
-    remove(WORKER);
-    await vi.waitFor(() =>
-      expect(findLogs("commands of several sessions were running")).toHaveLength(1),
-    );
-    expect(connection.paths()).toEqual([]);
-  });
+    // 2. Shared partial edits dropped and logged.
+    {
+      const { repository, connection, markStart, remove, findLogs } = await start();
+      markStart(WORKER, "c-1");
+      markStart(REVIEWER, "r-1");
+      write(repository, "who.txt");
+      remove(WORKER);
+      await vi.waitFor(() =>
+        expect(findLogs("commands of several sessions were running"), "shared exit").toHaveLength(
+          1,
+        ),
+      );
+      expect(connection.paths(), "shared exit paths").toEqual([]);
+    }
 
-  it("reads no mark that a session leaves after it exited", async () => {
-    const { repository, connection, markStart, remove, runListedCommand } = await start();
-    remove(REVIEWER);
-    // A hook that ran just before the harness died, read after the exit.
-    markStart(REVIEWER, "late");
-    await runListedCommand(WORKER, "c-1", () => write(repository, "a.txt"));
-    await runListedCommand(WORKER, "c-2", () => write(repository, "b.txt"));
-    expect(connection.paths(WORKER)).toEqual(["a.txt", "b.txt"]);
+    // 3. Marks written after exit are ignored.
+    {
+      const { repository, connection, markStart, remove, runListedCommand } = await start();
+      remove(REVIEWER);
+      markStart(REVIEWER, "late");
+      await runListedCommand(WORKER, "c-1", () => write(repository, "a.txt"));
+      await runListedCommand(WORKER, "c-2", () => write(repository, "b.txt"));
+      expect(connection.paths(WORKER), "post-exit mark ignored").toEqual(["a.txt", "b.txt"]);
+    }
   });
 });
 
 describe("a listing that fails", () => {
-  it("is tried again at the next command, and the changes made meanwhile are kept", async () => {
-    const { repository, connection, runCommand, countFailedListings } = await start({
+  it("logs a warning on each failure, retries at the next command, and keeps intermediate changes", async () => {
+    const { repository, connection, runCommand, warnLogs, countFailedListings } = await start({
       sessions: [WORKER],
     });
     // Without its .git directory the folder is no repository, so the listing fails.
@@ -657,128 +669,146 @@ describe("a listing that fails", () => {
     });
     await vi.waitFor(() => expect(countFailedListings()).toBe(1));
     expect(connection.frames).toEqual([]);
-    renameSync(join(repository.dir, ".git-away"), join(repository.dir, ".git"));
-    runCommand(WORKER, "c-2");
-    await vi.waitFor(() => expect(connection.paths()).toEqual(["a.txt"]));
-  });
-
-  it("logs a warning each time", async () => {
-    const { repository, runCommand, warnLogs, countFailedListings } = await start();
-    runCommand(WORKER, "c-1", () => {
-      write(repository, "a.txt");
-      renameSync(join(repository.dir, ".git"), join(repository.dir, ".git-away"));
-    });
-    await vi.waitFor(() => expect(countFailedListings()).toBe(1));
     runCommand(WORKER, "c-2");
     await vi.waitFor(() => expect(countFailedListings()).toBe(2));
     expect(warnLogs).toHaveLength(2);
     expect(warnLogs[0]).toContain("Could not list the edits made by shell commands");
-  });
 
-  it("is tried again for an exited session while another session keeps the watch alive", async () => {
-    const { repository, connection, watch, markStart, remove, countFailedListings } = await start();
-    markStart(WORKER, "c-1");
-    write(repository, "partial.txt");
-    renameSync(join(repository.dir, ".git"), join(repository.dir, ".git-away"));
-    remove(WORKER);
-    await vi.waitFor(() => expect(countFailedListings()).toBe(1));
     renameSync(join(repository.dir, ".git-away"), join(repository.dir, ".git"));
-    // A new connection makes the watch run the listing that is still due.
-    watch.requestReport();
-    await vi.waitFor(() => expect(connection.paths(WORKER)).toEqual(["partial.txt"]));
+    runCommand(WORKER, "c-3");
+    await vi.waitFor(() => expect(connection.paths()).toEqual(["a.txt"]));
   });
 
-  it("ends the watch with a warning in the log when no session is left to try again", async () => {
-    const { repository, markStart, remove, state, warnLogs } = await start({
-      sessions: [WORKER],
-    });
-    markStart(WORKER, "c-1");
-    renameSync(join(repository.dir, ".git"), join(repository.dir, ".git-away"));
-    remove(WORKER);
-    await vi.waitFor(() => expect(state.ended).toBe(1));
-    expect(warnLogs).toHaveLength(1);
+  it("retries for an exited session while another keeps the watch alive, or ends with a warning when none is left", async () => {
+    // 1. Another session keeps the watch alive; retrying delivers the exited session's edits.
+    {
+      const { repository, connection, watch, markStart, remove, countFailedListings } =
+        await start();
+      markStart(WORKER, "c-1");
+      write(repository, "partial.txt");
+      renameSync(join(repository.dir, ".git"), join(repository.dir, ".git-away"));
+      remove(WORKER);
+      await vi.waitFor(() => expect(countFailedListings()).toBe(1));
+      renameSync(join(repository.dir, ".git-away"), join(repository.dir, ".git"));
+      watch.requestReport();
+      await vi.waitFor(() =>
+        expect(connection.paths(WORKER), "retried for exited").toEqual(["partial.txt"]),
+      );
+    }
+
+    // 2. Last session exits on a failed listing: watch ends with a warning.
+    {
+      const { repository, markStart, remove, state, warnLogs } = await start({
+        sessions: [WORKER],
+      });
+      markStart(WORKER, "c-1");
+      renameSync(join(repository.dir, ".git"), join(repository.dir, ".git-away"));
+      remove(WORKER);
+      await vi.waitFor(() => expect(state.ended, "ended with no sessions").toBe(1));
+      expect(warnLogs).toHaveLength(1);
+    }
   });
 });
 
 describe("what counts as a change", () => {
-  it("gives the files of the session's own commit to it", async () => {
-    const { repository, connection, runCommand } = await start();
-    runCommand(WORKER, "c-1", () => {
-      write(repository, "committed.txt");
-      runGitOrThrow(repository.dir, "add", ".");
-      commit(repository, "-m", "second");
-    });
-    await vi.waitFor(() => expect(connection.paths(WORKER)).toEqual(["committed.txt"]));
-  });
-
-  it("counts only what an amend changed", async () => {
-    const { repository, connection, runListedCommand } = await start({
-      prepare: (repository) => {
-        write(repository, "prior.txt");
+  it("tracks commits, amends (only newly changed files), and restoring a dirty file to HEAD", async () => {
+    // 1. Own commit.
+    {
+      const { repository, connection, runCommand } = await start();
+      runCommand(WORKER, "c-1", () => {
+        write(repository, "committed.txt");
         runGitOrThrow(repository.dir, "add", ".");
-        commit(repository, "-m", "prior");
-      },
-    });
-    await runListedCommand(WORKER, "c-1", () => commit(repository, "--amend", "-m", "new message"));
-    await runListedCommand(WORKER, "c-2", () => {
-      write(repository, "added.txt");
-      runGitOrThrow(repository.dir, "add", "added.txt");
-      commit(repository, "--amend", "--no-edit");
-    });
-    expect(connection.paths()).toEqual(["added.txt"]);
-    expect(connection.frames).toHaveLength(1);
+        commit(repository, "-m", "second");
+      });
+      await vi.waitFor(() =>
+        expect(connection.paths(WORKER), "own commit").toEqual(["committed.txt"]),
+      );
+    }
+
+    // 2. Amend counts only newly added file, not prior commit's files.
+    {
+      const { repository, connection, runListedCommand } = await start({
+        prepare: (repo) => {
+          write(repo, "prior.txt");
+          runGitOrThrow(repo.dir, "add", ".");
+          commit(repo, "-m", "prior");
+        },
+      });
+      await runListedCommand(WORKER, "c-1", () =>
+        commit(repository, "--amend", "-m", "new message"),
+      );
+      await runListedCommand(WORKER, "c-2", () => {
+        write(repository, "added.txt");
+        runGitOrThrow(repository.dir, "add", "added.txt");
+        commit(repository, "--amend", "--no-edit");
+      });
+      expect(connection.paths(), "amend").toEqual(["added.txt"]);
+      expect(connection.frames, "amend frames").toHaveLength(1);
+    }
+
+    // 3. Restoring a dirty file to HEAD counts as a change.
+    {
+      const { repository, connection, runCommand } = await start({
+        prepare: (repo) => write(repo, "kept.txt", "the user's work\n"),
+      });
+      runCommand(WORKER, "c-1", () => runGitOrThrow(repository.dir, "checkout", "--", "kept.txt"));
+      await vi.waitFor(() =>
+        expect(connection.paths(WORKER), "restored to HEAD").toEqual(["kept.txt"]),
+      );
+    }
   });
 
-  it("does not blame a session for a file that was already changed, until it changes again", async () => {
+  it("ignores pre-existing dirty files until modified again, detects ctime-only changes, and reports symlinks", async () => {
     const { repository, connection, runListedCommand } = await start({
-      prepare: (repository) => write(repository, "dirty.txt", "found like this\n"),
+      prepare: (repo) => write(repo, "dirty.txt", "found like this\n"),
     });
     await runListedCommand(WORKER, "c-1");
-    await runListedCommand(WORKER, "c-2", () => write(repository, "other.txt"));
+    await runListedCommand(WORKER, "c-2", () => {
+      write(repository, "other.txt");
+      // Same size as "kept\n" with restored mtime, so only ctime shows the change.
+      write(repository, "kept.txt", "kepx\n");
+      utimesSync(join(repository.dir, "kept.txt"), new Date(0), new Date(0));
+      symlinkSync("kept.txt", join(repository.dir, "link.txt"));
+    });
     await runListedCommand(WORKER, "c-3", () =>
       write(repository, "dirty.txt", "changed by the session, longer\n"),
     );
-    await vi.waitFor(() => expect(connection.paths()).toEqual(["other.txt", "dirty.txt"]));
-  });
-
-  it("finds a changed file that is restored to HEAD", async () => {
-    const { repository, connection, runCommand } = await start({
-      prepare: (repository) => write(repository, "kept.txt", "the user's work\n"),
-    });
-    runCommand(WORKER, "c-1", () => runGitOrThrow(repository.dir, "checkout", "--", "kept.txt"));
-    await vi.waitFor(() => expect(connection.paths(WORKER)).toEqual(["kept.txt"]));
-  });
-
-  it("finds a file whose size and modification time were put back", async () => {
-    const { repository, connection, runCommand } = await start();
-    runCommand(WORKER, "c-1", () => {
-      // The same size as "kept\n", so only the ctime shows the change.
-      write(repository, "kept.txt", "kepx\n");
-      utimesSync(join(repository.dir, "kept.txt"), new Date(0), new Date(0));
-    });
-    await vi.waitFor(() => expect(connection.paths(WORKER)).toEqual(["kept.txt"]));
-  });
-
-  it("reports a changed symbolic link as itself", async () => {
-    const { repository, connection, runListedCommand } = await start({ sessions: [WORKER] });
-    await runListedCommand(WORKER, "c-1", () =>
-      symlinkSync("kept.txt", join(repository.dir, "link.txt")),
+    await vi.waitFor(() =>
+      expect(connection.paths().sort()).toEqual(["dirty.txt", "kept.txt", "link.txt", "other.txt"]),
     );
-    expect(connection.paths(WORKER)).toEqual(["link.txt"]);
   });
 });
 
 describe("sending", () => {
-  it("sends a new file once, and only the new files in the next frame", async () => {
-    const { repository, connection, runCommand } = await start({ sessions: [WORKER] });
-    runCommand(WORKER, "c-1", () => write(repository, "first.txt"));
-    await vi.waitFor(() => expect(connection.paths()).toEqual(["first.txt"]));
-    // A command that changes nothing, then one that adds a file. Listings run
-    // in order, so a repeat of the first file would come before the second.
-    runCommand(WORKER, "c-2");
-    runCommand(WORKER, "c-3", () => write(repository, "second.txt"));
-    await vi.waitFor(() => expect(connection.paths()).toContain("second.txt"));
-    expect(connection.paths()).toEqual(["first.txt", "second.txt"]);
+  it("sends incremental deltas, uses a silently attached connection, and replays all attributed files on reconnect", async () => {
+    // 1. Sends each new file once, and uses a connection attached without waking the watch.
+    {
+      const { repository, connection, runCommand, setAttached } = await start({
+        sessions: [WORKER],
+        attached: false,
+      });
+      setAttached(connection.connection);
+      runCommand(WORKER, "c-1", () => write(repository, "first.txt"));
+      await vi.waitFor(() => expect(connection.paths(), "first").toEqual(["first.txt"]));
+      runCommand(WORKER, "c-2");
+      runCommand(WORKER, "c-3", () => write(repository, "second.txt"));
+      await vi.waitFor(() => expect(connection.paths()).toContain("second.txt"));
+      expect(connection.paths(), "incremental").toEqual(["first.txt", "second.txt"]);
+    }
+
+    // 2. Replays every attributed file on a new connection without needing another command.
+    {
+      const { repository, connection, runListedCommand, attach } = await start();
+      await runListedCommand(WORKER, "c-1", () => write(repository, "a.txt"));
+      await runListedCommand(REVIEWER, "r-1", () => write(repository, "b.txt"));
+      await vi.waitFor(() => expect(connection.paths()).toEqual(["a.txt", "b.txt"]));
+
+      const next = makeConnection();
+      attach(next.connection);
+      await vi.waitFor(() => expect(next.paths()).toHaveLength(2));
+      expect(next.paths(WORKER), "replay worker").toEqual(["a.txt"]);
+      expect(next.paths(REVIEWER), "replay reviewer").toEqual(["b.txt"]);
+    }
   });
 
   it("sends more files than one frame holds in several frames, and loses none", async () => {
@@ -810,37 +840,11 @@ describe("sending", () => {
     await vi.waitFor(() => expect(connection.paths()).toEqual(["first.txt", "second.txt"]));
   });
 
-  it("uses a connection that attached without waking the watch, as soon as a command finishes", async () => {
-    // A session that starts at the moment a connection attaches: the
-    // supervisor's list of watches missed it, but the connection is up.
-    const { repository, connection, runCommand, setAttached } = await start({
-      sessions: [WORKER],
-      attached: false,
-    });
-    setAttached(connection.connection);
-    runCommand(WORKER, "c-1", () => write(repository, "a.txt"));
-    await vi.waitFor(() => expect(connection.paths()).toEqual(["a.txt"]));
-  });
-
-  it("sends every attributed file again on a new connection, with no command after it", async () => {
-    const { repository, connection, runListedCommand, attach } = await start();
-    await runListedCommand(WORKER, "c-1", () => write(repository, "a.txt"));
-    await runListedCommand(REVIEWER, "r-1", () => write(repository, "b.txt"));
-    await vi.waitFor(() => expect(connection.paths()).toEqual(["a.txt", "b.txt"]));
-
-    const next = makeConnection();
-    attach(next.connection);
-    await vi.waitFor(() => expect(next.paths()).toHaveLength(2));
-    expect(next.paths(WORKER)).toEqual(["a.txt"]);
-    expect(next.paths(REVIEWER)).toEqual(["b.txt"]);
-  });
-
-  it.each([
-    ["was closing", false],
-    ["went away while it wrote them", true],
-  ])(
-    "keeps a session that exited until its files were written, when the connection %s",
-    async (_, cutOff) => {
+  it("keeps an exited session until its files are written when the connection is closing or cut off", async () => {
+    for (const [label, cutOff] of [
+      ["was closing", false],
+      ["went away while it wrote them", true],
+    ] as const) {
       const writeHold = Deferred.makeUnsafe<void>();
       const { repository, connection, runCommand, remove, attach, detach, state } = await start({
         sessions: [WORKER],
@@ -851,7 +855,7 @@ describe("sending", () => {
         Effect.runSync(Deferred.succeed(writeHold, undefined));
       }
       runCommand(WORKER, "c-1", () => write(repository, "a.txt"));
-      await vi.waitFor(() => expect(connection.state.writing).toBe(1));
+      await vi.waitFor(() => expect(connection.state.writing, label).toBe(1));
       remove(WORKER);
       if (cutOff) {
         detach();
@@ -859,15 +863,15 @@ describe("sending", () => {
         Effect.runSync(Deferred.succeed(writeHold, undefined));
       }
       await waitForQuietWorker();
-      expect(state.ended).toBe(0);
+      expect(state.ended, label).toBe(0);
 
       const next = makeConnection();
       attach(next.connection);
-      await vi.waitFor(() => expect(next.paths(WORKER)).toEqual(["a.txt"]));
-      await vi.waitFor(() => expect(state.ended).toBe(1));
-      expect(connection.paths()).toEqual([]);
-    },
-  );
+      await vi.waitFor(() => expect(next.paths(WORKER), label).toEqual(["a.txt"]));
+      await vi.waitFor(() => expect(state.ended, label).toBe(1));
+      expect(connection.paths(), label).toEqual([]);
+    }
+  });
 
   it("keeps the files attributed to a session that starts again under the same id", async () => {
     const { repository, connection, remove, addSession, runListedCommand, attach, state } =
@@ -884,13 +888,12 @@ describe("sending", () => {
     expect(state.ended).toBe(0);
   });
 
-  it.each([
-    ["another connection attached", "attach"],
-    ["the connection was closing", "close"],
-    ["the connection went away", "detach"],
-  ] as const)(
-    "sends a listing's files on the next connection when %s during the listing",
-    async (_, change) => {
+  it("sends a listing's files on the next connection when the connection changes during the listing", async () => {
+    for (const [label, change] of [
+      ["another connection attached", "attach"],
+      ["the connection was closing", "close"],
+      ["the connection went away", "detach"],
+    ] as const) {
       const slowGit = makeSlowGit();
       const { repository, connection, markStart, complete, attach, detach } = await start({
         sessions: [WORKER],
@@ -900,39 +903,43 @@ describe("sending", () => {
       write(repository, "a.txt");
       slowGit.hold();
       complete(WORKER, "c-1");
-      await vi.waitFor(() => expect(slowGit.hasEntered()).toBe(true));
+      await vi.waitFor(() => expect(slowGit.hasEntered(), label).toBe(true));
       const next = makeConnection();
       if (change === "attach") attach(next.connection);
       else if (change === "close") connection.state.failing = true;
       else detach();
       slowGit.release();
       if (change !== "attach") attach(next.connection);
-      await vi.waitFor(() => expect(next.paths(WORKER)).toEqual(["a.txt"]));
-      expect(connection.paths()).toEqual([]);
-    },
-  );
-
-  it.each([
-    ["the controller does not read them", { readsFilesEdited: false }, "controller does not read"],
-    [
-      "the workspace is not observed",
-      { initialState: UNAVAILABLE },
-      "the workspace is the main one",
-    ],
-  ])("sends no frame when %s, and logs why", async (_, options, reason) => {
-    const { repository, connection, runCommand, findLogs, remove, state } = await start(options);
-    runCommand(WORKER, "c-1", () => write(repository, "a.txt"));
-    runCommand(WORKER, "c-2");
-    runCommand(REVIEWER, "r-1");
-    await vi.waitFor(() => expect(findLogs(reason).length).toBeGreaterThan(0));
-    // Nothing runs and nothing is owed, so the last exit ends the watch.
-    remove(WORKER);
-    remove(REVIEWER);
-    await vi.waitFor(() => expect(state.ended).toBe(1));
-    expect(connection.state.writing).toBe(0);
+      await vi.waitFor(() => expect(next.paths(WORKER), label).toEqual(["a.txt"]));
+      expect(connection.paths(), label).toEqual([]);
+    }
   });
 
-  it("drops a listing that waited for a connection when the next controller does not read the files", async () => {
+  it("sends no frame and ends cleanly when the controller does not read edits or the workspace is unobserved", async () => {
+    for (const [label, options, reason] of [
+      [
+        "the controller does not read them",
+        { readsFilesEdited: false },
+        "controller does not read",
+      ],
+      [
+        "the workspace is not observed",
+        { initialState: UNAVAILABLE },
+        "the workspace is the main one",
+      ],
+    ] as const) {
+      const { repository, connection, runCommand, findLogs, remove, state } = await start(options);
+      runCommand(WORKER, "c-1", () => write(repository, "a.txt"));
+      runCommand(WORKER, "c-2");
+      runCommand(REVIEWER, "r-1");
+      await vi.waitFor(() => expect(findLogs(reason).length, label).toBeGreaterThan(0));
+      remove(WORKER);
+      remove(REVIEWER);
+      await vi.waitFor(() => expect(state.ended, label).toBe(1));
+      expect(connection.state.writing, label).toBe(0);
+    }
+
+    // Also drops a queued listing when the next controller does not read edits.
     const { connection, runCommand, remove, attach, state } = await start({
       sessions: [WORKER],
       attached: false,
@@ -940,34 +947,36 @@ describe("sending", () => {
     runCommand(WORKER, "c-1");
     attach(connection.connection, false);
     remove(WORKER);
-    await vi.waitFor(() => expect(state.ended).toBe(1));
+    await vi.waitFor(() => expect(state.ended, "queued listing dropped").toBe(1));
   });
 });
 
 describe("when the watch ends", () => {
-  it("ends at once when the last session exits with nothing owed", async () => {
-    const { remove, state } = await start();
+  it("stays alive for remaining sessions, does not resend delivered exited edits, and ends when the last session exits", async () => {
+    const { repository, connection, runCommand, remove, attach, state } = await start();
+    runCommand(WORKER, "c-1", () => write(repository, "a.txt"));
+    await vi.waitFor(() => expect(connection.paths()).toEqual(["a.txt"]));
     remove(WORKER);
     await waitForQuietWorker();
     expect(state.ended).toBe(0);
+
+    const next = makeConnection();
+    attach(next.connection);
+    runCommand(REVIEWER, "r-1", () => write(repository, "b.txt"));
+    await vi.waitFor(() => expect(next.paths()).toEqual(["b.txt"]));
+    expect(state.ended).toBe(0);
+
     remove(REVIEWER);
     await vi.waitFor(() => expect(state.ended).toBe(1));
   });
 
-  it("keeps the watch for the sessions that are left", async () => {
-    const { repository, connection, runCommand, remove, state } = await start();
-    remove(WORKER);
-    runCommand(REVIEWER, "r-1", () => write(repository, "a.txt"));
-    await vi.waitFor(() => expect(connection.paths(REVIEWER)).toEqual(["a.txt"]));
-    expect(state.ended).toBe(0);
-  });
-
-  it("still sends the files when the last session exits during the listing, and ends after it", async () => {
+  it("finishes an in-flight delivery when the last session exits, and ignores later connections or events", async () => {
     const writeHold = Deferred.makeUnsafe<void>();
-    const { repository, connection, runCommand, remove, state } = await start({
-      sessions: [WORKER],
-      writeHold,
-    });
+    const { repository, connection, runCommand, remove, attach, observe, state, countListings } =
+      await start({
+        sessions: [WORKER],
+        writeHold,
+      });
     runCommand(WORKER, "c-1", () => write(repository, "a.txt"));
     await vi.waitFor(() => expect(connection.state.writing).toBe(1));
     remove(WORKER);
@@ -975,38 +984,16 @@ describe("when the watch ends", () => {
     Effect.runSync(Deferred.succeed(writeHold, undefined));
     await vi.waitFor(() => expect(state.ended).toBe(1));
     expect(connection.paths()).toEqual(["a.txt"]);
-  });
 
-  it("does not send the files of an exited session again once they were delivered", async () => {
-    const { repository, connection, runCommand, remove, attach, state } = await start();
-    runCommand(WORKER, "c-1", () => write(repository, "a.txt"));
-    await vi.waitFor(() => expect(connection.paths()).toEqual(["a.txt"]));
-    remove(WORKER);
-
-    const next = makeConnection();
-    attach(next.connection);
-    runCommand(REVIEWER, "r-1", () => write(repository, "b.txt"));
-    await vi.waitFor(() => expect(next.paths()).toEqual(["b.txt"]));
-    expect(state.ended).toBe(0);
-  });
-
-  it("does nothing when a connection attaches after the watch ended", async () => {
-    const { repository, remove, state, attach, observe, countListings } = await start({
-      sessions: [WORKER],
-      attached: false,
-    });
-    remove(WORKER);
-    await vi.waitFor(() => expect(state.ended).toBe(1));
-    write(repository, "a.txt");
-    // The worker is gone, so a late wake does nothing: no frame is sent and
-    // the end is not reported again.
+    const listingsBefore = countListings();
+    write(repository, "late.txt");
     const next = makeConnection();
     attach(next.connection);
     observe(itemCompleted(WORKER, "c-9"));
     await waitForQuietWorker();
     expect(next.frames).toEqual([]);
     expect(state.ended).toBe(1);
-    expect(countListings()).toBe(0);
+    expect(countListings()).toBe(listingsBefore);
   });
 });
 

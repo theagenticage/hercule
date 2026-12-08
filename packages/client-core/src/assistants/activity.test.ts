@@ -22,56 +22,39 @@ const buildConversationSession = (overrides: Partial<Session>): Session =>
   buildSession({ id: "s1", agentId: "ada", conversationId: "c1", ...overrides });
 
 describe("decideConversationActivity", () => {
-  it("is quiet when the conversation has no session", () => {
+  it("classifies session states into quiet, working, and awaiting-approval (including subagent requests)", () => {
     expect(decideConversationActivity(null)).toEqual({ kind: "quiet" });
-  });
-
-  it("is quiet for an exited session", () => {
     expect(decideConversationActivity(buildConversationSession({ status: "exited" }))).toEqual({
       kind: "quiet",
     });
-  });
-
-  it("is quiet for an exited session that still carries an open request", () => {
-    const session = buildConversationSession({ status: "exited", openRequests: [REQUEST] });
-
-    expect(decideConversationActivity(session)).toEqual({ kind: "quiet" });
-  });
-
-  it("awaits approval for a busy session with an open request", () => {
-    const session = buildConversationSession({ status: "busy", openRequests: [REQUEST] });
-
-    expect(decideConversationActivity(session)).toEqual({
-      kind: "awaiting-approval",
-      sessionId: "s1",
-    });
-  });
-
-  it("awaits approval when only a subagent of the session asked", () => {
-    const session = buildConversationSession({
-      status: "busy",
-      openRequests: [{ ...REQUEST, subagentId: "agent-1" }],
-    });
-
-    expect(decideConversationActivity(session)).toEqual({
-      kind: "awaiting-approval",
-      sessionId: "s1",
-    });
-  });
-
-  it.each<Session["status"]>(["queued", "starting", "busy"])(
-    "is working for a %s session with no open request",
-    (status) => {
-      expect(decideConversationActivity(buildConversationSession({ status }))).toEqual({
-        kind: "working",
-        sessionId: "s1",
-      });
-    },
-  );
-
-  it("is quiet for an idle session", () => {
+    expect(
+      decideConversationActivity(
+        buildConversationSession({ status: "exited", openRequests: [REQUEST] }),
+      ),
+    ).toEqual({ kind: "quiet" });
     expect(decideConversationActivity(buildConversationSession({ status: "idle" }))).toEqual({
       kind: "quiet",
     });
+
+    expect(
+      decideConversationActivity(
+        buildConversationSession({ status: "busy", openRequests: [REQUEST] }),
+      ),
+    ).toEqual({ kind: "awaiting-approval", sessionId: "s1" });
+    expect(
+      decideConversationActivity(
+        buildConversationSession({
+          status: "busy",
+          openRequests: [{ ...REQUEST, subagentId: "agent-1" }],
+        }),
+      ),
+    ).toEqual({ kind: "awaiting-approval", sessionId: "s1" });
+
+    for (const status of ["queued", "starting", "busy"] as const) {
+      expect(decideConversationActivity(buildConversationSession({ status })), status).toEqual({
+        kind: "working",
+        sessionId: "s1",
+      });
+    }
   });
 });

@@ -50,8 +50,14 @@ const isGoneWithin = async (pid: number, within: number): Promise<boolean> => {
 };
 
 describe("a fresh managed primary worktree", () => {
-  it("shares the managed repository and keeps origin pointed at the remote", async () => {
+  it("shares the managed repository, points origin at the remote, and leaves any user checkout untouched", async () => {
     const remote = makeRemote();
+    const mine = cloneUserCheckout(remote);
+    runGitOrThrow(mine, "checkout", "-b", "local-only");
+    writeFileSync(join(mine, "scratch.txt"), "mine\n");
+    const before = snapshotContents(mine);
+    const mineHead = runGitOrThrow(mine, "rev-parse", "HEAD");
+
     const head = runGitOrThrow(remote.work, "rev-parse", "HEAD");
     const storageDir = createStorageDir();
     const resourceId = createId();
@@ -73,7 +79,6 @@ describe("a fresh managed primary worktree", () => {
     expect(runGitOrThrow(directory, "rev-parse", "--abbrev-ref", "HEAD")).toBe(
       `hercule/main-${workspaceId}`,
     );
-    // Fetching and pushing must reach the real remote, not the local cache.
     expect(runGitOrThrow(directory, "remote", "get-url", "origin")).toBe(remote.url);
     expect(report.checkouts?.[0]?.branch).toBe(`hercule/main-${workspaceId}`);
     expect(report.checkouts?.[0]?.defaultBranch).toBe("main");
@@ -88,144 +93,119 @@ describe("a fresh managed primary worktree", () => {
         "--git-common-dir",
       ),
     );
-  });
-
-  /**
-   * Hercule never takes over a folder the user already has. This checks that a
-   * checkout of the same repository that the user already has on this machine
-   * is left unchanged.
-   */
-  it("leaves a checkout of the same repository the user already has untouched", async () => {
-    const remote = makeRemote();
-    const mine = cloneUserCheckout(remote);
-    runGitOrThrow(mine, "checkout", "-b", "local-only");
-    writeFileSync(join(mine, "scratch.txt"), "mine\n");
-    const before = snapshotContents(mine);
-    const head = runGitOrThrow(mine, "rev-parse", "HEAD");
-    const storageDir = createStorageDir();
-    const resourceId = createId();
-    const workspaceId = createId();
-
-    const report = await Effect.runPromise(
-      makeTestWorkspaces({ storageDir }).provision(
-        buildProvisionFrame({
-          workspaceId,
-          kind: "primary",
-          checkouts: [buildCheckout({ resourceId, remote: remote.url })],
-        }),
-      ),
-    );
-
-    expect(report.status).toBe("ready");
-    expect(report.checkouts?.[0]?.branch).toBe(`hercule/main-${workspaceId}`);
-    expect(existsSync(join(storageDir, "primaries", workspaceId))).toBe(true);
     expect(snapshotContents(mine)).toBe(before);
-    expect(runGitOrThrow(mine, "rev-parse", "HEAD")).toBe(head);
+    expect(runGitOrThrow(mine, "rev-parse", "HEAD")).toBe(mineHead);
     expect(runGitOrThrow(mine, "rev-parse", "--abbrev-ref", "HEAD")).toBe("local-only");
   });
 });
 
 describe("an ephemeral workspace", () => {
-  it("is a worktree on a new branch, created from the requested base branch", async () => {
-    const remote = makeRemote();
-    const base = addBranch(remote, "release");
-    const storageDir = createStorageDir();
-    const workspaceId = createId();
+  it("creates single-checkout (with baseBranch), multi-checkout (with subdirectories), and empty workspaces", async () => {
+    // 1. Single checkout from requested base branch.
+    {
+      const remote = makeRemote();
+      const base = addBranch(remote, "release");
+      const storageDir = createStorageDir();
+      const workspaceId = createId();
+      const report = await Effect.runPromise(
+        makeTestWorkspaces({ storageDir }).provision(
+          buildProvisionFrame({
+            workspaceId,
+            kind: "ephemeral",
+            checkouts: [
+              buildCheckout({
+                resourceId: createId(),
+                remote: remote.url,
+                branch: "hercule/run-3f1a2b4c",
+                baseBranch: "release",
+              }),
+            ],
+          }),
+        ),
+      );
+      expect(report.status, "single").toBe("ready");
+      const directory = join(storageDir, "workspaces", workspaceId);
+      expect(runGitOrThrow(directory, "rev-parse", "--abbrev-ref", "HEAD")).toBe(
+        "hercule/run-3f1a2b4c",
+      );
+      expect(runGitOrThrow(directory, "rev-parse", "HEAD")).toBe(base);
+      expect(report.checkouts?.[0]?.branch).toBe("hercule/run-3f1a2b4c");
+    }
 
-    const report = await Effect.runPromise(
-      makeTestWorkspaces({ storageDir }).provision(
-        buildProvisionFrame({
-          workspaceId,
-          kind: "ephemeral",
-          checkouts: [
-            buildCheckout({
-              resourceId: createId(),
-              remote: remote.url,
-              branch: "hercule/run-3f1a2b4c",
-              baseBranch: "release",
-            }),
-          ],
-        }),
-      ),
-    );
+    // 2. Multi-checkout under subdirectories.
+    {
+      const web = makeRemote();
+      const api = makeRemote();
+      const storageDir = createStorageDir();
+      const workspaceId = createId();
+      const report = await Effect.runPromise(
+        makeTestWorkspaces({ storageDir }).provision(
+          buildProvisionFrame({
+            workspaceId,
+            kind: "ephemeral",
+            checkouts: [
+              buildCheckout({
+                resourceId: createId(),
+                remote: web.url,
+                subdirectory: "web",
+                branch: "hercule/run-00000001",
+              }),
+              buildCheckout({
+                resourceId: createId(),
+                remote: api.url,
+                subdirectory: "api",
+                branch: "hercule/run-00000001",
+              }),
+            ],
+          }),
+        ),
+      );
+      expect(report.status, "multi").toBe("ready");
+      const root = join(storageDir, "workspaces", workspaceId);
+      expect(runGitOrThrow(join(root, "web"), "rev-parse", "--abbrev-ref", "HEAD")).toBe(
+        "hercule/run-00000001",
+      );
+      expect(runGitOrThrow(join(root, "api"), "rev-parse", "--abbrev-ref", "HEAD")).toBe(
+        "hercule/run-00000001",
+      );
+      expect(report.checkouts?.map((one) => one.branch)).toEqual([
+        "hercule/run-00000001",
+        "hercule/run-00000001",
+      ]);
+    }
 
-    expect(report.status).toBe("ready");
-    const directory = join(storageDir, "workspaces", workspaceId);
-    expect(runGitOrThrow(directory, "rev-parse", "--abbrev-ref", "HEAD")).toBe(
-      "hercule/run-3f1a2b4c",
-    );
-    expect(runGitOrThrow(directory, "rev-parse", "HEAD")).toBe(base);
-    expect(report.checkouts?.[0]?.branch).toBe("hercule/run-3f1a2b4c");
-  });
-
-  it("puts each repository under its own subdirectory when there are several", async () => {
-    const web = makeRemote();
-    const api = makeRemote();
-    const storageDir = createStorageDir();
-    const workspaceId = createId();
-
-    const report = await Effect.runPromise(
-      makeTestWorkspaces({ storageDir }).provision(
-        buildProvisionFrame({
-          workspaceId,
-          kind: "ephemeral",
-          checkouts: [
-            buildCheckout({
-              resourceId: createId(),
-              remote: web.url,
-              subdirectory: "web",
-              branch: "hercule/run-00000001",
-            }),
-            buildCheckout({
-              resourceId: createId(),
-              remote: api.url,
-              subdirectory: "api",
-              branch: "hercule/run-00000001",
-            }),
-          ],
-        }),
-      ),
-    );
-
-    expect(report.status).toBe("ready");
-    const root = join(storageDir, "workspaces", workspaceId);
-    expect(runGitOrThrow(join(root, "web"), "rev-parse", "--abbrev-ref", "HEAD")).toBe(
-      "hercule/run-00000001",
-    );
-    expect(runGitOrThrow(join(root, "api"), "rev-parse", "--abbrev-ref", "HEAD")).toBe(
-      "hercule/run-00000001",
-    );
-    expect(report.checkouts?.map((one) => one.branch)).toEqual([
-      "hercule/run-00000001",
-      "hercule/run-00000001",
-    ]);
-  });
-
-  it("with no checkouts is an empty directory", async () => {
-    const storageDir = createStorageDir();
-    const workspaceId = createId();
-
-    const report = await Effect.runPromise(
-      makeTestWorkspaces({ storageDir }).provision(
-        buildProvisionFrame({ workspaceId, kind: "ephemeral", checkouts: [] }),
-      ),
-    );
-
-    expect(report.status).toBe("ready");
-    const directory = join(storageDir, "workspaces", workspaceId);
-    expect(readdirSync(directory)).toEqual([]);
-    expect(report.checkouts ?? []).toEqual([]);
+    // 3. Empty workspace with no checkouts.
+    {
+      const storageDir = createStorageDir();
+      const workspaceId = createId();
+      const report = await Effect.runPromise(
+        makeTestWorkspaces({ storageDir }).provision(
+          buildProvisionFrame({ workspaceId, kind: "ephemeral", checkouts: [] }),
+        ),
+      );
+      expect(report.status, "empty").toBe("ready");
+      expect(readdirSync(join(storageDir, "workspaces", workspaceId))).toEqual([]);
+      expect(report.checkouts ?? []).toEqual([]);
+    }
   });
 });
 
 describe("provisioning from a shared cache", () => {
-  it("still provisions after an agent has pushed its branch to the remote", async () => {
+  it("reuses a shared cache after pushed branches and points worktrees at the real remote", async () => {
     const remote = makeRemote();
     const storageDir = createStorageDir();
     const resourceId = createId();
     const workspaces = makeTestWorkspaces({ storageDir });
-    const first = createId();
     await Effect.runPromise(
+      workspaces.provision(
+        buildProvisionFrame({
+          kind: "primary",
+          checkouts: [buildCheckout({ resourceId, remote: remote.url })],
+        }),
+      ),
+    );
+    const first = createId();
+    const firstReport = await Effect.runPromise(
       workspaces.provision(
         buildProvisionFrame({
           workspaceId: first,
@@ -236,8 +216,11 @@ describe("provisioning from a shared cache", () => {
         }),
       ),
     );
-    // What an agent does in its worktree: it commits and pushes the branch.
+    expect(firstReport.status).toBe("ready");
     const directory = join(storageDir, "workspaces", first);
+    expect(runGitOrThrow(directory, "remote", "get-url", "origin")).toBe(remote.url);
+    expect(firstReport.checkouts?.[0]?.defaultBranch).toBe("main");
+
     writeFileSync(join(directory, "work.txt"), "what the agent did\n");
     runGitOrThrow(directory, "add", ".");
     runGitOrThrow(directory, "commit", "-m", "the agent's work");
@@ -253,49 +236,8 @@ describe("provisioning from a shared cache", () => {
         }),
       ),
     );
-
-    // The agent's branch is checked out in a worktree and now also exists on
-    // the remote. A fetch into `refs/heads` would fail on it, and so would
-    // every later workspace.
     expect(second.status).toBe("ready");
     expect(second.checkouts?.[0]?.branch).toBe("hercule/run-bbbbbbbb");
-  });
-
-  it("points a worktree created from the primary's cache at the real remote", async () => {
-    const remote = makeRemote();
-    const storageDir = createStorageDir();
-    const resourceId = createId();
-    const workspaces = makeTestWorkspaces({ storageDir });
-    await Effect.runPromise(
-      workspaces.provision(
-        buildProvisionFrame({
-          kind: "primary",
-          checkouts: [buildCheckout({ resourceId, remote: remote.url })],
-        }),
-      ),
-    );
-    const workspaceId = createId();
-
-    const report = await Effect.runPromise(
-      workspaces.provision(
-        buildProvisionFrame({
-          workspaceId,
-          kind: "ephemeral",
-          checkouts: [
-            buildCheckout({ resourceId, remote: remote.url, branch: "hercule/run-cccccccc" }),
-          ],
-        }),
-      ),
-    );
-
-    expect(report.status).toBe("ready");
-    // Without this the agent's push would go to a bare repository on this
-    // machine that nobody ever reads.
-    expect(
-      runGitOrThrow(join(storageDir, "workspaces", workspaceId), "remote", "get-url", "origin"),
-    ).toBe(remote.url);
-    // And the reported default branch is the repository's own.
-    expect(report.checkouts?.[0]?.defaultBranch).toBe("main");
   });
 
   it("removes the worktrees it created when a later repository fails", async () => {
@@ -560,88 +502,85 @@ describe(".workspaceinclude", () => {
     writeFileSync(join(folder, "config", "local.json"), "{}\n");
   };
 
-  it("copies the files the primary lists into the worktree", async () => {
-    const remote = makeRemote();
-    const storageDir = createStorageDir();
-    const resourceId = createId();
-    const workspaces = makeTestWorkspaces({ storageDir });
-    const primaryId = createId();
-    await Effect.runPromise(
-      workspaces.provision(
-        buildProvisionFrame({
-          workspaceId: primaryId,
-          kind: "primary",
-          checkouts: [buildCheckout({ resourceId, remote: remote.url })],
-        }),
-      ),
-    );
-    // The primary is Hercule's own clone, so the test writes the list and files there.
-    writeWorkspaceInclude(
-      join(storageDir, "primaries", primaryId),
-      "# what the agent needs\n\n.env\nconfig/local.json\n",
-    );
-    const workspaceId = createId();
+  it("copies listed files when a primary exists, and warns without failing when no primary exists", async () => {
+    // 1. Primary exists -> copies listed files, skips comments/blanks.
+    {
+      const remote = makeRemote();
+      const storageDir = createStorageDir();
+      const resourceId = createId();
+      const workspaces = makeTestWorkspaces({ storageDir });
+      const primaryId = createId();
+      await Effect.runPromise(
+        workspaces.provision(
+          buildProvisionFrame({
+            workspaceId: primaryId,
+            kind: "primary",
+            checkouts: [buildCheckout({ resourceId, remote: remote.url })],
+          }),
+        ),
+      );
+      writeWorkspaceInclude(
+        join(storageDir, "primaries", primaryId),
+        "# what the agent needs\n\n.env\nconfig/local.json\n",
+      );
+      const workspaceId = createId();
+      const report = await Effect.runPromise(
+        workspaces.provision(
+          buildProvisionFrame({
+            workspaceId,
+            kind: "ephemeral",
+            checkouts: [
+              buildCheckout({
+                resourceId,
+                remote: remote.url,
+                branch: "hercule/run-7a7a7a7a",
+                workspaceInclude: true,
+              }),
+            ],
+          }),
+        ),
+      );
+      expect(report.status).toBe("ready");
+      const directory = join(storageDir, "workspaces", workspaceId);
+      expect(readFileSync(join(directory, ".env"), "utf8")).toBe("SECRET=local\n");
+      expect(readFileSync(join(directory, "config", "local.json"), "utf8")).toBe("{}\n");
+      expect(existsSync(join(directory, "# what the agent needs"))).toBe(false);
+      expect(report.warnings ?? []).toEqual([]);
+    }
 
-    const report = await Effect.runPromise(
-      workspaces.provision(
-        buildProvisionFrame({
-          workspaceId,
-          kind: "ephemeral",
-          checkouts: [
-            buildCheckout({
-              resourceId,
-              remote: remote.url,
-              branch: "hercule/run-7a7a7a7a",
-              workspaceInclude: true,
-            }),
-          ],
-        }),
-      ),
-    );
-
-    expect(report.status).toBe("ready");
-    const directory = join(storageDir, "workspaces", workspaceId);
-    expect(readFileSync(join(directory, ".env"), "utf8")).toBe("SECRET=local\n");
-    expect(readFileSync(join(directory, "config", "local.json"), "utf8")).toBe("{}\n");
-    // Comment lines and blank lines are skipped, not treated as paths or errors.
-    expect(existsSync(join(directory, "# what the agent needs"))).toBe(false);
-    expect(report.warnings ?? []).toEqual([]);
-  });
-
-  it("warns instead of failing when this runner has no primary for the repository", async () => {
-    const remote = makeRemote();
-    const storageDir = createStorageDir();
-    const workspaceId = createId();
-
-    const report = await Effect.runPromise(
-      makeTestWorkspaces({ storageDir }).provision(
-        buildProvisionFrame({
-          workspaceId,
-          kind: "ephemeral",
-          checkouts: [
-            buildCheckout({
-              resourceId: createId(),
-              remote: remote.url,
-              branch: "hercule/run-8b8b8b8b",
-              workspaceInclude: true,
-            }),
-          ],
-        }),
-      ),
-    );
-
-    // The workspace is usable; the user is told what it does not have.
-    expect(report.status).toBe("ready");
-    expect(report.warnings?.length).toBe(1);
-    expect(report.warnings?.[0] ?? "").toContain("no main workspace");
-    expect(report.warnings?.[0] ?? "").toContain(".workspaceinclude skipped");
-    expect(
-      runGitOrThrow(
-        join(storageDir, "workspaces", workspaceId),
-        "rev-parse",
-        "--abbrev-ref",
-        "HEAD",
-      ),
-    ).toBe("hercule/run-8b8b8b8b");
+    // 2. No primary -> warns and succeeds.
+    {
+      const remote = makeRemote();
+      const storageDir = createStorageDir();
+      const workspaceId = createId();
+      const report = await Effect.runPromise(
+        makeTestWorkspaces({ storageDir }).provision(
+          buildProvisionFrame({
+            workspaceId,
+            kind: "ephemeral",
+            checkouts: [
+              buildCheckout({
+                resourceId: createId(),
+                remote: remote.url,
+                branch: "hercule/run-8b8b8b8b",
+                workspaceInclude: true,
+              }),
+            ],
+          }),
+        ),
+      );
+      expect(report.status).toBe("ready");
+      expect(report.warnings?.length).toBe(1);
+      expect(report.warnings?.[0] ?? "").toContain("no main workspace");
+      expect(report.warnings?.[0] ?? "").toContain(".workspaceinclude skipped");
+      expect(
+        runGitOrThrow(
+          join(storageDir, "workspaces", workspaceId),
+          "rev-parse",
+          "--abbrev-ref",
+          "HEAD",
+        ),
+      ).toBe("hercule/run-8b8b8b8b");
+    }
   });
 });

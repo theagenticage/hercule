@@ -11,13 +11,7 @@ const CARDS = [
 ];
 
 describe("findCards", () => {
-  it.each([
-    ["the title", "refund button", ["a"]],
-    ["the card line of a summary", "depots worried", ["e"]],
-    ["where a summary says it stands, ignoring case", "STUCK ON THE CARRIER", ["e"]],
-    ["what a summary says is left", "carrier contract", ["f"]],
-    ["a stale summary", "stale words", ["g"]],
-  ])("finds a card by %s", (_, text, ids) => {
+  it("matches cards by title and summary fields case-insensitively including stale summaries", () => {
     const cards = [
       buildCard("a", { title: "Add a refund button" }),
       buildCard("e", {
@@ -35,35 +29,30 @@ describe("findCards", () => {
         summary: buildSummary("Some stale words.", { stale: true }),
       }),
     ];
-    expect(listIds(findCards(cards, text).matches)).toEqual(ids);
+    for (const [label, text, ids] of [
+      ["the title", "refund button", ["a"]],
+      ["the card line of a summary", "depots worried", ["e"]],
+      ["where a summary says it stands, ignoring case", "STUCK ON THE CARRIER", ["e"]],
+      ["what a summary says is left", "carrier contract", ["f"]],
+      ["a stale summary", "stale words", ["g"]],
+    ] as const) {
+      expect(listIds(findCards(cards, text).matches), label).toEqual(ids);
+    }
   });
 
-  it("narrows by title ignoring case, in the order given", () => {
+  it("orders matches, puts Landed last in topMatches, caps at 8, and handles blank or unmatched queries", () => {
     expect(listIds(findCards(CARDS, "refund").matches)).toEqual(["a", "b", "d"]);
-  });
-
-  it("ignores spaces at either end of the text", () => {
     expect(listIds(findCards(CARDS, "  basket ").matches)).toEqual(["c"]);
-  });
-
-  it("lists the top matches with Landed last", () => {
     expect(listIds(findCards(CARDS, "refund").topMatches)).toEqual(["a", "d", "b"]);
-  });
 
-  it("lists at most eight top matches but narrows to all", () => {
     const many = Array.from({ length: 12 }, (_, index) =>
       buildCard(`m${String(index)}`, { title: `Refund ${String(index)}` }),
     );
     const found = findCards(many, "refund");
     expect(found.matches).toHaveLength(12);
     expect(found.topMatches).toHaveLength(8);
-  });
 
-  it("finds nothing for a text no title holds", () => {
     expect(findCards(CARDS, "zzz")).toEqual({ matches: [], topMatches: [] });
-  });
-
-  it("leaves all cards and lists no matches for an empty text", () => {
     expect(findCards(CARDS, "  ")).toEqual({ matches: CARDS, topMatches: [] });
   });
 });

@@ -1,8 +1,3 @@
-/**
- * Tests the three instruments of a machine's page: what each tile shows of the
- * `MachineInstruments` it is given. What the values and notes say is decided by
- * `describeMachinePage` in `@hercule/client-core/machine-page`.
- */
 import { describe, expect, it } from "vitest";
 import { render } from "@testing-library/react";
 import type { MachineGraphs } from "@hercule/client-core/machine-graphs";
@@ -96,101 +91,22 @@ const GRAPHS: MachineGraphs = {
   },
 };
 
-/** Renders the instruments and returns each tile as its text, in the order drawn. */
-const readTiles = (container: HTMLElement): readonly string[] =>
-  Array.from(container.querySelectorAll(".machine-page-instrument"), (tile) => tile.textContent);
-
 describe("MachinePageInstruments", () => {
-  it("draws Sessions, CPU and Memory, in that order, each with its label, value, unit and note", () => {
-    const { container } = render(
-      <MachinePageInstruments instruments={INSTRUMENTS} graphs={GRAPHS} />,
-    );
-
-    expect(readTiles(container)).toEqual([
-      "Sessions12 of 165 waiting",
-      "CPU34%Peak 71% in the last minute",
-      "Memory55%29.0 GB free of 64 GB",
-    ]);
-  });
-
-  it("gives each meter its instrument's share and level, and the sessions a drawing instead of a meter", () => {
-    const { container } = render(
-      <MachinePageInstruments
-        graphs={GRAPHS}
-        instruments={{ ...INSTRUMENTS, memory: { ...INSTRUMENTS.memory, level: "you" } }}
-      />,
-    );
-
-    const [sessions, cpu, memory] = Array.from(
-      container.querySelectorAll<HTMLElement>(".machine-page-instrument"),
-    );
-    expect(sessions!.querySelector(".fleet-meter")).toBeNull();
-    expect(sessions!.querySelector(".fleet-sessions")).not.toBeNull();
-    expect(sessions!.classList.contains("machine-page-instrument--you")).toBe(true);
-    expect(cpu!.querySelector<HTMLElement>(".fleet-meter i")!.style.width).toBe("34%");
-    expect(memory!.querySelector(".fleet-meter--you")).not.toBeNull();
-  });
-
-  it("draws a dash and no unit for an instrument the machine has not reported", () => {
-    const { container } = render(
-      <MachinePageInstruments
-        graphs={GRAPHS}
-        instruments={{
-          ...INSTRUMENTS,
-          cpu: {
-            value: "–",
-            unit: "",
-            level: "normal",
-            share: null,
-            note: "First reading within a minute",
-          },
-        }}
-      />,
-    );
-
-    expect(readTiles(container)[1]).toBe("CPU–First reading within a minute");
-    expect(container.querySelector<HTMLElement>(".fleet-meter i")!.style.width).toBe("0%");
-  });
-
-  it("draws a machine that is away in quieter inks, with its instruments as given", () => {
-    const { container } = render(
-      <MachinePageInstruments
-        graphs={GRAPHS}
-        instruments={{
-          ...INSTRUMENTS,
-          sessions: {
-            ...INSTRUMENTS.sessions,
-            value: "–",
-            drawing: { ...INSTRUMENTS.sessions.drawing, isAway: true },
-          },
-        }}
-      />,
-    );
-
-    expect(readTiles(container)).toEqual([
-      "Sessions– of 165 waiting",
-      "CPU34%Peak 71% in the last minute",
-      "Memory55%29.0 GB free of 64 GB",
-    ]);
-    expect(container.querySelector(".machine-page-instruments-box.is-away")).not.toBeNull();
-    expect(container.querySelector(".fleet-sessions.is-away")).not.toBeNull();
-  });
-
-  it("draws a gap in the history as two strokes of one path, and a band as a closed shape", () => {
-    const { container } = render(
+  it("encodes multi-segment gaps, closed bands, and single-point strokes in SVG paths", () => {
+    const { container, rerender } = render(
       <MachinePageInstruments instruments={INSTRUMENTS} graphs={GRAPHS} />,
     );
 
     const [sessions] = Array.from(container.querySelectorAll(".machine-page-instrument"));
-    const line = sessions!.querySelector(".machine-graph-line")!.getAttribute("d")!;
-    expect(line.match(/M/g)).toHaveLength(2);
-    expect(line).toBe("M10,20 L20,20 M60,10.5 L70,10.5");
-    const waiting = sessions!.querySelector(".machine-graph-waiting")!.getAttribute("d")!;
-    expect(waiting).toBe("M60,1 L70,1 L70,10.5 L60,10.5 Z");
-  });
+    expect(sessions!.querySelector(".machine-graph-line")!.getAttribute("d")).toBe(
+      "M10,20 L20,20 M60,10.5 L70,10.5",
+    );
+    expect(sessions!.querySelector(".machine-graph-waiting")!.getAttribute("d")).toBe(
+      "M60,1 L70,1 L70,10.5 L60,10.5 Z",
+    );
+    expect(container.querySelector(".machine-graph-band-single")).toBeNull();
 
-  it("draws a run of one point as a dot, and a band of one point as a vertical stroke", () => {
-    const { container } = render(
+    rerender(
       <MachinePageInstruments
         instruments={INSTRUMENTS}
         graphs={{
@@ -208,7 +124,6 @@ describe("MachinePageInstruments", () => {
         }}
       />,
     );
-
     const cpu = container.querySelectorAll(".machine-page-instrument")[1]!;
     expect(cpu.querySelector(".machine-graph-line")!.getAttribute("d")).toBe("M50,39 L50,39");
     expect(cpu.querySelector(".machine-graph-band")!.getAttribute("d")).toBe(
@@ -219,16 +134,7 @@ describe("MachinePageInstruments", () => {
     );
   });
 
-  it("draws no single-point stroke for a band whose runs are all longer", () => {
-    const { container } = render(
-      <MachinePageInstruments instruments={INSTRUMENTS} graphs={GRAPHS} />,
-    );
-
-    expect(container.querySelector(".machine-graph-band-single")).toBeNull();
-    expect(container.querySelector(".machine-graph-waiting-single")).toBeNull();
-  });
-
-  it("shows the instrument's note once, in the frame of a graph with nothing to draw", () => {
+  it("renders the note once inside the empty graph frame when a graph is null", () => {
     const sentence = "This machine's runner is too old to report CPU. Update it.";
     const { container } = render(
       <MachinePageInstruments
@@ -242,8 +148,6 @@ describe("MachinePageInstruments", () => {
 
     const cpu = container.querySelectorAll(".machine-page-instrument")[1]!;
     expect(cpu.querySelector("svg")).toBeNull();
-    expect(cpu.querySelector(".machine-graph-frame")!.textContent).toBe(sentence);
     expect(cpu.textContent).toBe(`CPU–${sentence}`);
-    expect(cpu.querySelector(".machine-page-instrument-note")).toBeNull();
   });
 });

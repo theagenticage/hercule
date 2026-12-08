@@ -21,120 +21,94 @@ const rowOf = (initiativeId: string) =>
 const renderView = (listed: readonly string[] | undefined) =>
   renderHook(({ ids }) => useWorkView(KEY, ids), { initialProps: { ids: listed } });
 
-describe("the block of rows On top", () => {
-  it("is open while a Find text is on, whatever the user saved, and folds again after", () => {
+describe("useWorkView", () => {
+  it("opens the Initiative block during Find and keeps filter-time block folds temporary without saving", () => {
     writeSavedWorkView(KEY, { ...EMPTY_WORK_VIEW, isInitiativeBlockFolded: true });
-    const { result } = renderView(["a", "b"]);
+    const { result, unmount } = renderView(["a", "b"]);
     expect(isBlockFolded(result.current.folds)).toBe(true);
 
     act(() => {
       result.current.setFindText("refund");
     });
     expect(isBlockFolded(result.current.folds)).toBe(false);
-
     act(() => {
       result.current.setFindText("");
     });
     expect(isBlockFolded(result.current.folds)).toBe(true);
     expect(readSavedWorkView(KEY).isInitiativeBlockFolded).toBe(true);
-  });
+    unmount();
 
-  it("holds a fold made while filtering only as long as the filter, and saves nothing for it", () => {
-    const { result } = renderView(["a", "b"]);
+    localStorage.clear();
+    const filtered = renderView(["a", "b"]);
     act(() => {
-      result.current.setFilter({ state: ["failed"] });
+      filtered.result.current.setFilter({ state: ["failed"] });
     });
-
     act(() => {
-      result.current.toggleInitiativeBlock();
+      filtered.result.current.toggleInitiativeBlock();
     });
-    expect(isBlockFolded(result.current.folds)).toBe(true);
+    expect(isBlockFolded(filtered.result.current.folds)).toBe(true);
     expect(readSavedWorkView(KEY).isInitiativeBlockFolded).toBe(false);
-
     act(() => {
-      result.current.setFilter({});
+      filtered.result.current.setFilter({});
     });
-    expect(isBlockFolded(result.current.folds)).toBe(false);
-  });
-});
-
-describe("the opened rows", () => {
-  it("leaves out an Initiative that is no longer listed", () => {
-    writeSavedWorkView(KEY, { ...EMPTY_WORK_VIEW, openedInitiativeIds: ["a", "gone"] });
-    const { result } = renderView(["a"]);
-
-    expect([...result.current.folds.saved.openedInitiativeIds]).toEqual(["a"]);
+    expect(isBlockFolded(filtered.result.current.folds)).toBe(false);
   });
 
-  it("keeps every opened row until the list is read", () => {
+  it("prunes unlisted opened Initiative rows once listed, preserves before load, drops stale ids on save, and ignores stale rows in foldEverything", () => {
     writeSavedWorkView(KEY, { ...EMPTY_WORK_VIEW, openedInitiativeIds: ["a", "gone"] });
-    const { result } = renderView(undefined);
+    const loading = renderView(undefined);
+    expect([...loading.result.current.folds.saved.openedInitiativeIds]).toEqual(["a", "gone"]);
+    loading.unmount();
 
-    expect([...result.current.folds.saved.openedInitiativeIds]).toEqual(["a", "gone"]);
-  });
-
-  it("drops an unlisted Initiative from what it saves", () => {
-    writeSavedWorkView(KEY, { ...EMPTY_WORK_VIEW, openedInitiativeIds: ["a", "gone"] });
-    const { result } = renderView(["a", "b"]);
-
+    const listed = renderView(["a", "b"]);
+    expect([...listed.result.current.folds.saved.openedInitiativeIds]).toEqual(["a"]);
     act(() => {
-      result.current.toggleFold(rowOf("b"));
+      listed.result.current.toggleFold(rowOf("b"));
     });
-
     expect(readSavedWorkView(KEY).openedInitiativeIds).toEqual(["a", "b"]);
-  });
+    listed.unmount();
 
-  it("folds everything in one press when the only opened row left is a stale one", () => {
     writeSavedWorkView(KEY, {
       ...EMPTY_WORK_VIEW,
       foldedLaneIds: ["storefront"],
       openedInitiativeIds: ["gone"],
     });
-    const { result } = renderView(["a"]);
-
-    // Every lane is folded and no listed row is open, so this opens the lanes.
+    const stale = renderView(["a"]);
     act(() => {
-      result.current.foldEverything([STOREFRONT, rowOf("a")]);
+      stale.result.current.foldEverything([STOREFRONT, rowOf("a")]);
     });
-
     expect(readSavedWorkView(KEY).foldedLaneIds).toEqual([]);
   });
-});
 
-describe("toggleFold", () => {
-  it("saves the fold of a lane and the opening of a row", () => {
-    const { result } = renderView(["a"]);
-
+  it("toggleFold persists lane folds and row opens normally, but keeps folds temporary while filtering", () => {
+    const { result, unmount } = renderView(["a"]);
     act(() => {
       result.current.toggleFold(STOREFRONT);
     });
     act(() => {
       result.current.toggleFold(rowOf("a"));
     });
-
     expect(isFolded(result.current.folds, STOREFRONT)).toBe(true);
     expect(isFolded(result.current.folds, rowOf("a"))).toBe(false);
     expect(readSavedWorkView(KEY)).toMatchObject({
       foldedLaneIds: ["storefront"],
       openedInitiativeIds: ["a"],
     });
-  });
+    unmount();
 
-  it("holds a fold made while filtering only as long as the filter, and saves nothing for it", () => {
-    const { result } = renderView(["a"]);
+    localStorage.clear();
+    const filtered = renderView(["a"]);
     act(() => {
-      result.current.setFilter({ state: ["failed"] });
+      filtered.result.current.setFilter({ state: ["failed"] });
     });
-
     act(() => {
-      result.current.toggleFold(STOREFRONT);
+      filtered.result.current.toggleFold(STOREFRONT);
     });
-    expect(isFolded(result.current.folds, STOREFRONT)).toBe(true);
+    expect(isFolded(filtered.result.current.folds, STOREFRONT)).toBe(true);
     expect(readSavedWorkView(KEY).foldedLaneIds).toEqual([]);
-
     act(() => {
-      result.current.setFilter({});
+      filtered.result.current.setFilter({});
     });
-    expect(isFolded(result.current.folds, STOREFRONT)).toBe(false);
+    expect(isFolded(filtered.result.current.folds, STOREFRONT)).toBe(false);
   });
 });

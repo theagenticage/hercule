@@ -754,13 +754,13 @@ describe("the Replace dialog", () => {
   });
 
   describe("a refusal", () => {
-    it.each([
-      ["not_found", "gone."],
-      ["invalid_state", "It is reached with a Connection."],
-      ["validation", "Not a URL server."],
-    ] as const)(
-      "shows a %s from the controller, reads the list again, marks the chosen page stale and unlocks the dialog",
-      async (code, message) => {
+    it("shows not_found, invalid_state, or validation from the controller, marks the chosen page stale and unlocks the dialog", async () => {
+      const cases = [
+        ["not_found", "gone."],
+        ["invalid_state", "It is reached with a Connection."],
+        ["validation", "Not a URL server."],
+      ] as const;
+      for (const [code, message] of cases) {
         const { world, queryClient, switches, settle, view } = await openDialog([docsByUrl("s-a")]);
         queryClient.setQueryData(PAGE_KEY("s-a"), docsByUrl("s-a"));
         world.updateFails = new ApiError(code, message);
@@ -768,16 +768,16 @@ describe("the Replace dialog", () => {
         switches.confirmReplace(WORK);
         await settle(WORK);
 
-        expect(view()).toMatchObject({
+        expect(view(), code).toMatchObject({
           locked: false,
           selectedId: "s-a",
           canReplace: true,
           notice: { kind: "refused", message: `Nothing was replaced. ${message}`, winner: null },
         });
-        expect(switches.readState(URL_TARGET("s-a")).blocked).toBe(false);
-        expect(queryClient.getQueryState(PAGE_KEY("s-a"))?.isInvalidated).toBe(true);
-      },
-    );
+        expect(switches.readState(URL_TARGET("s-a")).blocked, code).toBe(false);
+        expect(queryClient.getQueryState(PAGE_KEY("s-a"))?.isInvalidated, code).toBe(true);
+      }
+    });
 
     it("links to the winner of a lost race for the external account, and keeps the link once its record is in the list", async () => {
       const { world, queryClient, switches, settle, view } = await openDialog([docsByUrl("s-a")]);

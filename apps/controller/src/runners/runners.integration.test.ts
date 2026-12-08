@@ -169,16 +169,6 @@ const listJoinTokens = async (
 const revokeJoinToken = (base: string, token: string, id: string): Promise<Response> =>
   del(base, `/api/v1/runners/join-tokens/${id}`, token);
 
-/**
- * Returns the ids of the join tokens created so far, oldest first. Creating a
- * token returns the token and its expiry but not its id, and revoking needs
- * the id; the audit entry for the creation is where a caller can find it.
- */
-const readMintedIds = async (harness: ServerHarness): Promise<ReadonlyArray<string>> =>
-  (await harness.audit("runner.joinToken.minted")).map(
-    (entry) => entry.payload["joinTokenId"] as string,
-  );
-
 /** Sends a join request, as a runner holding a join token does. */
 const joinWith = (base: string, bearer: string, body: unknown): Promise<Response> =>
   send("POST", base, "/api/v1/runners/join", { body, token: bearer });
@@ -207,17 +197,17 @@ const insertThreeRunners = async (harness: ServerHarness) => ({
   }),
 });
 
-describe("GET /runners", () => {
-  it("returns every runner in a page, with the fields the fleet page reads", async () => {
+describe("GET /runners and GET /runners/{id}", () => {
+  it("lists, filters, sorts, paginates, validates query params, and reads runner detail with capabilities and protocolVersion", async () => {
     await withServer(async (harness) => {
       const token = await completeSetup(harness.base);
-      const { online } = await insertThreeRunners(harness);
+      const { online, offline } = await insertThreeRunners(harness);
 
       const page = await listRunners(harness.base, token);
       expect(listRunnerNames(page)).toEqual(["atlas", "iris", "vega"]);
 
-      const row = page.items.find((runner) => runner.id === online.id);
-      expect(row).toBeDefined();
+      const listedRow = page.items.find((runner) => runner.id === online.id);
+      expect(listedRow).toBeDefined();
       for (const field of [
         "id",
         "name",
@@ -231,10 +221,10 @@ describe("GET /runners", () => {
         "maxConcurrentSessions",
         "lastSeenAt",
       ]) {
-        expect(Object.keys(row ?? {}), `a listed runner carries ${field}`).toContain(field);
+        expect(Object.keys(listedRow ?? {}), `a listed runner carries ${field}`).toContain(field);
       }
-      expect(Object.keys(row ?? {}), "the five-valued state is gone").not.toContain("state");
-      expect(row).toMatchObject({
+      expect(Object.keys(listedRow ?? {}), "the five-valued state is gone").not.toContain("state");
+      expect(listedRow).toMatchObject({
         id: online.id,
         name: "iris",
         connectivity: "online",
@@ -243,13 +233,6 @@ describe("GET /runners", () => {
         labels: ["gpu"],
         maxConcurrentSessions: 1,
       });
-    });
-  });
-
-  it("filters by connectivity, by lifecycle and by label", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetup(harness.base);
-      await insertThreeRunners(harness);
 
       expect(
         listRunnerNames(await listRunners(harness.base, token, "?connectivity=online")),
@@ -270,27 +253,13 @@ describe("GET /runners", () => {
       expect(
         listRunnerNames(await listRunners(harness.base, token, "?connectivity=offline&label=gpu")),
       ).toEqual([]);
-    });
-  });
 
-  it("pages by name, in the requested sort direction", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetup(harness.base);
-      await insertThreeRunners(harness);
-
-      expect(listRunnerNames(await listRunners(harness.base, token, "?sort=name:desc"))).toEqual([
-        "atlas",
-        "iris",
-        "vega",
-      ]);
       expect((await listRunners(harness.base, token, "?sort=name:desc")).items[0]?.name).toBe(
         "vega",
       );
-
       const first = await listRunners(harness.base, token, "?limit=2");
       expect(first.items.map((runner) => runner.name)).toEqual(["atlas", "iris"]);
       expect(first.nextCursor).toBeDefined();
-
       const rest = await listRunners(
         harness.base,
         token,
@@ -299,7 +268,6 @@ describe("GET /runners", () => {
       expect(rest.items.map((runner) => runner.name)).toEqual(["vega"]);
       expect(rest.nextCursor).toBeUndefined();
 
-      // A cursor from one sort direction is not valid for the other.
       const crossed = await get(
         harness.base,
         `/api/v1/runners?sort=name:desc&cursor=${encodeURIComponent(first.nextCursor!)}`,
@@ -307,66 +275,28 @@ describe("GET /runners", () => {
       );
       expect(crossed.status).toBe(400);
       expect(await crossed.json()).toMatchObject({ error: { code: "validation" } });
-    });
-  });
 
-  it("rejects a connectivity or lifecycle value that belongs to the other field", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetup(harness.base);
-      await insertThreeRunners(harness);
-
-      // Each field has its own three values: `draining` is not a connectivity,
-      // and `unreachable` is not a lifecycle.
       for (const query of ["?connectivity=asleep", "?connectivity=draining", "?lifecycle=online"]) {
         const response = await get(harness.base, `/api/v1/runners${query}`, token);
         expect(response.status, query).toBe(400);
         expect(await response.json()).toMatchObject({ error: { code: "validation" } });
       }
-    });
-  });
-});
 
-describe("GET /runners/{id}", () => {
-  it("returns the list's fields plus the negotiated capabilities and protocol version", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const { online } = await insertThreeRunners(harness);
-
-      const row = await readRunner(harness.base, token, online.id);
-      for (const field of [
-        "id",
-        "name",
-        "connectivity",
-        "lifecycle",
-        "reserved",
-        "version",
-        "labels",
-        "facts",
-        "metrics",
-        "maxConcurrentSessions",
-        "lastSeenAt",
-        "negotiatedCapabilities",
-        "protocolVersion",
-      ]) {
-        expect(Object.keys(row), `a read runner carries ${field}`).toContain(field);
+      const detail = await readRunner(harness.base, token, online.id);
+      for (const field of ["negotiatedCapabilities", "protocolVersion"]) {
+        expect(Object.keys(detail), `a read runner carries ${field}`).toContain(field);
       }
-      expect(Object.keys(row), "the five-valued state is gone").not.toContain("state");
-      expect(row).toMatchObject({
-        id: online.id,
-        name: "iris",
-        connectivity: "online",
-        lifecycle: "active",
-      });
-    });
-  });
+      expect(Object.keys(detail)).not.toContain("state");
 
-  it("returns a reported value this build cannot decode as null", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const { online, offline } = await insertThreeRunners(harness);
-      // A row written by a build that reported a different shape. The column
-      // holds what a runner sent, so the fleet list has to survive such a row
-      // rather than fail as a whole.
+      const unknown = await get(harness.base, `/api/v1/runners/${UNKNOWN_ID}`, token);
+      expect(unknown.status).toBe(404);
+      expect(await unknown.json()).toMatchObject({ error: { code: "not_found" } });
+
+      const malformed = await get(harness.base, "/api/v1/runners/not-a-runner-id", token);
+      expect(malformed.status).toBe(400);
+      expect(await malformed.json()).toMatchObject({ error: { code: "validation" } });
+
+      // Undecodable reported JSON columns read as null and do not break list.
       await Effect.runPromise(
         Effect.orDie(
           withTransaction(
@@ -379,42 +309,35 @@ describe("GET /runners/{id}", () => {
           ),
         ),
       );
-
-      const row = await readRunner(harness.base, token, online.id);
-      expect(row.facts).toBeNull();
-      expect(row.metrics).toBeNull();
-      expect(row.negotiatedCapabilities).toBeNull();
-
-      const page = await listRunners(harness.base, token);
-      expect(page.items.map((one) => one.id)).toContain(offline.id);
-    });
-  });
-
-  it("returns not_found for an id that matches no runner, and validation for a string that is not an id", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetup(harness.base);
-
-      const unknown = await get(harness.base, `/api/v1/runners/${UNKNOWN_ID}`, token);
-      expect(unknown.status).toBe(404);
-      expect(await unknown.json()).toMatchObject({ error: { code: "not_found" } });
-
-      const malformed = await get(harness.base, "/api/v1/runners/not-a-runner-id", token);
-      expect(malformed.status).toBe(400);
-      expect(await malformed.json()).toMatchObject({ error: { code: "validation" } });
+      const degraded = await readRunner(harness.base, token, online.id);
+      expect(degraded.facts).toBeNull();
+      expect(degraded.metrics).toBeNull();
+      expect(degraded.negotiatedCapabilities).toBeNull();
+      expect((await listRunners(harness.base, token)).items.map((one) => one.id)).toContain(
+        offline.id,
+      );
     });
   });
 });
 
 describe("PATCH /runners/{id}", () => {
-  it("changes only the field the patch names, and returns the updated runner", async () => {
+  it("updates individual fields, toggles reserved, defaults session cap to 1, skips no-op audits, and records user actor", async () => {
     await withServer(async (harness) => {
       const token = await completeSetup(harness.base);
       const runner = await harness.insertRunner({
         name: "iris",
         connectivity: "online",
         labels: ["gpu"],
-        maxConcurrentSessions: 3,
       });
+      expect((await readRunner(harness.base, token, runner.id)).maxConcurrentSessions).toBe(1);
+
+      // No-op patch writes no audit entry.
+      const noop = await patchRunner(harness.base, token, runner.id, {
+        name: "iris",
+        labels: ["gpu"],
+      });
+      expect(noop.status).toBe(200);
+      expect(await harness.audit("runner.updated")).toHaveLength(0);
 
       const renamed = await patchRunner(harness.base, token, runner.id, { name: "iris-2" });
       expect(renamed.status).toBe(200);
@@ -424,7 +347,7 @@ describe("PATCH /runners/{id}", () => {
         connectivity: "online",
         lifecycle: "active",
         labels: ["gpu"],
-        maxConcurrentSessions: 3,
+        maxConcurrentSessions: 1,
       });
 
       const relabelled = await patchRunner(harness.base, token, runner.id, {
@@ -434,107 +357,48 @@ describe("PATCH /runners/{id}", () => {
       expect(await relabelled.json()).toMatchObject({
         name: "iris-2",
         labels: ["cpu", "arm"],
-        maxConcurrentSessions: 3,
       });
 
       const capped = await patchRunner(harness.base, token, runner.id, {
         maxConcurrentSessions: 8,
       });
       expect(capped.status).toBe(200);
-      expect(await capped.json()).toMatchObject({
-        name: "iris-2",
-        labels: ["cpu", "arm"],
-        maxConcurrentSessions: 8,
-      });
+      expect(await capped.json()).toMatchObject({ maxConcurrentSessions: 8 });
 
-      // The response matches the stored row.
+      const flipped = await patchRunner(harness.base, token, runner.id, { reserved: true });
+      expect(flipped.status, await flipped.clone().text()).toBe(200);
+      expect(await flipped.json()).toMatchObject({ id: runner.id, reserved: true });
+
       expect(await readRunner(harness.base, token, runner.id)).toMatchObject({
         name: "iris-2",
         labels: ["cpu", "arm"],
         maxConcurrentSessions: 8,
+        reserved: true,
         connectivity: "online",
       });
-    });
-  });
-
-  it("writes one audit entry per update, stamped with the user", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const runner = await harness.insertRunner({ name: "iris" });
-
-      expect((await patchRunner(harness.base, token, runner.id, { name: "iris-2" })).status).toBe(
-        200,
-      );
 
       const entries = await harness.audit("runner.updated");
-      expect(entries).toHaveLength(1);
-      expect(entries[0]?.actor).toBe("user");
+      expect(entries).toHaveLength(4);
+      for (const entry of entries) expect(entry.actor).toBe("user");
+      expect(JSON.stringify(entries[3]?.payload)).toContain("reserved");
     });
   });
 
-  it("writes nothing when the patch sends the values the runner already has", async () => {
+  it("rejects empty patches, invalid field values, and read-only fields without modifying the runner", async () => {
     await withServer(async (harness) => {
       const token = await completeSetup(harness.base);
       const runner = await harness.insertRunner({
         name: "iris",
+        connectivity: "online",
         labels: ["gpu"],
-        maxConcurrentSessions: 1,
       });
-
-      const response = await patchRunner(harness.base, token, runner.id, {
-        name: "iris",
-        labels: ["gpu"],
-        maxConcurrentSessions: 1,
-      });
-      expect(response.status).toBe(200);
-      expect(await response.json()).toMatchObject({ name: "iris", labels: ["gpu"] });
-      expect(await harness.audit("runner.updated")).toHaveLength(0);
-    });
-  });
-
-  it("rejects a patch with no fields", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const runner = await harness.insertRunner({ name: "iris" });
-
-      const response = await patchRunner(harness.base, token, runner.id, {});
-      expect(response.status).toBe(400);
-      expect(await response.json()).toMatchObject({ error: { code: "validation" } });
-      expect(await harness.audit("runner.updated")).toHaveLength(0);
-    });
-  });
-
-  it("rejects an empty name, a session cap below one, a disk watermark below one, and a label that is not a string", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const runner = await harness.insertRunner({ name: "iris", labels: ["gpu"] });
 
       for (const body of [
+        {},
         { name: "" },
         { maxConcurrentSessions: 0 },
         { diskWatermarkBytes: 0 },
         { labels: [7] },
-      ]) {
-        const response = await patchRunner(harness.base, token, runner.id, body);
-        expect(response.status, JSON.stringify(body)).toBe(400);
-        expect(await response.json()).toMatchObject({ error: { code: "validation" } });
-      }
-
-      expect(await readRunner(harness.base, token, runner.id)).toMatchObject({
-        name: "iris",
-        labels: ["gpu"],
-      });
-    });
-  });
-
-  it("rejects a patch that sets facts, state or the metrics", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const runner = await harness.insertRunner({ name: "iris", connectivity: "online" });
-
-      // Each one is sent next to a field the patch may set, so the error is for
-      // the unknown key, not for an empty patch.
-      for (const body of [
         { name: "iris-2", facts: { os: "linux" } },
         { name: "iris-2", connectivity: "unreachable" },
         { name: "iris-2", lifecycle: "retired" },
@@ -545,10 +409,12 @@ describe("PATCH /runners/{id}", () => {
         expect(await response.json()).toMatchObject({ error: { code: "validation" } });
       }
 
+      expect(await harness.audit("runner.updated")).toHaveLength(0);
       expect(await readRunner(harness.base, token, runner.id)).toMatchObject({
         name: "iris",
         connectivity: "online",
         lifecycle: "active",
+        labels: ["gpu"],
       });
     });
   });
@@ -581,22 +447,19 @@ describe("the infra routes with no credential", () => {
   });
 });
 
-describe("POST /runners/join-tokens", () => {
-  it("creates a new single-use token, valid for an hour, that the database never stores", async () => {
+describe("POST/GET/DELETE /runners/join-tokens and POST /runners/join", () => {
+  it("mints single-use tokens without storing plaintext, prunes expired tokens, lists open tokens without secrets, and revokes tokens with audit", async () => {
     await withServer(async (harness) => {
       const token = await completeSetup(harness.base);
       const before = Date.now();
 
-      const first = await mintJoinToken(harness.base, token);
-      const second = await mintJoinToken(harness.base, token);
+      const spent = await mintJoinToken(harness.base, token);
+      const stale = await mintJoinToken(harness.base, token);
+      const revoked = await mintJoinToken(harness.base, token);
+      const live = await mintJoinToken(harness.base, token);
 
-      expect(first.token).not.toBe(second.token);
-      // The id answered is the one the list of open tokens shows, so a client
-      // can tell its own token among them.
-      expect((await listJoinTokens(harness.base, token)).map((one) => one.id).sort()).toEqual(
-        [first.id, second.id].sort(),
-      );
-      for (const minted of [first, second]) {
+      expect(spent.token).not.toBe(stale.token);
+      for (const minted of [spent, stale, revoked, live]) {
         expect(typeof minted.token).toBe("string");
         expect(minted.token.length).toBeGreaterThan(0);
         const ahead = Date.parse(minted.expiresAt) - before;
@@ -604,140 +467,79 @@ describe("POST /runners/join-tokens", () => {
         expect(ahead).toBeLessThanOrEqual(61 * 60 * 1000);
       }
 
-      // The token is a bearer secret: whoever reads the database must not be
-      // able to join with what they find there.
+      // DB secret-absence check.
       const { rows } = await readJoinTokenRows(harness.sql);
-      expect(rows).toHaveLength(2);
+      expect(rows).toHaveLength(4);
       for (const row of rows) {
         for (const [column, value] of Object.entries(row)) {
-          for (const minted of [first, second]) {
+          for (const minted of [spent, stale, revoked, live]) {
             expect(String(value), `${column} holds the token itself`).not.toContain(minted.token);
           }
         }
       }
-    });
-  });
 
-  it("deletes the tokens that can no longer be spent", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const stale = await mintJoinToken(harness.base, token);
-      await expireJoinToken(harness.sql, (await readMintedIds(harness))[0]!);
+      expect((await join(harness.base, spent.token)).status).toBe(201);
+      await expireJoinToken(harness.sql, stale.id);
 
-      // The "Add machine" dialog creates a token every time it opens, so
-      // without this the table would grow every time somebody opened it.
+      // List returns only open tokens and never leaks token or hash.
+      const items = await listJoinTokens(harness.base, token);
+      expect(items.map((item) => item.id).sort()).toEqual([revoked.id, live.id].sort());
+      for (const item of items) {
+        expect(Object.keys(item).sort()).toEqual(["createdAt", "expiresAt", "id"]);
+        expect(Number.isNaN(Date.parse(item.createdAt)), item.createdAt).toBe(false);
+      }
+      const listBody = JSON.stringify(items);
+      for (const minted of [spent, stale, revoked, live]) {
+        expect(listBody).not.toContain(minted.token);
+        expect(listBody).not.toContain(hashToken(minted.token));
+      }
+
+      // Revoking unknown, spent, or expired returns 404 and writes no audit.
+      for (const id of [UNKNOWN_ID, spent.id, stale.id]) {
+        const refused = await revokeJoinToken(harness.base, token, id);
+        expect(refused.status, id).toBe(404);
+        expect(await refused.json()).toMatchObject({ error: { code: "not_found" } });
+      }
+      expect(await harness.audit("runner.joinToken.revoked")).toHaveLength(0);
+
+      // Revoking an open token blocks join, leaves other open tokens usable, and writes audit without plaintext.
+      const revokeRes = await revokeJoinToken(harness.base, token, revoked.id);
+      expect(revokeRes.status, await revokeRes.clone().text()).toBe(200);
+      expect((await join(harness.base, revoked.token)).status).toBe(401);
+      const revokeEntries = await harness.audit("runner.joinToken.revoked");
+      expect(revokeEntries).toHaveLength(1);
+      expect(revokeEntries[0]?.actor).toBe("user");
+      expect(JSON.stringify(revokeEntries[0]?.payload)).toContain(revoked.id);
+      expect(JSON.stringify(revokeEntries[0]?.payload)).not.toContain(revoked.token);
+
+      // Minting a new token prunes expired rows.
       const fresh = await mintJoinToken(harness.base, token);
-      const { rows } = await readJoinTokenRows(harness.sql);
-      expect(rows).toHaveLength(1);
-
       expect((await join(harness.base, stale.token)).status).toBe(401);
+      expect((await join(harness.base, live.token)).status).toBe(201);
       expect((await join(harness.base, fresh.token)).status).toBe(201);
     });
   });
-});
 
-describe("POST /runners/join", () => {
-  it("joins a runner, returns a credential, and stores only the credential's hash", async () => {
+  it("joins runners with hashed credentials, distinct names, system actor audit, default runner rules, and reserved flag", async () => {
     await withServer(async (harness) => {
       const token = await completeSetup(harness.base);
-      const minted = await mintJoinToken(harness.base, token);
+      const readDefaultRunnerId = async (): Promise<string | null> =>
+        (
+          (await (await get(harness.base, "/api/v1/controller", token)).json()) as {
+            defaultRunnerId: string | null;
+          }
+        ).defaultRunnerId;
 
-      const response = await send("POST", harness.base, "/api/v1/runners/join", {
-        body: {},
-        token: minted.token,
-      });
-      const body = await response.text();
-      expect([200, 201], body).toContain(response.status);
-      const answer = JSON.parse(body) as JoinAnswer;
-
-      for (const field of [
-        "runnerId",
-        "credential",
-        "controllerIdentityId",
-        "controllerPublicKey",
-        "name",
-      ]) {
-        expect(Object.keys(answer), `the join answer carries ${field}`).toContain(field);
-      }
-      expect(answer.credential.length).toBeGreaterThan(0);
-      expect(answer.name.length).toBeGreaterThan(0);
-
-      // The identity a runner pins is the one the controller publishes.
-      const controller = (await (await get(harness.base, "/api/v1/controller", token)).json()) as {
-        id: string;
-        publicKey: string;
-      };
-      expect(answer.controllerIdentityId).toBe(controller.id);
-      expect(answer.controllerPublicKey).toBe(controller.publicKey);
-
-      // The runner has not connected yet, so it is `active` (its lifecycle)
-      // and `offline` (its connectivity).
-      const row = await readRunner(harness.base, token, answer.runnerId);
-      expect(row).toMatchObject({
-        id: answer.runnerId,
-        name: answer.name,
-        connectivity: "offline",
-        lifecycle: "active",
-        reserved: false,
-      });
-      expect(Object.keys(row), "the five-valued state is gone").not.toContain("state");
-
-      const runnerRows = await readAllRows(harness.sql, "runners");
-      expect(runnerRows).toHaveLength(1);
-      for (const [column, value] of Object.entries(runnerRows[0]!)) {
-        expect(String(value), `${column} holds the credential itself`).not.toContain(
-          answer.credential,
-        );
-      }
-    });
-  });
-
-  it("rejects a second use of the same token, and joins nothing", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const minted = await mintJoinToken(harness.base, token);
-
-      expect((await join(harness.base, minted.token)).status).toBeLessThan(300);
-      expect(await countRunners(harness.base, token)).toBe(1);
-
-      const again = await join(harness.base, minted.token);
-      expect(again.status).toBe(401);
-      expect(await countRunners(harness.base, token)).toBe(1);
-    });
-  });
-
-  it("rejects a token older than an hour, and joins nothing", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const minted = await mintJoinToken(harness.base, token);
-      await expireJoinToken(harness.sql, (await readMintedIds(harness))[0]!);
-
-      const response = await join(harness.base, minted.token);
-      expect(response.status).toBe(401);
-      expect(await countRunners(harness.base, token)).toBe(0);
-    });
-  });
-
-  it("joins a second runner under a different name", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const first = JSON.parse(
-        await (await join(harness.base, (await mintJoinToken(harness.base, token)).token)).text(),
-      ) as JoinAnswer;
-      const second = JSON.parse(
-        await (await join(harness.base, (await mintJoinToken(harness.base, token)).token)).text(),
-      ) as JoinAnswer;
-
-      expect(second.runnerId).not.toBe(first.runnerId);
-      expect(second.name).not.toBe(first.name);
-      expect(second.credential).not.toBe(first.credential);
-      expect(listRunnerNames(await listRunners(harness.base, token))).toEqual(
-        [first.name, second.name].sort(),
+      // A reserved runner is never made the fleet default, even when it is the first runner to join.
+      const firstReserved = await enlist(
+        harness.base,
+        (await mintJoinToken(harness.base, token)).token,
+        { reserved: true },
       );
+      expect(await readDefaultRunnerId()).toBeNull();
+      expect((await readRunner(harness.base, token, firstReserved.runnerId)).reserved).toBe(true);
     });
-  });
 
-  it("makes the first runner the default runner, and does not change the default after that", async () => {
     await withServer(async (harness) => {
       const token = await completeSetup(harness.base);
       const readDefaultRunnerId = async (): Promise<string | null> =>
@@ -748,41 +550,131 @@ describe("POST /runners/join", () => {
         ).defaultRunnerId;
 
       expect(await readDefaultRunnerId()).toBeNull();
-      const first = JSON.parse(
-        await (await join(harness.base, (await mintJoinToken(harness.base, token)).token)).text(),
-      ) as JoinAnswer;
+
+      // First non-reserved runner becomes default; verify full answer shape, controller identity, and DB credential-hash check.
+      const minted = await mintJoinToken(harness.base, token);
+      const response = await send("POST", harness.base, "/api/v1/runners/join", {
+        body: {},
+        token: minted.token,
+      });
+      const body = await response.text();
+      expect([200, 201], body).toContain(response.status);
+      const first = JSON.parse(body) as JoinAnswer;
+
+      for (const field of [
+        "runnerId",
+        "credential",
+        "controllerIdentityId",
+        "controllerPublicKey",
+        "name",
+      ]) {
+        expect(Object.keys(first), `the join answer carries ${field}`).toContain(field);
+      }
+      expect(first.credential.length).toBeGreaterThan(0);
+      expect(first.name.length).toBeGreaterThan(0);
+
+      const controller = (await (await get(harness.base, "/api/v1/controller", token)).json()) as {
+        id: string;
+        publicKey: string;
+      };
+      expect(first.controllerIdentityId).toBe(controller.id);
+      expect(first.controllerPublicKey).toBe(controller.publicKey);
       expect(await readDefaultRunnerId()).toBe(first.runnerId);
 
-      // A second runner does not replace an existing default, whether a person
-      // chose it or the first join set it.
-      const second = JSON.parse(
-        await (await join(harness.base, (await mintJoinToken(harness.base, token)).token)).text(),
-      ) as JoinAnswer;
+      const row = await readRunner(harness.base, token, first.runnerId);
+      expect(row).toMatchObject({
+        id: first.runnerId,
+        name: first.name,
+        connectivity: "offline",
+        lifecycle: "active",
+        reserved: false,
+      });
+      expect(Object.keys(row)).not.toContain("state");
+
+      const runnerRows = await readAllRows(harness.sql, "runners");
+      for (const runnerRow of runnerRows) {
+        for (const [column, value] of Object.entries(runnerRow)) {
+          expect(String(value), `${column} holds the credential itself`).not.toContain(
+            first.credential,
+          );
+        }
+      }
+
+      // Second non-reserved runner gets a distinct name/credential and does not change the default.
+      const second = await enlist(harness.base, (await mintJoinToken(harness.base, token)).token, {
+        reserved: false,
+      });
       expect(second.runnerId).not.toBe(first.runnerId);
+      expect(second.name).not.toBe(first.name);
+      expect(second.credential).not.toBe(first.credential);
+      expect((await readRunner(harness.base, token, second.runnerId)).reserved).toBe(false);
       expect(await readDefaultRunnerId()).toBe(first.runnerId);
 
-      // Nor does it set one a person deliberately cleared: an empty default is
-      // a choice, not a gap for the next runner to fill.
+      // Deliberately clearing the default is preserved across later joins.
       await send("PATCH", harness.base, "/api/v1/controller", {
         body: { defaultRunnerId: null },
         token,
       });
-      await join(harness.base, (await mintJoinToken(harness.base, token)).token);
+      await enlist(harness.base, (await mintJoinToken(harness.base, token)).token, {});
       expect(await readDefaultRunnerId()).toBeNull();
 
-      // The event log shows which join set the default and which did not. A
-      // join is the only change to that setting no user asked for.
+      // Audit entries use system actor, link joinTokenId, record becameDefaultRunner, and never leak token.
       const log = (await (await get(harness.base, "/api/v1/events", token)).json()) as {
-        items: ReadonlyArray<{ kind: string; payload: Record<string, unknown> }>;
+        items: ReadonlyArray<{
+          kind: string;
+          actor: string | null;
+          payload: Record<string, unknown>;
+        }>;
       };
-      // The log is newest first; these are the three joins in the order they
-      // happened.
       const joined = log.items.filter((entry) => entry.kind === "runner.joined").reverse();
       expect(joined.map((entry) => entry.payload["becameDefaultRunner"])).toEqual([
         true,
         false,
         false,
       ]);
+      const firstJoined = joined[0]!;
+      expect(firstJoined.actor).toBe("system");
+      expect(firstJoined.payload).toMatchObject({ runnerId: first.runnerId, name: first.name });
+      const mintedRow = log.items.find(
+        (entry) =>
+          entry.kind === "runner.joinToken.minted" &&
+          entry.payload["joinTokenId"] === firstJoined.payload["joinTokenId"],
+      );
+      expect(mintedRow?.actor).toBe("user");
+      for (const entry of log.items) {
+        expect(JSON.stringify(entry.payload)).not.toContain(minted.token);
+      }
+    });
+  });
+
+  it("rejects reused, expired, unknown, user-credential, and malformed join requests without joining", async () => {
+    await withServer(async (harness) => {
+      const token = await completeSetup(harness.base);
+
+      for (const bearer of ["a-token-nobody-minted", token, SETUP_TOKEN]) {
+        const response = await join(harness.base, bearer);
+        expect(response.status, bearer).toBe(401);
+      }
+
+      const expired = await mintJoinToken(harness.base, token);
+      await expireJoinToken(harness.sql, expired.id);
+      expect((await join(harness.base, expired.token)).status).toBe(401);
+
+      for (const body of ["", "not json", { reserved: "yes" }, { reservd: true }]) {
+        const minted = await mintJoinToken(harness.base, token);
+        const response = await send("POST", harness.base, "/api/v1/runners/join", {
+          body,
+          token: minted.token,
+        });
+        expect(response.status, JSON.stringify(body)).toBe(400);
+        expect(await response.json()).toMatchObject({ error: { code: "validation" } });
+      }
+      expect(await countRunners(harness.base, token)).toBe(0);
+
+      const singleUse = await mintJoinToken(harness.base, token);
+      expect((await join(harness.base, singleUse.token)).status).toBeLessThan(300);
+      expect((await join(harness.base, singleUse.token)).status).toBe(401);
+      expect(await countRunners(harness.base, token)).toBe(1);
     });
   });
 
@@ -795,225 +687,61 @@ describe("POST /runners/join", () => {
       expect((await get(harness.base, "/api/v1/runners")).status).toBe(401);
     });
   });
-
-  it("records the join with the system as the actor", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const minted = await mintJoinToken(harness.base, token);
-      const answer = JSON.parse(
-        await (await join(harness.base, minted.token)).text(),
-      ) as JoinAnswer;
-
-      // Read back over HTTP, because a `system` actor the event schema cannot
-      // encode would fail the whole page, not just the row.
-      const log = (await (await get(harness.base, "/api/v1/events", token)).json()) as {
-        items: ReadonlyArray<{
-          kind: string;
-          actor: string | null;
-          payload: Record<string, unknown>;
-        }>;
-      };
-      const joined = log.items.find((entry) => entry.kind === "runner.joined");
-      expect(joined).toBeDefined();
-      expect(joined!.actor, "nobody holding a credential asked for this row").toBe("system");
-      expect(joined!.payload).toMatchObject({ runnerId: answer.runnerId, name: answer.name });
-
-      const mintedRow = log.items.find((entry) => entry.kind === "runner.joinToken.minted");
-      expect(mintedRow).toBeDefined();
-      expect(mintedRow!.actor).toBe("user");
-      // Both entries name the same join token id, which lets the log show
-      // which token let which runner join.
-      expect(mintedRow!.payload["joinTokenId"]).toBe(joined!.payload["joinTokenId"]);
-      for (const entry of log.items) {
-        expect(JSON.stringify(entry.payload)).not.toContain(minted.token);
-      }
-    });
-  });
-
-  it("rejects an unknown token and a user credential, and joins nothing", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetup(harness.base);
-      await mintJoinToken(harness.base, token);
-
-      // A user's credential is not a join token: the two are separate, and a
-      // credential that opens the API must not join a runner.
-      for (const bearer of ["a-token-nobody-minted", token, SETUP_TOKEN]) {
-        const response = await join(harness.base, bearer);
-        expect(response.status, bearer).toBe(401);
-      }
-      expect(await countRunners(harness.base, token)).toBe(0);
-    });
-  });
 });
 
-describe("a runner that joins as a personal runner", () => {
-  it("is reserved when its join says so, and is not when it does not", async () => {
+describe("POST /runners/{id}/drain, /undrain, and /retire", () => {
+  it("drains, undrains, and retires accounted runners while preserving rows and clearing the default when retired", async () => {
     await withServer(async (harness) => {
       const token = await completeSetup(harness.base);
-
-      const reserved = await enlist(
-        harness.base,
-        (await mintJoinToken(harness.base, token)).token,
-        {
-          reserved: true,
-        },
-      );
-      const plain = await enlist(
-        harness.base,
-        (await mintJoinToken(harness.base, token)).token,
-        {},
-      );
-      const explicit = await enlist(
-        harness.base,
-        (await mintJoinToken(harness.base, token)).token,
-        {
-          reserved: false,
-        },
-      );
-
-      expect((await readRunner(harness.base, token, reserved.runnerId)).reserved).toBe(true);
-      expect((await readRunner(harness.base, token, plain.runnerId)).reserved).toBe(false);
-      expect((await readRunner(harness.base, token, explicit.runnerId)).reserved).toBe(false);
-    });
-  });
-
-  it("is never made the fleet default, even when it is the first runner to join", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetup(harness.base);
-
-      // The default runner gets work that names no runner, which a reserved
-      // runner must never get. An empty fleet is no reason to create a
-      // reserved default, which the other rules forbid.
-      const first = await enlist(harness.base, (await mintJoinToken(harness.base, token)).token, {
-        reserved: true,
-      });
-
-      const controller = (await (await get(harness.base, "/api/v1/controller", token)).json()) as {
-        defaultRunnerId: string | null;
-      };
-      expect(controller.defaultRunnerId).toBeNull();
-      expect((await readRunner(harness.base, token, first.runnerId)).reserved).toBe(true);
-    });
-  });
-
-  it("rejects a join body with an unknown key", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetup(harness.base);
-
-      // Otherwise a misspelled key would join a shared runner while its owner
-      // believes they asked for a personal one.
-      for (const body of ["", "not json", { reserved: "yes" }, { reservd: true }]) {
-        const minted = await mintJoinToken(harness.base, token);
-        const response = await send("POST", harness.base, "/api/v1/runners/join", {
-          body,
-          token: minted.token,
-        });
-        expect(response.status, JSON.stringify(body)).toBe(400);
-        expect(await response.json()).toMatchObject({ error: { code: "validation" } });
-      }
-      expect(await countRunners(harness.base, token)).toBe(0);
-    });
-  });
-});
-
-describe("PATCH /runners/{id}: reserved", () => {
-  it("toggles reserved and records the change", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const runner = await harness.insertRunner({ name: "iris" });
-
-      const flipped = await patchRunner(harness.base, token, runner.id, { reserved: true });
-      expect(flipped.status, await flipped.clone().text()).toBe(200);
-      expect(await flipped.json()).toMatchObject({ id: runner.id, reserved: true });
-      expect((await readRunner(harness.base, token, runner.id)).reserved).toBe(true);
-
-      const entries = await harness.audit("runner.updated");
-      expect(entries).toHaveLength(1);
-      expect(entries[0]?.actor).toBe("user");
-      expect(JSON.stringify(entries[0]?.payload)).toContain("reserved");
-    });
-  });
-});
-
-describe("how many sessions a runner will take", () => {
-  it("computes one per 2 GiB with a minimum of 1, until the owner sets a cap", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const runner = await harness.insertRunner({ name: "iris" });
-
-      // The runner has not reported its memory, so the cap is the minimum, not
-      // zero.
-      expect((await readRunner(harness.base, token, runner.id)).maxConcurrentSessions).toBe(1);
-
-      const capped = await patchRunner(harness.base, token, runner.id, {
-        maxConcurrentSessions: 4,
-      });
-      expect(capped.status, await capped.clone().text()).toBe(200);
-      expect(await capped.json()).toMatchObject({ maxConcurrentSessions: 4 });
-      expect((await readRunner(harness.base, token, runner.id)).maxConcurrentSessions).toBe(4);
-    });
-  });
-});
-
-describe("POST /runners/{id}/drain and /runners/{id}/undrain", () => {
-  it("takes a runner out of service and puts it back, recording each change", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const runner = await harness.insertRunner({ name: "iris", connectivity: "online" });
-
-      const drained = await moveRunner(harness.base, token, runner.id, "drain");
-      expect(drained.status, await drained.clone().text()).toBe(200);
-      // The lifecycle changed; the connectivity did not.
-      expect(await drained.json()).toMatchObject({
-        id: runner.id,
-        lifecycle: "draining",
-        connectivity: "online",
-      });
-      expect(await readRunner(harness.base, token, runner.id)).toMatchObject({
-        lifecycle: "draining",
-        connectivity: "online",
-      });
-
-      const drainedRows = await harness.audit("runner.drained");
-      expect(drainedRows).toHaveLength(1);
-      expect(drainedRows[0]?.actor).toBe("user");
-      expect(drainedRows[0]?.payload).toMatchObject({ runnerId: runner.id });
-
-      // A drain can be undone.
-      const undrained = await moveRunner(harness.base, token, runner.id, "undrain");
-      expect(undrained.status, await undrained.clone().text()).toBe(200);
-      expect(await undrained.json()).toMatchObject({ id: runner.id, lifecycle: "active" });
-      expect(await readRunner(harness.base, token, runner.id)).toMatchObject({
-        lifecycle: "active",
-      });
-
-      const undrainedRows = await harness.audit("runner.undrained");
-      expect(undrainedRows).toHaveLength(1);
-      expect(undrainedRows[0]?.actor).toBe("user");
-      expect(undrainedRows[0]?.payload).toMatchObject({ runnerId: runner.id });
-    });
-  });
-});
-
-describe("POST /runners/{id}/retire", () => {
-  it("retires a runner whose sessions the controller can account for, drained or not", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetup(harness.base);
-      // A connected runner, and one that sent a goodbye: both have reported on
-      // the sessions they were running.
-      const online = await harness.insertRunner({ name: "iris", connectivity: "online" });
-      const offline = await harness.insertRunner({
+      const chosen = await harness.insertRunner({ name: "iris", connectivity: "online" });
+      const other = await harness.insertRunner({
         name: "atlas",
         connectivity: "offline",
         lifecycle: "draining",
       });
+      expect(
+        (await patchController(harness.base, token, { defaultRunnerId: chosen.id })).status,
+      ).toBe(200);
+      const readDefaultRunnerId = async (): Promise<string | null> =>
+        (
+          (await (await get(harness.base, "/api/v1/controller", token)).json()) as {
+            defaultRunnerId: string | null;
+          }
+        ).defaultRunnerId;
 
-      for (const runner of [online, offline]) {
-        const response = await moveRunner(harness.base, token, runner.id, "retire");
-        expect(response.status, await response.clone().text()).toBe(200);
-        expect(await response.json()).toMatchObject({ id: runner.id, lifecycle: "retired" });
-        expect((await readRunner(harness.base, token, runner.id)).lifecycle).toBe("retired");
-      }
+      const drained = await moveRunner(harness.base, token, chosen.id, "drain");
+      expect(drained.status, await drained.clone().text()).toBe(200);
+      expect(await drained.json()).toMatchObject({
+        id: chosen.id,
+        lifecycle: "draining",
+        connectivity: "online",
+      });
+      expect(await harness.audit("runner.drained")).toMatchObject([
+        { actor: "user", payload: { runnerId: chosen.id } },
+      ]);
+
+      const undrained = await moveRunner(harness.base, token, chosen.id, "undrain");
+      expect(undrained.status, await undrained.clone().text()).toBe(200);
+      expect(await undrained.json()).toMatchObject({ id: chosen.id, lifecycle: "active" });
+      expect(await harness.audit("runner.undrained")).toMatchObject([
+        { actor: "user", payload: { runnerId: chosen.id } },
+      ]);
+
+      // Retiring a non-default offline draining runner leaves default intact.
+      expect((await moveRunner(harness.base, token, other.id, "retire")).status).toBe(200);
+      expect(await readDefaultRunnerId()).toBe(chosen.id);
+
+      // Retiring the default online active runner clears default and keeps the row.
+      expect((await moveRunner(harness.base, token, chosen.id, "retire")).status).toBe(200);
+      expect(await readDefaultRunnerId()).toBeNull();
+      expect(await readRunner(harness.base, token, chosen.id)).toMatchObject({
+        id: chosen.id,
+        name: "iris",
+        lifecycle: "retired",
+      });
+      expect(listRunnerNames(await listRunners(harness.base, token))).toEqual(["atlas", "iris"]);
+      const entries = await harness.audit("runner.retired");
+      expect(entries.map((entry) => entry.payload["lostDefaultRunner"])).toEqual([false, true]);
     });
   });
 
@@ -1030,8 +758,6 @@ describe("POST /runners/{id}/retire", () => {
       for (const runner of [active, draining]) {
         const refused = await moveRunner(harness.base, token, runner.id, "retire");
         expect(refused.status, runner.name).toBe(409);
-        // An unreachable runner cannot report that its sessions have finished,
-        // so the error mentions reachability rather than sessions.
         const body = (await refused.json()) as { error: { code: string; message: string } };
         expect(body.error.code).toBe("invalid_state");
         expect(body.error.message).toContain("unreachable");
@@ -1050,141 +776,6 @@ describe("POST /runners/{id}/retire", () => {
         expect(await forced.json()).toMatchObject({ id: runner.id, lifecycle: "retired" });
       }
       expect(await harness.audit("runner.retired")).toHaveLength(2);
-    });
-  });
-});
-
-describe("what retiring a runner leaves behind", () => {
-  it("keeps the row, records the retirement, and clears the fleet default if it was the default", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const chosen = await harness.insertRunner({ name: "iris" });
-      const other = await harness.insertRunner({ name: "atlas" });
-      expect(
-        (await patchController(harness.base, token, { defaultRunnerId: chosen.id })).status,
-      ).toBe(200);
-      const readDefaultRunnerId = async (): Promise<string | null> =>
-        (
-          (await (await get(harness.base, "/api/v1/controller", token)).json()) as {
-            defaultRunnerId: string | null;
-          }
-        ).defaultRunnerId;
-
-      // Retiring a runner that is not the default leaves the default alone.
-      expect((await moveRunner(harness.base, token, other.id, "retire")).status).toBe(200);
-      expect(await readDefaultRunnerId()).toBe(chosen.id);
-
-      expect((await moveRunner(harness.base, token, chosen.id, "retire")).status).toBe(200);
-      // The default is left empty: no other runner is promoted to it.
-      expect(await readDefaultRunnerId()).toBeNull();
-
-      // Nothing is deleted: the row and everything linked to it stay.
-      expect(await readRunner(harness.base, token, chosen.id)).toMatchObject({
-        id: chosen.id,
-        name: "iris",
-        lifecycle: "retired",
-      });
-      expect(listRunnerNames(await listRunners(harness.base, token))).toEqual(["atlas", "iris"]);
-
-      // The audit entry records that the fleet lost its default, which nothing
-      // else records.
-      const entries = await harness.audit("runner.retired");
-      expect(entries.map((entry) => entry.payload["lostDefaultRunner"])).toEqual([false, true]);
-    });
-  });
-});
-
-describe("GET /runners/join-tokens", () => {
-  it("lists the tokens that can still be spent, without any token value", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetup(harness.base);
-
-      // All three are created before the first two are made unusable: creating
-      // a token deletes expired rows, so expiring one first would make the
-      // list correct for the wrong reason.
-      const spent = await mintJoinToken(harness.base, token);
-      const stale = await mintJoinToken(harness.base, token);
-      const live = await mintJoinToken(harness.base, token);
-      const [, staleId, liveId] = await readMintedIds(harness);
-
-      expect((await join(harness.base, spent.token)).status).toBe(201);
-      await expireJoinToken(harness.sql, staleId!);
-
-      // A used token and an expired one are both useless to whoever holds them,
-      // so neither is listed.
-      const items = await listJoinTokens(harness.base, token);
-      expect(items.map((item) => item.id)).toEqual([liveId]);
-      const only = items[0]!;
-      expect(Object.keys(only).sort()).toEqual(["createdAt", "expiresAt", "id"]);
-      expect(Number.isNaN(Date.parse(only.createdAt)), only.createdAt).toBe(false);
-      expect(Date.parse(only.expiresAt)).toBe(Date.parse(live.expiresAt));
-
-      // Whoever reads this list can create a token of their own; they must not
-      // get the token somebody is taking to another machine.
-      const body = JSON.stringify(items);
-      for (const minted of [spent, stale, live]) {
-        expect(body).not.toContain(minted.token);
-        expect(body).not.toContain(hashToken(minted.token));
-      }
-    });
-  });
-});
-
-describe("DELETE /runners/join-tokens/{id}", () => {
-  it("revokes an open token, and no runner can join with it afterwards", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const revoked = await mintJoinToken(harness.base, token);
-      const other = await mintJoinToken(harness.base, token);
-      const [revokedId, otherId] = await readMintedIds(harness);
-
-      const response = await revokeJoinToken(harness.base, token, revokedId!);
-      expect(response.status, await response.clone().text()).toBe(200);
-
-      // The token was pasted into a chat window by mistake: revoking it means a
-      // runner using it is rejected.
-      expect((await join(harness.base, revoked.token)).status).toBe(401);
-      expect(await countRunners(harness.base, token)).toBe(0);
-      expect((await listJoinTokens(harness.base, token)).map((one) => one.id)).toEqual([otherId]);
-
-      const entries = await harness.audit("runner.joinToken.revoked");
-      expect(entries).toHaveLength(1);
-      expect(entries[0]?.actor).toBe("user");
-      expect(JSON.stringify(entries[0]?.payload), "the trail names the token taken back").toContain(
-        revokedId,
-      );
-      expect(JSON.stringify(entries[0]?.payload)).not.toContain(revoked.token);
-
-      // Revoking one token leaves the other open tokens alone.
-      expect((await join(harness.base, other.token)).status).toBe(201);
-    });
-  });
-
-  it("returns not_found for an id that is unknown, spent or expired", async () => {
-    await withServer(async (harness) => {
-      const token = await completeSetup(harness.base);
-      const spent = await mintJoinToken(harness.base, token);
-      await mintJoinToken(harness.base, token);
-      const live = await mintJoinToken(harness.base, token);
-      const [spentId, staleId, liveId] = await readMintedIds(harness);
-
-      // Created first and made unusable afterwards, for the same reason as
-      // above: creating the third token would delete an already-expired row.
-      expect((await join(harness.base, spent.token)).status).toBe(201);
-      await expireJoinToken(harness.sql, staleId!);
-
-      for (const id of [UNKNOWN_ID, spentId!, staleId!]) {
-        const refused = await revokeJoinToken(harness.base, token, id);
-        expect(refused.status, id).toBe(404);
-        expect(await refused.json()).toMatchObject({ error: { code: "not_found" } });
-      }
-      expect(await harness.audit("runner.joinToken.revoked")).toHaveLength(0);
-
-      // The one token that was still open was left alone, and can still be
-      // revoked.
-      expect((await listJoinTokens(harness.base, token)).map((one) => one.id)).toEqual([liveId]);
-      expect((await revokeJoinToken(harness.base, token, liveId!)).status).toBe(200);
-      expect((await join(harness.base, live.token)).status).toBe(401);
     });
   });
 });

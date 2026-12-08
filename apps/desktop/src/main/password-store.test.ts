@@ -2,31 +2,34 @@ import { describe, expect, it } from "vitest";
 import { looksLikeKde } from "./password-store";
 
 describe("looksLikeKde", () => {
-  it.each<[string, Record<string, string>]>([
-    ["Plasma 6", { XDG_CURRENT_DESKTOP: "KDE", KDE_SESSION_VERSION: "6" }],
-    ["Plasma 5", { XDG_CURRENT_DESKTOP: "KDE", DESKTOP_SESSION: "plasma" }],
-    ["KDE in a list of names", { XDG_CURRENT_DESKTOP: "Hyprland:KDE" }],
-    ["KDE with spaces around it", { XDG_CURRENT_DESKTOP: "Hyprland: KDE " }],
-    ["the older DESKTOP_SESSION=kde4", { DESKTOP_SESSION: "kde4" }],
-    ["the older DESKTOP_SESSION=kde-plasma", { DESKTOP_SESSION: "kde-plasma" }],
-    ["the older KDE_FULL_SESSION", { KDE_FULL_SESSION: "true" }],
-    [
-      "a name that only contains kde, which the loose test accepts",
+  it("returns true for KDE Plasma desktop env variants", () => {
+    const kdeEnvs: ReadonlyArray<Record<string, string>> = [
+      { XDG_CURRENT_DESKTOP: "KDE", KDE_SESSION_VERSION: "6" },
+      { XDG_CURRENT_DESKTOP: "KDE", DESKTOP_SESSION: "plasma" },
+      { XDG_CURRENT_DESKTOP: "Hyprland:KDE" },
+      { XDG_CURRENT_DESKTOP: "Hyprland: KDE " },
+      { DESKTOP_SESSION: "kde4" },
+      { DESKTOP_SESSION: "kde-plasma" },
+      { KDE_FULL_SESSION: "true" },
       { XDG_CURRENT_DESKTOP: "NotKDE" },
-    ],
-  ])("is true for %s, which keeps Chromium's KWallet", (_name, env) => {
-    expect(looksLikeKde(env)).toBe(true);
+    ];
+    for (const env of kdeEnvs) {
+      expect(looksLikeKde(env), JSON.stringify(env)).toBe(true);
+    }
   });
 
-  it.each<[string, Record<string, string>]>([
-    ["Hyprland", { XDG_CURRENT_DESKTOP: "Hyprland" }],
-    ["sway", { XDG_CURRENT_DESKTOP: "sway" }],
-    ["a session started by hand, with no desktop variables", { WAYLAND_DISPLAY: "wayland-1" }],
-    ["LXQt", { XDG_CURRENT_DESKTOP: "LXQt" }],
-    ["GNOME", { XDG_CURRENT_DESKTOP: "GNOME" }],
-    ["X-Cinnamon", { XDG_CURRENT_DESKTOP: "X-Cinnamon" }],
-    ["XFCE", { XDG_CURRENT_DESKTOP: "XFCE", DESKTOP_SESSION: "xfce" }],
-  ])("is false for %s, which gets gnome-libsecret", (_name, env) => {
-    expect(looksLikeKde(env)).toBe(false);
+  it("returns false for non-KDE desktops and bare Wayland sessions", () => {
+    const nonKdeEnvs: ReadonlyArray<Record<string, string>> = [
+      { XDG_CURRENT_DESKTOP: "Hyprland" },
+      { XDG_CURRENT_DESKTOP: "sway" },
+      { WAYLAND_DISPLAY: "wayland-1" },
+      { XDG_CURRENT_DESKTOP: "LXQt" },
+      { XDG_CURRENT_DESKTOP: "GNOME" },
+      { XDG_CURRENT_DESKTOP: "X-Cinnamon" },
+      { XDG_CURRENT_DESKTOP: "XFCE", DESKTOP_SESSION: "xfce" },
+    ];
+    for (const env of nonKdeEnvs) {
+      expect(looksLikeKde(env), JSON.stringify(env)).toBe(false);
+    }
   });
 });

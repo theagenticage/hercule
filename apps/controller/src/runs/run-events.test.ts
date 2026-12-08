@@ -67,39 +67,30 @@ const RUNNING_FIELDS = {
 };
 
 describe("buildRunEndedEvent", () => {
-  it("builds run.completed with the terminal step's output, dated when the run ended", () => {
+  it("builds run.completed, run.failed, and run.cancelled payloads across optional fields and pending runs", () => {
     const output = { id: "task-1", title: "Fix login" };
-
     expect(
       buildRunEndedEvent(RUNNING_RUN, { status: "completed", output }, FINISHED_AT, "user"),
+      "completed with output",
     ).toStrictEqual({
       kind: "run.completed",
       actor: "user",
       at: FINISHED_AT,
       payload: { ...RUNNING_FIELDS, output },
     });
-  });
 
-  it("leaves output out of run.completed when no terminal step ended the run", () => {
-    const event = buildRunEndedEvent(RUNNING_RUN, { status: "completed" }, FINISHED_AT, "system");
+    expect(
+      buildRunEndedEvent(RUNNING_RUN, { status: "completed" }, FINISHED_AT, "system").payload,
+      "completed without output",
+    ).toStrictEqual(RUNNING_FIELDS);
 
-    expect(event.payload).toStrictEqual(RUNNING_FIELDS);
-  });
+    expect(
+      buildRunEndedEvent(RUNNING_RUN, { status: "completed", output: null }, FINISHED_AT, "system")
+        .payload,
+      "completed with null output",
+    ).toStrictEqual({ ...RUNNING_FIELDS, output: null });
 
-  it("keeps an output of null, because null is a value a terminal step can return", () => {
-    const event = buildRunEndedEvent(
-      RUNNING_RUN,
-      { status: "completed", output: null },
-      FINISHED_AT,
-      "system",
-    );
-
-    expect(event.payload).toStrictEqual({ ...RUNNING_FIELDS, output: null });
-  });
-
-  it("builds run.failed with the failure reason, the failed step and the failed edge", () => {
     const failedEdge = { index: 1, message: "No such key: no_such_field" };
-
     expect(
       buildRunEndedEvent(
         RUNNING_RUN,
@@ -112,6 +103,7 @@ describe("buildRunEndedEvent", () => {
         FINISHED_AT,
         "system",
       ),
+      "failed at edge",
     ).toStrictEqual({
       kind: "run.failed",
       actor: "system",
@@ -123,35 +115,31 @@ describe("buildRunEndedEvent", () => {
         failedEdge,
       },
     });
-  });
 
-  it("leaves failedEdge out of run.failed when the run failed at a step rather than an edge", () => {
-    const event = buildRunEndedEvent(
-      RUNNING_RUN,
-      { status: "failed", failureReason: "step-failed", failedStepId: "create" },
-      FINISHED_AT,
-      "system",
-    );
-
-    expect(event.payload).toStrictEqual({
+    expect(
+      buildRunEndedEvent(
+        RUNNING_RUN,
+        { status: "failed", failureReason: "step-failed", failedStepId: "create" },
+        FINISHED_AT,
+        "system",
+      ).payload,
+      "failed at step",
+    ).toStrictEqual({
       ...RUNNING_FIELDS,
       failureReason: "step-failed",
       failedStepId: "create",
     });
-  });
 
-  it("leaves failedStepId out of run.failed when the controller failed the run outside any step", () => {
-    const event = buildRunEndedEvent(
-      RUNNING_RUN,
-      { status: "failed", failureReason: "controller-error" },
-      FINISHED_AT,
-      "system",
-    );
+    expect(
+      buildRunEndedEvent(
+        RUNNING_RUN,
+        { status: "failed", failureReason: "controller-error" },
+        FINISHED_AT,
+        "system",
+      ).payload,
+      "failed outside step",
+    ).toStrictEqual({ ...RUNNING_FIELDS, failureReason: "controller-error" });
 
-    expect(event.payload).toStrictEqual({ ...RUNNING_FIELDS, failureReason: "controller-error" });
-  });
-
-  it("builds run.cancelled with only the fields every run event has, whether workspace is kept or not", () => {
     for (const keepWorkspace of [false, true]) {
       expect(
         buildRunEndedEvent(
@@ -160,7 +148,7 @@ describe("buildRunEndedEvent", () => {
           FINISHED_AT,
           `session:${SESSION_ID}`,
         ),
-        `keepWorkspace: ${String(keepWorkspace)}`,
+        `cancelled keepWorkspace=${String(keepWorkspace)}`,
       ).toStrictEqual({
         kind: "run.cancelled",
         actor: `session:${SESSION_ID}`,
@@ -168,17 +156,16 @@ describe("buildRunEndedEvent", () => {
         payload: RUNNING_FIELDS,
       });
     }
-  });
 
-  it("leaves startedAt out for a run that ended while pending, and keeps its null workflowId", () => {
-    const event = buildRunEndedEvent(
-      PENDING_RUN,
-      { status: "cancelled", keepWorkspace: false },
-      FINISHED_AT,
-      "user",
-    );
-
-    expect(event.payload).toStrictEqual({
+    expect(
+      buildRunEndedEvent(
+        PENDING_RUN,
+        { status: "cancelled", keepWorkspace: false },
+        FINISHED_AT,
+        "user",
+      ).payload,
+      "pending run cancelled",
+    ).toStrictEqual({
       runId: RUN_ID,
       workflowId: null,
       origin: ORIGIN,
@@ -191,19 +178,20 @@ describe("buildRunEndedEvent", () => {
 describe("buildRunFailedNotification", () => {
   const EVENT_ID = 42;
 
-  it("names the failed edge's message when the run failed at an edge", () => {
-    const notification = buildRunFailedNotification(
-      RUNNING_RUN,
-      {
-        status: "failed",
-        failureReason: "expression-error",
-        failedStepId: "start",
-        failedEdge: { index: 1, message: "No such key: no_such_field" },
-      },
-      EVENT_ID,
-    );
-
-    expect(notification).toStrictEqual({
+  it("formats edge, step, no-runner, and fallback failure notifications with appropriate subjects", () => {
+    expect(
+      buildRunFailedNotification(
+        RUNNING_RUN,
+        {
+          status: "failed",
+          failureReason: "expression-error",
+          failedStepId: "start",
+          failedEdge: { index: 1, message: "No such key: no_such_field" },
+        },
+        EVENT_ID,
+      ),
+      "failed at edge",
+    ).toStrictEqual({
       kind: "core.run-failed",
       title: "Run of File a task failed",
       body: "The run stopped after step `start`: No such key: no_such_field",
@@ -213,10 +201,8 @@ describe("buildRunFailedNotification", () => {
       ],
       eventId: EVENT_ID,
     });
-  });
 
-  it("names the error of the failed step's last record when the run failed at a step", () => {
-    const run: Run = {
+    const stepFailedRun: Run = {
       ...RUNNING_RUN,
       steps: [
         {
@@ -237,20 +223,18 @@ describe("buildRunFailedNotification", () => {
         },
       ],
     };
+    expect(
+      buildRunFailedNotification(
+        stepFailedRun,
+        { status: "failed", failureReason: "step-failed", failedStepId: "create" },
+        EVENT_ID,
+      ).body,
+      "latest step error",
+    ).toBe("Step `create` failed: The tracker refused the title.");
 
-    const notification = buildRunFailedNotification(
-      run,
-      { status: "failed", failureReason: "step-failed", failedStepId: "create" },
-      EVENT_ID,
-    );
-
-    expect(notification.body).toBe("Step `create` failed: The tracker refused the title.");
-  });
-
-  it("gives only the error for a run no machine could take, because its step never ran", () => {
-    const message =
+    const noRunnerMessage =
       "No machine that can take this run can run pr-reviewer-codex. Codex is not installed on beelink. Fix that, then start the run again.";
-    const run: Run = {
+    const noRunnerRun: Run = {
       ...RUNNING_RUN,
       steps: [
         {
@@ -259,31 +243,30 @@ describe("buildRunFailedNotification", () => {
           status: "failed",
           startedAt: STARTED_AT,
           finishedAt: STARTED_AT,
-          error: { code: "no_runner", message },
+          error: { code: "no_runner", message: noRunnerMessage },
         },
       ],
     };
+    expect(
+      buildRunFailedNotification(
+        noRunnerRun,
+        { status: "failed", failureReason: "no-runner", failedStepId: "create" },
+        EVENT_ID,
+      ).body,
+      "no-runner",
+    ).toBe(noRunnerMessage);
 
-    const notification = buildRunFailedNotification(
-      run,
-      { status: "failed", failureReason: "no-runner", failedStepId: "create" },
-      EVENT_ID,
-    );
-
-    expect(notification.body).toBe(message);
-  });
-
-  it("falls back to the sentence for the failure reason, and leaves out the workflow of a sent run", () => {
-    const notification = buildRunFailedNotification(
+    const fallback = buildRunFailedNotification(
       { ...PENDING_RUN, workflowId: null },
       { status: "failed", failureReason: "controller-error" },
       EVENT_ID,
     );
-
-    expect(notification.body).toBe(
+    expect(fallback.body, "controller-error fallback").toBe(
       "The controller could not carry out the run. Its log has the details.",
     );
-    expect(notification.subject).toStrictEqual([{ kind: "run", id: RUN_ID }]);
+    expect(fallback.subject, "sent run omits workflow").toStrictEqual([
+      { kind: "run", id: RUN_ID },
+    ]);
   });
 });
 
@@ -299,22 +282,16 @@ describe("the core.run-failed notification of a run a start trigger started", ()
     failureMessage: "The inputs the trigger mapped from the event are not valid.",
   } as const;
 
-  it("names the trigger in its subject", () => {
+  it("includes trigger subject and applies quiet-period deduplication only for trigger validation errors", () => {
     expect(buildRunFailedNotification(TRIGGERED_RUN, VALIDATION_ERROR, 42).subject).toStrictEqual([
       { kind: "run", id: RUN_ID },
       { kind: "workflow", id: WORKFLOW_ID },
       TRIGGER_SUBJECT,
     ]);
-  });
-
-  it("is held back within the trigger quiet period after one about the same trigger, when the run failed validation", () => {
     expect(decideRunFailedUnlessRaised(TRIGGERED_RUN, VALIDATION_ERROR)).toStrictEqual({
       within: TRIGGER_NOTIFICATION_QUIET_PERIOD,
       about: [TRIGGER_SUBJECT],
     });
-  });
-
-  it("is always raised when the run failed another way", () => {
     expect(
       decideRunFailedUnlessRaised(TRIGGERED_RUN, {
         status: "failed",
@@ -322,9 +299,6 @@ describe("the core.run-failed notification of a run a start trigger started", ()
         failedStepId: "create",
       }),
     ).toBeUndefined();
-  });
-
-  it("is always raised for a run no trigger started", () => {
     expect(decideRunFailedUnlessRaised(RUNNING_RUN, VALIDATION_ERROR)).toBeUndefined();
   });
 });

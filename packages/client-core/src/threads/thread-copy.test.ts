@@ -137,40 +137,44 @@ const readBack = (value: unknown): unknown => structuredClone(value);
 const [FIRST_ROW, SECOND_ROW, ...OTHER_ROWS] = FIRST_TURN;
 
 describe("isThreadCopy", () => {
-  it("accepts a copy that went through structured clone", () => {
+  it("accepts a structured-cloned copy and rejects malformed or incompatible stored records", () => {
     expect(isThreadCopy(readBack(COPY))).toBe(true);
-  });
 
-  it.each([
-    [
-      "a row without a position",
-      { ...COPY, transcript: [FIRST_ROW, omit(SECOND_ROW, "position"), ...OTHER_ROWS] },
-    ],
-    [
-      "a subagent row without a position",
-      { ...COPY, subagentTranscripts: { "agent-1": [omit(FIRST_ROW, "position")] } },
-    ],
-    [
-      "an event of a kind this app does not know",
-      {
-        ...COPY,
-        transcript: [{ ...FIRST_ROW, event: { ...FIRST_ROW.event, _tag: "turn.vanished" } }],
-      },
-    ],
-    [
-      "a session status this app does not know",
-      { ...COPY, session: { ...SESSION, status: "hovering" } },
-    ],
-    [
-      "a subagent field of the wrong type",
-      { ...COPY, subagents: [{ ...SUBAGENT, toolCalls: "1" }] },
-    ],
-    ["a queued input without a status", { ...COPY, queuedInputs: [omit(QUEUED_INPUT, "status")] }],
-    ["no subagent transcripts", omit(COPY, "subagentTranscripts")],
-    ["null", null],
-    ["a string", "thread"],
-    ["an empty object", {}],
-  ])("returns false for %s", (_name, stored) => {
-    expect(isThreadCopy(readBack(stored))).toBe(false);
+    const invalid: readonly (readonly [string, unknown])[] = [
+      [
+        "a row without a position",
+        { ...COPY, transcript: [FIRST_ROW, omit(SECOND_ROW, "position"), ...OTHER_ROWS] },
+      ],
+      [
+        "a subagent row without a position",
+        { ...COPY, subagentTranscripts: { "agent-1": [omit(FIRST_ROW, "position")] } },
+      ],
+      [
+        "an event of a kind this app does not know",
+        {
+          ...COPY,
+          transcript: [{ ...FIRST_ROW, event: { ...FIRST_ROW.event, _tag: "turn.vanished" } }],
+        },
+      ],
+      [
+        "a session status this app does not know",
+        { ...COPY, session: { ...SESSION, status: "hovering" } },
+      ],
+      [
+        "a subagent field of the wrong type",
+        { ...COPY, subagents: [{ ...SUBAGENT, toolCalls: "1" }] },
+      ],
+      [
+        "a queued input without a status",
+        { ...COPY, queuedInputs: [omit(QUEUED_INPUT, "status")] },
+      ],
+      ["no subagent transcripts", omit(COPY, "subagentTranscripts")],
+      ["null", null],
+      ["a string", "thread"],
+      ["an empty object", {}],
+    ];
+    for (const [name, stored] of invalid) {
+      expect(isThreadCopy(readBack(stored)), name).toBe(false);
+    }
   });
 });

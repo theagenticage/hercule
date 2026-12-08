@@ -513,41 +513,30 @@ const postOnOwnSocket = (token: string, message: unknown): Promise<() => void> =
 // -- The tests ----------------------------------------------------------------
 
 describe("who may call", () => {
-  it("refuses a request without a live Session Token with 401, and names no OAuth metadata", async () => {
+  it("refuses missing/stale/user tokens (401), Origin headers (403), disallowed methods (405), and JSON-RPC batches or invalid JSON (400)", async () => {
     const thread = await spawnThread(["mcp.use"], []);
     const ended = `${thread.token}-not-it`;
-    const refusals = [
+    for (const refusal of [
       await sendMcp(undefined, request("ping")),
       await sendMcp(ended, request("ping")),
-      // The user's own credential is not a Session Token.
       await sendMcp(arranged.token, request("ping")),
-    ];
-    for (const refusal of refusals) {
+    ]) {
       expect(refusal.status).toBe(401);
       expect(refusal.headers.get("www-authenticate")).toBe("Bearer");
       expect(refusal.headers.get("cache-control")).toBe("no-store");
     }
-  });
 
-  it("refuses an Origin header, even an empty one, with 403 before it reads the body or the token", async () => {
-    const thread = await spawnThread(["mcp.use"], []);
     for (const origin of ["https://example.com", ""]) {
-      const answer = await sendMcp(thread.token, "{not json", { origin });
-      expect(answer.status).toBe(403);
+      expect((await sendMcp(thread.token, "{not json", { origin })).status, origin).toBe(403);
     }
-    const noToken = await sendMcp(undefined, request("ping"), { origin: "https://example.com" });
-    expect(noToken.status).toBe(403);
-  });
+    expect(
+      (await sendMcp(undefined, request("ping"), { origin: "https://example.com" })).status,
+    ).toBe(403);
 
-  it("refuses any method but POST, GET and DELETE with 405", async () => {
-    const thread = await spawnThread(["mcp.use"], []);
-    const response = await send("PUT", base(), "/mcp", { body: {}, token: thread.token });
-    expect(response.status).toBe(405);
-    expect(response.headers.get("allow")).toBe("GET, POST, DELETE");
-  });
+    const putResp = await send("PUT", base(), "/mcp", { body: {}, token: thread.token });
+    expect(putResp.status).toBe(405);
+    expect(putResp.headers.get("allow")).toBe("GET, POST, DELETE");
 
-  it("refuses a JSON-RPC batch and an unreadable body with a JSON-RPC error", async () => {
-    const thread = await spawnThread(["mcp.use"], []);
     const batch = await sendMcp(thread.token, [request("ping"), request("ping")]);
     expect(batch.status).toBe(400);
     expect(batch.body.error.code).toBe(-32600);
@@ -580,11 +569,9 @@ describe("the stateful era", () => {
 
     const called = await callEcho(thread.token, "bravo__get_issue_details_437857", sessionId);
     expect(called.body.result.isError).toBeUndefined();
-    // The fake server echoes the arguments it received.
     expect(textOf(called)).toBe('{"text":"hello"}');
     const upstreamCalls = upstream.requests.filter((one) => one.method === "tools/call");
     expect(upstreamCalls.map((one) => one.tool)).toContain("get-issue.details");
-    // The Session Token reaches no server: only the Connection's own credential does.
     expect(JSON.stringify(upstream.requests)).not.toContain(thread.token);
 
     const [entry, ...rest] = await readCallAudit(thread.session.id);
@@ -597,32 +584,25 @@ describe("the stateful era", () => {
     expect(JSON.stringify(entry)).not.toContain("hello");
   });
 
-  it("answers a requested revision it does not offer with the newest it does, and answers ping", async () => {
+  it("negotiates fallback revision, answers ping, rejects unknown methods (-32601) and missing session/revision (400)", async () => {
     const thread = await spawnThread(["mcp.use"], []);
+    expect((await sendMcp(thread.token, request("tools/list"))).status).toBe(400);
+
     const { sessionId, result } = await initialize(thread.token, "2024-11-05");
     expect(result.protocolVersion).toBe("2025-11-25");
-    const ping = await sendMcp(thread.token, request("ping"), { "mcp-session-id": sessionId });
-    expect(ping.body.result).toEqual({});
-  });
+    expect(
+      (await sendMcp(thread.token, request("ping"), { "mcp-session-id": sessionId })).body.result,
+    ).toEqual({});
 
-  it("answers a method it does not serve with method not found", async () => {
-    const thread = await spawnThread(["mcp.use"], []);
-    const { sessionId } = await initialize(thread.token);
     for (const method of ["resources/list", "prompts/list", "completion/complete"]) {
       const answer = await sendMcp(thread.token, request(method), { "mcp-session-id": sessionId });
       expect(answer.body.error.code, method).toBe(-32601);
     }
   });
-
-  it("refuses a request that names no MCP session, and one that carries no revision", async () => {
-    const thread = await spawnThread(["mcp.use"], []);
-    const answer = await sendMcp(thread.token, request("tools/list"));
-    expect(answer.status).toBe(400);
-  });
 });
 
 describe("the stateless era", () => {
-  it("runs server/discover, tools/list and tools/call through the catalogue", async () => {
+  it("runs server/discover, tools/list, tools/call, and refuses an unsupported revision (-32022)", async () => {
     const thread = await spawnThread(["mcp.use"], [servers[0]]);
     const discovered = await sendMcp(thread.token, request("server/discover", STATELESS_META));
     expect(discovered.status).toBe(200);
@@ -644,11 +624,8 @@ describe("the stateless era", () => {
       resultType: "complete",
       content: [{ type: "text", text: '{"text":"hello"}' }],
     });
-  });
 
-  it("refuses a revision the stateless era does not offer", async () => {
-    const thread = await spawnThread(["mcp.use"], []);
-    const answer = await sendMcp(thread.token, {
+    const badRevision = await sendMcp(thread.token, {
       ...request("tools/list"),
       params: {
         _meta: {
@@ -657,8 +634,8 @@ describe("the stateless era", () => {
         },
       },
     });
-    expect(answer.status).toBe(400);
-    expect(answer.body.error.code).toBe(-32022);
+    expect(badRevision.status).toBe(400);
+    expect(badRevision.body.error.code).toBe(-32022);
   });
 });
 
@@ -1157,39 +1134,41 @@ describe("a frozen controller", () => {
 });
 
 describe("which MCP sessions and revisions a message may name", () => {
-  it("answers 404 to a session id of another token on initialize and on a JSON-RPC response too", async () => {
-    const mine = await spawnThread(["mcp.use"], []);
-    const other = await spawnThread(["mcp.use"], []);
-    const { sessionId } = await initialize(mine.token);
-
-    const init = await sendMcp(
-      other.token,
-      request("initialize", {
-        protocolVersion: "2025-06-18",
-        capabilities: {},
-        clientInfo: { name: "test", version: "1" },
-      }),
-      { "mcp-session-id": sessionId },
-    );
-    expect(init.status).toBe(404);
-    const response = await sendMcp(
-      other.token,
-      { jsonrpc: "2.0", id: 1, result: {} },
-      { "mcp-session-id": sessionId },
-    );
-    expect(response.status).toBe(404);
-  });
-
-  it("admits GET and DELETE like any other message: a missing id is 400, another token's session 404, a conflicting revision refused", async () => {
+  it("enforces session ownership and negotiated revision across POST, GET, DELETE, initialize, responses, and 2025-03-26 sessions", async () => {
     const mine = await spawnThread(["mcp.use"], []);
     const other = await spawnThread(["mcp.use"], []);
     const { sessionId } = await initialize(mine.token, "2025-06-18");
+
+    // Another token's session id -> 404 on initialize and JSON-RPC response
+    expect(
+      (
+        await sendMcp(
+          other.token,
+          request("initialize", {
+            protocolVersion: "2025-06-18",
+            capabilities: {},
+            clientInfo: { name: "test", version: "1" },
+          }),
+          { "mcp-session-id": sessionId },
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await sendMcp(
+          other.token,
+          { jsonrpc: "2.0", id: 1, result: {} },
+          { "mcp-session-id": sessionId },
+        )
+      ).status,
+    ).toBe(404);
+
+    // GET and DELETE checks
     const call = (method: "GET" | "DELETE", token: string, headers: Record<string, string>) =>
       fetch(`${base()}/mcp`, {
         method,
         headers: { authorization: `Bearer ${token}`, accept: "text/event-stream", ...headers },
       });
-
     for (const method of ["GET", "DELETE"] as const) {
       expect((await call(method, mine.token, {})).status, method).toBe(400);
       expect(
@@ -1203,62 +1182,45 @@ describe("which MCP sessions and revisions a message may name", () => {
       expect(conflicting.status, method).toBe(400);
       expect(((await conflicting.json()) as RpcBody).error.code, method).toBe(-32020);
     }
-    // None of the refusals ended the session.
-    expect(
-      (await sendMcp(mine.token, request("ping"), { "mcp-session-id": sessionId })).status,
-    ).toBe(200);
-  });
 
-  it("refuses a request of a legacy session that names another revision than the one it negotiated", async () => {
-    const thread = await spawnThread(["mcp.use"], []);
-    const { sessionId } = await initialize(thread.token, "2025-06-18");
+    // Legacy 2025-06-18 revision binding
     const sendWithVersion = (version: string) =>
-      sendMcp(thread.token, request("ping"), {
+      sendMcp(mine.token, request("ping"), {
         "mcp-session-id": sessionId,
         "mcp-protocol-version": version,
       });
-
-    const conflicting = await sendWithVersion("2025-11-25");
-    expect(conflicting.status).toBe(400);
-    expect(conflicting.body.error.code).toBe(-32020);
-    const unknown = await sendWithVersion("2099-01-01");
-    expect(unknown.status).toBe(400);
-    expect(unknown.body.error.code).toBe(-32022);
+    const conflictingLegacy = await sendWithVersion("2025-11-25");
+    expect(conflictingLegacy.status).toBe(400);
+    expect(conflictingLegacy.body.error.code).toBe(-32020);
+    const unknownLegacy = await sendWithVersion("2099-01-01");
+    expect(unknownLegacy.status).toBe(400);
+    expect(unknownLegacy.body.error.code).toBe(-32022);
     expect((await sendWithVersion("2025-06-18")).status).toBe(200);
-  });
 
-  it("refuses a supplied revision that differs from a 2025-03-26 session's, on a request and on a JSON-RPC response", async () => {
-    const thread = await spawnThread(["mcp.use"], []);
-    const { sessionId } = await initialize(thread.token, "2025-03-26");
-    const headers = { "mcp-session-id": sessionId, "mcp-protocol-version": "2025-06-18" };
-
-    const conflicting = await sendMcp(thread.token, request("ping"), headers);
-    expect(conflicting.status).toBe(400);
-    expect(conflicting.body.error.code).toBe(-32020);
-    const response = await sendMcp(thread.token, { jsonrpc: "2.0", id: 1, result: {} }, headers);
-    expect(response.status).toBe(400);
-    expect(response.body.error.code).toBe(-32020);
-    // An `initialize` that names the owned session is held to the same binding.
-    const reinitialize = await sendMcp(
-      thread.token,
+    // Legacy 2025-03-26 revision binding (bare headers allowed, conflicting refused)
+    const { sessionId: oldSessionId } = await initialize(mine.token, "2025-03-26");
+    const oldHeaders = { "mcp-session-id": oldSessionId, "mcp-protocol-version": "2025-06-18" };
+    for (const body of [
+      request("ping"),
+      { jsonrpc: "2.0", id: 1, result: {} },
       request("initialize", {
         protocolVersion: "2025-06-18",
         capabilities: {},
         clientInfo: { name: "test", version: "1" },
       }),
-      headers,
-    );
-    expect(reinitialize.status).toBe(400);
-    expect(reinitialize.body.error.code).toBe(-32020);
-    // A client of 2025-03-26 sends no header at all, and a response without one is accepted.
-    const bare = { "mcp-session-id": sessionId };
-    expect((await sendMcpWithHeaders(thread.token, request("ping"), bare)).status).toBe(200);
+    ]) {
+      const resp = await sendMcp(mine.token, body, oldHeaders);
+      expect(resp.status).toBe(400);
+      expect(resp.body.error.code).toBe(-32020);
+    }
+    const bare = { "mcp-session-id": oldSessionId };
+    expect((await sendMcpWithHeaders(mine.token, request("ping"), bare)).status).toBe(200);
     expect(
-      (await sendMcpWithHeaders(thread.token, { jsonrpc: "2.0", id: 1, result: {} }, bare)).status,
+      (await sendMcpWithHeaders(mine.token, { jsonrpc: "2.0", id: 1, result: {} }, bare)).status,
     ).toBe(202);
   });
 
-  it("refuses a modern request whose headers disagree with its payload", async () => {
+  it("enforces modern header/payload agreement, accepts _meta-less notifications, and rejects null-id requests", async () => {
     const thread = await spawnThread(["mcp.use"], [servers[0]]);
     await sendMcp(thread.token, request("tools/list", STATELESS_META));
     const call = request("tools/call", {
@@ -1277,25 +1239,21 @@ describe("which MCP sessions and revisions a message may name", () => {
     ];
     const mark = countUpstreamRequests();
     for (const [label, headers] of cases) {
-      // `sendMcp` adds the honest headers first, so the case replaces or, for a missing one, leaves them out.
       const answer = await sendMcpWithHeaders(thread.token, call, headers);
       expect(answer.status, label).toBe(400);
       expect(answer.body.error.code, label).toBe(-32020);
     }
     expect(listToolPostsSince(mark)).toEqual([]);
-  });
 
-  it("accepts a modern notification that carries no _meta, as agy sends roots/list_changed before a call", async () => {
-    const thread = await spawnThread(["mcp.use"], [servers[0]]);
+    // Modern notification without _meta accepted; mismatched method header refused
     const method = "notifications/roots/list_changed";
-    const answer = await sendMcpWithHeaders(
+    const notif = await sendMcpWithHeaders(
       thread.token,
       { jsonrpc: "2.0", method },
       { "mcp-protocol-version": "2026-07-28", "mcp-method": method },
     );
-    expect(answer.status).toBe(202);
-    expect(answer.text).toBe("");
-    // Only the `_meta` rules are lifted: a notification whose method header disagrees is still refused.
+    expect(notif.status).toBe(202);
+    expect(notif.text).toBe("");
     const mismatched = await sendMcpWithHeaders(
       thread.token,
       {
@@ -1307,17 +1265,15 @@ describe("which MCP sessions and revisions a message may name", () => {
     );
     expect(mismatched.status).toBe(400);
     expect(mismatched.body.error.code).toBe(-32020);
-  });
 
-  it("does not take a request with an unreadable id for a notification", async () => {
-    const thread = await spawnThread(["mcp.use"], [servers[0]]);
-    const answer = await sendMcpWithHeaders(
+    // Request with null id is not treated as notification
+    const nullId = await sendMcpWithHeaders(
       thread.token,
       { jsonrpc: "2.0", id: null, method: "tools/list" },
       { "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/list" },
     );
-    expect(answer.status).toBe(400);
-    expect(answer.body.error.code).toBe(-32600);
+    expect(nullId.status).toBe(400);
+    expect(nullId.body.error.code).toBe(-32600);
   });
 });
 

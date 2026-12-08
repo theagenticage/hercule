@@ -22,10 +22,6 @@ const FLEET_SECTIONS: ReadonlyArray<FleetSection> = [
   { id: "software", label: "Software", count: { text: "up to date", isYou: false } },
 ];
 
-/**
- * Renders the header in a router that has the routes its crumbs link to.
- * `buildPlace` gets the jump links the page carries and returns the place.
- */
 const renderHeader = async (
   buildPlace: (jumps: FleetSectionJumps) => FleetHeaderPlace = (jumps) => ({
     page: "fleet",
@@ -48,48 +44,38 @@ const renderHeader = async (
     ]),
     history: createMemoryHistory({ initialEntries: ["/fleet"] }),
   });
-  render(<RouterProvider router={router} />);
+  const view = render(<RouterProvider router={router} />);
   await screen.findByRole("navigation", { name: "Fleet" });
-  return { onJump, onAddMachine };
+  return { onJump, onAddMachine, unmount: view.unmount };
 };
 
 describe("FleetHeader", () => {
-  it("titles the Fleet page 'Fleet' and lights the section in view", async () => {
-    await renderHeader();
+  it("marks active section with aria-current and wires section jumps and Add a machine", async () => {
+    const { onJump, onAddMachine } = await renderHeader();
     expect(screen.getByRole("heading", { name: "Fleet" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Machines 2 need you" }).ariaCurrent).toBe(
       "location",
     );
     expect(screen.getByRole("button", { name: "Software up to date" }).ariaCurrent).toBeNull();
-  });
 
-  it("calls onJump with the section pressed", async () => {
-    const { onJump } = await renderHeader();
     await userEvent.click(screen.getByRole("button", { name: /Software/ }));
     expect(onJump).toHaveBeenCalledExactlyOnceWith("software");
-  });
 
-  it("calls onAddMachine on every page", async () => {
-    const { onAddMachine } = await renderHeader(
-      (jumps) => ({ page: "machine", machine: MACHINE, ...jumps }),
-      { sections: [], activeSectionId: null },
-    );
     await userEvent.click(screen.getByRole("button", { name: "Add a machine" }));
     expect(onAddMachine).toHaveBeenCalledOnce();
   });
 
-  it("names a machine's page by the crumb 'Fleet', a link back, then the machine", async () => {
-    await renderHeader((jumps) => ({ page: "machine", machine: MACHINE, ...jumps }), {
-      sections: [{ id: "capacity", label: "Capacity" }],
-      activeSectionId: null,
-    });
+  it("renders breadcrumb links and aria-current=page for machine and activity pages", async () => {
+    const machine = await renderHeader(
+      (jumps) => ({ page: "machine", machine: MACHINE, ...jumps }),
+      { sections: [{ id: "capacity", label: "Capacity" }], activeSectionId: null },
+    );
     expect(screen.queryByRole("heading")).toBeNull();
     expect(screen.getByRole("link", { name: "Fleet" }).getAttribute("href")).toBe("/fleet");
     expect(screen.getByText("atlas").closest(".ptab")?.getAttribute("aria-current")).toBe("page");
     expect(screen.getByRole("button", { name: "Capacity" })).toBeTruthy();
-  });
+    machine.unmount();
 
-  it("names the activity page by the crumbs 'Fleet', the machine, then 'Activity', with no jump links", async () => {
     await renderHeader(() => ({ page: "activity", runnerId: "r-1", machine: MACHINE }));
     expect(screen.getByRole("link", { name: "Fleet" }).getAttribute("href")).toBe("/fleet");
     expect(screen.getByRole("link", { name: "atlas" }).getAttribute("href")).toBe("/fleet/r-1");

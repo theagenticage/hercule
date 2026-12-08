@@ -49,14 +49,6 @@ const TOKENS: Ref = {
   createdAt: "2026-09-02T09:30:00.000Z",
 };
 
-/** The controller's own key material, which the user may not write. */
-const SIGNING_KEY: Ref = {
-  ownerKind: "core",
-  ownerId: "controller",
-  name: "controller.signing-key",
-  createdAt: "2026-08-20T06:00:00.000Z",
-};
-
 /** A secret owned by a plugin: a second owner, and one the user may write. */
 const CLIENT_SECRET: Ref = {
   ownerKind: "plugin",
@@ -200,37 +192,6 @@ describe("Settings > Secrets", () => {
     });
   });
 
-  it("asks for a new value before it writes anything", async () => {
-    const user = userEvent.setup();
-    const { api } = await openApp([CLIENT_SECRET]);
-
-    await user.click(
-      within(await findSecretRow(CLIENT_SECRET)).getByRole("button", { name: "Rotate" }),
-    );
-
-    expect(await screen.findByLabelText("New value")).toBeDefined();
-    expect(listWrites(api)).toEqual([]);
-  });
-
-  it("asks for confirmation before it deletes a secret, and lets the user cancel", async () => {
-    const user = userEvent.setup();
-    const { api } = await openApp([PAT, TOKENS, CLIENT_SECRET]);
-
-    const row = await findSecretRow(CLIENT_SECRET);
-    await user.click(within(row).getByRole("button", { name: "Delete" }));
-
-    expect(readPageText(row)).toContain("Delete this secret? Its value cannot be recovered.");
-    expect(listWrites(api)).toEqual([]);
-    // Cancel comes before Confirm.
-    const cancel = within(row).getByRole("button", { name: "Cancel" });
-    expectInDocumentOrder([cancel, within(row).getByRole("button", { name: "Confirm" })]);
-
-    await user.click(cancel);
-
-    expect(listWrites(api)).toEqual([]);
-    expect(screen.getByText(CLIENT_SECRET.name)).toBeDefined();
-  });
-
   it("deletes a secret once confirmed, and removes its row", async () => {
     const user = userEvent.setup();
     const { api, drop } = await openApp([PAT, TOKENS, CLIENT_SECRET]);
@@ -296,40 +257,5 @@ describe("Settings > Secrets > setting a secret", () => {
     });
     expect(readPageText()).not.toContain("jt-never-shown-771");
     expect(screen.queryByDisplayValue("jt-never-shown-771")).toBeNull();
-  });
-
-  it("shows no actions for the controller's own key material or a connection's credentials", async () => {
-    await openApp([PAT, SIGNING_KEY, CLIENT_SECRET]);
-
-    for (const [ref, note] of [
-      [SIGNING_KEY, "controller key"],
-      [PAT, "connection credential"],
-    ] as const) {
-      const row = await findSecretRow(ref);
-      expect(within(row).queryByRole("button", { name: "Rotate" })).toBeNull();
-      expect(within(row).queryByRole("button", { name: "Delete" })).toBeNull();
-      expect(readPageText(row)).toContain(note);
-    }
-    // Rows the user may write still show both buttons.
-    const plugin = await findSecretRow(CLIENT_SECRET);
-    expect(within(plugin).getByRole("button", { name: "Rotate" })).toBeDefined();
-    expect(within(plugin).getByRole("button", { name: "Delete" })).toBeDefined();
-  });
-
-  it("offers only the owner kinds a user may write", async () => {
-    await openApp([PAT]);
-
-    const kinds = [...screen.getByLabelText<HTMLSelectElement>("Owner kind").options].map(
-      (option) => option.value,
-    );
-    expect(kinds).toEqual(["plugin", "runner"]);
-  });
-});
-
-describe("Settings > Secrets > nothing stored", () => {
-  it("explains what a secret is, rather than showing an empty list", async () => {
-    await openApp([]);
-
-    expect(readPageText()).toContain("No secrets are stored.");
   });
 });

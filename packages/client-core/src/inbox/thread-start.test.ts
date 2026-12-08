@@ -99,8 +99,8 @@ const startView = (
 const reasonText = (parts: readonly ReasonPhrase[]): string =>
   parts.map((part) => part.text).join("");
 
-describe("writeStarterMessage", () => {
-  it("says this for one thing and these N for several", () => {
+describe("thread-start", () => {
+  it("writes starter messages for single/multiple things, reply askers, and own words", () => {
     expect(writeStarterMessage("investigate", [one])).toMatch(/^Look into this and tell me/);
     expect(writeStarterMessage("investigate", [one, two])).toMatch(
       /^Look into these 2 and tell me/,
@@ -108,159 +108,114 @@ describe("writeStarterMessage", () => {
     expect(writeStarterMessage("fix", [one, two])).toMatch(/^Fix these 2 and open a pull request/);
     expect(writeStarterMessage("summarise", [one])).toMatch(/^Summarise where this stands:/);
     expect(writeStarterMessage("summarise", [one, two])).toMatch(/^Summarise where these 2 stand:/);
-  });
-
-  it("names the first asker in a reply, and none when no ask has a person", () => {
     expect(writeStarterMessage("reply", [one, two])).toMatch(/^Draft a reply to Mei\. /);
     expect(writeStarterMessage("reply", [one])).toMatch(/^Draft a reply\. /);
-  });
-
-  it("writes nothing for your own words", () => {
     expect(writeStarterMessage("own", [one])).toBe("");
   });
-});
 
-describe("buildThreadStartView: the reason line", () => {
-  it("bolds the project and cites the thing's own repository", () => {
-    const { reason } = startView(answered(matchOf()));
-    expect(reason[0]).toEqual({ text: "webshop", strong: true });
-    expect(reasonText(reason)).toBe(
+  it("explains project and pick reasons across matched, linked, chosen, no-project, loading, and failed lookups", () => {
+    const matched = startView(answered(matchOf()));
+    expect(matched.reason[0]).toEqual({ text: "webshop", strong: true });
+    expect(reasonText(matched.reason)).toBe(
       "webshop because #6244 is in webshop, one of webshop’s repositories.",
     );
-  });
+    expect(matched.pickReason).toBe(
+      "Picked because #6244 is in webshop, one of webshop’s repositories.",
+    );
+    expect(matched.pickReasons.accessMode).toContain("is the access this thread starts with.");
+    expect(matched.pickReasons.accessMode).toContain("A project does not set it.");
+    expect(matched.pickReasons.model).toContain("is the model this thread starts with");
+    expect(matched.pickReasons.model).toContain("webshop’s profile");
 
-  it("cites the link when the repository belongs to a linked thing", () => {
-    const lookup = answered(
+    const viaLink = answered(
       matchOf({
         thing: { id: "1", identifier: "SHOP-142" },
         via: { id: "9", identifier: "#6244" },
       }),
     );
-    expect(reasonText(startView(lookup).reason)).toBe(
+    expect(reasonText(startView(viaLink).reason)).toBe(
       "webshop because SHOP-142 is linked to #6244, in webshop, one of webshop’s repositories.",
     );
-  });
 
-  it("names a thing by its quoted title, else by It", () => {
     const titled = answered(matchOf({ thing: { id: "1", title: "Checkout fails" } }));
     expect(reasonText(startView(titled).reason)).toContain("because “Checkout fails” is in");
     expect(reasonText(startView(answered(matchOf({ thing: { id: "1" } }))).reason)).toContain(
       "because It is in",
     );
-  });
 
-  it("says what a choice means", () => {
     expect(
       reasonText(
         startView(answered({ kind: "none" }), { chosenProject: WEBSHOP_PROJECT.id }).reason,
       ),
     ).toBe("webshop, which you chose.");
-    expect(reasonText(startView({ kind: "loading" }, { chosenProject: null }).reason)).toBe(
-      "No project: the agent works without code or a checkout, with your own profile, and with Approval required.",
-    );
-  });
-
-  it("says why nothing is picked, for no match, an ambiguous one, and a lookup on its way", () => {
-    expect(reasonText(startView(answered({ kind: "none" })).reason)).toBe(
-      "Nothing here points at a repository, so no project is picked. Choose one, or start it without code.",
-    );
-    expect(reasonText(startView(answered({ kind: "ambiguous" })).reason)).toBe(
-      "These point at more than one project, so none is picked. Choose one, or start it without code.",
-    );
-    expect(reasonText(startView({ kind: "loading" }).reason)).toBe(
-      "Looking for the project these belong to.",
-    );
-  });
-
-  it("says that a failed lookup is not an empty one, and why it failed", () => {
-    const view = startView({ kind: "failed", reason: "cannot reach the controller" });
-    expect(reasonText(view.reason)).toBe(
-      "Could not look up the project: cannot reach the controller. Choose one, or try again.",
-    );
-    expect(view.pickReason).toBe(reasonText(view.reason));
-    expect(view.lookupFailed).toBe(true);
-  });
-
-  it("names Approval required only while the access is still the default", () => {
-    const view = startView(
-      { kind: "loading" },
-      { chosenProject: null, picks: { accessMode: "full-access" } },
-    );
-    expect(reasonText(view.reason)).toBe(
-      "No project: the agent works without code or a checkout, with your own profile.",
-    );
-  });
-});
-
-describe("buildThreadStartView: the reason of each pick", () => {
-  it("explains each pick of a matched project", () => {
-    const view = startView(answered(matchOf()));
-    expect(view.pickReason).toBe(
-      "Picked because #6244 is in webshop, one of webshop’s repositories.",
-    );
-    expect(view.pickReasons.accessMode).toContain("is the access this thread starts with.");
-    expect(view.pickReasons.accessMode).toContain("A project does not set it.");
-    expect(view.pickReasons.model).toContain("is the model this thread starts with");
-    expect(view.pickReasons.model).toContain("webshop’s profile");
-  });
-
-  it("says a chosen project was chosen", () => {
     expect(startView({ kind: "loading" }, { chosenProject: WEBSHOP_PROJECT.id }).pickReason).toBe(
       "You chose it.",
     );
-  });
 
-  it("explains No project, with the access that was resolved", () => {
-    const asking = startView({ kind: "loading" }, { chosenProject: null });
-    expect(asking.pickReason).toBe("You chose to start it without code.");
-    expect(asking.pickReasons.accessMode).toContain(
+    const noProject = startView({ kind: "loading" }, { chosenProject: null });
+    expect(reasonText(noProject.reason)).toBe(
+      "No project: the agent works without code or a checkout, with your own profile, and with Approval required.",
+    );
+    expect(noProject.pickReason).toBe("You chose to start it without code.");
+    expect(noProject.pickReasons.accessMode).toContain(
       "With no project there is no checkout to edit.",
     );
-    expect(asking.pickReasons.model).toContain("no project profile applies");
-    const full = startView(
+    expect(noProject.pickReasons.model).toContain("no project profile applies");
+
+    const noProjectFull = startView(
       { kind: "loading" },
       { chosenProject: null, picks: { accessMode: "full-access" } },
     );
-    expect(full.pickReasons.accessMode).toContain("Full access");
-  });
-
-  it("says the picks wait for a project while none is picked", () => {
-    expect(startView({ kind: "loading" }).pickReasons.accessMode).toBe(
-      "Comes from the project you choose.",
+    expect(reasonText(noProjectFull.reason)).toBe(
+      "No project: the agent works without code or a checkout, with your own profile.",
     );
-    expect(startView(answered({ kind: "ambiguous" })).pickReason).toBe(
-      "These point at more than one project.",
+    expect(noProjectFull.pickReasons.accessMode).toContain("Full access");
+
+    expect(reasonText(startView(answered({ kind: "none" })).reason)).toBe(
+      "Nothing here points at a repository, so no project is picked. Choose one, or start it without code.",
     );
     expect(startView(answered({ kind: "none" })).pickReason).toBe(
       "Nothing here points at a repository.",
     );
-  });
-});
+    expect(reasonText(startView(answered({ kind: "ambiguous" })).reason)).toBe(
+      "These point at more than one project, so none is picked. Choose one, or start it without code.",
+    );
+    expect(startView(answered({ kind: "ambiguous" })).pickReason).toBe(
+      "These point at more than one project.",
+    );
+    expect(reasonText(startView({ kind: "loading" }).reason)).toBe(
+      "Looking for the project these belong to.",
+    );
+    expect(startView({ kind: "loading" }).pickReasons.accessMode).toBe(
+      "Comes from the project you choose.",
+    );
 
-describe("buildThreadStartView: the project", () => {
-  it("takes the matched project", () => {
-    const view = startView(answered(matchOf()));
-    expect(view.projectPick).toEqual({ kind: "project", projectId: WEBSHOP_PROJECT.id });
-    expect(view.projectName).toBe("webshop");
-    expect(view.isProjectPicked).toBe(true);
-    expect(view.lookupFailed).toBe(false);
-  });
-
-  it("lets the chosen project win over a late match", () => {
-    const view = startView(answered(matchOf()), { chosenProject: OPS_PROJECT.id });
-    expect(view.projectPick).toEqual({ kind: "project", projectId: OPS_PROJECT.id });
-    expect(view.projectName).toBe("ops");
-    expect(reasonText(view.reason)).toContain("which you chose");
-  });
-
-  it("treats No project as a pick of its own, and not as a Project", () => {
-    const view = startView(answered(matchOf()), { chosenProject: null });
-    expect(view.projectPick).toEqual({ kind: "none" });
-    expect(view.projectName).toBeUndefined();
-    expect(view.isProjectPicked).toBe(true);
+    const failed = startView({ kind: "failed", reason: "cannot reach the controller" });
+    expect(reasonText(failed.reason)).toBe(
+      "Could not look up the project: cannot reach the controller. Choose one, or try again.",
+    );
+    expect(failed.pickReason).toBe(reasonText(failed.reason));
+    expect(failed.lookupFailed).toBe(true);
   });
 
-  it("picks nothing while the lookup is loading, refetching or failed, or found nothing", () => {
+  it("resolves project picks, lookupFailed, and sendBlock across lookup states and user choices", () => {
+    const matched = startView(answered(matchOf()));
+    expect(matched.projectPick).toEqual({ kind: "project", projectId: WEBSHOP_PROJECT.id });
+    expect(matched.projectName).toBe("webshop");
+    expect(matched.isProjectPicked).toBe(true);
+    expect(matched.lookupFailed).toBe(false);
+    expect(matched.sendBlock).toBeNull();
+
+    const chosen = startView(answered(matchOf()), { chosenProject: OPS_PROJECT.id });
+    expect(chosen.projectPick).toEqual({ kind: "project", projectId: OPS_PROJECT.id });
+    expect(chosen.projectName).toBe("ops");
+    expect(reasonText(chosen.reason)).toContain("which you chose");
+
+    const noProj = startView(answered(matchOf()), { chosenProject: null });
+    expect(noProj.projectPick).toEqual({ kind: "none" });
+    expect(noProj.projectName).toBeUndefined();
+    expect(noProj.isProjectPicked).toBe(true);
+
     for (const lookup of [
       { kind: "loading" },
       { kind: "refetching" },
@@ -272,126 +227,80 @@ describe("buildThreadStartView: the project", () => {
       expect(view.projectPick).toEqual({ kind: "unpicked" });
       expect(view.isProjectPicked).toBe(false);
     }
-  });
 
-  it("offers a retry for a failed lookup, and not for one that is refetching", () => {
     expect(startView({ kind: "failed", reason: "down" }).lookupFailed).toBe(true);
     const refetching = startView({ kind: "refetching" });
     expect(refetching.lookupFailed).toBe(false);
     expect(reasonText(refetching.reason)).toBe("Looking for the project these belong to.");
-  });
 
-  it("ignores a failed lookup once the user chose", () => {
-    const view = startView({ kind: "failed", reason: "down" }, { chosenProject: null });
-    expect(view.lookupFailed).toBe(false);
-    expect(view.isProjectPicked).toBe(true);
-  });
-});
+    const chosenOverFailure = startView(
+      { kind: "failed", reason: "down" },
+      { chosenProject: null },
+    );
+    expect(chosenOverFailure.lookupFailed).toBe(false);
+    expect(chosenOverFailure.isProjectPicked).toBe(true);
+    expect(chosenOverFailure.sendBlock).toBeNull();
 
-describe("buildThreadStartView: whether a new send may go", () => {
-  const withFailedRefresh: ProjectLookup = { kind: "failed", reason: "down" };
-
-  it("goes with a matched project and a message", () => {
-    expect(startView(answered(matchOf())).sendBlock).toBeNull();
-  });
-
-  it("waits while the lookup loads or refetches", () => {
     expect(startView({ kind: "loading" }).sendBlock).toBe("matching");
     expect(startView({ kind: "refetching" }).sendBlock).toBe("matching");
-  });
-
-  it("needs a project after a failed lookup, an empty one and an ambiguous one", () => {
-    expect(startView(withFailedRefresh).sendBlock).toBe("no-project");
+    expect(startView({ kind: "failed", reason: "down" }).sendBlock).toBe("no-project");
     expect(startView(answered({ kind: "none" })).sendBlock).toBe("no-project");
     expect(startView(answered({ kind: "ambiguous" })).sendBlock).toBe("no-project");
-  });
-
-  it("needs words or an image once a project is picked", () => {
     expect(startView(answered(matchOf()), { text: "  " }).sendBlock).toBe("no-message");
-    const image = [{ id: "i" }] as never;
-    expect(startView(answered(matchOf()), { text: "", attachments: image }).sendBlock).toBeNull();
-  });
-
-  it("goes with No project and a message, whatever the lookup", () => {
     expect(
-      startView({ kind: "failed", reason: "down" }, { chosenProject: null }).sendBlock,
+      startView(answered(matchOf()), { text: "", attachments: [{ id: "i" }] as never }).sendBlock,
     ).toBeNull();
   });
-});
 
-describe("buildThreadStartView: the workspace and the access", () => {
-  const opsMatch = (resourceId: string) =>
-    answered(matchOf({ projectId: OPS_PROJECT.id, resourceId }));
-  const primarySetting: DraftReads = {
-    ...READS,
-    settings: { controller: {}, user: { "thread.workspace": "primary" } },
-  };
+  it("resolves workspace and access mode from settings, evidence, and explicit picks", () => {
+    const opsMatch = (resourceId: string) =>
+      answered(matchOf({ projectId: OPS_PROJECT.id, resourceId }));
+    const primarySetting: DraftReads = {
+      ...READS,
+      settings: { controller: {}, user: { "thread.workspace": "primary" } },
+    };
 
-  it("picks the main workspace of the repository with the evidence when the setting is primary", () => {
-    const { view } = startView(opsMatch(RUNBOOKS.id), {}, primarySetting);
-    expect(view.resolved.config.workspace).toEqual({ kind: "primary", resourceId: RUNBOOKS.id });
-  });
-
-  it("keeps the project's default workspace without that setting", () => {
-    const { view } = startView(opsMatch(RUNBOOKS.id));
-    expect(view.resolved.config.workspace).toEqual({
+    expect(
+      startView(opsMatch(RUNBOOKS.id), {}, primarySetting).view.resolved.config.workspace,
+    ).toEqual({
+      kind: "primary",
+      resourceId: RUNBOOKS.id,
+    });
+    expect(startView(opsMatch(RUNBOOKS.id)).view.resolved.config.workspace).toEqual({
       kind: "ephemeral",
       checkouts: [{ resourceId: INFRA.id }, { resourceId: RUNBOOKS.id }],
     });
-  });
 
-  it("lets the user's workspace pick win over the evidence", () => {
     const picked = { kind: "primary", resourceId: INFRA.id } as const;
-    const { view } = startView(
-      opsMatch(RUNBOOKS.id),
-      { picks: { workspace: picked } },
-      primarySetting,
-    );
-    expect(view.resolved.config.workspace).toEqual(picked);
+    expect(
+      startView(opsMatch(RUNBOOKS.id), { picks: { workspace: picked } }, primarySetting).view
+        .resolved.config.workspace,
+    ).toEqual(picked);
+
+    expect(
+      startView({ kind: "loading" }, { chosenProject: null }).view.fields.accessMode.value,
+    ).toBe("approval-required");
+    expect(
+      startView({ kind: "loading" }, { chosenProject: null, picks: { accessMode: "full-access" } })
+        .view.fields.accessMode.value,
+    ).toBe("full-access");
   });
 
-  it("starts No project with approval-required access, unless the user picked another", () => {
-    const asking = startView({ kind: "loading" }, { chosenProject: null }).view;
-    expect(asking.fields.accessMode.value).toBe("approval-required");
-    const picked = startView(
-      { kind: "loading" },
-      { chosenProject: null, picks: { accessMode: "full-access" } },
-    ).view;
-    expect(picked.fields.accessMode.value).toBe("full-access");
-  });
-});
-
-describe("buildThingsDraftKey", () => {
-  it("is the same for any order and differs for other sets", () => {
+  it("builds order-independent draft keys, resets picks on project change, and formats start errors", () => {
     expect(buildThingsDraftKey(["b", "a"])).toBe(buildThingsDraftKey(["a", "b"]));
     expect(buildThingsDraftKey(["a"])).not.toBe(buildThingsDraftKey(["a", "b"]));
-  });
-});
 
-describe("buildPicksForProjectChoice", () => {
-  const picked = {
-    accessMode: "full-access",
-    workspace: { kind: "primary", resourceId: "r" },
-  } as const;
-
-  it("drops the workspace pick for a project, and keeps the access pick", () => {
+    const picked = {
+      accessMode: "full-access",
+      workspace: { kind: "primary", resourceId: "r" },
+    } as const;
     expect(buildPicksForProjectChoice(picked, "p")).toEqual({ accessMode: "full-access" });
-  });
-
-  it("drops the access and workspace picks for No project", () => {
     expect(buildPicksForProjectChoice(picked, null)).toEqual({});
-  });
-});
 
-describe("describeThreadStartError", () => {
-  it("leaves the advice of a controller refusal as it is", () => {
     const refusal = new ApiError("invalid_state", "moss is at its limit. Try again later.");
     expect(describeThreadStartError("Fix it", refusal)).toBe(
       "“Fix it” was not started as a thread: moss is at its limit. Try again later.",
     );
-  });
-
-  it("adds Try again for a failure that carries no advice", () => {
     expect(
       describeThreadStartError(
         "Fix it",

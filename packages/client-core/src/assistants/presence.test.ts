@@ -21,67 +21,42 @@ const buildAdaSession = (id: string, createdAt: string, over: Partial<Session> =
 const EARLIER = "2026-09-26T10:00:00.000Z";
 const LATER = "2026-09-26T11:00:00.000Z";
 
-describe("findNewestConversationSession", () => {
-  it("finds the newest session, whatever the order of the list", () => {
+describe("assistant presence", () => {
+  it("finds the newest conversation session for an assistant regardless of order or unrelated sessions", () => {
     const older = buildAdaSession("s1", EARLIER);
     const newer = buildAdaSession("s2", LATER);
 
     expect(findNewestConversationSession(ADA, [newer, older])).toBe(newer);
     expect(findNewestConversationSession(ADA, [older, newer])).toBe(newer);
-  });
-
-  it("finds nothing when the assistant has no session yet", () => {
     expect(findNewestConversationSession(ADA, [])).toBeNull();
-  });
 
-  it("ignores the sessions of other assistants, of Threads, and the assistant's sessions outside a conversation", () => {
-    const ada = buildAdaSession("s1", EARLIER);
     const sessions = [
       buildSession({ id: "b1", agentId: BOB, conversationId: "c2", createdAt: LATER }),
       buildSession({ id: "t1", createdAt: LATER }),
       buildSession({ id: "w1", agentId: ADA, createdAt: LATER }),
-      ada,
+      older,
     ];
-
-    expect(findNewestConversationSession(ADA, sessions)).toBe(ada);
+    expect(findNewestConversationSession(ADA, sessions)).toBe(older);
   });
-});
 
-describe("decideAssistantPresence", () => {
-  it.each<Session["status"]>(["queued", "starting", "busy"])(
-    "is working while the session is %s",
-    (status) => {
-      expect(decideAssistantPresence(buildAdaSession("s1", LATER, { status }))).toBe("working");
-    },
-  );
-
-  it("is idle while the session is idle", () => {
+  it("maps session states to working, idle, asleep, unavailable, or null", () => {
+    for (const status of ["queued", "starting", "busy"] as const) {
+      expect(decideAssistantPresence(buildAdaSession("s1", LATER, { status })), status).toBe(
+        "working",
+      );
+    }
     expect(decideAssistantPresence(buildAdaSession("s1", LATER))).toBe("idle");
-  });
-
-  it("is asleep when the session has exited and can be resumed", () => {
-    const session = buildAdaSession("s1", LATER, { status: "exited", resumable: true });
-
-    expect(decideAssistantPresence(session)).toBe("asleep");
-  });
-
-  it("has no presence when the assistant has no session yet", () => {
+    expect(
+      decideAssistantPresence(buildAdaSession("s1", LATER, { status: "exited", resumable: true })),
+    ).toBe("asleep");
     expect(decideAssistantPresence(null)).toBeNull();
-  });
-
-  it("is unavailable when the session has exited and cannot be resumed", () => {
-    const session = buildAdaSession("s1", LATER, { status: "exited", resumable: false });
-
-    expect(decideAssistantPresence(session)).toBe("unavailable");
-  });
-
-  it("is unavailable when the crash-loop guard holds the session", () => {
-    const session = buildAdaSession("s1", LATER, {
-      status: "exited",
-      resumable: true,
-      resumeHeld: true,
-    });
-
-    expect(decideAssistantPresence(session)).toBe("unavailable");
+    expect(
+      decideAssistantPresence(buildAdaSession("s1", LATER, { status: "exited", resumable: false })),
+    ).toBe("unavailable");
+    expect(
+      decideAssistantPresence(
+        buildAdaSession("s1", LATER, { status: "exited", resumable: true, resumeHeld: true }),
+      ),
+    ).toBe("unavailable");
   });
 });

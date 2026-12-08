@@ -20,167 +20,122 @@ const initiativeLane = buildLane("initiative:platform", "Platform", null, [], {
   initiative: { initiativeId: "platform", hue: 245, isRow: false },
 });
 
-describe("isFolded", () => {
-  it("opens a lane and folds a row by default, with no filter", () => {
-    const folds = buildBoardFolds();
+describe("board-folds", () => {
+  it("evaluates default, saved, and filter-scoped fold state for lanes, rows, and the top block", () => {
+    const defaults = buildBoardFolds();
+    expect(isFolded(defaults, core)).toBe(false);
+    expect(isFolded(defaults, row)).toBe(true);
+    expect(isFolded(defaults, initiativeLane)).toBe(false);
 
-    expect(isFolded(folds, core)).toBe(false);
-    expect(isFolded(folds, row)).toBe(true);
-    expect(isFolded(folds, initiativeLane)).toBe(false);
-  });
-
-  it("folds a lane by foldedLaneIds and opens a row by openedInitiativeIds", () => {
-    const folds = buildBoardFolds({
+    const saved = buildBoardFolds({
       saved: { foldedLaneIds: ["core"], openedInitiativeIds: ["platform"] },
     });
+    expect(isFolded(saved, core)).toBe(true);
+    expect(isFolded(saved, edge)).toBe(false);
+    expect(isFolded(saved, row)).toBe(false);
 
-    expect(isFolded(folds, core)).toBe(true);
-    expect(isFolded(folds, edge)).toBe(false);
-    expect(isFolded(folds, row)).toBe(false);
-  });
+    expect(
+      isFolded(
+        buildBoardFolds({ saved: { foldedLaneIds: [row.id], openedInitiativeIds: ["platform"] } }),
+        row,
+      ),
+    ).toBe(false);
 
-  it("does not fold a row because a lane with the same id is saved folded", () => {
-    const folds = buildBoardFolds({
-      saved: { foldedLaneIds: [row.id], openedInitiativeIds: ["platform"] },
-    });
-
-    expect(isFolded(folds, row)).toBe(false);
-  });
-
-  it("opens lanes and rows while a filter is on, whatever was saved", () => {
-    const folds = buildBoardFolds({
+    const filtering = buildBoardFolds({
       isFiltering: true,
       saved: { foldedLaneIds: ["core"], isInitiativeBlockFolded: true },
     });
+    expect(isFolded(filtering, core)).toBe(false);
+    expect(isFolded(filtering, row)).toBe(false);
+    expect(isBlockFolded(filtering)).toBe(false);
 
-    expect(isFolded(folds, core)).toBe(false);
-    expect(isFolded(folds, row)).toBe(false);
-    expect(isBlockFolded(folds)).toBe(false);
-  });
-
-  it("folds what the user folded since the filter came on", () => {
-    const folds = buildBoardFolds({
+    const sinceFilter = buildBoardFolds({
       isFiltering: true,
       sinceFilter: { foldedLaneIds: ["core"], foldedInitiativeIds: ["platform"] },
     });
-
-    expect(isFolded(folds, core)).toBe(true);
-    expect(isFolded(folds, row)).toBe(true);
-    expect(isFolded(folds, edge)).toBe(false);
-  });
-});
-
-describe("toggleFold", () => {
-  it("saves the fold of a lane and the opening of a row when no filter is on", () => {
-    const folds = toggleFold(toggleFold(buildBoardFolds(), core), row);
-
-    expect([...folds.saved.foldedLaneIds]).toEqual(["core"]);
-    expect([...folds.saved.openedInitiativeIds]).toEqual(["platform"]);
-    expect(folds.sinceFilter).toEqual(EMPTY_FILTER_FOLDS);
+    expect(isFolded(sinceFilter, core)).toBe(true);
+    expect(isFolded(sinceFilter, row)).toBe(true);
+    expect(isFolded(sinceFilter, edge)).toBe(false);
   });
 
-  it("folds the other way on a second call", () => {
-    const folds = toggleFold(toggleFold(buildBoardFolds(), core), core);
-
-    expect(isFolded(folds, core)).toBe(false);
-  });
-
-  it("keeps a fold made while filtering apart from the saved ones", () => {
-    const filtering = buildBoardFolds({ isFiltering: true, saved: { foldedLaneIds: ["edge"] } });
-    const folds = toggleFold(toggleFold(filtering, core), row);
-
-    expect([...folds.sinceFilter.foldedLaneIds]).toEqual(["core"]);
-    expect([...folds.sinceFilter.foldedInitiativeIds]).toEqual(["platform"]);
-    expect([...folds.saved.foldedLaneIds]).toEqual(["edge"]);
-  });
-
-  it("leaves the value it was given as it was", () => {
+  it("toggles lane, row, and block folds without mutating inputs and keeps filter folds separate", () => {
     const before = buildBoardFolds();
-    toggleFold(before, core);
-    toggleBlockFold(before);
+    const toggled = toggleFold(toggleFold(before, core), row);
+    expect([...toggled.saved.foldedLaneIds]).toEqual(["core"]);
+    expect([...toggled.saved.openedInitiativeIds]).toEqual(["platform"]);
+    expect(toggled.sinceFilter).toEqual(EMPTY_FILTER_FOLDS);
+    expect(isFolded(toggleFold(toggleFold(before, core), core), core)).toBe(false);
 
+    const filtering = buildBoardFolds({ isFiltering: true, saved: { foldedLaneIds: ["edge"] } });
+    const filterToggled = toggleFold(toggleFold(filtering, core), row);
+    expect([...filterToggled.sinceFilter.foldedLaneIds]).toEqual(["core"]);
+    expect([...filterToggled.sinceFilter.foldedInitiativeIds]).toEqual(["platform"]);
+    expect([...filterToggled.saved.foldedLaneIds]).toEqual(["edge"]);
+
+    const blockToggled = toggleBlockFold(before);
+    expect(isBlockFolded(before)).toBe(false);
+    expect(isBlockFolded(blockToggled)).toBe(true);
+    expect(blockToggled.saved.isInitiativeBlockFolded).toBe(true);
     expect(before).toEqual(buildBoardFolds());
-  });
-});
 
-describe("the block of rows On top", () => {
-  it("is open by default and saves its fold when no filter is on", () => {
-    const folds = toggleBlockFold(buildBoardFolds());
-
-    expect(isBlockFolded(buildBoardFolds())).toBe(false);
-    expect(isBlockFolded(folds)).toBe(true);
-    expect(folds.saved.isInitiativeBlockFolded).toBe(true);
+    const savedBlock = { isInitiativeBlockFolded: true };
+    const filterBlock = toggleBlockFold(buildBoardFolds({ isFiltering: true, saved: savedBlock }));
+    expect(isBlockFolded(filterBlock)).toBe(true);
+    expect(filterBlock.saved.isInitiativeBlockFolded).toBe(true);
+    expect(isBlockFolded({ ...filterBlock, isFiltering: false })).toBe(true);
+    expect(isBlockFolded(buildBoardFolds({ isFiltering: true, saved: savedBlock }))).toBe(false);
   });
 
-  it("holds a fold made while filtering only for the filter, and the saved fold returns after it", () => {
-    const saved = { isInitiativeBlockFolded: true };
-    const filtering = toggleBlockFold(buildBoardFolds({ isFiltering: true, saved }));
+  it("plans fold-everything across normal, all-folded, open-row, off-board-row, filtered, and empty boards", () => {
+    const targets = [core, edge, row];
 
-    expect(isBlockFolded(filtering)).toBe(true);
-    expect(filtering.saved.isInitiativeBlockFolded).toBe(true);
-    expect(isBlockFolded({ ...filtering, isFiltering: false })).toBe(true);
-    expect(isBlockFolded(buildBoardFolds({ isFiltering: true, saved }))).toBe(false);
-  });
-});
+    const foldAll = planFoldEverything(
+      buildBoardFolds({ saved: { openedInitiativeIds: ["platform"] } }),
+      targets,
+    );
+    expect(foldAll.isOpening).toBe(false);
+    expect([...foldAll.folds.saved.foldedLaneIds].toSorted()).toEqual(["core", "edge"]);
+    expect([...foldAll.folds.saved.openedInitiativeIds]).toEqual([]);
+    expect(foldAll.changing.map((target) => target.id)).toEqual(["core", "edge", row.id]);
 
-describe("planFoldEverything", () => {
-  const targets = [core, edge, row];
+    const openAll = planFoldEverything(
+      buildBoardFolds({ saved: { foldedLaneIds: ["core", "edge"] } }),
+      targets,
+    );
+    expect(openAll.isOpening).toBe(true);
+    expect([...openAll.folds.saved.foldedLaneIds]).toEqual([]);
+    expect(openAll.changing.map((target) => target.id)).toEqual(["core", "edge"]);
 
-  it("folds every lane and closes every open row, with no filter", () => {
-    const folds = buildBoardFolds({ saved: { openedInitiativeIds: ["platform"] } });
-    const plan = planFoldEverything(folds, targets);
+    const closeRowOnly = planFoldEverything(
+      buildBoardFolds({
+        saved: { foldedLaneIds: ["core", "edge"], openedInitiativeIds: ["platform"] },
+      }),
+      targets,
+    );
+    expect(closeRowOnly.isOpening).toBe(false);
+    expect(closeRowOnly.changing.map((target) => target.id)).toEqual([row.id]);
 
-    expect(plan.isOpening).toBe(false);
-    expect([...plan.folds.saved.foldedLaneIds].toSorted()).toEqual(["core", "edge"]);
-    expect([...plan.folds.saved.openedInitiativeIds]).toEqual([]);
-    expect(plan.changing.map((target) => target.id)).toEqual(["core", "edge", row.id]);
-  });
+    expect(
+      planFoldEverything(
+        buildBoardFolds({
+          saved: { foldedLaneIds: ["core", "edge"], openedInitiativeIds: ["elsewhere"] },
+        }),
+        [core, edge],
+      ).isOpening,
+    ).toBe(false);
 
-  it("opens the lanes when all are folded and no row is open", () => {
-    const folds = buildBoardFolds({ saved: { foldedLaneIds: ["core", "edge"] } });
-    const plan = planFoldEverything(folds, targets);
-
-    expect(plan.isOpening).toBe(true);
-    expect([...plan.folds.saved.foldedLaneIds]).toEqual([]);
-    expect(plan.changing.map((target) => target.id)).toEqual(["core", "edge"]);
-  });
-
-  it("folds rather than opens when all lanes are folded but a row is open, and changes only the row", () => {
-    const folds = buildBoardFolds({
-      saved: { foldedLaneIds: ["core", "edge"], openedInitiativeIds: ["platform"] },
-    });
-    const plan = planFoldEverything(folds, targets);
-
-    expect(plan.isOpening).toBe(false);
-    expect(plan.changing.map((target) => target.id)).toEqual([row.id]);
-  });
-
-  it("counts an opened row of an Initiative that has no row on the board as an open row", () => {
-    const folds = buildBoardFolds({
-      saved: { foldedLaneIds: ["core", "edge"], openedInitiativeIds: ["elsewhere"] },
-    });
-
-    expect(planFoldEverything(folds, [core, edge]).isOpening).toBe(false);
-  });
-
-  it("treats rows as lanes while a filter is on", () => {
     const filtering = buildBoardFolds({ isFiltering: true });
-    const folding = planFoldEverything(filtering, targets);
+    const filterFold = planFoldEverything(filtering, targets);
+    expect(filterFold.isOpening).toBe(false);
+    expect([...filterFold.folds.sinceFilter.foldedLaneIds].toSorted()).toEqual(["core", "edge"]);
+    expect([...filterFold.folds.sinceFilter.foldedInitiativeIds]).toEqual(["platform"]);
+    expect(filterFold.folds.saved).toEqual(filtering.saved);
 
-    expect(folding.isOpening).toBe(false);
-    expect([...folding.folds.sinceFilter.foldedLaneIds].toSorted()).toEqual(["core", "edge"]);
-    expect([...folding.folds.sinceFilter.foldedInitiativeIds]).toEqual(["platform"]);
-    expect(folding.folds.saved).toEqual(filtering.saved);
+    const filterOpen = planFoldEverything(filterFold.folds, targets);
+    expect(filterOpen.isOpening).toBe(true);
+    expect(filterOpen.folds.sinceFilter).toEqual(EMPTY_FILTER_FOLDS);
+    expect(filterOpen.changing).toHaveLength(3);
 
-    const opening = planFoldEverything(folding.folds, targets);
-    expect(opening.isOpening).toBe(true);
-    expect(opening.folds.sinceFilter).toEqual(EMPTY_FILTER_FOLDS);
-    expect(opening.changing).toHaveLength(3);
-  });
-
-  it("changes nothing when there is nothing to fold", () => {
-    const plan = planFoldEverything(buildBoardFolds(), []);
-
-    expect(plan.changing).toEqual([]);
+    expect(planFoldEverything(buildBoardFolds(), []).changing).toEqual([]);
   });
 });

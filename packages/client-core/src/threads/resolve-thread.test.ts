@@ -176,290 +176,228 @@ const pickOption = (id: string, value: string | boolean): ThreadChoice => ({
   value,
 });
 
-describe("resolveThreadConfig: a draft's model and options", () => {
-  it("runs with its own config when nothing is picked", () => {
-    const resolved = resolveDraft({});
-    expect(resolved.config).toEqual({ ...BASE, workspace: { kind: "none" } });
-    expect(resolved.description).toBe(SONNET);
-    expect(resolved.resolvedHarnessId).toBe(CLAUDE.defaultHarnessId);
-  });
+describe("resolveThreadConfig", () => {
+  it("resolves a draft's options across model switches, preserving held-back options and validating values", () => {
+    const untouched = resolveDraft({});
+    expect(untouched.config).toEqual({ ...BASE, workspace: { kind: "none" } });
+    expect(untouched.description).toBe(SONNET);
+    expect(untouched.resolvedHarnessId).toBe(CLAUDE.defaultHarnessId);
 
-  it("keeps a picked option across a model change when the new model offers it", () => {
-    const resolved = resolveDraft(
-      applyThreadChoices(pickOption("effort", "high"), pickEntry(OPUS)),
-    );
-    expect(resolved.config).toMatchObject({ model: OPUS.model, options: { effort: "high" } });
-  });
+    expect(
+      resolveDraft(applyThreadChoices(pickOption("effort", "high"), pickEntry(OPUS))).config,
+    ).toMatchObject({ model: OPUS.model, options: { effort: "high" } });
 
-  it("brings an option back when the model that offers it is picked again (X, then Y, then X)", () => {
+    // X -> Y -> X restores an option the intermediate model did not support.
     const onOpus = applyThreadChoices(pickEntry(OPUS), pickOption("effort", "max"));
     expect(resolveDraft(onOpus).config.options).toEqual({ effort: "max" });
-
-    // Sonnet has no "max", so the choice is held back, not forgotten.
     const onSonnet = applyThreadChoice(onOpus, pickEntry(SONNET));
     expect(resolveDraft(onSonnet).config.options).toEqual({});
-
     expect(resolveDraft(applyThreadChoice(onSonnet, pickEntry(OPUS))).config.options).toEqual({
       effort: "max",
     });
-  });
 
-  it("keeps the draft's own options the model offers, under the picked ones", () => {
-    const base = { ...BASE, options: { effort: "high", bogus: "x" } };
-    expect(resolveDraft({}, CATALOGS, base).config.options).toEqual({ effort: "high" });
+    const baseWithOpts = { ...BASE, options: { effort: "high", bogus: "x" } };
+    expect(resolveDraft({}, CATALOGS, baseWithOpts).config.options).toEqual({ effort: "high" });
     expect(
-      resolveDraft(applyThreadChoices(pickOption("effort", "low")), CATALOGS, base).config.options,
-    ).toEqual({
-      effort: "low",
-    });
+      resolveDraft(applyThreadChoices(pickOption("effort", "low")), CATALOGS, baseWithOpts).config
+        .options,
+    ).toEqual({ effort: "low" });
     expect(
-      resolveDraft(applyThreadChoices(pickEntry(HAIKU)), CATALOGS, base).config.options,
+      resolveDraft(applyThreadChoices(pickEntry(HAIKU)), CATALOGS, baseWithOpts).config.options,
     ).toEqual({});
-  });
 
-  it("applies the latest choice of an option, and drops an earlier one for good", () => {
-    const resolved = resolveDraft(
-      applyThreadChoices(pickEntry(OPUS), pickOption("effort", "max"), pickOption("effort", "low")),
-    );
-    expect(resolved.config.options).toEqual({ effort: "low" });
-  });
+    expect(
+      resolveDraft(
+        applyThreadChoices(
+          pickEntry(OPUS),
+          pickOption("effort", "max"),
+          pickOption("effort", "low"),
+        ),
+      ).config.options,
+    ).toEqual({ effort: "low" });
 
-  it("offers an option only to the model that declares it, and only with a valid value", () => {
-    const picks = applyThreadChoices(pickOption("effort", "low"), pickOption("thinking", true));
-    expect(resolveDraft(applyThreadChoice(picks, pickEntry(OPUS))).config.options).toEqual({
+    const multiOpts = applyThreadChoices(pickOption("effort", "low"), pickOption("thinking", true));
+    expect(resolveDraft(applyThreadChoice(multiOpts, pickEntry(OPUS))).config.options).toEqual({
       effort: "low",
       thinking: true,
     });
-    expect(resolveDraft(applyThreadChoice(picks, pickEntry(HAIKU))).config.options).toEqual({});
+    expect(resolveDraft(applyThreadChoice(multiOpts, pickEntry(HAIKU))).config.options).toEqual({});
     expect(
       resolveDraft({ options: { thinking: "yes" }, model: OPUS.model }).config.options,
     ).toEqual({});
+    expect(
+      resolveDraft(applyThreadChoices(pickEntry(OPUS), pickOption("thinking", false))).config
+        .options,
+    ).toEqual({ thinking: false });
   });
 
-  it("keeps an explicit false of a boolean option", () => {
-    const resolved = resolveDraft(
-      applyThreadChoices(pickEntry(OPUS), pickOption("thinking", false)),
-    );
-    expect(resolved.config.options).toEqual({ thinking: false });
-  });
-
-  it("keeps a model no profile holds, which has no entry and so no options", () => {
-    const resolved = resolveDraft(
+  it("resolves a draft's account, harness, and model choices including custom models and empty accounts", () => {
+    const custom = resolveDraft(
       applyThreadChoices(pickOption("effort", "low"), pickCustom("my-own")),
     );
-    expect(resolved.config).toMatchObject({ model: "my-own", options: {} });
-    expect(resolved.entry).toBeUndefined();
-  });
+    expect(custom.config).toMatchObject({ model: "my-own", options: {} });
+    expect(custom.entry).toBeUndefined();
 
-  it("takes the account, the harness and the model of a pick together", () => {
-    const resolved = resolveDraft(applyThreadChoices(pickEntry(GPT)));
-    expect(resolved.config).toMatchObject({
+    const gpt = resolveDraft(applyThreadChoices(pickEntry(GPT)));
+    expect(gpt.config).toMatchObject({
       providerAccountId: CODEX.id,
       harnessId: "codex/codex",
       model: GPT.model,
     });
-    expect(resolved.entry).toBe(GPT);
-  });
+    expect(gpt.entry).toBe(GPT);
 
-  it("runs a pick in the harness the menu showed, not the account's default one", () => {
-    const resolved = resolveDraft(applyThreadChoices(pickEntry(GLM_IN_PI)));
-    expect(resolved.config).toMatchObject({
+    const glm = resolveDraft(applyThreadChoices(pickEntry(GLM_IN_PI)));
+    expect(glm.config).toMatchObject({
       providerAccountId: CLAUDE.id,
       harnessId: "pi/pi",
       model: GLM_IN_PI.model,
     });
-    expect(resolved.resolvedHarnessId).toBe("pi/pi");
-    expect(resolved.entry).toBe(GLM_IN_PI);
-  });
+    expect(glm.resolvedHarnessId).toBe("pi/pi");
+    expect(glm.entry).toBe(GLM_IN_PI);
 
-  it("finds the entry of a model that two harnesses offer by the harness picked", () => {
     const inPi = { ...SONNET, harnessId: "pi/pi", resolvedHarnessId: "pi/pi", options: [] };
-    const catalogs = {
+    const dualHarness = {
       ...CATALOGS,
       modelProfiles: [buildModelProfile([buildProfileSection(CLAUDE_IDENTITY, [SONNET, inPi])])],
     };
+    expect(resolveDraft(applyThreadChoices(pickEntry(inPi)), dualHarness).entry).toBe(inPi);
+    expect(resolveDraft(applyThreadChoices(pickEntry(SONNET)), dualHarness).entry).toBe(SONNET);
 
-    expect(resolveDraft(applyThreadChoices(pickEntry(inPi)), catalogs).entry).toBe(inPi);
-    expect(resolveDraft(applyThreadChoices(pickEntry(SONNET)), catalogs).entry).toBe(SONNET);
-  });
-
-  it("leaves the model open when only another account is picked, since its model belonged to the first account", () => {
-    const resolved = resolveDraft({ providerAccountId: CODEX.id });
-    expect(resolved.config).toMatchObject({
+    const otherAccount = resolveDraft({ providerAccountId: CODEX.id });
+    expect(otherAccount.config).toMatchObject({
       providerAccountId: CODEX.id,
       harnessId: null,
       model: null,
       runnerId: REMOTE.id,
     });
-    expect(resolved.resolvedHarnessId).toBe("codex/codex");
-    expect(resolved.entry).toBeUndefined();
-  });
+    expect(otherAccount.resolvedHarnessId).toBe("codex/codex");
+    expect(otherAccount.entry).toBeUndefined();
 
-  it("keeps the draft's own model when the account picked is the draft's own", () => {
-    const resolved = resolveDraft({ providerAccountId: CLAUDE.id }, CATALOGS, {
-      ...BASE,
-      model: OPUS.model,
-    });
-    expect(resolved.config.model).toBe(OPUS.model);
-  });
+    expect(
+      resolveDraft({ providerAccountId: CLAUDE.id }, CATALOGS, { ...BASE, model: OPUS.model })
+        .config.model,
+    ).toBe(OPUS.model);
 
-  it("gives an account with no entry anywhere no model, no options and no runner", () => {
     const empty = buildProviderAccount({ ...OPENAI_IDENTITY, id: "account-empty", label: "Empty" });
-    const resolved = resolveDraft(
+    const emptyResolved = resolveDraft(
       applyThreadChoices(pickOption("effort", "low")),
       { ...CATALOGS, accounts: [CLAUDE, empty] },
       { ...BASE, providerAccountId: empty.id, model: null, runnerId: null },
     );
-    expect(resolved.config).toMatchObject({
+    expect(emptyResolved.config).toMatchObject({
       providerAccountId: empty.id,
       model: null,
       runnerId: null,
       options: {},
     });
-    expect(resolved).toMatchObject({ runner: undefined, entry: undefined });
+    expect(emptyResolved).toMatchObject({ runner: undefined, entry: undefined });
   });
-});
 
-describe("resolveThreadConfig: a draft's runner", () => {
-  it("runs on a picked runner while the account has the harness there, whatever its availability", () => {
+  it("resolves a draft's runner from explicit picks, harness availability, and account defaults", () => {
     const offline = { ...REMOTE, connectivity: "offline" as const };
-    const resolved = resolveDraft(applyThreadChoices({ kind: "runner", runnerId: REMOTE.id }), {
+    const onOffline = resolveDraft(applyThreadChoices({ kind: "runner", runnerId: REMOTE.id }), {
       ...CATALOGS,
       runners: [LOCAL, offline],
     });
-    expect(resolved.config.runnerId).toBe(REMOTE.id);
-    expect(resolved).toMatchObject({ kind: "draft", runner: offline, diagnosticRunner: undefined });
-  });
-
-  it("keeps a picked runner on which the new account has the harness but is signed out, so the composer can say why", () => {
-    // Codex is installed on the local runner but not signed in there. The remote one is the base.
-    const base = { ...BASE, runnerId: REMOTE.id };
-    const resolved = resolveDraft(
-      applyThreadChoices({ kind: "runner", runnerId: LOCAL.id }, pickEntry(GPT)),
-      CATALOGS,
-      base,
-    );
-    expect(resolved.config).toMatchObject({
-      providerAccountId: CODEX.id,
-      runnerId: LOCAL.id,
-      model: "gpt-5",
+    expect(onOffline.config.runnerId).toBe(REMOTE.id);
+    expect(onOffline).toMatchObject({
+      kind: "draft",
+      runner: offline,
+      diagnosticRunner: undefined,
     });
-  });
 
-  it("keeps a picked runner through a model choice of another account that has the harness there", () => {
-    const resolved = resolveDraft(
-      applyThreadChoices({ kind: "runner", runnerId: REMOTE.id }, pickEntry(TEAM_ENTRY)),
-    );
-    expect(resolved.config).toMatchObject({
-      providerAccountId: TEAM.id,
-      runnerId: REMOTE.id,
-      model: TEAM_ENTRY.model,
-    });
-  });
+    // Codex is installed on LOCAL but not signed in: keeps picked runner so composer can explain.
+    expect(
+      resolveDraft(
+        applyThreadChoices({ kind: "runner", runnerId: LOCAL.id }, pickEntry(GPT)),
+        CATALOGS,
+        { ...BASE, runnerId: REMOTE.id },
+      ).config,
+    ).toMatchObject({ providerAccountId: CODEX.id, runnerId: LOCAL.id, model: "gpt-5" });
 
-  it("uses the default runner of an account that lacks the harness on the picked runner, and the pick comes back with an account that has it", () => {
-    const picked = applyThreadChoices({ kind: "runner", runnerId: MOSS.id });
-    // Codex is not on moss: its default runner applies instead.
-    const onCodex = applyThreadChoice(picked, pickEntry(GPT));
+    expect(
+      resolveDraft(
+        applyThreadChoices({ kind: "runner", runnerId: REMOTE.id }, pickEntry(TEAM_ENTRY)),
+      ).config,
+    ).toMatchObject({ providerAccountId: TEAM.id, runnerId: REMOTE.id, model: TEAM_ENTRY.model });
+
+    // Codex lacks harness on MOSS -> falls back to REMOTE, then MOSS returns when switching to TEAM.
+    const pickedMoss = applyThreadChoices({ kind: "runner", runnerId: MOSS.id });
+    const onCodex = applyThreadChoice(pickedMoss, pickEntry(GPT));
     expect(resolveDraft(onCodex).config).toMatchObject({ runnerId: REMOTE.id, model: GPT.model });
-    // Team is on moss, so the pick applies again.
     const onTeam = applyThreadChoice(onCodex, pickEntry(TEAM_ENTRY));
     expect(resolveDraft(onTeam).config).toMatchObject({ runnerId: MOSS.id });
     expect(onTeam.runnerId).toBe(MOSS.id);
-  });
 
-  it("uses the default runner of the harness picked when the pick changes the draft's own account to another harness", () => {
-    // Claude runs in pi on the local runner only; the draft's own runner is the remote one.
-    const base = { ...BASE, runnerId: REMOTE.id };
-    const resolved = resolveDraft(applyThreadChoices(pickEntry(GLM_IN_PI)), CATALOGS, base);
-    expect(resolved.config.runnerId).toBe(LOCAL.id);
-  });
+    expect(
+      resolveDraft(applyThreadChoices(pickEntry(GLM_IN_PI)), CATALOGS, {
+        ...BASE,
+        runnerId: REMOTE.id,
+      }).config.runnerId,
+    ).toBe(LOCAL.id);
 
-  it("follows the default runner of each account while no runner is picked (Claude, Codex, Team)", () => {
     const toCodex = applyThreadChoices(pickEntry(GPT));
     expect(resolveDraft(toCodex).config.runnerId).toBe(REMOTE.id);
-    const toTeam = applyThreadChoice(toCodex, pickEntry(TEAM_ENTRY));
-    expect(resolveDraft(toTeam).config).toMatchObject({ runnerId: LOCAL.id });
-  });
+    expect(resolveDraft(applyThreadChoice(toCodex, pickEntry(TEAM_ENTRY))).config).toMatchObject({
+      runnerId: LOCAL.id,
+    });
 
-  it("leaves the draft with no runner when its account has no default one, and names a reference runner apart", () => {
     const signedOut = buildProviderAccount(
       ANTHROPIC_IDENTITY,
       [],
       [{ runnerId: LOCAL.id, state: "not-signed-in" }],
     );
-    const resolved = resolveDraft(
+    const noDefault = resolveDraft(
       {},
       { ...CATALOGS, accounts: [signedOut] },
       { ...BASE, providerAccountId: signedOut.id, model: null, runnerId: null },
     );
-    expect(resolved.config.runnerId).toBeNull();
-    expect(resolved).toMatchObject({ runner: undefined, diagnosticRunner: LOCAL });
+    expect(noDefault.config.runnerId).toBeNull();
+    expect(noDefault).toMatchObject({ runner: undefined, diagnosticRunner: LOCAL });
   });
 
-  it("runs on the runner of the existing workspace it joins, whatever is picked", () => {
+  it("pins a draft's runner and menuRunnerId to a joined workspace and restores them when leaving", () => {
     const joined = { kind: "existing", workspaceId: THREAD_3F1.id } as const;
-    const picks = applyThreadChoices(
-      { kind: "runner", runnerId: REMOTE.id },
-      { kind: "workspace", workspace: joined },
-    );
-    const resolved = resolveDraft(picks);
-    expect(resolved.config.runnerId).toBe(MOSS.id);
-    expect(resolved).toMatchObject({ joined: THREAD_3F1, runner: MOSS });
-  });
+    const joinedChoice: ThreadChoice = { kind: "workspace", workspace: joined };
+    const pickedRemote: ThreadChoice = { kind: "runner", runnerId: REMOTE.id };
 
-  it("runs on the picked or default runner again once the draft leaves the joined workspace", () => {
-    const joined = { kind: "existing", workspaceId: THREAD_3F1.id } as const;
-    const picked = applyThreadChoices(
-      { kind: "runner", runnerId: REMOTE.id },
-      { kind: "workspace", workspace: joined },
-    );
-    const left = applyThreadChoice(picked, { kind: "workspace", workspace: { kind: "none" } });
+    const whileJoined = resolveDraft(applyThreadChoices(pickedRemote, joinedChoice));
+    expect(whileJoined.config.runnerId).toBe(MOSS.id);
+    expect(whileJoined).toMatchObject({ joined: THREAD_3F1, runner: MOSS, menuRunnerId: MOSS.id });
+
+    const left = applyThreadChoice(applyThreadChoices(pickedRemote, joinedChoice), {
+      kind: "workspace",
+      workspace: { kind: "none" },
+    });
     expect(resolveDraft(left)).toMatchObject({ joined: undefined });
     expect(resolveDraft(left).config.runnerId).toBe(REMOTE.id);
 
-    const noRunnerPicked = applyThreadChoices(
-      { kind: "workspace", workspace: joined },
-      { kind: "workspace", workspace: { kind: "none" } },
-    );
-    expect(resolveDraft(noRunnerPicked).config.runnerId).toBe(LOCAL.id);
-  });
-
-  it("judges the model menu on the joined workspace's runner, else the picked one, else on none", () => {
-    const joined: ThreadChoice = {
+    const leftWithoutPick = applyThreadChoices(joinedChoice, {
       kind: "workspace",
-      workspace: { kind: "existing", workspaceId: THREAD_3F1.id },
-    };
-    const picked: ThreadChoice = { kind: "runner", runnerId: REMOTE.id };
+      workspace: { kind: "none" },
+    });
+    expect(resolveDraft(leftWithoutPick).config.runnerId).toBe(LOCAL.id);
 
-    expect(resolveDraft(applyThreadChoices(picked, joined)).menuRunnerId).toBe(MOSS.id);
-    expect(resolveDraft(applyThreadChoices(picked)).menuRunnerId).toBe(REMOTE.id);
-    // The draft is placed on its default runner, but the menu must not judge by it.
+    expect(resolveDraft(applyThreadChoices(pickedRemote)).menuRunnerId).toBe(REMOTE.id);
     expect(resolveDraft({}).menuRunnerId).toBeNull();
-  });
 
-  it("lets the joined workspace's runner decide, for an account that lacks the harness there too", () => {
-    const joined = { kind: "existing", workspaceId: THREAD_3F1.id } as const;
-    const workspace: ThreadChoice = { kind: "workspace", workspace: joined };
-    expect(resolveDraft(applyThreadChoices(workspace, pickEntry(TEAM_ENTRY))).config).toMatchObject(
-      { runnerId: MOSS.id, model: TEAM_ENTRY.model },
-    );
-    expect(resolveDraft(applyThreadChoices(workspace, pickEntry(GPT))).config).toMatchObject({
+    expect(
+      resolveDraft(applyThreadChoices(joinedChoice, pickEntry(TEAM_ENTRY))).config,
+    ).toMatchObject({ runnerId: MOSS.id, model: TEAM_ENTRY.model });
+    expect(resolveDraft(applyThreadChoices(joinedChoice, pickEntry(GPT))).config).toMatchObject({
       runnerId: MOSS.id,
       model: GPT.model,
     });
   });
-});
 
-describe("resolveThreadConfig: a draft's workspace", () => {
-  const withRepo: ThreadCatalogs = {
-    ...CATALOGS,
-    projects: [WEBSHOP_PROJECT],
-    resources: [WEBSHOP],
-  };
-  const inProject: ThreadConfig = { ...BASE, projectId: WEBSHOP_PROJECT.id, workspace: null };
+  it("resolves a draft's default, named, and picked workspace and harness", () => {
+    const withRepo: ThreadCatalogs = {
+      ...CATALOGS,
+      projects: [WEBSHOP_PROJECT],
+      resources: [WEBSHOP],
+    };
+    const inProject: ThreadConfig = { ...BASE, projectId: WEBSHOP_PROJECT.id, workspace: null };
 
-  it("starts in the default workspace the composer shows when none is picked", () => {
     expect(resolveDraft({}, withRepo, inProject).config.workspace).toEqual({
       kind: "ephemeral",
       checkouts: [{ resourceId: WEBSHOP.id }],
@@ -467,42 +405,58 @@ describe("resolveThreadConfig: a draft's workspace", () => {
     expect(
       resolveDraft({}, withRepo, { ...inProject, preferredWorkspace: "primary" }).config.workspace,
     ).toEqual({ kind: "primary", resourceId: WEBSHOP.id });
-  });
 
-  it("starts in the workspace its address names, and in the picked one over that", () => {
     const named: ThreadConfig = {
       ...inProject,
       workspace: { kind: "existing", workspaceId: PRIMARY.id },
     };
     expect(resolveDraft({}, withRepo, named).config.workspace).toEqual(named.workspace);
-    const picked = { kind: "none" } as const;
     expect(
-      resolveDraft(applyThreadChoices({ kind: "workspace", workspace: picked }), withRepo, named)
-        .config.workspace,
-    ).toEqual(picked);
-  });
-
-  it("works without a checkout in a draft with no project", () => {
+      resolveDraft(
+        applyThreadChoices({ kind: "workspace", workspace: { kind: "none" } }),
+        withRepo,
+        named,
+      ).config.workspace,
+    ).toEqual({ kind: "none" });
     expect(resolveDraft({}).config.workspace).toEqual({ kind: "none" });
-  });
-});
 
-describe("resolveThreadConfig: a thread that has started", () => {
-  const buildActiveSession = (over: Partial<Parameters<typeof buildSession>[0]> = {}) =>
-    buildSession({
-      id: "s1",
-      providerAccountId: CLAUDE.id,
-      runnerId: LOCAL.id,
-      workspaceId: THREAD_3F1.id,
-      accessMode: "approval-required",
-      modelSelection: { model: SONNET.model, options: { effort: "high" } },
-      ...over,
+    const piDraft = resolveDraft({}, CATALOGS, {
+      ...BASE,
+      harnessId: "pi/pi",
+      model: GLM_IN_PI.model,
     });
-  const resolveActive = (picks: ThreadPicks, over?: Parameters<typeof buildActiveSession>[0]) =>
-    resolveThreadConfig(CATALOGS, { kind: "active", session: buildActiveSession(over) }, picks);
+    expect(piDraft.config.harnessId).toBe("pi/pi");
+    expect(piDraft.resolvedHarnessId).toBe("pi/pi");
+    expect(piDraft.entry?.name).toBe("GLM 5.3");
 
-  it("always runs on the Session's account, runner, workspace and access mode", () => {
-    const resolved = resolveActive(
+    expect(
+      resolveDraft({}, CATALOGS, { ...BASE, harnessId: "pi/pi", model: SONNET.model }).entry,
+    ).toBeUndefined();
+    expect(resolveDraft({}).resolvedHarnessId).toBe(ANTHROPIC_IDENTITY.harnessId);
+
+    const switchedAccount = resolveDraft({ providerAccountId: CODEX.id }, CATALOGS, {
+      ...BASE,
+      harnessId: "pi/pi",
+    });
+    expect(switchedAccount.config.harnessId).toBeNull();
+    expect(switchedAccount.resolvedHarnessId).toBe(OPENAI_IDENTITY.harnessId);
+  });
+
+  it("locks an active thread to its session's account, runner, harness, workspace, and access mode, and falls back to probed models", () => {
+    const buildActiveSession = (over: Partial<Parameters<typeof buildSession>[0]> = {}) =>
+      buildSession({
+        id: "s1",
+        providerAccountId: CLAUDE.id,
+        runnerId: LOCAL.id,
+        workspaceId: THREAD_3F1.id,
+        accessMode: "approval-required",
+        modelSelection: { model: SONNET.model, options: { effort: "high" } },
+        ...over,
+      });
+    const resolveActive = (picks: ThreadPicks, over?: Parameters<typeof buildActiveSession>[0]) =>
+      resolveThreadConfig(CATALOGS, { kind: "active", session: buildActiveSession(over) }, picks);
+
+    const locked = resolveActive(
       applyThreadChoices(
         { kind: "runner", runnerId: REMOTE.id },
         { kind: "workspace", workspace: { kind: "none" } },
@@ -510,23 +464,28 @@ describe("resolveThreadConfig: a thread that has started", () => {
         pickEntry(GPT),
       ),
     );
-    expect(resolved.config).toMatchObject({
+    expect(locked.config).toMatchObject({
       providerAccountId: CLAUDE.id,
       runnerId: LOCAL.id,
       workspace: { kind: "existing", workspaceId: THREAD_3F1.id },
       accessMode: "approval-required",
     });
-    expect(resolved).toMatchObject({ kind: "active", sessionId: "s1", runner: LOCAL });
-  });
+    expect(locked).toMatchObject({ kind: "active", sessionId: "s1", runner: LOCAL });
 
-  it("runs on the Session's runner even when the account has no readiness row there, and still finds the model's entry", () => {
-    const resolved = resolveActive({}, { runnerId: ISLAND.id });
-    expect(resolved.config.runnerId).toBe(ISLAND.id);
-    expect(resolved.description).toBe(SONNET);
-    expect(resolved.resolvedHarnessId).toBe(CLAUDE.defaultHarnessId);
-  });
+    const onIsland = resolveActive({}, { runnerId: ISLAND.id });
+    expect(onIsland.config.runnerId).toBe(ISLAND.id);
+    expect(onIsland.description).toBe(SONNET);
+    expect(onIsland.resolvedHarnessId).toBe(CLAUDE.defaultHarnessId);
 
-  describe("a model that no profile holds", () => {
+    const piActive = resolveActive(
+      {},
+      { harnessId: "pi/pi", modelSelection: { model: GLM_IN_PI.model, options: {} } },
+    );
+    expect(piActive.config.harnessId).toBe("pi/pi");
+    expect(piActive.resolvedHarnessId).toBe("pi/pi");
+    expect(piActive.description?.name).toBe("GLM 5.3");
+
+    // Probed fallback for models not in any profile
     const probed = (slug: string, name: string, probedAt: string, status: "ok" | "error" = "ok") =>
       buildSnapshot({
         harnessId: CLAUDE.defaultHarnessId,
@@ -542,197 +501,118 @@ describe("resolveThreadConfig: a thread that has started", () => {
     const resolveWith = (catalogs: ThreadCatalogs, model: string) =>
       resolveThreadConfig(
         catalogs,
-        {
-          kind: "active",
-          session: buildSession({
-            id: "s1",
-            providerAccountId: CLAUDE.id,
-            runnerId: LOCAL.id,
-            modelSelection: { model, options: {} },
-          }),
-        },
+        { kind: "active", session: buildActiveSession({ modelSelection: { model, options: {} } }) },
         {},
       );
 
-    it("keeps the name, options and image input of the account's newest good probe in the session's harness", () => {
-      const catalogs = withSnapshots(
+    const newestGood = resolveWith(
+      withSnapshots(
         probed("retired-model", "Retired old", "2026-09-05T09:00:00.000Z"),
         probed("retired-model", "Retired new", "2026-09-05T10:00:00.000Z"),
-      );
-
-      const { description, config } = resolveWith(catalogs, "retired-model");
-
-      expect(description).toMatchObject({
-        name: "Retired new",
-        imageInput: { maxBytes: null },
-        options: [expect.objectContaining({ id: "effort" })],
-      });
-      expect(config.model).toBe("retired-model");
+      ),
+      "retired-model",
+    );
+    expect(newestGood.description).toMatchObject({
+      name: "Retired new",
+      imageInput: { maxBytes: null },
+      options: [expect.objectContaining({ id: "effort" })],
     });
+    expect(newestGood.config.model).toBe("retired-model");
 
-    it("ignores a probe that failed, and a probe in another harness", () => {
-      const catalogs = withSnapshots(
-        probed("retired-model", "Failed probe", "2026-09-05T11:00:00.000Z", "error"),
-        {
-          ...probed("retired-model", "Other harness", "2026-09-05T12:00:00.000Z"),
-          harnessId: "pi/pi",
-        },
-      );
-
-      expect(resolveWith(catalogs, "retired-model").description).toBeUndefined();
-    });
-
-    it("prefers the profile entry to the probe", () => {
-      const catalogs = withSnapshots(
-        probed(SONNET.model, "From the probe", "2026-09-05T10:00:00.000Z"),
-      );
-
-      expect(resolveWith(catalogs, SONNET.model).description).toBe(SONNET);
-    });
-  });
-
-  it("changes nothing when nothing is picked", () => {
-    const resolved = resolveActive({});
-    expect(resolved.config).toMatchObject({ model: SONNET.model, options: { effort: "high" } });
-    expect(resolved.outgoing).toEqual({});
-  });
-
-  describe("with the Session's model", () => {
-    it("overlays only the picked options the model offers on the stored options", () => {
-      const resolved = resolveActive(
-        applyThreadChoices(
-          pickOption("effort", "low"),
-          pickOption("thinking", true),
-          pickOption("bogus", "x"),
+    expect(
+      resolveWith(
+        withSnapshots(
+          probed("retired-model", "Failed probe", "2026-09-05T11:00:00.000Z", "error"),
+          {
+            ...probed("retired-model", "Other harness", "2026-09-05T12:00:00.000Z"),
+            harnessId: "pi/pi",
+          },
         ),
-      );
-      expect(resolved.config.options).toEqual({ effort: "low" });
-      expect(resolved.outgoing).toEqual({ options: { effort: "low" } });
-    });
+        "retired-model",
+      ).description,
+    ).toBeUndefined();
 
-    it("ignores a picked value the model does not offer, and keeps the stored one", () => {
-      const resolved = resolveActive(applyThreadChoices(pickOption("effort", "max")));
-      expect(resolved.config.options).toEqual({ effort: "high" });
-      expect(resolved.outgoing).toEqual({});
-    });
-
-    it("does not send a picked option that equals the stored one", () => {
-      expect(resolveActive(applyThreadChoices(pickOption("effort", "high"))).outgoing).toEqual({});
-    });
-
-    it("keeps the stored options and applies no pick when no profile holds the model", () => {
-      const custom = { modelSelection: { model: "my-own", options: { depth: "3" } } };
-      const resolved = resolveActive(applyThreadChoices(pickOption("depth", "5")), custom);
-      expect(resolved.config.options).toEqual({ depth: "3" });
-      expect(resolved.outgoing).toEqual({});
-    });
-
-    it("offers the model's options whatever runner the Session is on", () => {
-      const resolved = resolveActive(applyThreadChoices(pickOption("effort", "low")), {
-        runnerId: ISLAND.id,
-      });
-      expect(resolved.config.options).toEqual({ effort: "low" });
-      expect(resolved.outgoing).toEqual({ options: { effort: "low" } });
-    });
-
-    it("sends no model when the picked model is the Session's own", () => {
-      expect(resolveActive(applyThreadChoices(pickEntry(SONNET))).outgoing).toEqual({});
-    });
+    expect(
+      resolveWith(
+        withSnapshots(probed(SONNET.model, "From the probe", "2026-09-05T10:00:00.000Z")),
+        SONNET.model,
+      ).description,
+    ).toBe(SONNET);
   });
 
-  describe("with another model", () => {
-    it("sends the model and every resolved option, because a model change clears the stored ones", () => {
-      const resolved = resolveActive(applyThreadChoices(pickEntry(OPUS)));
-      expect(resolved.config).toMatchObject({ model: OPUS.model, options: { effort: "high" } });
-      expect(resolved.outgoing).toEqual({ model: OPUS.model, options: { effort: "high" } });
-    });
+  it("computes outgoing deltas for an active thread on the same model and across model switches", () => {
+    const buildActiveSession = (over: Partial<Parameters<typeof buildSession>[0]> = {}) =>
+      buildSession({
+        id: "s1",
+        providerAccountId: CLAUDE.id,
+        runnerId: LOCAL.id,
+        workspaceId: THREAD_3F1.id,
+        accessMode: "approval-required",
+        modelSelection: { model: SONNET.model, options: { effort: "high" } },
+        ...over,
+      });
+    const resolveActive = (picks: ThreadPicks, over?: Parameters<typeof buildActiveSession>[0]) =>
+      resolveThreadConfig(CATALOGS, { kind: "active", session: buildActiveSession(over) }, picks);
 
-    it("merges picked options over the stored ones, and keeps those the model offers", () => {
-      const resolved = resolveActive(
+    const idle = resolveActive({});
+    expect(idle.config).toMatchObject({ model: SONNET.model, options: { effort: "high" } });
+    expect(idle.outgoing).toEqual({});
+
+    // Same model
+    const overlaid = resolveActive(
+      applyThreadChoices(
+        pickOption("effort", "low"),
+        pickOption("thinking", true),
+        pickOption("bogus", "x"),
+      ),
+    );
+    expect(overlaid.config.options).toEqual({ effort: "low" });
+    expect(overlaid.outgoing).toEqual({ options: { effort: "low" } });
+
+    const invalidVal = resolveActive(applyThreadChoices(pickOption("effort", "max")));
+    expect(invalidVal.config.options).toEqual({ effort: "high" });
+    expect(invalidVal.outgoing).toEqual({});
+
+    expect(resolveActive(applyThreadChoices(pickOption("effort", "high"))).outgoing).toEqual({});
+    expect(resolveActive(applyThreadChoices(pickEntry(SONNET))).outgoing).toEqual({});
+
+    const customActive = resolveActive(applyThreadChoices(pickOption("depth", "5")), {
+      modelSelection: { model: "my-own", options: { depth: "3" } },
+    });
+    expect(customActive.config.options).toEqual({ depth: "3" });
+    expect(customActive.outgoing).toEqual({});
+
+    const onIslandOpt = resolveActive(applyThreadChoices(pickOption("effort", "low")), {
+      runnerId: ISLAND.id,
+    });
+    expect(onIslandOpt.config.options).toEqual({ effort: "low" });
+    expect(onIslandOpt.outgoing).toEqual({ options: { effort: "low" } });
+
+    // Switching models
+    const toOpus = resolveActive(applyThreadChoices(pickEntry(OPUS)));
+    expect(toOpus.config).toMatchObject({ model: OPUS.model, options: { effort: "high" } });
+    expect(toOpus.outgoing).toEqual({ model: OPUS.model, options: { effort: "high" } });
+
+    expect(
+      resolveActive(
         applyThreadChoices(
           pickEntry(OPUS),
           pickOption("effort", "max"),
           pickOption("thinking", true),
         ),
-      );
-      expect(resolved.outgoing).toEqual({
-        model: OPUS.model,
-        options: { effort: "max", thinking: true },
-      });
-    });
+      ).outgoing,
+    ).toEqual({ model: OPUS.model, options: { effort: "max", thinking: true } });
 
-    it("drops the stored options the model does not offer, and sends the model alone", () => {
-      const resolved = resolveActive(applyThreadChoices(pickEntry(HAIKU)));
-      expect(resolved.config.options).toEqual({});
-      expect(resolved.outgoing).toEqual({ model: HAIKU.model });
-    });
+    const toHaiku = resolveActive(applyThreadChoices(pickEntry(HAIKU)));
+    expect(toHaiku.config.options).toEqual({});
+    expect(toHaiku.outgoing).toEqual({ model: HAIKU.model });
 
-    it("brings the stored options back when the Session's model is picked again", () => {
-      const back = applyThreadChoices(pickEntry(HAIKU), pickEntry(SONNET));
-      const resolved = resolveActive(back);
-      expect(resolved.config.options).toEqual({ effort: "high" });
-      expect(resolved.outgoing).toEqual({});
-    });
+    const backToSonnet = resolveActive(applyThreadChoices(pickEntry(HAIKU), pickEntry(SONNET)));
+    expect(backToSonnet.config.options).toEqual({ effort: "high" });
+    expect(backToSonnet.outgoing).toEqual({});
 
-    it("sends a model no profile holds with no options, since it has no entry", () => {
-      const resolved = resolveActive(
-        applyThreadChoices(pickOption("effort", "low"), pickCustom("my-own")),
-      );
-      expect(resolved.outgoing).toEqual({ model: "my-own" });
-    });
-  });
-});
-
-describe("resolveThreadConfig: the harness", () => {
-  it("reads a draft's entry in the harness its config names", () => {
-    const resolved = resolveDraft({}, CATALOGS, {
-      ...BASE,
-      harnessId: "pi/pi",
-      model: GLM_IN_PI.model,
-    });
-
-    expect(resolved.config.harnessId).toBe("pi/pi");
-    expect(resolved.resolvedHarnessId).toBe("pi/pi");
-    expect(resolved.entry?.name).toBe("GLM 5.3");
-  });
-
-  it("finds no entry for a model in a harness that no entry offers it in", () => {
-    const resolved = resolveDraft({}, CATALOGS, {
-      ...BASE,
-      harnessId: "pi/pi",
-      model: SONNET.model,
-    });
-
-    expect(resolved.entry).toBeUndefined();
-  });
-
-  it("reads a draft in the account's default harness while its config names none", () => {
-    expect(resolveDraft({}).resolvedHarnessId).toBe(ANTHROPIC_IDENTITY.harnessId);
-  });
-
-  it("puts a draft in the default harness of an account picked in place of its own", () => {
-    const resolved = resolveDraft({ providerAccountId: CODEX.id }, CATALOGS, {
-      ...BASE,
-      harnessId: "pi/pi",
-    });
-
-    expect(resolved.config.harnessId).toBeNull();
-    expect(resolved.resolvedHarnessId).toBe(OPENAI_IDENTITY.harnessId);
-  });
-
-  it("reads a thread that has started in the harness of its Session", () => {
-    const session = buildSession({
-      id: "s1",
-      providerAccountId: CLAUDE.id,
-      harnessId: "pi/pi",
-      runnerId: LOCAL.id,
-      modelSelection: { model: GLM_IN_PI.model, options: {} },
-    });
-
-    const resolved = resolveThreadConfig(CATALOGS, { kind: "active", session }, {});
-
-    expect(resolved.config.harnessId).toBe("pi/pi");
-    expect(resolved.resolvedHarnessId).toBe("pi/pi");
-    expect(resolved.description?.name).toBe("GLM 5.3");
+    expect(
+      resolveActive(applyThreadChoices(pickOption("effort", "low"), pickCustom("my-own"))).outgoing,
+    ).toEqual({ model: "my-own" });
   });
 });
