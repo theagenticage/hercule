@@ -6,10 +6,7 @@ import kotlin.test.assertEquals
 import kotlin.time.Instant
 import org.junit.Test
 
-/**
- * Tests [formatWake]. The cases are copied from apps/desktop/src/renderer/app/snooze-wake.test.ts,
- * with the shelf's wording only: the phone always names the next day "Tomorrow".
- */
+/** Tests [formatWake]. The cases are copied from apps/desktop/src/renderer/app/snooze-wake.test.ts. */
 class FormatWakeTest {
     private val zone = ZoneId.of("Europe/Amsterdam")
 
@@ -20,22 +17,24 @@ class FormatWakeTest {
 
     @Test
     fun `says Until news for a snooze with no end`() {
-        assertEquals("Until news", formatWake(null, now, zone))
+        assertEquals("Until news", formatWake(null, now, zone, nameTomorrow = true))
     }
 
     @Test
     fun `writes only the time for today`() {
-        assertEquals("18:00", formatWake(at("2026-12-05T18:00"), now, zone))
+        assertEquals("18:00", formatWake(at("2026-12-05T18:00"), now, zone, nameTomorrow = true))
     }
 
     @Test
-    fun `names tomorrow`() {
-        assertEquals("Tomorrow 09:00", formatWake(at("2026-12-06T09:00"), now, zone))
+    fun `names tomorrow in the shelf and the weekday in the menu`() {
+        val tomorrow = at("2026-12-06T09:00")
+        assertEquals("Tomorrow 09:00", formatWake(tomorrow, now, zone, nameTomorrow = true))
+        assertEquals("Sun 09:00", formatWake(tomorrow, now, zone, nameTomorrow = false))
     }
 
     @Test
     fun `writes the weekday within the week and the date after it`() {
-        assertEquals("Mon 09:00", formatWake(at("2026-12-07T09:00"), now, zone))
-        assertEquals("14 Dec 09:00", formatWake(at("2026-12-14T09:00"), now, zone))
+        assertEquals("Mon 09:00", formatWake(at("2026-12-07T09:00"), now, zone, nameTomorrow = true))
+        assertEquals("14 Dec 09:00", formatWake(at("2026-12-14T09:00"), now, zone, nameTomorrow = true))
     }
 }

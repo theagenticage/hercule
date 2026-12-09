@@ -533,7 +533,7 @@ private fun buildLineText(parts: List<RowLinePart>, state: ThreadsUiState): Anno
                 is RowLinePart.Ask -> withStyle(SpanStyle(color = colors.youInk)) { appendAsk(part.ask) }
                 is RowLinePart.Project -> append(part.name)
                 is RowLinePart.Age -> append(formatAge(part.at, state.now))
-                is RowLinePart.Wake -> append(formatWake(part.until, state.now, state.zone))
+                is RowLinePart.Wake -> append(formatWake(part.until, state.now, state.zone, nameTomorrow = true))
             }
         }
     }
