@@ -370,9 +370,9 @@ fun buildBookThreadsState(
 fun buildByStateThreadsState(): ThreadsUiState =
     buildThreadsState(THREAD_SESSIONS + buildByStateSessions(), doneShelfLimit = null, DEFAULT_SIDEBAR_PREFERENCES)
 
-/** Returns the Threads screen of threads.html?state=empty: no thread at all. */
+/** Returns the Threads screen of threads.html?state=empty: no thread at all, arranged the default way. */
 fun buildEmptyThreadsState(): ThreadsUiState =
-    buildThreadsState(emptyList(), doneShelfLimit = null, DEFAULT_SIDEBAR_PREFERENCES.copy(grouping = SidebarGrouping.Project))
+    buildThreadsState(emptyList(), doneShelfLimit = null, DEFAULT_SIDEBAR_PREFERENCES)
 
 /** Returns the Threads screen of [sessions] on the book's runners and projects, arranged as [preferences] say, at [BOOK_NOW]. */
 private fun buildThreadsState(sessions: List<Session>, doneShelfLimit: Int?, preferences: SidebarPreferences): ThreadsUiState {
