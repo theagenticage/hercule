@@ -38,12 +38,19 @@ class ControllerStoreChangesTest {
     @Volatile
     private var s1Json = buildSessionJson("s1")
 
+    // Session s2 as the controller lists it now, or null while the list does not hold it.
+    @Volatile
+    private var s2Json: String? = null
+
     // Replies to the next reads of the list, in order, each run on the mock controller's thread
-    // so it can block. With none left, the list holds s1 as [s1Json] says.
+    // so it can block. With none left, the list holds s1 and s2 as [s1Json] and [s2Json] say.
     private val listReplies = LinkedBlockingQueue<() -> MockResponse>()
 
     // Replies to the next reads of session s-old, in order, as [listReplies] are.
     private val sOldReplies = LinkedBlockingQueue<() -> MockResponse>()
+
+    // Replies to the next reads of session s2, in order, as [listReplies] are.
+    private val s2Replies = LinkedBlockingQueue<() -> MockResponse>()
 
     // Replies to the next change calls (mark done, reopen, unread, snooze, unsnooze), in order.
     // With none left, a call works.
@@ -68,8 +75,9 @@ class ControllerStoreChangesTest {
     private fun respondHttp(request: RecordedRequest): MockResponse {
         val path = request.url.encodedPath
         return when {
-            path == "/api/v1/sessions" -> listReplies.poll()?.invoke() ?: respondList(s1Json)
+            path == "/api/v1/sessions" -> listReplies.poll()?.invoke() ?: respondList(*listOfNotNull(s1Json, s2Json).toTypedArray())
             path == "/api/v1/sessions/s-old" -> sOldReplies.poll()?.invoke() ?: respond(S_OLD_JSON)
+            path == "/api/v1/sessions/s2" -> s2Replies.poll()?.invoke() ?: respond(checkNotNull(s2Json))
             path == "/api/v1/sessions/s1/seen" -> {
                 seenReleased.await(5, TimeUnit.SECONDS)
                 respond("{}").also { markEvents += "seen answered" }
@@ -99,20 +107,26 @@ class ControllerStoreChangesTest {
     }
 
     /**
-     * Starts a store on [api], takes the first push of its session topic and the list read it
-     * makes, and returns the store with a function that pushes `session` again.
+     * Starts a store on [api], with the session [observedId] observed when it is set, takes the
+     * first push of the session topic and the reads it makes, and returns the store with a
+     * function that pushes `session` again.
      */
-    private fun TestScope.startStore(api: ControllerApi = controller.buildApi()): Pair<ControllerStore, () -> Unit> {
+    private fun TestScope.startStore(
+        api: ControllerApi = controller.buildApi(),
+        observedId: String? = null,
+    ): Pair<ControllerStore, () -> Unit> {
         val scope = buildSignallingScope()
         val store = ControllerStore(api, LiveConnection(api, OkHttpClient(), scope, testScheduler.timeSource, random = { 0.0 }), scope)
+        val observed = observedId?.let(store::observeSession)
+        observed?.let { backgroundScope.launch { it.collect {} } }
         store.start()
         val socket = acceptHello(controller)
-        val session = List(3) { awaitFrame(socket) }
-            .first { it["payload"]!!.jsonObject.readText("topic") == "session" }
-            .readText("id")
-        val push = { socket.send(buildChunk(session, NOTHING_CHANGED)) }
+        val sessionSubscriptions = List(if (observed == null) 3 else 4) { awaitFrame(socket) }
+            .filter { it["payload"]!!.jsonObject.readText("topic") == "session" }
+            .map { it.readText("id") }
+        val push = { sessionSubscriptions.forEach { socket.send(buildChunk(it, NOTHING_CHANGED)) } }
         push()
-        awaitValue { store.sessions.value }
+        awaitValue { store.sessions.value?.takeIf { observed == null || observed.value != null } }
         return store to push
     }
 
@@ -296,17 +310,8 @@ class ControllerStoreChangesTest {
         val recordReread = CountDownLatch(1)
         sOldReplies += { respond(S_OLD_JSON) }
         sOldReplies += held(recordReread) { respond(DONE_S_OLD_JSON) }
-        val scope = buildSignallingScope()
-        val api = controller.buildApi()
-        val store = ControllerStore(api, LiveConnection(api, OkHttpClient(), scope, testScheduler.timeSource, random = { 0.0 }), scope)
+        val (store, _) = startStore(observedId = "s-old")
         val observed = store.observeSession("s-old")
-        backgroundScope.launch { observed.collect {} }
-        store.start()
-        val socket = acceptHello(controller)
-        List(4) { awaitFrame(socket) }
-            .filter { it["payload"]!!.jsonObject.readText("topic") == "session" }
-            .forEach { socket.send(buildChunk(it.readText("id"), NOTHING_CHANGED)) }
-        awaitValue { observed.value?.takeIf { store.sessions.value != null } }
 
         s1Json = DONE_S1_JSON
         val outcome = store.markDone(listOf("s-old"))
@@ -321,6 +326,66 @@ class ControllerStoreChangesTest {
         assertEquals("user", awaitValue { observed.value?.done?.takeIf { it.at == CONTROLLER_DONE_AT } }.by)
     }
 
+    @Test
+    fun `a change of several sessions ends for all of them together`() = runTest {
+        s2Json = buildSessionJson("s2")
+        val recordReread = CountDownLatch(1)
+        s2Replies += { respond(buildSessionJson("s2")) }
+        s2Replies += held(recordReread) { respond(buildSessionJson("s2").markSnoozed()) }
+        val (store, _) = startStore(observedId = "s2")
+        s1Json = buildSessionJson("s1").markSnoozed()
+        s2Json = buildSessionJson("s2").markSnoozed()
+
+        val outcome = store.snooze(listOf("s1", "s2"), null)
+        awaitValue { outcome.takeIf { it.isCompleted } }
+        // The list's reread, answered at once, is stored; s2's record's is held.
+        awaitValue { store.readS1()?.takeIf { it.title == "Snoozed s1" } }
+        awaitValue { controller.httpTargets.count { it == "/api/v1/sessions/s2" }.takeIf { it == 2 } }
+        testScheduler.runCurrent()
+        assertEquals(listOf(true, true), store.sessions.value!!.map { it.snoozeId!!.startsWith("pending-") })
+        recordReread.countDown()
+
+        assertEquals(listOf("z1", "z1"), awaitValue { store.sessions.value?.map { it.snoozeId }?.takeIf { it == listOf("z1", "z1") } })
+    }
+
+    @Test
+    fun `a read that started before the answer is not stored once the change has expired`() = runTest {
+        val call = CountDownLatch(1)
+        val earlyRead = CountDownLatch(1)
+        changeReplies += held(call) { respond("[]") }
+        val (store, push) = startStore()
+        listReplies += held(earlyRead) { respondList(buildSessionJson("s1").replace("Thread s1", "Early read")) }
+        listReplies += held(CountDownLatch(1)) { respondList(DONE_S1_JSON) }
+        val outcome = store.markDone(listOf("s1"))
+        push()
+        awaitListReads(2)
+        call.countDown()
+        awaitValue { outcome.takeIf { it.isCompleted } }
+        advanceTime(15.seconds)
+        assertNull(store.readS1()?.done)
+
+        earlyRead.countDown()
+        // The store reads the list one read at a time, so the reread starts once the early read is handled.
+        awaitListReads(3)
+        testScheduler.runCurrent()
+
+        assertEquals("Thread s1", store.readS1()?.title)
+    }
+
+    @Test
+    fun `an unsnooze shows before the controller answers it`() = runTest {
+        s1Json = buildSessionJson("s1").markSnoozed()
+        changeReplies += held(CountDownLatch(1)) { respond("{}") }
+        val (store, _) = startStore()
+        assertEquals("z1", store.readS1()?.snoozeId)
+
+        store.unsnooze(listOf("s1"))
+
+        val s1 = awaitValue { store.readS1()?.takeIf { it.snoozeId == null } }
+        assertNull(s1.snoozedAt)
+        assertNull(s1.snoozedUntil)
+    }
+
     private companion object {
         const val AT = "2026-10-13T09:00:00Z"
         val CONTROLLER_DONE_AT: Instant = Instant.parse("2026-10-13T10:00:00Z")
@@ -330,6 +395,9 @@ class ControllerStoreChangesTest {
         val SEEN_S1_JSON = buildSessionJson("s1").replace("\"lastActivityAt\"", "\"lastTurnEndedAt\":\"$AT\",\"seenThroughAt\":\"$AT\",\"lastActivityAt\"")
         val S_OLD_JSON = buildSessionJson("s-old")
         val DONE_S_OLD_JSON = S_OLD_JSON.markDone()
+
+        fun String.markSnoozed() = replace("Thread ", "Snoozed ")
+            .replace("\"lastActivityAt\"", "\"snoozedAt\":\"$AT\",\"snoozedUntil\":\"2026-10-13T18:00:00Z\",\"snoozeId\":\"z1\",\"lastActivityAt\"")
 
         fun String.markDone() = replace("\"lastActivityAt\"", "\"done\":{\"at\":\"$CONTROLLER_DONE_AT\",\"by\":\"user\"},\"lastActivityAt\"")
 

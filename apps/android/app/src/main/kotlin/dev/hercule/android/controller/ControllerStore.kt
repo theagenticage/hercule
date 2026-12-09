@@ -88,7 +88,7 @@ class ControllerStore(
     private val live: LiveConnection,
     private val scope: CoroutineScope,
 ) {
-    private val sessionReads = MutableStateFlow(SessionReads(list = null, records = emptyMap(), changes = emptyList()))
+    private val sessionReads = MutableStateFlow(SessionReads(list = null, records = emptyMap(), changes = emptyList(), floor = 0))
     private val mutableCurrentAssistantSessions = MutableStateFlow<Map<String, Session?>>(emptyMap())
     private val mutableAssistants = MutableStateFlow<List<Assistant>?>(null)
     private val mutableRunners = MutableStateFlow<List<Runner>?>(null)
@@ -282,8 +282,13 @@ class ControllerStore(
     fun markUnread(session: Session): Deferred<ChangeOutcome>? {
         val seenThroughAt = checkNotNull(session.lastTurnEndedAt) - 1.milliseconds
         val ids = listOf(session.id)
-        val pending = sessionReads.value.changes.any { it.sessionId == session.id && it.fields == PatchedFields.Seen }
-        return if (pending) null else change(ids, PatchedFields.Seen, { it.copy(seenThroughAt = seenThroughAt) }) { api.markUnread(session.id) }
+        val token = Any()
+        var added = false
+        sessionReads.update { reads ->
+            added = reads.changes.none { it.sessionId == session.id && it.fields == PatchedFields.Seen }
+            if (added) reads.add(ids, PatchedFields.Seen, token) { it.copy(seenThroughAt = seenThroughAt) } else reads
+        }
+        return if (added) send(token, ids) { api.markUnread(session.id) } else null
     }
 
     /**
@@ -306,17 +311,8 @@ class ControllerStore(
         }
 
     /**
-     * Lays [patch] over the sessions [sessionIds] at once, as a pending change of [fields], and
-     * then makes [call] in this store's scope, so it goes out even when the screen that asked
-     * for it has gone. A pending change of the same session over the same fields is replaced;
-     * one over other fields stays. Returns how the call ended.
-     *
-     * The call waits behind every write asked for before it ([markSeen] included), so an Undo
-     * follows its move. A call that fails removes the change at once. Once the call is answered,
-     * its sessions are read again, and the change stays until [sessions] and every record
-     * [observeSession] holds of them have stored a read that started after the answer, or for
-     * 15 s, whichever ends first. A read that fails does not count. The change goes with that
-     * read in one step, so no moment shows the old session without it.
+     * Lays [patch] over the sessions [sessionIds] at once, as a pending change of [fields]
+     * ([SessionReads.add]), and then makes [call] as [send] says.
      */
     private fun change(
         sessionIds: List<String>,
@@ -325,12 +321,25 @@ class ControllerStore(
         call: suspend () -> Unit,
     ): Deferred<ChangeOutcome> {
         val token = Any()
-        val added = sessionIds.map { PendingChange(it, fields, token, patch, answeredAfterRead = null) }
-        sessionReads.update { reads ->
-            reads.copy(changes = reads.changes.filterNot { it.sessionId in sessionIds && it.fields == fields } + added)
-        }
+        sessionReads.update { it.add(sessionIds, fields, token, patch) }
+        return send(token, sessionIds, call)
+    }
+
+    /**
+     * Makes [call], the call of the pending change [token] of the sessions [sessionIds], in this
+     * store's scope, so it goes out even when the screen that asked for it has gone. Returns
+     * how the call ended.
+     *
+     * The call waits behind every write asked for before it ([markSeen] included), so an Undo
+     * follows its move. A call that fails removes the change at once. Once the call is answered,
+     * its sessions are read again, and the change stays until it retires
+     * ([SessionReads.retire]) or for 15 s, whichever ends first. A read that fails does not
+     * count. The change goes with the read that retires it in one step, so no moment shows the
+     * old session without it.
+     */
+    private fun send(token: Any, sessionIds: List<String>, call: suspend () -> Unit): Deferred<ChangeOutcome> =
         // Started undispatched, so the call queues on the lock before this returns.
-        return scope.async(start = CoroutineStart.UNDISPATCHED) {
+        scope.async(start = CoroutineStart.UNDISPATCHED) {
             val outcome = writes.withLock {
                 try {
                     call()
@@ -351,12 +360,11 @@ class ControllerStore(
                 sessionFollowers.forEach { it.trySend(reread) }
                 scope.launch {
                     delay(PENDING_CHANGE_LIFETIME)
-                    removeChange(token)
+                    sessionReads.update { it.expire(token) }
                 }
             }
             outcome
         }
-    }
 
     /** Removes the pending changes [token] added. Those that replaced them stay. */
     private fun removeChange(token: Any) =
@@ -386,7 +394,9 @@ class ControllerStore(
                         if (invalidate.ids.isNotEmpty() && sessionId !in invalidate.ids) return@followInvalidates
                         val read = readsStarted.incrementAndGet()
                         val session = readOrNull { api.readSession(sessionId) } ?: return@followInvalidates
-                        sessionReads.update { it.copy(records = it.records + (sessionId to HeldRead(session, read))).retire() }
+                        sessionReads.update {
+                            if (read <= it.floor) it else it.copy(records = it.records + (sessionId to HeldRead(session, read))).retire()
+                        }
                     }
                     publishing.cancel()
                 } finally {
@@ -540,7 +550,7 @@ class ControllerStore(
         if (everything || invalidate.ids.any { conversationIds[it] == null }) {
             val read = readsStarted.incrementAndGet()
             readOrNull { api.listThreadAndAgentSessions(doneSince) }?.let { sessions ->
-                sessionReads.update { it.copy(list = HeldRead(sessions, read)).retire() }
+                sessionReads.update { if (read <= it.floor) it else it.copy(list = HeldRead(sessions, read)).retire() }
             }
         }
         val named = conversationIds.values.filterNotNull().toSet()
@@ -667,25 +677,55 @@ private class HeldRead<T>(val value: T, val read: Long)
  * The sessions the store holds, as read and with no change applied, and the pending changes
  * laid over them. They are kept in one value so a read is stored with the changes it retires
  * in one step. [records] holds a record per session [ControllerStore.observeSession] follows,
- * null until its first read is stored.
+ * null until its first read is stored. A read numbered [floor] or lower is not stored: it
+ * started before the answer of a change that has expired ([expire]), so it may hold the
+ * session from before that change.
  */
 private data class SessionReads(
     val list: HeldRead<List<Session>>?,
     val records: Map<String, HeldRead<Session>?>,
     val changes: List<PendingChange>,
+    val floor: Long,
 ) {
     /**
-     * Returns these reads without the answered changes they retire: each change whose list read,
-     * and record read if its session has a record, started after the change was answered.
+     * Returns these reads with [patch] added over [fields] of each of [sessionIds], as the
+     * change [token]. A pending change of the same session over the same fields is replaced;
+     * one over other fields stays.
      */
-    fun retire(): SessionReads = copy(
-        changes = changes.filterNot { change ->
-            val answeredAfterRead = change.answeredAfterRead ?: return@filterNot false
-            val record = records[change.sessionId]
-            list != null && list.read > answeredAfterRead &&
-                (change.sessionId !in records || record != null && record.read > answeredAfterRead)
-        },
+    fun add(sessionIds: List<String>, fields: PatchedFields, token: Any, patch: (Session) -> Session): SessionReads = copy(
+        changes = changes.filterNot { it.sessionId in sessionIds && it.fields == fields } +
+            sessionIds.map { PendingChange(it, fields, token, patch, answeredAfterRead = null) },
     )
+
+    /**
+     * Returns these reads without the answered changes they retire. A change's sessions go
+     * together, once each of them has been read after the answer: the list by a read that
+     * started after it, and, when [records] holds a record of the session, that record too.
+     * A session the list does not hold waits for its record, so a screen that keeps it never
+     * shows it without the change.
+     */
+    fun retire(): SessionReads {
+        val waiting = changes.filterNot(::isReadAfterAnswer).mapTo(HashSet()) { it.token }
+        return copy(changes = changes.filter { it.token in waiting })
+    }
+
+    private fun isReadAfterAnswer(change: PendingChange): Boolean {
+        val answeredAfterRead = change.answeredAfterRead ?: return false
+        if (list == null || list.read <= answeredAfterRead) return false
+        if (change.sessionId !in records) return list.value.any { it.id == change.sessionId }
+        val record = records[change.sessionId]
+        return record != null && record.read > answeredAfterRead
+    }
+
+    /**
+     * Returns these reads without the change [token], which has outlived its answer by 15 s, and
+     * with [floor] raised so no read that started before that answer is stored after it.
+     */
+    fun expire(token: Any): SessionReads {
+        val expired = changes.filter { it.token == token }
+        val answeredAfterRead = expired.firstOrNull()?.answeredAfterRead ?: return this
+        return copy(changes = changes - expired.toSet(), floor = maxOf(floor, answeredAfterRead))
+    }
 }
 
 /** Returns [session] with each of [changes] that is its own laid over it, oldest first. */

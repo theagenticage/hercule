@@ -66,6 +66,9 @@ class ThreadViewModelTest {
     // Session s1 as the lists hold it when it does not wait. A test changes it to have s1 seen.
     @Volatile private var s1Json = buildSessionJson("s1")
 
+    // Whether the controller refuses s1's unread mark; a test sets it to have the mark work.
+    @Volatile private var s1UnreadRefused = true
+
     // Holds back the controller's refusal of s1's unread mark until a test lets it through.
     private val unreadRefusalReleased = CountDownLatch(1)
 
@@ -108,6 +111,7 @@ class ThreadViewModelTest {
             }
             "/api/v1/sessions/s-old" -> buildSessionJson("s-old")
             "/api/v1/sessions/s1/unread" -> {
+                if (!s1UnreadRefused) return MockResponse.Builder().body("""{"seenThroughAt":"$AT"}""").build()
                 unreadRefusalReleased.await(5, TimeUnit.SECONDS)
                 return MockResponse.Builder().code(409).body("""{"error":{"code":"invalid_state","message":"It is unread already."}}""").build()
             }
@@ -245,6 +249,31 @@ class ThreadViewModelTest {
         unreadRefusalReleased.countDown()
 
         assertEquals("Thread s1", awaitValue { states.lastOrNull()?.takeIf { it.seenThrough == null } }.title)
+    }
+
+    @Test
+    fun `keeps an answered change on the session it keeps when the reread lists no longer hold it`() = runTest {
+        transcriptReleased.countDown()
+        s1UnreadRefused = false
+        s1Json = buildSessionJson("s1").replace("\"lastActivityAt\"", "\"lastTurnEndedAt\":\"$AT\",\"seenThroughAt\":\"$AT\",\"lastActivityAt\"")
+        val store = buildStore()
+        val states = CopyOnWriteArrayList<ThreadUiState?>()
+        buildSignallingScope().launch { observeThreadState(store, "s1", flowOf(emptySet())).collect { states += it } }
+        store.start()
+        val socket = acceptHello(controller)
+        awaitSubscriptions(socket, setOf("session", "assistant", "runner")).values.forEach { socket.send(buildChunk(it, NOTHING_CHANGED)) }
+        assertEquals(null, awaitValue { states.lastOrNull() }.seenThrough)
+
+        // s1 is archived elsewhere as the mark is made: the lists the store reads again after
+        // the answer no longer hold it, and its own read is held back.
+        s1Listed = false
+        val outcome = checkNotNull(store.markUnread(checkNotNull(store.sessions.value?.find { it.id == "s1" })))
+        awaitValue { outcome.takeIf { it.isCompleted } }
+        socket.send(buildChunk(awaitSubscriptions(socket, setOf("session")).getValue("session"), NOTHING_CHANGED))
+        awaitValue { controller.httpTargets.find { it == "/api/v1/sessions/s1" } }
+        testScheduler.runCurrent()
+
+        assertEquals(Instant.parse(AT), states.last()?.seenThrough)
     }
 
     @Test
