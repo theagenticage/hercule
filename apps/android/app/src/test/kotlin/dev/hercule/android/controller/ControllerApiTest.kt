@@ -219,19 +219,19 @@ class ControllerApiTest {
 
         assertEquals(listOf("s1", "s2", "s3"), threads.map { it.id })
         val firstChunk = (1..150).map { "w$it" }
-        val firstPage = takeRequest().url
-        assertEquals(firstChunk, firstPage.queryParameterValues("workspaceId"))
-        assertEquals(listOf("thread"), firstPage.queryParameterValues("kind"))
-        assertEquals(listOf("false"), firstPage.queryParameterValues("archived"))
-        assertEquals(listOf("500"), firstPage.queryParameterValues("limit"))
-        assertNull(firstPage.queryParameter("cursor"))
-        val secondPage = takeRequest().url
-        assertEquals(firstChunk, secondPage.queryParameterValues("workspaceId"))
-        assertEquals(listOf("c1"), secondPage.queryParameterValues("cursor"))
-        assertEquals(
-            "/api/v1/sessions?workspaceId=w151&kind=thread&archived=false&limit=500",
-            takeRequest().target,
-        )
+        for (cursor in listOf(null, "c1")) {
+            val request = takeRequest()
+            assertEquals("GET", request.method)
+            assertEquals("/api/v1/sessions", request.url.encodedPath)
+            assertEquals(firstChunk, request.url.queryParameterValues("workspaceId"))
+            assertEquals(listOf("thread"), request.url.queryParameterValues("kind"))
+            assertEquals(listOf("false"), request.url.queryParameterValues("archived"))
+            assertEquals(listOf("500"), request.url.queryParameterValues("limit"))
+            assertEquals(cursor, request.url.queryParameter("cursor"))
+        }
+        val lastRequest = takeRequest()
+        assertEquals("GET", lastRequest.method)
+        assertEquals("/api/v1/sessions?workspaceId=w151&kind=thread&archived=false&limit=500", lastRequest.target)
         assertEquals(3, server.requestCount)
     }
 
