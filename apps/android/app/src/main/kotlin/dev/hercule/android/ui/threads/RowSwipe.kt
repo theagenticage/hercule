@@ -22,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntOffset
@@ -72,7 +73,7 @@ fun SwipeRow(swipes: RowSwipes, onSwipe: (RowAction) -> Unit, content: @Composab
             offset = 0f
         }
     }
-    Box(Modifier.onSizeChanged { width = it.width }) {
+    Box(Modifier.clipToBounds().onSizeChanged { width = it.width }) {
         when {
             offset < 0 -> swipes.left?.let { SwipeAction(it, AbsoluteAlignment.CenterRight, Modifier.matchParentSize()) }
             offset > 0 -> swipes.right?.let { SwipeAction(it, AbsoluteAlignment.CenterLeft, Modifier.matchParentSize()) }
