@@ -5,12 +5,14 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.nullable
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonContentPolymorphicSerializer
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 
@@ -88,6 +90,22 @@ sealed interface HarnessEvent {
         val turnId: String,
         val itemId: String,
         val kind: ItemKind,
+        val detail: JsonElement? = null,
+    ) : HarnessEvent
+
+    /**
+     * An item that started changed what it acts on, as a tool call does once its input is known.
+     * [detail] follows the same rules as on [ItemStarted], except that a `null` on the wire stays
+     * [JsonNull]: an update with no detail changes nothing, but one whose detail is null clears
+     * what the item acts on.
+     */
+    @Serializable
+    data class ItemUpdated(
+        val subagentId: String? = null,
+        val turnId: String,
+        val itemId: String,
+        val kind: ItemKind,
+        @Serializable(with = KeepNullSerializer::class)
         val detail: JsonElement? = null,
     ) : HarnessEvent
 
@@ -277,6 +295,7 @@ object HarnessEventSerializer :
             "turn.started" -> HarnessEvent.TurnStarted.serializer()
             "turn.completed" -> HarnessEvent.TurnCompleted.serializer()
             "item.started" -> HarnessEvent.ItemStarted.serializer()
+            "item.updated" -> HarnessEvent.ItemUpdated.serializer()
             "item.completed" -> HarnessEvent.ItemCompleted.serializer()
             "content.delta" -> HarnessEvent.ContentDelta.serializer()
             "session.usage.updated" -> HarnessEvent.SessionUsageUpdated.serializer()
@@ -287,6 +306,20 @@ object HarnessEventSerializer :
             "request.resolved" -> HarnessEvent.RequestResolved.serializer()
             else -> UnknownHarnessEventSerializer
         }
+}
+
+/**
+ * Reads a JSON value as it is, a `null` as [JsonNull], where the default reads it as Kotlin null,
+ * as if the key were absent. Its descriptor is nullable, so the decoder hands it the `null`
+ * rather than reading the `null` itself.
+ */
+object KeepNullSerializer : KSerializer<JsonElement?> {
+    override val descriptor: SerialDescriptor = JsonElement.serializer().descriptor.nullable
+
+    override fun deserialize(decoder: Decoder): JsonElement = (decoder as JsonDecoder).decodeJsonElement()
+
+    override fun serialize(encoder: Encoder, value: JsonElement?) =
+        (encoder as JsonEncoder).encodeJsonElement(value ?: JsonNull)
 }
 
 /** Reads and writes a [HarnessEvent.Unknown] as the JSON object it holds. */

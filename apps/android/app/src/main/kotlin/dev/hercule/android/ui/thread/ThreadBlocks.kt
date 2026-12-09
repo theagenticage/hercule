@@ -150,10 +150,11 @@ data class EndingBlock(override val key: String, val state: TurnState, val durat
  * - a [WorkBlock] per stretch of a turn's items between two messages, where its first item
  *   started, once it holds an item that is drawn ([isDrawnItem]). It is keyed by its first item,
  *   drawn or not, so its key stays the same when an earlier reasoning item's text lands. A
- *   reasoning item's text, and any item's result, is looked up by item id wherever its row sits,
- *   so a row the store flushed after the item or its turn ended still lands; one for an item
- *   that never started joins nothing. A stretch ends at the next message or at its turn's end,
- *   and stops counting where a Request the agent waits on opened;
+ *   reasoning item's text, any item's update and any item's result is looked up by item id
+ *   wherever its row sits, so a row the store flushed after the item or its turn ended still
+ *   lands; one for an item that never started joins nothing. An update with a detail re-reads
+ *   what its item acts on, as its start did. A stretch ends at the next message or at its turn's
+ *   end, and stops counting where a Request the agent waits on opened;
  * - a [WaitingBlock] where a Request in [openRequests] opened that the agent waits on. An async
  *   question gets none: the agent keeps working, so the note would be false, and the question's
  *   text is already the agent's message above;
@@ -288,7 +289,8 @@ fun buildThreadBlocks(
                         // with the item that opened it, or its divider would count forever.
                         if (turn.finished) stretch.endedAt = at
                         workItems[event.itemId] = stretch to stretch.items.size
-                        stretch.items += buildWorkItem(event)
+                        val started = WorkItem(event.itemId, event.kind, target = "", targetIsCode = false, paths = emptyList(), status = null)
+                        stretch.items += readWorkItemDetail(started, event.kind, event.detail)
                     }
                 }
             }
@@ -297,6 +299,13 @@ fun buildThreadBlocks(
                 // turn was interrupted, under a turn of its own.
                 val agent = agents[event.itemId]
                 if (agent != null) agent.turn.boundary = at else updateWorkItem(event.itemId) { it.copy(status = event.status) }
+            }
+            // An update re-reads what the item acts on, as its start did; one without a detail
+            // leaves the item as it was. Client-core also drops a todo list's update whose list
+            // does not decode, but the app reads no todo list from a detail, so it has no such
+            // case.
+            is HarnessEvent.ItemUpdated -> if (event.subagentId == null && event.detail != null) {
+                updateWorkItem(event.itemId) { readWorkItemDetail(it, event.kind, event.detail) }
             }
             is HarnessEvent.ContentDelta -> if (event.subagentId == null) {
                 when (event.streamKind) {
@@ -451,20 +460,22 @@ private class BuildingStretch(val startedAt: Instant) : Slot {
 private class BuildingEnding(val turn: BuildingTurn, var state: TurnState?, var at: Instant) : Slot
 
 /**
- * Builds the work item an `item.started` row starts, still running and with no text yet. Every
- * key of the detail is optional, because each harness spells its detail its own way:
+ * Returns [item] with what it acts on read from the [rawDetail] of an `item.started` or
+ * `item.updated` row of [kind], so an update redraws exactly what a start draws. Every key of the
+ * detail is optional, because each harness spells its detail its own way:
  *
  * - a command reads `command`, else the tool input's `command`;
  * - a file change or read reads `paths`, `path`, else the input's `file_path`, `notebook_path`
  *   or `path`;
- * - a search reads `pattern` and `path`, or `query`;
- * - a tool call reads what [describeToolCallTarget] finds;
+ * - a file search reads `pattern`, else the input's `pattern`, and `path`;
+ * - a tool call, and a web search, reads what [describeToolCallTarget] finds; a web search's is
+ *   code when it fetched a page, so a fetched URL reads as code and a query as words;
  * - anything else reads `description`, else the tool's `name`.
  */
-private fun buildWorkItem(event: HarnessEvent.ItemStarted): WorkItem {
-    val detail = readDetailObject(event.detail)
+private fun readWorkItemDetail(item: WorkItem, kind: ItemKind, rawDetail: JsonElement?): WorkItem {
+    val detail = readDetailObject(rawDetail)
     val input = detail?.get("input") as? JsonObject
-    val paths = when (event.kind) {
+    val paths = when (kind) {
         ItemKind.FileRead, ItemKind.FileChange -> {
             val listed = (detail?.get("paths") as? JsonArray)
                 ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.content }
@@ -474,7 +485,10 @@ private fun buildWorkItem(event: HarnessEvent.ItemStarted): WorkItem {
         }
         else -> emptyList()
     }
-    val (target, isCode) = when (event.kind) {
+    // The adapter writes `url` for a page fetch and `query` for a search, whatever the harness
+    // calls its tools, so this is how the two are told apart (client-core's `readFetchedUrl`).
+    val isPageFetch = kind == ItemKind.WebSearch && !readText(detail, "url").isNullOrEmpty()
+    val (target, isCode) = when (kind) {
         ItemKind.CommandExecution -> (readText(detail, "command") ?: readText(input, "command")).orEmpty() to true
         ItemKind.FileRead, ItemKind.FileChange -> paths.joinToString(", ") to true
         ItemKind.FileSearch -> {
@@ -482,16 +496,15 @@ private fun buildWorkItem(event: HarnessEvent.ItemStarted): WorkItem {
             val path = readText(detail, "path")
             listOfNotNull(pattern, path).joinToString(" in ") to true
         }
-        ItemKind.WebSearch -> (readText(detail, "query") ?: readText(input, "query")).orEmpty() to false
+        // Client-core summarizes the detail here, and also falls back to the tool's name and then
+        // the detail's JSON when no field is set; the app does not port that fallback.
+        ItemKind.WebSearch -> describeToolCallTarget(detail).first to isPageFetch
         // Its detail is the thought itself, which the row opens to.
         ItemKind.Reasoning -> "" to false
         ItemKind.ToolCall -> describeToolCallTarget(detail)
         else -> (readText(detail, "description") ?: readText(input, "description") ?: readText(detail, "name")).orEmpty() to false
     }
-    // The adapter writes `url` for a page fetch and `query` for a search, whatever the harness
-    // calls its tools, so this is how the two are told apart (client-core's `readFetchedUrl`).
-    val isPageFetch = event.kind == ItemKind.WebSearch && !readText(detail, "url").isNullOrEmpty()
-    return WorkItem(event.itemId, event.kind, target, isCode, paths, status = null, isPageFetch = isPageFetch)
+    return item.copy(target = target, targetIsCode = isCode, paths = paths, isPageFetch = isPageFetch)
 }
 
 /**

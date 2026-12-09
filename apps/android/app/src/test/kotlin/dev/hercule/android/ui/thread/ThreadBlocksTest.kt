@@ -20,6 +20,7 @@ import kotlin.test.assertSame
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -881,6 +882,66 @@ class ThreadBlocksTest {
         assertEquals("a".repeat(200) + "…", blocks.find<WorkBlock>("work-long").items.single().target)
     }
 
+    // A guard: the source re-reads an update's detail in buildThreadBlocks (blocks.ts, `item.updated`)
+    // but checks it only through buildWorkRows, which the app does not port.
+    @Test
+    fun `re-reads what a work item acts on from each update that carries a detail`() {
+        val rows = listOf(buildTurnStarted("t1", 0)) +
+            buildUserMessage("t1", "u1", 0, "Look") +
+            buildItemStarted("t1", "web", ItemKind.WebSearch, 1, """{"query": "effect schema"}""")
+        val fetched = rows + buildItemUpdated("t1", "web", ItemKind.WebSearch, 2, """{"url": "https://example.com/a"}""")
+        val searched = fetched + buildItemUpdated("t1", "web", ItemKind.WebSearch, 3, """{"query": "effect schema optionalKey"}""")
+
+        // The item's target, whether that is code, and what its stretch's divider says it did.
+        fun describe(rows: List<TranscriptRow>): Triple<String, Boolean, List<String>> {
+            val block = buildThreadBlocks(rows, emptyList()).find<WorkBlock>("work-web")
+            val item = block.items.single()
+            return Triple(item.target, item.targetIsCode, summarizeWork(block.items))
+        }
+        assertEquals(Triple("effect schema", false, listOf("searched the web")), describe(rows))
+        assertEquals(Triple("https://example.com/a", true, listOf("fetched 1 page")), describe(fetched))
+        assertEquals(Triple("effect schema optionalKey", false, listOf("searched the web")), describe(searched))
+    }
+
+    // A guard: an update whose detail is null clears what the item acts on, as one whose detail
+    // holds none of its fields does (blocks.ts, `item.updated`, which skips only an absent detail).
+    @Test
+    fun `clears what a work item acts on for an update whose detail is null`() {
+        val blocks = buildThreadBlocks(
+            listOf(buildTurnStarted("t1", 0)) +
+                buildUserMessage("t1", "u1", 0, "Look") +
+                buildItemStarted("t1", "web", ItemKind.WebSearch, 1, """{"url": "https://example.com/a"}""") +
+                buildItemStarted("t1", "edit", ItemKind.FileChange, 2, """{"paths": ["src/a.kt"]}""") +
+                buildRow(3, HarnessEvent.ItemUpdated(turnId = "t1", itemId = "web", kind = ItemKind.WebSearch, detail = JsonNull)) +
+                buildRow(4, HarnessEvent.ItemUpdated(turnId = "t1", itemId = "edit", kind = ItemKind.FileChange, detail = JsonNull)),
+            emptyList(),
+        )
+
+        val items = blocks.find<WorkBlock>("work-web").items
+        assertEquals(listOf("" to false, "" to true), items.map { it.target to it.targetIsCode })
+        assertEquals(listOf(emptyList(), emptyList<String>()), items.map { it.paths })
+        assertEquals(listOf("searched the web", "edited 1 file"), summarizeWork(items))
+    }
+
+    // A guard, for the source's rules on an update that changes nothing (blocks.ts, `item.updated`):
+    // one with no detail, one for an item that never started, and a subagent's.
+    @Test
+    fun `leaves the blocks as they were for an update without a detail, of an unknown item or of a subagent`() {
+        val rows = listOf(buildTurnStarted("t1", 0)) +
+            buildUserMessage("t1", "u1", 0, "Look") +
+            buildItemStarted("t1", "web", ItemKind.WebSearch, 1, """{"url": "https://example.com/a"}""")
+        val blocks = buildThreadBlocks(
+            rows + listOf(
+                buildItemUpdated("t1", "web", ItemKind.WebSearch, 2),
+                buildItemUpdated("t1", "never", ItemKind.CommandExecution, 3, """{"command": "ls"}"""),
+                buildRow(4, HarnessEvent.ItemUpdated(subagentId = "s1", turnId = "t1", itemId = "web", kind = ItemKind.WebSearch, detail = readDetail("""{"query": "theirs"}"""))),
+            ),
+            emptyList(),
+        )
+
+        assertEquals(buildThreadBlocks(rows, emptyList()), blocks)
+    }
+
     // A guard: the source tells page fetches apart only in its work-rows case (buildWorkRows),
     // which the app does not port.
     @Test
@@ -894,7 +955,9 @@ class ThreadBlocksTest {
             emptyList(),
         )
 
-        assertEquals(listOf(true, false, false), blocks.find<WorkBlock>("work-fetch").items.map { it.isPageFetch })
+        val items = blocks.find<WorkBlock>("work-fetch").items
+        assertEquals(listOf(true, false, false), items.map { it.isPageFetch })
+        assertEquals(listOf("https://example.com/a" to true, "effect schema" to false, "" to false), items.map { it.target to it.targetIsCode })
     }
 
     @Test
@@ -1104,6 +1167,9 @@ class ThreadBlocksTest {
 
     private fun buildItemStarted(turnId: String, itemId: String, kind: ItemKind, seconds: Int, detail: String? = null) =
         buildRow(seconds, HarnessEvent.ItemStarted(turnId = turnId, itemId = itemId, kind = kind, detail = detail?.let(::readDetail)))
+
+    private fun buildItemUpdated(turnId: String, itemId: String, kind: ItemKind, seconds: Int, detail: String? = null) =
+        buildRow(seconds, HarnessEvent.ItemUpdated(turnId = turnId, itemId = itemId, kind = kind, detail = detail?.let(::readDetail)))
 
     private fun buildItemCompleted(turnId: String, itemId: String, kind: ItemKind, seconds: Int, status: ItemStatus = ItemStatus.Completed) =
         buildRow(seconds, HarnessEvent.ItemCompleted(turnId = turnId, itemId = itemId, kind = kind, status = status))
