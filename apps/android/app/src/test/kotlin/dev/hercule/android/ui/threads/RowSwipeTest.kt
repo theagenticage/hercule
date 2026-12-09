@@ -2,7 +2,6 @@ package dev.hercule.android.ui.threads
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -14,7 +13,6 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.swipeWithVelocity
-import androidx.compose.ui.unit.Dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.captureRoboImage
 import dev.hercule.android.threads.RowAction
@@ -74,7 +72,8 @@ class RowSwipeTest {
         }
     }
 
-    private fun leftOf(title: String): Dp = compose.onNodeWithText(title).getBoundsInRoot().left
+    /** Returns where the row titled [title] starts, in pixels from the root's left, unclipped by the list. */
+    private fun leftOf(title: String): Float = compose.onNodeWithText(title).fetchSemanticsNode().positionInRoot.x
 
     /** Swipes the row titled [title] left over [fraction] of its width. */
     private fun swipeRowLeft(title: String, fraction: Float) {
@@ -127,6 +126,47 @@ class RowSwipeTest {
 
         assertEquals(before, leftOf(live))
         assertTrue(taken.isEmpty())
+    }
+
+    @Test
+    fun `a swipe cancelled past half springs back and does nothing`() {
+        showThreads()
+        val before = leftOf(live)
+
+        compose.onNodeWithText(live).performTouchInput {
+            down(center)
+            moveBy(Offset(-width * 0.8f, 0f))
+            cancel()
+        }
+        compose.waitForIdle()
+
+        assertEquals(before, leftOf(live))
+        assertTrue(taken.isEmpty())
+    }
+
+    @Test
+    fun `a second swipe started while the first springs back stays under the finger`() {
+        showThreads()
+        val before = leftOf(live)
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithText(live).performTouchInput {
+            down(center)
+            moveBy(Offset(-width * 0.4f, 0f))
+            up()
+        }
+        // The first spring is on its way back, not yet home.
+        compose.mainClock.advanceTimeBy(48)
+
+        compose.onNodeWithText(live).performTouchInput {
+            down(center)
+            moveBy(Offset(-width * 0.3f, 0f))
+        }
+        compose.mainClock.advanceTimeByFrame()
+        val held = leftOf(live)
+        compose.mainClock.advanceTimeBy(1_000)
+
+        assertTrue(held < before)
+        assertEquals(held, leftOf(live))
     }
 
     @Test
