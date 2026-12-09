@@ -3,6 +3,8 @@ package dev.hercule.android.ui.threads
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
@@ -38,7 +40,8 @@ import org.robolectric.annotation.GraphicsMode
 /**
  * Tests the sheet a long press on a row opens, on the Threads screen and in the Office, the ask
  * card's body included: it lists the row's actions under its title, a tap takes one, and it
- * closes once its row is gone. Draws it open over a Threads row, light and dark.
+ * closes once its row is gone. TalkBack offers the same actions on each row. Draws it open over a
+ * Threads row, light and dark.
  */
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -217,6 +220,48 @@ class RowSheetTest {
 
         compose.onAllNodesWithText("Until there's news").assertCountEquals(0)
         compose.onNodeWithText("Unsnooze").assertExists()
+    }
+
+    /** Scrolls the list to the row titled [title] and returns the custom actions TalkBack offers on it. */
+    private fun customActionsOf(title: String): List<CustomAccessibilityAction> {
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(title))
+        return compose.onNodeWithText(title).fetchSemanticsNode().config[SemanticsActions.CustomActions]
+    }
+
+    /** Takes the custom action named [label] on the row titled [title], as TalkBack does. */
+    private fun takeCustomAction(title: String, label: String) {
+        val action = customActionsOf(title).single { it.label == label }
+        compose.runOnIdle { action.action() }
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun `a Threads row offers its sheet's actions to TalkBack, and one calls its action`() {
+        showThreads()
+
+        assertEquals(listOf("Mark done", "Snooze"), customActionsOf("Read the Stripe v14 changelog").map { it.label })
+        takeCustomAction("Read the Stripe v14 changelog", "Mark done")
+
+        assertEquals(listOf<Pair<String, RowChange>>("Read the Stripe v14 changelog" to RowAction.MarkDone), taken)
+    }
+
+    @Test
+    fun `an Office row offers its sheet's actions to TalkBack, and Snooze opens the sheet at the choices with no Back row`() {
+        showOffice()
+
+        assertEquals(listOf("Mark done", "Snooze"), customActionsOf("Add iDEAL research").map { it.label })
+        takeCustomAction("Add iDEAL research", "Snooze")
+
+        compose.onNodeWithText("Until there's news").assertExists()
+        compose.onAllNodesWithText("Snooze").assertCountEquals(0)
+        assertTrue(taken.isEmpty())
+    }
+
+    @Test
+    fun `a disabled Archive… is left out of the custom actions`() {
+        val actions = buildRowCustomActions(listOf(RowAction.Reopen, RowAction.Archive("Ship v2.4 is working. Stop it first."))) {}
+
+        assertEquals(listOf("Reopen"), actions.map { it.label })
     }
 
     @Test

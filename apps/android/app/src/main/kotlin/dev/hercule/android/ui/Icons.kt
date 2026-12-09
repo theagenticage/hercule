@@ -61,6 +61,9 @@ object BureauIcons {
     /** crew.js `alarm`. */
     val Alarm = buildIcon(strokes = listOf("M3.2 8.8a4.8 4.8 0 1 0 9.6 0a4.8 4.8 0 1 0 -9.6 0z", "M8 6.6v2.4l1.6 1M2.6 3.6l1.8-1.4M13.4 3.6l-1.8-1.4"))
 
+    /** crew.js `undo`. */
+    val Undo = buildIcon(strokes = listOf("M5.4 4.4L2.8 7l2.6 2.6", "M3 7h6.4a3.4 3.4 0 0 1 0 6.8H7"))
+
     /** crew.js `heart`. */
     val Heart = buildIcon(strokes = listOf("M2.2 8.2h2.6l1.4-3 2.2 6 1.6-3.4h3.8"))
 

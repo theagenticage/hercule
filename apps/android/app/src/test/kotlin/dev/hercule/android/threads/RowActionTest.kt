@@ -13,9 +13,10 @@ import kotlin.time.Duration.Companion.minutes
 import org.junit.Test
 
 /**
- * Tests [listRowActions] against the long-press sheet's column of the placement table in spec 18
- * §Threads, "Row actions": one case per row of the table, and the rule of the entries marked *
- * (Mark as unread is for the session the surface opens, while the user can mark it unread).
+ * Tests [listRowActions] and [pickRowSwipes] against the long-press sheet's and the swipes'
+ * columns of the placement table in spec 18 §Threads, "Row actions": one case per row of the
+ * table, and the rule of the entries marked * (Mark as unread is for the session the surface
+ * opens, while the user can mark it unread).
  */
 class RowActionTest {
     private val done = ThreadDone(AT, "user")
@@ -97,5 +98,43 @@ class RowActionTest {
 
         assertEquals(listOf(RowAction.MarkDone, RowAction.Snooze), listRowActions(row, "s-1", now))
         assertEquals(listOf(RowAction.MarkDone, RowAction.MarkUnread("s-2"), RowAction.Snooze), listRowActions(row, "s-2", now))
+    }
+
+    @Test
+    fun `a live row with a Thread not yet Done swipes left to Mark done and right to Snooze`() {
+        val row = rowOf(seenThread("s-1"))
+
+        assertEquals(RowSwipes(left = RowAction.MarkDone, right = RowAction.Snooze), pickRowSwipes(row, now))
+    }
+
+    @Test
+    fun `a live row whose Threads are all Done while an Agent session runs swipes only right, to Snooze`() {
+        val row = rowOf(
+            buildSession("s-lead").copy(workspaceId = "w-1", done = done),
+            buildSession("s-review", agentId = "a-1", kind = SessionKind.Agent, status = SessionStatus.Busy).copy(workspaceId = "w-1"),
+        )
+
+        assertEquals(RowSwipes(left = null, right = RowAction.Snooze), pickRowSwipes(row, now))
+    }
+
+    @Test
+    fun `a waiting row swipes only left, to Mark done`() {
+        val row = rowOf(seenThread("s-1").copy(openRequests = listOf(buildCommandRequest("r-1", "git push"))))
+
+        assertEquals(RowSwipes(left = RowAction.MarkDone, right = null), pickRowSwipes(row, now))
+    }
+
+    @Test
+    fun `a snoozed row swipes left to Mark done and right to Unsnooze`() {
+        val row = rowOf(seenThread("s-1").copy(snoozedAt = AT, snoozedUntil = now + 1.hours, snoozeId = "z-1"))
+
+        assertEquals(RowSwipes(left = RowAction.MarkDone, right = RowAction.Unsnooze), pickRowSwipes(row, now))
+    }
+
+    @Test
+    fun `a row on the Done shelf swipes only left, to Reopen`() {
+        val row = rowOf(buildSession("s-1").copy(workspaceId = "w-1", done = done))
+
+        assertEquals(RowSwipes(left = RowAction.Reopen, right = null), pickRowSwipes(row, now))
     }
 }

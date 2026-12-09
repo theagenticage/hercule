@@ -25,7 +25,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -48,6 +50,26 @@ import dev.hercule.android.ui.bureauColors
 import dev.hercule.android.ui.formatWake
 import java.time.ZoneId
 import kotlin.time.Instant
+
+/** Which row's sheet shows, by its [rowKey], and whether it opens straight at the snooze choices ([atChoices]). */
+data class RowSheetOpening(val rowKey: String, val atChoices: Boolean) : java.io.Serializable
+
+/**
+ * Returns [actions], a row's sheet's ([listRowActions]), as TalkBack's custom actions by the
+ * names the sheet gives them, each of which calls [onAction] with its action. A disabled Archive…
+ * is left out; the sheet, which a long press still opens, says why.
+ */
+fun buildRowCustomActions(actions: List<RowAction>, onAction: (RowAction) -> Unit): List<CustomAccessibilityAction> =
+    actions.filterNot { it is RowAction.Archive && it.blockReason != null }.map { action ->
+        CustomAccessibilityAction(action.label) {
+            onAction(action)
+            true
+        }
+    }
+
+/** Offers [customActions], a row's ([buildRowCustomActions]), to TalkBack on the row, when there are any. */
+fun Modifier.offerCustomActions(customActions: List<CustomAccessibilityAction>): Modifier =
+    if (customActions.isEmpty()) this else semantics { this.customActions = customActions }
 
 /** What each way to snooze is called, as the desktop's snooze menu calls it (apps/desktop/src/renderer/screens/snooze-menu.tsx). */
 private val SnoozeChoiceNames = mapOf(
@@ -73,13 +95,15 @@ private val SnoozeChoiceNames = mapOf(
  * actions; they are [listSnoozeChoices] at [now] in [zone], so they are made again whenever [now]
  * moves, and a tap on one calls [onAct] with exactly the time it showed, then [onDismiss]. Once the
  * row can no longer be snoozed, or is snoozed already, the choices give way to the actions for
- * good. Closing the sheet any other way calls [onDismiss] alone. Once no row has the key, or the
+ * good. With [atChoices], as a swipe right or TalkBack's "Snooze" opens it, the sheet opens straight
+ * at the choices, with no Back row. Closing the sheet any other way calls [onDismiss] alone. Once no row has the key, or the
  * row offers nothing any more, the sheet calls [onDismiss] and draws nothing, so it stays closed
  * if the row comes back.
  */
 @Composable
 fun RowSheet(
     rowKey: String,
+    atChoices: Boolean,
     groupRows: Map<String, GroupRow>,
     openId: (GroupRow) -> String,
     now: Instant,
@@ -92,8 +116,15 @@ fun RowSheet(
     val actions = row?.let { listRowActions(it, openId(it), now) }.orEmpty()
     // As the desktop's `useSnoozeView(canSnooze && !snoozed)`.
     val snoozable = row != null && canSnoozeRow(row) && !isRowSnoozed(row, now)
-    var choosing by rememberSaveable(rowKey) { mutableStateOf(false) }
-    LaunchedEffect(snoozable) { if (!snoozable) choosing = false }
+    var choosing by rememberSaveable(rowKey) { mutableStateOf(atChoices) }
+    // The choices have a Back row once the actions have shown, as they have unless opened at the choices.
+    var backable by rememberSaveable(rowKey) { mutableStateOf(!atChoices) }
+    LaunchedEffect(snoozable) {
+        if (!snoozable) {
+            choosing = false
+            backable = true
+        }
+    }
     if (row == null || actions.isEmpty()) {
         LaunchedEffect(rowKey) { onDismiss() }
         return
@@ -104,7 +135,7 @@ fun RowSheet(
     }
     RowActionSheet(row.title, onDismiss) {
         if (choosing && snoozable) {
-            BackRow("Snooze") { choosing = false }
+            if (backable) BackRow("Snooze") { choosing = false }
             listSnoozeChoices(now, zone).forEach { choice ->
                 val wake = choice.until?.let { formatWake(it, now, zone, nameTomorrow = false) }
                 SheetItem(SnoozeChoiceNames.getValue(choice.id), onClick = { act(SnoozeUntil(choice.until)) }) {

@@ -51,6 +51,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -79,6 +80,7 @@ import dev.hercule.android.theme.RegularWeight
 import dev.hercule.android.threads.ArchivePlan
 import dev.hercule.android.threads.GroupAsk
 import dev.hercule.android.threads.GroupRow
+import dev.hercule.android.threads.RowAction
 import dev.hercule.android.threads.RowChange
 import dev.hercule.android.threads.listRowActions
 import dev.hercule.android.ui.BureauButton
@@ -107,6 +109,9 @@ import dev.hercule.android.ui.thread.buildDockTitle
 import dev.hercule.android.ui.threads.ArchiveConfirmation
 import dev.hercule.android.ui.threads.ArchiveDialog
 import dev.hercule.android.ui.threads.RowSheet
+import dev.hercule.android.ui.threads.RowSheetOpening
+import dev.hercule.android.ui.threads.buildRowCustomActions
+import dev.hercule.android.ui.threads.offerCustomActions
 import dev.hercule.android.ui.threads.planArchiveRow
 import dev.hercule.android.ui.threads.SessionDots
 import dev.hercule.android.ui.threads.appendAsk
@@ -145,7 +150,9 @@ data class OfficeUiState(
  *
  * A long press on a lane's row, the ask card included, opens its [RowSheet] when the row is a
  * group row that offers actions; [onRowAction] takes the action picked there on the row as it is
- * then. An assistant, a waiting Agent session no group row holds and the plan offer nothing.
+ * then. TalkBack offers the same actions as the row's custom actions ([buildRowCustomActions]),
+ * whose Snooze opens the sheet straight at the snooze choices. An assistant, a waiting Agent
+ * session no group row holds and the plan offer nothing.
  * Archive… there reads how long an archived workspace is kept ([readArchiveKeptDays], null when
  * the read failed, which opens nothing), then opens the [ArchiveDialog] of the row as it is now,
  * whose Archive calls [onArchive].
@@ -163,12 +170,20 @@ fun OfficeScreen(
 ) {
     val colors = bureauColors
     val office = state.office
-    var sheetRowKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var sheet by rememberSaveable { mutableStateOf<RowSheetOpening?>(null) }
     var archiving by rememberSaveable { mutableStateOf<ArchiveConfirmation?>(null) }
     val scope = rememberCoroutineScope()
-    // Null for a row that offers nothing, so its long press does nothing.
-    val longPress = { row: OfficeRow ->
-        state.groupRows[row.key]?.takeIf { listRowActions(it, it.statusSessionId, state.now).isNotEmpty() }?.let { { sheetRowKey = row.key } }
+    val askToArchive = { rowKey: String ->
+        scope.launch { readArchiveKeptDays()?.let { archiving = ArchiveConfirmation(rowKey, it) } }
+        Unit
+    }
+    // What a custom action does; the sheet takes its own actions.
+    val takeRowAction: (GroupRow, RowAction) -> Unit = { row, action ->
+        when (action) {
+            RowAction.Snooze -> sheet = RowSheetOpening(row.key, atChoices = true)
+            is RowAction.Archive -> askToArchive(row.key)
+            is RowChange -> onRowAction(row, action)
+        }
     }
     Column(modifier.fillMaxSize().background(colors.bg)) {
         Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))) {
@@ -194,6 +209,11 @@ fun OfficeScreen(
             office.lanes.forEach { lane ->
                 item(key = "lane-${lane.kind}") { OfficeLaneHead(lane) }
                 itemsIndexed(lane.rows, key = { _, row -> row.key }) { index, row ->
+                    // Nothing for a row that offers nothing, so its long press does nothing.
+                    val groupRow = state.groupRows[row.key]
+                    val rowActions = groupRow?.let { listRowActions(it, it.statusSessionId, state.now) }.orEmpty()
+                    val longPress = { sheet = RowSheetOpening(row.key, atChoices = false) }.takeIf { rowActions.isNotEmpty() }
+                    val customActions = groupRow?.let { buildRowCustomActions(rowActions) { action -> takeRowAction(it, action) } }.orEmpty()
                     val request = row.request
                     val previousIsAsk = index == 1 && lane.kind == OfficeLaneKind.Waiting && lane.rows[0].request is ApprovalRequest
                     when {
@@ -205,28 +225,30 @@ fun OfficeScreen(
                                 state.projects,
                                 request.requestId in state.answeredRequestIds,
                                 onOpen,
-                                longPress(row),
+                                longPress,
+                                customActions,
                                 onDecide,
                             )
                         // The book's `.ask + .row` puts a gap under the ask card, and `.row + .row` a line between two rows.
-                        previousIsAsk -> OfficeRowLine(row, state.projects, onOpen, longPress(row), Modifier.padding(top = 6.dp))
-                        else -> OfficeRowLine(row, state.projects, onOpen, longPress(row), if (index > 0) Modifier.drawTopHairline(colors.lineSoft) else Modifier)
+                        previousIsAsk -> OfficeRowLine(row, state.projects, onOpen, longPress, customActions, Modifier.padding(top = 6.dp))
+                        else -> OfficeRowLine(row, state.projects, onOpen, longPress, customActions, if (index > 0) Modifier.drawTopHairline(colors.lineSoft) else Modifier)
                     }
                 }
             }
         }
         TabBar(Tab.Office, state.waitingCount, onSelectTab)
     }
-    sheetRowKey?.let {
+    sheet?.let {
         RowSheet(
-            it,
+            it.rowKey,
+            it.atChoices,
             state.groupRows,
             GroupRow::statusSessionId,
             state.now,
             state.zone,
             onRowAction,
-            onArchive = { rowKey -> scope.launch { readArchiveKeptDays()?.let { days -> archiving = ArchiveConfirmation(rowKey, days) } } },
-            onDismiss = { sheetRowKey = null },
+            onArchive = askToArchive,
+            onDismiss = { sheet = null },
         )
     }
     archiving?.let { confirmation ->
@@ -476,6 +498,7 @@ private fun AskCard(
     answered: Boolean,
     onOpen: (OfficeRow) -> Unit,
     onLongPress: (() -> Unit)?,
+    customActions: List<CustomAccessibilityAction>,
     onDecide: (OfficeRow, ApprovalDecision) -> Unit,
 ) {
     val colors = bureauColors
@@ -508,7 +531,8 @@ private fun AskCard(
                     onLongClickLabel = "Show actions",
                     onLongClick = onLongPress,
                 ) { onOpen(row) }
-                .describeSummary(row),
+                .describeSummary(row)
+                .offerCustomActions(customActions),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -570,10 +594,17 @@ private fun AskCard(
  * Draws one colleague, the book's `.row`: the face, the title, a group's dots and its age, and
  * the detail line, whose state is in the waiting colour while the colleague waits on the user.
  * The dots take no tap of their own: a tap anywhere opens the row, and a long press calls
- * [onLongPress], unless it is null.
+ * [onLongPress], unless it is null. TalkBack offers [customActions] on the row.
  */
 @Composable
-private fun OfficeRowLine(row: OfficeRow, projects: List<Project>, onOpen: (OfficeRow) -> Unit, onLongPress: (() -> Unit)?, modifier: Modifier = Modifier) {
+private fun OfficeRowLine(
+    row: OfficeRow,
+    projects: List<Project>,
+    onOpen: (OfficeRow) -> Unit,
+    onLongPress: (() -> Unit)?,
+    customActions: List<CustomAccessibilityAction>,
+    modifier: Modifier = Modifier,
+) {
     val colors = bureauColors
     ColleagueRow(
         row.face,
@@ -584,7 +615,7 @@ private fun OfficeRowLine(row: OfficeRow, projects: List<Project>, onOpen: (Offi
             row.summary?.let { SessionDots(it) }
             Text(row.age.orEmpty(), style = buildUiTextStyle(12.sp), color = colors.faint)
         },
-        modifier = modifier.describeSummary(row),
+        modifier = modifier.describeSummary(row).offerCustomActions(customActions),
     ) {
         // A waiting row gives its whole line to the question, as the book's waiting rows do.
         val waiting = row.pose == Pose.Waiting

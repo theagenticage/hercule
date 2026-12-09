@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.collapse
@@ -81,6 +82,7 @@ import dev.hercule.android.threads.GroupAsk
 import dev.hercule.android.threads.GroupMember
 import dev.hercule.android.threads.GroupRow
 import dev.hercule.android.threads.GroupSummary
+import dev.hercule.android.threads.RowAction
 import dev.hercule.android.threads.RowChange
 import dev.hercule.android.threads.RowLinePart
 import dev.hercule.android.threads.SessionDot
@@ -95,6 +97,7 @@ import dev.hercule.android.threads.describeThreadRowState
 import dev.hercule.android.threads.formatSessionCount
 import dev.hercule.android.threads.listRowActions
 import dev.hercule.android.threads.pickOpenId
+import dev.hercule.android.threads.pickRowSwipes
 import dev.hercule.android.threads.planArchiveAll
 import dev.hercule.android.ui.BureauIcon
 import dev.hercule.android.ui.BureauIcons
@@ -167,7 +170,10 @@ data class ThreadsUiState(
  * - [onSetGrouping] and [onSetShow] save a choice of the Arrange sheet; the empty line's "Show
  *   everything" saves Show as all.
  * - A long press on a row that offers actions opens its [RowSheet]; [onRowAction] takes the action
- *   picked there on the row as it is then. An unfolded line and a section's head offer nothing.
+ *   picked there on the row as it is then. TalkBack offers the same actions as the row's custom
+ *   actions ([buildRowCustomActions]). A row swipes left and right as [pickRowSwipes] says
+ *   ([SwipeRow]). Snooze, from a swipe or TalkBack, opens the sheet straight at the snooze choices.
+ *   An unfolded line, a Waiting on you entry and a section's head offer nothing.
  * - Archive… in a row's sheet, and "Archive all" at the end of the open Done shelf's head, read
  *   how long an archived workspace is kept ([readArchiveKeptDays], null when the read failed, which
  *   opens nothing), then open the [ArchiveDialog], whose Archive calls [onArchive]. While it
@@ -202,7 +208,7 @@ fun ThreadsScreen(
     val projectName = { projectId: String? -> projectsById[projectId]?.name ?: "No project" }
     val preferences = state.preferences
     var arranging by rememberSaveable { mutableStateOf(false) }
-    var sheetRowKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var sheet by rememberSaveable { mutableStateOf<RowSheetOpening?>(null) }
     var archiving by rememberSaveable { mutableStateOf<ArchiveConfirmation?>(null) }
     val scope = rememberCoroutineScope()
     val askToArchive = { rowKey: String? ->
@@ -211,7 +217,15 @@ fun ThreadsScreen(
     }
     // Planned only while the head shows "Archive all" or its confirmation shows: it sorts the whole shelf.
     val archiveAll = if (view.doneShelf.open || archiving?.let { it.rowKey == null } == true) planArchiveAll(state.groupRows.values.toList()) else null
-    val actions = RowTaps(onOpenFromRow, onToggleUnfolded, onShowQuiet, onLongPress = { sheetRowKey = it })
+    // What a swipe or a custom action does; the sheet takes its own actions.
+    val takeRowAction: (GroupRow, RowAction) -> Unit = { row, action ->
+        when (action) {
+            RowAction.Snooze -> sheet = RowSheetOpening(row.key, atChoices = true)
+            is RowAction.Archive -> askToArchive(row.key)
+            is RowChange -> onRowAction(row, action)
+        }
+    }
+    val actions = RowTaps(onOpenFromRow, onToggleUnfolded, onShowQuiet, onLongPress = { sheet = RowSheetOpening(it, atChoices = false) }, takeRowAction)
     val showEverything = { onSetShow(SidebarShow.All) }
     Column(modifier.fillMaxSize().background(colors.bg)) {
         Row(
@@ -308,16 +322,17 @@ fun ThreadsScreen(
         TabBar(Tab.Threads, state.waitingCount, onSelectTab)
     }
     if (arranging) ArrangeSheet(preferences, onSetGrouping, onSetShow, onDismiss = { arranging = false })
-    sheetRowKey?.let {
+    sheet?.let {
         RowSheet(
-            it,
+            it.rowKey,
+            it.atChoices,
             state.groupRows,
             { row -> pickOpenId(row, state.lastOpen) },
             state.now,
             state.zone,
             onRowAction,
             onArchive = askToArchive,
-            onDismiss = { sheetRowKey = null },
+            onDismiss = { sheet = null },
         )
     }
     archiving?.let { confirmation ->
@@ -343,14 +358,16 @@ private fun holdsNoRow(view: SidebarView): Boolean {
 private fun Modifier.drawRowHairline(index: Int, color: Color): Modifier = if (index > 0) drawTopHairline(color) else this
 
 /**
- * What a tap on a row or one of its lines does: the screen's callbacks of the same names, and
- * [onLongPress], which opens the sheet of the row with the key it receives.
+ * What a tap on a row or one of its lines does: the screen's callbacks of the same names,
+ * [onLongPress], which opens the sheet of the row with the key it receives, and [onAction], which
+ * takes an action of a row's swipe or custom action on it.
  */
 private class RowTaps(
     val onOpenFromRow: (rowKey: String, sessionId: String) -> Unit,
     val onToggleUnfolded: (rowKey: String) -> Unit,
     val onShowQuiet: (rowKey: String) -> Unit,
     val onLongPress: (rowKey: String) -> Unit,
+    val onAction: (GroupRow, RowAction) -> Unit,
 )
 
 /**
@@ -370,13 +387,17 @@ private fun LazyListScope.addRows(
     rows.forEachIndexed { index, row ->
         val rowKey = row.row.key
         item(key = "$sectionKey|$rowKey", contentType = "row") {
-            GroupRowLine(
-                row,
-                onOpen = { actions.onOpenFromRow(rowKey, row.openId) },
-                onLongPress = { actions.onLongPress(rowKey) }.takeIf { listRowActions(row.row, row.openId, state.now).isNotEmpty() },
-                onToggleUnfolded = { actions.onToggleUnfolded(rowKey) },
-                modifier = modifier.drawRowHairline(index, bureauColors.lineSoft),
-            ) { secondLine(row) }
+            val rowActions = listRowActions(row.row, row.openId, state.now)
+            SwipeRow(pickRowSwipes(row.row, state.now), onSwipe = { actions.onAction(row.row, it) }) {
+                GroupRowLine(
+                    row,
+                    onOpen = { actions.onOpenFromRow(rowKey, row.openId) },
+                    onLongPress = { actions.onLongPress(rowKey) }.takeIf { rowActions.isNotEmpty() },
+                    customActions = buildRowCustomActions(rowActions) { actions.onAction(row.row, it) },
+                    onToggleUnfolded = { actions.onToggleUnfolded(rowKey) },
+                    modifier = modifier.drawRowHairline(index, bureauColors.lineSoft),
+                ) { secondLine(row) }
+            }
         }
         row.lines.forEach { line ->
             when (line) {
@@ -403,13 +424,14 @@ private fun LazyListScope.addRows(
  * - [secondLine] under the title.
  *
  * A tap elsewhere on the row calls [onOpen], and a long press [onLongPress], unless it is null
- * because the row offers no action.
+ * because the row offers no action. TalkBack offers [customActions] on the row.
  */
 @Composable
 private fun GroupRowLine(
     row: SidebarRow,
     onOpen: () -> Unit,
     onLongPress: (() -> Unit)?,
+    customActions: List<CustomAccessibilityAction>,
     onToggleUnfolded: () -> Unit,
     modifier: Modifier,
     secondLine: @Composable RowScope.() -> Unit,
@@ -428,6 +450,7 @@ private fun GroupRowLine(
                 onClick = onOpen,
             )
             .semantics { if (group.unread) stateDescription = "Unread" }
+            .offerCustomActions(customActions)
             .padding(horizontal = 8.dp, vertical = 9.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,

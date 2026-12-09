@@ -36,28 +36,52 @@ sealed class RowAction(val label: String) {
 data class SnoozeUntil(val until: Instant?) : RowChange
 
 /**
+ * What a swipe on a Threads row does: [left] for a swipe left, [right] for a swipe right, each
+ * null when that swipe does nothing.
+ */
+data class RowSwipes(val left: RowAction?, val right: RowAction?)
+
+/**
+ * Returns what a swipe on [row] does at [now], as the Swipe left and Swipe right columns of spec
+ * 18's placement table say (§Threads, "Row actions").
+ *
+ * - Left: Reopen on the Done shelf, else Mark done while the row holds a Thread not yet Done.
+ * - Right: Unsnooze while the row is snoozed ([isRowSnoozed]), else Snooze while it can be
+ *   ([canSnoozeRow]), which a row that waits or is Done cannot.
+ */
+fun pickRowSwipes(row: GroupRow, now: Instant): RowSwipes = RowSwipes(
+    left = when {
+        row.doneAt != null -> RowAction.Reopen
+        row.doneIds.isNotEmpty() -> RowAction.MarkDone
+        else -> null
+    },
+    right = when {
+        isRowSnoozed(row, now) -> RowAction.Unsnooze
+        canSnoozeRow(row) -> RowAction.Snooze
+        else -> null
+    },
+)
+
+/**
  * Returns the actions the long-press sheet of [row] offers at [now], in the order the sheet lists
  * them, as spec 18's placement table says for a Threads row and an Office row alike. [openId] is
  * the session the surface opens: on a Threads row the one a tap opens, on an Office row
  * [GroupRow.statusSessionId].
  *
- * - A row on the Done shelf offers Reopen and Archive…, the latter disabled while the row works.
- * - Any other row offers Mark done while it holds a Thread not yet Done; Mark as unread while
- *   the user can mark [openId] unread ([GroupMember.canMarkUnread]), which a pending mark already
- *   makes false; and Unsnooze while it is snoozed ([isRowSnoozed]), else Snooze while it can be
- *   ([canSnoozeRow]).
+ * The sheet holds both swipes' actions ([pickRowSwipes]), so it can never offer less than a swipe:
+ * a row on the Done shelf adds Archive…, disabled while the row works; any other row adds Mark as
+ * unread while the user can mark [openId] unread ([GroupMember.canMarkUnread]), which a pending
+ * mark already makes false.
  *
  * An empty list means the row opens no sheet.
  */
 fun listRowActions(row: GroupRow, openId: String, now: Instant): List<RowAction> {
-    if (row.doneAt != null) return listOf(RowAction.Reopen, RowAction.Archive(findArchiveBlockReason(row)))
+    val swipes = pickRowSwipes(row, now)
+    val done = row.doneAt != null
     return listOfNotNull(
-        RowAction.MarkDone.takeIf { row.doneIds.isNotEmpty() },
-        RowAction.MarkUnread(openId).takeIf { row.members.any { it.sessionId == openId && it.canMarkUnread } },
-        when {
-            isRowSnoozed(row, now) -> RowAction.Unsnooze
-            canSnoozeRow(row) -> RowAction.Snooze
-            else -> null
-        },
+        swipes.left,
+        RowAction.MarkUnread(openId).takeIf { !done && row.members.any { it.sessionId == openId && it.canMarkUnread } },
+        swipes.right,
+        RowAction.Archive(findArchiveBlockReason(row)).takeIf { done },
     )
 }
