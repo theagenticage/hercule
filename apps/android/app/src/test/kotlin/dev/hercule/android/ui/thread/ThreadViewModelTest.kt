@@ -272,8 +272,13 @@ class ThreadViewModelTest {
         socket.send(buildChunk(awaitSubscriptions(socket, setOf("session")).getValue("session"), NOTHING_CHANGED))
         awaitValue { controller.httpTargets.find { it == "/api/v1/sessions/s1" } }
         testScheduler.runCurrent()
-
         assertEquals(Instant.parse(AT), states.last()?.seenThrough)
+
+        // The own read retires the change in the step that stores it.
+        s1ReadReleased.countDown()
+        awaitValue { states.lastOrNull()?.takeIf { it.title == "Renamed s1" } }
+        val sinceMark = states.filterNotNull().dropWhile { it.seenThrough == null }
+        assertEquals(emptyList(), sinceMark.filter { it.title == "Thread s1" && it.seenThrough == null })
     }
 
     @Test

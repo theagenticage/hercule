@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.onCompletion
@@ -88,7 +89,7 @@ class ControllerStore(
     private val live: LiveConnection,
     private val scope: CoroutineScope,
 ) {
-    private val sessionReads = MutableStateFlow(SessionReads(list = null, records = emptyMap(), changes = emptyList(), floor = 0))
+    private val sessionReads = MutableStateFlow(SessionReads(list = null, records = emptyMap(), changes = emptyList()))
     private val mutableCurrentAssistantSessions = MutableStateFlow<Map<String, Session?>>(emptyMap())
     private val mutableAssistants = MutableStateFlow<List<Assistant>?>(null)
     private val mutableRunners = MutableStateFlow<List<Runner>?>(null)
@@ -97,22 +98,13 @@ class ControllerStore(
 
     /**
      * The Threads and the Agent sessions, as the desktop sidebar reads them: not the archived
-     * ones, nor the Threads marked Done before [doneSince], with the [pendingChanges] laid over
-     * them. Read [Session.kind] to keep the Threads alone.
+     * ones, nor the Threads marked Done before [doneSince], with the pending changes of
+     * sessions ([markDone] and the others) laid over them. Read [Session.kind] to keep the
+     * Threads alone.
      */
     val sessions: StateFlow<List<Session>?> = sessionReads
         .map { reads -> reads.list?.let { applyPendingChanges(it.value, reads.changes) } }
         .stateIn(scope, SharingStarted.Eagerly, null)
-
-    /**
-     * The changes of sessions the user has made ([markDone], [reopen], [markUnread], [snooze],
-     * [unsnooze]) that the store still lays over what it read, oldest first. [sessions] and
-     * [observeSession] have them applied already.
-     */
-    val pendingChanges: Flow<List<PendingChange>> = sessionReads.map { it.changes }.distinctUntilChanged()
-
-    /** [sessions] as the controller last listed them, with no pending change applied. */
-    internal val listedSessions: Flow<List<Session>?> = sessionReads.map { it.list?.value }.distinctUntilChanged()
 
     /**
      * Each assistant's current session: the newest session of its main conversation, by
@@ -360,7 +352,7 @@ class ControllerStore(
                 sessionFollowers.forEach { it.trySend(reread) }
                 scope.launch {
                     delay(PENDING_CHANGE_LIFETIME)
-                    sessionReads.update { it.expire(token) }
+                    removeChange(token)
                 }
             }
             outcome
@@ -394,9 +386,7 @@ class ControllerStore(
                         if (invalidate.ids.isNotEmpty() && sessionId !in invalidate.ids) return@followInvalidates
                         val read = readsStarted.incrementAndGet()
                         val session = readOrNull { api.readSession(sessionId) } ?: return@followInvalidates
-                        sessionReads.update {
-                            if (read <= it.floor) it else it.copy(records = it.records + (sessionId to HeldRead(session, read))).retire()
-                        }
+                        sessionReads.update { it.copy(records = it.records + (sessionId to HeldRead(session, read))).retire() }
                     }
                     publishing.cancel()
                 } finally {
@@ -404,6 +394,22 @@ class ControllerStore(
                 }
             }
         }
+
+    /**
+     * Returns session [sessionId] as this store last held it, with its pending changes laid over
+     * it: the record [observeSession] holds, or else the last copy of it the list held while
+     * this flow was collected. The session and its changes come from one state of the store,
+     * so a read that retires a change never shows the session without it. Emits null until
+     * either holds the session. It reads nothing itself: collect [observeSession] too, for a
+     * session the list does not hold.
+     */
+    fun observeKeptSession(sessionId: String): Flow<Session?> = flow {
+        var lastListed: Session? = null
+        sessionReads.collect { reads ->
+            reads.list?.value?.find { it.id == sessionId }?.let { lastListed = it }
+            emit((reads.records[sessionId]?.value ?: lastListed)?.let { applyPendingChanges(it, reads.changes) })
+        }
+    }.distinctUntilChanged()
 
     /**
      * Returns the messages of a conversation, oldest first, kept current while the flow is
@@ -550,7 +556,7 @@ class ControllerStore(
         if (everything || invalidate.ids.any { conversationIds[it] == null }) {
             val read = readsStarted.incrementAndGet()
             readOrNull { api.listThreadAndAgentSessions(doneSince) }?.let { sessions ->
-                sessionReads.update { if (read <= it.floor) it else it.copy(list = HeldRead(sessions, read)).retire() }
+                sessionReads.update { it.copy(list = HeldRead(sessions, read)).retire() }
             }
         }
         val named = conversationIds.values.filterNotNull().toSet()
@@ -644,7 +650,7 @@ sealed interface ChangeOutcome {
 }
 
 /** The fields of a session one kind of change sets. A change replaces only one over the same fields. */
-enum class PatchedFields {
+private enum class PatchedFields {
     /** `done` and `reopenedAt`: Mark done and Reopen. */
     Done,
 
@@ -656,13 +662,12 @@ enum class PatchedFields {
 }
 
 /**
- * A change of one session the user has made that the store lays over what it read
- * ([ControllerStore.pendingChanges]): [patch] over [fields] of session [sessionId]. One call adds
+ * A change of one session the user has made that the store lays over what it read: [patch] over [fields] of session [sessionId]. One call adds
  * a change per session, all with one [token], which removes them together and never removes a
  * change that replaced one of them. [answeredAfterRead] is null until the controller answers,
  * then the number of the last read of sessions started before the answer.
  */
-data class PendingChange(
+private data class PendingChange(
     val sessionId: String,
     val fields: PatchedFields,
     val token: Any,
@@ -677,15 +682,12 @@ private class HeldRead<T>(val value: T, val read: Long)
  * The sessions the store holds, as read and with no change applied, and the pending changes
  * laid over them. They are kept in one value so a read is stored with the changes it retires
  * in one step. [records] holds a record per session [ControllerStore.observeSession] follows,
- * null until its first read is stored. A read numbered [floor] or lower is not stored: it
- * started before the answer of a change that has expired ([expire]), so it may hold the
- * session from before that change.
+ * null until its first read is stored.
  */
 private data class SessionReads(
     val list: HeldRead<List<Session>>?,
     val records: Map<String, HeldRead<Session>?>,
     val changes: List<PendingChange>,
-    val floor: Long,
 ) {
     /**
      * Returns these reads with [patch] added over [fields] of each of [sessionIds], as the
@@ -716,20 +718,10 @@ private data class SessionReads(
         val record = records[change.sessionId]
         return record != null && record.read > answeredAfterRead
     }
-
-    /**
-     * Returns these reads without the change [token], which has outlived its answer by 15 s, and
-     * with [floor] raised so no read that started before that answer is stored after it.
-     */
-    fun expire(token: Any): SessionReads {
-        val expired = changes.filter { it.token == token }
-        val answeredAfterRead = expired.firstOrNull()?.answeredAfterRead ?: return this
-        return copy(changes = changes - expired.toSet(), floor = maxOf(floor, answeredAfterRead))
-    }
 }
 
 /** Returns [session] with each of [changes] that is its own laid over it, oldest first. */
-fun applyPendingChanges(session: Session, changes: List<PendingChange>): Session =
+private fun applyPendingChanges(session: Session, changes: List<PendingChange>): Session =
     changes.fold(session) { patched, change -> if (change.sessionId == session.id) change.patch(patched) else patched }
 
 /** Returns [sessions] with [changes] laid over them; [sessions] itself when there are none. */

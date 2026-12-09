@@ -349,30 +349,6 @@ class ControllerStoreChangesTest {
     }
 
     @Test
-    fun `a read that started before the answer is not stored once the change has expired`() = runTest {
-        val call = CountDownLatch(1)
-        val earlyRead = CountDownLatch(1)
-        changeReplies += held(call) { respond("[]") }
-        val (store, push) = startStore()
-        listReplies += held(earlyRead) { respondList(buildSessionJson("s1").replace("Thread s1", "Early read")) }
-        listReplies += held(CountDownLatch(1)) { respondList(DONE_S1_JSON) }
-        val outcome = store.markDone(listOf("s1"))
-        push()
-        awaitListReads(2)
-        call.countDown()
-        awaitValue { outcome.takeIf { it.isCompleted } }
-        advanceTime(15.seconds)
-        assertNull(store.readS1()?.done)
-
-        earlyRead.countDown()
-        // The store reads the list one read at a time, so the reread starts once the early read is handled.
-        awaitListReads(3)
-        testScheduler.runCurrent()
-
-        assertEquals("Thread s1", store.readS1()?.title)
-    }
-
-    @Test
     fun `an unsnooze shows before the controller answers it`() = runTest {
         s1Json = buildSessionJson("s1").markSnoozed()
         changeReplies += held(CountDownLatch(1)) { respond("{}") }

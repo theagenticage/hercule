@@ -4,7 +4,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.hercule.android.app.ControllerClient
 import dev.hercule.android.controller.ControllerStore
-import dev.hercule.android.controller.applyPendingChanges
 import dev.hercule.android.markdown.DocumentKey
 import dev.hercule.android.office.OfficeFace
 import dev.hercule.android.office.decideThreadPose
@@ -33,20 +32,17 @@ import dev.hercule.android.wire.SessionKind
 import java.time.ZoneId
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.scan
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -173,8 +169,8 @@ internal fun decideMessageSenders(blocks: List<ThreadBlock>, lists: StoreLists, 
 /**
  * Returns the state of the thread whose session is [sessionId], kept current from [store] while
  * the flow is collected. Its session is the one [ControllerStore.presentation] lists, or, once it
- * has left that list, the one [ControllerStore.observeSession] reads, the last one held standing
- * in until that read answers. The listed session, the badge and the sessions a sender is looked
+ * has left that list, the one [ControllerStore.observeKeptSession] keeps: its own read, the
+ * list's last copy standing in until that read answers. The listed session, the badge and the sessions a sender is looked
  * up in come from one presentation, so a Request never shows beside a badge that does not count
  * it. It holds null until the store has read the lists, prepared its presentation and read the
  * session.
@@ -190,29 +186,25 @@ internal fun decideMessageSenders(blocks: List<ThreadBlock>, lists: StoreLists, 
  * is read at most once a frame ([throttleToFrames]), so a burst of tokens builds one state, and
  * no token waits longer than a frame.
  */
-@OptIn(ExperimentalCoroutinesApi::class)
 internal fun observeThreadState(store: ControllerStore, sessionId: String, answeredRequestIds: Flow<Set<String>>): Flow<ThreadUiState?> =
     channelFlow {
         val blockBuilder = ThreadBlockBuilder()
         val documents = MessageDocuments(store.documentCache, this)
         // A session that left the store's list while open, such as one archived elsewhere, is
-        // read on its own. Until that read answers, the screen keeps the session it last had.
-        // Only a Thread or an Agent session opens here.
-        val unlistedSession = store.presentation
-            .map { presentation -> presentation != null && presentation.sessions.none { it.id == sessionId } }
-            .distinctUntilChanged()
-            .flatMapLatest { unlisted -> if (unlisted) store.observeSession(sessionId) else flowOf(null) }
-        // The session as the list last held it, with no pending change, to stand in until the
-        // read answers. The changes pending now are laid over it, so one that is removed
-        // meanwhile is undone there too.
-        val lastListed = store.listedSessions
-            .map { sessions -> sessions?.find { it.id == sessionId } }
-            .scan(null as Session?) { held, listed -> listed ?: held }
-            .distinctUntilChanged()
+        // read on its own while it is not listed.
+        launch {
+            store.presentation
+                .map { presentation -> presentation != null && presentation.sessions.none { it.id == sessionId } }
+                .distinctUntilChanged()
+                .collectLatest { unlisted -> if (unlisted) store.observeSession(sessionId).collect {} }
+        }
         // The presentation with the session to draw. A listed session is taken from that same
-        // presentation, so its record, the badge and the senders' sessions are one snapshot.
-        val presented = combine(store.presentation, unlistedSession, lastListed, store.pendingChanges) { presentation, read, listed, changes ->
-            val session = presentation?.sessions?.find { it.id == sessionId } ?: read ?: listed?.let { applyPendingChanges(it, changes) }
+        // presentation, so its record, the badge and the senders' sessions are one snapshot. Once
+        // it has left the list, the store's kept copy stands in: its own read or, until that
+        // answers, the list's last copy, each with its pending changes. Only a Thread or an
+        // Agent session opens here.
+        val presented = combine(store.presentation, store.observeKeptSession(sessionId)) { presentation, kept ->
+            val session = presentation?.sessions?.find { it.id == sessionId } ?: kept
             presentation to session?.takeIf { it.kind == SessionKind.Thread || it.kind == SessionKind.Agent }
         }
         combine(
