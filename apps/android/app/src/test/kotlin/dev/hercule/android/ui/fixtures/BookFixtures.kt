@@ -5,6 +5,7 @@ import dev.hercule.android.faces.Pose
 import dev.hercule.android.office.OfficeFace
 import dev.hercule.android.office.buildOffice
 import dev.hercule.android.office.listWaiting
+import dev.hercule.android.threads.listThreadMenuActions
 import dev.hercule.android.ui.assistant.AssistantUiState
 import dev.hercule.android.ui.assistant.ReminderCard
 import dev.hercule.android.ui.you.YouUiState
@@ -214,6 +215,13 @@ fun buildBookThreadState(request: SessionRequest = PUSH_REQUEST): ThreadUiState 
         now = BOOK_NOW,
         zone = UTC,
     )
+}
+
+/** Returns the book's Fix thread with the ⋮ menu of the row that holds it, as `observeThreadState` makes it. */
+fun buildBookThreadStateWithMenu(): ThreadUiState {
+    val row = BOOK_PRESENTATION.groupRows.single { row -> row.members.any { it.sessionId == FIX_ID } }
+    val session = BOOK_PRESENTATION.sessions.single { it.id == FIX_ID }
+    return buildBookThreadState().copy(row = row, menuActions = listThreadMenuActions(row, session, BOOK_NOW))
 }
 
 /** Returns Ada's main conversation of assistant.html, with Ada answering the backup question. */

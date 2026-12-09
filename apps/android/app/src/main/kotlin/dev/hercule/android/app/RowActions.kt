@@ -86,16 +86,16 @@ class RowActions(
     /**
      * Makes [change] on [row] as it is now: Mark done sends its [GroupRow.doneIds], Reopen its
      * [GroupRow.threadIds], Mark as unread its one session, and a snooze or Unsnooze its counted
-     * sessions.
+     * sessions. Returns the outcome of the call it sent, or null when it sent none.
      */
-    fun takeAction(row: GroupRow, change: RowChange) {
+    fun takeAction(row: GroupRow, change: RowChange): Deferred<ChangeOutcome>? {
         val counted = row.members.filter { it.counted }.map { it.sessionId }
-        when (change) {
+        return when (change) {
             RowAction.MarkDone -> move(DoneMove.MarkDone, row.doneIds)
             RowAction.Reopen -> move(DoneMove.Reopen, row.threadIds)
-            is RowAction.MarkUnread -> markUnread(change.sessionId)?.let { reportFailure("Couldn't mark as unread", it, own = null) }
-            is SnoozeUntil -> reportFailure("Couldn't snooze", snooze(counted, change.until), own = null)
-            RowAction.Unsnooze -> reportFailure("Couldn't unsnooze", unsnooze(counted), own = null)
+            is RowAction.MarkUnread -> markUnread(change.sessionId)?.also { reportFailure("Couldn't mark as unread", it, own = null) }
+            is SnoozeUntil -> snooze(counted, change.until).also { reportFailure("Couldn't snooze", it, own = null) }
+            RowAction.Unsnooze -> unsnooze(counted).also { reportFailure("Couldn't unsnooze", it, own = null) }
         }
     }
 
@@ -136,13 +136,14 @@ class RowActions(
         reportFailure(describeDoneFailure(undo.move, undo.sessionIds.size), send(undo.move, undo.sessionIds), own = null)
     }
 
-    /** Makes [move] on [sessionIds] and shows its message with the Undo that reverses it. */
-    private fun move(move: DoneMove, sessionIds: List<String>) {
+    /** Makes [move] on [sessionIds], shows its message with the Undo that reverses it, and returns the call's outcome. */
+    private fun move(move: DoneMove, sessionIds: List<String>): Deferred<ChangeOutcome> {
         val outcome = send(move, sessionIds)
         val reverse = if (move == DoneMove.MarkDone) DoneMove.Reopen else DoneMove.MarkDone
         val message = SnackbarMessage(describeDoneMove(move, sessionIds.size), DoneUndo(reverse, sessionIds))
         synchronized(lock) { show(message) }
         reportFailure(describeDoneFailure(move, sessionIds.size), outcome, own = message)
+        return outcome
     }
 
     private fun send(move: DoneMove, sessionIds: List<String>): Deferred<ChangeOutcome> = when (move) {

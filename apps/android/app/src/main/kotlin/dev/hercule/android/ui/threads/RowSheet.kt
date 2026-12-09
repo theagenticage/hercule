@@ -88,17 +88,13 @@ private val SnoozeChoiceNames = mapOf(
  * up in [groupRows], every row of the presentation as it is now, so it always acts on the row as
  * it is.
  *
- * A tap on an action calls [onAct] with the row and the action, then [onDismiss]; a tap on
- * Archive… calls [onArchive] with the row's key instead of [onAct]. While the row works, Archive…
- * is drawn disabled, with why as its second line, and takes no tap. Snooze instead
- * shows the snooze choices in the same sheet, under a "‹ Snooze" Back row that returns to the
- * actions; they are [listSnoozeChoices] at [now] in [zone], so they are made again whenever [now]
- * moves, and a tap on one calls [onAct] with exactly the time it showed, then [onDismiss]. Once the
- * row can no longer be snoozed, or is snoozed already, the choices give way to the actions for
- * good. With [atChoices], as a swipe right or TalkBack's "Snooze" opens it, the sheet opens straight
- * at the choices, with no Back row. Closing the sheet any other way calls [onDismiss] alone. Once no row has the key, or the
- * row offers nothing any more, the sheet calls [onDismiss] and draws nothing, so it stays closed
- * if the row comes back.
+ * A tap on an action that makes a change calls [onAct] with the row and the change, then
+ * [onDismiss]; a tap on Archive… calls [onArchive] with the row's key, then [onDismiss]. The items
+ * are [RowActionItems], so Snooze shows the snooze choices in the same sheet. With [atChoices], as
+ * a swipe right or TalkBack's "Snooze" opens it, the sheet opens straight at the choices, with no
+ * Back row. Closing the sheet any other way calls [onDismiss] alone. Once no row has the key, or
+ * the row offers nothing any more, the sheet calls [onDismiss] and draws nothing, so it stays
+ * closed if the row comes back.
  */
 @Composable
 fun RowSheet(
@@ -114,50 +110,78 @@ fun RowSheet(
 ) {
     val row = groupRows[rowKey]
     val actions = row?.let { listRowActions(it, openId(it), now) }.orEmpty()
+    if (row == null || actions.isEmpty()) {
+        LaunchedEffect(rowKey) { onDismiss() }
+        return
+    }
+    RowActionSheet(row.title, onDismiss) {
+        RowActionItems(
+            row,
+            actions,
+            atChoices,
+            now,
+            zone,
+            onChange = { change ->
+                onAct(row, change)
+                onDismiss()
+            },
+            onArchive = {
+                onArchive(row.key)
+                onDismiss()
+            },
+        )
+    }
+}
+
+/**
+ * Draws [actions], the actions of [row], one 48 dp item each, as a row's sheet and the Thread
+ * screen's ⋮ menu list them. A tap on an action that makes a change calls [onChange] with it; a
+ * tap on Archive… calls [onArchive]. While the row works, Archive… is drawn disabled, with why as
+ * its second line, and takes no tap.
+ *
+ * Snooze instead shows the snooze choices in its place, under a "‹ Snooze" Back row that returns
+ * to the actions; they are [listSnoozeChoices] at [now] in [zone], so they are made again whenever
+ * [now] moves, and a tap on one calls [onChange] with exactly the time it showed. Once the row can
+ * no longer be snoozed, or is snoozed already, the choices give way to the actions for good. With
+ * [atChoices], the items open straight at the choices, with no Back row.
+ */
+@Composable
+fun RowActionItems(
+    row: GroupRow,
+    actions: List<RowAction>,
+    atChoices: Boolean,
+    now: Instant,
+    zone: ZoneId,
+    onChange: (RowChange) -> Unit,
+    onArchive: () -> Unit,
+) {
     // As the desktop's `useSnoozeView(canSnooze && !snoozed)`.
-    val snoozable = row != null && canSnoozeRow(row) && !isRowSnoozed(row, now)
-    var choosing by rememberSaveable(rowKey) { mutableStateOf(atChoices) }
+    val snoozable = canSnoozeRow(row) && !isRowSnoozed(row, now)
+    var choosing by rememberSaveable(row.key) { mutableStateOf(atChoices) }
     // The choices have a Back row once the actions have shown, as they have unless opened at the choices.
-    var backable by rememberSaveable(rowKey) { mutableStateOf(!atChoices) }
+    var backable by rememberSaveable(row.key) { mutableStateOf(!atChoices) }
     LaunchedEffect(snoozable) {
         if (!snoozable) {
             choosing = false
             backable = true
         }
     }
-    if (row == null || actions.isEmpty()) {
-        LaunchedEffect(rowKey) { onDismiss() }
-        return
-    }
-    val act = { change: RowChange ->
-        onAct(row, change)
-        onDismiss()
-    }
-    RowActionSheet(row.title, onDismiss) {
-        if (choosing && snoozable) {
-            if (backable) BackRow("Snooze") { choosing = false }
-            listSnoozeChoices(now, zone).forEach { choice ->
-                val wake = choice.until?.let { formatWake(it, now, zone, nameTomorrow = false) }
-                SheetItem(SnoozeChoiceNames.getValue(choice.id), onClick = { act(SnoozeUntil(choice.until)) }) {
-                    if (wake != null) Text(wake, style = buildUiTextStyle(13.sp), color = bureauColors.faint)
-                }
+    if (choosing && snoozable) {
+        if (backable) BackRow("Snooze") { choosing = false }
+        listSnoozeChoices(now, zone).forEach { choice ->
+            val wake = choice.until?.let { formatWake(it, now, zone, nameTomorrow = false) }
+            SheetItem(SnoozeChoiceNames.getValue(choice.id), onClick = { onChange(SnoozeUntil(choice.until)) }) {
+                if (wake != null) Text(wake, style = buildUiTextStyle(13.sp), color = bureauColors.faint)
             }
-        } else {
-            actions.forEach { action ->
-                when (action) {
-                    RowAction.Snooze -> SheetItem(action.label, onClick = { choosing = true }) {
-                        BureauIcon(BureauIcons.ChevronRight, bureauColors.faint)
-                    }
-                    is RowAction.Archive -> SheetItem(
-                        action.label,
-                        onClick = {
-                            onArchive(row.key)
-                            onDismiss()
-                        },
-                        blockReason = action.blockReason,
-                    )
-                    is RowChange -> SheetItem(action.label, onClick = { act(action) })
+        }
+    } else {
+        actions.forEach { action ->
+            when (action) {
+                RowAction.Snooze -> SheetItem(action.label, onClick = { choosing = true }) {
+                    BureauIcon(BureauIcons.ChevronRight, bureauColors.faint)
                 }
+                is RowAction.Archive -> SheetItem(action.label, onClick = onArchive, blockReason = action.blockReason)
+                is RowChange -> SheetItem(action.label, onClick = { onChange(action) })
             }
         }
     }

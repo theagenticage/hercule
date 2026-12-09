@@ -3,14 +3,19 @@ package dev.hercule.android.ui.thread
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.hercule.android.app.ControllerClient
+import dev.hercule.android.controller.ChangeOutcome
 import dev.hercule.android.controller.ControllerStore
 import dev.hercule.android.markdown.DocumentKey
 import dev.hercule.android.office.OfficeFace
 import dev.hercule.android.office.decideThreadPose
+import dev.hercule.android.threads.GroupRow
 import dev.hercule.android.threads.MessageSender
+import dev.hercule.android.threads.RowAction
+import dev.hercule.android.threads.RowChange
 import dev.hercule.android.threads.decideMarkSeenThrough
 import dev.hercule.android.threads.describeSender
 import dev.hercule.android.threads.findResumeBlockedReason
+import dev.hercule.android.threads.listThreadMenuActions
 import dev.hercule.android.ui.AnsweredRequests
 import dev.hercule.android.ui.CallFailures
 import dev.hercule.android.ui.STOP_AFTER_MILLIS
@@ -53,7 +58,8 @@ class ThreadViewModel(private val client: StateFlow<ControllerClient?>, private 
 
     private val answered = AnsweredRequests()
 
-    private val seen = SeenTracker()
+    // The visit's: a new one starts when the screen comes back after another screen was over it.
+    private var seen = SeenTracker()
 
     /** The thread, or null while it has not been read. See [observeThreadState]. */
     val state: StateFlow<ThreadUiState?> = client
@@ -89,8 +95,37 @@ class ThreadViewModel(private val client: StateFlow<ControllerClient?>, private 
      * [ThreadUiState.seenThrough]), until the returned job is cancelled. Start it while the
      * screen is in front, and cancel it when it is not.
      */
-    fun startMarkingSeen(): Job = viewModelScope.launch {
-        seen.follow(state.map { it?.seenThrough }) { client.value?.store?.markSeen(sessionId, it) }
+    fun startMarkingSeen(): Job {
+        val tracker = seen
+        return viewModelScope.launch {
+            tracker.follow(state.map { it?.seenThrough }) { client.value?.store?.markSeen(sessionId, it) }
+        }
+    }
+
+    /**
+     * Ends the visit to the screen, when the screen closes or another screen opens over it: the
+     * next visit marks the session seen again, even through the point written in this one, and
+     * an unread latch ends. The app going to the background ends no visit.
+     */
+    fun endVisit() {
+        seen = SeenTracker()
+    }
+
+    /**
+     * Makes [change] on [row], the row that holds the session, as the ⋮ menu asks. Mark as unread
+     * latches the visit's [SeenTracker] before the mark is sent, so the screen marks nothing seen
+     * for the rest of the visit, unless the mark is not sent or fails.
+     */
+    fun takeAction(row: GroupRow, change: RowChange) {
+        val rowActions = client.value?.rowActions ?: return
+        if (change !is RowAction.MarkUnread) {
+            rowActions.takeAction(row, change)
+            return
+        }
+        val tracker = seen
+        val mark = tracker.latch()
+        val outcome = rowActions.takeAction(row, change)
+        viewModelScope.launch { if (outcome?.await() !is ChangeOutcome.Worked) tracker.release(mark) }
     }
 
     /** Sends [text] to the thread's session, and calls [onFailure] when it was not sent. */
@@ -202,10 +237,12 @@ internal fun observeThreadState(store: ControllerStore, sessionId: String, answe
         // presentation, so its record, the badge and the senders' sessions are one snapshot. Once
         // it has left the list, the store's kept copy stands in: its own read or, until that
         // answers, the list's last copy, each with its pending changes. Only a Thread or an
-        // Agent session opens here.
+        // Agent session opens here. The row that holds it is looked up only when the
+        // presentation changes, never per streamed token.
         val presented = combine(store.presentation, store.observeKeptSession(sessionId)) { presentation, kept ->
             val session = presentation?.sessions?.find { it.id == sessionId } ?: kept
-            presentation to session?.takeIf { it.kind == SessionKind.Thread || it.kind == SessionKind.Agent }
+            val row = presentation?.groupRows?.find { row -> row.members.any { it.sessionId == sessionId } }
+            Triple(presentation, session?.takeIf { it.kind == SessionKind.Thread || it.kind == SessionKind.Agent }, row)
         }
         combine(
             combine(store.observeLists(), store.senderSessions, presented, ::Triple),
@@ -214,7 +251,7 @@ internal fun observeThreadState(store: ControllerStore, sessionId: String, answe
             answeredRequestIds,
             documents.parsed,
         ) { (lists, senderSessions, presented), transcript, now, answeredIds, _ ->
-            val (presentation, session) = presented
+            val (presentation, session, row) = presented
             if (lists == null || presentation == null || session == null) return@combine null
             val runner = lists.runners.find { it.id == session.runnerId }
             val blocks = transcript?.let { blockBuilder.build(it.rows, session.openRequests, it.tails) }.orEmpty()
@@ -238,6 +275,8 @@ internal fun observeThreadState(store: ControllerStore, sessionId: String, answe
                 sessionId = sessionId,
                 senders = senders,
                 seenThrough = decideMarkSeenThrough(session),
+                row = row,
+                menuActions = row?.let { listThreadMenuActions(it, session, now) }.orEmpty(),
             )
         }.collect { send(it) }
     }

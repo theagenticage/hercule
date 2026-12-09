@@ -15,6 +15,7 @@ import dev.hercule.android.controller.buildSignallingScope
 import dev.hercule.android.controller.readText
 import dev.hercule.android.credentials.StoredCredentials
 import dev.hercule.android.markdown.parseMarkdown
+import dev.hercule.android.threads.RowAction
 import dev.hercule.android.wire.SessionKind
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -80,6 +81,9 @@ class ThreadViewModelTest {
 
     // The bodies of the seen marks written for s1, in order.
     private val seenBodies = LinkedBlockingQueue<String>()
+
+    // How many seen writes of a client from [startClient] have started their call.
+    private val seenCallsStarted = AtomicInteger()
 
     // The ViewModel and client a test started, stopped after it.
     private var startedViewModel: ThreadViewModel? = null
@@ -305,18 +309,7 @@ class ThreadViewModelTest {
     @Test
     fun `marks the session seen only once the screen draws it, 250 ms after`() = runTest {
         transcriptReleased.countDown()
-        // The ViewModel runs on Main, on the test's virtual clock; the client on its own threads.
-        Dispatchers.setMain(buildSignallingDispatcher())
-        // A write starts its call before markSeen returns, so this counts it at once.
-        val seenCallsStarted = AtomicInteger()
-        val httpClient = OkHttpClient.Builder()
-            .eventListener(object : EventListener() {
-                override fun callStart(call: Call) {
-                    if (call.request().url.encodedPath.endsWith("/seen")) seenCallsStarted.incrementAndGet()
-                }
-            })
-            .build()
-        val client = ControllerClient(StoredCredentials(controller.origin.toString(), "user", "k1", "key-1"), httpClient, recommendSnackbarTimeout = { base, _ -> base }).also { startedClient = it }
+        val client = startClient()
         val viewModel = ThreadViewModel(MutableStateFlow(client), "s1").also { startedViewModel = it }
         backgroundScope.launch { viewModel.state.collect {} }
         viewModel.startMarkingSeen()
@@ -337,6 +330,54 @@ class ThreadViewModelTest {
 
         assertEquals("""{"seenThroughAt":"2026-10-13T09:00:00Z"}""", awaitValue { seenBodies.peek() })
         assertEquals(1, seenCallsStarted.get())
+    }
+
+    @Test
+    fun `marks nothing seen for the rest of the visit once the menu marks the session unread, and the next visit marks it seen`() = runTest {
+        transcriptReleased.countDown()
+        s1UnreadRefused = false
+        s1Json = buildSessionJson("s1").replace("\"lastActivityAt\"", "\"lastTurnEndedAt\":\"$AT\",\"seenThroughAt\":\"$AT\",\"lastActivityAt\"")
+        val client = startClient()
+        val viewModel = ThreadViewModel(MutableStateFlow(client), "s1").also { startedViewModel = it }
+        backgroundScope.launch { viewModel.state.collect {} }
+        val firstVisit = viewModel.startMarkingSeen()
+        val socket = acceptHello(controller)
+        awaitSubscriptions(socket, setOf("session", "assistant", "runner")).values.forEach { socket.send(buildChunk(it, NOTHING_CHANGED)) }
+        val row = checkNotNull(awaitValue { viewModel.state.value }.row)
+
+        // The controller holds the mark from here on, so every read after it brings s1 back unread.
+        s1Json = buildSessionJson("s1").replace("\"lastActivityAt\"", "\"lastTurnEndedAt\":\"$AT\",\"seenThroughAt\":\"2026-10-13T08:59:59.999Z\",\"lastActivityAt\"")
+        viewModel.takeAction(row, RowAction.MarkUnread("s1"))
+        awaitValue { viewModel.state.value?.takeIf { it.seenThrough == Instant.parse(AT) } }
+        advanceTime(1.seconds)
+        // Writes go one at a time, in order, so this one reaches the controller after any the screen asked for.
+        client.store.markSeen("s1", Instant.parse("2026-10-13T08:00:00Z"))
+        assertEquals("""{"seenThroughAt":"2026-10-13T08:00:00Z"}""", awaitValue { seenBodies.poll() })
+
+        // The screen closes, or another opens over it, and the session is opened again.
+        firstVisit.cancel()
+        viewModel.endVisit()
+        viewModel.startMarkingSeen()
+        advanceTime(250.milliseconds)
+
+        assertEquals("""{"seenThroughAt":"2026-10-13T09:00:00Z"}""", awaitValue { seenBodies.peek() })
+    }
+
+    /**
+     * Starts the client of a ViewModel test. The ViewModel runs on Main, on the test's virtual
+     * clock; the client on its own threads. A seen write starts its call before markSeen
+     * returns, so [seenCallsStarted] counts it at once.
+     */
+    private fun TestScope.startClient(): ControllerClient {
+        Dispatchers.setMain(buildSignallingDispatcher())
+        val httpClient = OkHttpClient.Builder()
+            .eventListener(object : EventListener() {
+                override fun callStart(call: Call) {
+                    if (call.request().url.encodedPath.endsWith("/seen")) seenCallsStarted.incrementAndGet()
+                }
+            })
+            .build()
+        return ControllerClient(StoredCredentials(controller.origin.toString(), "user", "k1", "key-1"), httpClient, recommendSnackbarTimeout = { base, _ -> base }).also { startedClient = it }
     }
 
     @Test

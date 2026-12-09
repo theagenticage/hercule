@@ -1,5 +1,6 @@
 package dev.hercule.android.threads
 
+import dev.hercule.android.wire.Session
 import kotlin.time.Instant
 
 /**
@@ -85,3 +86,23 @@ fun listRowActions(row: GroupRow, openId: String, now: Instant): List<RowAction>
         RowAction.Archive(findArchiveBlockReason(row)).takeIf { done },
     )
 }
+
+/**
+ * Returns the actions of the Thread screen's ⋮ menu for [session], the session on screen, held by
+ * [row], at [now], in the order the menu lists them, as the last column of spec 18's placement
+ * table says. The desktop's thread More menu (`ThreadMorePill` in
+ * apps/desktop/src/renderer/screens/thread/archive-pills.tsx).
+ *
+ * - Mark done while the row holds a Thread not yet Done, else Reopen.
+ * - Mark as unread while the user can mark [session] unread ([canMarkUnread]), which a pending
+ *   mark already makes false. Unlike the sheet's, it is checked on the session, not on its line,
+ *   as the desktop's menu checks it, so a Done row's Agent session offers it too.
+ * - Unsnooze or Snooze, as a swipe right offers them ([pickRowSwipes]).
+ * - Archive…, disabled while the row works.
+ */
+fun listThreadMenuActions(row: GroupRow, session: Session, now: Instant): List<RowAction> = listOfNotNull(
+    if (row.doneIds.isEmpty()) RowAction.Reopen else RowAction.MarkDone,
+    RowAction.MarkUnread(session.id).takeIf { canMarkUnread(session) },
+    pickRowSwipes(row, now).right,
+    RowAction.Archive(findArchiveBlockReason(row)),
+)

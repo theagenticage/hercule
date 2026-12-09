@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -355,6 +357,12 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
                 // A Thread on screen is followed and alerts for nothing; an Agent session on screen
                 // only alerts for nothing.
                 MarkOnScreen(graph, ThreadAlertKey(destination.sessionId))
+                // A visit lasts while the screen is drawn: closing it, or opening another screen
+                // over it, ends it, and a rotation, which draws it again at once, does not.
+                val activity = LocalActivity.current
+                DisposableEffect(viewModel) {
+                    onDispose { if (activity?.isChangingConfigurations != true) viewModel.endVisit() }
+                }
                 // While the thread is in front, the things on it are read again at their source,
                 // and it is marked seen.
                 LifecycleResumeEffect(viewModel) {
@@ -388,6 +396,9 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
                         onAnswer = viewModel::answer,
                         onSend = viewModel::send,
                         onOpenSender = openSender,
+                        onRowAction = viewModel::takeAction,
+                        readArchiveKeptDays = readArchiveKeptDays,
+                        onArchive = archive,
                     )
                 }
             }

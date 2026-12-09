@@ -13,10 +13,10 @@ import kotlin.time.Duration.Companion.minutes
 import org.junit.Test
 
 /**
- * Tests [listRowActions] and [pickRowSwipes] against the long-press sheet's and the swipes'
- * columns of the placement table in spec 18 §Threads, "Row actions": one case per row of the
- * table, and the rule of the entries marked * (Mark as unread is for the session the surface
- * opens, while the user can mark it unread).
+ * Tests [listRowActions], [pickRowSwipes] and [listThreadMenuActions] against the long-press
+ * sheet's, the swipes' and the Thread screen's ⋮ menu's columns of the placement table in spec 18
+ * §Threads, "Row actions": one case per row of the table, and the rule of the entries marked *
+ * (Mark as unread is for the session the surface opens, while the user can mark it unread).
  */
 class RowActionTest {
     private val done = ThreadDone(AT, "user")
@@ -136,5 +136,77 @@ class RowActionTest {
         val row = rowOf(buildSession("s-1").copy(workspaceId = "w-1", done = done))
 
         assertEquals(RowSwipes(left = RowAction.Reopen, right = null), pickRowSwipes(row, now))
+    }
+
+    @Test
+    fun `the menu of a live row with a Thread not yet Done offers Mark done, Mark as unread, Snooze and Archive…`() {
+        val session = seenThread("s-1")
+
+        assertEquals(
+            listOf(RowAction.MarkDone, RowAction.MarkUnread("s-1"), RowAction.Snooze, RowAction.Archive(blockReason = null)),
+            listThreadMenuActions(rowOf(session), session, now),
+        )
+    }
+
+    @Test
+    fun `the menu of a live row whose Threads are all Done while an Agent session runs offers Reopen, Mark as unread, Snooze and a blocked Archive…`() {
+        val agent = buildSession("s-review", agentId = "a-1", kind = SessionKind.Agent, status = SessionStatus.Busy)
+            .copy(workspaceId = "w-1", lastTurnEndedAt = AT + 1.hours, seenThroughAt = AT + 1.hours)
+        val row = rowOf(buildSession("s-lead", title = "Ship v2.4").copy(workspaceId = "w-1", done = done), agent)
+
+        assertEquals(
+            listOf(RowAction.Reopen, RowAction.MarkUnread("s-review"), RowAction.Snooze, RowAction.Archive("Ship v2.4 is working. Stop it first.")),
+            listThreadMenuActions(row, agent, now),
+        )
+    }
+
+    @Test
+    fun `the menu of a waiting row offers Mark done, Mark as unread and Archive…`() {
+        val session = seenThread("s-1").copy(openRequests = listOf(buildCommandRequest("r-1", "git push")))
+
+        assertEquals(
+            listOf(RowAction.MarkDone, RowAction.MarkUnread("s-1"), RowAction.Archive(blockReason = null)),
+            listThreadMenuActions(rowOf(session), session, now),
+        )
+    }
+
+    @Test
+    fun `the menu of a snoozed row offers Mark done, Mark as unread, Unsnooze and Archive…`() {
+        val session = seenThread("s-1").copy(snoozedAt = AT, snoozedUntil = now + 1.hours, snoozeId = "z-1")
+
+        assertEquals(
+            listOf(RowAction.MarkDone, RowAction.MarkUnread("s-1"), RowAction.Unsnooze, RowAction.Archive(blockReason = null)),
+            listThreadMenuActions(rowOf(session), session, now),
+        )
+    }
+
+    @Test
+    fun `the menu of a row on the Done shelf offers Reopen, Mark as unread for its ended Agent session, and Archive…`() {
+        val agent = buildSession("s-review", agentId = "a-1", kind = SessionKind.Agent, status = SessionStatus.Exited)
+            .copy(workspaceId = "w-1", lastTurnEndedAt = AT + 1.hours, seenThroughAt = AT + 1.hours)
+        val lead = buildSession("s-lead").copy(workspaceId = "w-1", done = done)
+        val row = rowOf(lead, agent)
+
+        assertEquals(listOf(RowAction.Reopen, RowAction.MarkUnread("s-review"), RowAction.Archive(blockReason = null)), listThreadMenuActions(row, agent, now))
+        assertEquals(listOf(RowAction.Reopen, RowAction.Archive(blockReason = null)), listThreadMenuActions(row, lead, now))
+    }
+
+    @Test
+    fun `the menu of a waiting row whose doneIds is empty offers Reopen in place of Mark done`() {
+        val agent = buildSession("s-review", agentId = "a-1", kind = SessionKind.Agent, status = SessionStatus.Idle)
+            .copy(workspaceId = "w-1", openRequests = listOf(buildCommandRequest("r-1", "git push")))
+        val row = rowOf(buildSession("s-lead").copy(workspaceId = "w-1", done = done), agent)
+
+        assertEquals(listOf(RowAction.Reopen, RowAction.Archive(blockReason = null)), listThreadMenuActions(row, agent, now))
+    }
+
+    @Test
+    fun `the menu leaves Mark as unread out while the session on screen reads unread`() {
+        val session = unreadThread("s-1")
+
+        assertEquals(
+            listOf(RowAction.MarkDone, RowAction.Snooze, RowAction.Archive(blockReason = null)),
+            listThreadMenuActions(rowOf(session, seenThread("s-2")), session, now),
+        )
     }
 }

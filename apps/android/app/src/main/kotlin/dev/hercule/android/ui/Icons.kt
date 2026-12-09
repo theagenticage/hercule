@@ -46,6 +46,18 @@ object BureauIcons {
     /** crew.js `chev-d`. */
     val ChevronDown = buildIcon(strokes = listOf("M3.8 6.2L8 10.4l4.2-4.2"))
 
+    /**
+     * crew.js `more`, its three dots stood upright, as Android draws the menu at the end of a bar
+     * (spec 18's ⋮ menu).
+     */
+    val More = buildIcon(
+        strokes = listOf(
+            "M7.4 3.6a0.6 0.6 0 1 0 1.2 0a0.6 0.6 0 1 0 -1.2 0z",
+            "M7.4 8a0.6 0.6 0 1 0 1.2 0a0.6 0.6 0 1 0 -1.2 0z",
+            "M7.4 12.4a0.6 0.6 0 1 0 1.2 0a0.6 0.6 0 1 0 -1.2 0z",
+        ),
+    )
+
     /** The desktop's filter (apps/desktop/src/renderer/icons/filter.tsx): three lines, each shorter than the one above. */
     val Filter = buildIcon(strokes = listOf("M2.6 3.6h10.8M4.6 8h6.8M6.6 12.4h2.8"))
 

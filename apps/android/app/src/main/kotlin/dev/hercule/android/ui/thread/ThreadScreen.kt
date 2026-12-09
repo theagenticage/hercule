@@ -1,5 +1,6 @@
 package dev.hercule.android.ui.thread
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,18 +18,21 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,6 +51,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.hercule.android.faces.Pose
@@ -54,7 +59,13 @@ import dev.hercule.android.markdown.DocumentCache
 import dev.hercule.android.office.OfficeFace
 import dev.hercule.android.office.formatAge
 import dev.hercule.android.theme.BoldWeight
+import dev.hercule.android.theme.BureauScales
 import dev.hercule.android.theme.MediumWeight
+import dev.hercule.android.threads.ArchivePlan
+import dev.hercule.android.threads.GroupRow
+import dev.hercule.android.threads.RowAction
+import dev.hercule.android.threads.RowChange
+import dev.hercule.android.threads.listThreadMenuActions
 import dev.hercule.android.ui.AgentByline
 import dev.hercule.android.ui.BureauIcon
 import dev.hercule.android.ui.BureauIcons
@@ -62,6 +73,7 @@ import dev.hercule.android.ui.CodeText
 import dev.hercule.android.ui.ColleagueFace
 import dev.hercule.android.ui.Composer
 import dev.hercule.android.ui.Hairline
+import dev.hercule.android.ui.IconButton
 import dev.hercule.android.ui.InlineCodeStyle
 import dev.hercule.android.ui.NavBar
 import dev.hercule.android.ui.SnackbarAbove
@@ -77,6 +89,9 @@ import dev.hercule.android.ui.markdown.buildDocumentKey
 import dev.hercule.android.ui.rememberListStateFollowingNewest
 import dev.hercule.android.ui.markdown.MessageAuthor
 import dev.hercule.android.ui.markdown.MessageMarkdown
+import dev.hercule.android.ui.threads.ArchiveDialog
+import dev.hercule.android.ui.threads.RowActionItems
+import dev.hercule.android.ui.threads.planArchiveRow
 import dev.hercule.android.ui.withoutReportedWidth
 import dev.hercule.android.wire.ApprovalDecision
 import dev.hercule.android.wire.ItemKind
@@ -88,6 +103,7 @@ import dev.hercule.android.wire.TurnState
 import java.time.ZoneId
 import kotlin.math.roundToInt
 import kotlin.time.Instant
+import kotlinx.coroutines.launch
 
 /**
  * What the Thread screen draws:
@@ -126,12 +142,22 @@ data class ThreadUiState(
      * ([dev.hercule.android.threads.decideMarkSeenThrough]), or null when nothing needs writing.
      */
     val seenThrough: Instant? = null,
+    /** The row that holds the session, or null when none does, such as for a session the list no longer holds. */
+    val row: GroupRow? = null,
+    /** The actions of the ⋮ menu ([listThreadMenuActions] of [row]), empty when [row] is null. */
+    val menuActions: List<RowAction> = emptyList(),
 )
 
 /**
  * Draws a thread, the book's mobile/session-active.html: the bar with the thread's face and
  * title, the transcript scrolled to its newest block, the open Request docked above the
  * composer, and the composer.
+ *
+ * The bar ends with the ⋮ menu of the row that holds the session ([ThreadMenu]), when a row
+ * does: [onRowAction] makes a change it lists on that row. Its Archive… reads how long an
+ * archived workspace is kept ([readArchiveKeptDays], null when the read failed, which opens
+ * nothing), then opens the [ArchiveDialog] for the row as it was at the tap, whose Archive calls
+ * [onArchive].
  *
  * [onDecide] and [onAnswer] answer the docked Request; [onSend] sends the composer's text into
  * the thread, and calls its second argument when the text was not sent; [onOpenSender] opens
@@ -151,9 +177,15 @@ fun ThreadScreen(
     onAnswer: (requestId: String, QuestionAnswers) -> Unit,
     onSend: (text: String, onFailure: () -> Unit) -> Unit,
     onOpenSender: (SenderLink) -> Unit,
+    onRowAction: (GroupRow, RowChange) -> Unit,
+    readArchiveKeptDays: suspend () -> Int?,
+    onArchive: (ArchivePlan) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = bureauColors
+    // The plan is made at the tap, so Archive archives the row as it was then.
+    var archiving by remember { mutableStateOf<Pair<ArchivePlan, Int>?>(null) }
+    val scope = rememberCoroutineScope()
     Column(
         modifier
             .fillMaxSize()
@@ -170,6 +202,14 @@ fun ThreadScreen(
             backLabel = backLabel,
             backBadge = state.waitingCount.takeIf { it > 0 },
             head = { ThreadHead(state) },
+            trailing = {
+                state.row?.let { row ->
+                    ThreadMenu(row, state.menuActions, state.now, state.zone, onRowAction) {
+                        val plan = planArchiveRow(row)
+                        scope.launch { readArchiveKeptDays()?.let { archiving = plan to it } }
+                    }
+                }
+            },
         )
         Transcript(state, onOpenSender, Modifier.weight(1f).fillMaxWidth().background(colors.surface).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)))
         // The app's snackbar shows just above the composer, and the Request docked over it.
@@ -193,6 +233,51 @@ fun ThreadScreen(
                     enabled = reason == null,
                 )
             }
+        }
+    }
+    archiving?.let { (plan, keptDays) -> ArchiveDialog(plan, keptDays, onArchive, onDismiss = { archiving = null }) }
+}
+
+/**
+ * Draws the bar's ⋮ menu for [row], the row that holds the session on screen: an icon button
+ * "More" that opens [actions] ([listThreadMenuActions]) at [now] in [zone] as [RowActionItems], so
+ * its Snooze shows the snooze choices in the same menu. A change closes the menu and calls
+ * [onAct] with the row; Archive… closes it and calls [onArchive].
+ */
+@Composable
+private fun ThreadMenu(row: GroupRow, actions: List<RowAction>, now: Instant, zone: ZoneId, onAct: (GroupRow, RowChange) -> Unit, onArchive: () -> Unit) {
+    val colors = bureauColors
+    var open by rememberSaveable { mutableStateOf(false) }
+    Box {
+        IconButton(BureauIcons.More, "More", onClick = { open = true })
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            modifier = Modifier.width(240.dp).padding(horizontal = 6.dp),
+            // The 28 dp button ends 40 dp down the 52 dp bar; this drops the menu 6 dp below the bar, as the book's `.pop`.
+            offset = DpOffset(0.dp, 18.dp),
+            // The book's `.pop`, opaque as the Office's menu of hidden colleagues: Android cannot blur behind a popup cheaply.
+            shape = RoundedCornerShape(BureauScales.rLg),
+            containerColor = colors.raised,
+            tonalElevation = 0.dp,
+            shadowElevation = 8.dp,
+            border = BorderStroke(1.dp, colors.line),
+        ) {
+            RowActionItems(
+                row,
+                actions,
+                atChoices = false,
+                now,
+                zone,
+                onChange = { change ->
+                    open = false
+                    onAct(row, change)
+                },
+                onArchive = {
+                    open = false
+                    onArchive()
+                },
+            )
         }
     }
 }
