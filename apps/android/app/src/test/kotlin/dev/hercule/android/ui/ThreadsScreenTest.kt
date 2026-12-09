@@ -3,6 +3,7 @@ package dev.hercule.android.ui
 import androidx.compose.runtime.Composable
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.hercule.android.ui.fixtures.buildBookThreadsState
+import dev.hercule.android.ui.fixtures.buildByStateThreadsState
 import dev.hercule.android.ui.fixtures.buildEmptyThreadsState
 import dev.hercule.android.ui.threads.ThreadsScreen
 import dev.hercule.android.ui.threads.ThreadsUiState
@@ -15,7 +16,8 @@ import org.robolectric.annotation.GraphicsMode
  * Draws the Threads list of the book's threads.html, light and dark: the whole list with the
  * Done shelf closed, the whole list with it open, and the empty state. The two whole lists are
  * drawn on a screen as tall as the book's page grown to fit its list, 1531 and 2205 dp, so that
- * every row is drawn.
+ * every row is drawn. One more draws the default arrangement, By state, in light only, on a screen
+ * 1280 dp tall so that every row is drawn.
  */
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -35,6 +37,10 @@ class ThreadsScreenTest {
     @Test
     @Config(qualifiers = "w390dp-h2205dp-night-xhdpi")
     fun drawsOpenDoneShelfInOrientExpress() = captureScreen(dark = true) { DrawThreads(buildBookThreadsState(doneOpen = true)) }
+
+    @Test
+    @Config(qualifiers = "w390dp-h1280dp-xhdpi")
+    fun drawsThreadsByStateInWhitehaven() = captureScreen(dark = false) { DrawThreads(buildByStateThreadsState()) }
 
     @Test
     @Config(qualifiers = "w390dp-h844dp-xhdpi")

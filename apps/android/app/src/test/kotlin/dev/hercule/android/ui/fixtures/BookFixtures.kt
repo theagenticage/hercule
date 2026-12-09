@@ -50,6 +50,7 @@ import dev.hercule.android.wire.StreamKind
 import dev.hercule.android.wire.ThreadDone
 import dev.hercule.android.wire.TranscriptRow
 import java.time.ZoneId
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
@@ -270,6 +271,31 @@ private const val SPLIT_WORKSPACE_ID = "ws-split"
 /** The workspace of two Threads marked Done, whose row on the Done shelf the Threads screen draws unfolded. */
 private const val DOCS_WORKSPACE_ID = "ws-docs"
 
+/** The workspace of [buildByStateSessions]' resting row, which the Threads screen draws unfolded. */
+private const val COPY_WORKSPACE_ID = "ws-copy"
+
+/**
+ * Returns the sessions the book has none of and the By state list needs: one webshop workspace
+ * at rest, which makes an unread row of three sessions in Threads (an idle Thread whose last turn
+ * the user has not seen, an idle Thread and an ended review Agent session), and two Threads
+ * snoozed until tomorrow morning, for the Snoozed shelf. By state, every row of the book's own
+ * workspace of six works, so it is on the folded Working shelf.
+ */
+private fun buildByStateSessions(): List<Session> {
+    val copy = listOf(
+        buildSession("Rewrite the checkout copy", "Rewrite the checkout copy", WEBSHOP, STUDIO_MAC, SessionStatus.Idle, 25).startedAt(150)
+            .copy(lastTurnEndedAt = BOOK_NOW - 25.minutes, seenThroughAt = BOOK_NOW - 50.minutes),
+        buildSession("Shorten the error messages", "Shorten the error messages", WEBSHOP, STUDIO_MAC, SessionStatus.Idle, 70).startedAt(140),
+        buildSession("Review the checkout copy", "Review the checkout copy", WEBSHOP, STUDIO_MAC, SessionStatus.Exited, 80).startedAt(130)
+            .copy(kind = SessionKind.Agent, role = "review", agentId = "agent-copy-review"),
+    ).map { it.copy(workspaceId = COPY_WORKSPACE_ID) }
+    val snoozed = listOf("Plan the Q4 price test" to WEBSHOP, "Chase the bank on payout delays" to PAYMENTS).mapIndexed { index, (title, project) ->
+        buildSession(title, title, project, BUILD_BOX_2, SessionStatus.Idle, 200 + index * 60)
+            .copy(snoozedAt = BOOK_NOW - 30.minutes, snoozedUntil = BOOK_NOW + 18.hours, snoozeId = "snooze-$index")
+    }
+    return copy + snoozed
+}
+
 /**
  * Returns the six sessions of one ops workspace, which make one row: two Threads at work, and
  * four quiet sessions, which its unfolded lines fold into "4 quiet": two idle Threads, a Thread
@@ -336,6 +362,14 @@ fun buildBookThreadsState(
     preferences: SidebarPreferences = DEFAULT_SIDEBAR_PREFERENCES.copy(grouping = SidebarGrouping.Project),
 ): ThreadsUiState = buildThreadsState(THREAD_SESSIONS, doneShelfLimit = if (doneOpen) DONE_SHELF_LIMIT else null, preferences)
 
+/**
+ * Returns the Threads screen of threads.html arranged the default way, By state with every row
+ * shown, the Working shelf folded and the Done shelf closed, with [buildByStateSessions] added so
+ * that Threads holds an unfolded row of several sessions and the Snoozed shelf is drawn.
+ */
+fun buildByStateThreadsState(): ThreadsUiState =
+    buildThreadsState(THREAD_SESSIONS + buildByStateSessions(), doneShelfLimit = null, DEFAULT_SIDEBAR_PREFERENCES)
+
 /** Returns the Threads screen of threads.html?state=empty: no thread at all. */
 fun buildEmptyThreadsState(): ThreadsUiState =
     buildThreadsState(emptyList(), doneShelfLimit = null, DEFAULT_SIDEBAR_PREFERENCES.copy(grouping = SidebarGrouping.Project))
@@ -348,7 +382,7 @@ private fun buildThreadsState(sessions: List<Session>, doneShelfLimit: Int?, pre
         waiting = listWaiting(presentation.waitingSessions, emptyList(), emptyMap()),
         expanded = ExpandedSections(waiting = false, projectIds = emptySet()),
         doneShelfLimit = doneShelfLimit,
-        unfolded = setOf("workspace:$SPLIT_WORKSPACE_ID", "workspace:$DOCS_WORKSPACE_ID"),
+        unfolded = setOf("workspace:$SPLIT_WORKSPACE_ID", "workspace:$DOCS_WORKSPACE_ID", "workspace:$COPY_WORKSPACE_ID"),
         quietShown = emptySet(),
         lastOpen = emptyMap(),
         preferences = preferences,
