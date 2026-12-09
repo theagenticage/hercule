@@ -13,7 +13,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.hercule.android.theme.MediumWeight
@@ -25,8 +24,8 @@ import dev.hercule.android.ui.bureauColors
 /**
  * Draws a group row's dots, the desktop's `.side-dots`: one 8 dp dot per [GroupSummary.dots],
  * in urgency order, then "+n" in faint for the counted sessions they leave out. A group with no
- * dot draws nothing, so it leaves no gap beside what follows. Accessibility services read
- * [GroupSummary.label] for the whole, never the count on its own.
+ * dot draws nothing, so it leaves no gap beside what follows. The dots are decorative and say
+ * nothing to accessibility services: the row or button that draws them says [GroupSummary.label].
  *
  * The Threads tab's dots button and the Office's rows both draw it.
  */
@@ -34,7 +33,7 @@ import dev.hercule.android.ui.bureauColors
 internal fun SessionDots(summary: GroupSummary) {
     if (summary.dots.isEmpty()) return
     Row(
-        Modifier.clearAndSetSemantics { contentDescription = summary.label },
+        Modifier.clearAndSetSemantics {},
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

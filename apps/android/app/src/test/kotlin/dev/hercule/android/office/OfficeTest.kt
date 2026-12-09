@@ -109,7 +109,7 @@ class OfficeTest {
         assertEquals(listOf("s-3ds", "s-ops", "s-pay-review"), lane.rows.map { it.sessionId })
         assertEquals("10m", lane.oldestAge)
         assertEquals(
-            listOf("Run git push -u origin fix/3ds-eu-cards?", "Keep the old Grafana folder?", "review asks · Run npm publish?"),
+            listOf("Run git push -u origin fix/3ds-eu-cards?", "Keep the old Grafana folder?", "Run npm publish?"),
             lane.rows.map { it.state },
         )
         assertEquals(push, lane.rows.first().request)

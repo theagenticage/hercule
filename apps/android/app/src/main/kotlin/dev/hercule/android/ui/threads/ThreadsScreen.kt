@@ -540,7 +540,7 @@ private fun buildLineText(parts: List<RowLinePart>, state: ThreadsUiState): Anno
 }
 
 /** Appends what [ask] asks: "<label> asks · <question>" with the label in bold, or the question alone when the lead asks. */
-private fun AnnotatedString.Builder.appendAsk(ask: GroupAsk) {
+internal fun AnnotatedString.Builder.appendAsk(ask: GroupAsk) {
     ask.askerLabel?.let {
         withStyle(SpanStyle(fontWeight = BoldWeight)) { append(it) }
         append(" asks · ")

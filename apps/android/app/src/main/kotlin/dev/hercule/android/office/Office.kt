@@ -67,7 +67,7 @@ data class OfficeLane(
  * - [askerLabel] names the asking session when it is not the lead ([GroupAsk.askerLabel]), and
  *   is null otherwise.
  * - [state] is the pose's words, and for a waiting row the question of [request] as
- *   [formatRequestQuestion] writes it, after "<askerLabel> asks · " when [askerLabel] is set.
+ *   [formatRequestQuestion] writes it, which the screen draws after [askerLabel].
  * - [request] is the oldest open Request of the session that waits, which the first waiting row
  *   answers inline; null when nothing waits.
  * - [summary] is the group's dots ([GroupRow.summary]), null for a group of one session and for
@@ -147,7 +147,6 @@ fun buildOffice(
         }
         // Only a session with an open Request is waiting, so a waiting row's status session holds one.
         val request = if (row.pose == Pose.Waiting) sessionsById.getValue(row.statusSessionId).openRequests.first() else null
-        val askerLabel = row.ask?.askerLabel
         val officeRow = OfficeRow(
             key = row.key,
             sessionId = row.statusSessionId,
@@ -157,12 +156,8 @@ fun buildOffice(
             pose = row.pose,
             age = formatAge(row.activityAt, now),
             project = row.projectId?.let(projectsById::get),
-            askerLabel = askerLabel,
-            state = when {
-                request == null -> row.pose.words
-                askerLabel == null -> formatRequestQuestion(request)
-                else -> "$askerLabel asks · ${formatRequestQuestion(request)}"
-            },
+            askerLabel = row.ask?.askerLabel,
+            state = if (request != null) formatRequestQuestion(request) else row.pose.words,
             request = request,
             summary = row.summary,
         )

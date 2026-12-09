@@ -49,6 +49,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,13 +73,14 @@ import dev.hercule.android.theme.BoldWeight
 import dev.hercule.android.theme.BureauScales
 import dev.hercule.android.theme.MediumWeight
 import dev.hercule.android.theme.RegularWeight
+import dev.hercule.android.threads.GroupAsk
 import dev.hercule.android.ui.BureauButton
 import dev.hercule.android.ui.BureauElevation
 import dev.hercule.android.ui.ButtonLook
 import dev.hercule.android.ui.ButtonSize
 import dev.hercule.android.ui.CodeText
-import dev.hercule.android.ui.ColleagueRow
 import dev.hercule.android.ui.ColleagueFace
+import dev.hercule.android.ui.ColleagueRow
 import dev.hercule.android.ui.CountPill
 import dev.hercule.android.ui.Hairline
 import dev.hercule.android.ui.InlineCodeStyle
@@ -94,6 +98,7 @@ import dev.hercule.android.ui.glassShadow
 import dev.hercule.android.ui.pickProjectTint
 import dev.hercule.android.ui.thread.buildDockTitle
 import dev.hercule.android.ui.threads.SessionDots
+import dev.hercule.android.ui.threads.appendAsk
 import dev.hercule.android.wire.ApprovalDecision
 import dev.hercule.android.wire.ApprovalRequest
 import dev.hercule.android.wire.Project
@@ -416,7 +421,7 @@ private fun AskCard(
             .padding(14.dp),
     ) {
         Row(
-            Modifier.clickable(role = Role.Button, onClickLabel = "Open ${row.title}") { onOpen(row) },
+            Modifier.clickable(role = Role.Button, onClickLabel = "Open ${row.title}") { onOpen(row) }.describeSummary(row),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -437,8 +442,8 @@ private fun AskCard(
             }
         }
         CodeText(
-            // The asking session is named when it is not the lead, as the other waiting rows name it.
-            listOfNotNull(row.askerLabel?.let { TextRun("$it asks · ", false) }) + buildDockTitle(request),
+            // The asking session is named when it is not the lead, in bold, as the other waiting rows name it.
+            row.askerLabel?.let { listOf(TextRun(it, isCode = false, isBold = true), TextRun(" asks · ", isCode = false)) }.orEmpty() + buildDockTitle(request),
             buildUiTextStyle(15.sp, lineHeight = 1.45f).copy(color = colors.ink),
             InlineCodeStyle(13.sp, colors.ink),
             Modifier.padding(top = 10.dp),
@@ -490,7 +495,7 @@ private fun OfficeRowLine(row: OfficeRow, projects: List<Project>, onOpen: (Offi
             row.summary?.let { SessionDots(it) }
             Text(row.age.orEmpty(), style = buildUiTextStyle(12.sp), color = colors.faint)
         },
-        modifier = modifier,
+        modifier = modifier.describeSummary(row),
     ) {
         // A waiting row gives its whole line to the question, as the book's waiting rows do.
         val waiting = row.pose == Pose.Waiting
@@ -503,7 +508,7 @@ private fun OfficeRowLine(row: OfficeRow, projects: List<Project>, onOpen: (Offi
             }
         }
         Text(
-            row.state,
+            if (waiting) buildAnnotatedString { appendAsk(GroupAsk(row.askerLabel, row.state)) } else AnnotatedString(row.state),
             style = buildUiTextStyle(12.sp, if (waiting) MediumWeight else RegularWeight),
             color = if (waiting) colors.youInk else colors.muted,
             maxLines = 1,
@@ -511,6 +516,13 @@ private fun OfficeRowLine(row: OfficeRow, projects: List<Project>, onOpen: (Offi
         )
     }
 }
+
+/**
+ * Says a group's sessions in words ([dev.hercule.android.threads.GroupSummary.label]) as the
+ * row's state, so every row of 2 or more sessions is announced, whether or not it draws dots.
+ */
+private fun Modifier.describeSummary(row: OfficeRow): Modifier =
+    row.summary?.let { summary -> this.semantics { stateDescription = summary.label } } ?: this
 
 /** Returns the name of the runner whose field seats [row]'s face, or null when no field does. */
 private fun findRunnerName(fields: List<OfficeField>, row: OfficeRow): String? =
