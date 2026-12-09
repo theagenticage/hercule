@@ -12,7 +12,6 @@ import dev.hercule.android.threads.ExpandedSections
 import dev.hercule.android.threads.SessionPresentation
 import dev.hercule.android.threads.SidebarChoices
 import dev.hercule.android.threads.SidebarPreferences
-import dev.hercule.android.threads.SidebarRow
 import dev.hercule.android.threads.nextSnoozeWakeAt
 import dev.hercule.android.threads.readSidebarPreferences
 import dev.hercule.android.threads.selectSidebar
@@ -46,10 +45,17 @@ import kotlinx.serialization.SerializationException
 
 /**
  * The choices of the Threads tab kept in memory only: which sections are [expanded], the session
- * last opened from each row ([lastOpen], by row key), and how many rows the Done shelf shows
- * ([doneShelfLimit], null while it is closed).
+ * last opened from each row ([lastOpen], by row key), how many rows the Done shelf shows
+ * ([doneShelfLimit], null while it is closed), the rows the user [unfolded], and the rows whose
+ * "n quiet" line the user pressed ([quietShown]), both by row key.
  */
-private data class TabMemory(val expanded: ExpandedSections, val lastOpen: Map<String, String>, val doneShelfLimit: Int?)
+private data class TabMemory(
+    val expanded: ExpandedSections,
+    val lastOpen: Map<String, String>,
+    val doneShelfLimit: Int?,
+    val unfolded: Set<String>,
+    val quietShown: Set<String>,
+)
 
 /**
  * One of the sidebar preferences, which is one user setting: [read] returns its value from the
@@ -92,7 +98,15 @@ class ThreadsViewModel(private val client: StateFlow<ControllerClient?>, private
     /** The failures of the settings read and writes, for the screen to show. */
     val calls = CallFailures()
 
-    private val memory = MutableStateFlow(TabMemory(ExpandedSections(waiting = false, projectIds = emptySet()), emptyMap(), doneShelfLimit = null))
+    private val memory = MutableStateFlow(
+        TabMemory(
+            ExpandedSections(waiting = false, projectIds = emptySet()),
+            lastOpen = emptyMap(),
+            doneShelfLimit = null,
+            unfolded = emptySet(),
+            quietShown = emptySet(),
+        ),
+    )
 
     /** The user's sidebar preferences as drawn, a choice not yet written included, or null until they are read. */
     private val preferences = MutableStateFlow<SidebarPreferences?>(null)
@@ -144,8 +158,8 @@ class ThreadsViewModel(private val client: StateFlow<ControllerClient?>, private
                     waiting = listWaiting(presentation.waitingSessions, emptyList(), emptyMap()),
                     expanded = memory.expanded,
                     doneShelfLimit = memory.doneShelfLimit,
-                    unfolded = emptySet(),
-                    quietShown = emptySet(),
+                    unfolded = memory.unfolded,
+                    quietShown = memory.quietShown,
                     lastOpen = memory.lastOpen,
                     preferences = preferences,
                 )
@@ -169,9 +183,19 @@ class ThreadsViewModel(private val client: StateFlow<ControllerClient?>, private
         }
     }
 
-    /** Records that [row] was opened at [SidebarRow.openId], so the row opens that session again. */
-    fun recordOpen(row: SidebarRow) {
-        memory.update { it.copy(lastOpen = it.lastOpen + (row.row.key to row.openId)) }
+    /** Records that the session [sessionId] was opened from the row [rowKey], by the row or one of its lines, so the row opens it next. */
+    fun recordOpen(rowKey: String, sessionId: String) {
+        memory.update { it.copy(lastOpen = it.lastOpen + (rowKey to sessionId)) }
+    }
+
+    /** Unfolds the row [rowKey] to show a line per session, or folds it again. Its "n quiet" choice stays. */
+    fun toggleUnfolded(rowKey: String) {
+        memory.update { it.copy(unfolded = if (rowKey in it.unfolded) it.unfolded - rowKey else it.unfolded + rowKey) }
+    }
+
+    /** Shows every quiet session of the row [rowKey], which its "n quiet" line stood for. */
+    fun showQuiet(rowKey: String) {
+        memory.update { it.copy(quietShown = it.quietShown + rowKey) }
     }
 
     /** Shows every entry of Waiting on you, or only the first few again. */

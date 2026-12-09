@@ -50,7 +50,7 @@ class ThreadsScreenTest {
 private fun DrawThreads(state: ThreadsUiState) {
     ThreadsScreen(
         state,
-        onOpenRow = {},
+        onOpenFromRow = { _, _ -> },
         onOpenSession = {},
         onSetWaitingExpanded = {},
         onSetProjectExpanded = { _, _ -> },
@@ -59,6 +59,8 @@ private fun DrawThreads(state: ThreadsUiState) {
         onToggleDone = {},
         onShowMoreDone = {},
         onShowEverything = {},
+        onToggleUnfolded = {},
+        onShowQuiet = {},
         onSelectTab = {},
     )
 }

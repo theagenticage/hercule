@@ -307,9 +307,9 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
                 } else {
                     ThreadsScreen(
                         threads,
-                        onOpenRow = { row ->
-                            viewModel.recordOpen(row)
-                            backStack.add(Destination.Thread(row.openId))
+                        onOpenFromRow = { rowKey, sessionId ->
+                            viewModel.recordOpen(rowKey, sessionId)
+                            backStack.add(Destination.Thread(sessionId))
                         },
                         onOpenSession = { sessionId -> backStack.add(Destination.Thread(sessionId)) },
                         onSetWaitingExpanded = viewModel::setWaitingExpanded,
@@ -319,6 +319,8 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
                         onToggleDone = viewModel::toggleDone,
                         onShowMoreDone = viewModel::showMoreDone,
                         onShowEverything = viewModel::showEverything,
+                        onToggleUnfolded = viewModel::toggleUnfolded,
+                        onShowQuiet = viewModel::showQuiet,
                         onSelectTab = selectTab,
                     )
                 }

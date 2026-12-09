@@ -14,6 +14,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -200,7 +201,7 @@ class TouchAreaTest {
             BureauTheme(dark = false) {
                 ThreadsScreen(
                     buildBookThreadsState(doneOpen = false),
-                    onOpenRow = {},
+                    onOpenFromRow = { _, _ -> },
                     onOpenSession = {},
                     onSetWaitingExpanded = {},
                     onSetProjectExpanded = { _, _ -> },
@@ -209,6 +210,8 @@ class TouchAreaTest {
                     onToggleDone = {},
                     onShowMoreDone = {},
                     onShowEverything = {},
+                    onToggleUnfolded = {},
+                    onShowQuiet = {},
                     onSelectTab = {},
                 )
             }
@@ -216,6 +219,40 @@ class TouchAreaTest {
         // The Done shelf sits below the fold, where the list has not drawn it yet.
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Done"))
         assertEquals(48.dp, compose.onNodeWithText("Done").measureTouchArea().height)
+    }
+
+    @Test
+    fun dotsButtonUnfoldsJustOutsideItsDrawnEdgeAndOpensNothing() {
+        var opens = 0
+        compose.setContent {
+            BureauTheme(dark = false) {
+                ThreadsScreen(
+                    buildBookThreadsState(doneOpen = false),
+                    onOpenFromRow = { _, _ -> opens++ },
+                    onOpenSession = {},
+                    onSetWaitingExpanded = {},
+                    onSetProjectExpanded = { _, _ -> },
+                    onSetWorkingOpen = {},
+                    onSetSnoozedOpen = {},
+                    onToggleDone = {},
+                    onShowMoreDone = {},
+                    onShowEverything = {},
+                    onToggleUnfolded = { clicks++ },
+                    onShowQuiet = {},
+                    onSelectTab = {},
+                )
+            }
+        }
+        // The ops workspace's row of six sessions, which the fixture draws unfolded.
+        val dots = hasContentDescription("6 sessions:", substring = true)
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(dots)
+        val button = compose.onNode(dots)
+        val drawn = button.fetchSemanticsNode().boundsInRoot
+        assertEquals(22.dp, button.measureDrawnSize().height)
+        // Drawn 22 dp tall, so its edge is 11 dp above its centre; the touch area reaches 24 dp.
+        compose.onRoot().performTouchInput { click(Offset(drawn.center.x, drawn.center.y - 20.dp.toPx())) }
+        assertEquals(1 to 0, clicks to opens)
+        assertEquals(48.dp, button.measureTouchArea().height)
     }
 
     @Test

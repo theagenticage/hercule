@@ -14,6 +14,7 @@ import dev.hercule.android.office.AT
 import dev.hercule.android.office.buildProject
 import dev.hercule.android.office.buildSession
 import dev.hercule.android.threads.SidebarBody
+import dev.hercule.android.threads.SidebarLine
 import dev.hercule.android.wire.Project
 import dev.hercule.android.wire.Session
 import dev.hercule.android.wire.SessionStatus
@@ -52,8 +53,9 @@ import org.junit.Test
 /**
  * Tests [ThreadsViewModel] against a mock controller: the user settings decide the grouping, a
  * failed read shows the defaults and says so, a shelf choice is drawn before it is written and
- * put back to what the controller confirmed when its latest write is refused, and a timed snooze
- * wakes its row at its time.
+ * put back to what the controller confirmed when its latest write is refused, a timed snooze
+ * wakes its row at its time, and the rows the user unfolds, the quiet lines they show and the
+ * session they last opened from a row are in the next view.
  *
  * The ViewModel runs on the test's virtual clock, which its [Clock] reads too, so a snooze ends
  * exactly when the test moves time past it.
@@ -240,6 +242,56 @@ class ThreadsViewModelTest {
         assertEquals(1 to emptyList(), snoozedCount() to threadKeys())
         advanceTime(1.milliseconds)
         assertEquals(null to listOf("session:s-1"), snoozedCount() to threadKeys())
+    }
+
+    @Test
+    fun `gives an unfolded row a line per session`() = runTest(dispatcher) {
+        sessions = listOf("s-1", "s-2").map { buildSession(it).copy(workspaceId = "ws-1") }
+        val states = startViewModel()
+
+        viewModel.toggleUnfolded("workspace:ws-1")
+        testScheduler.runCurrent()
+
+        val row = assertIs<SidebarBody.State>(states.last()!!.view.body).threads.single()
+        assertEquals(listOf("s-1", "s-2"), row.lines.map { assertIs<SidebarLine.Member>(it).member.sessionId })
+    }
+
+    @Test
+    fun `shows every line once the quiet ones are shown, and still after the row folds and unfolds`() = runTest(dispatcher) {
+        // One working Thread and three quiet ones; By project, so the working row is listed.
+        sessions = (listOf(buildSession("s-1", status = SessionStatus.Busy)) + listOf("s-2", "s-3", "s-4").map(::buildSession))
+            .map { it.copy(workspaceId = "ws-1") }
+        settingsReply = buildJsonReply("""{"controller":{},"user":{"ui.sidebar.grouping":"project"}}""")
+        val states = startViewModel()
+        val lines = {
+            assertIs<SidebarBody.Project>(states.last()!!.view.body).projects.single().rows.single().lines.map {
+                when (it) {
+                    is SidebarLine.Member -> it.member.sessionId
+                    is SidebarLine.Quiet -> "${it.count} quiet"
+                }
+            }
+        }
+
+        viewModel.toggleUnfolded("workspace:ws-1")
+        testScheduler.runCurrent()
+        assertEquals(listOf("s-1", "3 quiet"), lines())
+
+        viewModel.showQuiet("workspace:ws-1")
+        viewModel.toggleUnfolded("workspace:ws-1")
+        viewModel.toggleUnfolded("workspace:ws-1")
+        testScheduler.runCurrent()
+        assertEquals(listOf("s-1", "s-2", "s-3", "s-4"), lines())
+    }
+
+    @Test
+    fun `opens a row at the session last opened from one of its lines`() = runTest(dispatcher) {
+        sessions = listOf("s-1", "s-2").map { buildSession(it).copy(workspaceId = "ws-1") }
+        val states = startViewModel()
+
+        viewModel.recordOpen("workspace:ws-1", "s-2")
+        testScheduler.runCurrent()
+
+        assertEquals("s-2", assertIs<SidebarBody.State>(states.last()!!.view.body).threads.single().openId)
     }
 
     private companion object {
