@@ -4,10 +4,11 @@ import dev.hercule.android.controller.ControllerStore
 import dev.hercule.android.controller.LiveConnection
 import dev.hercule.android.controller.MockController
 import dev.hercule.android.controller.acceptHello
+import dev.hercule.android.controller.advanceTime
 import dev.hercule.android.controller.awaitFrame
 import dev.hercule.android.controller.awaitValue
-import dev.hercule.android.controller.buildSignallingScope
 import dev.hercule.android.controller.buildSessionJson
+import dev.hercule.android.controller.buildSignallingScope
 import dev.hercule.android.controller.readText
 import dev.hercule.android.markdown.parseMarkdown
 import dev.hercule.android.wire.SessionKind
@@ -16,9 +17,14 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
@@ -171,6 +177,33 @@ class ThreadViewModelTest {
         s1ReadReleased.countDown()
         assertEquals("Renamed s1", awaitValue { states.lastOrNull()?.takeIf { it.title == "Renamed s1" } }.title)
         assertTrue(states.dropWhile { it == null }.none { it == null }, "The screen never goes blank once drawn")
+    }
+
+    @Test
+    fun `marks the session seen only once it is drawn, 250 ms after`() = runTest {
+        transcriptReleased.countDown()
+        val store = buildStore()
+        // Collected once and followed by the tracker, as the screen's view model does.
+        val state = MutableStateFlow<ThreadUiState?>(null)
+        val written = CopyOnWriteArrayList<Instant>()
+        buildSignallingScope().launch { observeThreadState(store, "s1", flowOf(emptySet())).collect { state.value = it } }
+        buildSignallingScope().launch { SeenTracker().follow(state.map { it?.seenThrough }) { written += it } }
+        store.start()
+        val socket = acceptHello(controller)
+        val listSubscriptions = awaitSubscriptions(socket, setOf("session", "assistant", "runner"))
+        // Everything but the runners is read, s1 included, so the screen is still blank.
+        socket.send(buildChunk(listSubscriptions.getValue("session"), NOTHING_CHANGED))
+        socket.send(buildChunk(listSubscriptions.getValue("assistant"), NOTHING_CHANGED))
+        awaitValue { store.sessions.value?.takeIf { store.assistants.value != null && store.projects.value != null } }
+        advanceTime(1.seconds)
+        assertEquals(null, state.value)
+        assertEquals(emptyList(), written)
+
+        socket.send(buildChunk(listSubscriptions.getValue("runner"), NOTHING_CHANGED))
+        awaitValue { state.value }
+        advanceTime(250.milliseconds)
+
+        assertEquals(listOf(Instant.parse("2026-10-13T09:00:00Z")), written)
     }
 
     @Test

@@ -120,6 +120,11 @@ data class ThreadUiState(
     val sessionId: String = "",
     /** How each bubble another session's agent sent shows its sender, by sender session id. */
     val senders: Map<String, MessageSender> = emptyMap(),
+    /**
+     * The point to mark the session seen through
+     * ([dev.hercule.android.threads.decideMarkSeenThrough]), or null when nothing needs writing.
+     */
+    val seenThrough: Instant? = null,
 )
 
 /**

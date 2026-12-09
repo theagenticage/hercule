@@ -21,7 +21,9 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.jsonObject
 import mockwebserver3.MockResponse
 import mockwebserver3.RecordedRequest
+import okhttp3.Call
 import okhttp3.Dispatcher
+import okhttp3.EventListener
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import org.junit.After
@@ -146,11 +148,20 @@ class ControllerStoreTest {
 
     @Test
     fun `a seen mark asked for while one is being written goes out once that one is answered`() = runTest {
-        val store = buildStore()
+        val callsStarted = AtomicInteger()
+        val countingClient = OkHttpClient.Builder()
+            .eventListener(object : EventListener() {
+                override fun callStart(call: Call) {
+                    callsStarted.incrementAndGet()
+                }
+            })
+            .build()
+        val store = buildStore(controller.buildApi(countingClient))
         store.markSeen("s1", Instant.parse("2026-10-13T09:05:00Z"))
-        awaitValue { controller.httpTargets.peek() }
         store.markSeen("s1", Instant.parse("2026-10-13T09:10:00Z"))
-        testScheduler.runCurrent()
+        awaitValue { controller.httpTargets.peek() }
+        // The first reply is held, so the second write has not started a call.
+        assertEquals(1, callsStarted.get())
         s1SeenReplyReleased.countDown()
 
         assertEquals(

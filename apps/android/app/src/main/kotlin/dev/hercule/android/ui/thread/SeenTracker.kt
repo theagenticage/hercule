@@ -1,13 +1,10 @@
 package dev.hercule.android.ui.thread
 
-import dev.hercule.android.threads.decideMarkSeenThrough
-import dev.hercule.android.wire.Session
 import kotlin.time.Instant
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 
 /** How long a session must stay on screen before it counts as seen, in milliseconds, as on the desktop. */
 internal const val SEEN_DWELL_MILLIS = 250L
@@ -24,14 +21,15 @@ internal class SeenTracker {
     private var lastWritten: Instant? = null
 
     /**
-     * Follows [sessions], the session on screen as it changes, until cancelled. Each time the
-     * point [decideMarkSeenThrough] returns has stayed for [SEEN_DWELL_MILLIS], it hands that
-     * point to [write], unless the point is null or was handed already. Only a change of the
-     * point starts the wait again, never another change of the session, such as streamed text.
+     * Follows [points], the point to mark the session on screen seen through
+     * ([dev.hercule.android.threads.decideMarkSeenThrough] of the session drawn) as it changes,
+     * until cancelled. Each time a point has stayed for [SEEN_DWELL_MILLIS], it hands that point
+     * to [write], unless the point is null or was handed already. Only a change of the point
+     * starts the wait again, never another change of the screen, such as streamed text.
      * Cancelling drops an unfinished wait; a point already handed to [write] is its to write.
      */
-    suspend fun follow(sessions: Flow<Session?>, write: (Instant) -> Unit) {
-        sessions.map { it?.let(::decideMarkSeenThrough) }.distinctUntilChanged().collectLatest { through ->
+    suspend fun follow(points: Flow<Instant?>, write: (Instant) -> Unit) {
+        points.distinctUntilChanged().collectLatest { through ->
             if (through == null || through == lastWritten) return@collectLatest
             delay(SEEN_DWELL_MILLIS)
             lastWritten = through

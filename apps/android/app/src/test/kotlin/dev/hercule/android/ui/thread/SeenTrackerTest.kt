@@ -2,6 +2,7 @@ package dev.hercule.android.ui.thread
 
 import dev.hercule.android.controller.advanceTime
 import dev.hercule.android.office.buildSession
+import dev.hercule.android.threads.decideMarkSeenThrough
 import dev.hercule.android.wire.Session
 import kotlin.test.assertEquals
 import kotlin.time.Duration.Companion.milliseconds
@@ -10,6 +11,7 @@ import kotlin.time.Instant
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
@@ -29,8 +31,12 @@ class SeenTrackerTest {
     private fun buildShown(lastTurnEndedAt: Instant, seenThroughAt: Instant? = null): Session =
         buildSession("s1").copy(lastTurnEndedAt = lastTurnEndedAt, seenThroughAt = seenThroughAt)
 
-    /** Shows [sessions] on screen until the returned job is cancelled, as the screen in front does. */
-    private fun TestScope.show(sessions: Flow<Session?>): Job = backgroundScope.launch { tracker.follow(sessions) { written += it } }
+    /**
+     * Shows [sessions] on screen until the returned job is cancelled, as the screen in front
+     * does, each drawn with its seen point as [observeThreadState] works it out.
+     */
+    private fun TestScope.show(sessions: Flow<Session>): Job =
+        backgroundScope.launch { tracker.follow(sessions.map(::decideMarkSeenThrough)) { written += it } }
 
     @Test
     fun `a session on screen for 250 ms is marked seen through the end of its last turn`() = runTest {
