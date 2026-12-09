@@ -27,7 +27,7 @@ internal class SeenTracker {
     private val latchedBy = MutableStateFlow<Any?>(null)
 
     /**
-     * Latches the tracker for a mark of the session as unread, about to be sent, so it marks
+     * Latches the tracker for a mark of the session as unread, as it is sent, so it marks
      * nothing seen for the rest of the visit, and returns the mark's token for [release].
      */
     fun latch(): Any = Any().also { latchedBy.value = it }
@@ -50,6 +50,8 @@ internal class SeenTracker {
         combine(points, latchedBy) { through, latch -> through.takeIf { latch == null } }.distinctUntilChanged().collectLatest { through ->
             if (through == null || through == lastWritten) return@collectLatest
             delay(SEEN_DWELL_MILLIS)
+            // A latch set as the wait ended reaches this collector only after it, so it is read here.
+            if (latchedBy.value != null) return@collectLatest
             lastWritten = through
             write(through)
         }

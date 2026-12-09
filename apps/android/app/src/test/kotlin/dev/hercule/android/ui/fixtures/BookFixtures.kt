@@ -196,11 +196,13 @@ fun buildBookOfficeState(): OfficeUiState = OfficeUiState(
 )
 
 /**
- * Returns the Fix thread of session-active.html, waiting on the user to allow `git push`. Another
- * [request] takes the place of the push Request: the transcript's last row opens it, and the
- * thread docks it.
+ * Returns the Fix thread of session-active.html, waiting on the user to allow `git push`, with the
+ * ⋮ menu of the row that holds it, as `observeThreadState` makes it. Another [request] takes the
+ * place of the push Request: the transcript's last row opens it, and the thread docks it.
  */
 fun buildBookThreadState(request: SessionRequest = PUSH_REQUEST): ThreadUiState {
+    val row = BOOK_PRESENTATION.groupRows.single { row -> row.members.any { it.sessionId == FIX_ID } }
+    val session = BOOK_PRESENTATION.sessions.single { it.id == FIX_ID }
     val transcript = FIX_TRANSCRIPT.dropLast(1) + FIX_TRANSCRIPT.last().copy(event = HarnessEvent.RequestOpened(request = request))
     return ThreadUiState(
         kind = SessionKind.Thread,
@@ -214,14 +216,9 @@ fun buildBookThreadState(request: SessionRequest = PUSH_REQUEST): ThreadUiState 
         resumeBlockedReason = null,
         now = BOOK_NOW,
         zone = UTC,
+        row = row,
+        menuActions = listThreadMenuActions(row, session, BOOK_NOW),
     )
-}
-
-/** Returns the book's Fix thread with the ⋮ menu of the row that holds it, as `observeThreadState` makes it. */
-fun buildBookThreadStateWithMenu(): ThreadUiState {
-    val row = BOOK_PRESENTATION.groupRows.single { row -> row.members.any { it.sessionId == FIX_ID } }
-    val session = BOOK_PRESENTATION.sessions.single { it.id == FIX_ID }
-    return buildBookThreadState().copy(row = row, menuActions = listThreadMenuActions(row, session, BOOK_NOW))
 }
 
 /** Returns Ada's main conversation of assistant.html, with Ada answering the backup question. */

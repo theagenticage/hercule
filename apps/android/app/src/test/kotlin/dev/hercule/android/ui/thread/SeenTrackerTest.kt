@@ -158,4 +158,16 @@ class SeenTrackerTest {
 
         assertEquals(emptyList(), written)
     }
+
+    @Test
+    fun `a latch set just as the wait ends writes nothing`() = runTest {
+        show(MutableStateFlow(buildShown(lastTurnEndedAt = firstTurnEnd)))
+
+        // The wait is due, but has not run yet.
+        testScheduler.advanceTimeBy(250.milliseconds)
+        tracker.latch()
+        testScheduler.runCurrent()
+
+        assertEquals(emptyList(), written)
+    }
 }

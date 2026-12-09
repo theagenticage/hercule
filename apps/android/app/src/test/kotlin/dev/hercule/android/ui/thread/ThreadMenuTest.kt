@@ -23,7 +23,6 @@ import dev.hercule.android.threads.describeRows
 import dev.hercule.android.threads.listThreadMenuActions
 import dev.hercule.android.ui.BureauTheme
 import dev.hercule.android.ui.fixtures.buildBookThreadState
-import dev.hercule.android.ui.fixtures.buildBookThreadStateWithMenu
 import dev.hercule.android.wire.Session
 import dev.hercule.android.wire.ThreadDone
 import kotlin.test.assertEquals
@@ -123,6 +122,7 @@ class ThreadMenuTest {
 
     @Test
     fun `a session no row holds has no menu`() {
+        // As the screen draws a session the list no longer holds.
         show(buildBookThreadState().copy(row = null, menuActions = emptyList()))
 
         compose.onAllNodesWithContentDescription("More").assertCountEquals(0)
@@ -161,7 +161,7 @@ class ThreadMenuTest {
 
     @Test
     fun drawsThreadMenuInWhitehaven() {
-        show(buildBookThreadStateWithMenu())
+        show(buildBookThreadState())
         openMenu()
         // The menu is a window of its own, which only a capture of the whole screen includes.
         @OptIn(ExperimentalRoborazziApi::class)

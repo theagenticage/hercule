@@ -15,6 +15,7 @@ import dev.hercule.android.controller.buildSignallingScope
 import dev.hercule.android.controller.readText
 import dev.hercule.android.credentials.StoredCredentials
 import dev.hercule.android.markdown.parseMarkdown
+import dev.hercule.android.threads.GroupRow
 import dev.hercule.android.threads.RowAction
 import dev.hercule.android.wire.SessionKind
 import java.util.concurrent.CopyOnWriteArrayList
@@ -29,6 +30,7 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -332,35 +334,92 @@ class ThreadViewModelTest {
         assertEquals(1, seenCallsStarted.get())
     }
 
-    @Test
-    fun `marks nothing seen for the rest of the visit once the menu marks the session unread, and the next visit marks it seen`() = runTest {
+    /** The screen a latch test opens: its ViewModel and client, the socket and its session list subscription, the row that holds s1, and the visit's seen job. */
+    private class OpenScreen(
+        val viewModel: ThreadViewModel,
+        val client: ControllerClient,
+        val socket: MockController.ServerSocket,
+        val sessionSubscription: String,
+        val row: GroupRow,
+        val visit: Job,
+    )
+
+    /** Opens s1, seen through the end of its last turn at [AT], on screen and in front. */
+    private fun TestScope.openSeenScreen(): OpenScreen {
         transcriptReleased.countDown()
-        s1UnreadRefused = false
-        s1Json = buildSessionJson("s1").replace("\"lastActivityAt\"", "\"lastTurnEndedAt\":\"$AT\",\"seenThroughAt\":\"$AT\",\"lastActivityAt\"")
+        s1Json = buildS1Json(lastTurnEndedAt = AT, seenThroughAt = AT)
         val client = startClient()
         val viewModel = ThreadViewModel(MutableStateFlow(client), "s1").also { startedViewModel = it }
         backgroundScope.launch { viewModel.state.collect {} }
-        val firstVisit = viewModel.startMarkingSeen()
+        val visit = viewModel.startMarkingSeen()
         val socket = acceptHello(controller)
-        awaitSubscriptions(socket, setOf("session", "assistant", "runner")).values.forEach { socket.send(buildChunk(it, NOTHING_CHANGED)) }
+        val subscriptions = awaitSubscriptions(socket, setOf("session", "assistant", "runner"))
+        subscriptions.values.forEach { socket.send(buildChunk(it, NOTHING_CHANGED)) }
         val row = checkNotNull(awaitValue { viewModel.state.value }.row)
+        return OpenScreen(viewModel, client, socket, subscriptions.getValue("session"), row, visit)
+    }
+
+    /** Asks for a seen write behind every write asked for so far, and checks that it is the first the controller receives. */
+    private fun TestScope.assertNothingWrittenBefore(client: ControllerClient, release: () -> Unit = {}) {
+        client.store.markSeen("s1", Instant.parse("2026-10-13T08:00:00Z"))
+        release()
+        assertEquals("""{"seenThroughAt":"2026-10-13T08:00:00Z"}""", awaitValue { seenBodies.poll() })
+    }
+
+    @Test
+    fun `marks nothing seen for the rest of the visit once the menu marks the session unread, and the next visit marks it seen`() = runTest {
+        s1UnreadRefused = false
+        val screen = openSeenScreen()
 
         // The controller holds the mark from here on, so every read after it brings s1 back unread.
-        s1Json = buildSessionJson("s1").replace("\"lastActivityAt\"", "\"lastTurnEndedAt\":\"$AT\",\"seenThroughAt\":\"2026-10-13T08:59:59.999Z\",\"lastActivityAt\"")
-        viewModel.takeAction(row, RowAction.MarkUnread("s1"))
-        awaitValue { viewModel.state.value?.takeIf { it.seenThrough == Instant.parse(AT) } }
+        s1Json = buildS1Json(lastTurnEndedAt = AT, seenThroughAt = "2026-10-13T08:59:59.999Z")
+        screen.viewModel.takeAction(screen.row, RowAction.MarkUnread("s1"))
+        awaitValue { screen.viewModel.state.value?.takeIf { it.seenThrough == Instant.parse(AT) } }
         advanceTime(1.seconds)
-        // Writes go one at a time, in order, so this one reaches the controller after any the screen asked for.
-        client.store.markSeen("s1", Instant.parse("2026-10-13T08:00:00Z"))
-        assertEquals("""{"seenThroughAt":"2026-10-13T08:00:00Z"}""", awaitValue { seenBodies.poll() })
+        assertNothingWrittenBefore(screen.client)
 
         // The screen closes, or another opens over it, and the session is opened again.
-        firstVisit.cancel()
-        viewModel.endVisit()
-        viewModel.startMarkingSeen()
+        screen.visit.cancel()
+        screen.viewModel.endVisit()
+        screen.viewModel.startMarkingSeen()
         advanceTime(250.milliseconds)
 
-        assertEquals("""{"seenThroughAt":"2026-10-13T09:00:00Z"}""", awaitValue { seenBodies.peek() })
+        assertEquals("""{"seenThroughAt":"2026-10-13T09:00:00Z"}""", awaitValue { seenBodies.poll() })
+    }
+
+    @Test
+    fun `a second mark while the first is on its way sends nothing and leaves the latch`() = runTest {
+        val screen = openSeenScreen()
+
+        // The first mark's answer is held back, so the second finds it pending.
+        screen.viewModel.takeAction(screen.row, RowAction.MarkUnread("s1"))
+        screen.viewModel.takeAction(screen.row, RowAction.MarkUnread("s1"))
+        awaitValue { screen.viewModel.state.value?.takeIf { it.seenThrough == Instant.parse(AT) } }
+        advanceTime(1.seconds)
+
+        // Every write waits behind the held mark, which is let through once this one is asked for.
+        assertNothingWrittenBefore(screen.client) { unreadRefusalReleased.countDown() }
+        assertEquals(1, controller.httpTargets.count { it == "/api/v1/sessions/s1/unread" })
+    }
+
+    @Test
+    fun `a refused mark ends the latch, and the turn that ended meanwhile is marked seen`() = runTest {
+        val screen = openSeenScreen()
+        screen.viewModel.takeAction(screen.row, RowAction.MarkUnread("s1"))
+        awaitValue { screen.viewModel.state.value?.takeIf { it.seenThrough == Instant.parse(AT) } }
+
+        // A turn ends while latched.
+        s1Json = buildS1Json(lastTurnEndedAt = "2026-10-13T09:05:00Z", seenThroughAt = AT)
+        screen.socket.send(buildChunk(screen.sessionSubscription, NOTHING_CHANGED))
+        awaitValue { screen.viewModel.state.value?.takeIf { it.seenThrough == Instant.parse("2026-10-13T09:05:00Z") } }
+        advanceTime(1.seconds)
+        unreadRefusalReleased.countDown()
+
+        // Each step waits one dwell, until the refusal has reached the screen and its point is written.
+        assertEquals("""{"seenThroughAt":"2026-10-13T09:05:00Z"}""", awaitValue {
+                advanceTime(250.milliseconds)
+                seenBodies.poll()
+            })
     }
 
     /**
@@ -413,6 +472,10 @@ class ThreadViewModelTest {
             """"openRequests":[{"requestId":"q-push","itemId":"q-push","kind":"command_approval","detail":{"command":"git push"},"decisions":["allow","deny"]}]""",
         )
         const val NOTHING_CHANGED = """{"_tag":"invalidate","ids":[],"kind":"updated","conversationIds":{}}"""
+
+        /** Returns s1 as the lists hold it, its last turn ended at [lastTurnEndedAt] and seen through [seenThroughAt]. */
+        fun buildS1Json(lastTurnEndedAt: String, seenThroughAt: String) =
+            buildSessionJson("s1").replace("\"lastActivityAt\"", "\"lastTurnEndedAt\":\"$lastTurnEndedAt\",\"seenThroughAt\":\"$seenThroughAt\",\"lastActivityAt\"")
 
         fun buildChunk(requestId: String, value: String) = """{"_tag":"Chunk","requestId":"$requestId","values":[$value]}"""
     }

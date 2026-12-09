@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -58,6 +56,7 @@ import dev.hercule.android.ui.assistant.AssistantScreen
 import dev.hercule.android.ui.assistant.AssistantViewModel
 import dev.hercule.android.ui.assistant.rememberOnDeviceSpeechInput
 import dev.hercule.android.ui.bureauColors
+import dev.hercule.android.ui.thread.VisitEffect
 import dev.hercule.android.ui.you.YouScreen
 import dev.hercule.android.ui.you.YouViewModel
 import dev.hercule.android.ui.office.OfficeScreen
@@ -357,21 +356,19 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
                 // A Thread on screen is followed and alerts for nothing; an Agent session on screen
                 // only alerts for nothing.
                 MarkOnScreen(graph, ThreadAlertKey(destination.sessionId))
-                // A visit lasts while the screen is drawn: closing it, or opening another screen
-                // over it, ends it, and a rotation, which draws it again at once, does not.
-                val activity = LocalActivity.current
-                DisposableEffect(viewModel) {
-                    onDispose { if (activity?.isChangingConfigurations != true) viewModel.endVisit() }
-                }
-                // While the thread is in front, the things on it are read again at their source,
-                // and it is marked seen.
+                // A visit lasts while the thread is the top of the back stack: it ends once another
+                // screen is pushed over it or it is popped, though the transition still draws it.
+                // The thread is marked seen only while on top and in front.
+                VisitEffect(backStack, destination, viewModel::endVisit)
+                val onTop = backStack.lastOrNull() === destination
+                // While the thread is in front, the things on it are read again at their source.
                 LifecycleResumeEffect(viewModel) {
                     val reports = viewModel.startAttentionReports()
-                    val seen = viewModel.startMarkingSeen()
-                    onPauseOrDispose {
-                        reports.cancel()
-                        seen.cancel()
-                    }
+                    onPauseOrDispose { reports.cancel() }
+                }
+                LifecycleResumeEffect(viewModel, onTop) {
+                    val seen = if (onTop) viewModel.startMarkingSeen() else null
+                    onPauseOrDispose { seen?.cancel() }
                 }
                 // Read once, when the thread opens: while the thread closes, it is no longer on the
                 // stack, and its back button must not change. An alert opens a thread over the Office.

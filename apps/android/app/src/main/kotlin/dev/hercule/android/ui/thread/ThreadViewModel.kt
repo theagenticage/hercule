@@ -113,19 +113,18 @@ class ThreadViewModel(private val client: StateFlow<ControllerClient?>, private 
 
     /**
      * Makes [change] on [row], the row that holds the session, as the ⋮ menu asks. Mark as unread
-     * latches the visit's [SeenTracker] before the mark is sent, so the screen marks nothing seen
-     * for the rest of the visit, unless the mark is not sent or fails.
+     * latches the visit's [SeenTracker] as the mark is queued, in the same step on the main
+     * thread, so no seen write can come between them; the screen then marks nothing seen for the
+     * rest of the visit, unless the mark fails. A mark that is not sent, because an earlier one
+     * is still pending, leaves the latch as it is.
      */
     fun takeAction(row: GroupRow, change: RowChange) {
         val rowActions = client.value?.rowActions ?: return
-        if (change !is RowAction.MarkUnread) {
-            rowActions.takeAction(row, change)
-            return
-        }
+        val outcome = rowActions.takeAction(row, change)
+        if (change !is RowAction.MarkUnread || outcome == null) return
         val tracker = seen
         val mark = tracker.latch()
-        val outcome = rowActions.takeAction(row, change)
-        viewModelScope.launch { if (outcome?.await() !is ChangeOutcome.Worked) tracker.release(mark) }
+        viewModelScope.launch { if (outcome.await() is ChangeOutcome.Failed) tracker.release(mark) }
     }
 
     /** Sends [text] to the thread's session, and calls [onFailure] when it was not sent. */
