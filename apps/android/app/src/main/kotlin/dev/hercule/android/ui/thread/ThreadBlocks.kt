@@ -12,6 +12,7 @@ import dev.hercule.android.wire.TranscriptRow
 import dev.hercule.android.wire.TurnState
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.time.Duration
@@ -155,7 +156,8 @@ data class EndingBlock(override val key: String, val state: TurnState, val durat
  *   text is already the agent's message above;
  * - a [WarningBlock] per `runtime.warning` row, a [NoticeBlock] per `runtime.notice` row and per
  *   event this build does not know ("Unknown event: <type>", the type's backticks removed), and
- *   an [ErrorBlock] per `runtime.error` row, whose message is the error class when it has none. None of them is a step of the work, so none ends a stretch;
+ *   an [ErrorBlock] per `runtime.error` row, whose message is the error class when it has none.
+ *   None of them is a step of the work, so none ends a stretch;
  * - an [EndingBlock] after a turn that was stopped or failed, where the turn ended.
  *
  * A turn ends at its own `turn.completed`, or is cut short: by the next turn or by any other
@@ -446,13 +448,14 @@ private class BuildingStretch(val startedAt: Instant) : Slot {
 private class BuildingEnding(val turn: BuildingTurn, var state: TurnState?, var at: Instant) : Slot
 
 /**
- * Builds the work item an `item.started` row starts, still running and with no text yet. Every key of the detail is optional,
- * because each harness spells its detail its own way:
+ * Builds the work item an `item.started` row starts, still running and with no text yet. Every
+ * key of the detail is optional, because each harness spells its detail its own way:
  *
  * - a command reads `command`, else the tool input's `command`;
  * - a file change or read reads `paths`, `path`, else the input's `file_path`, `notebook_path`
  *   or `path`;
  * - a search reads `pattern` and `path`, or `query`;
+ * - a tool call reads what [describeToolCallTarget] finds;
  * - anything else reads `description`, else the tool's `name`.
  */
 private fun buildWorkItem(event: HarnessEvent.ItemStarted): WorkItem {
@@ -479,10 +482,46 @@ private fun buildWorkItem(event: HarnessEvent.ItemStarted): WorkItem {
         ItemKind.WebSearch -> (readText(detail, "query") ?: readText(input, "query")).orEmpty() to false
         // Its detail is the thought itself, which the row opens to.
         ItemKind.Reasoning -> "" to false
+        ItemKind.ToolCall -> describeToolCallTarget(detail)
         else -> (readText(detail, "description") ?: readText(input, "description") ?: readText(detail, "name")).orEmpty() to false
     }
     return WorkItem(event.itemId, event.kind, target, isCode, paths, status = null)
 }
+
+/**
+ * Returns what a tool call acted on, in one line, and whether that is code: the first of the
+ * input's `command`, `command`, the input's `file_path`, `pattern`, `path`, the first of `paths`
+ * and `url` that is set, as code, else the first of the input's `query`, `query`, the input's
+ * `description` and `description`, as words. Empty when that value is not a string, or none is
+ * set: the row already shows the tool's name as its label.
+ *
+ * Ported from `describeToolCallTarget` in packages/client-core/src/threads/turns.ts.
+ */
+private fun describeToolCallTarget(detail: JsonObject?): Pair<String, Boolean> {
+    val input = detail?.get("input") as? JsonObject
+    fun findSet(vararg values: JsonElement?): JsonElement? = values.firstOrNull { it != null && it !is JsonNull }
+    val code = findSet(
+        input?.get("command"),
+        detail?.get("command"),
+        input?.get("file_path"),
+        detail?.get("pattern"),
+        detail?.get("path"),
+        (detail?.get("paths") as? JsonArray)?.firstOrNull(),
+        detail?.get("url"),
+    )
+    val value = code ?: findSet(input?.get("query"), detail?.get("query"), input?.get("description"), detail?.get("description"))
+    val text = (value as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return "" to false
+    return cutToTargetLine(text) to (code != null)
+}
+
+/** Returns the first line of [text], cut to [MAX_TARGET_LENGTH] characters with an ellipsis. */
+private fun cutToTargetLine(text: String): String {
+    val line = text.substringBefore("\n")
+    return if (line.length > MAX_TARGET_LENGTH) line.take(MAX_TARGET_LENGTH) + "…" else line
+}
+
+/** The longest target a row shows, as client-core's `MAX_TARGET_LENGTH`. */
+private const val MAX_TARGET_LENGTH = 200
 
 /**
  * Returns an item's [detail] when it is a JSON object, and null otherwise. The protocol allows

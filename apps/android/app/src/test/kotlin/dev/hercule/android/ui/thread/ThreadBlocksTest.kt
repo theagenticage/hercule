@@ -834,6 +834,54 @@ class ThreadBlocksTest {
     }
 
     @Test
+    fun `reads the targets of tool calls`() {
+        val blocks = buildThreadBlocks(
+            listOf(buildTurnStarted("t1", 0)) +
+                buildUserMessage("t1", "u1", 0, "Look") +
+                buildItemStarted("t1", "fetch", ItemKind.ToolCall, 1, """{"name": "WebFetch", "input": {"description": "Fetch the release notes\nand more"}}""") +
+                buildItemStarted("t1", "todo", ItemKind.ToolCall, 2, """{"name": "TodoWrite", "input": {"todos": []}}""") +
+                buildItemStarted("t1", "exec", ItemKind.ToolCall, 3, """{"name": "mcp__tools__exec", "input": {"command": "git status"}}""") +
+                buildItemStarted("t1", "open", ItemKind.ToolCall, 4, """{"name": "mcp__files__open", "input": {"file_path": "src/a.ts"}}"""),
+            emptyList(),
+        )
+
+        assertEquals(
+            listOf("Fetch the release notes" to false, "" to false, "git status" to true, "src/a.ts" to true),
+            blocks.find<WorkBlock>("work-fetch").items.map { it.target to it.targetIsCode },
+        )
+    }
+
+    // Guards: the source has no case that isolates these rules of describeToolCallTarget.
+    @Test
+    fun `skips a tool call's field that is null, and reads none past one that is not a string`() {
+        val blocks = buildThreadBlocks(
+            listOf(buildTurnStarted("t1", 0)) +
+                buildUserMessage("t1", "u1", 0, "Look") +
+                buildItemStarted("t1", "nulled", ItemKind.ToolCall, 1, """{"name": "Exec", "input": {"command": null, "file_path": "src/a.ts"}}""") +
+                buildItemStarted("t1", "number", ItemKind.ToolCall, 2, """{"name": "Exec", "input": {"command": 7, "file_path": "src/a.ts"}}"""),
+            emptyList(),
+        )
+
+        assertEquals(
+            listOf("src/a.ts" to true, "" to false),
+            blocks.find<WorkBlock>("work-nulled").items.map { it.target to it.targetIsCode },
+        )
+    }
+
+    // A guard, as the case above.
+    @Test
+    fun `cuts a tool call's target to 200 characters`() {
+        val blocks = buildThreadBlocks(
+            listOf(buildTurnStarted("t1", 0)) +
+                buildUserMessage("t1", "u1", 0, "Look") +
+                buildItemStarted("t1", "long", ItemKind.ToolCall, 1, """{"name": "Exec", "input": {"command": "${"a".repeat(201)}"}}"""),
+            emptyList(),
+        )
+
+        assertEquals("a".repeat(200) + "…", blocks.find<WorkBlock>("work-long").items.single().target)
+    }
+
+    @Test
     fun `keeps an agent message open beside a todo list, until the turn is stopped`() {
         val writing = listOf(buildTurnStarted("t1", 0)) +
             buildUserMessage("t1", "u1", 0, "Hi") +
