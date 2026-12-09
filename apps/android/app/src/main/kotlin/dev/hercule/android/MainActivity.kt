@@ -332,10 +332,15 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
                 ShowCallFailures(viewModel.calls)
                 // Only a Thread is followed and alerts, so an Agent session is never marked.
                 if (state?.kind == SessionKind.Thread) MarkOnScreen(graph, ThreadAlertKey(destination.sessionId))
-                // While the thread is in front, the things on it are read again at their source.
+                // While the thread is in front, the things on it are read again at their source,
+                // and it is marked seen.
                 LifecycleResumeEffect(viewModel) {
                     val reports = viewModel.startAttentionReports()
-                    onPauseOrDispose { reports.cancel() }
+                    val seen = viewModel.startMarkingSeen()
+                    onPauseOrDispose {
+                        reports.cancel()
+                        seen.cancel()
+                    }
                 }
                 // Read once, when the thread opens: while the thread closes, it is no longer on the
                 // stack, and its back button must not change. An alert opens a thread over the Office.

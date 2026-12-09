@@ -22,6 +22,7 @@ import dev.hercule.android.wire.Session
 import dev.hercule.android.wire.SessionInputOutcome
 import dev.hercule.android.wire.SessionInputPayload
 import dev.hercule.android.wire.SessionKind
+import dev.hercule.android.wire.SessionMarkSeenInput
 import dev.hercule.android.wire.SessionRespondToApprovalRequestInput
 import dev.hercule.android.wire.SessionRespondToQuestionInput
 import dev.hercule.android.wire.SettingsPatch
@@ -204,6 +205,11 @@ class ControllerApi(
             encode(SessionRespondToQuestionInput(requestId, answers)),
             Session.serializer(),
         )
+
+    /** Tells the controller the user has seen session [sessionId] through [seenThroughAt] (`session.markSeen`). */
+    suspend fun markSeen(sessionId: String, seenThroughAt: Instant) {
+        send("POST", buildUrl("sessions", sessionId, "seen"), encode(SessionMarkSeenInput(seenThroughAt)), JsonObject.serializer())
+    }
 
     /**
      * Says the user is looking at [target] now (`externalEntity.reportAttention`), so the

@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
@@ -55,6 +56,8 @@ class ThreadViewModel(private val graph: AppGraph, private val sessionId: String
     val calls = CallFailures()
 
     private val answered = AnsweredRequests()
+
+    private val seen = SeenTracker()
 
     /** The thread, or null while it has not been read. See [observeThreadState]. */
     val state: StateFlow<ThreadUiState?> = graph.client
@@ -83,6 +86,17 @@ class ThreadViewModel(private val graph: AppGraph, private val sessionId: String
      */
     fun startAttentionReports(): Job = viewModelScope.launch {
         repeatAttentionReports { graph.client.value?.api?.reportAttention(AttentionTarget("thread", sessionId)) }
+    }
+
+    /**
+     * Marks the thread's session seen while it shows ([SeenTracker]), until the returned job is
+     * cancelled. Start it while the screen is in front, and cancel it when it is not.
+     */
+    fun startMarkingSeen(): Job = viewModelScope.launch {
+        graph.client.collectLatest { client ->
+            val store = client?.store ?: return@collectLatest
+            seen.follow(observeThreadSession(store, sessionId).flowOn(Dispatchers.Default)) { store.markSeen(sessionId, it) }
+        }
     }
 
     /** Sends [text] to the thread's session, and calls [onFailure] when it was not sent. */
@@ -160,9 +174,7 @@ internal fun decideMessageSenders(blocks: List<ThreadBlock>, lists: StoreLists, 
 
 /**
  * Returns the state of the thread whose session is [sessionId], kept current from [store] while
- * the flow is collected. Its session is the one [ControllerStore.sessions] holds, or, once it has
- * left that list, the one [ControllerStore.observeSession] reads, the last one held standing in
- * until that read answers. It holds null until the store
+ * the flow is collected. Its session is [observeThreadSession]'s. It holds null until the store
  * has read the lists and the session.
  * [answeredRequestIds] holds the Requests answered from the screen, as [AnsweredRequests.ids]
  * does.
@@ -176,24 +188,12 @@ internal fun decideMessageSenders(blocks: List<ThreadBlock>, lists: StoreLists, 
  * is read at most once a frame ([throttleToFrames]), so a burst of tokens builds one state, and
  * no token waits longer than a frame.
  */
-@OptIn(ExperimentalCoroutinesApi::class)
 internal fun observeThreadState(store: ControllerStore, sessionId: String, answeredRequestIds: Flow<Set<String>>): Flow<ThreadUiState?> =
     channelFlow {
         val blockBuilder = ThreadBlockBuilder()
         val documents = MessageDocuments(store.documentCache, this)
-        val listedSession = store.sessions.map { sessions -> sessions?.find { it.id == sessionId } }
-        // A session that left the store's list while open, such as one archived elsewhere, is
-        // read on its own. Until that read answers, the screen keeps the session it last had.
-        // Only a Thread or an Agent session opens here.
-        val unlistedSession = store.sessions
-            .map { sessions -> sessions != null && sessions.none { it.id == sessionId } }
-            .distinctUntilChanged()
-            .flatMapLatest { unlisted -> if (unlisted) store.observeSession(sessionId) else flowOf(null) }
-        val session = combine(listedSession, unlistedSession) { listed, read -> listed ?: read }
-            .scan(null as Session?) { held, current -> current ?: held }
-            .map { it?.takeIf { it.kind == SessionKind.Thread || it.kind == SessionKind.Agent } }
         combine(
-            combine(store.observeLists(), store.senderSessions, session, ::Triple),
+            combine(store.observeLists(), store.senderSessions, observeThreadSession(store, sessionId), ::Triple),
             store.observeTranscript(sessionId).throttleToFrames(),
             tickEveryMinute(),
             answeredRequestIds,
@@ -223,3 +223,22 @@ internal fun observeThreadState(store: ControllerStore, sessionId: String, answe
             )
         }.collect { send(it) }
     }
+
+/**
+ * Returns the session [sessionId] the Thread screen shows, kept current from [store] while the
+ * flow is collected: the one [ControllerStore.sessions] holds, or, once it has left that list,
+ * such as one archived elsewhere, the one [ControllerStore.observeSession] reads, the last one
+ * held standing in until that read answers. Only a Thread or an Agent session opens here, so it
+ * holds null for any other, and until the session is read.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+internal fun observeThreadSession(store: ControllerStore, sessionId: String): Flow<Session?> {
+    val listedSession = store.sessions.map { sessions -> sessions?.find { it.id == sessionId } }
+    val unlistedSession = store.sessions
+        .map { sessions -> sessions != null && sessions.none { it.id == sessionId } }
+        .distinctUntilChanged()
+        .flatMapLatest { unlisted -> if (unlisted) store.observeSession(sessionId) else flowOf(null) }
+    return combine(listedSession, unlistedSession) { listed, read -> listed ?: read }
+        .scan(null as Session?) { held, current -> current ?: held }
+        .map { it?.takeIf { it.kind == SessionKind.Thread || it.kind == SessionKind.Agent } }
+}

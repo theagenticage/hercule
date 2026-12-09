@@ -110,6 +110,18 @@ class ControllerApiTest {
     }
 
     @Test
+    fun `markSeen posts the point the session was seen through`() = runTest {
+        enqueueJson("""{"seenThroughAt":"2026-10-13T09:05:00.000Z"}""")
+
+        buildApi().markSeen("s1", Instant.parse("2026-10-13T09:05:00Z"))
+
+        val request = takeRequest()
+        assertEquals("POST", request.method)
+        assertEquals("/api/v1/sessions/s1/seen", request.target)
+        assertEquals("""{"seenThroughAt":"2026-10-13T09:05:00Z"}""", request.body?.utf8())
+    }
+
+    @Test
     fun `readUserSettings reads the sidebar choices from the user scope`() = runTest {
         enqueueJson(
             """{"controller":{"retention.events":30},"user":{"timezone":"Europe/Amsterdam",""" +

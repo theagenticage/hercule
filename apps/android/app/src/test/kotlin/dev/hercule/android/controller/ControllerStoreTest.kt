@@ -49,6 +49,13 @@ class ControllerStoreTest {
     // How many times session s1's transcript was read.
     private val s1TranscriptReads = AtomicInteger()
 
+    // What happened to the seen marks session s1 was sent, in order: "sent <body>" when one
+    // arrived, "answered <body>" when its reply went out.
+    private val s1SeenEvents = LinkedBlockingQueue<String>()
+
+    // Holds back the reply to s1's mark through 09:05 until a test lets it through.
+    private val s1SeenReplyReleased = CountDownLatch(1)
+
     @After
     fun stopController() = controller.close()
 
@@ -57,8 +64,15 @@ class ControllerStoreTest {
         when (url.encodedPath) {
             "/api/v1/sessions/s-gone" ->
                 return MockResponse.Builder().code(404).body("""{"error":{"code":"not_found","message":"No such session."}}""").build()
-            "/api/v1/sessions/s-broken" ->
+            "/api/v1/sessions/s-broken", "/api/v1/sessions/s-broken/seen" ->
                 return MockResponse.Builder().code(500).body("""{"error":{"code":"internal","message":"The controller failed."}}""").build()
+            "/api/v1/sessions/s1/seen" -> {
+                val body = checkNotNull(request.body).utf8()
+                s1SeenEvents += "sent $body"
+                if ("09:05" in body) s1SeenReplyReleased.await(5, TimeUnit.SECONDS)
+                s1SeenEvents += "answered $body"
+                return MockResponse.Builder().body(body).build()
+            }
         }
         val body = when {
             url.encodedPath == "/api/v1/sessions/s7" -> buildSessionJson("s7")
@@ -128,6 +142,37 @@ class ControllerStoreTest {
     private fun TestScope.awaitReadOfS8(store: ControllerStore) {
         store.readSenderSession("s8")
         awaitValue { store.senderSessions.value["s8"] }
+    }
+
+    @Test
+    fun `a seen mark asked for while one is being written goes out once that one is answered`() = runTest {
+        val store = buildStore()
+        store.markSeen("s1", Instant.parse("2026-10-13T09:05:00Z"))
+        awaitValue { controller.httpTargets.peek() }
+        store.markSeen("s1", Instant.parse("2026-10-13T09:10:00Z"))
+        testScheduler.runCurrent()
+        s1SeenReplyReleased.countDown()
+
+        assertEquals(
+            listOf(
+                """sent {"seenThroughAt":"2026-10-13T09:05:00Z"}""",
+                """answered {"seenThroughAt":"2026-10-13T09:05:00Z"}""",
+                """sent {"seenThroughAt":"2026-10-13T09:10:00Z"}""",
+                """answered {"seenThroughAt":"2026-10-13T09:10:00Z"}""",
+            ),
+            awaitValue { s1SeenEvents.toList().takeIf { it.size == 4 } },
+        )
+    }
+
+    @Test
+    fun `a seen mark that fails is not written again by itself`() = runTest {
+        val store = buildStore()
+        store.markSeen("s-broken", Instant.parse("2026-10-13T09:10:00Z"))
+        store.markSeen("s1", Instant.parse("2026-10-13T09:10:00Z"))
+        // The writes run one at a time, so a retry of the failed one would come before s1's.
+        awaitValue { s1SeenEvents.toList().takeIf { it.size == 2 } }
+
+        assertEquals(listOf("/api/v1/sessions/s-broken/seen", "/api/v1/sessions/s1/seen"), controller.httpTargets.toList())
     }
 
     @Test
