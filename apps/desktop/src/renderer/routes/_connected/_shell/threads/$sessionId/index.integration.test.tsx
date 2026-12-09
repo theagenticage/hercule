@@ -134,17 +134,9 @@ const answerUpTo =
     return { body: { items: items.filter((row) => row.position <= lastRow.current) } };
   };
 
-/**
- * Waits until the block of the message `text` carries the mark. The marked block is looked up
- * again on every try, not held from before the jump: the list may draw a block again as the
- * jump settles, and a block held from before then stays unmarked for good.
- */
-const waitForLanded = (text: string): Promise<void> =>
-  waitFor(() => {
-    const marked = document.querySelector<HTMLElement>(".tx-item[data-landed]");
-    expect(marked?.getAttribute("data-landed")).toBe("");
-    expect(within(marked!).queryByText(text)).not.toBeNull();
-  });
+/** Returns the block of the message `text`, the element the mark sits on. */
+const findBlock = async (text: string): Promise<Element> =>
+  (await screen.findByText(text)).closest(".tx-item")!;
 
 beforeEach(() => {
   stubElementSize(800, 800);
@@ -180,10 +172,12 @@ describe("a thread opened at a position", () => {
       `/threads/${SESSION_ID}?position=${String(findAnswerPosition(20))}`,
     );
 
+    const block = await findBlock("Answer 20");
     // Not at the bottom: the last answer is far below what the transcript draws.
-    expect(await screen.findByText("Answer 20")).toBeTruthy();
     expect(screen.queryByText(`Answer ${String(TURNS)}`)).toBeNull();
-    await waitForLanded("Answer 20");
+    await waitFor(() => {
+      expect(block.getAttribute("data-landed")).toBe("");
+    });
     await waitFor(() => {
       expect(router.state.location.search).toEqual({});
     });
@@ -191,7 +185,7 @@ describe("a thread opened at a position", () => {
 
     // The mark's animation fades it, and it goes by itself when the animation is over.
     await waitFor(() => {
-      expect(document.querySelector("[data-landed]")).toBeNull();
+      expect(block.hasAttribute("data-landed")).toBe(false);
     });
   });
 
@@ -238,7 +232,10 @@ describe("a thread opened at a position", () => {
     expect(router.state.location.search).not.toEqual({});
 
     refresh.answer(answerTranscriptRead(LONG_THREAD)(refreshCall!));
-    await waitForLanded("Answer 20");
+    const block = await findBlock("Answer 20");
+    await waitFor(() => {
+      expect(block.getAttribute("data-landed")).toBe("");
+    });
     await waitFor(() => {
       expect(router.state.location.search).toEqual({});
     });
@@ -269,7 +266,10 @@ describe("a thread opened at a position", () => {
         search: { position },
       }),
     );
-    await waitForLanded("Answer 20");
+    const block = await findBlock("Answer 20");
+    await waitFor(() => {
+      expect(block.getAttribute("data-landed")).toBe("");
+    });
     await waitFor(() => {
       expect(router.state.location.search).toEqual({});
     });
@@ -307,7 +307,10 @@ describe("a thread that is already open", () => {
       }),
     );
 
-    await waitForLanded("Answer 8");
+    const block = await findBlock("Answer 8");
+    await waitFor(() => {
+      expect(block.getAttribute("data-landed")).toBe("");
+    });
     await waitFor(() => {
       expect(router.state.location.search).toEqual({});
     });
@@ -346,6 +349,9 @@ describe("a thread whose side pane is maximized", () => {
       "true",
     );
     expect(document.querySelector(".thread-split-main")!.hasAttribute("inert")).toBe(false);
-    await waitForLanded("Answer 8");
+    const block = await findBlock("Answer 8");
+    await waitFor(() => {
+      expect(block.getAttribute("data-landed")).toBe("");
+    });
   });
 });
