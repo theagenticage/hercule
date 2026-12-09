@@ -1,10 +1,15 @@
 package dev.hercule.android.app
 
+import dev.hercule.android.controller.ArchiveOutcome
 import dev.hercule.android.controller.ChangeOutcome
+import dev.hercule.android.controller.describeCallFailure
+import dev.hercule.android.controller.isCallFailure
+import dev.hercule.android.threads.ArchivePlan
 import dev.hercule.android.threads.GroupRow
 import dev.hercule.android.threads.RowAction
 import dev.hercule.android.threads.RowChange
 import dev.hercule.android.threads.SnoozeUntil
+import dev.hercule.android.wire.SettingsState
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
@@ -31,11 +36,12 @@ data class DoneUndo(val move: DoneMove, val sessionIds: List<String>)
 class SnackbarMessage(val text: String, val undo: DoneUndo?)
 
 /**
- * Runs the row actions (Mark done, Reopen, Mark as unread, Snooze and Unsnooze) and the Undo of
- * the first two, and holds the app's one snackbar, which says what they did ([message]). The
- * phone's form of the desktop's `DoneMovesProvider` and its toast store
+ * Runs the row actions (Mark done, Reopen, Mark as unread, Snooze, Unsnooze and Archive) and the
+ * Undo of the first two, and holds the app's one snackbar, which says what they did ([message]).
+ * The phone's form of the desktop's `DoneMovesProvider` and its toast store
  * (apps/desktop/src/renderer/app/done-moves.tsx, done-toast-store.ts), with the failures of its
- * `useMarkUnread` and `useSnooze` (mark-unread.ts, snooze.ts).
+ * `useMarkUnread` and `useSnooze` (mark-unread.ts, snooze.ts) and the settings read of its
+ * `ArchiveDialog` (archive-dialog.tsx).
  *
  * There is one for each signed-in [ControllerClient], made with its store and dropped with it, so
  * signing out drops a pending Undo and no Undo ever runs through another sign-in's store. It
@@ -45,6 +51,7 @@ class SnackbarMessage(val text: String, val undo: DoneUndo?)
  * - A Done move ([takeAction] with Mark done or Reopen) shows its snackbar at once, with Undo,
  *   while its call is on its way.
  * - Mark as unread, Snooze and Unsnooze show nothing when they work.
+ * - [archive] shows nothing until it is answered, then its notice, with no Undo.
  * - [undo] reverses exactly the move's Threads in one call, queued after the move's, so it works
  *   before the move is answered. It shows nothing unless it fails, and only the message showing
  *   can be undone.
@@ -62,6 +69,8 @@ class RowActions(
     private val markUnread: (sessionId: String) -> Deferred<ChangeOutcome>?,
     private val snooze: (sessionIds: List<String>, until: Instant?) -> Deferred<ChangeOutcome>,
     private val unsnooze: (sessionIds: List<String>) -> Deferred<ChangeOutcome>,
+    private val archiveRows: (plan: ArchivePlan) -> Deferred<ArchiveOutcome>,
+    private val readSettings: suspend () -> SettingsState,
     private val recommendTimeout: (base: Duration, hasUndo: Boolean) -> Duration,
 ) {
     // Guards [shown], [heldFailures] and [timeout]: moves arrive from the screens, and answers
@@ -88,6 +97,31 @@ class RowActions(
             is SnoozeUntil -> reportFailure("Couldn't snooze", snooze(counted, change.until), own = null)
             RowAction.Unsnooze -> reportFailure("Couldn't unsnooze", unsnooze(counted), own = null)
         }
+    }
+
+    /** Archives the rows of [plan], and once it is answered shows its notice, such as "Archived 12", or "Couldn't archive: …". */
+    fun archive(plan: ArchivePlan) {
+        val outcome = archiveRows(plan)
+        scope.launch {
+            when (val answered = outcome.await()) {
+                is ArchiveOutcome.Archived -> synchronized(lock) { show(SnackbarMessage(answered.notice, undo = null)) }
+                is ChangeOutcome.Failed -> showFailure("Couldn't archive: ${answered.message}", own = null)
+            }
+        }
+    }
+
+    /**
+     * Returns how many days the controller keeps an archived workspace that nobody uses
+     * (`workspace.archivedTtlDays`, 7 when unset), which the Archive confirmation states, or null
+     * when the settings could not be read: it then shows "Couldn't archive: …", and no
+     * confirmation is to open.
+     */
+    suspend fun readArchiveKeptDays(): Int? = try {
+        readSettings().controller.workspaceArchivedTtlDays ?: DEFAULT_KEPT_DAYS
+    } catch (e: Exception) {
+        if (!isCallFailure(e)) throw e
+        showFailure("Couldn't archive: ${describeCallFailure(e)}", own = null)
+        null
     }
 
     /**
@@ -124,11 +158,20 @@ class RowActions(
     private fun reportFailure(failureStart: String, outcome: Deferred<ChangeOutcome>, own: SnackbarMessage?) {
         scope.launch {
             val failed = outcome.await() as? ChangeOutcome.Failed ?: return@launch
-            val failure = SnackbarMessage("$failureStart: ${failed.message}", undo = null)
-            synchronized(lock) {
-                val current = shown.value
-                if (current?.undo != null && current !== own) heldFailures.addLast(failure) else show(failure)
-            }
+            showFailure("$failureStart: ${failed.message}", own)
+        }
+    }
+
+    /**
+     * Shows the failure [text] with no Undo in place of the message showing, unless that one is
+     * another move's Undo: then it waits until that message closes. [own] is the message the failed
+     * call showed, if any.
+     */
+    private fun showFailure(text: String, own: SnackbarMessage?) {
+        val failure = SnackbarMessage(text, undo = null)
+        synchronized(lock) {
+            val current = shown.value
+            if (current?.undo != null && current !== own) heldFailures.addLast(failure) else show(failure)
         }
     }
 
@@ -158,6 +201,9 @@ class RowActions(
     private companion object {
         /** How long a message shows when the accessibility settings ask for no more. */
         val SHOWN_FOR = 5.seconds
+
+        /** How many days the controller keeps an archived workspace when its settings do not say: the controller's default. */
+        const val DEFAULT_KEPT_DAYS = 7
     }
 }
 

@@ -2,6 +2,8 @@ package dev.hercule.android.controller
 
 import dev.hercule.android.wire.ApiErrorCode
 import dev.hercule.android.wire.AttentionTarget
+import dev.hercule.android.wire.ControllerSettings
+import dev.hercule.android.wire.SettingsState
 import dev.hercule.android.wire.SidebarGrouping
 import dev.hercule.android.wire.SidebarShow
 import dev.hercule.android.wire.UserSettings
@@ -243,17 +245,20 @@ class ControllerApiTest {
     }
 
     @Test
-    fun `readUserSettings reads the sidebar choices from the user scope`() = runTest {
+    fun `readSettings reads the archived workspaces' days and the sidebar choices`() = runTest {
         enqueueJson(
-            """{"controller":{"retention.events":30},"user":{"timezone":"Europe/Amsterdam",""" +
+            """{"controller":{"retention.events":30,"workspace.archivedTtlDays":3},"user":{"timezone":"Europe/Amsterdam",""" +
                 """"ui.sidebar.grouping":"project","ui.sidebar.show":"needsMe","ui.sidebar.snoozedOpen":true}}""",
         )
 
-        val user = buildApi().readUserSettings()
+        val settings = buildApi().readSettings()
 
         assertEquals(
-            UserSettings(sidebarGrouping = SidebarGrouping.Project, sidebarShow = SidebarShow.NeedsMe, sidebarSnoozedOpen = true),
-            user,
+            SettingsState(
+                ControllerSettings(workspaceArchivedTtlDays = 3),
+                UserSettings(sidebarGrouping = SidebarGrouping.Project, sidebarShow = SidebarShow.NeedsMe, sidebarSnoozedOpen = true),
+            ),
+            settings,
         )
         val request = takeRequest()
         assertEquals("GET", request.method)
@@ -261,10 +266,10 @@ class ControllerApiTest {
     }
 
     @Test
-    fun `readUserSettings reads unset keys as null and a value it does not know as itself`() = runTest {
+    fun `readSettings reads unset keys as null and a value it does not know as itself`() = runTest {
         enqueueJson("""{"controller":{},"user":{"ui.sidebar.show":"starred"}}""")
 
-        assertEquals(UserSettings(sidebarShow = SidebarShow("starred")), buildApi().readUserSettings())
+        assertEquals(SettingsState(ControllerSettings(), UserSettings(sidebarShow = SidebarShow("starred"))), buildApi().readSettings())
     }
 
     @Test

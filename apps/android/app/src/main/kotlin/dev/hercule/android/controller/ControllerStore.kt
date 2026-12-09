@@ -1,7 +1,10 @@
 package dev.hercule.android.controller
 
 import dev.hercule.android.markdown.DocumentCache
+import dev.hercule.android.threads.ArchiveCall
+import dev.hercule.android.threads.ArchivePlan
 import dev.hercule.android.threads.SessionPresentation
+import dev.hercule.android.threads.planArchiveCall
 import dev.hercule.android.threads.prepareSessionPresentation
 import dev.hercule.android.wire.Assistant
 import dev.hercule.android.wire.ConversationMessage
@@ -11,6 +14,7 @@ import dev.hercule.android.wire.Project
 import dev.hercule.android.wire.HarnessEvent
 import dev.hercule.android.wire.Runner
 import dev.hercule.android.wire.Session
+import dev.hercule.android.wire.SessionArchived
 import dev.hercule.android.wire.TapItem
 import dev.hercule.android.wire.ThreadDone
 import dev.hercule.android.wire.TranscriptRow
@@ -99,8 +103,8 @@ class ControllerStore(
     /**
      * The Threads and the Agent sessions, as the desktop sidebar reads them: not the archived
      * ones, nor the Threads marked Done before [doneSince], with the pending changes of
-     * sessions ([markDone] and the others) laid over them. Read [Session.kind] to keep the
-     * Threads alone.
+     * sessions ([markDone] and the others) laid over them, so an [archive] answered leaves
+     * its Threads out at once. Read [Session.kind] to keep the Threads alone.
      */
     val sessions: StateFlow<List<Session>?> = sessionReads
         .map { reads -> reads.list?.let { applyPendingChanges(it.value, reads.changes) } }
@@ -303,6 +307,44 @@ class ControllerStore(
         }
 
     /**
+     * Archives the rows of [plan] (`session.archive`), with every unarchived Thread of their
+     * workspaces the list does not hold, as [planArchiveCall] packs them into one call. The
+     * workspaces' Threads are read, and the call sent, in the queue of [send], so a change asked
+     * for later never overtakes the archive. Returns the notice the archive ends with, or why it
+     * failed: the read or the call refused, or a first row too large for one call.
+     *
+     * Nothing shows before the controller answers, because it can refuse. At the answer, an
+     * answered change marks the sent Threads archived, so they leave [sessions] at once, and a
+     * record of one shows it archived; it retires as [send] says.
+     */
+    fun archive(plan: ArchivePlan): Deferred<ArchiveOutcome> =
+        // Started undispatched, so the call queues on the lock before this returns.
+        scope.async(start = CoroutineStart.UNDISPATCHED) {
+            val call = writes.withLock {
+                try {
+                    // A Thread with no workspace is a row of its own, so there is nothing to read for it.
+                    val workspaceIds = plan.rows.mapNotNull { it.workspaceId }.distinct()
+                    val call = planArchiveCall(plan, api.listUnarchivedWorkspaceThreads(workspaceIds))
+                    if (call is ArchiveCall.Ready) api.archive(call.sessionIds)
+                    call
+                } catch (e: Exception) {
+                    if (!isCallFailure(e)) throw e
+                    return@async ChangeOutcome.Failed(describeCallFailure(e))
+                }
+            }
+            when (call) {
+                ArchiveCall.TooLarge -> ChangeOutcome.Failed(ArchiveCall.TooLarge.MESSAGE)
+                is ArchiveCall.Ready -> {
+                    val archived = SessionArchived(Clock.System.now(), by = "user")
+                    val token = Any()
+                    sessionReads.update { it.add(call.sessionIds, PatchedFields.Archived, token) { session -> session.copy(archived = archived) } }
+                    retireOnceRead(token, call.sessionIds)
+                    ArchiveOutcome.Archived(call.notice)
+                }
+            }
+        }
+
+    /**
      * Lays [patch] over the sessions [sessionIds] at once, as a pending change of [fields]
      * ([SessionReads.add]), and then makes [call] as [send] says.
      */
@@ -341,22 +383,26 @@ class ControllerStore(
                     ChangeOutcome.Failed(describeCallFailure(e))
                 }
             }
-            if (outcome is ChangeOutcome.Failed) {
-                removeChange(token)
-            } else {
-                val answeredAfterRead = readsStarted.get()
-                sessionReads.update { reads ->
-                    reads.copy(changes = reads.changes.map { if (it.token == token) it.copy(answeredAfterRead = answeredAfterRead) else it }).retire()
-                }
-                val reread = Invalidate(sessionIds, InvalidateKind.Updated, sessionIds.associateWith { null })
-                sessionFollowers.forEach { it.trySend(reread) }
-                scope.launch {
-                    delay(PENDING_CHANGE_LIFETIME)
-                    removeChange(token)
-                }
-            }
+            if (outcome is ChangeOutcome.Failed) removeChange(token) else retireOnceRead(token, sessionIds)
             outcome
         }
+
+    /**
+     * Marks the pending change [token] of the sessions [sessionIds] answered, and reads them
+     * again, so it retires ([SessionReads.retire]) once read after the answer, or 15 s after it.
+     */
+    private fun retireOnceRead(token: Any, sessionIds: List<String>) {
+        val answeredAfterRead = readsStarted.get()
+        sessionReads.update { reads ->
+            reads.copy(changes = reads.changes.map { if (it.token == token) it.copy(answeredAfterRead = answeredAfterRead) else it }).retire()
+        }
+        val reread = Invalidate(sessionIds, InvalidateKind.Updated, sessionIds.associateWith { null })
+        sessionFollowers.forEach { it.trySend(reread) }
+        scope.launch {
+            delay(PENDING_CHANGE_LIFETIME)
+            removeChange(token)
+        }
+    }
 
     /** Removes the pending changes [token] added. Those that replaced them stay. */
     private fun removeChange(token: Any) =
@@ -646,7 +692,13 @@ sealed interface ChangeOutcome {
     data object Worked : ChangeOutcome
 
     /** The controller refused the change or could not be reached; [message] says why, to show as it is. */
-    data class Failed(val message: String) : ChangeOutcome
+    data class Failed(val message: String) : ChangeOutcome, ArchiveOutcome
+}
+
+/** How an archive ([ControllerStore.archive]) ended: [Archived], or [ChangeOutcome.Failed]. */
+sealed interface ArchiveOutcome {
+    /** The controller archived the rows; [notice] says so, such as "Archived 12. 3 rows left." */
+    data class Archived(val notice: String) : ArchiveOutcome
 }
 
 /** The fields of a session one kind of change sets. A change replaces only one over the same fields. */
@@ -659,6 +711,9 @@ private enum class PatchedFields {
 
     /** `snoozedAt`, `snoozedUntil` and `snoozeId`: Snooze and Unsnooze. */
     Snooze,
+
+    /** `archived`: Archive, added once the controller has answered. */
+    Archived,
 }
 
 /**
@@ -724,9 +779,12 @@ private data class SessionReads(
 private fun applyPendingChanges(session: Session, changes: List<PendingChange>): Session =
     changes.fold(session) { patched, change -> if (change.sessionId == session.id) change.patch(patched) else patched }
 
-/** Returns [sessions] with [changes] laid over them; [sessions] itself when there are none. */
+/**
+ * Returns [sessions] with [changes] laid over them, without the sessions a change archived;
+ * [sessions] itself when there are none.
+ */
 private fun applyPendingChanges(sessions: List<Session>, changes: List<PendingChange>): List<Session> =
-    if (changes.isEmpty()) sessions else sessions.map { applyPendingChanges(it, changes) }
+    if (changes.isEmpty()) sessions else sessions.map { applyPendingChanges(it, changes) }.filter { it.archived == null }
 
 /**
  * Merges two invalidates of one topic into one that covers both: one that names nothing

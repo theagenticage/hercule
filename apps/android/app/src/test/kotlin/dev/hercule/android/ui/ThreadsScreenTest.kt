@@ -70,6 +70,8 @@ private fun DrawThreads(state: ThreadsUiState) {
         onToggleUnfolded = {},
         onShowQuiet = {},
         onRowAction = { _, _ -> },
+        readArchiveKeptDays = { null },
+        onArchive = {},
         onSelectTab = {},
     )
 }

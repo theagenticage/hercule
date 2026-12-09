@@ -137,7 +137,7 @@ class ThreadsViewModel(private val client: StateFlow<ControllerClient?>, private
                 return DEFAULT_SIDEBAR_PREFERENCES
             }
             confirmed = try {
-                readSidebarPreferences(api.readUserSettings())
+                readSidebarPreferences(api.readSettings().user)
             } catch (_: ControllerApiException) {
                 fallBackToDefaults()
             } catch (_: IOException) {

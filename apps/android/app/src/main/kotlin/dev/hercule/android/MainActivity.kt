@@ -40,6 +40,7 @@ import dev.hercule.android.alerts.EXTRA_ALERT_DESTINATION
 import dev.hercule.android.alerts.ThreadAlertKey
 import dev.hercule.android.app.AppGraph
 import dev.hercule.android.app.BackgroundPermissions
+import dev.hercule.android.threads.ArchivePlan
 import dev.hercule.android.threads.GroupRow
 import dev.hercule.android.threads.RowChange
 import dev.hercule.android.threads.SenderLink
@@ -255,6 +256,8 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
     // out, there are none.
     val rowActions = graph.client.collectAsStateWithLifecycle().value?.rowActions
     val takeRowAction: (GroupRow, RowChange) -> Unit = { row, change -> rowActions?.takeAction(row, change) }
+    val readArchiveKeptDays: suspend () -> Int? = { rowActions?.readArchiveKeptDays() }
+    val archive: (ArchivePlan) -> Unit = { plan -> rowActions?.archive(plan) }
     val snackbarMessage = rowActions?.message?.collectAsStateWithLifecycle()?.value
     val snackbar = snackbarMessage?.let { message ->
         ShownSnackbar(message.text, onUndo = message.undo?.let { { rowActions.undo(message) } })
@@ -307,6 +310,8 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
                         },
                         onDecide = viewModel::decide,
                         onRowAction = takeRowAction,
+                        readArchiveKeptDays = readArchiveKeptDays,
+                        onArchive = archive,
                         onSelectTab = selectTab,
                     )
                 }
@@ -337,6 +342,8 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
                         onToggleUnfolded = viewModel::toggleUnfolded,
                         onShowQuiet = viewModel::showQuiet,
                         onRowAction = takeRowAction,
+                        readArchiveKeptDays = readArchiveKeptDays,
+                        onArchive = archive,
                         onSelectTab = selectTab,
                     )
                 }

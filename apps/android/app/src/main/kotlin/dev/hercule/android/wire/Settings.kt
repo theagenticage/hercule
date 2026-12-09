@@ -3,12 +3,19 @@ package dev.hercule.android.wire
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
+/** The reply of `settings.read` and `settings.update`: the settings of both scopes the phone uses. */
+@Serializable
+data class SettingsState(val controller: ControllerSettings, val user: UserSettings)
+
 /**
- * The reply of `settings.read` and `settings.update`. The phone reads only the user scope; the
- * controller scope is ignored.
+ * The controller settings the phone reads, each null while it is unset. The controller sends
+ * every controller setting; the others are ignored.
  */
 @Serializable
-data class SettingsState(val user: UserSettings)
+data class ControllerSettings(
+    /** How many days the controller keeps an archived Thread's workspace once nobody uses it. */
+    @SerialName("workspace.archivedTtlDays") val workspaceArchivedTtlDays: Int? = null,
+)
 
 /**
  * The user settings the phone reads, the sidebar choices, each null while it is unset. The

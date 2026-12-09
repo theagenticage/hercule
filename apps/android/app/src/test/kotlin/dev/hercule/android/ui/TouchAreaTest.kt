@@ -282,6 +282,8 @@ class TouchAreaTest {
                     onToggleUnfolded = { onToggleUnfolded() },
                     onShowQuiet = {},
                     onRowAction = { _, _ -> },
+                    readArchiveKeptDays = { null },
+                    onArchive = {},
                     onSelectTab = {},
                 )
             }

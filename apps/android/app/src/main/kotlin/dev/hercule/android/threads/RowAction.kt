@@ -24,6 +24,12 @@ sealed class RowAction(val label: String) {
 
     /** Ends the snooze of the row's counted sessions. */
     data object Unsnooze : RowAction("Unsnooze"), RowChange
+
+    /**
+     * Opens the confirmation that archives the row; drawn disabled while [blockReason], why the
+     * row cannot be archived ([findArchiveBlockReason]), is set.
+     */
+    data class Archive(val blockReason: String?) : RowAction("Archive…")
 }
 
 /** Snoozes the row's counted sessions until [until], or until they have news when it is null. */
@@ -35,7 +41,7 @@ data class SnoozeUntil(val until: Instant?) : RowChange
  * the session the surface opens: on a Threads row the one a tap opens, on an Office row
  * [GroupRow.statusSessionId].
  *
- * - A row on the Done shelf offers Reopen.
+ * - A row on the Done shelf offers Reopen and Archive…, the latter disabled while the row works.
  * - Any other row offers Mark done while it holds a Thread not yet Done; Mark as unread while
  *   the user can mark [openId] unread ([GroupMember.canMarkUnread]), which a pending mark already
  *   makes false; and Unsnooze while it is snoozed ([isRowSnoozed]), else Snooze while it can be
@@ -44,7 +50,7 @@ data class SnoozeUntil(val until: Instant?) : RowChange
  * An empty list means the row opens no sheet.
  */
 fun listRowActions(row: GroupRow, openId: String, now: Instant): List<RowAction> {
-    if (row.doneAt != null) return listOf(RowAction.Reopen)
+    if (row.doneAt != null) return listOf(RowAction.Reopen, RowAction.Archive(findArchiveBlockReason(row)))
     return listOfNotNull(
         RowAction.MarkDone.takeIf { row.doneIds.isNotEmpty() },
         RowAction.MarkUnread(openId).takeIf { row.members.any { it.sessionId == openId && it.canMarkUnread } },

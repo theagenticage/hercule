@@ -66,7 +66,9 @@ private val SnoozeChoiceNames = mapOf(
  * up in [groupRows], every row of the presentation as it is now, so it always acts on the row as
  * it is.
  *
- * A tap on an action calls [onAct] with the row and the action, then [onDismiss]. Snooze instead
+ * A tap on an action calls [onAct] with the row and the action, then [onDismiss]; a tap on
+ * Archive… calls [onArchive] with the row's key instead of [onAct]. While the row works, Archive…
+ * is drawn disabled, with why as its second line, and takes no tap. Snooze instead
  * shows the snooze choices in the same sheet, under a "‹ Snooze" Back row that returns to the
  * actions; they are [listSnoozeChoices] at [now] in [zone], so they are made again whenever [now]
  * moves, and a tap on one calls [onAct] with exactly the time it showed, then [onDismiss]. Once the
@@ -83,6 +85,7 @@ fun RowSheet(
     now: Instant,
     zone: ZoneId,
     onAct: (GroupRow, RowChange) -> Unit,
+    onArchive: (rowKey: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val row = groupRows[rowKey]
@@ -114,6 +117,14 @@ fun RowSheet(
                     RowAction.Snooze -> SheetItem(action.label, onClick = { choosing = true }) {
                         BureauIcon(BureauIcons.ChevronRight, bureauColors.faint)
                     }
+                    is RowAction.Archive -> SheetItem(
+                        action.label,
+                        onClick = {
+                            onArchive(row.key)
+                            onDismiss()
+                        },
+                        blockReason = action.blockReason,
+                    )
                     is RowChange -> SheetItem(action.label, onClick = { act(action) })
                 }
             }
@@ -158,19 +169,27 @@ private fun RowActionSheet(title: String, onDismiss: () -> Unit, items: @Composa
     }
 }
 
-/** Draws one 48 dp item of the sheet: its [label], then [trailing] at its end. A tap calls [onClick]. */
+/**
+ * Draws one 48 dp item of the sheet: its [label], then [trailing] at its end. A tap calls
+ * [onClick]. While [blockReason] is set, the item is drawn disabled, in the faint ink with the
+ * reason as its second line, and takes no tap.
+ */
 @Composable
-private fun SheetItem(label: String, onClick: () -> Unit, trailing: @Composable () -> Unit = {}) {
+private fun SheetItem(label: String, onClick: () -> Unit, blockReason: String? = null, trailing: @Composable () -> Unit = {}) {
+    val colors = bureauColors
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 8.dp),
+            .clickable(enabled = blockReason == null, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = if (blockReason == null) 0.dp else 6.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, Modifier.weight(1f), style = buildUiTextStyle(15.sp), color = bureauColors.ink)
+        Column(Modifier.weight(1f)) {
+            Text(label, style = buildUiTextStyle(15.sp), color = if (blockReason == null) colors.ink else colors.faint)
+            if (blockReason != null) Text(blockReason, style = buildUiTextStyle(13.sp), color = colors.faint)
+        }
         trailing()
     }
 }

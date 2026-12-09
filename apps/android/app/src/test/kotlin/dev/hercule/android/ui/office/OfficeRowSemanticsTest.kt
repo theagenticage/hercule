@@ -44,7 +44,7 @@ class OfficeRowSemanticsTest {
 
         compose.setContent {
             BureauTheme(dark = false) {
-                OfficeScreen(OfficeUiState(office, emptyList(), emptySet(), 0, emptyMap(), AT + 2.hours, ZoneId.of("UTC")), onOpen = {}, onDecide = { _, _ -> }, onRowAction = { _, _ -> }, onSelectTab = {})
+                OfficeScreen(OfficeUiState(office, emptyList(), emptySet(), 0, emptyMap(), AT + 2.hours, ZoneId.of("UTC")), onOpen = {}, onDecide = { _, _ -> }, onRowAction = { _, _ -> }, readArchiveKeptDays = { null }, onArchive = {}, onSelectTab = {})
             }
         }
 

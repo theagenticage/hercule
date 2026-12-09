@@ -62,6 +62,8 @@ class ArrangeSheetTest {
                     onToggleUnfolded = {},
                     onShowQuiet = {},
                     onRowAction = { _, _ -> },
+                    readArchiveKeptDays = { null },
+                    onArchive = {},
                     onSelectTab = {},
                 )
             }

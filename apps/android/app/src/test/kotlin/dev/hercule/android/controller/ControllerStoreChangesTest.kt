@@ -1,5 +1,7 @@
 package dev.hercule.android.controller
 
+import dev.hercule.android.threads.ArchivePlan
+import dev.hercule.android.threads.describeRows
 import dev.hercule.android.wire.Session
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -10,9 +12,11 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -52,9 +56,16 @@ class ControllerStoreChangesTest {
     // Replies to the next reads of session s2, in order, as [listReplies] are.
     private val s2Replies = LinkedBlockingQueue<() -> MockResponse>()
 
-    // Replies to the next change calls (mark done, reopen, unread, snooze, unsnooze), in order.
-    // With none left, a call works.
+    // Replies to the next change calls (mark done, reopen, unread, snooze, unsnooze, archive), in
+    // order. With none left, a call works.
     private val changeReplies = LinkedBlockingQueue<() -> MockResponse>()
+
+    // Replies to the next reads of workspace w1's Threads, in order, as [listReplies] are. With
+    // none left, w1 holds s1 as [s1Json] says and s-old, which the list does not hold.
+    private val workspaceReplies = LinkedBlockingQueue<() -> MockResponse>()
+
+    // The bodies of the archive calls, in order.
+    private val archiveBodies = LinkedBlockingQueue<String>()
 
     // What happened to s1's seen and unread marks at the controller, in order.
     private val markEvents = LinkedBlockingQueue<String>()
@@ -75,6 +86,8 @@ class ControllerStoreChangesTest {
     private fun respondHttp(request: RecordedRequest): MockResponse {
         val path = request.url.encodedPath
         return when {
+            path == "/api/v1/sessions" && request.url.queryParameter("workspaceId") == "w1" ->
+                workspaceReplies.poll()?.invoke() ?: respondList(s1Json, S_OLD_IN_W1_JSON)
             path == "/api/v1/sessions" -> listReplies.poll()?.invoke() ?: respondList(*listOfNotNull(s1Json, s2Json).toTypedArray())
             path == "/api/v1/sessions/s-old" -> sOldReplies.poll()?.invoke() ?: respond(S_OLD_JSON)
             path == "/api/v1/sessions/s2" -> s2Replies.poll()?.invoke() ?: respond(checkNotNull(s2Json))
@@ -84,6 +97,7 @@ class ControllerStoreChangesTest {
             }
             path.substringAfterLast('/') in CHANGE_PATHS -> {
                 if (path == "/api/v1/sessions/s1/unread") markEvents += "unread sent"
+                if (path == "/api/v1/sessions/archive") archiveBodies += checkNotNull(request.body).utf8()
                 changeReplies.poll()?.invoke() ?: respond(
                     when (path.substringAfterLast('/')) {
                         "unread" -> """{"seenThroughAt":"$AT"}"""
@@ -132,9 +146,16 @@ class ControllerStoreChangesTest {
 
     private fun ControllerStore.readS1(): Session? = sessions.value?.find { it.id == "s1" }
 
-    /** Waits until the controller has had [count] reads of the list. */
+    /** Waits until the controller has had [count] reads of the list, not counting the reads of a workspace's Threads. */
     private fun TestScope.awaitListReads(count: Int) =
-        awaitValue { controller.httpTargets.count { it.startsWith("/api/v1/sessions?") }.takeIf { it == count } }
+        awaitValue { controller.httpTargets.count { it.startsWith("/api/v1/sessions?") && "workspaceId=" !in it }.takeIf { it == count } }
+
+    /** Returns the plan that archives the row of s1, as the store lists it now. */
+    private fun ControllerStore.planArchiveS1(): ArchivePlan =
+        ArchivePlan(describeRows(listOf(checkNotNull(readS1()))), skippedWorking = 0, leftOver = 0)
+
+    /** Waits until [outcome] is answered, and returns it. */
+    private fun <T> TestScope.awaitOutcome(outcome: Deferred<T>): T = awaitValue { outcome.takeIf { it.isCompleted }?.getCompleted() }
 
     @Test
     fun `a change shows before the controller answers it`() = runTest {
@@ -362,15 +383,124 @@ class ControllerStoreChangesTest {
         assertNull(s1.snoozedUntil)
     }
 
+    @Test
+    fun `an archive sends the row's Threads and its workspace's unlisted ones, which leave the list only once it is answered`() = runTest {
+        s1Json = DONE_S1_IN_W1_JSON
+        val call = CountDownLatch(1)
+        changeReplies += held(call) { respond("[]") }
+        val (store, _) = startStore()
+        listReplies += { respondList() }
+
+        val outcome = store.archive(store.planArchiveS1())
+        awaitValue { controller.httpTargets.find { it == "/api/v1/sessions/archive" } }
+        testScheduler.runCurrent()
+        assertNotNull(store.readS1())
+        call.countDown()
+
+        assertEquals(ArchiveOutcome.Archived("Archived"), awaitOutcome(outcome))
+        awaitValue { store.sessions.value?.takeIf { sessions -> sessions.none { it.id == "s1" } } }
+        assertEquals("""{"sessionIds":["s1","s-old"]}""", archiveBodies.single())
+    }
+
+    @Test
+    fun `a read that started before an archive's answer and lands after it does not bring the Threads back`() = runTest {
+        s1Json = DONE_S1_IN_W1_JSON
+        val call = CountDownLatch(1)
+        val earlyRead = CountDownLatch(1)
+        val reread = CountDownLatch(1)
+        changeReplies += held(call) { respond("[]") }
+        val (store, push) = startStore()
+        listReplies += held(earlyRead) { respondList(DONE_S1_IN_W1_JSON) }
+        listReplies += held(reread) { respondList() }
+
+        val outcome = store.archive(store.planArchiveS1())
+        push()
+        awaitListReads(2)
+        call.countDown()
+        awaitOutcome(outcome)
+        earlyRead.countDown()
+        // The store reads the list one read at a time, so the reread starts once the early read is stored.
+        awaitListReads(3)
+        testScheduler.runCurrent()
+
+        assertNull(store.readS1())
+    }
+
+    @Test
+    fun `an observed session an archive took shows archived until its own read after the answer`() = runTest {
+        s1Json = DONE_S1_IN_W1_JSON
+        sOldReplies += { respond(S_OLD_IN_W1_JSON) }
+        sOldReplies += held(CountDownLatch(1)) { respond(S_OLD_IN_W1_JSON) }
+        val (store, _) = startStore(observedId = "s-old")
+        val observed = store.observeSession("s-old")
+
+        awaitOutcome(store.archive(store.planArchiveS1()))
+
+        assertEquals("user", awaitValue { observed.value?.archived }.by)
+    }
+
+    @Test
+    fun `an archive whose first row no longer fits one call once its workspace is read sends nothing`() = runTest {
+        s1Json = DONE_S1_IN_W1_JSON
+        workspaceReplies += { respondList(*List(500) { buildSessionJson("w1-$it").placeInW1() }.toTypedArray()) }
+        val (store, _) = startStore()
+
+        val outcome = store.archive(store.planArchiveS1())
+
+        assertEquals(ChangeOutcome.Failed("The first row holds more threads than one archive can take."), awaitOutcome(outcome))
+        assertTrue(controller.httpTargets.none { it.endsWith("/archive") })
+    }
+
+    @Test
+    fun `a refused archive leaves the Threads listed and says why`() = runTest {
+        s1Json = DONE_S1_IN_W1_JSON
+        changeReplies += { respondRefusal("A session of this row is working.") }
+        val (store, _) = startStore()
+
+        val outcome = store.archive(store.planArchiveS1())
+
+        assertEquals(ChangeOutcome.Failed("A session of this row is working."), awaitOutcome(outcome))
+        assertNotNull(store.readS1())
+    }
+
+    @Test
+    fun `a change asked for while an archive is on its way waits for its answer`() = runTest {
+        s1Json = DONE_S1_IN_W1_JSON
+        val call = CountDownLatch(1)
+        changeReplies += held(call) { respond("[]") }
+        val reopenCallsStarted = AtomicInteger()
+        val countingClient = OkHttpClient.Builder()
+            .eventListener(object : EventListener() {
+                override fun callStart(call: Call) {
+                    if (call.request().url.encodedPath.endsWith("/reopen")) reopenCallsStarted.incrementAndGet()
+                }
+            })
+            .build()
+        val (store, _) = startStore(controller.buildApi(countingClient))
+
+        store.archive(store.planArchiveS1())
+        awaitValue { controller.httpTargets.find { it == "/api/v1/sessions/archive" } }
+        store.reopen(listOf("s1"))
+        testScheduler.runCurrent()
+        assertEquals(0, reopenCallsStarted.get())
+        call.countDown()
+
+        assertEquals(1, awaitValue { reopenCallsStarted.get().takeIf { it > 0 } })
+    }
+
     private companion object {
         const val AT = "2026-10-13T09:00:00Z"
         val CONTROLLER_DONE_AT: Instant = Instant.parse("2026-10-13T10:00:00Z")
-        val CHANGE_PATHS = setOf("mark-done", "reopen", "unread", "snooze", "unsnooze")
+        val CHANGE_PATHS = setOf("mark-done", "reopen", "unread", "snooze", "unsnooze", "archive")
         const val NOTHING_CHANGED = """{"_tag":"invalidate","ids":[],"kind":"updated","conversationIds":{}}"""
         val DONE_S1_JSON = buildSessionJson("s1").markDone()
         val SEEN_S1_JSON = buildSessionJson("s1").replace("\"lastActivityAt\"", "\"lastTurnEndedAt\":\"$AT\",\"seenThroughAt\":\"$AT\",\"lastActivityAt\"")
         val S_OLD_JSON = buildSessionJson("s-old")
         val DONE_S_OLD_JSON = S_OLD_JSON.markDone()
+        val DONE_S1_IN_W1_JSON = buildSessionJson("s1").placeInW1().markDone()
+        val S_OLD_IN_W1_JSON = S_OLD_JSON.placeInW1().markDone()
+
+        fun String.placeInW1() = replace("\"workspaceId\":null", "\"workspaceId\":\"w1\"")
 
         fun String.markSnoozed() = replace("Thread ", "Snoozed ")
             .replace("\"lastActivityAt\"", "\"snoozedAt\":\"$AT\",\"snoozedUntil\":\"2026-10-13T18:00:00Z\",\"snoozeId\":\"z1\",\"lastActivityAt\"")

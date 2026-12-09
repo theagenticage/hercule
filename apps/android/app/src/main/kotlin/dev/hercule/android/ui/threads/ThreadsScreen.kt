@@ -35,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -72,6 +73,7 @@ import dev.hercule.android.office.formatAge
 import dev.hercule.android.theme.BoldWeight
 import dev.hercule.android.theme.MediumWeight
 import dev.hercule.android.theme.RegularWeight
+import dev.hercule.android.threads.ArchivePlan
 import dev.hercule.android.threads.AttentionTier
 import dev.hercule.android.threads.DEFAULT_SIDEBAR_PREFERENCES
 import dev.hercule.android.threads.DONE_SHELF_STEP
@@ -93,6 +95,7 @@ import dev.hercule.android.threads.describeThreadRowState
 import dev.hercule.android.threads.formatSessionCount
 import dev.hercule.android.threads.listRowActions
 import dev.hercule.android.threads.pickOpenId
+import dev.hercule.android.threads.planArchiveAll
 import dev.hercule.android.ui.BureauIcon
 import dev.hercule.android.ui.BureauIcons
 import dev.hercule.android.ui.ColleagueFace
@@ -114,6 +117,7 @@ import dev.hercule.android.wire.SidebarGrouping
 import dev.hercule.android.wire.SidebarShow
 import java.time.ZoneId
 import kotlin.time.Instant
+import kotlinx.coroutines.launch
 
 /**
  * What the Threads screen draws:
@@ -164,6 +168,11 @@ data class ThreadsUiState(
  *   everything" saves Show as all.
  * - A long press on a row that offers actions opens its [RowSheet]; [onRowAction] takes the action
  *   picked there on the row as it is then. An unfolded line and a section's head offer nothing.
+ * - Archive… in a row's sheet, and "Archive all" at the end of the open Done shelf's head, read
+ *   how long an archived workspace is kept ([readArchiveKeptDays], null when the read failed, which
+ *   opens nothing), then open the [ArchiveDialog], whose Archive calls [onArchive]. While it
+ *   shows, it asks about the rows as they are now: the row by its key, or "Archive all"'s plan
+ *   ([planArchiveAll]) made again from every row on the shelf, drawn or not.
  * - [onSelectTab] switches tabs.
  */
 @Composable
@@ -182,6 +191,8 @@ fun ThreadsScreen(
     onToggleUnfolded: (rowKey: String) -> Unit,
     onShowQuiet: (rowKey: String) -> Unit,
     onRowAction: (GroupRow, RowChange) -> Unit,
+    readArchiveKeptDays: suspend () -> Int?,
+    onArchive: (ArchivePlan) -> Unit,
     onSelectTab: (Tab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -192,6 +203,14 @@ fun ThreadsScreen(
     val preferences = state.preferences
     var arranging by rememberSaveable { mutableStateOf(false) }
     var sheetRowKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var archiving by rememberSaveable { mutableStateOf<ArchiveConfirmation?>(null) }
+    val scope = rememberCoroutineScope()
+    val askToArchive = { rowKey: String? ->
+        scope.launch { readArchiveKeptDays()?.let { archiving = ArchiveConfirmation(rowKey, it) } }
+        Unit
+    }
+    // Planned only while the head shows "Archive all" or its confirmation shows: it sorts the whole shelf.
+    val archiveAll = if (view.doneShelf.open || archiving?.let { it.rowKey == null } == true) planArchiveAll(state.groupRows.values.toList()) else null
     val actions = RowTaps(onOpenFromRow, onToggleUnfolded, onShowQuiet, onLongPress = { sheetRowKey = it })
     val showEverything = { onSetShow(SidebarShow.All) }
     Column(modifier.fillMaxSize().background(colors.bg)) {
@@ -250,7 +269,7 @@ fun ThreadsScreen(
                             addRows("threads", body.threads, state, actions) { SecondLine(buildRowSecondLine(it.row, projectName(it.row.projectId)), state) }
                         }
                         body.working?.let { working ->
-                            item(key = "working", contentType = "head") { ShelfHead("Working", working.count, working.open) { onSetWorkingOpen(!working.open) } }
+                            item(key = "working", contentType = "head") { ShelfHead("Working", working.count, working.open, onToggle = { onSetWorkingOpen(!working.open) }) }
                             addRows("working", working.rows, state, actions) { SecondLine(buildRowSecondLine(it.row, projectName(it.row.projectId)), state) }
                         }
                     }
@@ -264,14 +283,18 @@ fun ThreadsScreen(
                     }
                 }
                 view.snoozed?.let { snoozed ->
-                    item(key = "snoozed", contentType = "head") { ShelfHead("Snoozed", snoozed.count, snoozed.open) { onSetSnoozedOpen(!snoozed.open) } }
+                    item(key = "snoozed", contentType = "head") { ShelfHead("Snoozed", snoozed.count, snoozed.open, onToggle = { onSetSnoozedOpen(!snoozed.open) }) }
                     addRows("snoozed", snoozed.rows, state, actions) {
                         SecondLine(buildRowSecondLine(it.row, projectName(it.row.projectId), it.row.snooze), state)
                     }
                 }
                 val done = view.doneShelf
                 if (done.count > 0) {
-                    item(key = "done", contentType = "head") { ShelfHead("Done", done.count, done.open, onToggleDone) }
+                    item(key = "done", contentType = "head") {
+                        ShelfHead("Done", done.count, done.open, onToggleDone) {
+                            if (archiveAll != null) ArchiveAllButton(archiveAll) { askToArchive(null) }
+                        }
+                    }
                     // The book dims the whole row, the line above it included, and so its lines.
                     addRows("done", done.rows, state, actions, Modifier.alpha(0.6f)) { DoneSecondLine(it, state) }
                     if (done.hiddenCount > 0) {
@@ -286,7 +309,20 @@ fun ThreadsScreen(
     }
     if (arranging) ArrangeSheet(preferences, onSetGrouping, onSetShow, onDismiss = { arranging = false })
     sheetRowKey?.let {
-        RowSheet(it, state.groupRows, { row -> pickOpenId(row, state.lastOpen) }, state.now, state.zone, onRowAction, onDismiss = { sheetRowKey = null })
+        RowSheet(
+            it,
+            state.groupRows,
+            { row -> pickOpenId(row, state.lastOpen) },
+            state.now,
+            state.zone,
+            onRowAction,
+            onArchive = askToArchive,
+            onDismiss = { sheetRowKey = null },
+        )
+    }
+    archiving?.let { confirmation ->
+        val plan = if (confirmation.rowKey == null) archiveAll else state.groupRows[confirmation.rowKey]?.let(::planArchiveRow)
+        ArchiveDialog(plan, confirmation.keptDays, onArchive, onDismiss = { archiving = null })
     }
 }
 
@@ -664,11 +700,12 @@ private fun ProjectHead(project: Project?, waitingCount: Int, projects: List<Pro
 }
 
 /**
- * Draws a shelf's head, the book's `.done-h`: the [title], the [count], and a chevron that turns
- * up while the shelf is [open]. A tap calls [onToggle].
+ * Draws a shelf's head, the book's `.done-h`: the [title], the [count], [end], and a chevron that
+ * turns up while the shelf is [open]. [end] sits before the chevron, so every shelf's chevron
+ * stays at the end, in line with the rows' chevrons. A tap calls [onToggle].
  */
 @Composable
-private fun ShelfHead(title: String, count: Int, open: Boolean, onToggle: () -> Unit) {
+private fun ShelfHead(title: String, count: Int, open: Boolean, onToggle: () -> Unit, end: @Composable () -> Unit = {}) {
     val colors = bureauColors
     // The book's head is 44 dp tall; 48 dp keeps the touch area Android asks for.
     LaneHead(
@@ -679,7 +716,34 @@ private fun ShelfHead(title: String, count: Int, open: Boolean, onToggle: () -> 
         LaneTitle(title)
         CountPill(count, waiting = false, Modifier.offset(x = (-2).dp))
         Spacer(Modifier.weight(1f))
+        end()
         BureauIcon(BureauIcons.ChevronDown, colors.muted, Modifier.rotate(if (open) 180f else 0f))
+    }
+}
+
+/**
+ * Draws "Archive all", the desktop's `.side-h-act`: a text button with a 48 dp touch target that
+ * calls [onClick]. While [plan] takes no row it is disabled, in the faint ink, and TalkBack reads
+ * why: every row on the shelf works, or the oldest that does not holds more Threads than one
+ * archive takes.
+ */
+@Composable
+private fun ArchiveAllButton(plan: ArchivePlan, onClick: () -> Unit) {
+    val colors = bureauColors
+    val blockReason = when {
+        plan.rows.isNotEmpty() -> null
+        plan.leftOver > 0 -> "No row can be archived here: the oldest one holds more than 500 threads."
+        else -> "No row can be archived now: each one is working."
+    }
+    Box(
+        Modifier
+            .heightIn(min = 48.dp)
+            .clickable(enabled = blockReason == null, role = Role.Button, onClick = onClick)
+            .semantics { if (blockReason != null) stateDescription = blockReason }
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text("Archive all", style = buildUiTextStyle(13.sp, MediumWeight), color = if (blockReason == null) colors.muted else colors.faint)
     }
 }
 

@@ -71,14 +71,24 @@ class RowActionTest {
     }
 
     @Test
-    fun `a row on the Done shelf offers Reopen alone, even when its ended Agent session could be marked unread`() {
+    fun `a row on the Done shelf offers Reopen and Archive…, even when its ended Agent session could be marked unread`() {
         val row = rowOf(
             buildSession("s-lead").copy(workspaceId = "w-1", done = done),
             buildSession("s-review", agentId = "a-1", kind = SessionKind.Agent, status = SessionStatus.Exited)
                 .copy(workspaceId = "w-1", lastTurnEndedAt = AT + 1.hours, seenThroughAt = AT + 1.hours),
         )
 
-        assertEquals(listOf(RowAction.Reopen), listRowActions(row, "s-review", now))
+        assertEquals(listOf(RowAction.Reopen, RowAction.Archive(blockReason = null)), listRowActions(row, "s-review", now))
+    }
+
+    @Test
+    fun `a row on the Done shelf that works offers Archive… with why it cannot be archived`() {
+        val row = rowOf(buildSession("s-1", title = "Ship v2.4", status = SessionStatus.Busy).copy(workspaceId = "w-1", done = done))
+
+        assertEquals(
+            listOf(RowAction.Reopen, RowAction.Archive("Ship v2.4 is working. Stop it first.")),
+            listRowActions(row, "s-1", now),
+        )
     }
 
     @Test

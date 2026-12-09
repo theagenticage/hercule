@@ -39,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -75,6 +76,7 @@ import dev.hercule.android.theme.BoldWeight
 import dev.hercule.android.theme.BureauScales
 import dev.hercule.android.theme.MediumWeight
 import dev.hercule.android.theme.RegularWeight
+import dev.hercule.android.threads.ArchivePlan
 import dev.hercule.android.threads.GroupAsk
 import dev.hercule.android.threads.GroupRow
 import dev.hercule.android.threads.RowChange
@@ -102,7 +104,10 @@ import dev.hercule.android.ui.drawTopHairline
 import dev.hercule.android.ui.glassShadow
 import dev.hercule.android.ui.pickProjectTint
 import dev.hercule.android.ui.thread.buildDockTitle
+import dev.hercule.android.ui.threads.ArchiveConfirmation
+import dev.hercule.android.ui.threads.ArchiveDialog
 import dev.hercule.android.ui.threads.RowSheet
+import dev.hercule.android.ui.threads.planArchiveRow
 import dev.hercule.android.ui.threads.SessionDots
 import dev.hercule.android.ui.threads.appendAsk
 import dev.hercule.android.wire.ApprovalDecision
@@ -110,6 +115,7 @@ import dev.hercule.android.wire.ApprovalRequest
 import dev.hercule.android.wire.Project
 import java.time.ZoneId
 import kotlin.time.Instant
+import kotlinx.coroutines.launch
 
 /**
  * What the Office screen draws: the [office] from `buildOffice`, the [projects] that tint each
@@ -140,6 +146,9 @@ data class OfficeUiState(
  * A long press on a lane's row, the ask card included, opens its [RowSheet] when the row is a
  * group row that offers actions; [onRowAction] takes the action picked there on the row as it is
  * then. An assistant, a waiting Agent session no group row holds and the plan offer nothing.
+ * Archive… there reads how long an archived workspace is kept ([readArchiveKeptDays], null when
+ * the read failed, which opens nothing), then opens the [ArchiveDialog] of the row as it is now,
+ * whose Archive calls [onArchive].
  */
 @Composable
 fun OfficeScreen(
@@ -147,12 +156,16 @@ fun OfficeScreen(
     onOpen: (OfficeRow) -> Unit,
     onDecide: (OfficeRow, ApprovalDecision) -> Unit,
     onRowAction: (GroupRow, RowChange) -> Unit,
+    readArchiveKeptDays: suspend () -> Int?,
+    onArchive: (ArchivePlan) -> Unit,
     onSelectTab: (Tab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = bureauColors
     val office = state.office
     var sheetRowKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var archiving by rememberSaveable { mutableStateOf<ArchiveConfirmation?>(null) }
+    val scope = rememberCoroutineScope()
     // Null for a row that offers nothing, so its long press does nothing.
     val longPress = { row: OfficeRow ->
         state.groupRows[row.key]?.takeIf { listRowActions(it, it.statusSessionId, state.now).isNotEmpty() }?.let { { sheetRowKey = row.key } }
@@ -204,7 +217,23 @@ fun OfficeScreen(
         }
         TabBar(Tab.Office, state.waitingCount, onSelectTab)
     }
-    sheetRowKey?.let { RowSheet(it, state.groupRows, GroupRow::statusSessionId, state.now, state.zone, onRowAction, onDismiss = { sheetRowKey = null }) }
+    sheetRowKey?.let {
+        RowSheet(
+            it,
+            state.groupRows,
+            GroupRow::statusSessionId,
+            state.now,
+            state.zone,
+            onRowAction,
+            onArchive = { rowKey -> scope.launch { readArchiveKeptDays()?.let { days -> archiving = ArchiveConfirmation(rowKey, days) } } },
+            onDismiss = { sheetRowKey = null },
+        )
+    }
+    archiving?.let { confirmation ->
+        // The Office has no "Archive all", so a confirmation here is always of one row.
+        val row = state.groupRows[checkNotNull(confirmation.rowKey)]
+        ArchiveDialog(row?.let(::planArchiveRow), confirmation.keptDays, onArchive, onDismiss = { archiving = null })
+    }
 }
 
 /** Draws the receipt, the book's `.receipt`: one count per lane, the waiting count bold in the waiting colour. */

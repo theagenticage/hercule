@@ -314,9 +314,9 @@ class ControllerApi(
             ConversationMessage.serializer(),
         )
 
-    /** Reads the user's settings (`settings.read`): the ones the phone uses, each null while unset. */
-    suspend fun readUserSettings(): UserSettings =
-        send("GET", buildUrl("settings"), null, SettingsState.serializer()).user
+    /** Reads the settings (`settings.read`): the ones the phone uses, of both scopes, each null while unset. */
+    suspend fun readSettings(): SettingsState =
+        send("GET", buildUrl("settings"), null, SettingsState.serializer())
 
     /** Writes the user settings in [user] that are not null (`settings.update`), leaving the rest as they are. */
     suspend fun updateUserSettings(user: UserSettings) {

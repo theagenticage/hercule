@@ -1,16 +1,24 @@
 package dev.hercule.android.app
 
+import dev.hercule.android.controller.ArchiveOutcome
 import dev.hercule.android.controller.ChangeOutcome
+import dev.hercule.android.controller.ControllerApiException
 import dev.hercule.android.office.AT
 import dev.hercule.android.office.buildSession
+import dev.hercule.android.threads.ArchivePlan
 import dev.hercule.android.threads.GroupRow
 import dev.hercule.android.threads.RowAction
 import dev.hercule.android.threads.SnoozeUntil
 import dev.hercule.android.threads.describeRows
+import dev.hercule.android.wire.ApiError
+import dev.hercule.android.wire.ApiErrorCode
+import dev.hercule.android.wire.ControllerSettings
 import dev.hercule.android.wire.Session
+import dev.hercule.android.wire.SettingsState
 import dev.hercule.android.wire.SessionKind
 import dev.hercule.android.wire.SessionStatus
 import dev.hercule.android.wire.ThreadDone
+import dev.hercule.android.wire.UserSettings
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.time.Duration
@@ -39,6 +47,12 @@ class RowActionsTest {
     private fun record(name: String, sessionIds: List<String>, until: Instant? = null) =
         CompletableDeferred<ChangeOutcome>().also { calls += Call(name, sessionIds, until, it) }
 
+    /** The archives asked for: each plan, with the outcome a test completes. */
+    private val archives = mutableListOf<Pair<ArchivePlan, CompletableDeferred<ArchiveOutcome>>>()
+
+    /** What the settings read returns, or throws. */
+    private var readSettings: () -> SettingsState = { SettingsState(ControllerSettings(), UserSettings()) }
+
     /** Returns actions whose calls are recorded in [calls] and never answer until a test says, with messages shown for [recommendTimeout]. */
     private fun TestScope.buildMoves(recommendTimeout: (Duration, Boolean) -> Duration = { base, _ -> base }) = RowActions(
         backgroundScope,
@@ -47,6 +61,8 @@ class RowActionsTest {
         markUnread = { record("markUnread", listOf(it)) },
         snooze = { ids, until -> record("snooze", ids, until) },
         unsnooze = { record("unsnooze", it) },
+        archiveRows = { plan -> CompletableDeferred<ArchiveOutcome>().also { archives += plan to it } },
+        readSettings = { readSettings() },
         recommendTimeout = recommendTimeout,
     )
 
@@ -343,5 +359,52 @@ class RowActionsTest {
 
         assertEquals("Marked done", whileUndoShows)
         assertEquals("Couldn't snooze: The controller is down.", moves.readText())
+    }
+
+    @Test
+    fun `an archive shows nothing until it is answered, then its notice with no Undo`() = runTest {
+        val moves = buildMoves()
+        val plan = ArchivePlan(listOf(doneRow), skippedWorking = 2, leftOver = 0)
+
+        moves.archive(plan)
+        runCurrent()
+        val beforeAnswer = moves.message.value
+        archives.single().second.complete(ArchiveOutcome.Archived("Archived. 2 working rows skipped."))
+        runCurrent()
+
+        assertEquals(plan, archives.single().first)
+        assertNull(beforeAnswer)
+        assertEquals("Archived. 2 working rows skipped.", moves.readText())
+        assertNull(moves.message.value?.undo)
+    }
+
+    @Test
+    fun `a failed archive says why`() = runTest {
+        val moves = buildMoves()
+        moves.archive(ArchivePlan(listOf(doneRow), skippedWorking = 0, leftOver = 0))
+
+        archives.single().second.complete(ChangeOutcome.Failed("The first row holds more threads than one archive can take."))
+        runCurrent()
+
+        assertEquals("Couldn't archive: The first row holds more threads than one archive can take.", moves.readText())
+    }
+
+    @Test
+    fun `the Archive confirmation's days are the controller's, and 7 while it has none`() = runTest {
+        val moves = buildMoves()
+        val unset = moves.readArchiveKeptDays()
+        readSettings = { SettingsState(ControllerSettings(workspaceArchivedTtlDays = 1), UserSettings()) }
+
+        assertEquals(7 to 1, unset to moves.readArchiveKeptDays())
+        assertNull(moves.message.value)
+    }
+
+    @Test
+    fun `a failed settings read gives no days and says why`() = runTest {
+        val moves = buildMoves()
+        readSettings = { throw ControllerApiException(ApiError(ApiErrorCode.Internal, "The controller failed."), 500) }
+
+        assertNull(moves.readArchiveKeptDays())
+        assertEquals("Couldn't archive: The controller failed.", moves.readText())
     }
 }

@@ -124,6 +124,8 @@ private fun ThreadsWithSnackbar(snackbar: ShownSnackbar) {
             onToggleUnfolded = {},
             onShowQuiet = {},
             onRowAction = { _, _ -> },
+            readArchiveKeptDays = { null },
+            onArchive = {},
             onSelectTab = {},
         )
     }

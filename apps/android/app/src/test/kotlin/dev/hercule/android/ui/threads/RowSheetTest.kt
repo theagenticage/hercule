@@ -73,6 +73,8 @@ class RowSheetTest {
                     onToggleUnfolded = {},
                     onShowQuiet = {},
                     onRowAction = { row, action -> taken += row.title to action },
+                    readArchiveKeptDays = { null },
+                    onArchive = {},
                     onSelectTab = {},
                 )
             }
@@ -87,6 +89,8 @@ class RowSheetTest {
                     onOpen = {},
                     onDecide = { _, decision -> decided += decision },
                     onRowAction = { row, action -> taken += row.title to action },
+                    readArchiveKeptDays = { null },
+                    onArchive = {},
                     onSelectTab = {},
                 )
             }
