@@ -15,18 +15,21 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 
 /**
- * The store's lists once every one of them has been read: the [threads] (the Threads among the
- * store's [ControllerStore.sessions]), the [assistants] and
+ * The store's lists once every one of them has been read: the [sessions] it lists (Threads and
+ * Agent sessions, [ControllerStore.sessions]) and the [threads] among them, the [assistants] and
  * each one's current session in [currentSessions] (an assistant with no session is left out),
  * the [runners] and the [projects]. The Office and the Thread screen both build from them.
  */
 data class StoreLists(
-    val threads: List<Session>,
+    val sessions: List<Session>,
     val assistants: List<Assistant>,
     val currentSessions: Map<String, Session>,
     val runners: List<Runner>,
     val projects: List<Project>,
 ) {
+    /** The Threads among [sessions] ([selectThreads]). */
+    val threads: List<Session> = selectThreads(sessions)
+
     /**
      * Counts the threads waiting on the user, as the Threads list's Waiting on you does: the
      * badge on the Threads tab and on a thread's back button. An assistant's question is left
@@ -48,7 +51,7 @@ fun ControllerStore.observeLists(): Flow<StoreLists?> =
             null
         } else {
             val currentSessions = buildMap { current.forEach { (assistantId, session) -> if (session != null) put(assistantId, session) } }
-            StoreLists(selectThreads(sessions), assistants, currentSessions, runners, projects)
+            StoreLists(sessions, assistants, currentSessions, runners, projects)
         }
     }
 

@@ -155,7 +155,8 @@ private val ASSISTANT_SESSIONS: Map<String, Session> = mapOf(
 
 /** The book's records as the store holds them once every list has been read. */
 private val BOOK_LISTS = StoreLists(
-    threads = selectThreads(SESSIONS),
+    // The store lists no run's session.
+    sessions = selectThreads(SESSIONS),
     assistants = listOf(ADA, MILO, JUNO),
     currentSessions = ASSISTANT_SESSIONS,
     runners = listOf(BUILD_BOX_1, STUDIO_MAC, BUILD_BOX_2),

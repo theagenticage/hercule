@@ -137,16 +137,17 @@ internal fun readThreadDocuments(documents: MessageDocuments, sessionId: String,
  * sender session id. A sender's session comes from [lists] when they hold it, so a title that
  * changes shows at once, and otherwise from [senderSessions], which holds the sessions read
  * once for this. A sender found in neither is [MessageSender.Unread], and its caller reads it.
+ * A sender the store lists, a Thread or an Agent session, links to its Thread screen.
  */
 internal fun decideMessageSenders(blocks: List<ThreadBlock>, lists: StoreLists, senderSessions: Map<String, Session?>): Map<String, MessageSender> {
     val senders = HashMap<String, MessageSender>()
     for (block in blocks) {
         val senderSessionId = (block as? UserBlock)?.senderSessionId ?: continue
         if (senderSessionId in senders) continue
-        val thread = lists.threads.find { it.id == senderSessionId }
-        val session = thread ?: lists.currentSessions.values.find { it.id == senderSessionId }
+        val listed = lists.sessions.find { it.id == senderSessionId }
+        val session = listed ?: lists.currentSessions.values.find { it.id == senderSessionId }
         senders[senderSessionId] = when {
-            session != null -> MessageSender.Agent(describeSender(senderSessionId, session, lists.assistants, opensAsThread = thread != null))
+            session != null -> MessageSender.Agent(describeSender(senderSessionId, session, lists.assistants, opensAsThread = listed != null))
             senderSessionId in senderSessions ->
                 MessageSender.Agent(describeSender(senderSessionId, senderSessions[senderSessionId], lists.assistants, opensAsThread = false))
             else -> MessageSender.Unread

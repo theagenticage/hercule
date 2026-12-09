@@ -18,7 +18,10 @@ import org.junit.Test
 class MessageSendersTest {
     private val ada = buildAssistant("a-ada", "Ada")
     private val lists = StoreLists(
-        threads = listOf(buildSession("s-fix", title = "Fix EU checkout")),
+        sessions = listOf(
+            buildSession("s-fix", title = "Fix EU checkout"),
+            buildSession("s-triage", title = "Triage the flaky test", agentId = "ag-triage", kind = SessionKind.Agent),
+        ),
         assistants = listOf(ada),
         currentSessions = mapOf(ada.id to buildSession("s-ada", agentId = ada.id, conversationId = ada.mainConversationId, kind = SessionKind.Assistant)),
         runners = emptyList(),
@@ -53,6 +56,15 @@ class MessageSendersTest {
         val earlier = buildSession("s-fix", title = "")
         assertEquals(mapOf("s-fix" to "Fix EU checkout"), decideNames(listOf("s-fix"), mapOf("s-fix" to earlier)))
         assertEquals(mapOf("s-fix" to "Fix EU checkout"), decideNames(listOf("s-fix"), mapOf("s-fix" to null)))
+    }
+
+    @Test
+    fun `names and links a listed Agent session from the lists, over an older read of it`() {
+        val earlier = buildSession("s-triage", title = "Triage", agentId = "ag-triage", kind = SessionKind.Agent)
+        val sender = decideMessageSenders(listOf(buildMessage("m1", "s-triage")), lists, mapOf("s-triage" to earlier)).getValue("s-triage")
+        val reading = (sender as MessageSender.Agent).reading
+        assertEquals("Triage the flaky test", reading.name)
+        assertEquals(SenderLink.Thread("s-triage"), reading.link)
     }
 
     @Test

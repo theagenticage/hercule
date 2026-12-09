@@ -36,7 +36,7 @@ class StoreListsTest {
     @Test
     fun `counts the waiting Threads only`() {
         val lists = StoreLists(
-            selectThreads(sessions),
+            sessions,
             assistants = emptyList(),
             currentSessions = emptyMap(),
             runners = listOf(buildRunner(MOSS_ID, "moss")),
