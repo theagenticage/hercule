@@ -7,11 +7,9 @@ import dev.hercule.android.office.buildOffice
 import dev.hercule.android.office.listWaiting
 import dev.hercule.android.ui.assistant.AssistantUiState
 import dev.hercule.android.ui.assistant.ReminderCard
-import dev.hercule.android.ui.countWaitingThreads
 import dev.hercule.android.ui.you.YouUiState
 import dev.hercule.android.ui.you.Licence
 import dev.hercule.android.ui.StoreLists
-import dev.hercule.android.ui.selectThreads
 import dev.hercule.android.ui.office.OfficeUiState
 import dev.hercule.android.ui.thread.ThreadUiState
 import dev.hercule.android.ui.thread.buildThreadBlocks
@@ -132,11 +130,16 @@ private val PUBLISH_QUESTION = QuestionRequest(
     ),
 )
 
-/** The threads of office.html, and the paused run, which holds a slot on build-box-1. */
+/** The threads of office.html. */
 private val SESSIONS: List<Session> = listOf(
-    buildSession(FIX_ID, "Fix 3‑D Secure checkout for EU cards", WEBSHOP, STUDIO_MAC, SessionStatus.Busy, 10, PUSH_REQUEST),
+    // Beyond the book, Fix's reviewer asks to push, so the ask card is a row of two sessions.
+    buildSession(FIX_ID, "Fix 3‑D Secure checkout for EU cards", WEBSHOP, STUDIO_MAC, SessionStatus.Busy, 1).startedAt(30).copy(workspaceId = "ws-fix"),
+    buildSession("Review the 3‑D Secure fix", "Review the 3‑D Secure fix", WEBSHOP, STUDIO_MAC, SessionStatus.Idle, 10, PUSH_REQUEST)
+        .copy(workspaceId = "ws-fix", role = "review"),
     buildSession("${SEED_PREFIX}203", "Read the Stripe v14 changelog", WEBSHOP, STUDIO_MAC, SessionStatus.Idle, 20),
-    buildSession("${SEED_PREFIX}019", "Migrate ops dashboards", OPS, STUDIO_MAC, SessionStatus.Busy, 6, GRAFANA_QUESTION),
+    // Beyond the book, a second Thread works in Migrate's workspace, so its row draws two dots.
+    buildSession("${SEED_PREFIX}019", "Migrate ops dashboards", OPS, STUDIO_MAC, SessionStatus.Busy, 6, GRAFANA_QUESTION).copy(workspaceId = "ws-migrate"),
+    buildSession("Move the Grafana alerts", "Move the Grafana alerts", OPS, BUILD_BOX_1, SessionStatus.Busy, 2).copy(workspaceId = "ws-migrate"),
     buildSession("${SEED_PREFIX}03b", "Investigate backup timeouts", OPS, BUILD_BOX_1, SessionStatus.Busy, 6),
     buildSession("${SEED_PREFIX}00c", "Refactor cart totals", WEBSHOP, BUILD_BOX_1, SessionStatus.Busy, 22),
     buildSession("${SEED_PREFIX}0f7", "Webhook retry backoff", PAYMENTS, BUILD_BOX_1, SessionStatus.Busy, 3),
@@ -147,7 +150,6 @@ private val SESSIONS: List<Session> = listOf(
     buildSession("${SEED_PREFIX}043", "Ship release v2.15", PAYMENTS, BUILD_BOX_2, SessionStatus.Busy, 2, PUBLISH_QUESTION),
     buildSession("${SEED_PREFIX}0d5", "Add iDEAL research", PAYMENTS, BUILD_BOX_2, SessionStatus.Idle, 60),
     buildSession("${SEED_PREFIX}002", "Draft reply to Jonas at Kiteworks", null, BUILD_BOX_2, SessionStatus.Busy, 11),
-    buildSession("${SEED_PREFIX}00b", "Label new issues", WEBSHOP, BUILD_BOX_1, SessionStatus.Busy, 87).copy(kind = SessionKind.Run, runId = "run-label"),
 )
 
 private val ADA = buildAssistant(ADA_ID, "Ada", ADA_CONVERSATION_ID)
@@ -164,19 +166,20 @@ private val ASSISTANT_SESSIONS: Map<String, Session> = mapOf(
 
 /** The book's records as the store holds them once every list has been read. */
 private val BOOK_LISTS = StoreLists(
-    // The store lists no run's session.
-    sessions = selectThreads(SESSIONS),
+    sessions = SESSIONS,
     assistants = listOf(ADA, MILO, JUNO),
     currentSessions = ASSISTANT_SESSIONS,
     runners = listOf(BUILD_BOX_1, STUDIO_MAC, BUILD_BOX_2),
     projects = PROJECTS,
 )
 
+/** The presentation of the book's sessions, which the Office and the badge read. */
+private val BOOK_PRESENTATION = prepareSessionPresentation(BOOK_LISTS.sessions, BOOK_LISTS.projects, BOOK_LISTS.runners)
+
 /** Returns the Office of office.html, built by `buildOffice` from the book's records. */
 fun buildBookOfficeState(): OfficeUiState = OfficeUiState(
     office = buildOffice(
-        // The run's session holds a slot on its runner.
-        sessions = SESSIONS,
+        presentation = BOOK_PRESENTATION,
         assistants = BOOK_LISTS.assistants,
         currentSessions = BOOK_LISTS.currentSessions,
         runners = BOOK_LISTS.runners,
@@ -185,7 +188,7 @@ fun buildBookOfficeState(): OfficeUiState = OfficeUiState(
     ),
     projects = PROJECTS,
     answeredRequestIds = emptySet(),
-    waitingCount = countWaitingThreads(BOOK_LISTS.sessions),
+    waitingCount = BOOK_PRESENTATION.waitingSessions.size,
 )
 
 /**
@@ -203,7 +206,7 @@ fun buildBookThreadState(request: SessionRequest = PUSH_REQUEST): ThreadUiState 
         blocks = buildThreadBlocks(transcript, listOf(request)),
         openRequest = request,
         openRequestAnswered = false,
-        waitingCount = countWaitingThreads(BOOK_LISTS.sessions),
+        waitingCount = BOOK_PRESENTATION.waitingSessions.size,
         resumeBlockedReason = null,
         now = BOOK_NOW,
         zone = UTC,
@@ -387,7 +390,7 @@ private fun buildThreadsState(sessions: List<Session>, doneShelfLimit: Int?, pre
         lastOpen = emptyMap(),
         preferences = preferences,
     )
-    return ThreadsUiState(selectSidebar(presentation, choices), preferences, PROJECTS, BOOK_NOW, ZoneId.of("UTC"), countWaitingThreads(sessions))
+    return ThreadsUiState(selectSidebar(presentation, choices), preferences, PROJECTS, BOOK_NOW, ZoneId.of("UTC"), presentation.waitingSessions.size)
 }
 
 /** The moment the Fix thread's turn started: 09:02 UTC. */

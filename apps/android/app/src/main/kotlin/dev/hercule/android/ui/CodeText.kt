@@ -39,13 +39,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.hercule.android.theme.BoldWeight
 import dev.hercule.android.theme.MonoFontFamily
 import kotlinx.coroutines.delay
 
 /**
- * One run of a line of text: plain prose, or code that the text wrote between backticks.
+ * One run of a line of text: plain prose, prose in bold when [isBold], or code that the text
+ * wrote between backticks.
  */
-data class TextRun(val text: String, val isCode: Boolean)
+data class TextRun(val text: String, val isCode: Boolean, val isBold: Boolean = false)
 
 /**
  * Splits [text] into prose and code at its backticks, as Markdown writes inline code:
@@ -168,7 +170,13 @@ private const val CARET_STEP_MILLIS = 250L
 /** Builds the annotated text: each code run in Recursive, padded and tagged so its box can be found. */
 private fun buildCodeString(runs: List<TextRun>, codeStyle: InlineCodeStyle, paddingSize: TextUnit): AnnotatedString =
     buildAnnotatedString {
-        runs.forEach { run -> if (run.isCode) appendCode(run.text, codeStyle, paddingSize) else append(run.text) }
+        runs.forEach { run ->
+            when {
+                run.isCode -> appendCode(run.text, codeStyle, paddingSize)
+                run.isBold -> withStyle(SpanStyle(fontWeight = BoldWeight)) { append(run.text) }
+                else -> append(run.text)
+            }
+        }
     }
 
 /**

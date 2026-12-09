@@ -11,14 +11,17 @@ import dev.hercule.android.controller.buildSignallingDispatcher
 import dev.hercule.android.controller.readText
 import dev.hercule.android.credentials.StoredCredentials
 import dev.hercule.android.office.AT
+import dev.hercule.android.office.buildCommandRequest
 import dev.hercule.android.office.buildProject
 import dev.hercule.android.office.buildSession
 import dev.hercule.android.threads.SidebarBody
 import dev.hercule.android.threads.SidebarLine
 import dev.hercule.android.wire.Project
 import dev.hercule.android.wire.Session
+import dev.hercule.android.wire.SessionKind
 import dev.hercule.android.wire.SessionStatus
 import dev.hercule.android.wire.SidebarGrouping
+import dev.hercule.android.wire.ThreadDone
 import dev.hercule.android.wire.WireJson
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -56,7 +59,8 @@ import org.junit.Test
  * failed read shows the defaults and says so, a grouping or shelf choice is drawn before it is written and
  * put back to what the controller confirmed when its latest write is refused, a timed snooze
  * wakes its row at its time, and the rows the user unfolds, the quiet lines they show and the
- * session they last opened from a row are in the next view.
+ * session they last opened from a row are in the next view, and the badge counts every session
+ * Waiting on you lists.
  *
  * The ViewModel runs on the test's virtual clock, which its [Clock] reads too, so a snooze ends
  * exactly when the test moves time past it.
@@ -240,6 +244,21 @@ class ThreadsViewModelTest {
             updates.toList(),
         )
         assertEquals(true, assertIs<SidebarBody.State>(states.last()!!.view.body).working!!.open)
+    }
+
+    @Test
+    fun `counts in the badge every session Waiting on you lists, Agent sessions and a Done Thread included`() = runTest(dispatcher) {
+        sessions = listOf(
+            // One row of two waiting sessions, the reviewer with two Requests.
+            buildSession("s-lead", openRequests = listOf(buildCommandRequest("q-1", "git push"))).copy(workspaceId = "ws-1"),
+            buildSession("s-review", agentId = "ag-review", kind = SessionKind.Agent, openRequests = listOf(buildCommandRequest("q-2", "pnpm test"), buildCommandRequest("q-3", "pnpm lint")))
+                .copy(workspaceId = "ws-1"),
+            buildSession("s-triage", agentId = "ag-triage", kind = SessionKind.Agent, openRequests = listOf(buildCommandRequest("q-4", "gh issue list"))),
+            buildSession("s-done", openRequests = listOf(buildCommandRequest("q-5", "rm -rf dist"))).copy(done = ThreadDone(AT - 5.minutes, "user")),
+            buildSession("s-idle"),
+        )
+
+        assertEquals(4, startViewModel().last()!!.waitingCount)
     }
 
     @Test

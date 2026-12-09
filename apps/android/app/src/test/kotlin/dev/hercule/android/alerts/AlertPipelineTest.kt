@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import dev.hercule.android.controller.ControllerApi
 import dev.hercule.android.controller.ControllerStore
 import dev.hercule.android.controller.LiveConnection
+import dev.hercule.android.wire.SessionKind
 import java.io.File
 import java.io.IOException
 import kotlin.test.assertEquals
@@ -35,7 +36,7 @@ class AlertPipelineTest {
     private val waiting = buildSession("s1", openRequests = listOf(buildCommand("r1")))
     private val poirot = buildAssistant("a1")
     private val idle = AlertLists(
-        threads = listOf(waiting),
+        sessions = listOf(waiting),
         assistants = listOf(poirot),
         currentSessions = mapOf("a1" to null),
         messages = mapOf(poirot.mainConversationId to listOf(buildMessage(4, "Done."))),
@@ -60,14 +61,14 @@ class AlertPipelineTest {
 
     @Test
     fun `builds a snapshot only once every list it holds has been read`() {
-        assertNull(buildAlertSnapshot(idle.copy(threads = null), transcriptsRead, null))
+        assertNull(buildAlertSnapshot(idle.copy(sessions = null), transcriptsRead, null))
         assertNull(buildAlertSnapshot(idle.copy(assistants = null), transcriptsRead, null))
         assertNull(buildAlertSnapshot(idle.copy(currentSessions = emptyMap()), transcriptsRead, null), "a current session not read yet")
         assertNull(buildAlertSnapshot(idle.copy(messages = mapOf(poirot.mainConversationId to null)), transcriptsRead, null))
         assertNull(buildAlertSnapshot(idle.copy(messages = emptyMap()), transcriptsRead, null))
         assertNull(buildAlertSnapshot(idle, LiveUpdateTranscripts(null, mapOf("s1" to null)), null), "the waiting thread's transcript not read yet")
         assertNull(buildAlertSnapshot(idle, LiveUpdateTranscripts(null, emptyMap()), null), "the waiting thread's transcript not asked for yet")
-        val working = idle.copy(threads = listOf(buildSession("s2")))
+        val working = idle.copy(sessions = listOf(buildSession("s2")))
         assertNull(buildAlertSnapshot(working, LiveUpdateTranscripts("s2", mapOf("s2" to null)), null), "the followed thread's transcript not read yet")
 
         assertEquals(listOf(poirot), buildAlertSnapshot(idle, transcriptsRead, null)?.assistants?.map { it.assistant })
@@ -76,6 +77,18 @@ class AlertPipelineTest {
         // A followed thread that left the list needs no transcript.
         val followedGone = LiveUpdateTranscripts("gone", mapOf("s1" to emptyList(), "gone" to null))
         assertEquals(setOf("s1"), buildAlertSnapshot(idle, followedGone, null)?.liveUpdateTranscripts?.keys)
+    }
+
+    @Test
+    fun `hands the rules the Threads and, apart, the Agent sessions`() {
+        val asking = buildSession("g1", openRequests = listOf(buildCommand("r2")), kind = SessionKind.Agent)
+        val working = buildSession("g2", kind = SessionKind.Agent)
+
+        // An Agent session has no Live Update, so its transcript is never waited for.
+        val snapshot = assertNotNull(buildAlertSnapshot(idle.copy(sessions = listOf(waiting, asking, working)), transcriptsRead, null))
+
+        assertEquals(listOf("s1"), snapshot.threads.map { it.id })
+        assertEquals(listOf("g1", "g2"), snapshot.agentSessions.map { it.id })
     }
 
     @OptIn(ExperimentalCoroutinesApi::class) // for currentTime, the test clock

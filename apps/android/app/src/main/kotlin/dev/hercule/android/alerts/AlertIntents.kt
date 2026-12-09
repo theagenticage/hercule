@@ -21,7 +21,7 @@ sealed interface AlertAction {
     /** The id the tapped notification was posted under, with [key] as its tag. */
     val notificationId: Int
 
-    /** The destination's title: the thread's title or the assistant's name. */
+    /** The destination's title: the session's title or the assistant's name. */
     val title: String
 
     /** The button's label, such as "Allow", which a failure names. */

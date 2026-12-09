@@ -120,8 +120,8 @@ import kotlin.time.Instant
  * - [projects]: the projects, which name and tint each section and row;
  * - [now] and [zone]: the moment every age is measured from, and the time zone a snooze's end is
  *   written in;
- * - [waitingCount]: the badge on the tab bar, the Threads that wait on the user
- *   (`countWaitingThreads`).
+ * - [waitingCount]: the badge on the tab bar, how many sessions wait on the user, as Waiting on
+ *   you lists them (`SessionPresentation.waitingSessions`).
  */
 data class ThreadsUiState(
     val view: SidebarView,
@@ -385,9 +385,8 @@ private fun GroupRowLine(
 }
 
 /**
- * Draws the dots of a group of 2 or more sessions, the desktop's `.side-dots`: one 8 dp dot per
- * [GroupSummary.dots], then "+n" in faint for [GroupSummary.hiddenCount], then a chevron that
- * points up while the row is [unfolded]. It is one button, touched 48 dp tall, even with no dot
+ * Draws the dots of a group of 2 or more sessions ([SessionDots]), then a chevron that points
+ * up while the row is [unfolded]. It is one button, touched 48 dp tall, even with no dot
  * to draw, that calls [onToggle]. TalkBack names it "<summary>. Unfold" or "<summary>. Fold" and
  * says whether the row is expanded.
  */
@@ -410,32 +409,9 @@ private fun DotsButton(summary: GroupSummary, unfolded: Boolean, onToggle: () ->
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // The dots come in urgency order and never change place.
-        summary.dots.forEach { SessionDotMark(it) }
-        if (summary.hiddenCount > 0) {
-            Text(
-                "+${summary.hiddenCount}",
-                Modifier.padding(start = 2.dp),
-                style = buildUiTextStyle(11.sp, MediumWeight).copy(fontFeatureSettings = TABULAR_FIGURES),
-                color = colors.faint,
-            )
-        }
+        SessionDots(summary)
         BureauIcon(BureauIcons.ChevronDown, colors.muted, Modifier.rotate(if (unfolded) 180f else 0f), size = 12.dp)
     }
-}
-
-/** Draws one dot of a group, the desktop's `.side-dot`: filled in the waiting colour or the working colour, or an empty ring while quiet. */
-@Composable
-private fun SessionDotMark(dot: SessionDot) {
-    val colors = bureauColors
-    val dotModifier = Modifier.size(8.dp)
-    Box(
-        when (dot) {
-            SessionDot.Waiting -> dotModifier.background(colors.you, CircleShape).border(1.dp, colors.youInk.copy(alpha = 0.35f), CircleShape)
-            SessionDot.Working -> dotModifier.background(colors.accentInk, CircleShape)
-            SessionDot.Quiet -> dotModifier.border(1.5.dp, colors.faint, CircleShape)
-        },
-    )
 }
 
 /** Draws the unread mark, the desktop's `.side-unread`: a 6 dp dot in the ink. It is decorative; the row or line says "Unread" as its state. */
@@ -564,7 +540,7 @@ private fun buildLineText(parts: List<RowLinePart>, state: ThreadsUiState): Anno
 }
 
 /** Appends what [ask] asks: "<label> asks · <question>" with the label in bold, or the question alone when the lead asks. */
-private fun AnnotatedString.Builder.appendAsk(ask: GroupAsk) {
+internal fun AnnotatedString.Builder.appendAsk(ask: GroupAsk) {
     ask.askerLabel?.let {
         withStyle(SpanStyle(fontWeight = BoldWeight)) { append(it) }
         append(" asks · ")
@@ -702,7 +678,7 @@ private fun StatusWord(text: String) {
 }
 
 /** The OpenType feature for figures of one width, the book's `font-variant-numeric: tabular-nums`, so ages and counts line up. */
-private const val TABULAR_FIGURES = "tnum"
+internal const val TABULAR_FIGURES = "tnum"
 
 /** The book's look for the assistant every new install starts with, named Hercule: crew.js `CAST.Hercule`. */
 private val FirstAssistantLook = Look(Hue.Sky, BodyShape.Round, listOf(Accessory.Tache, Accessory.Homburg), headwear = null)

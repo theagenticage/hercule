@@ -8,6 +8,7 @@ import dev.hercule.android.markdown.DocumentKey
 import dev.hercule.android.office.OfficeFace
 import dev.hercule.android.office.decideThreadPose
 import dev.hercule.android.threads.MessageSender
+import dev.hercule.android.threads.SessionPresentation
 import dev.hercule.android.threads.decideMarkSeenThrough
 import dev.hercule.android.threads.describeSender
 import dev.hercule.android.threads.findResumeBlockedReason
@@ -15,7 +16,6 @@ import dev.hercule.android.ui.AnsweredRequests
 import dev.hercule.android.ui.CallFailures
 import dev.hercule.android.ui.STOP_AFTER_MILLIS
 import dev.hercule.android.ui.StoreLists
-import dev.hercule.android.ui.countWaitingThreads
 import dev.hercule.android.ui.markdown.MessageAuthor
 import dev.hercule.android.ui.markdown.MessageDocuments
 import dev.hercule.android.ui.markdown.ParsedMessage
@@ -172,10 +172,12 @@ internal fun decideMessageSenders(blocks: List<ThreadBlock>, lists: StoreLists, 
 
 /**
  * Returns the state of the thread whose session is [sessionId], kept current from [store] while
- * the flow is collected. Its session is the one [ControllerStore.sessions] holds, or, once it has
- * left that list, the one [ControllerStore.observeSession] reads, the last one held standing in
- * until that read answers. It holds null until the store
- * has read the lists and the session.
+ * the flow is collected. Its session is the one [ControllerStore.presentation] lists, or, once it
+ * has left that list, the one [ControllerStore.observeSession] reads, the last one held standing
+ * in until that read answers. The listed session, the badge and the sessions a sender is looked
+ * up in come from one presentation, so a Request never shows beside a badge that does not count
+ * it. It holds null until the store has read the lists, prepared its presentation and read the
+ * session.
  * [answeredRequestIds] holds the Requests answered from the screen, as [AnsweredRequests.ids]
  * does.
  *
@@ -193,28 +195,33 @@ internal fun observeThreadState(store: ControllerStore, sessionId: String, answe
     channelFlow {
         val blockBuilder = ThreadBlockBuilder()
         val documents = MessageDocuments(store.documentCache, this)
-        val listedSession = store.sessions.map { sessions -> sessions?.find { it.id == sessionId } }
         // A session that left the store's list while open, such as one archived elsewhere, is
         // read on its own. Until that read answers, the screen keeps the session it last had.
         // Only a Thread or an Agent session opens here.
-        val unlistedSession = store.sessions
-            .map { sessions -> sessions != null && sessions.none { it.id == sessionId } }
+        val unlistedSession = store.presentation
+            .map { presentation -> presentation != null && presentation.sessions.none { it.id == sessionId } }
             .distinctUntilChanged()
             .flatMapLatest { unlisted -> if (unlisted) store.observeSession(sessionId) else flowOf(null) }
-        val session = combine(listedSession, unlistedSession) { listed, read -> listed ?: read }
-            .scan(null as Session?) { held, current -> current ?: held }
-            .map { it?.takeIf { it.kind == SessionKind.Thread || it.kind == SessionKind.Agent } }
+        // The presentation with the session to draw. A listed session is taken from that same
+        // presentation, so its record, the badge and the senders' sessions are one snapshot.
+        val presented = combine(store.presentation, unlistedSession) { presentation, read ->
+            presentation to (presentation?.sessions?.find { it.id == sessionId } ?: read)
+        }
+            .scan(null as SessionPresentation? to null as Session?) { (_, held), (presentation, current) -> presentation to (current ?: held) }
+            .map { (presentation, session) -> presentation to session?.takeIf { it.kind == SessionKind.Thread || it.kind == SessionKind.Agent } }
         combine(
-            combine(store.observeLists(), store.senderSessions, session, ::Triple),
+            combine(store.observeLists(), store.senderSessions, presented, ::Triple),
             store.observeTranscript(sessionId).throttleToFrames(),
             tickEveryMinute(),
             answeredRequestIds,
             documents.parsed,
-        ) { (lists, senderSessions, session), transcript, now, answeredIds, _ ->
-            if (lists == null || session == null) return@combine null
+        ) { (lists, senderSessions, presented), transcript, now, answeredIds, _ ->
+            val (presentation, session) = presented
+            if (lists == null || presentation == null || session == null) return@combine null
             val runner = lists.runners.find { it.id == session.runnerId }
             val blocks = transcript?.let { blockBuilder.build(it.rows, session.openRequests, it.tails) }.orEmpty()
-            val senders = decideMessageSenders(blocks, lists, senderSessions)
+            // The lists give the assistants, runners and projects; the sessions are the presentation's.
+            val senders = decideMessageSenders(blocks, lists.copy(sessions = presentation.sessions), senderSessions)
             senders.forEach { (senderSessionId, sender) -> if (sender == MessageSender.Unread) store.readSenderSession(senderSessionId) }
             ThreadUiState(
                 kind = session.kind,
@@ -224,7 +231,7 @@ internal fun observeThreadState(store: ControllerStore, sessionId: String, answe
                 blocks = blocks,
                 openRequest = session.openRequests.firstOrNull(),
                 openRequestAnswered = session.openRequests.firstOrNull()?.requestId in answeredIds,
-                waitingCount = countWaitingThreads(lists.sessions),
+                waitingCount = presentation.waitingSessions.size,
                 resumeBlockedReason = findResumeBlockedReason(session),
                 now = now,
                 zone = ZoneId.systemDefault(),

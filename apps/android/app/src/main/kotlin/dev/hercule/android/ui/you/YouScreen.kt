@@ -60,7 +60,8 @@ data class Licence(val name: String, val text: String)
  * - [showsOneUiNote], true on a Samsung phone, whose One UI shows Live Updates only once a
  *   developer option is on;
  * - [licences], the licences of the fonts and the libraries the app ships whose licences ask for a notice;
- * - [waitingCount], how many threads wait on the user, on the tab bar's Threads tab.
+ * - [waitingCount], how many sessions wait on the user, as Waiting on you lists them (`SessionPresentation.waitingSessions`), on the
+ *   tab bar's Threads tab.
  */
 data class YouUiState(
     val username: String,

@@ -49,6 +49,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,13 +73,14 @@ import dev.hercule.android.theme.BoldWeight
 import dev.hercule.android.theme.BureauScales
 import dev.hercule.android.theme.MediumWeight
 import dev.hercule.android.theme.RegularWeight
+import dev.hercule.android.threads.GroupAsk
 import dev.hercule.android.ui.BureauButton
 import dev.hercule.android.ui.BureauElevation
 import dev.hercule.android.ui.ButtonLook
 import dev.hercule.android.ui.ButtonSize
 import dev.hercule.android.ui.CodeText
-import dev.hercule.android.ui.ColleagueRow
 import dev.hercule.android.ui.ColleagueFace
+import dev.hercule.android.ui.ColleagueRow
 import dev.hercule.android.ui.CountPill
 import dev.hercule.android.ui.Hairline
 import dev.hercule.android.ui.InlineCodeStyle
@@ -85,6 +89,7 @@ import dev.hercule.android.ui.LaneTitle
 import dev.hercule.android.ui.ProjectLabel
 import dev.hercule.android.ui.Tab
 import dev.hercule.android.ui.TabBar
+import dev.hercule.android.ui.TextRun
 import dev.hercule.android.ui.buildUiTextStyle
 import dev.hercule.android.ui.bureauColors
 import dev.hercule.android.ui.bureauShadow
@@ -92,6 +97,8 @@ import dev.hercule.android.ui.drawTopHairline
 import dev.hercule.android.ui.glassShadow
 import dev.hercule.android.ui.pickProjectTint
 import dev.hercule.android.ui.thread.buildDockTitle
+import dev.hercule.android.ui.threads.SessionDots
+import dev.hercule.android.ui.threads.appendAsk
 import dev.hercule.android.wire.ApprovalDecision
 import dev.hercule.android.wire.ApprovalRequest
 import dev.hercule.android.wire.Project
@@ -99,7 +106,8 @@ import dev.hercule.android.wire.Project
 /**
  * What the Office screen draws: the [office] from `buildOffice`, the [projects] that tint each
  * project's rug, the [answeredRequestIds] whose answer was sent from here and has not failed,
- * and [waitingCount], how many threads wait on the user, on the tab bar's Threads tab.
+ * and [waitingCount], how many sessions wait on the user, as Waiting on you lists them (`SessionPresentation.waitingSessions`), on the
+ * tab bar's Threads tab.
  */
 data class OfficeUiState(val office: Office, val projects: List<Project>, val answeredRequestIds: Set<String>, val waitingCount: Int)
 
@@ -144,7 +152,7 @@ fun OfficeScreen(
             item(key = "plan") { Plan(office.fields, office.lobby, onOpen) }
             office.lanes.forEach { lane ->
                 item(key = "lane-${lane.kind}") { OfficeLaneHead(lane) }
-                itemsIndexed(lane.rows, key = { _, row -> "row-${row.sessionId}-${row.assistantId}" }) { index, row ->
+                itemsIndexed(lane.rows, key = { _, row -> row.key }) { index, row ->
                     val request = row.request
                     val previousIsAsk = index == 1 && lane.kind == OfficeLaneKind.Waiting && lane.rows[0].request is ApprovalRequest
                     when {
@@ -255,15 +263,15 @@ private fun Wing(wing: WingContent, onOpen: (OfficeRow) -> Unit, modifier: Modif
             Modifier.fillMaxHeight().padding(start = 13.dp, end = 13.dp, top = 13.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            // The faces overlap by 6 dp in layout, not only where they are drawn, so "+N" after them
+            // gets the width they free.
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy((-6).dp), verticalAlignment = Alignment.CenterVertically) {
                 wing.faces.take(4).forEachIndexed { index, face ->
                     val opensFace = wing.opens.getOrNull(index)?.takeIf { wing.opens.size > 1 }
                     ColleagueFace(
                         face,
                         30.dp,
-                        Modifier.offset(x = (-6 * index).dp).then(
-                            if (opensFace == null) Modifier else Modifier.clickable(role = Role.Button, onClickLabel = "Open ${opensFace.title}") { onOpen(opensFace) },
-                        ),
+                        if (opensFace == null) Modifier else Modifier.clickable(role = Role.Button, onClickLabel = "Open ${opensFace.title}") { onOpen(opensFace) },
                         badgeRing = wing.background,
                     )
                 }
@@ -273,9 +281,8 @@ private fun Wing(wing: WingContent, onOpen: (OfficeRow) -> Unit, modifier: Modif
                     val pill = RoundedCornerShape(50)
                     Box(
                         Modifier
-                            .offset(x = (-6 * 4 + 2).dp)
-                            .defaultMinSize(minWidth = 26.dp)
-                            .height(22.dp)
+                            .offset(x = 2.dp)
+                            .defaultMinSize(minWidth = 26.dp, minHeight = 22.dp)
                             .background(colors.ink.copy(alpha = 0.09f), pill)
                             .then(
                                 if (opensHidden.isEmpty()) {
@@ -287,7 +294,7 @@ private fun Wing(wing: WingContent, onOpen: (OfficeRow) -> Unit, modifier: Modif
                         contentAlignment = Alignment.Center,
                     ) {
                         // The padding is the text's, so the menu below lines up with the pill's edge.
-                        Text("+${wing.faces.size - 4}", Modifier.padding(horizontal = 7.dp), style = buildUiTextStyle(11.sp, BoldWeight, lineHeight = 1f), color = colors.ink)
+                        Text("+${wing.faces.size - 4}", Modifier.padding(horizontal = 7.dp), style = buildUiTextStyle(11.sp, BoldWeight, lineHeight = 1f), color = colors.ink, softWrap = false)
                         if (isMenuOpen) {
                             HiddenColleaguesMenu(wing.name, opensHidden, onOpen, onDismiss = { isMenuOpen = false })
                         }
@@ -388,8 +395,8 @@ private fun OfficeLaneHead(lane: OfficeLane) {
 }
 
 /**
- * Draws the ask card, the book's `.ask`: the oldest waiting thread with its question and the two
- * answers one thumb away. Allow and Deny show only when [request] accepts them, and stop
+ * Draws the ask card, the book's `.ask`: the oldest waiting row, with a group's dots after its
+ * title, its question and the two answers one thumb away. Allow and Deny show only when [request] accepts them, and stop
  * taking taps once the Request is [answered].
  */
 @Composable
@@ -414,7 +421,7 @@ private fun AskCard(
             .padding(14.dp),
     ) {
         Row(
-            Modifier.clickable(role = Role.Button, onClickLabel = "Open ${row.title}") { onOpen(row) },
+            Modifier.clickable(role = Role.Button, onClickLabel = "Open ${row.title}") { onOpen(row) }.describeSummary(row),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -422,6 +429,7 @@ private fun AskCard(
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(row.title, Modifier.weight(1f), style = buildUiTextStyle(15.sp, BoldWeight), color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    row.summary?.let { SessionDots(it) }
                     row.age?.let { Text(it, style = buildUiTextStyle(12.sp), color = colors.faint) }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -434,7 +442,8 @@ private fun AskCard(
             }
         }
         CodeText(
-            buildDockTitle(request),
+            // The asking session is named when it is not the lead, in bold, as the other waiting rows name it.
+            row.askerLabel?.let { listOf(TextRun(it, isCode = false, isBold = true), TextRun(" asks · ", isCode = false)) }.orEmpty() + buildDockTitle(request),
             buildUiTextStyle(15.sp, lineHeight = 1.45f).copy(color = colors.ink),
             InlineCodeStyle(13.sp, colors.ink),
             Modifier.padding(top = 10.dp),
@@ -471,8 +480,9 @@ private fun AskCard(
 }
 
 /**
- * Draws one colleague, the book's `.row`: the face, the title and its age, and the detail line,
- * whose state is in the waiting colour while the colleague waits on the user.
+ * Draws one colleague, the book's `.row`: the face, the title, a group's dots and its age, and
+ * the detail line, whose state is in the waiting colour while the colleague waits on the user.
+ * The dots take no tap of their own: a tap anywhere opens the row.
  */
 @Composable
 private fun OfficeRowLine(row: OfficeRow, projects: List<Project>, onOpen: (OfficeRow) -> Unit, modifier: Modifier = Modifier) {
@@ -481,8 +491,11 @@ private fun OfficeRowLine(row: OfficeRow, projects: List<Project>, onOpen: (Offi
         row.face,
         row.title,
         onOpen = { onOpen(row) },
-        end = { Text(row.age.orEmpty(), style = buildUiTextStyle(12.sp), color = colors.faint) },
-        modifier = modifier,
+        end = {
+            row.summary?.let { SessionDots(it) }
+            Text(row.age.orEmpty(), style = buildUiTextStyle(12.sp), color = colors.faint)
+        },
+        modifier = modifier.describeSummary(row),
     ) {
         // A waiting row gives its whole line to the question, as the book's waiting rows do.
         val waiting = row.pose == Pose.Waiting
@@ -495,7 +508,7 @@ private fun OfficeRowLine(row: OfficeRow, projects: List<Project>, onOpen: (Offi
             }
         }
         Text(
-            row.state,
+            if (waiting) buildAnnotatedString { appendAsk(GroupAsk(row.askerLabel, row.state)) } else AnnotatedString(row.state),
             style = buildUiTextStyle(12.sp, if (waiting) MediumWeight else RegularWeight),
             color = if (waiting) colors.youInk else colors.muted,
             maxLines = 1,
@@ -503,6 +516,13 @@ private fun OfficeRowLine(row: OfficeRow, projects: List<Project>, onOpen: (Offi
         )
     }
 }
+
+/**
+ * Says a group's sessions in words ([dev.hercule.android.threads.GroupSummary.label]) as the
+ * row's state, so every row of 2 or more sessions is announced, whether or not it draws dots.
+ */
+private fun Modifier.describeSummary(row: OfficeRow): Modifier =
+    row.summary?.let { summary -> this.semantics { stateDescription = summary.label } } ?: this
 
 /** Returns the name of the runner whose field seats [row]'s face, or null when no field does. */
 private fun findRunnerName(fields: List<OfficeField>, row: OfficeRow): String? =
