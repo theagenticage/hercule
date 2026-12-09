@@ -36,6 +36,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -121,9 +122,11 @@ class AppGraph(
     private val httpClient: OkHttpClient,
     /** What the app still has to ask for so that alerts arrive in the background. */
     val backgroundPermissions: BackgroundPermissions,
+    /** Where [scope] runs; tests pass a dispatcher that signals each step, so they wait on it instead of polling. */
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     /** The scope of work that must outlive a [ControllerClient], such as ending one. */
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val signInAttemptLock = Any()
     private var unseenSignIn: SignInAttempt? = null
     private val isBackgroundPermissionsAskPending = AtomicBoolean(false)

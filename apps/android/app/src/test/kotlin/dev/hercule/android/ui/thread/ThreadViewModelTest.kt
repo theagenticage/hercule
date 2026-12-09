@@ -17,6 +17,7 @@ import dev.hercule.android.credentials.StoredCredentials
 import dev.hercule.android.markdown.parseMarkdown
 import dev.hercule.android.threads.GroupRow
 import dev.hercule.android.threads.RowAction
+import dev.hercule.android.ui.FRAME_MILLIS
 import dev.hercule.android.wire.SessionKind
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -34,7 +35,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
@@ -95,7 +95,6 @@ class ThreadViewModelTest {
     fun stop() {
         s1ReadReleased.countDown()
         unreadRefusalReleased.countDown()
-        startedViewModel?.viewModelScope?.cancel()
         startedClient?.let { runBlocking { it.close() } }
         controller.close()
         Dispatchers.resetMain()
@@ -149,12 +148,17 @@ class ThreadViewModelTest {
         return requestIds
     }
 
+    /** Waits as [awaitValue] does, letting a frame of virtual time pass before each try, so the transcript's frame throttle hands on its newest value. */
+    private fun <T : Any> TestScope.awaitValueFrameByFrame(poll: () -> T?): T = awaitValue {
+        advanceTime(FRAME_MILLIS.milliseconds)
+        poll()
+    }
+
     @Test
     fun `draws the bar before the transcript is read, then streams a reply already parsed, one revision a state`() = runTest {
         val store = buildStore()
         val states = CopyOnWriteArrayList<ThreadUiState?>()
-        // On the dispatcher the screen collects it on, so the transcript's frame throttle waits real frames.
-        buildSignallingScope().launch { observeThreadState(store, "s1", flowOf(emptySet())).flowOn(Dispatchers.Default).collect { states += it } }
+        buildSignallingScope().launch { observeThreadState(store, "s1", flowOf(emptySet())).collect { states += it } }
         store.start()
         val socket = acceptHello(controller)
         awaitSubscriptions(socket, setOf("session", "assistant", "runner")).values.forEach { socket.send(buildChunk(it, NOTHING_CHANGED)) }
@@ -173,13 +177,13 @@ class ThreadViewModelTest {
                 """{"_tag":"delta","cursor":"2","items":[{"position":2,"at":"$AT","event":{"_tag":"item.started","turnId":"t1","itemId":"m1","kind":"assistant_message"}}]}""",
             ),
         )
-        awaitValue { states.lastOrNull()?.blocks?.lastOrNull() as? AgentBlock }
+        awaitValueFrameByFrame { states.lastOrNull()?.blocks?.lastOrNull() as? AgentBlock }
         val reply = "First paragraph with **bold**.\n\nSecond paragraph, still being written"
         for (token in reply.chunked(6)) {
             socket.send(buildChunk(tap, """{"_tag":"delta","items":[{"turnId":"t1","itemId":"m1","streamKind":"assistant_text","delta":"${token.replace("\n", "\\n")}"}]}"""))
         }
 
-        val last = awaitValue { states.lastOrNull()?.takeIf { (it.blocks.lastOrNull() as? AgentBlock)?.text == reply && it.documents["m1"]?.document == parseMarkdown("First paragraph with **bold**.\n\n") } }
+        val last = awaitValueFrameByFrame { states.lastOrNull()?.takeIf { (it.blocks.lastOrNull() as? AgentBlock)?.text == reply && it.documents["m1"]?.document == parseMarkdown("First paragraph with **bold**.\n\n") } }
         for (state in states.filterNotNull()) {
             val block = state.blocks.lastOrNull() as? AgentBlock ?: continue
             val parsed = state.documents[block.key] ?: continue
@@ -309,10 +313,10 @@ class ThreadViewModelTest {
     }
 
     @Test
-    fun `marks the session seen only once the screen draws it, 250 ms after`() = runTest {
+    fun `marks the session seen only once the screen draws it, 250 ms after`() = runViewModelTest {
         transcriptReleased.countDown()
         val client = startClient()
-        val viewModel = ThreadViewModel(MutableStateFlow(client), "s1").also { startedViewModel = it }
+        val viewModel = ThreadViewModel(MutableStateFlow(client), "s1", buildSignallingDispatcher()).also { startedViewModel = it }
         backgroundScope.launch { viewModel.state.collect {} }
         viewModel.startMarkingSeen()
         val socket = acceptHello(controller)
@@ -349,7 +353,7 @@ class ThreadViewModelTest {
         transcriptReleased.countDown()
         s1Json = buildS1Json(lastTurnEndedAt = AT, seenThroughAt = AT)
         val client = startClient()
-        val viewModel = ThreadViewModel(MutableStateFlow(client), "s1").also { startedViewModel = it }
+        val viewModel = ThreadViewModel(MutableStateFlow(client), "s1", buildSignallingDispatcher()).also { startedViewModel = it }
         backgroundScope.launch { viewModel.state.collect {} }
         val visit = viewModel.startMarkingSeen()
         val socket = acceptHello(controller)
@@ -367,7 +371,7 @@ class ThreadViewModelTest {
     }
 
     @Test
-    fun `marks nothing seen for the rest of the visit once the menu marks the session unread, and the next visit marks it seen`() = runTest {
+    fun `marks nothing seen for the rest of the visit once the menu marks the session unread, and the next visit marks it seen`() = runViewModelTest {
         s1UnreadRefused = false
         val screen = openSeenScreen()
 
@@ -388,7 +392,7 @@ class ThreadViewModelTest {
     }
 
     @Test
-    fun `a second mark while the first is on its way sends nothing and leaves the latch`() = runTest {
+    fun `a second mark while the first is on its way sends nothing and leaves the latch`() = runViewModelTest {
         val screen = openSeenScreen()
 
         // The first mark's answer is held back, so the second finds it pending.
@@ -403,7 +407,7 @@ class ThreadViewModelTest {
     }
 
     @Test
-    fun `a refused mark ends the latch, and the turn that ended meanwhile is marked seen`() = runTest {
+    fun `a refused mark ends the latch, and the turn that ended meanwhile is marked seen`() = runViewModelTest {
         val screen = openSeenScreen()
         screen.viewModel.takeAction(screen.row, RowAction.MarkUnread("s1"))
         awaitValue { screen.viewModel.state.value?.takeIf { it.seenThrough == Instant.parse(AT) } }
@@ -423,8 +427,21 @@ class ThreadViewModelTest {
     }
 
     /**
-     * Starts the client of a ViewModel test. The ViewModel runs on Main, on the test's virtual
-     * clock; the client on its own threads. A seen write starts its call before markSeen
+     * Runs a ViewModel test as [runTest] does, and stops the ViewModel it started when [body]
+     * ends. Its state runs on the test's virtual clock and ticks every minute, so [runTest], which
+     * runs what is left after the body, would otherwise never finish.
+     */
+    private fun runViewModelTest(body: suspend TestScope.() -> Unit) = runTest {
+        try {
+            body()
+        } finally {
+            startedViewModel?.viewModelScope?.cancel()
+        }
+    }
+
+    /**
+     * Starts the client of a ViewModel test. The ViewModel and its state run on Main, on the
+     * test's virtual clock; the client on its own threads. A seen write starts its call before markSeen
      * returns, so [seenCallsStarted] counts it at once.
      */
     private fun TestScope.startClient(): ControllerClient {

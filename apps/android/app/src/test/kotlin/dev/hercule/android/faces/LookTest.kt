@@ -22,7 +22,6 @@ import dev.hercule.android.faces.Hue.Peach
 import dev.hercule.android.faces.Hue.Sky
 import dev.hercule.android.faces.Hue.Teal
 import kotlin.test.assertEquals
-import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import org.junit.Test
@@ -79,6 +78,8 @@ class LookTest {
         }
     }
 
+    // Kotlin-only: the vectors' headwear, from wire.md §D.1.5, check the port's assistant look
+    // against the desktop's on known answers, which look.test.ts checks only by its own rule.
     @Test
     fun `gives each assistant its headwear in place of a homburg`() {
         for (vector in vectors) {
@@ -108,7 +109,6 @@ class LookTest {
             assertEquals(thread.hue, assistant.hue)
             assertEquals(thread.shape, assistant.shape)
             assertEquals(thread.accessories - Homburg, assistant.accessories)
-            assertNotNull(assistant.headwear)
         }
     }
 

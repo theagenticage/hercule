@@ -12,15 +12,6 @@ import dev.hercule.android.wire.SessionStatus
 internal val WORKING_STATUSES = setOf(SessionStatus.Queued, SessionStatus.Starting, SessionStatus.Busy)
 
 /**
- * Checks whether the user marked the thread Done. A Done thread leaves its project's list for
- * the Done shelf until it is reopened. Done is the user's word about the thread, apart from its
- * session's status: a Done thread may still be running, and an exited one need not be Done.
- *
- * Ported from `isMarkedDone` in packages/client-core/src/threads/status.ts.
- */
-fun isMarkedDone(session: Session): Boolean = session.done != null
-
-/**
  * Returns why a thread cannot take input, as a phrase the composer can show after "This thread
  * can't be resumed: ", or null when the thread can take input. A thread is blocked when it is
  * archived, or when it has exited and cannot be resumed. The first reason that holds wins:

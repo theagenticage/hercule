@@ -14,6 +14,7 @@ import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -51,12 +52,14 @@ class ApiKeyUnreadableException(message: String, cause: Throwable) : IllegalStat
  * On the phone [encryptionKey] is [loadOrCreateKeystoreKey]. Tests pass an in-memory AES key,
  * because Robolectric and the plain JVM have no Android Keystore.
  *
- * Loading the key, encrypting and decrypting run on [Dispatchers.IO], whichever thread the
+ * Loading the key, encrypting and decrypting run on [ioDispatcher], whichever thread the
  * caller is on. The Keystore can block for a while, and callers such as the controller watch
  * service and the app's first screen run on the main thread.
  */
 class CredentialStore(
     private val dataStore: DataStore<Preferences>,
+    /** Where the key is loaded and the API Key encrypted and decrypted; tests pass a test dispatcher, so they can tell when a read ends. */
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     encryptionKey: () -> SecretKey,
 ) {
     private val key by lazy(encryptionKey)
@@ -67,7 +70,7 @@ class CredentialStore(
      * again. Any other failure, such as a Keystore that is briefly unavailable after boot, is
      * thrown as it is, because the stored key may still be readable on the next try.
      */
-    val credentials: Flow<StoredCredentials?> = dataStore.data.map(::decodeCredentials).flowOn(Dispatchers.IO)
+    val credentials: Flow<StoredCredentials?> = dataStore.data.map(::decodeCredentials).flowOn(ioDispatcher)
 
     /**
      * Emits whether credentials are stored, and again each time that changes. Unlike
@@ -80,7 +83,7 @@ class CredentialStore(
 
     /** Stores [credentials] in one write, replacing whatever was stored before. */
     suspend fun save(credentials: StoredCredentials) {
-        val encryptedApiKey = withContext(Dispatchers.IO) { encryptApiKey(credentials.apiKey) }
+        val encryptedApiKey = withContext(ioDispatcher) { encryptApiKey(credentials.apiKey) }
         dataStore.edit { preferences ->
             preferences[CONTROLLER_URL] = credentials.controllerUrl
             preferences[USER_NAME] = credentials.userName
@@ -181,4 +184,4 @@ private val Context.credentialDataStore by preferencesDataStore(
 
 /** Returns the app's [CredentialStore], backed by its DataStore file and its Keystore key. */
 fun openCredentialStore(context: Context): CredentialStore =
-    CredentialStore(context.applicationContext.credentialDataStore, ::loadOrCreateKeystoreKey)
+    CredentialStore(context.applicationContext.credentialDataStore, encryptionKey = ::loadOrCreateKeystoreKey)

@@ -3,9 +3,12 @@ package dev.hercule.android.wire
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.junit.Test
 
 /** Decodes the transcript page and every HarnessEvent example of wire.md A2 §2.1 and §2.2. */
@@ -92,6 +95,24 @@ class TranscriptWireTest {
     }
 
     @Test
+    fun `decodes an item update`() {
+        assertEquals(
+            HarnessEvent.ItemUpdated(turnId = "t1", itemId = "ws_1", kind = ItemKind.WebSearch, detail = buildJsonObject { put("url", "https://example.com/a") }),
+            decodeEvent("""{ "_tag": "item.updated", "turnId": "t1", "itemId": "ws_1", "kind": "web_search", "detail": { "url": "https://example.com/a" } }"""),
+        )
+        // A null detail stays apart from an absent one: the first clears the item, the second
+        // changes nothing.
+        assertEquals(
+            HarnessEvent.ItemUpdated(turnId = "t1", itemId = "ws_1", kind = ItemKind.WebSearch, detail = JsonNull),
+            decodeEvent("""{ "_tag": "item.updated", "turnId": "t1", "itemId": "ws_1", "kind": "web_search", "detail": null }"""),
+        )
+        assertEquals(
+            HarnessEvent.ItemUpdated(turnId = "t1", itemId = "ws_1", kind = ItemKind.WebSearch, detail = null),
+            decodeEvent("""{ "_tag": "item.updated", "turnId": "t1", "itemId": "ws_1", "kind": "web_search" }"""),
+        )
+    }
+
+    @Test
     fun `decodes an item detail that is any JSON value, not only an object`() {
         // The contract types `detail` as any JSON value, so a harness may send an array or a string.
         val list = assertIs<HarnessEvent.ItemStarted>(
@@ -157,9 +178,9 @@ class TranscriptWireTest {
     @Test
     fun `decodes an event tag this build does not know`() {
         val unknown = assertIs<HarnessEvent.Unknown>(
-            decodeEvent("""{ "_tag": "item.updated", "eventId": "e5", "sessionId": "s", "at": "2026-10-12T08:01:13.100Z", "turnId": "t1", "itemId": "i1" }"""),
+            decodeEvent("""{ "_tag": "item.archived", "eventId": "e5", "sessionId": "s", "at": "2026-10-12T08:01:13.100Z", "turnId": "t1", "itemId": "i1" }"""),
         )
-        assertEquals("item.updated", unknown.originalType)
+        assertEquals("item.archived", unknown.originalType)
         assertEquals("i1", unknown.json["itemId"]!!.jsonPrimitive.content)
     }
 

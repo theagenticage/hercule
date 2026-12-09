@@ -36,6 +36,7 @@ import dev.hercule.android.wire.SessionInputPayload
 import dev.hercule.android.wire.SessionKind
 import java.time.ZoneId
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -52,7 +53,12 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /** Holds the state of the thread whose session is [sessionId], and sends its answers and messages. */
-class ThreadViewModel(private val client: StateFlow<ControllerClient?>, private val sessionId: String) : ViewModel() {
+class ThreadViewModel(
+    private val client: StateFlow<ControllerClient?>,
+    private val sessionId: String,
+    /** Where [state] is worked out; tests pass a dispatcher on their virtual clock, so the frame throttle waits virtual frames. */
+    private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
+) : ViewModel() {
     /** The failures of the calls this screen makes, for the screen to show. */
     val calls = CallFailures()
 
@@ -63,7 +69,7 @@ class ThreadViewModel(private val client: StateFlow<ControllerClient?>, private 
 
     /** The thread, or null while it has not been read. See [observeThreadState]. */
     val state: StateFlow<ThreadUiState?> = client
-        .readFromClient { observeThreadState(it.store, sessionId, answered.ids).flowOn(Dispatchers.Default) }
+        .readFromClient { observeThreadState(it.store, sessionId, answered.ids).flowOn(dispatcher) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MILLIS), null)
 
     /** Answers the approval Request [requestId] with [decision], unless it is answered already. */

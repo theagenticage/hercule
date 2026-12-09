@@ -5,9 +5,9 @@ import kotlin.test.assertTrue
 import org.junit.Test
 
 /**
- * Times [parseMarkdown] on the worst-case inputs of MarkdownWorstCaseInputs.kt and on a long
- * message of ordinary markdown, and fails when one takes more than [CEILING_MS]. A port of
- * packages/client-core/src/markdown.speed.test.ts.
+ * Times [parseMarkdown] on the worst-case inputs of MarkdownWorstCaseInputs.kt, on a long
+ * message of ordinary markdown and on two inputs of MarkdownHtmlTest, and fails when one takes
+ * more than [CEILING_MS]. A port of packages/client-core/src/markdown.speed.test.ts, plus those two.
  *
  * What it guards is an order of magnitude, as in client-core: a parse that takes linear time
  * takes milliseconds on these 200 KB inputs (at most about 55 ms), and one that grows faster than
@@ -29,15 +29,31 @@ class MarkdownSpeedTest {
         return fastest
     }
 
-    @Test
-    fun `parses every worst-case input in under the ceiling`() {
+    /** Times each text of [inputs], by name, prints each time, and fails naming those that took [CEILING_MS] or more. */
+    private fun assertUnderCeiling(inputs: Map<String, String>) {
         val slow = ArrayList<String>()
-        for (input in WORST_CASE_INPUTS) {
-            val fastest = timeFastest(input.text)
-            println("markdown speed: %.1f ms of CPU time for %s".format(fastest, input.name))
-            if (fastest >= CEILING_MS) slow.add("${input.name}: $fastest ms")
+        for ((name, text) in inputs) {
+            val fastest = timeFastest(text)
+            println("markdown speed: %.1f ms of CPU time for %s".format(fastest, name))
+            if (fastest >= CEILING_MS) slow.add("$name: $fastest ms")
         }
         assertTrue(slow.isEmpty(), "These parses took more than $CEILING_MS ms of CPU time: $slow")
+    }
+
+    @Test
+    fun `parses every worst-case input in under the ceiling`() {
+        assertUnderCeiling(WORST_CASE_INPUTS.associate { it.name to it.text })
+    }
+
+    @Test
+    fun `parses a table past the column limit and many unclosed tags in under the ceiling`() {
+        // MarkdownHtmlTest checks what these parse to; client-core times neither.
+        assertUnderCeiling(
+            mapOf(
+                "a table past the column limit" to "<table><tr>${"<td>x</td>".repeat(25_000)}</tr>${"<tr><td>y</td></tr>".repeat(12_000)}</table>",
+                "unclosed tags `<Foo `" to "<Foo ".repeat(50_000),
+            ),
+        )
     }
 
     @Test

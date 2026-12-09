@@ -473,7 +473,8 @@ class OpenReplyTest {
         assertNull(decide(rows, listOf(owner(createdAt = LATER)), session = IDLE))
     }
 
-    // The text the screen draws.
+    // The text the screen draws. Phone-only: client-core has no buildOpenReplyText; the desktop
+    // paints the streaming tail in its renderer, so these cases are the only guard of the rule.
 
     @Test
     fun `the text puts the tail after the item being written, and a blank line between items`() {

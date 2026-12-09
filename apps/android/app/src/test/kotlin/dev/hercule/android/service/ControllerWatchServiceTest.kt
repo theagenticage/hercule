@@ -41,6 +41,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowPausedLooper
 
 /**
  * Tests the controller watch service against a mock controller, on Robolectric. The service runs on
@@ -94,14 +95,23 @@ class ControllerWatchServiceTest {
         return graph
     }
 
-    /** Runs the main looper until [graph] holds an open client, waiting up to 5 s of real time, and returns it. */
-    private fun awaitOpenClient(graph: AppGraph): ControllerClient {
+    /** Runs the main looper until [graph] holds an open client, and returns it. */
+    private fun awaitOpenClient(graph: AppGraph): ControllerClient = awaitOnMainLooper { graph.client.value }
+
+    /**
+     * Runs the main looper until [poll] returns a value, and returns it. The service runs on the
+     * main looper, and each file read it waits on resumes it there, so between tries this waits
+     * for the next task posted to the looper, never for time. Fails when 5 s pass with none.
+     */
+    private fun <T : Any> awaitOnMainLooper(poll: () -> T?): T {
+        val looper = shadowOf(Looper.getMainLooper()) as ShadowPausedLooper
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
         while (true) {
-            shadowOf(Looper.getMainLooper()).idle()
-            graph.client.value?.let { return it }
-            check(System.nanoTime() < deadline) { "No client opened within 5 s." }
-            Thread.sleep(5)
+            looper.idle()
+            poll()?.let { return it }
+            val remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
+            check(remaining > 0) { "Nothing arrived within 5 s." }
+            looper.poll(remaining)
         }
     }
 
@@ -128,12 +138,7 @@ class ControllerWatchServiceTest {
         runBlocking { credentialStore.save(StoredCredentials("not a url", "ada", "k1", "phone-key")) }
 
         val service = Robolectric.buildService(ControllerWatchService::class.java).create().startCommand(0, 1)
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-        while (!shadowOf(service.get()).isStoppedBySelf) {
-            check(System.nanoTime() < deadline) { "The service did not stop within 5 s." }
-            Thread.sleep(5)
-            shadowOf(Looper.getMainLooper()).idle()
-        }
+        awaitOnMainLooper { Unit.takeIf { shadowOf(service.get()).isStoppedBySelf } }
 
         val alert = application.getSystemService(NotificationManager::class.java).activeNotifications.single { it.id == APP_ALERT_ID }
         assertEquals(

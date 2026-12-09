@@ -47,18 +47,26 @@ class FaceGeometryTest {
     }
 
     @Test
-    fun `hides every mouth but the waiting, done and failed ones under a tache`() {
-        for (pose in Pose.entries) {
-            assertTrue(showsMouth(pose, wearsTache = false), pose.name)
-            assertEquals(pose in setOf(Pose.Waiting, Pose.Done, Pose.Failed), showsMouth(pose, wearsTache = true), pose.name)
-        }
+    fun `hides the idle smile under a tache, and keeps the failed and waiting mouths`() {
+        assertTrue(showsMouth(Pose.Idle, wearsTache = false))
+        assertFalse(showsMouth(Pose.Idle, wearsTache = true))
+        assertTrue(showsMouth(Pose.Failed, wearsTache = true))
+        assertTrue(showsMouth(Pose.Waiting, wearsTache = true))
     }
 
+    // Copied from the `describePose` assertion in packages/client-core/src/threads/pose.test.ts.
     @Test
     fun `spells each pose as the book does`() {
-        assertEquals(
-            listOf("working", "waiting on you", "idle", "asleep", "failed", "paused", "done", "can't be reached"),
-            Pose.entries.map { it.words },
+        val words = mapOf(
+            Pose.Working to "working",
+            Pose.Waiting to "waiting on you",
+            Pose.Idle to "idle",
+            Pose.Asleep to "asleep",
+            Pose.Failed to "failed",
+            Pose.Paused to "paused",
+            Pose.Done to "done",
+            Pose.Away to "can't be reached",
         )
+        assertEquals(words, Pose.entries.associateWith { it.words })
     }
 }

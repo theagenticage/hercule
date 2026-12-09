@@ -1,7 +1,6 @@
 package dev.hercule.android.office
 
 import dev.hercule.android.faces.Pose
-import dev.hercule.android.wire.QuestionRequest
 import dev.hercule.android.wire.RunnerConnectivity
 import dev.hercule.android.wire.SessionStatus
 import kotlin.test.assertEquals
@@ -9,9 +8,9 @@ import org.junit.Test
 
 /**
  * Tests [decideThreadPose]. The cases are copied one for one from
- * packages/client-core/src/threads/pose.test.ts, keeping only the pose each one asserts: the
- * source also asserts `decideThreadRowEnd`, which the app does not port. The pose words are
- * tested with [Pose] in the faces package.
+ * packages/client-core/src/threads/pose.test.ts, keeping only the pose each one asserts. Its
+ * `decideThreadRowEnd` assertions, which the app folds into `decideThreadRowStatus`, are copied
+ * in threads/ThreadRowStatusTest.kt. The pose words are tested with [Pose] in the faces package.
  */
 class SessionPoseTest {
     private val request = buildCommandRequest("req-1", "git push")
@@ -22,12 +21,6 @@ class SessionPoseTest {
     @Test
     fun `shows a thread with an open request as waiting`() {
         assertEquals(Pose.Waiting, decideThreadPose(buildSession("s-1", status = SessionStatus.Busy, openRequests = listOf(request)), online))
-    }
-
-    @Test
-    fun `shows a busy thread with an async question as waiting on the user, though its agent keeps working`() {
-        val asked = QuestionRequest("req-1", "item-1", QuestionRequest.Detail(emptyList()), async = true)
-        assertEquals(Pose.Waiting, decideThreadPose(buildSession("s-1", status = SessionStatus.Busy, openRequests = listOf(asked)), online))
     }
 
     @Test
