@@ -106,7 +106,8 @@ import dev.hercule.android.wire.Project
 /**
  * What the Office screen draws: the [office] from `buildOffice`, the [projects] that tint each
  * project's rug, the [answeredRequestIds] whose answer was sent from here and has not failed,
- * and [waitingCount], how many threads wait on the user, on the tab bar's Threads tab.
+ * and [waitingCount], how many sessions wait on the user, as Waiting on you lists them (`SessionPresentation.waitingSessions`), on the
+ * tab bar's Threads tab.
  */
 data class OfficeUiState(val office: Office, val projects: List<Project>, val answeredRequestIds: Set<String>, val waitingCount: Int)
 

@@ -41,7 +41,8 @@ enum class Tab { Threads, Office, You }
 /**
  * Draws the book's tab bar, `.tabbar`: Threads, Intake, the new-thread button, Office and You.
  * [selected] is drawn in ink and [onSelect] opens a tab. Threads carries a badge with
- * [waitingCount], how many threads wait on the user, when it is above zero.
+ * [waitingCount], how many sessions wait on the user (Threads and Agent sessions, as Waiting on
+ * you lists them), when it is above zero.
  *
  * Intake and the new-thread button have no screens in the app yet. They are drawn faint and do
  * nothing, so the bar keeps the book's shape without offering what the app cannot do. Intake has

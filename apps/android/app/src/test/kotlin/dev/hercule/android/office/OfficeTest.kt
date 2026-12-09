@@ -128,6 +128,41 @@ class OfficeTest {
     }
 
     @Test
+    fun `gives each waiting Agent session that no row holds a Waiting row of its own, which opens it, its face on its own runner`() {
+        val sessions = listOf(
+            buildSession("s-3ds", "Fix 3-D Secure checkout", SessionStatus.Busy, runnerId = studio.id, projectId = webshop.id, openRequests = listOf(push), lastActivityAt = ago(10.minutes)),
+            // Two Agent sessions in a workspace where no Thread works, so no row holds either.
+            buildSession("s-release", "Ship release v2.15", SessionStatus.Idle, agentId = "ag-release", runnerId = box.id, projectId = ops.id, openRequests = listOf(publish, tag), lastActivityAt = ago(4.minutes), kind = SessionKind.Agent)
+                .copy(workspaceId = "w-release"),
+            buildSession("s-notes", "Write the release notes", SessionStatus.Idle, agentId = "ag-notes", runnerId = box.id, openRequests = listOf(grafana), lastActivityAt = ago(12.minutes), kind = SessionKind.Agent)
+                .copy(workspaceId = "w-release"),
+        )
+        val office = buildOffice(prepareSessionPresentation(sessions, projects, runners), emptyList(), emptyMap(), runners, projects, now)
+
+        assertEquals(listOf("3 waiting on you"), office.receipt)
+        val lane = office.lanes.single()
+        assertEquals(listOf("session:s-notes", "session:s-3ds", "session:s-release"), lane.rows.map { it.key })
+        assertEquals(
+            OfficeRow(
+                key = "session:s-release",
+                sessionId = "s-release",
+                assistantId = null,
+                face = OfficeFace("s-release", Pose.Waiting, isAssistant = false),
+                title = "Ship release v2.15",
+                pose = Pose.Waiting,
+                age = "4m",
+                project = ops,
+                askerLabel = null,
+                state = "Run npm publish?",
+                request = publish,
+                summary = null,
+            ),
+            lane.rows.last(),
+        )
+        assertEquals(listOf(listOf("s-3ds"), listOf("s-notes", "s-release")), office.fields.map { field -> field.faces.map { it.seed } })
+    }
+
+    @Test
     fun `lists the working rows and assistants, the most recently active first, a workspace as one row`() {
         val lane = readLane(OfficeLaneKind.Working)
         assertEquals(listOf("assistant:a-ada", "workspace:w-hook", "session:s-queued", "workspace:w-cart"), lane.rows.map { it.key })

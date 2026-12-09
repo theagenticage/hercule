@@ -50,28 +50,30 @@ data class OfficeLane(
 
 /**
  * One row of the Office: a group row of the Threads tab (the sessions of one workspace in which
- * a Thread works) or an assistant. Exactly one of [sessionId] (for a group row) and
- * [assistantId] (for an assistant) tells the screen what the row opens; an assistant's
- * [sessionId] is its current session, or null while it has none.
+ * a Thread works), a waiting Agent session no group row holds, or an assistant. Exactly one of
+ * [sessionId] (for a group row or an Agent session) and [assistantId] (for an assistant) tells
+ * the screen what the row opens; an assistant's [sessionId] is its current session, or null
+ * while it has none.
  *
- * - [key] tells rows apart across reads: the group's key ([GroupRow.key]), or `assistant:<id>`.
+ * - [key] tells rows apart across reads: the group's key ([GroupRow.key]), the Agent session's
+ *   ([WaitingSession.groupKey]), or `assistant:<id>`.
  * - [sessionId] is, for a group row, the session that decides its status
- *   ([GroupRow.statusSessionId]), which a tap opens.
+ *   ([GroupRow.statusSessionId]), which a tap opens; for an Agent session, its own.
  * - [face] is seeded by the group's lead, so it keeps its look while the session a tap opens
- *   changes, or by the assistant's id.
- * - [title] is the lead's title or the assistant's name.
+ *   changes, by the Agent session's id, or by the assistant's id.
+ * - [title] is the lead's title, the Agent session's own title, or the assistant's name.
  * - [age] is the time since the session that decides the status was last active, as
  *   [formatAge] writes it, or null for an assistant with no session.
  * - [project] is the row's project, or null for an assistant and for a row with no project or
  *   one the project list does not hold.
  * - [askerLabel] names the asking session when it is not the lead ([GroupAsk.askerLabel]), and
- *   is null otherwise.
+ *   is null otherwise, an Agent session's row included.
  * - [state] is the pose's words, and for a waiting row the question of [request] as
  *   [formatRequestQuestion] writes it, which the screen draws after [askerLabel].
  * - [request] is the oldest open Request of the session that waits, which the first waiting row
  *   answers inline; null when nothing waits.
- * - [summary] is the group's dots ([GroupRow.summary]), null for a group of one session and for
- *   an assistant.
+ * - [summary] is the group's dots ([GroupRow.summary]), null for a group of one session, for
+ *   an Agent session and for an assistant.
  */
 data class OfficeRow(
     val key: String,
@@ -108,8 +110,9 @@ data class OfficeField(
 /**
  * Builds the Office from what the app has read:
  *
- * - [presentation]: the group rows, one Office row each, and the sessions they are made of,
- *   which hold each row's Request and its lead's runner. Its sessions, groupless Agent sessions
+ * - [presentation]: the group rows, one Office row each; the waiting sessions, of which each
+ *   that no group row holds, an Agent session, gets an Office row of its own; and the sessions,
+ *   which hold each row's Request and its runner. Its sessions, groupless Agent sessions
  *   included, count towards their runner's capacity;
  * - [assistants] and [currentSessions]: each assistant and the current session of its main
  *   conversation, keyed by assistant id. An assistant missing from the map has no session yet;
@@ -122,6 +125,8 @@ data class OfficeField(
  *
  * - a group row is in the lane of its pose ([GroupRow.pose]): waiting, working or idle. An
  *   asleep or away row is not shown, as the desktop's Office seats no such thread;
+ * - a waiting Agent session no group row holds is in the Waiting lane, as Waiting on you on the
+ *   Threads tab lists it, and its face sits on its own runner;
  * - an assistant is in the Waiting or Working lane when its pose is waiting or working, in the
  *   [Office.lobby] when it is asleep, and in the Idle lane otherwise, so an assistant that
  *   can't be reached still has a row (pose from [decideAssistantPose]).
@@ -163,6 +168,25 @@ fun buildOffice(
         )
         Colleague(officeRow, row.activityAt, sessionsById.getValue(row.leadId).runnerId, lane)
     }
+    val groupKeys = presentation.groupRows.mapTo(HashSet()) { it.key }
+    val grouplessColleagues = presentation.waitingSessions.filter { it.groupKey !in groupKeys }.map { waiting ->
+        val session = sessionsById.getValue(waiting.sessionId)
+        val officeRow = OfficeRow(
+            key = waiting.groupKey,
+            sessionId = waiting.sessionId,
+            assistantId = null,
+            face = OfficeFace(waiting.sessionId, Pose.Waiting, isAssistant = false),
+            title = waiting.title,
+            pose = Pose.Waiting,
+            age = formatAge(waiting.activityAt, now),
+            project = session.projectId?.let(projectsById::get),
+            askerLabel = null,
+            state = waiting.question,
+            request = session.openRequests.first(),
+            summary = null,
+        )
+        Colleague(officeRow, waiting.activityAt, session.runnerId, OfficeLaneKind.Waiting)
+    }
     val assistantColleagues = assistants
         .sortedWith(compareBy<Assistant> { it.name }.thenBy { it.id })
         .map { assistant ->
@@ -191,7 +215,7 @@ fun buildOffice(
             )
             Colleague(row, session?.lastActivityAt, session?.runnerId, lane)
         }
-    val colleagues = groupColleagues + assistantColleagues
+    val colleagues = groupColleagues + grouplessColleagues + assistantColleagues
 
     val lanes = OfficeLaneKind.entries.mapNotNull { kind ->
         val inLane = colleagues.filter { it.lane == kind }
@@ -230,7 +254,7 @@ fun buildOffice(
 }
 
 /**
- * A group row or an assistant while the Office is built: its row; the activity time it is
+ * A group row, a groupless Agent session or an assistant while the Office is built: its row; the activity time it is
  * ordered by and the runner its face sits on, both null for an assistant with no session; and
  * the lane it goes in, or null when it is in no lane.
  */

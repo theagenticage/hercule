@@ -120,8 +120,8 @@ import kotlin.time.Instant
  * - [projects]: the projects, which name and tint each section and row;
  * - [now] and [zone]: the moment every age is measured from, and the time zone a snooze's end is
  *   written in;
- * - [waitingCount]: the badge on the tab bar, the Threads that wait on the user
- *   (`countWaitingThreads`).
+ * - [waitingCount]: the badge on the tab bar, how many sessions wait on the user, as Waiting on
+ *   you lists them (`SessionPresentation.waitingSessions`).
  */
 data class ThreadsUiState(
     val view: SidebarView,

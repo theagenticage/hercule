@@ -29,15 +29,8 @@ data class StoreLists(
 )
 
 /**
- * Counts the Threads among [sessions] that wait on the user: the badge on the Threads tab and on
- * a thread's back button. An Agent session's question and an assistant's are left out; an
- * assistant's shows in the Office's Waiting on you lane.
- */
-fun countWaitingThreads(sessions: List<Session>): Int = sessions.count { it.kind == SessionKind.Thread && it.openRequests.isNotEmpty() }
-
-/**
- * Keeps the Threads among [sessions], a Thread a run started among them. The screens and the
- * alerts that mean Threads read only these.
+ * Keeps the Threads among [sessions], a Thread a run started among them. The alerts and the Live
+ * Updates, which mean Threads, read only these.
  */
 fun selectThreads(sessions: List<Session>): List<Session> = sessions.filter { it.kind == SessionKind.Thread }
 

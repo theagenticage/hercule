@@ -7,10 +7,7 @@ import dev.hercule.android.wire.SessionKind
 import kotlin.test.assertEquals
 import org.junit.Test
 
-/**
- * Tests [selectThreads], which keeps the Threads for the lists and the alerts, and
- * [countWaitingThreads], the Waiting on you badge on the tab bar and the back button.
- */
+/** Tests [selectThreads], which keeps the Threads for the alerts and the Live Updates. */
 class StoreListsTest {
     /** Returns [session] waiting on the user to approve `git push`. */
     private fun markWaiting(session: Session): Session =
@@ -29,10 +26,5 @@ class StoreListsTest {
     @Test
     fun `keeps the Threads, a Thread a run started among them, and leaves out every other kind`() {
         assertEquals(listOf("s-fix", "s-idle", "s-from-run"), selectThreads(sessions).map { it.id })
-    }
-
-    @Test
-    fun `counts the waiting Threads only`() {
-        assertEquals(2, countWaitingThreads(sessions))
     }
 }

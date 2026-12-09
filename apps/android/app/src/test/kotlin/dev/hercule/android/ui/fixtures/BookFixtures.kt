@@ -7,7 +7,6 @@ import dev.hercule.android.office.buildOffice
 import dev.hercule.android.office.listWaiting
 import dev.hercule.android.ui.assistant.AssistantUiState
 import dev.hercule.android.ui.assistant.ReminderCard
-import dev.hercule.android.ui.countWaitingThreads
 import dev.hercule.android.ui.you.YouUiState
 import dev.hercule.android.ui.you.Licence
 import dev.hercule.android.ui.StoreLists
@@ -174,10 +173,13 @@ private val BOOK_LISTS = StoreLists(
     projects = PROJECTS,
 )
 
+/** The presentation of the book's sessions, which the Office and the badge read. */
+private val BOOK_PRESENTATION = prepareSessionPresentation(BOOK_LISTS.sessions, BOOK_LISTS.projects, BOOK_LISTS.runners)
+
 /** Returns the Office of office.html, built by `buildOffice` from the book's records. */
 fun buildBookOfficeState(): OfficeUiState = OfficeUiState(
     office = buildOffice(
-        presentation = prepareSessionPresentation(BOOK_LISTS.sessions, BOOK_LISTS.projects, BOOK_LISTS.runners),
+        presentation = BOOK_PRESENTATION,
         assistants = BOOK_LISTS.assistants,
         currentSessions = BOOK_LISTS.currentSessions,
         runners = BOOK_LISTS.runners,
@@ -186,7 +188,7 @@ fun buildBookOfficeState(): OfficeUiState = OfficeUiState(
     ),
     projects = PROJECTS,
     answeredRequestIds = emptySet(),
-    waitingCount = countWaitingThreads(BOOK_LISTS.sessions),
+    waitingCount = BOOK_PRESENTATION.waitingSessions.size,
 )
 
 /**
@@ -204,7 +206,7 @@ fun buildBookThreadState(request: SessionRequest = PUSH_REQUEST): ThreadUiState 
         blocks = buildThreadBlocks(transcript, listOf(request)),
         openRequest = request,
         openRequestAnswered = false,
-        waitingCount = countWaitingThreads(BOOK_LISTS.sessions),
+        waitingCount = BOOK_PRESENTATION.waitingSessions.size,
         resumeBlockedReason = null,
         now = BOOK_NOW,
         zone = UTC,
@@ -388,7 +390,7 @@ private fun buildThreadsState(sessions: List<Session>, doneShelfLimit: Int?, pre
         lastOpen = emptyMap(),
         preferences = preferences,
     )
-    return ThreadsUiState(selectSidebar(presentation, choices), preferences, PROJECTS, BOOK_NOW, ZoneId.of("UTC"), countWaitingThreads(sessions))
+    return ThreadsUiState(selectSidebar(presentation, choices), preferences, PROJECTS, BOOK_NOW, ZoneId.of("UTC"), presentation.waitingSessions.size)
 }
 
 /** The moment the Fix thread's turn started: 09:02 UTC. */

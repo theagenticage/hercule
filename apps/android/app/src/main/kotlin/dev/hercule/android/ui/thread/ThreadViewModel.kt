@@ -15,7 +15,6 @@ import dev.hercule.android.ui.AnsweredRequests
 import dev.hercule.android.ui.CallFailures
 import dev.hercule.android.ui.STOP_AFTER_MILLIS
 import dev.hercule.android.ui.StoreLists
-import dev.hercule.android.ui.countWaitingThreads
 import dev.hercule.android.ui.markdown.MessageAuthor
 import dev.hercule.android.ui.markdown.MessageDocuments
 import dev.hercule.android.ui.markdown.ParsedMessage
@@ -174,8 +173,8 @@ internal fun decideMessageSenders(blocks: List<ThreadBlock>, lists: StoreLists, 
  * Returns the state of the thread whose session is [sessionId], kept current from [store] while
  * the flow is collected. Its session is the one [ControllerStore.sessions] holds, or, once it has
  * left that list, the one [ControllerStore.observeSession] reads, the last one held standing in
- * until that read answers. It holds null until the store
- * has read the lists and the session.
+ * until that read answers. It holds null until the store has read the lists, prepared its
+ * presentation (for the badge) and read the session.
  * [answeredRequestIds] holds the Requests answered from the screen, as [AnsweredRequests.ids]
  * does.
  *
@@ -205,13 +204,14 @@ internal fun observeThreadState(store: ControllerStore, sessionId: String, answe
             .scan(null as Session?) { held, current -> current ?: held }
             .map { it?.takeIf { it.kind == SessionKind.Thread || it.kind == SessionKind.Agent } }
         combine(
-            combine(store.observeLists(), store.senderSessions, session, ::Triple),
+            combine(combine(store.observeLists(), store.presentation, ::Pair), store.senderSessions, session, ::Triple),
             store.observeTranscript(sessionId).throttleToFrames(),
             tickEveryMinute(),
             answeredRequestIds,
             documents.parsed,
-        ) { (lists, senderSessions, session), transcript, now, answeredIds, _ ->
-            if (lists == null || session == null) return@combine null
+        ) { (read, senderSessions, session), transcript, now, answeredIds, _ ->
+            val (lists, presentation) = read
+            if (lists == null || presentation == null || session == null) return@combine null
             val runner = lists.runners.find { it.id == session.runnerId }
             val blocks = transcript?.let { blockBuilder.build(it.rows, session.openRequests, it.tails) }.orEmpty()
             val senders = decideMessageSenders(blocks, lists, senderSessions)
@@ -224,7 +224,7 @@ internal fun observeThreadState(store: ControllerStore, sessionId: String, answe
                 blocks = blocks,
                 openRequest = session.openRequests.firstOrNull(),
                 openRequestAnswered = session.openRequests.firstOrNull()?.requestId in answeredIds,
-                waitingCount = countWaitingThreads(lists.sessions),
+                waitingCount = presentation.waitingSessions.size,
                 resumeBlockedReason = findResumeBlockedReason(session),
                 now = now,
                 zone = ZoneId.systemDefault(),

@@ -17,7 +17,6 @@ import dev.hercule.android.threads.readSidebarPreferences
 import dev.hercule.android.threads.selectSidebar
 import dev.hercule.android.ui.CallFailures
 import dev.hercule.android.ui.STOP_AFTER_MILLIS
-import dev.hercule.android.ui.countWaitingThreads
 import dev.hercule.android.ui.readFromClient
 import dev.hercule.android.ui.tickEveryMinute
 import dev.hercule.android.wire.SidebarGrouping
@@ -169,7 +168,7 @@ class ThreadsViewModel(private val client: StateFlow<ControllerClient?>, private
                     lastOpen = memory.lastOpen,
                     preferences = preferences,
                 )
-                ThreadsUiState(selectSidebar(presentation, choices), preferences, projects, now, ZoneId.systemDefault(), countWaitingThreads(presentation.sessions))
+                ThreadsUiState(selectSidebar(presentation, choices), preferences, projects, now, ZoneId.systemDefault(), presentation.waitingSessions.size)
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MILLIS), null)
