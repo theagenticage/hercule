@@ -284,20 +284,25 @@ describe("parsePlanUsageBody", () => {
     });
   });
 
-  it.each([
-    [2062, "no active M Plan subscription"],
-    [1002, "rate limit"],
-  ])("throws on code %s, which says nothing about the key", (code, message) => {
-    expect(() =>
-      parsePlanUsageBody({ base_resp: { status_code: code, status_msg: message } }, TAKEN_AT),
-    ).toThrow(`status_code ${code}: ${message}`);
-  });
+  it("throws on non-key status codes and malformed response bodies", () => {
+    for (const [code, message] of [
+      [2062, "no active M Plan subscription"],
+      [1002, "rate limit"],
+    ] as const) {
+      expect(
+        () =>
+          parsePlanUsageBody({ base_resp: { status_code: code, status_msg: message } }, TAKEN_AT),
+        String(code),
+      ).toThrow(`status_code ${code}: ${message}`);
+    }
 
-  it.each([
-    ["a body without base_resp", { model_remains: [] }],
-    ["a success without model_remains", { base_resp: { status_code: 0 } }],
-    ["a count that is text", answerWith({ current_interval_usage_count: "228" })],
-  ])("throws on %s, which is a defect of the plugin or of MiniMax", (_name, body) => {
-    expect(() => parsePlanUsageBody(body, TAKEN_AT)).toThrow();
+    const malformed: ReadonlyArray<readonly [string, unknown]> = [
+      ["a body without base_resp", { model_remains: [] }],
+      ["a success without model_remains", { base_resp: { status_code: 0 } }],
+      ["a count that is text", answerWith({ current_interval_usage_count: "228" })],
+    ];
+    for (const [label, body] of malformed) {
+      expect(() => parsePlanUsageBody(body, TAKEN_AT), label).toThrow();
+    }
   });
 });

@@ -43,9 +43,8 @@ const waitForProcessGone = async (pid: number): Promise<void> => {
 };
 
 describe("durable preparation outcomes", () => {
-  it.each(["creation", "before setup"] as const)(
-    "keeps interrupted %s failed when a process dies at a controlled Git barrier",
-    async (stage) => {
+  it("keeps interrupted creation and pre-setup failed when a process dies at a controlled Git barrier", async () => {
+    for (const stage of ["creation", "before setup"] as const) {
       const remote = makeRemote();
       const storageDir = createTemporaryDir("hercule-preparation-");
       const counter = join(storageDir, "setup-count");
@@ -104,17 +103,18 @@ describe("durable preparation outcomes", () => {
         process.kill(capturedGitPid, "SIGKILL");
         await waitForProcessGone(capturedGitPid);
         capturedGitPid = undefined;
-        expect(existsSync(counter)).toBe(false);
+        expect(existsSync(counter), stage).toBe(false);
 
         const report = await Effect.runPromise(makeTestWorkspaces({ storageDir }).provision(frame));
 
-        expect(report.status).toBe("failed");
-        expect(report.message).toMatch(
+        expect(report.status, stage).toBe("failed");
+        expect(report.message, stage).toMatch(
           /preparation (?:was |is )?interrupted|interrupted preparation|preparation.*incomplete/i,
         );
-        expect(existsSync(counter)).toBe(false);
+        expect(existsSync(counter), stage).toBe(false);
         expect(
           Effect.runSync(makeTestWorkspaces({ storageDir }).resolve(frame.workspaceId)),
+          stage,
         ).toBeUndefined();
       } finally {
         if (child.exitCode === null) child.kill("SIGKILL");
@@ -129,8 +129,8 @@ describe("durable preparation outcomes", () => {
           await waitForProcessGone(capturedGitPid);
         }
       }
-    },
-  );
+    }
+  });
 
   it("keeps preparation alive after cancelling a waiter and stops setup when its manager scope closes", async () => {
     const remote = makeRemote();
@@ -363,9 +363,8 @@ describe("durable preparation outcomes", () => {
 });
 
 describe("setup in each fresh managed working copy", () => {
-  it.each(["primary", "ephemeral"] as const)(
-    "runs once in a fresh %s with a scrubbed environment and skips completed replay",
-    async (kind) => {
+  it("runs once in fresh primary and ephemeral workspaces with a scrubbed env and skips replay", async () => {
+    for (const kind of ["primary", "ephemeral"] as const) {
       const remote = makeRemote();
       const storageDir = createTemporaryDir("hercule-preparation-");
       const counter = join(storageDir, "setup-count");
@@ -387,26 +386,26 @@ describe("setup in each fresh managed working copy", () => {
         gitEnv: { HERCULE_RUNNER_SOCKET: join(storageDir, "credential.sock") },
       });
       const first = await Effect.runPromise(manager.provision(frame));
-      expect(first.status, first.message).toBe("ready");
-      expect(existsSync(counter), "fresh working copy never ran its setup").toBe(true);
-      expect(readFileSync(counter, "utf8")).toBe("called\n");
+      expect(first.status, `${kind}: ${first.message}`).toBe("ready");
+      expect(existsSync(counter), `${kind}: setup ran`).toBe(true);
+      expect(readFileSync(counter, "utf8"), kind).toBe("called\n");
       const resolved = Effect.runSync(manager.resolve(frame.workspaceId));
       expect(resolved).toBeDefined();
-      expect(readFileSync(join(resolved!.cwd, "setup-cwd"), "utf8").trim()).toBe(
+      expect(readFileSync(join(resolved!.cwd, "setup-cwd"), "utf8").trim(), kind).toBe(
         realpathSync(resolved!.cwd),
       );
-      expect(readFileSync(join(resolved!.cwd, "setup-environment"), "utf8")).toBe("0||");
+      expect(readFileSync(join(resolved!.cwd, "setup-environment"), "utf8"), kind).toBe("0||");
 
-      expect(await Effect.runPromise(makeTestWorkspaces({ storageDir }).provision(frame))).toEqual(
-        first,
-      );
-      expect(readFileSync(counter, "utf8")).toBe("called\n");
-    },
-  );
+      expect(
+        await Effect.runPromise(makeTestWorkspaces({ storageDir }).provision(frame)),
+        kind,
+      ).toEqual(first);
+      expect(readFileSync(counter, "utf8"), kind).toBe("called\n");
+    }
+  });
 
-  it.each(["primary", "ephemeral"] as const)(
-    "enforces the setup deadline in a fresh %s and preserves failure on replay",
-    async (kind) => {
+  it("enforces the setup deadline in fresh primary and ephemeral workspaces and preserves failure on replay", async () => {
+    for (const kind of ["primary", "ephemeral"] as const) {
       const remote = makeRemote();
       const storageDir = createTemporaryDir("hercule-preparation-");
       const frame = buildProvisionFrame({
@@ -424,11 +423,12 @@ describe("setup in each fresh managed working copy", () => {
         makeTestWorkspaces({ storageDir, setupDeadlineMs: 100 }).provision(frame),
       );
 
-      expect(first.status).toBe("failed");
-      expect(first.message).toMatch(/still running|deadline/i);
-      expect(await Effect.runPromise(makeTestWorkspaces({ storageDir }).provision(frame))).toEqual(
-        first,
-      );
-    },
-  );
+      expect(first.status, kind).toBe("failed");
+      expect(first.message, kind).toMatch(/still running|deadline/i);
+      expect(
+        await Effect.runPromise(makeTestWorkspaces({ storageDir }).provision(frame)),
+        kind,
+      ).toEqual(first);
+    }
+  });
 });

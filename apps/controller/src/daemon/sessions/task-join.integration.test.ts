@@ -661,26 +661,29 @@ const arrangeThreadOnFinishedTask = async (
 });
 
 describe("the join rule on session.spawn and session.continue", () => {
-  it.each(JOIN_ROWS)("$name", async (row) => {
-    await withFleet(async (arranged) => {
-      const repo = await createRepo(arranged, "https://github.com/acme/web");
-      await expectOutcome(arranged, await row.run(arranged, repo));
-    });
-  });
-
-  it.each([
-    ["done", "invalid_state", 409],
-    ["dropped", "invalid_state", 409],
-    ["missing", "not_found", 404],
-    ["deleted", "not_found", 404],
-  ] as const)(
-    "refuses a named Task that is %s, and writes nothing",
-    async (state, code, status) => {
+  it("resolves or creates the Task across spawn and continue cases", async () => {
+    for (const row of JOIN_ROWS) {
       await withFleet(async (arranged) => {
         const repo = await createRepo(arranged, "https://github.com/acme/web");
+        await expectOutcome(arranged, await row.run(arranged, repo));
+      });
+    }
+  });
+
+  it("refuses a named Task that is done, dropped, missing, or deleted, and writes nothing", async () => {
+    await withFleet(async (arranged) => {
+      const repo = await createRepo(arranged, "https://github.com/acme/web");
+      const cases = [
+        ["done", "invalid_state", 409],
+        ["dropped", "invalid_state", 409],
+        ["missing", "not_found", 404],
+        ["deleted", "not_found", 404],
+      ] as const;
+
+      for (const [state, code, status] of cases) {
         let taskId = "0199f0b7-0000-7000-8000-00000000dead";
         if (state !== "missing") {
-          taskId = (await createTask(arranged, "A closed job")).id;
+          taskId = (await createTask(arranged, `A closed job (${state})`)).id;
           if (state === "deleted") {
             await readOk(
               await del(arranged.harness.base, `/api/v1/tasks/${taskId}`, arranged.token),
@@ -704,27 +707,24 @@ describe("the join rule on session.spawn and session.continue", () => {
           arranged.token,
         );
 
-        expect(response.status, await response.clone().text()).toBe(status);
+        expect(response.status, `${state}: ${await response.clone().text()}`).toBe(status);
         const body = (await response.json()) as { error: { code: string; message: string } };
-        expect(body.error.code).toBe(code);
+        expect(body.error.code, state).toBe(code);
         if (state === "done" || state === "dropped") {
-          expect(body.error.message).toMatch(/reopen/i);
+          expect(body.error.message, state).toMatch(/reopen/i);
         }
-        expect(await Promise.all(tables.map((table) => countRows(arranged, table)))).toEqual(
+        expect(await Promise.all(tables.map((table) => countRows(arranged, table))), state).toEqual(
           before,
         );
-        expect((await arranged.harness.platformEvents("task.created")).length).toBe(createdBefore);
-      });
-    },
-  );
+        expect((await arranged.harness.platformEvents("task.created")).length, state).toBe(
+          createdBefore,
+        );
+      }
 
-  it("makes one Task for a spawn retried with one dedup key", async () => {
-    await withFleet(async (arranged) => {
+      // Retrying a spawn with the same dedupKey creates only one Task.
       const before = await takeSnapshot(arranged);
-
       const first = await spawnOk(arranged, { prompt: "once", dedupKey: "build-1" });
       const repeat = await spawnOk(arranged, { prompt: "once", dedupKey: "build-1" });
-
       expect(repeat.id).toBe(first.id);
       const after = await takeSnapshot(arranged);
       expect(after.taskIds).toHaveLength(before.taskIds.length + 1);
@@ -863,19 +863,18 @@ const expectReopenOutcome = async (
   });
 };
 
-describe("a Done Thread taken off Done by session.reopen", () => {
-  it.each(REOPEN_ROWS)("$name", (row) => expectReopenOutcome(row, reopenThread));
-});
+describe("a Done Thread taken off Done, and reopening against resuming", () => {
+  it("applies the reopen rule across Task states via session.reopen and new input", async () => {
+    for (const row of REOPEN_ROWS) {
+      await expectReopenOutcome(row, reopenThread);
+    }
+    // Both paths share the same logic; one row proves new input reaches it.
+    await expectReopenOutcome(REOPEN_ROWS[1]!, sendInput);
+  });
 
-describe("a Done Thread taken off Done by a new input", () => {
-  // Both ways take the Thread off Done through the same function; one row (the
-  // second one, a finished Task) shows that a new input reaches it.
-  it("on a finished Task gets a new Task", () => expectReopenOutcome(REOPEN_ROWS[1]!, sendInput));
-});
-
-describe("reopening against resuming", () => {
-  it("keeps the Task of a Thread that was never Done and is resumed, even when the Task is finished", async () => {
+  it("keeps a non-Done resumed Thread's Task, and titles a blank-title reopened Thread 'Untitled thread'", async () => {
     await withFleet(async (arranged) => {
+      // Resuming a never-Done Thread keeps its finished Task without reopening.
       const thread = await spawnAndEnd(arranged);
       await finishTask(arranged, thread.taskId!);
       const before = await takeSnapshot(arranged);
@@ -888,7 +887,6 @@ describe("reopening against resuming", () => {
           arranged.token,
         ),
       );
-      // The resume sends a second start frame for the same session.
       await waitForStartFrames(arranged, thread.id, 2);
 
       const resumed = await readSession(arranged, thread.id);
@@ -896,23 +894,19 @@ describe("reopening against resuming", () => {
       expect("reopenedAt" in resumed).toBe(false);
       expect(await arranged.harness.audit("session.reopened")).toHaveLength(0);
       expect(await takeSnapshot(arranged)).toEqual(before);
-    });
-  });
 
-  it("titles the Task of a Done Thread with a blank title 'Untitled thread', and the Task still reads", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await spawnIdle(arranged, { prompt: "to be blanked" });
-      await clearTask(arranged, thread.id);
+      // Reopening a Done Thread with a blank title creates a readable 'Untitled thread' Task.
+      const blanked = await spawnIdle(arranged, { prompt: "to be blanked" });
+      await clearTask(arranged, blanked.id);
       await runWrite(
         arranged,
         arranged.harness
-          .sql`UPDATE sessions SET title = '' WHERE id = unhex(${compact(thread.id)})`,
+          .sql`UPDATE sessions SET title = '' WHERE id = unhex(${compact(blanked.id)})`,
       );
-      await markDone(arranged, thread.id);
+      await markDone(arranged, blanked.id);
+      await reopenThread(arranged, blanked.id);
 
-      await reopenThread(arranged, thread.id);
-
-      const taskId = (await readSession(arranged, thread.id)).taskId;
+      const taskId = (await readSession(arranged, blanked.id)).taskId;
       expect(taskId).toBeDefined();
       expect((await readTask(arranged, taskId!)).title).toBe("Untitled thread");
       const listed = await readOk<{ items: ReadonlyArray<Task> }>(
@@ -1081,16 +1075,18 @@ const TITLE_ROWS: ReadonlyArray<TitleRow> = [
 ];
 
 describe("the Task follows the Thread's generated title", () => {
-  it.each(TITLE_ROWS)("$name", async (row) => {
-    await withHeldTitles(async (arranged, titles) => {
-      const watched = await row.run(arranged, titles);
+  it("renames only an unrenamed active Task created for the Thread", async () => {
+    for (const row of TITLE_ROWS) {
+      await withHeldTitles(async (arranged, titles) => {
+        const watched = await row.run(arranged, titles);
 
-      await titles.waitForLaterAnswer();
+        await titles.waitForLaterAnswer();
 
-      for (const [taskId, title] of watched) {
-        expect((await readTask(arranged, taskId)).title, taskId).toBe(title);
-      }
-    });
+        for (const [taskId, title] of watched) {
+          expect((await readTask(arranged, taskId)).title, `${row.name} (${taskId})`).toBe(title);
+        }
+      });
+    }
   });
 });
 
@@ -1125,54 +1121,37 @@ const readFailure = async (arranged: Arranged, taskId: string) => {
 };
 
 describe("the failure a Task shows, when a Thread joins it", () => {
-  it("ends when a Thread is started on the Task by name, and the revision rises so an older Undo cannot restore it", async () => {
+  it("clears failure on explicit taskId join, and keeps it on workspace or caller-Task joins", async () => {
     await withFleet(async (arranged) => {
-      const task = await createTask(arranged, "Refund button");
-      const revision = await showFailure(arranged, task.id);
-
-      const session = await spawnOk(arranged, { taskId: task.id });
-
-      expect(session.taskId).toBe(task.id);
-      expect(await readFailure(arranged, task.id)).toEqual({
+      // Explicit taskId join clears failure and increments failure_revision.
+      const named = await createTask(arranged, "Refund button");
+      const namedRev = await showFailure(arranged, named.id);
+      const explicitSession = await spawnOk(arranged, { taskId: named.id });
+      expect(explicitSession.taskId).toBe(named.id);
+      expect(await readFailure(arranged, named.id), "explicit taskId").toEqual({
         failedRunId: null,
-        failureRevision: revision + 1,
+        failureRevision: namedRev + 1,
       });
-    });
-  });
 
-  it.each([
-    [
-      "the workspace's Task",
-      async (arranged: Arranged, repo: string) => {
-        const first = await spawnInNewWorkspace(arranged, repo);
-        return {
-          taskId: first.taskId!,
-          join: () => spawnOk(arranged, { workspace: buildExistingWorkspace(first) }),
-        };
-      },
-    ],
-    [
-      "the Task of the session that starts it",
-      async (arranged: Arranged) => {
-        const caller = await startCaller(arranged);
-        return {
-          taskId: caller.session.taskId!,
-          join: () => spawnOk(arranged, {}, caller.token),
-        };
-      },
-    ],
-  ])("is kept when a Thread joins %s", async (_name, arrange) => {
-    await withFleet(async (arranged) => {
+      // Workspace Task join keeps failure.
       const repo = await createRepo(arranged, "https://github.com/acme/web");
-      const { taskId, join } = await arrange(arranged, repo);
-      const revision = await showFailure(arranged, taskId);
-
-      const session = await join();
-
-      expect(session.taskId).toBe(taskId);
-      expect(await readFailure(arranged, taskId)).toEqual({
+      const first = await spawnInNewWorkspace(arranged, repo);
+      const wsRev = await showFailure(arranged, first.taskId!);
+      const wsSession = await spawnOk(arranged, { workspace: buildExistingWorkspace(first) });
+      expect(wsSession.taskId).toBe(first.taskId);
+      expect(await readFailure(arranged, first.taskId!), "workspace Task").toEqual({
         failedRunId: FAILED_RUN_ID.replaceAll("-", ""),
-        failureRevision: revision,
+        failureRevision: wsRev,
+      });
+
+      // Caller's Task join keeps failure.
+      const caller = await startCaller(arranged);
+      const callerRev = await showFailure(arranged, caller.session.taskId!);
+      const childSession = await spawnOk(arranged, {}, caller.token);
+      expect(childSession.taskId).toBe(caller.session.taskId);
+      expect(await readFailure(arranged, caller.session.taskId!), "caller Task").toEqual({
+        failedRunId: FAILED_RUN_ID.replaceAll("-", ""),
+        failureRevision: callerRev,
       });
     });
   });
@@ -1227,17 +1206,9 @@ const mergeTask = async (arranged: Arranged, sourceId: string, intoTaskId: strin
   );
 
 describe("the lead of a Task", () => {
-  it("is the Thread a new Task was made for, and stays so when a second Thread joins", async () => {
+  it("tracks lead across creation, announcement, joining, forking, spawned Threads, and Agent sessions", async () => {
     await withFleet(async (arranged) => {
-      const first = await spawnOk(arranged);
-      expect(await readLead(arranged, first.taskId!)).toBe(first.id);
-      await spawnOk(arranged, { taskId: first.taskId });
-      expect(await readLead(arranged, first.taskId!)).toBe(first.id);
-    });
-  });
-
-  it("is announced once with the Task a new Thread makes: task.created carries the lead and no second announcement follows", async () => {
-    await withFleet(async (arranged) => {
+      // Announced once with task.created carrying leadSessionId, and stays on second join.
       let first: Session | undefined;
       const pushes = await collectTaskPushesDuring(arranged.harness, arranged.token, async () => {
         first = await spawnOk(arranged);
@@ -1246,77 +1217,57 @@ describe("the lead of a Task", () => {
       const created = (await arranged.harness.platformEvents("task.created")).filter(
         (event) => (event.payload as { task: Task }).task.id === taskId,
       );
-      expect(created).toHaveLength(1);
+      expect(created, "task.created count").toHaveLength(1);
       expect((created[0]!.payload as { task: Task }).task.leadSessionId).toBe(first!.id);
       expect(
         pushes.filter((push) => push._tag === "invalidate" && push.ids.includes(taskId)),
       ).toEqual([{ _tag: "invalidate", ids: [taskId], kind: "created" }]);
-    });
-  });
+      await spawnOk(arranged, { taskId });
+      expect(await readLead(arranged, taskId), "stays after second join").toBe(first!.id);
 
-  it("is the first Thread to join a Task that was filed with no session", async () => {
-    await withFleet(async (arranged) => {
+      // First Thread to join a filed Task becomes lead; Agent sessions never become lead.
       const filed = await createTask(arranged, "Filed work");
       expect(await readLead(arranged, filed.id)).toBeNull();
-      const first = await spawnOk(arranged, { taskId: filed.id });
-      const second = await spawnOk(arranged, { taskId: filed.id });
-      expect(second.taskId).toBe(filed.id);
-      expect(await readLead(arranged, filed.id)).toBe(first.id);
-    });
-  });
+      const agentId = await createAgentId(arranged);
+      await spawnOk(arranged, { agentId, taskId: filed.id });
+      expect(await readLead(arranged, filed.id), "agent is never lead").toBeNull();
+      const filedFirst = await spawnOk(arranged, { taskId: filed.id });
+      const filedSecond = await spawnOk(arranged, { taskId: filed.id });
+      expect(filedSecond.taskId).toBe(filed.id);
+      expect(await readLead(arranged, filed.id), "first Thread on filed Task").toBe(filedFirst.id);
 
-  it("passes to a fork that continues the lead on the same Task", async () => {
-    await withFleet(async (arranged) => {
+      // Fork of lead on same Task takes lead.
       const parent = await spawnAndEnd(arranged);
       const fork = await forkSession(arranged, parent.id);
       expect(fork.taskId).toBe(parent.taskId);
-      expect(await readLead(arranged, parent.taskId!)).toBe(fork.id);
-    });
-  });
+      expect(await readLead(arranged, parent.taskId!), "fork of lead").toBe(fork.id);
 
-  it("does not pass to a fork of a Thread that is not the lead", async () => {
-    await withFleet(async (arranged) => {
+      // Fork of non-lead on same Task does not take lead.
       const lead = await spawnOk(arranged);
       const other = await spawnAndEnd(arranged, { taskId: lead.taskId });
-      const fork = await forkSession(arranged, other.id);
-      expect(fork.taskId).toBe(lead.taskId);
-      expect(await readLead(arranged, lead.taskId!)).toBe(lead.id);
-    });
-  });
+      const nonLeadFork = await forkSession(arranged, other.id);
+      expect(nonLeadFork.taskId).toBe(lead.taskId);
+      expect(await readLead(arranged, lead.taskId!), "fork of non-lead").toBe(lead.id);
 
-  it("does not pass to a fork that the join rule puts on another Task", async () => {
-    await withFleet(async (arranged) => {
-      const parent = await spawnAndEnd(arranged);
-      await finishTask(arranged, parent.taskId!);
-      const fork = await forkSession(arranged, parent.id);
-      expect(fork.taskId).not.toBe(parent.taskId);
-      expect(await readLead(arranged, parent.taskId!)).toBe(parent.id);
-      expect(await readLead(arranged, fork.taskId!)).toBe(fork.id);
-    });
-  });
+      // Fork moved to a new Task by join rule leaves old Task's lead alone and leads new Task.
+      const finishedParent = await spawnAndEnd(arranged);
+      await finishTask(arranged, finishedParent.taskId!);
+      const movedFork = await forkSession(arranged, finishedParent.id);
+      expect(movedFork.taskId).not.toBe(finishedParent.taskId);
+      expect(await readLead(arranged, finishedParent.taskId!)).toBe(finishedParent.id);
+      expect(await readLead(arranged, movedFork.taskId!)).toBe(movedFork.id);
 
-  it("does not pass to a Thread that a lead spawned", async () => {
-    await withFleet(async (arranged) => {
+      // Thread spawned by a lead does not take lead.
       const caller = await startCaller(arranged);
       const child = await spawnOk(arranged, {}, caller.token);
       expect(child.taskId).toBe(caller.session.taskId);
-      expect(await readLead(arranged, child.taskId!)).toBe(caller.session.id);
+      expect(await readLead(arranged, child.taskId!), "spawned child").toBe(caller.session.id);
     });
   });
 
-  it("is never a session of an Agent", async () => {
+  it("passes lead on move, reopen into new Task, and Task merge with stage reports", async () => {
     await withFleet(async (arranged) => {
-      const filed = await createTask(arranged, "Filed work");
-      const agentId = await createAgentId(arranged);
-      await spawnOk(arranged, { agentId, taskId: filed.id });
-      expect(await readLead(arranged, filed.id)).toBeNull();
-      const thread = await spawnOk(arranged, { taskId: filed.id });
-      expect(await readLead(arranged, filed.id)).toBe(thread.id);
-    });
-  });
-
-  it("passes to the oldest Thread left when the lead is moved away, or to nobody", async () => {
-    await withFleet(async (arranged) => {
+      // Moving lead passes to oldest remaining Thread, or to null when none remain.
       const lead = await spawnOk(arranged);
       const second = await spawnOk(arranged, { taskId: lead.taskId });
       await spawnOk(arranged, { taskId: lead.taskId });
@@ -1326,69 +1277,55 @@ describe("the lead of a Task", () => {
       expect(await readLead(arranged, lead.taskId!)).toBe(second.id);
       expect(await readLead(arranged, destination.id)).toBe(lead.id);
 
-      // Moving the lead of the destination Task to a new Task leaves it with no lead.
       await moveThread(arranged, lead.id);
-      expect(await readLead(arranged, destination.id)).toBeNull();
+      expect(await readLead(arranged, destination.id), "emptied destination").toBeNull();
       await moveThread(arranged, second.id, destination.id);
       expect(await readLead(arranged, destination.id)).toBe(second.id);
-    });
-  });
 
-  it("is nobody once the only Thread of a Task is moved away", async () => {
-    await withFleet(async (arranged) => {
       const only = await spawnOk(arranged);
-      const destination = await createTask(arranged, "Elsewhere");
-      await moveThread(arranged, only.id, destination.id);
-      expect(await readLead(arranged, only.taskId!)).toBeNull();
-    });
-  });
+      const otherDest = await createTask(arranged, "Elsewhere 2");
+      await moveThread(arranged, only.id, otherDest.id);
+      expect(await readLead(arranged, only.taskId!), "only Thread moved away").toBeNull();
 
-  it("passes to the oldest Thread left when the lead is taken off Done into another Task", async () => {
-    await withFleet(async (arranged) => {
-      const lead = await spawnIdle(arranged);
-      const second = await spawnOk(arranged, { taskId: lead.taskId });
-      await markDone(arranged, lead.id);
-      await finishTask(arranged, lead.taskId!);
+      // Reopening a lead into a new Task passes old Task's lead to oldest remaining Thread.
+      const reopenLead = await spawnIdle(arranged);
+      const reopenSecond = await spawnOk(arranged, { taskId: reopenLead.taskId });
+      await markDone(arranged, reopenLead.id);
+      await finishTask(arranged, reopenLead.taskId!);
+      await reopenThread(arranged, reopenLead.id);
+      const reopened = await readSession(arranged, reopenLead.id);
+      expect(reopened.taskId).not.toBe(reopenLead.taskId);
+      expect(await readLead(arranged, reopenLead.taskId!)).toBe(reopenSecond.id);
+      expect(await readLead(arranged, reopened.taskId!)).toBe(reopenLead.id);
 
-      await reopenThread(arranged, lead.id);
+      // Merge: survivor keeps its lead and stage report.
+      const survivor = await spawnOk(arranged);
+      const source = await spawnOk(arranged);
+      await insertStageReport(arranged, survivor.taskId!, survivor.id, "planned");
+      await insertStageReport(arranged, source.taskId!, source.id, "building");
+      await mergeTask(arranged, source.taskId!, survivor.taskId!);
+      expect(await readLead(arranged, survivor.taskId!), "merge keeps survivor lead").toBe(
+        survivor.id,
+      );
+      expect(await listReportedTasks(arranged)).toEqual([compact(survivor.taskId!)]);
+      const [claim] = await runSql(
+        arranged.harness.sql<{ readonly stage: string }>`SELECT stage FROM task_stage_reports
+          WHERE task_id = unhex(${compact(survivor.taskId!)})`,
+      );
+      expect(claim!.stage).toBe("planned");
 
-      const reopened = await readSession(arranged, lead.id);
-      expect(reopened.taskId).not.toBe(lead.taskId);
-      expect(await readLead(arranged, lead.taskId!)).toBe(second.id);
-      expect(await readLead(arranged, reopened.taskId!)).toBe(lead.id);
-    });
-  });
-
-  describe("in a merge", () => {
-    it("stays the survivor's, and its stage report stays too", async () => {
-      await withFleet(async (arranged) => {
-        const survivor = await spawnOk(arranged);
-        const source = await spawnOk(arranged);
-        await insertStageReport(arranged, survivor.taskId!, survivor.id, "planned");
-        await insertStageReport(arranged, source.taskId!, source.id, "building");
-
-        await mergeTask(arranged, source.taskId!, survivor.taskId!);
-
-        expect(await readLead(arranged, survivor.taskId!)).toBe(survivor.id);
-        expect(await listReportedTasks(arranged)).toEqual([compact(survivor.taskId!)]);
-        const [claim] = await runSql(
-          arranged.harness.sql<{ readonly stage: string }>`SELECT stage FROM task_stage_reports`,
-        );
-        expect(claim!.stage).toBe("planned");
-      });
-    });
-
-    it("comes from the source when the survivor has none, with the source's stage report", async () => {
-      await withFleet(async (arranged) => {
-        const survivor = await createTask(arranged, "Filed work");
-        const source = await spawnOk(arranged);
-        await insertStageReport(arranged, source.taskId!, source.id, "building");
-
-        await mergeTask(arranged, source.taskId!, survivor.id);
-
-        expect(await readLead(arranged, survivor.id)).toBe(source.id);
-        expect(await listReportedTasks(arranged)).toEqual([compact(survivor.id)]);
-      });
+      // Merge: survivor without a lead inherits source's lead and stage report.
+      const emptySurvivor = await createTask(arranged, "Filed work");
+      const source2 = await spawnOk(arranged);
+      await insertStageReport(arranged, source2.taskId!, source2.id, "building");
+      await mergeTask(arranged, source2.taskId!, emptySurvivor.id);
+      expect(await readLead(arranged, emptySurvivor.id), "merge inherits source lead").toBe(
+        source2.id,
+      );
+      expect(await listReportedTasks(arranged)).toEqual([
+        compact(survivor.taskId!),
+        compact(emptySurvivor.id),
+      ]);
     });
   });
 });

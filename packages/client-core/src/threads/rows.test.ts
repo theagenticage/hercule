@@ -66,18 +66,19 @@ const buildSession = (overrides: Partial<Session> & { id: string }): Session => 
 });
 
 describe("buildThreadRows", () => {
-  it.each<[SessionStatus, Mark]>([
-    ["busy", "working"],
-    ["starting", "working"],
-    ["queued", "working"],
-    ["idle", "idle"],
-    ["exited", "exited"],
-  ])("marks a %s session as %s", (status, mark) => {
-    const rows = buildThreadRows([buildSession({ id: "s1", status })], "plain", []);
-    expect(rows[0]).toMatchObject({ id: "s1", mark });
-  });
+  it("maps session status and resumability to marks, passes title and activityAt, and marks queued/offline ends", () => {
+    const statusMarks: readonly (readonly [SessionStatus, Mark])[] = [
+      ["busy", "working"],
+      ["starting", "working"],
+      ["queued", "working"],
+      ["idle", "idle"],
+      ["exited", "exited"],
+    ];
+    for (const [status, mark] of statusMarks) {
+      const rows = buildThreadRows([buildSession({ id: "s1", status })], "plain", []);
+      expect(rows[0], status).toMatchObject({ id: "s1", mark });
+    }
 
-  it("marks an exited session that can be resumed as idle, and one that cannot as exited", () => {
     const resumable = buildThreadRows(
       [buildSession({ id: "s1", status: "exited", resumable: true, nativeSessionId: "n" })],
       "plain",
@@ -91,10 +92,8 @@ describe("buildThreadRows", () => {
       [],
     );
     expect(gone[0]).toMatchObject({ id: "s2", mark: "exited" });
-  });
 
-  it("passes the session's title through, and lastActivityAt unformatted as activityAt", () => {
-    const rows = buildThreadRows(
+    const basic = buildThreadRows(
       [
         buildSession({
           id: "s1",
@@ -105,99 +104,14 @@ describe("buildThreadRows", () => {
       "plain",
       [],
     );
-    expect(rows[0]).toMatchObject({
+    expect(basic[0]).toMatchObject({
       id: "s1",
       title: "Fix the login bug",
       activityAt: "2026-09-08T09:05:00.000Z",
     });
-  });
 
-  it("shows the model's catalog name on the second line in meta mode", () => {
-    const rows = buildThreadRows(
-      [
-        buildSession({
-          id: "s1",
-          providerAccountId: CLAUDE.id,
-          modelSelection: { model: "claude-opus-5", options: {} },
-        }),
-      ],
-      "meta",
-      [],
-      [CLAUDE],
-    );
-    expect(rows[0]!.secondLine).toBe("Claude Opus 5");
-  });
-
-  it("shows the provider's default model by its display name rather than the word default", () => {
-    const rows = buildThreadRows(
-      [
-        buildSession({
-          id: "s1",
-          providerAccountId: CLAUDE.id,
-          modelSelection: { model: "default", options: {} },
-        }),
-      ],
-      "meta",
-      [],
-      [CLAUDE],
-    );
-    expect(rows[0]!.secondLine).toBe("Default (recommended)");
-  });
-
-  it("falls back to the slug for a model that no catalog offers", () => {
-    const rows = buildThreadRows(
-      [
-        buildSession({
-          id: "s1",
-          providerAccountId: CLAUDE.id,
-          modelSelection: { model: "claude-opus-4-8", options: {} },
-        }),
-      ],
-      "meta",
-      [],
-      [CLAUDE],
-    );
-    expect(rows[0]!.secondLine).toBe("claude-opus-4-8");
-  });
-
-  it("has no second line in plain mode", () => {
-    const rows = buildThreadRows(
-      [buildSession({ id: "s1", modelSelection: { model: "claude-opus-5", options: {} } })],
-      "plain",
-      [],
-    );
-    expect(rows[0]!.secondLine).toBeNull();
-  });
-
-  it("sorts rows by lastActivityAt, most recently active first", () => {
-    const older = buildSession({ id: "older", lastActivityAt: "2026-09-08T09:00:00.000Z" });
-    const newest = buildSession({ id: "newest", lastActivityAt: "2026-09-08T11:00:00.000Z" });
-    const middle = buildSession({ id: "middle", lastActivityAt: "2026-09-08T10:00:00.000Z" });
-
-    const rows = buildThreadRows([older, newest, middle], "plain", []);
-
-    expect(rows.map((row) => row.id)).toEqual(["newest", "middle", "older"]);
-  });
-
-  it("sorts rows active at the same moment by session id, whatever order they come in", () => {
-    const at = "2026-09-08T09:00:00.000Z";
-    const sessions = ["s-c", "s-a", "s-b"].map((id) => buildSession({ id, lastActivityAt: at }));
-
-    expect(buildThreadRows(sessions, "plain", []).map((row) => row.id)).toEqual([
-      "s-a",
-      "s-b",
-      "s-c",
-    ]);
-    expect(buildThreadRows(sessions.toReversed(), "plain", []).map((row) => row.id)).toEqual([
-      "s-a",
-      "s-b",
-      "s-c",
-    ]);
-  });
-
-  it("ends a queued row in queued, and any row on a disconnected runner in offline", () => {
     const offline: Runner = { ...buildRunner("runner-2", "moss"), connectivity: "offline" };
-    const rows = buildThreadRows(
+    const endRows = buildThreadRows(
       [
         buildSession({
           id: "queued",
@@ -210,11 +124,60 @@ describe("buildThreadRows", () => {
       "plain",
       [offline],
     );
-
-    expect(rows.map((row) => [row.id, row.end])).toEqual([
+    expect(endRows.map((row) => [row.id, row.end])).toEqual([
       ["queued", { kind: "word", word: "queued" }],
       ["busy", { kind: "mark", mark: "working" }],
       ["away", { kind: "word", word: "offline" }],
+    ]);
+  });
+
+  it("formats secondLine from the model catalog in meta mode and omits it in plain mode", () => {
+    const metaCases = [
+      ["claude-opus-5", "Claude Opus 5"],
+      ["default", "Default (recommended)"],
+      ["claude-opus-4-8", "claude-opus-4-8"],
+    ] as const;
+    for (const [model, expected] of metaCases) {
+      const rows = buildThreadRows(
+        [
+          buildSession({
+            id: "s1",
+            providerAccountId: CLAUDE.id,
+            modelSelection: { model, options: {} },
+          }),
+        ],
+        "meta",
+        [],
+        [CLAUDE],
+      );
+      expect(rows[0]!.secondLine, model).toBe(expected);
+    }
+
+    const plain = buildThreadRows(
+      [buildSession({ id: "s1", modelSelection: { model: "claude-opus-5", options: {} } })],
+      "plain",
+      [],
+    );
+    expect(plain[0]!.secondLine).toBeNull();
+  });
+
+  it("sorts rows by lastActivityAt descending with deterministic session id tie-breaking", () => {
+    const older = buildSession({ id: "older", lastActivityAt: "2026-09-08T09:00:00.000Z" });
+    const newest = buildSession({ id: "newest", lastActivityAt: "2026-09-08T11:00:00.000Z" });
+    const middle = buildSession({ id: "middle", lastActivityAt: "2026-09-08T10:00:00.000Z" });
+    expect(buildThreadRows([older, newest, middle], "plain", []).map((row) => row.id)).toEqual([
+      "newest",
+      "middle",
+      "older",
+    ]);
+
+    const at = "2026-09-08T09:00:00.000Z";
+    const tied = ["s-c", "s-a", "s-b"].map((id) => buildSession({ id, lastActivityAt: at }));
+    expect(buildThreadRows(tied, "plain", []).map((row) => row.id)).toEqual(["s-a", "s-b", "s-c"]);
+    expect(buildThreadRows(tied.toReversed(), "plain", []).map((row) => row.id)).toEqual([
+      "s-a",
+      "s-b",
+      "s-c",
     ]);
   });
 });

@@ -203,64 +203,66 @@ describe("what a harness declares it runs", () => {
     );
   });
 
-  it.each([
-    ["an unqualified provider id", { providerId: "zai" }],
-    ["a model argument without {model}", { kinds: [{ ...kind, modelArgument: "zai/model" }] }],
-    [
-      "a model argument with {model} twice",
-      { kinds: [{ ...kind, modelArgument: "{model}/{model}" }] },
-    ],
-    ["a model argument with another brace", { kinds: [{ ...kind, modelArgument: "{model}}" }] }],
-    [
-      "a model argument over the wire's length",
-      { kinds: [{ ...kind, modelArgument: `${"a".repeat(128)}{model}` }] },
-    ],
-    [
-      "a credential variable over the wire's length",
-      { kinds: [{ ...kind, credentialVariable: "A".repeat(129) }] },
-    ],
-    [
-      "a credential variable in lower case",
-      { kinds: [{ ...kind, credentialVariable: "zai_key" }] },
-    ],
-    ["an unknown model scope", { models: "some" }],
-  ])("refuses %s", (_label, change) => {
-    expect(accepts(HarnessProviderSupport, { ...support, ...change })).toBe(false);
+  it("refuses invalid provider ids, model arguments, credential variables, and model scopes", () => {
+    const invalid: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+      ["an unqualified provider id", { providerId: "zai" }],
+      ["a model argument without {model}", { kinds: [{ ...kind, modelArgument: "zai/model" }] }],
+      [
+        "a model argument with {model} twice",
+        { kinds: [{ ...kind, modelArgument: "{model}/{model}" }] },
+      ],
+      ["a model argument with another brace", { kinds: [{ ...kind, modelArgument: "{model}}" }] }],
+      [
+        "a model argument over the wire's length",
+        { kinds: [{ ...kind, modelArgument: `${"a".repeat(128)}{model}` }] },
+      ],
+      [
+        "a credential variable over the wire's length",
+        { kinds: [{ ...kind, credentialVariable: "A".repeat(129) }] },
+      ],
+      [
+        "a credential variable in lower case",
+        { kinds: [{ ...kind, credentialVariable: "zai_key" }] },
+      ],
+      ["an unknown model scope", { models: "some" }],
+    ];
+    for (const [label, change] of invalid) {
+      expect(accepts(HarnessProviderSupport, { ...support, ...change }), label).toBe(false);
+    }
   });
 });
 
 describe("a credential variable a harness declares", () => {
-  it.each([
-    "PATH",
-    "GH_TOKEN",
-    "NODE_OPTIONS",
-    "LD_PRELOAD",
-    "DYLD_INSERT_LIBRARIES",
-    "HERCULE_HOME",
-    "GIT_ASKPASS",
-    "CLAUDE_CONFIG_DIR",
-    "CODEX_HOME",
-    "PI_CODING_AGENT_DIR",
-  ])("refuses the reserved variable %s", (variable) => {
-    const support = {
-      providerId: "zai/zai",
-      kinds: [{ kind: "api-key", modelArgument: "zai/{model}", credentialVariable: variable }],
-      models: "own-list",
-    };
-
-    expect(accepts(HarnessProviderSupport, support)).toBe(false);
+  it("refuses every reserved environment variable", () => {
+    for (const variable of [
+      "PATH",
+      "GH_TOKEN",
+      "NODE_OPTIONS",
+      "LD_PRELOAD",
+      "DYLD_INSERT_LIBRARIES",
+      "HERCULE_HOME",
+      "GIT_ASKPASS",
+      "CLAUDE_CONFIG_DIR",
+      "CODEX_HOME",
+      "PI_CODING_AGENT_DIR",
+    ]) {
+      const support = {
+        providerId: "zai/zai",
+        kinds: [{ kind: "api-key", modelArgument: "zai/{model}", credentialVariable: variable }],
+        models: "own-list",
+      };
+      expect(accepts(HarnessProviderSupport, support), variable).toBe(false);
+    }
   });
 });
 
 describe("a harness id", () => {
-  it.each(["claude-code", "pi", "Codex_2.v1", "a".repeat(64)])("accepts %s", (word) => {
-    expect(accepts(HarnessWord, word)).toBe(true);
+  it("accepts valid folder-safe harness words and refuses invalid ones", () => {
+    for (const word of ["claude-code", "pi", "Codex_2.v1", "a".repeat(64)]) {
+      expect(accepts(HarnessWord, word), `accept ${word}`).toBe(true);
+    }
+    for (const word of ["", "my harness", "-pi", ".pi", "_pi", "a/b", "hârness", "a".repeat(65)]) {
+      expect(accepts(HarnessWord, word), `refuse ${JSON.stringify(word)}`).toBe(false);
+    }
   });
-
-  it.each(["", "my harness", "-pi", ".pi", "_pi", "a/b", "hârness", "a".repeat(65)])(
-    "refuses %j, because it names a folder in the Harness Home",
-    (word) => {
-      expect(accepts(HarnessWord, word)).toBe(false);
-    },
-  );
 });

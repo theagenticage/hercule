@@ -1,7 +1,6 @@
 /**
- * Tests that opening and closing the rest of a cell, or a stack, keeps the
- * button that was pressed where it is on screen, by scrolling the board to
- * make up for the cards that appear or leave above it.
+ * Tests that opening and closing cells, stacks, and Initiative rows keeps the
+ * pressed control anchored on screen and launches/reuses fold flights.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render } from "@testing-library/react";
@@ -11,19 +10,15 @@ import { findBody } from "../../app/motion";
 import { useViewMotion } from "./use-view-motion";
 import type { WorkView } from "./use-work-view";
 
-/** An arrangement with no Initiative row under any lane. */
 const NO_ROWS = { findLane: () => undefined };
-
 const CORE_LANE = buildLane("core", "Core", "core", []);
 const PLATFORM_ROW = buildLane("initiative-row:platform", "Platform", null, [], {
   initiative: { initiativeId: "platform", hue: 245, isRow: true, doneRingCount: 0 },
 });
-
-/** How far the button moves down while its cell is open: the height of the extra cards. */
 const OPEN_CELL_HEIGHT = 1000;
+const STACK_ID = "lane/ticket";
 
-/** A board of one lane with one cell. jsdom has no layout, so the rects below describe where each part sits. */
-function Board(): JSX.Element {
+function CellBoard(): JSX.Element {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [isOpen, setIsOpen] = useState(false);
   const view = {
@@ -59,58 +54,6 @@ function Board(): JSX.Element {
   );
 }
 
-describe("useViewMotion toggleCell", () => {
-  it.each(["opens", "closes"])("keeps the button still on screen when the cell %s", (action) => {
-    const { getByTestId, container } = render(<Board />);
-    const scroller = getByTestId("scroller");
-    const lane = container.querySelector<HTMLElement>(".board-lane")!;
-    const button = container.querySelector<HTMLElement>("button")!;
-    const rect = (top: number): DOMRect => ({ top, bottom: top, height: 0 }) as DOMRect;
-    // The lane's top never moves, but the button sits 1000px lower while the cell is open.
-    lane.getBoundingClientRect = () => rect(100 - scroller.scrollTop);
-    button.getBoundingClientRect = () =>
-      rect(300 - scroller.scrollTop + (lane.dataset["open"] === "true" ? OPEN_CELL_HEIGHT : 0));
-    if (action === "closes") {
-      fireEvent.click(button);
-      scroller.scrollTop = OPEN_CELL_HEIGHT;
-    }
-    const before = button.getBoundingClientRect().top;
-    fireEvent.click(button);
-    expect(button.getBoundingClientRect().top).toBe(before);
-  });
-});
-
-describe("useViewMotion toggleCell flights", () => {
-  beforeEach(() => {
-    document.documentElement.style.setProperty("--dur-2", "200ms");
-    // jsdom has no layout: every part is the same 40px strip, which is in view of the scroller.
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
-      new DOMRect(0, 10, 100, 40),
-    );
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-    document.documentElement.style.removeProperty("--dur-2");
-  });
-
-  it("sends each card a closing cell hides back to its button, a card alone as well", () => {
-    const { container } = render(<Board />);
-    const button = container.querySelector<HTMLElement>("button")!;
-    fireEvent.click(button);
-    fireEvent.click(button);
-    expect(
-      [...container.querySelectorAll<HTMLElement>("[data-flight-card]")].map(
-        (flight) => flight.dataset["flightCard"],
-      ),
-    ).toEqual(["c5", "c6"]);
-  });
-});
-
-/** The id of the stack in the board below. */
-const STACK_ID = "lane/ticket";
-
-/** A board of one lane with a stack. Pressing its sheet opens or closes the members. */
 function StackBoard(): JSX.Element {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [isOpen, setIsOpen] = useState(false);
@@ -152,31 +95,6 @@ function StackBoard(): JSX.Element {
   );
 }
 
-describe("useViewMotion toggleStack", () => {
-  it.each(["opens", "closes"])("keeps the sheet still on screen when the stack %s", (action) => {
-    const { getByTestId, container } = render(<StackBoard />);
-    const scroller = getByTestId("scroller");
-    const lane = container.querySelector<HTMLElement>(".board-lane")!;
-    const sheet = container.querySelector<HTMLElement>(".board-stack-bar")!;
-    const rect = (top: number): DOMRect => ({ top, bottom: top, height: 0 }) as DOMRect;
-    // The lane's top never moves, but the sheet sits 400px lower while the stack is open.
-    lane.getBoundingClientRect = () => rect(100 - scroller.scrollTop);
-    sheet.getBoundingClientRect = () =>
-      rect(300 - scroller.scrollTop + (lane.dataset["open"] === "true" ? 400 : 0));
-    if (action === "closes") {
-      fireEvent.click(sheet);
-      scroller.scrollTop = 400;
-    }
-    const before = sheet.getBoundingClientRect().top;
-    fireEvent.click(sheet);
-    expect(sheet.getBoundingClientRect().top).toBe(before);
-    expect(container.querySelectorAll(".board-stack-members")).toHaveLength(
-      action === "opens" ? 1 : 0,
-    );
-  });
-});
-
-/** A board of one Initiative row, open or folded, and the block heading over it. */
 function RowBoard({ calls }: { readonly calls: string[] }): JSX.Element {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [isOpen, setIsOpen] = useState(false);
@@ -219,38 +137,6 @@ function RowBoard({ calls }: { readonly calls: string[] }): JSX.Element {
   );
 }
 
-describe("useViewMotion toggleFold of an Initiative row", () => {
-  it("toggles the row of the Initiative through the view, and keeps the row still", () => {
-    const calls: string[] = [];
-    const { getByTestId, container } = render(<RowBoard calls={calls} />);
-    const scroller = getByTestId("scroller");
-    const row = container.querySelector<HTMLElement>(".initiative-row")!;
-    const rect = (top: number): DOMRect => ({ top, bottom: top, height: 0 }) as DOMRect;
-    // The row's top sits 500px lower while it is open, as if cards above it had grown.
-    row.getBoundingClientRect = () =>
-      rect(300 - scroller.scrollTop + (row.dataset["open"] === "true" ? 500 : 0));
-    const before = row.getBoundingClientRect().top;
-
-    fireEvent.click(container.querySelector(".initiative-toggle")!);
-
-    expect(calls).toEqual(["initiative-row:platform"]);
-    expect(row.className).toContain("is-open");
-    expect(row.getBoundingClientRect().top).toBe(before);
-  });
-
-  it("folds and opens the block of rows as one change", () => {
-    const { container } = render(<RowBoard calls={[]} />);
-    const heading = container.querySelector(".initiative-block-button")!;
-
-    fireEvent.click(heading);
-    expect(container.querySelector(".initiative-row")).toBeNull();
-
-    fireEvent.click(heading);
-    expect(container.querySelector(".initiative-row")).not.toBeNull();
-  });
-});
-
-/** A board of one Project lane with an open Initiative row under it (In lanes), whose card is in the row. */
 function LaneWithRowBoard(): JSX.Element {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [isFolded, setIsFolded] = useState(false);
@@ -294,53 +180,127 @@ function LaneWithRowBoard(): JSX.Element {
   );
 }
 
-describe("useViewMotion toggleFold with an Initiative row under the lane", () => {
-  beforeEach(() => {
+describe("useViewMotion", () => {
+  it("toggleCell keeps the toggle button anchored on open & close and launches flight cards on close", () => {
+    const { getByTestId, container, unmount } = render(<CellBoard />);
+    const scroller = getByTestId("scroller");
+    const lane = container.querySelector<HTMLElement>(".board-lane")!;
+    const button = container.querySelector<HTMLElement>("button")!;
+    const rect = (top: number): DOMRect => ({ top, bottom: top, height: 0 }) as DOMRect;
+    lane.getBoundingClientRect = () => rect(100 - scroller.scrollTop);
+    button.getBoundingClientRect = () =>
+      rect(300 - scroller.scrollTop + (lane.dataset["open"] === "true" ? OPEN_CELL_HEIGHT : 0));
+
+    const beforeOpen = button.getBoundingClientRect().top;
+    fireEvent.click(button);
+    expect(button.getBoundingClientRect().top).toBe(beforeOpen);
+
+    scroller.scrollTop = OPEN_CELL_HEIGHT;
+    const beforeClose = button.getBoundingClientRect().top;
+    fireEvent.click(button);
+    expect(button.getBoundingClientRect().top).toBe(beforeClose);
+    unmount();
+
+    // Closing with motion enabled launches flights for the hidden cards.
     document.documentElement.style.setProperty("--dur-2", "200ms");
-    // jsdom has no layout: every part is the same 40px strip, which is in view of the scroller.
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
-      new DOMRect(0, 10, 100, 40),
-    );
+    const spy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(0, 10, 100, 40));
+    try {
+      const flightView = render(<CellBoard />);
+      const flightButton = flightView.container.querySelector<HTMLElement>("button")!;
+      fireEvent.click(flightButton);
+      fireEvent.click(flightButton);
+      expect(
+        [...flightView.container.querySelectorAll<HTMLElement>("[data-flight-card]")].map(
+          (flight) => flight.dataset["flightCard"],
+        ),
+      ).toEqual(["c5", "c6"]);
+    } finally {
+      spy.mockRestore();
+      document.documentElement.style.removeProperty("--dur-2");
+    }
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    document.documentElement.style.removeProperty("--dur-2");
+  it("toggleStack keeps the stack bar anchored when opening and closing", () => {
+    const { getByTestId, container } = render(<StackBoard />);
+    const scroller = getByTestId("scroller");
+    const lane = container.querySelector<HTMLElement>(".board-lane")!;
+    const sheet = container.querySelector<HTMLElement>(".board-stack-bar")!;
+    const rect = (top: number): DOMRect => ({ top, bottom: top, height: 0 }) as DOMRect;
+    lane.getBoundingClientRect = () => rect(100 - scroller.scrollTop);
+    sheet.getBoundingClientRect = () =>
+      rect(300 - scroller.scrollTop + (lane.dataset["open"] === "true" ? 400 : 0));
+
+    const beforeOpen = sheet.getBoundingClientRect().top;
+    fireEvent.click(sheet);
+    expect(sheet.getBoundingClientRect().top).toBe(beforeOpen);
+    expect(container.querySelectorAll(".board-stack-members")).toHaveLength(1);
+
+    scroller.scrollTop = 400;
+    const beforeClose = sheet.getBoundingClientRect().top;
+    fireEvent.click(sheet);
+    expect(sheet.getBoundingClientRect().top).toBe(beforeClose);
+    expect(container.querySelectorAll(".board-stack-members")).toHaveLength(0);
   });
 
-  it("flies the row's cards into the folded lane's count", () => {
-    const { container } = render(<LaneWithRowBoard />);
+  it("toggleFold anchors an Initiative row and toggleInitiativeBlock folds/opens the block", () => {
+    const calls: string[] = [];
+    const { getByTestId, container } = render(<RowBoard calls={calls} />);
+    const scroller = getByTestId("scroller");
+    const row = container.querySelector<HTMLElement>(".initiative-row")!;
+    const rect = (top: number): DOMRect => ({ top, bottom: top, height: 0 }) as DOMRect;
+    row.getBoundingClientRect = () =>
+      rect(300 - scroller.scrollTop + (row.dataset["open"] === "true" ? 500 : 0));
+    const before = row.getBoundingClientRect().top;
 
-    fireEvent.click(container.querySelector("button")!);
+    fireEvent.click(container.querySelector(".initiative-toggle")!);
+    expect(calls).toEqual(["initiative-row:platform"]);
+    expect(row.getBoundingClientRect().top).toBe(before);
 
-    // A flight with no target is removed at once, so a copy that stands has found the count.
-    expect(container.querySelectorAll("[data-flight-card='queue']")).toHaveLength(1);
-    expect(container.querySelector("[data-fold-row='core']")).not.toBeNull();
+    const heading = container.querySelector(".initiative-block-button")!;
+    fireEvent.click(heading);
+    expect(container.querySelector(".initiative-row")).toBeNull();
+    fireEvent.click(heading);
+    expect(container.querySelector(".initiative-row")).not.toBeNull();
   });
 
-  it("grows the row's cards out of the lane's count when the lane opens", () => {
-    const { container } = render(<LaneWithRowBoard />);
-    const toggle = container.querySelector("button")!;
-    fireEvent.click(toggle);
-    // Let the fold's copy go, so that the cards grow out of the count and not out of the copy.
-    container.querySelector("[data-flight-card='queue']")?.remove();
+  describe("toggleFold with an Initiative row under a Project lane", () => {
+    beforeEach(() => {
+      document.documentElement.style.setProperty("--dur-2", "200ms");
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, 10, 100, 40),
+      );
+    });
 
-    fireEvent.click(toggle);
+    afterEach(() => {
+      vi.restoreAllMocks();
+      document.documentElement.style.removeProperty("--dur-2");
+    });
 
-    const card = container.querySelector<HTMLElement>("[data-card-id='queue']")!;
-    expect(findBody(card)?.values.s).toBe(0.1);
-  });
+    it("flies row cards into folded count, grows them back on reopen, and reuses in-flight copy when reopened halfway", () => {
+      const { container } = render(<LaneWithRowBoard />);
+      const toggle = container.querySelector("button")!;
 
-  it("starts the row's card from its copy still in flight when the lane opens again halfway", () => {
-    const { container } = render(<LaneWithRowBoard />);
-    const toggle = container.querySelector("button")!;
-    fireEvent.click(toggle);
+      // Fold: launches flight into folded lane count.
+      fireEvent.click(toggle);
+      expect(container.querySelectorAll("[data-flight-card='queue']")).toHaveLength(1);
+      expect(container.querySelector("[data-fold-row='core']")).not.toBeNull();
 
-    fireEvent.click(toggle);
+      // Reopen mid-flight: reuses copy at full scale/opacity.
+      fireEvent.click(toggle);
+      expect(container.querySelector("[data-flight-card='queue']")).toBeNull();
+      expect(
+        findBody(container.querySelector<HTMLElement>("[data-card-id='queue']")!)?.values,
+      ).toMatchObject({ s: 1, o: 1 });
 
-    const card = container.querySelector<HTMLElement>("[data-card-id='queue']")!;
-    // The copy hands its place to the card: it is gone, and the card is solid where the copy was.
-    expect(container.querySelector("[data-flight-card='queue']")).toBeNull();
-    expect(findBody(card)?.values).toMatchObject({ s: 1, o: 1 });
+      // Fold, let copy finish, then reopen: grows from folded count (scale 0.1).
+      fireEvent.click(toggle);
+      container.querySelector("[data-flight-card='queue']")?.remove();
+      fireEvent.click(toggle);
+      expect(
+        findBody(container.querySelector<HTMLElement>("[data-card-id='queue']")!)?.values.s,
+      ).toBe(0.1);
+    });
   });
 });

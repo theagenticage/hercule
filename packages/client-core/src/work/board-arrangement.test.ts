@@ -46,83 +46,65 @@ const arrange = (
   board: WorkBoard = BOARD,
 ) => arrangeTestBoard(board, { projects: PROJECTS, initiatives: INITIATIVES, ...overrides });
 
-describe("arrangeBoard containers", () => {
-  it("puts the rows On top in the block, and the Project lanes after it", () => {
-    const arranged = arrange({ place: "top" });
-
-    expect(arranged.groupBy).toBe(PROJECT_FACET_ID);
-    expect(arranged.block?.rows.map((row) => row.lane.id)).toEqual([
+describe("arrangeBoard", () => {
+  it("arranges Initiative rows On top, In lanes, Group by Initiative, and falls back to Project", () => {
+    const onTop = arrange({ place: "top" });
+    expect(onTop.groupBy).toBe(PROJECT_FACET_ID);
+    expect(onTop.block?.rows.map((row) => row.lane.id)).toEqual([
       "initiative-row:platform",
       "initiative-row:launch",
       "initiative-row:orphan",
     ]);
-    expect(arranged.lanes.map((each) => each.lane.id)).toEqual([
+    expect(onTop.lanes.map((each) => each.lane.id)).toEqual([
       "checkout",
       "storefront",
       NO_PROJECT_LANE_ID,
     ]);
-    expect(arranged.lanes.flatMap((each) => each.rows)).toEqual([]);
-  });
+    expect(onTop.lanes.flatMap((each) => each.rows)).toEqual([]);
 
-  it("puts each row under the lane of its Project In lanes, and has no block", () => {
-    const arranged = arrange({ place: "lanes" });
-
-    expect(arranged.block).toBeNull();
+    const inLanes = arrange({ place: "lanes" });
+    expect(inLanes.block).toBeNull();
     expect(
-      arranged.lanes.map((each) => [each.lane.id, each.rows.map((row) => row.lane.id)]),
+      inLanes.lanes.map((each) => [each.lane.id, each.rows.map((row) => row.lane.id)]),
     ).toEqual([
       ["checkout", []],
       ["storefront", ["initiative-row:platform"]],
       [NO_PROJECT_LANE_ID, ["initiative-row:launch", "initiative-row:orphan"]],
     ]);
-  });
 
-  it("draws the row of an Initiative whose Project is deleted in No project", () => {
-    const arranged = arrange({ place: "lanes", initiatives: [ORPHAN] });
+    const firstRow = inLanes.lanes.flatMap((each) => each.rows)[0];
+    expect(firstRow).toBeDefined();
+    expect(inLanes.everyLane).toContain(firstRow);
+    expect(inLanes.drawnLanes).toContain(firstRow);
+    expect(inLanes.findLane("initiative-row:platform")).toBe(firstRow);
 
-    expect(arranged.findLane(NO_PROJECT_LANE_ID)?.rows.map((row) => row.lane.id)).toEqual([
+    const orphanOnly = arrange({ place: "lanes", initiatives: [ORPHAN] });
+    expect(orphanOnly.findLane(NO_PROJECT_LANE_ID)?.rows.map((row) => row.lane.id)).toEqual([
       "initiative-row:orphan",
     ]);
-    expect(arranged.lanes.flatMap((each) => each.rows)).toHaveLength(1);
-  });
+    expect(orphanOnly.lanes.flatMap((each) => each.rows)).toHaveLength(1);
 
-  it("draws the same row instance in the container and in the flat lists", () => {
-    const arranged = arrange({ place: "lanes" });
-    const row = arranged.lanes.flatMap((each) => each.rows)[0];
-
-    expect(row).toBeDefined();
-    expect(arranged.everyLane).toContain(row);
-    expect(arranged.drawnLanes).toContain(row);
-    expect(arranged.findLane("initiative-row:platform")).toBe(row);
-  });
-
-  it("draws plain lanes, with no row, for Group by Initiative", () => {
-    const arranged = arrange({ requestedGroupBy: INITIATIVE_FACET_ID });
-
-    expect(arranged.groupBy).toBe(INITIATIVE_FACET_ID);
-    expect(arranged.block).toBeNull();
-    expect(arranged.lanes.map((each) => each.lane.id)).toEqual([
+    const byInitiative = arrange({ requestedGroupBy: INITIATIVE_FACET_ID });
+    expect(byInitiative.groupBy).toBe(INITIATIVE_FACET_ID);
+    expect(byInitiative.block).toBeNull();
+    expect(byInitiative.lanes.map((each) => each.lane.id)).toEqual([
       "initiative:platform",
       "initiative:launch",
       "initiative:orphan",
       NO_INITIATIVE_LANE_ID,
     ]);
-    expect(arranged.lanes.flatMap((each) => each.rows)).toEqual([]);
-  });
+    expect(byInitiative.lanes.flatMap((each) => each.rows)).toEqual([]);
 
-  it("draws Project instead of a grouping the board does not have, or of Initiative once none is open", () => {
     expect(arrange({ requestedGroupBy: "acme/project" }).groupBy).toBe(PROJECT_FACET_ID);
     expect(arrange({ requestedGroupBy: INITIATIVE_FACET_ID, initiatives: [] }).groupBy).toBe(
       PROJECT_FACET_ID,
     );
   });
-});
 
-describe("arrangeBoard folds", () => {
-  it("shows the rows folded and the lanes open by default", () => {
-    const arranged = arrange({ place: "lanes" });
-
-    expect(arranged.everyLane.map((each) => [each.lane.id, each.isFolded])).toEqual([
+  it("applies default, saved, and filter-scoped folds for lanes, rows, and the top block", () => {
+    expect(
+      arrange({ place: "lanes" }).everyLane.map((each) => [each.lane.id, each.isFolded]),
+    ).toEqual([
       ["checkout", false],
       ["storefront", false],
       ["initiative-row:platform", true],
@@ -130,243 +112,182 @@ describe("arrangeBoard folds", () => {
       ["initiative-row:launch", true],
       ["initiative-row:orphan", true],
     ]);
-  });
 
-  it("leaves out of the drawn lanes the rows under a folded lane, and keeps the lane", () => {
-    const folds = buildBoardFolds({ saved: { foldedLaneIds: ["storefront"] } });
-    const arranged = arrange({ place: "lanes", folds });
-
-    expect(listDrawnLaneIds(arranged)).toEqual([
+    const foldedLane = arrange({
+      place: "lanes",
+      folds: buildBoardFolds({ saved: { foldedLaneIds: ["storefront"] } }),
+    });
+    expect(listDrawnLaneIds(foldedLane)).toEqual([
       "checkout",
       "storefront",
       NO_PROJECT_LANE_ID,
       "initiative-row:launch",
       "initiative-row:orphan",
     ]);
-    expect(arranged.findLane("initiative-row:platform")).toBeDefined();
-    expect(arranged.findLane("storefront")?.heldInitiatives).toEqual([
+    expect(foldedLane.findLane("initiative-row:platform")).toBeDefined();
+    expect(foldedLane.findLane("storefront")?.heldInitiatives).toEqual([
       { id: "platform", hue: 245, name: "Platform" },
     ]);
-  });
 
-  it("leaves out of the drawn lanes the rows On top while their block is folded, and keeps the lanes", () => {
-    const folds = buildBoardFolds({ saved: { isInitiativeBlockFolded: true } });
-    const arranged = arrange({ place: "top", folds });
-
-    expect(arranged.block?.isFolded).toBe(true);
-    expect(arranged.block?.rows).toHaveLength(3);
-    expect(listDrawnLaneIds(arranged)).toEqual(["checkout", "storefront", NO_PROJECT_LANE_ID]);
-  });
-
-  it("opens the rows and the block while a filter is on, whatever was saved", () => {
-    const folds = buildBoardFolds({
-      isFiltering: true,
-      saved: { isInitiativeBlockFolded: true, foldedLaneIds: ["storefront"] },
-    });
-    const arranged = arrange({ place: "top", folds });
-
-    expect(arranged.block?.isFolded).toBe(false);
-    expect(arranged.everyLane.every((each) => !each.isFolded)).toBe(true);
-  });
-
-  it("keeps the top block folded while filtering only when the user folded it since the filter came on", () => {
-    const folds = buildBoardFolds({
-      isFiltering: true,
-      sinceFilter: { isInitiativeBlockFolded: true },
-    });
-    const arranged = arrange({
+    const foldedBlock = arrange({
       place: "top",
-      folds,
+      folds: buildBoardFolds({ saved: { isInitiativeBlockFolded: true } }),
+    });
+    expect(foldedBlock.block?.isFolded).toBe(true);
+    expect(foldedBlock.block?.rows).toHaveLength(3);
+    expect(listDrawnLaneIds(foldedBlock)).toEqual(["checkout", "storefront", NO_PROJECT_LANE_ID]);
+
+    const filterUnfolds = arrange({
+      place: "top",
+      folds: buildBoardFolds({
+        isFiltering: true,
+        saved: { isInitiativeBlockFolded: true, foldedLaneIds: ["storefront"] },
+      }),
+    });
+    expect(filterUnfolds.block?.isFolded).toBe(false);
+    expect(filterUnfolds.everyLane.every((each) => !each.isFolded)).toBe(true);
+
+    const foldedSinceFilter = arrange({
+      place: "top",
+      folds: buildBoardFolds({ isFiltering: true, sinceFilter: { isInitiativeBlockFolded: true } }),
       visibleCards: BOARD.cards.filter((card) => card.initiativeId === "launch"),
     });
+    expect(foldedSinceFilter.block?.rows.map((row) => row.lane.id)).toEqual([
+      "initiative-row:launch",
+    ]);
+    expect(foldedSinceFilter.block?.isFolded).toBe(true);
+    expect(listDrawnLaneIds(foldedSinceFilter)).toEqual([]);
 
-    expect(arranged.block?.rows.map((row) => row.lane.id)).toEqual(["initiative-row:launch"]);
-    expect(arranged.block?.isFolded).toBe(true);
-    expect(listDrawnLaneIds(arranged)).toEqual([]);
-  });
-
-  it("opens a row that the user opened, and folds a lane in Group by Initiative", () => {
-    const folds = buildBoardFolds({
+    const savedMix = buildBoardFolds({
       saved: { openedInitiativeIds: ["platform"], foldedLaneIds: ["initiative:launch"] },
     });
-    const onTop = arrange({ place: "top", folds });
-    const byInitiative = arrange({ requestedGroupBy: INITIATIVE_FACET_ID, folds });
-
-    expect(onTop.findLane("initiative-row:platform")?.isFolded).toBe(false);
-    expect(byInitiative.findLane("initiative:launch")?.isFolded).toBe(true);
-    expect(byInitiative.findLane("initiative:platform")?.isFolded).toBe(false);
+    expect(
+      arrange({ place: "top", folds: savedMix }).findLane("initiative-row:platform")?.isFolded,
+    ).toBe(false);
+    const byInit = arrange({ requestedGroupBy: INITIATIVE_FACET_ID, folds: savedMix });
+    expect(byInit.findLane("initiative:launch")?.isFolded).toBe(true);
+    expect(byInit.findLane("initiative:platform")?.isFolded).toBe(false);
   });
-});
 
-describe("arrangeBoard filtering", () => {
-  const filtering = buildBoardFolds({ isFiltering: true });
+  it("filters empty lanes and rows, omits Done rings while filtering, and updates stage counts", () => {
+    const filtering = buildBoardFolds({ isFiltering: true });
 
-  it("drops the rows and lanes that nothing matches, and draws no Done ring", () => {
-    const arranged = arrange({
+    const singleMatch = arrange({
       place: "lanes",
       folds: filtering,
       visibleCards: BOARD.cards.filter((card) => card.id === "p-a"),
     });
-
-    expect(arranged.lanes.map((each) => each.lane.id)).toEqual(["storefront"]);
-    expect(arranged.lanes[0]?.rows.map((row) => row.lane.id)).toEqual(["initiative-row:platform"]);
-    expect(arranged.lanes[0]?.rows[0]?.line?.cells.at(-1)?.beads).toEqual([]);
-  });
-
-  it("counts the stages from the cards the filter leaves", () => {
-    const arranged = arrange({
-      folds: filtering,
-      visibleCards: BOARD.cards.filter((card) => card.stage === "building"),
-    });
-
-    expect(arranged.stageCounts).toEqual({
-      exploring: 0,
-      planned: 0,
-      building: 1,
-      "in-review": 0,
-      landed: 0,
-    });
-  });
-
-  it("says no lane when the filter leaves nothing", () => {
-    const arranged = arrange({ place: "top", folds: filtering, visibleCards: [] });
-
-    expect(arranged.block).toBeNull();
-    expect(arranged.lanes).toEqual([]);
-    expect(arranged.drawnLanes).toEqual([]);
-    expect(arranged.isEmpty).toBe(false);
-  });
-});
-
-describe("arrangeBoard counts", () => {
-  it("counts every Task of the Project in its head In lanes, with dots and failures from its rows", () => {
-    const storefront = arrange({ place: "lanes" }).findLane("storefront")!;
-
-    expect(storefront.cardCountWithRows).toBe(4);
-    expect(storefront.failedCount).toBe(1);
-    expect(storefront.cells.map((cell) => cell.cardCountWithRows)).toEqual([0, 2, 1, 0, 1]);
-    expect(storefront.cells.map((cell) => cell.dot)).toEqual([null, "failed", null, null, null]);
-    expect(storefront.cells.map((cell) => cell.cardCount)).toEqual([0, 1, 0, 0, 0]);
-  });
-
-  it("draws no card twice: the lane's own cells hold only the loose cards", () => {
-    const storefront = arrange({ place: "lanes" }).findLane("storefront")!;
-
-    expect(storefront.cells.flatMap((cell) => cell.shownCards.map((card) => card.id))).toEqual([
-      "loose",
+    expect(singleMatch.lanes.map((each) => each.lane.id)).toEqual(["storefront"]);
+    expect(singleMatch.lanes[0]?.rows.map((row) => row.lane.id)).toEqual([
+      "initiative-row:platform",
     ]);
+    expect(singleMatch.lanes[0]?.rows[0]?.line?.cells.at(-1)?.beads).toEqual([]);
+
+    expect(
+      arrange({
+        folds: filtering,
+        visibleCards: BOARD.cards.filter((card) => card.stage === "building"),
+      }).stageCounts,
+    ).toEqual({ exploring: 0, planned: 0, building: 1, "in-review": 0, landed: 0 });
+
+    const noMatch = arrange({ place: "top", folds: filtering, visibleCards: [] });
+    expect(noMatch.block).toBeNull();
+    expect(noMatch.lanes).toEqual([]);
+    expect(noMatch.drawnLanes).toEqual([]);
+    expect(noMatch.isEmpty).toBe(false);
   });
 
-  it("counts only the loose cards of a lane while the rows are On top", () => {
-    const storefront = arrange({ place: "top" }).findLane("storefront")!;
+  it("rolls up counts, dots, and beads across lanes and rows without double-counting cards", () => {
+    const storefrontInLanes = arrange({ place: "lanes" }).findLane("storefront")!;
+    expect(storefrontInLanes.cardCountWithRows).toBe(4);
+    expect(storefrontInLanes.failedCount).toBe(1);
+    expect(storefrontInLanes.cells.map((cell) => cell.cardCountWithRows)).toEqual([0, 2, 1, 0, 1]);
+    expect(storefrontInLanes.cells.map((cell) => cell.dot)).toEqual([
+      null,
+      "failed",
+      null,
+      null,
+      null,
+    ]);
+    expect(storefrontInLanes.cells.map((cell) => cell.cardCount)).toEqual([0, 1, 0, 0, 0]);
+    expect(
+      storefrontInLanes.cells.flatMap((cell) => cell.shownCards.map((card) => card.id)),
+    ).toEqual(["loose"]);
 
-    expect(storefront.cardCountWithRows).toBe(1);
-    expect(storefront.failedCount).toBe(0);
-    expect(storefront.cells[1]?.dot).toBe("question");
-  });
+    const storefrontOnTop = arrange({ place: "top" }).findLane("storefront")!;
+    expect(storefrontOnTop.cardCountWithRows).toBe(1);
+    expect(storefrontOnTop.failedCount).toBe(0);
+    expect(storefrontOnTop.cells[1]?.dot).toBe("question");
 
-  it("counts a row by its own cards, and carries its beads, folded or open", () => {
     for (const folds of [
       buildBoardFolds(),
       buildBoardFolds({ saved: { openedInitiativeIds: ["platform"] } }),
     ]) {
       const row = arrange({ place: "top", folds }).findLane("initiative-row:platform")!;
-
       expect(row.cardCountWithRows).toBe(3);
       expect(row.failedCount).toBe(1);
       expect(row.line?.cells.map((cell) => cell.beads.length)).toEqual([0, 1, 1, 0, 2]);
     }
-  });
 
-  it("counts every Task at each stage once, shown or not, whatever the folds", () => {
-    const folds = buildBoardFolds({
-      saved: { foldedLaneIds: ["storefront"], isInitiativeBlockFolded: true },
+    const foldedCounts = arrange({
+      place: "top",
+      folds: buildBoardFolds({
+        saved: { foldedLaneIds: ["storefront"], isInitiativeBlockFolded: true },
+      }),
     });
-    const arranged = arrange({ place: "top", folds });
-
-    expect(arranged.stageCounts).toEqual({
+    expect(foldedCounts.stageCounts).toEqual({
       exploring: 3,
       planned: 2,
       building: 1,
       "in-review": 0,
       landed: 1,
     });
-  });
-
-  it("has no stage counts until the board is drawn", () => {
     expect(arrange({ drawnBoard: undefined }).stageCounts).toBeNull();
   });
-});
 
-describe("arrangeBoard facts", () => {
-  it("counts progress from the logical board, never from the cards the filter leaves", () => {
+  it("derives Initiative facts from the logical board with Project names only On top", () => {
     const filtered = arrange({
       place: "top",
       folds: buildBoardFolds({ isFiltering: true }),
       visibleCards: BOARD.cards.filter((card) => card.id === "p-a"),
     });
-
     expect(filtered.factsByInitiativeId.get("platform")).toBe("Storefront · 2 of 4 landed");
     expect(filtered.factsByInitiativeId.has("launch")).toBe(false);
     expect(arrange({ place: "top" }).factsByInitiativeId.get("launch")).toBe("0 of 1 landed");
-  });
 
-  it("counts a Task the logical board has marked Done, which the drawn board still holds", () => {
     const logicalBoard = {
       cards: BOARD.cards.filter((card) => card.id !== "p-a"),
       initiativeDoneCounts: { platform: 2 },
     };
-
     expect(arrange({ logicalBoard }).factsByInitiativeId.get("platform")).toBe(
       "Storefront · 3 of 4 landed",
     );
-  });
-
-  it("leaves out the Project's name In lanes, where the lane says it", () => {
     expect(arrange({ place: "lanes" }).factsByInitiativeId.get("platform")).toBe("2 of 4 landed");
-  });
-
-  it("tells no fact until the logical board is read", () => {
     expect(arrange({ logicalBoard: undefined }).factsByInitiativeId.size).toBe(0);
   });
-});
 
-describe("arrangeBoard isEmpty", () => {
-  const EMPTY = buildBoard();
+  it("computes isEmpty, shownCards walk order, and findLane across hidden rows", () => {
+    const empty = buildBoard();
+    expect(arrange({ initiatives: [] }, empty).isEmpty).toBe(true);
 
-  it("is empty when the board is drawn and has no card and no Initiative", () => {
-    expect(arrange({ initiatives: [] }, EMPTY).isEmpty).toBe(true);
-  });
+    const emptyWithInit = arrange({ initiatives: [LAUNCH] }, empty);
+    expect(emptyWithInit.isEmpty).toBe(false);
+    expect(emptyWithInit.block?.rows.map((row) => row.lane.id)).toEqual(["initiative-row:launch"]);
 
-  it("is not empty with an empty Initiative, which still draws its row", () => {
-    const arranged = arrange({ initiatives: [LAUNCH] }, EMPTY);
-
-    expect(arranged.isEmpty).toBe(false);
-    expect(arranged.block?.rows.map((row) => row.lane.id)).toEqual(["initiative-row:launch"]);
-  });
-
-  it("is empty with an Initiative the grouping does not draw", () => {
-    const arranged = arrange({ initiatives: [LAUNCH], requestedGroupBy: "acme/project" }, EMPTY);
-
-    expect(arranged.groupBy).toBe(PROJECT_FACET_ID);
-    expect(arranged.isEmpty).toBe(false);
-  });
-
-  it("is not empty until the board is drawn", () => {
-    expect(arrange({ drawnBoard: undefined, initiatives: [] }, EMPTY).isEmpty).toBe(false);
-  });
-
-  it("is not empty with a card, though the filter leaves none", () => {
+    const fallbackInit = arrange(
+      { initiatives: [LAUNCH], requestedGroupBy: "acme/project" },
+      empty,
+    );
+    expect(fallbackInit.groupBy).toBe(PROJECT_FACET_ID);
+    expect(fallbackInit.isEmpty).toBe(false);
+    expect(arrange({ drawnBoard: undefined, initiatives: [] }, empty).isEmpty).toBe(false);
     expect(arrange({ initiatives: [], visibleCards: [] }).isEmpty).toBe(false);
-  });
-});
 
-describe("arrangeBoard walk", () => {
-  it("lists the shown cards in drawing order, leaving out those of a folded row", () => {
-    const folds = buildBoardFolds({ saved: { openedInitiativeIds: ["platform"] } });
-    const arranged = arrange({ place: "top", folds });
-
-    expect(arranged.shownCards.map((card) => card.cardId)).toEqual([
+    const walked = arrange({
+      place: "top",
+      folds: buildBoardFolds({ saved: { openedInitiativeIds: ["platform"] } }),
+    });
+    expect(walked.shownCards.map((card) => card.cardId)).toEqual([
       "p-broke",
       "p-a",
       "p-landed",
@@ -374,14 +295,13 @@ describe("arrangeBoard walk", () => {
       "loose",
       "loose-gone",
     ]);
-  });
 
-  it("finds a lane or a hidden row by id, and nothing for an unknown id", () => {
-    const folds = buildBoardFolds({ saved: { isInitiativeBlockFolded: true } });
-    const arranged = arrange({ place: "top", folds });
-
-    expect(arranged.findLane("initiative-row:launch")?.lane.name).toBe("Spring launch");
-    expect(arranged.findLane("storefront")?.lane.name).toBe("Storefront");
-    expect(arranged.findLane("nowhere")).toBeUndefined();
+    const hiddenBlock = arrange({
+      place: "top",
+      folds: buildBoardFolds({ saved: { isInitiativeBlockFolded: true } }),
+    });
+    expect(hiddenBlock.findLane("initiative-row:launch")?.lane.name).toBe("Spring launch");
+    expect(hiddenBlock.findLane("storefront")?.lane.name).toBe("Storefront");
+    expect(hiddenBlock.findLane("nowhere")).toBeUndefined();
   });
 });

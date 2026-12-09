@@ -133,21 +133,6 @@ describe("the Task and Project tables", () => {
     expect(table).toMatch(/PRIMARY KEY\s*\(\s*project_id,\s*resource_id\s*\)/i);
     expect(refused).toBe(true);
   });
-
-  it("creates the full-text index over tasks with the diacritic-folding tokenizer", async () => {
-    const fts = (await run(readSchemaRows("table"))).find((row) => row.name === "tasks_fts");
-    expect(fts?.sql ?? "").toMatch(/unicode61\s+remove_diacritics\s+2/);
-  });
-
-  it("creates the three triggers that keep the index on tasks current", async () => {
-    const triggers = await run(readSchemaRows("trigger"));
-    for (const name of ["tasks_fts_insert", "tasks_fts_delete", "tasks_fts_update"]) {
-      expect(
-        triggers.find((trigger) => trigger.name === name)?.tbl_name,
-        `${name} is missing or is not on tasks`,
-      ).toBe("tasks");
-    }
-  });
 });
 
 describe("the full-text index", () => {

@@ -140,23 +140,20 @@ describe("the command line", () => {
     expect(actions).toEqual([]);
   });
 
-  it("exits 2 and names the verbs when there is no verb", async () => {
+  it("exits 2 on missing verb, unknown verb, or unknown flag before reaching the Supervisor", async () => {
     expect(await run([])).toBe(2);
     expect(err).toEqual([
       "hercule: service needs a verb: install, uninstall, start, stop, restart, status",
       "run `hercule service --help`",
     ]);
-    expect(actions).toEqual([]);
-  });
 
-  it("exits 2 on an unknown verb", async () => {
+    err = [];
     expect(await run(["reload"])).toBe(2);
     expect(err[0]).toBe(
       "hercule: unknown command `reload`; the service verbs are install, uninstall, start, stop, restart, status",
     );
-  });
 
-  it("exits 2 on a flag other than --json, before reaching the Supervisor", async () => {
+    err = [];
     expect(await run(["install", "--force"])).toBe(2);
     expect(err).toEqual([
       "hercule: service install takes no `--force`",
@@ -178,16 +175,17 @@ describe("the command line", () => {
     expect(actions).toEqual([]);
   });
 
-  it.each(["install", "restart", "status"])(
-    "refuses a -c flag on %s, which the unit would not see",
-    async (verb) => {
-      expect(await run([verb], { overrides: [["bind.port", "5000"]] })).toBe(1);
-      expect(err).toEqual([
+  it("refuses a -c flag on verbs that the unit would not see", async () => {
+    for (const verb of ["install", "restart", "status"]) {
+      actions = [];
+      err = [];
+      expect(await run([verb], { overrides: [["bind.port", "5000"]] }), verb).toBe(1);
+      expect(err, verb).toEqual([
         `hercule: -c bind.port=5000 applies only to this command, and the service reads only ${join(home, "config.toml")}. Put bind.port in that file instead, then run this again without -c.`,
       ]);
-      expect(actions).toEqual([]);
-    },
-  );
+      expect(actions, verb).toEqual([]);
+    }
+  });
 });
 
 describe("install", () => {
@@ -279,7 +277,7 @@ describe("install", () => {
     expect(out).toEqual([]);
   });
 
-  it("refuses a HERCULE_* bootstrap variable, and honours HERCULE_HOME", async () => {
+  it("refuses HERCULE_* and non-empty OTEL_EXPORTER_OTLP_ENDPOINT bootstrap variables, allowing empty OTLP", async () => {
     expect(
       await run(["install"], { env: { HERCULE_HOME: home, HERCULE_LOG_LEVEL: "debug" } }),
     ).toBe(1);
@@ -287,9 +285,8 @@ describe("install", () => {
       `hercule: HERCULE_LOG_LEVEL is set, and the service reads only ${join(home, "config.toml")}. Put log.level in that file instead, then unset HERCULE_LOG_LEVEL and run this again.`,
     ]);
     expect(actions).toEqual([]);
-  });
 
-  it("refuses OTEL_EXPORTER_OTLP_ENDPOINT, which sets telemetry.otlp_endpoint", async () => {
+    err = [];
     expect(
       await run(["install"], {
         env: { HERCULE_HOME: home, OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:4318" },
@@ -299,17 +296,15 @@ describe("install", () => {
       `hercule: OTEL_EXPORTER_OTLP_ENDPOINT is set, and the service reads only ${join(home, "config.toml")}. Put telemetry.otlp_endpoint in that file instead, then unset OTEL_EXPORTER_OTLP_ENDPOINT and run this again.`,
     ]);
     expect(actions).toEqual([]);
-  });
 
-  it("installs with an empty OTEL_EXPORTER_OTLP_ENDPOINT, which counts as unset", async () => {
+    err = [];
     expect(
       await run(["install"], { env: { HERCULE_HOME: home, OTEL_EXPORTER_OTLP_ENDPOINT: "" } }),
     ).toBe(0);
     expect(err).toEqual([]);
   });
 
-  it("refuses a config.toml it cannot parse, before reaching the Supervisor", async () => {
-    // The unit's process would stop at the same error at every start.
+  it("refuses unparseable or invalid config.toml before reaching the Supervisor", async () => {
     writeFileSync(join(home, "config.toml"), "[data\n");
     expect(await run(["install", "--json"])).toBe(1);
     expect(err).toEqual([
@@ -317,9 +312,8 @@ describe("install", () => {
     ]);
     expect(out).toEqual([]);
     expect(actions).toEqual([]);
-  });
 
-  it("refuses a config.toml with a value Hercule cannot use", async () => {
+    err = [];
     writeFileSync(join(home, "config.toml"), 'bind.host = "http://example.com"\n');
     expect(await run(["install"])).toBe(1);
     expect(err[0]).toMatch(new RegExp(`^hercule: bind.host in ${join(home, "config.toml")} `));
@@ -328,7 +322,7 @@ describe("install", () => {
 });
 
 describe("uninstall", () => {
-  it("says what it deleted, what stays, and the Supervisor's note", async () => {
+  it("reports uninstalled unit, absent unit, stopped orphan, and still-running orphan", async () => {
     installed = {
       installed: true,
       running: true,
@@ -343,27 +337,24 @@ describe("uninstall", () => {
       `The logs in ${join(home, "logs")} stay.`,
       "A note about what uninstall leaves.",
     ]);
-  });
 
-  it("says no service is installed when none is", async () => {
+    out = [];
+    actions = [];
+    installed = { ...NOT_INSTALLED, unitFile: UNIT_FILE };
     expect(await run(["uninstall"])).toBe(0);
     expect(out).toEqual(["No Hercule service is installed on this machine."]);
     expect(actions).toEqual(["uninstall"]);
-  });
 
-  it("says it stopped a service that ran without a unit file", async () => {
+    out = [];
     installed = { ...NOT_INSTALLED, running: true, pid: 4242, unitFile: UNIT_FILE };
-
     expect(await run(["uninstall"])).toBe(0);
     expect(out).toEqual([
       "No Hercule unit file was installed, but a Hercule service was running as pid 4242. It is stopped now.",
     ]);
-  });
 
-  it("says a service without a unit file still runs when uninstall left it running", async () => {
+    out = [];
     installed = { ...NOT_INSTALLED, running: true, pid: 4242, unitFile: UNIT_FILE };
     uninstallLeavesOrphanRunning = true;
-
     expect(await run(["uninstall"])).toBe(0);
     expect(out).toEqual([
       "No Hercule unit file is installed, but a Hercule service still runs as pid 4242.",
@@ -372,9 +363,10 @@ describe("uninstall", () => {
 });
 
 describe("the other verbs", () => {
-  it.each(["start", "stop", "restart"])(
-    "%s runs the Supervisor's verb and prints the status",
-    async (verb) => {
+  it("runs start, stop, and restart on the Supervisor and prints the status", async () => {
+    for (const verb of ["start", "stop", "restart"]) {
+      actions = [];
+      out = [];
       installed = {
         installed: true,
         running: false,
@@ -383,13 +375,13 @@ describe("the other verbs", () => {
         home,
         unitFile: UNIT_FILE,
       };
-      expect(await run([verb])).toBe(0);
-      expect(actions).toEqual([verb]);
-      expect(out).toEqual([
+      expect(await run([verb]), verb).toBe(0);
+      expect(actions, verb).toEqual([verb]);
+      expect(out, verb).toEqual([
         `The Hercule service is installed to run \`hercule serve\` for the Hercule Home ${home}, and is not running.`,
       ]);
-    },
-  );
+    }
+  });
 
   it("status prints the status", async () => {
     expect(await run(["status"])).toBe(0);
@@ -413,67 +405,70 @@ describe("a verb that acts on the unit, inside a session", () => {
     };
   };
 
-  it.each(ACTING_VERBS)(
-    "refuses %s when the unit runs another Home, and leaves the unit alone",
-    async (verb) => {
+  it("refuses acting verbs inside a session when the unit runs another Home or names no Home", async () => {
+    for (const verb of ACTING_VERBS) {
+      actions = [];
+      err = [];
       installUnitFor("/live");
-
-      expect(await run([verb], { homeOption: home, env: SESSION_ENV })).toBe(1);
-      expect(actions).toEqual([]);
-      expect(err).toEqual([
+      expect(await run([verb], { homeOption: home, env: SESSION_ENV }), `${verb} other home`).toBe(
+        1,
+      );
+      expect(actions, `${verb} other home`).toEqual([]);
+      expect(err, `${verb} other home`).toEqual([
         `hercule: The Hercule service on this machine runs the Hercule Home /live, not ${home}. Inside a session, \`hercule service ${verb}\` may only act on a service whose unit file names the Home it was given, because any other may be the user's live Hercule. Run it outside the session.`,
       ]);
-    },
-  );
 
-  it.each(ACTING_VERBS)("refuses %s when the unit names no Home", async (verb) => {
-    installUnitFor(null);
-
-    expect(await run([verb], { homeOption: home, env: SESSION_ENV })).toBe(1);
-    expect(actions).toEqual([]);
-    expect(err[0]).toContain("runs a Hercule Home its unit file does not name");
+      actions = [];
+      err = [];
+      installUnitFor(null);
+      expect(await run([verb], { homeOption: home, env: SESSION_ENV }), `${verb} no home`).toBe(1);
+      expect(actions, `${verb} no home`).toEqual([]);
+      expect(err[0], `${verb} no home`).toContain(
+        "runs a Hercule Home its unit file does not name",
+      );
+    }
   });
 
-  it.each(ACTING_VERBS)("runs %s when the unit runs the Home it names", async (verb) => {
-    installUnitFor(home);
+  it("runs acting verbs inside a session when the unit matches, and outside a session for any Home", async () => {
+    for (const verb of ACTING_VERBS) {
+      actions = [];
+      err = [];
+      installUnitFor(home);
+      expect(await run([verb], { homeOption: home, env: SESSION_ENV }), `${verb} matching`).toBe(0);
+      expect(actions, `${verb} matching`).toEqual([verb]);
+      expect(err, `${verb} matching`).toEqual([]);
 
-    expect(await run([verb], { homeOption: home, env: SESSION_ENV })).toBe(0);
-    expect(actions).toEqual([verb]);
-    expect(err).toEqual([]);
+      actions = [];
+      err = [];
+      installUnitFor("/live");
+      expect(await run([verb], { homeOption: home }), `${verb} outside session`).toBe(0);
+      expect(actions, `${verb} outside session`).toEqual([verb]);
+    }
   });
 
   // A missing unit file does not prove that nothing runs: launchd keeps a job
   // whose plist was deleted, and restarts it when it exits, with or without a
   // pid at this moment.
-  it.each(ACTING_VERBS)(
-    "refuses %s when no unit file is installed but a service runs",
-    async (verb) => {
+  it("refuses acting verbs inside a session when no unit file is installed, with or without a pid", async () => {
+    for (const verb of ACTING_VERBS) {
+      actions = [];
+      err = [];
       installed = { ...NOT_INSTALLED, running: true, pid: 4242, unitFile: UNIT_FILE };
-
-      expect(await run([verb], { homeOption: home, env: SESSION_ENV })).toBe(1);
-      expect(actions).toEqual([]);
-      expect(err[0]).toContain(
+      expect(await run([verb], { homeOption: home, env: SESSION_ENV }), `${verb} running`).toBe(1);
+      expect(actions, `${verb} running`).toEqual([]);
+      expect(err[0], `${verb} running`).toContain(
         "No Hercule unit file is installed on this machine, but a Hercule service runs as pid 4242, for a Home that cannot be read.",
       );
-    },
-  );
 
-  it.each(ACTING_VERBS)(
-    "refuses %s when no unit file is installed and no pid runs",
-    async (verb) => {
-      expect(await run([verb], { homeOption: home, env: SESSION_ENV })).toBe(1);
-      expect(actions).toEqual([]);
-      expect(err).toEqual([
+      actions = [];
+      err = [];
+      installed = { ...NOT_INSTALLED, unitFile: UNIT_FILE };
+      expect(await run([verb], { homeOption: home, env: SESSION_ENV }), `${verb} stopped`).toBe(1);
+      expect(actions, `${verb} stopped`).toEqual([]);
+      expect(err, `${verb} stopped`).toEqual([
         `hercule: No Hercule unit file is installed on this machine. Inside a session, \`hercule service ${verb}\` may only act on a service whose unit file names the Home it was given, because any other may be the user's live Hercule. Run it outside the session.`,
       ]);
-    },
-  );
-
-  it.each(ACTING_VERBS)("runs %s on another Home's unit outside a session", async (verb) => {
-    installUnitFor("/live");
-
-    expect(await run([verb], { homeOption: home })).toBe(0);
-    expect(actions).toEqual([verb]);
+    }
   });
 
   it("still reports the status of another Home's unit", async () => {
@@ -498,21 +493,25 @@ describe("the --json report", () => {
 
   // The desktop app reads these fields without importing this package, so a
   // rename must fail here first, and be made in spec 15 section 4 too.
-  it.each(SERVICE_VERBS)("%s prints exactly the fields spec 15 section 4 lists", async (verb) => {
-    const report = await runForReport(verb);
-    expect(Object.keys(report).sort()).toEqual([
-      "controllerUrl",
-      "home",
-      "installed",
-      "logsDir",
-      "pid",
-      "role",
-      "running",
-      "unitFile",
-    ]);
+  it("prints exactly the fields spec 15 section 4 lists for every verb", async () => {
+    for (const verb of SERVICE_VERBS) {
+      out = [];
+      err = [];
+      const report = await runForReport(verb);
+      expect(Object.keys(report).sort(), verb).toEqual([
+        "controllerUrl",
+        "home",
+        "installed",
+        "logsDir",
+        "pid",
+        "role",
+        "running",
+        "unitFile",
+      ]);
+    }
   });
 
-  it("describes the installed unit's Home, even when this command ran for another", async () => {
+  it("resolves controllerUrl and logsDir from unit Home, command Home, wildcard host, env, or bad config", async () => {
     const unitHome = mkdtempSync(join(tmpdir(), "hercule-service-unit-home-"));
     try {
       writeFileSync(join(unitHome, "config.toml"), "bind.port = 5050\n");
@@ -524,24 +523,24 @@ describe("the --json report", () => {
         home: unitHome,
         unitFile: UNIT_FILE,
       };
-      const report = await runForReport("status");
-      expect(report.home).toBe(unitHome);
-      expect(report.logsDir).toBe(join(unitHome, "logs"));
-      expect(report.controllerUrl).toBe("http://127.0.0.1:5050");
+      const fromUnit = await runForReport("status");
+      expect(fromUnit.home).toBe(unitHome);
+      expect(fromUnit.logsDir).toBe(join(unitHome, "logs"));
+      expect(fromUnit.controllerUrl).toBe("http://127.0.0.1:5050");
     } finally {
       rmSync(unitHome, { recursive: true, force: true });
     }
-  });
 
-  it("describes this command's Home when no unit is installed", async () => {
+    out = [];
+    installed = { ...NOT_INSTALLED, unitFile: UNIT_FILE };
     writeFileSync(join(home, "config.toml"), "bind.port = 6060\n");
-    const report = await runForReport("status");
-    expect(report.home).toBeNull();
-    expect(report.logsDir).toBe(join(home, "logs"));
-    expect(report.controllerUrl).toBe("http://127.0.0.1:6060");
-  });
+    const noUnit = await runForReport("status");
+    expect(noUnit.home).toBeNull();
+    expect(noUnit.logsDir).toBe(join(home, "logs"));
+    expect(noUnit.controllerUrl).toBe("http://127.0.0.1:6060");
 
-  it("describes this command's Home when the installed unit names no Home", async () => {
+    out = [];
+    rmSync(join(home, "config.toml"));
     installed = {
       installed: true,
       running: false,
@@ -550,28 +549,27 @@ describe("the --json report", () => {
       home: null,
       unitFile: UNIT_FILE,
     };
-    const report = await runForReport("status");
-    expect(report.logsDir).toBe(join(home, "logs"));
-    expect(report.controllerUrl).toBe("http://127.0.0.1:4937");
-  });
+    const unnamedHome = await runForReport("status");
+    expect(unnamedHome.logsDir).toBe(join(home, "logs"));
+    expect(unnamedHome.controllerUrl).toBe("http://127.0.0.1:4937");
 
-  it("builds controllerUrl from config.toml, and turns a wildcard host into loopback", async () => {
+    out = [];
+    installed = { ...NOT_INSTALLED, unitFile: UNIT_FILE };
     writeFileSync(join(home, "config.toml"), 'bind.host = "0.0.0.0"\nbind.port = 8080\n');
     expect((await runForReport("status")).controllerUrl).toBe("http://127.0.0.1:8080");
-  });
 
-  it("ignores HERCULE_* variables, which the unit does not see", async () => {
-    const report = await runForReport("status", {
+    out = [];
+    rmSync(join(home, "config.toml"));
+    const ignoredEnv = await runForReport("status", {
       env: { HERCULE_BIND_HOST: "100.64.0.1", HERCULE_BIND_PORT: "5000" },
     });
-    expect(report.controllerUrl).toBe("http://127.0.0.1:4937");
-  });
+    expect(ignoredEnv.controllerUrl).toBe("http://127.0.0.1:4937");
 
-  it("prints a null controllerUrl when config.toml cannot be read", async () => {
+    out = [];
     writeFileSync(join(home, "config.toml"), "[data\n");
-    const report = await runForReport("status");
-    expect(report.controllerUrl).toBeNull();
-    expect(report.logsDir).toBe(join(home, "logs"));
+    const badConfig = await runForReport("status");
+    expect(badConfig.controllerUrl).toBeNull();
+    expect(badConfig.logsDir).toBe(join(home, "logs"));
   });
 });
 

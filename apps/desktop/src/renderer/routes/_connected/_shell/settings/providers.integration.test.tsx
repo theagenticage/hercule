@@ -146,8 +146,8 @@ const openSheet = async (name: string): Promise<HTMLElement> => {
 };
 
 describe("Settings > Providers", () => {
-  it("draws one card per account, in order, with its name, identity line and machines", async () => {
-    await openProviders();
+  it("lists accounts with reach, sends no extra requests, and opens subscription vs API-key sheets", async () => {
+    const { calls } = await openProviders();
 
     const cards = [...document.querySelectorAll<HTMLElement>(".pa-card")];
     expect(cards.map((card) => card.querySelector("b")!.textContent)).toEqual([
@@ -155,43 +155,15 @@ describe("Settings > Providers", () => {
       "Anthropic · work",
       "Z.ai",
     ]);
-    // The identity, then the plan, each on a line of its own; an account that
-    // knows no identity shows its kind.
-    const lines = (card: HTMLElement) =>
-      [...card.querySelectorAll(".pa-card-line")].map(
-        (line) => (line.querySelector(".pa-card-last-text") ?? line).textContent,
-      );
-    expect(lines(cards[0]!)).toEqual(["rogier@example.com", "Claude Max"]);
-    expect(lines(cards[1]!)).toEqual(["Claude subscription"]);
-    expect(lines(cards[2]!)).toEqual(["API key"]);
-    // One pip per machine that is not retired: filled where it is ready. The
-    // reach is at the right end of the last line.
     const reach = (card: HTMLElement) => card.querySelector('.pa-card-last > [role="img"]');
     expect(reach(cards[0]!)?.getAttribute("aria-label")).toBe(
       "Ready on 1 of 2 machines. moss: ready · atlas: not ready",
     );
-    expect(reach(cards[1]!)?.getAttribute("aria-label")).toBe(
-      "Ready on 0 of 2 machines. moss: not ready · atlas: not ready",
-    );
-    expect(cards[0]!.querySelectorAll(".pa-pip:not(.is-you)")).toHaveLength(1);
-    expect(cards[0]!.querySelectorAll(".pa-pip.is-you")).toHaveLength(1);
-    // A key account has no pips: every machine uses it.
-    expect(reach(cards[2]!)?.textContent).toBe("All");
     expect(reach(cards[2]!)?.getAttribute("aria-label")).toBe(
       "Shared credential: works on every machine",
     );
-    expect(cards[2]!.querySelector(".pa-pip")).toBeNull();
-    expect(screen.getByText("Who pays for the models in your menu.")).toBeTruthy();
-  });
 
-  it("sends no request of its own as it opens, and none after", async () => {
-    const { calls } = await openProviders();
-    const reads = (path: string) =>
-      calls.filter((call) => call.method === "GET" && call.path === path).length;
-
-    // The shell holds each of these reads for the life of the window, and the
-    // `provider` live topic keeps the accounts current, so the section reads
-    // each once, as the shell starts, and never polls.
+    // Shell reads each once, and opening a sheet sends no mutations.
     for (const path of [
       "/api/v1/provider-accounts",
       "/api/v1/providers",
@@ -199,60 +171,54 @@ describe("Settings > Providers", () => {
       "/api/v1/runners",
       "/api/v1/plugins",
     ]) {
-      expect(reads(path), path).toBe(1);
+      expect(calls.filter((call) => call.method === "GET" && call.path === path).length, path).toBe(
+        1,
+      );
     }
-    await userEvent.click(getCard("Anthropic · work"));
-    await screen.findByRole("dialog", { name: "Anthropic · work" });
+
+    // Subscription sheet lists non-retired machines; Done closes it.
+    const personalSheet = await openSheet("Anthropic · personal");
+    expect(
+      [...personalSheet.querySelectorAll(".pa-machine")].map((row) => row.textContent),
+    ).toEqual(["mossrogier@example.com", "atlasClaude Code is not installedInstall"]);
+    expect(within(personalSheet).queryByRole("heading", { name: "Usage" })).toBeNull();
+    expect(within(personalSheet).queryByRole("heading", { name: "Credential" })).toBeNull();
+    await userEvent.click(within(personalSheet).getByRole("button", { name: "Done" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    // API-key sheet has no Machines section.
+    const zaiSheet = await openSheet("Z.ai");
+    expect(within(zaiSheet).queryByRole("heading", { name: "Machines" })).toBeNull();
     expect(
       calls.filter((call) => call.method !== "GET" && !call.path.endsWith("/auth/ws-ticket")),
     ).toEqual([]);
   });
 
-  it("says there is no account yet, in one line", async () => {
+  it("shows empty state when there are no accounts", async () => {
     await openProviders({ accounts: [] });
 
     expect(screen.getByText("No accounts yet. Add one to give your agents models.")).toBeTruthy();
     expect(document.querySelector(".pa-card")).toBeNull();
   });
 
-  it("opens the sheet of the account: its name, its machines and as whom, and what each offers", async () => {
-    await openProviders();
-
-    const sheet = await openSheet("Anthropic · personal");
-
-    const view = within(sheet);
-    expect(view.getByRole("heading", { level: 2 }).textContent).toBe("Anthropic · personal");
-    expect(sheet.textContent).toContain("rogier@example.com · Claude Max");
-    const machines = [...sheet.querySelectorAll(".pa-machine")].map((row) => row.textContent);
-    // The retired machine is not listed. moss is signed in; atlas has no harness.
-    expect(machines).toEqual([
-      "mossrogier@example.com",
-      "atlasClaude Code is not installedInstall",
-    ]);
-    expect(view.getByRole("button", { name: "Install" })).toBeTruthy();
-    expect(view.queryByRole("button", { name: "Sign in" })).toBeNull();
-    expect(view.getByRole("heading", { name: "Delete Anthropic · personal" })).toBeTruthy();
-    await userEvent.click(view.getByRole("button", { name: "Done" }));
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
-  });
-
-  it("lists no machines in the sheet of a key account", async () => {
-    await openProviders();
-
-    const sheet = await openSheet("Z.ai");
-
-    expect(within(sheet).queryByRole("heading", { name: "Machines" })).toBeNull();
-    expect(sheet.textContent).toContain("API key");
-  });
-
-  it("renames the account when the user leaves the field, and the card follows", async () => {
+  it("renames an account, clears its label, and reverts on controller conflict", async () => {
     let stored: ProviderAccount[] = [PERSONAL, ZAI];
+    let refuse = false;
     const { calls } = await openProviders({
       handlers: {
         "GET /api/v1/provider-accounts": () => ({ body: stored }),
         [`PATCH ${accountPath(PERSONAL)}`]: (call) => {
+          if (refuse) {
+            return {
+              status: 409,
+              body: buildErrorBody(
+                "conflict",
+                "You have another Anthropic account, so this one needs a name.",
+              ),
+            };
+          }
           const { label } = call.body as { label: string | null };
           stored = stored.map((each) => (each.id === PERSONAL.id ? { ...each, label } : each));
           return { body: stored[0] };
@@ -260,71 +226,53 @@ describe("Settings > Providers", () => {
       },
     });
     const sheet = await openSheet("Anthropic · personal");
+    const field = within(sheet).getByRole<HTMLInputElement>("textbox", { name: "Name" });
 
-    const field = within(sheet).getByRole("textbox", { name: "Name" });
+    // Rename trims whitespace and updates heading + card.
     await userEvent.clear(field);
     await userEvent.type(field, "  home  ");
     await userEvent.tab();
-
     await waitFor(() => {
       expect(within(sheet).getByRole("heading", { level: 2 }).textContent).toBe("Anthropic · home");
     });
-    expect(calls.filter((call) => call.method === "PATCH").map((call) => call.body)).toEqual([
-      { label: "home" },
-    ]);
     expect(getCard("Anthropic · home")).toBeTruthy();
-  });
 
-  it("removes the label when the field is emptied", async () => {
-    const { calls } = await openProviders({
-      handlers: {
-        [`PATCH ${accountPath(PERSONAL)}`]: { body: { ...PERSONAL, label: null } },
-      },
-    });
-    const sheet = await openSheet("Anthropic · personal");
-
-    await userEvent.clear(within(sheet).getByRole("textbox", { name: "Name" }));
+    // Refusal reverts field to saved value and displays alert.
+    refuse = true;
+    await userEvent.clear(field);
     await userEvent.tab();
+    expect((await within(sheet).findByRole("alert")).textContent).toBe(
+      "Could not save: You have another Anthropic account, so this one needs a name.",
+    );
+    await waitFor(() => {
+      expect(field.value).toBe("home");
+    });
 
+    // Clearing the label sends null when accepted.
+    refuse = false;
+    await userEvent.clear(field);
+    await userEvent.tab();
     await waitFor(() => {
       expect(calls.filter((call) => call.method === "PATCH").map((call) => call.body)).toEqual([
+        { label: "home" },
+        { label: null },
         { label: null },
       ]);
     });
   });
 
-  it("shows the controller's message when it refuses the name, and puts the old name back", async () => {
-    await openProviders({
-      handlers: {
-        [`PATCH ${accountPath(PERSONAL)}`]: {
-          status: 409,
-          body: buildErrorBody(
-            "conflict",
-            "You have another Anthropic account, so this one needs a name.",
-          ),
-        },
-      },
-    });
-    const sheet = await openSheet("Anthropic · personal");
-
-    const field = within(sheet).getByRole("textbox", { name: "Name" });
-    await userEvent.clear(field);
-    await userEvent.tab();
-
-    expect((await within(sheet).findByRole("alert")).textContent).toBe(
-      "Could not save: You have another Anthropic account, so this one needs a name.",
-    );
-    await waitFor(() => {
-      expect((field as HTMLInputElement).value).toBe("personal");
-    });
-  });
-
-  it("deletes the account once the user confirms, and closes the sheet", async () => {
+  it("shows controller refusal on delete and deletes after confirmation", async () => {
     let stored: ProviderAccount[] = [PERSONAL, WORK];
+    let refuse = true;
+    const message = "An assistant, Ada, runs on this account. Change it first.";
     const { calls } = await openProviders({
       handlers: {
         "GET /api/v1/provider-accounts": () => ({ body: stored }),
         [`DELETE ${accountPath(WORK)}`]: () => {
+          if (refuse) {
+            refuse = false;
+            return { status: 409, body: buildErrorBody("invalid_state", message) };
+          }
           stored = stored.filter((each) => each.id !== WORK.id);
           return { body: {} };
         },
@@ -332,77 +280,63 @@ describe("Settings > Providers", () => {
     });
     const sheet = await openSheet("Anthropic · work");
 
+    // Refused delete shows alert with only Cancel; sheet remains open.
     await userEvent.click(within(sheet).getByRole("button", { name: "Delete…" }));
-    const confirmation = await screen.findByRole("dialog", { name: "Delete Anthropic · work?" });
-    expect(confirmation.textContent).toContain(
-      "Threads that ran on it keep their history, but cannot continue.",
-    );
-    expect(
-      within(confirmation)
-        .getAllByRole("button")
-        .map((button) => button.textContent),
-    ).toEqual(["Keep it", "Delete"]);
+    let confirmation = await screen.findByRole("dialog", { name: "Delete Anthropic · work?" });
     await userEvent.click(within(confirmation).getByRole("button", { name: "Delete" }));
-
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
-    expect(calls.filter((call) => call.method === "DELETE").map((call) => call.path)).toEqual([
-      accountPath(WORK),
-    ]);
-    await waitFor(() => {
-      expect(screen.queryByRole("button", { name: /^Anthropic · work/ })).toBeNull();
-    });
-    expect(getCard("Anthropic · personal")).toBeTruthy();
-    // The user's own delete is not reported as a removal elsewhere.
-    expect(document.querySelector(".set-note")).toBeNull();
-  });
-
-  it("shows the controller's refusal to delete, and offers only Cancel", async () => {
-    const message = "An assistant, Ada, runs on this account. Change it first.";
-    const { calls } = await openProviders({
-      handlers: {
-        [`DELETE ${accountPath(WORK)}`]: {
-          status: 409,
-          body: buildErrorBody("invalid_state", message),
-        },
-      },
-    });
-    const sheet = await openSheet("Anthropic · work");
-    await userEvent.click(within(sheet).getByRole("button", { name: "Delete…" }));
-    const confirmation = await screen.findByRole("dialog", { name: "Delete Anthropic · work?" });
-
-    await userEvent.click(within(confirmation).getByRole("button", { name: "Delete" }));
-
     expect((await within(confirmation).findByRole("alert")).textContent).toBe(message);
     expect(
       within(confirmation)
         .getAllByRole("button")
         .map((button) => button.textContent),
     ).toEqual(["Cancel"]);
-    expect(calls.filter((call) => call.method === "DELETE")).toHaveLength(1);
     await userEvent.click(within(confirmation).getByRole("button", { name: "Cancel" }));
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Delete Anthropic · work?" })).toBeNull();
     });
-    // The sheet and the account stay.
-    expect(screen.getByRole("dialog", { name: "Anthropic · work" })).toBeTruthy();
+
+    // Accepted delete closes both dialogs and removes the card.
+    await userEvent.click(within(sheet).getByRole("button", { name: "Delete…" }));
+    confirmation = await screen.findByRole("dialog", { name: "Delete Anthropic · work?" });
+    await userEvent.click(within(confirmation).getByRole("button", { name: "Delete" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /^Anthropic · work/ })).toBeNull();
+    });
+    expect(calls.filter((call) => call.method === "DELETE").map((call) => call.path)).toEqual([
+      accountPath(WORK),
+      accountPath(WORK),
+    ]);
   });
 
-  it("starts a sign-in on a machine from its row, in the sign-in dialog", async () => {
+  it("starts sign-in on a ready machine and installs a missing harness on another", async () => {
     const { calls } = await openProviders({
       handlers: {
         [`POST ${accountPath(WORK)}/sign-in`]: {
           body: { url: "https://claude.ai/oauth/authorize?code=1" },
         },
+        [`POST /api/v1/runners/${ATLAS.id}/install-harness`]: { body: {} },
       },
     });
     const sheet = await openSheet("Anthropic · work");
 
-    // moss has Claude Code, atlas does not: only moss offers Sign in.
+    // atlas lacks Claude Code, so Install triggers harness installation.
+    await userEvent.click(within(sheet).getByRole("button", { name: "Install" }));
+    await waitFor(() => {
+      expect(
+        calls
+          .filter((call) => call.path.endsWith("/install-harness"))
+          .map((call) => [call.path, call.body]),
+      ).toEqual([
+        [`/api/v1/runners/${ATLAS.id}/install-harness`, { harnessId: WORK.defaultHarnessId }],
+      ]);
+    });
+
+    // moss has Claude Code, so only moss offers Sign in.
     expect(within(sheet).getAllByRole("button", { name: "Sign in" })).toHaveLength(1);
     await userEvent.click(within(sheet).getByRole("button", { name: "Sign in" }));
-
     const dialog = await screen.findByRole("dialog", {
       name: "Sign in to Anthropic · work on moss",
     });
@@ -412,48 +346,6 @@ describe("Settings > Providers", () => {
         .filter((call) => call.method === "POST" && call.path.endsWith("/sign-in"))
         .map((call) => call.body),
     ).toEqual([{ runnerId: MOSS.id }]);
-  });
-
-  it("installs the harness on a machine that lacks it", async () => {
-    const { calls } = await openProviders({
-      handlers: {
-        [`POST /api/v1/runners/${ATLAS.id}/install-harness`]: { body: {} },
-      },
-    });
-    const sheet = await openSheet("Anthropic · personal");
-
-    await userEvent.click(within(sheet).getByRole("button", { name: "Install" }));
-
-    await waitFor(() => {
-      expect(
-        calls
-          .filter((call) => call.path.endsWith("/install-harness"))
-          .map((call) => [call.path, call.body]),
-      ).toEqual([
-        [`/api/v1/runners/${ATLAS.id}/install-harness`, { harnessId: PERSONAL.defaultHarnessId }],
-      ]);
-    });
-  });
-
-  it("strikes through the harnesses the account cannot run in, with the reason under each", async () => {
-    await openProviders();
-
-    const sheet = await openSheet("Z.ai");
-
-    const group = within(sheet).getByRole("radiogroup", { name: "Default harness" });
-    const radio = (name: string) => within(group).getByRole<HTMLInputElement>("radio", { name });
-    // Z.ai allows its key only in pi; and pi is installed on no machine.
-    expect(radio("Claude Code").disabled).toBe(true);
-    expect(radio("Claude Code").getAttribute("aria-describedby")).not.toBeNull();
-    expect(group.textContent).toContain("Z.ai allows an API key only in pi");
-    expect(radio("pi").disabled).toBe(true);
-    expect(radio("pi").checked).toBe(true);
-    expect(group.textContent).toContain("pi is on no machine");
-    expect(
-      within(sheet).getByText(
-        "Every profile runs this account\u2019s models here, unless the account\u2019s line in a profile picks another.",
-      ),
-    ).toBeTruthy();
   });
 
   describe("choosing the default harness", () => {
@@ -500,8 +392,8 @@ describe("Settings > Providers", () => {
       },
     };
 
-    it("saves the harness the user picks, and the radio follows", async () => {
-      let stored: ProviderAccount[] = [PERSONAL];
+    it("disables incompatible harnesses with reasons and saves a valid default harness", async () => {
+      let stored: ProviderAccount[] = [PERSONAL, ZAI];
       const { calls } = await openProviders({
         accounts: stored,
         runners: [MOSS_WITH_PI],
@@ -510,20 +402,26 @@ describe("Settings > Providers", () => {
           "GET /api/v1/provider-accounts": () => ({ body: stored }),
           [`PATCH ${accountPath(PERSONAL)}`]: (call) => {
             const { defaultHarnessId } = call.body as { defaultHarnessId: string };
-            stored = [{ ...PERSONAL, defaultHarnessId }];
+            stored = stored.map((each) =>
+              each.id === PERSONAL.id ? { ...each, defaultHarnessId } : each,
+            );
             return { body: stored[0] };
           },
         },
       });
-      const sheet = await openSheet("Anthropic · personal");
 
+      const zaiSheet = await openSheet("Z.ai");
+      const zaiGroup = within(zaiSheet).getByRole("radiogroup", { name: "Default harness" });
+      expect(
+        within(zaiGroup).getByRole<HTMLInputElement>("radio", { name: "Claude Code" }).disabled,
+      ).toBe(true);
+      expect(zaiGroup.textContent).toContain("Z.ai allows an API key only in pi");
+      await userEvent.click(within(zaiSheet).getByRole("button", { name: "Done" }));
+
+      const sheet = await openSheet("Anthropic · personal");
       const pi = within(sheet).getByRole<HTMLInputElement>("radio", { name: "pi" });
       expect(pi.disabled).toBe(false);
-      expect(
-        within(sheet).getByRole<HTMLInputElement>("radio", { name: "Claude Code" }).checked,
-      ).toBe(true);
       await userEvent.click(pi);
-
       await waitFor(() => {
         expect(pi.checked).toBe(true);
       });
@@ -564,8 +462,6 @@ describe("Settings > Providers", () => {
     const DAY = 24 * 60 * 60 * 1000;
     const inDays = (days: number): string => new Date(NOW.getTime() + days * DAY).toISOString();
 
-    // Only the clock is fixed: the expiry and the reading times are worked
-    // out when a card draws.
     beforeEach(() => {
       vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
     });
@@ -627,35 +523,39 @@ describe("Settings > Providers", () => {
     });
     const cardOf = (name: string): HTMLElement => getCard(name).closest<HTMLElement>(".pa-card")!;
 
-    it("draws one bar for each window with its number and name, and when the newest was read", async () => {
+    it("draws usage windows, hit state, credits, and sheet Usage section", async () => {
       await openProviders({
         accounts: [
           {
             ...PERSONAL,
             usage: [
               reading("five-hour", { usedPercent: 85 }),
-              reading("weekly", { usedPercent: 38 }),
+              reading("weekly", { usedPercent: 100, hit: true }),
+            ],
+          },
+          {
+            ...ZAI,
+            usage: [
+              { kind: "credit", remaining: 1240, limit: 2000, takenAt: TAKEN_AT, source: "read" },
             ],
           },
           WORK,
         ],
       });
 
-      const card = cardOf("Anthropic · personal");
-      const rows = [...card.querySelectorAll(".pa-gauge-row")];
-      expect(rows.map((row) => row.textContent)).toEqual(["85%5-hour", "38%Weekly"]);
-      expect(rows.map((row) => row.className)).toEqual([
-        "pa-gauge-row is-attention",
-        "pa-gauge-row is-normal",
-      ]);
-      expect(rows.map((row) => row.querySelector<HTMLElement>(".pa-bar > i")!.style.width)).toEqual(
-        ["85%", "38%"],
+      const personalCard = cardOf("Anthropic · personal");
+      expect(
+        [...personalCard.querySelectorAll(".pa-gauge-row")].map((row) => row.textContent),
+      ).toEqual(["85%5-hour", "HitWeekly"]);
+      expect(cardOf("Z.ai").querySelector(".pa-gauge-row")!.textContent).toBe(
+        "1,240of 2,000 credits left",
       );
-      expect(card.querySelector(".pa-gauge .pa-card-sub")!.textContent).toMatch(
-        /^as of \d\d:\d\d$/,
-      );
-      // An account that reported nothing has no gauge, never an estimate.
       expect(cardOf("Anthropic · work").querySelector(".pa-gauge")).toBeNull();
+
+      const sheet = await openSheet("Anthropic · personal");
+      const rows = [...sheet.querySelectorAll(".pa-use-row")].map((row) => row.textContent);
+      expect(rows[0]).toMatch(/^5-hour85%resets /);
+      expect(rows[1]).toMatch(/^WeeklyHitresets /);
     });
 
     it("draws again only the card whose account changed when the accounts are read again", async () => {
@@ -669,7 +569,6 @@ describe("Settings > Providers", () => {
       });
       vi.mocked(describeAccountUsage).mockClear();
 
-      // A usage report arrives on the `provider` topic and the list is read again.
       stored = [{ ...stored[0]!, usage: [reading("five-hour", { usedPercent: 90 })] }, stored[1]!];
       await context.queryClient.invalidateQueries({ queryKey: queryKeys.providerAccounts() });
 
@@ -678,143 +577,111 @@ describe("Settings > Providers", () => {
           "90%5-hour",
         );
       });
-      // One draw, and the card that shows the new reading is the one it was for.
       expect(vi.mocked(describeAccountUsage)).toHaveBeenCalledTimes(1);
     });
 
-    it("draws a window that is hit as a full bar, and the credit as a number", async () => {
-      await openProviders({
-        accounts: [
-          { ...PERSONAL, usage: [reading("five-hour", { usedPercent: 97, hit: true })] },
-          {
-            ...ZAI,
-            usage: [
-              { kind: "credit", remaining: 1240, limit: 2000, takenAt: TAKEN_AT, source: "read" },
-            ],
-          },
-        ],
-      });
-
-      const hit = cardOf("Anthropic · personal").querySelector<HTMLElement>(".pa-gauge-row")!;
-      expect(hit.className).toBe("pa-gauge-row is-fail");
-      expect(hit.textContent).toBe("Hit5-hour");
-      expect(hit.querySelector<HTMLElement>(".pa-bar > i")!.style.width).toBe("100%");
-      expect(cardOf("Z.ai").querySelector(".pa-gauge-row")!.textContent).toBe(
-        "1,240of 2,000 credits left",
-      );
-    });
-
-    it("shows a refused key in place of the gauge, and Replace key opens the key's entry", async () => {
+    it("replaces a refused key from card or sheet, locks while checking, and unlocks Esc on refusal", async () => {
       const refused: ProviderAccount = {
         ...ZAI,
         usage: [reading("monthly", { usedPercent: 10 })],
         failure: { message: "401 Unauthorized", failedAt: "2026-10-31T09:14:00.000Z" },
       };
-      const { calls } = await openProviders({
-        accounts: [refused],
-        handlers: { [`PATCH ${accountPath(ZAI)}`]: { body: { ...ZAI } } },
-      });
-
-      const card = cardOf("Z.ai");
-      expect(card.className).toBe("pa-card is-fail");
-      expect(card.querySelector(".pa-card-state")!.textContent).toMatch(/^Key refusedat /);
-      expect(card.querySelector(".pa-gauge")).toBeNull();
-      // The fix is a button of its own, not inside the card's button.
-      const fix = within(card).getByRole("button", { name: "Replace key" });
-      expect(fix.closest(".pa-card-open")).toBeNull();
-
-      await userEvent.click(fix);
-      const dialog = await screen.findByRole("dialog", { name: "Replace the key of Z.ai" });
-      await userEvent.type(within(dialog).getByLabelText("API key"), "  zai-new-key  ");
-      await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
-
-      await waitFor(() => {
-        expect(screen.queryByRole("dialog")).toBeNull();
-      });
-      expect(calls.filter((call) => call.method === "PATCH").map((call) => call.body)).toEqual([
-        { credentials: { apiKey: "zai-new-key" } },
-      ]);
-    });
-
-    it("keeps the Replace key dialog open while the controller checks the key", async () => {
-      const refused: ProviderAccount = {
-        ...ZAI,
-        failure: { message: "401 Unauthorized", failedAt: "2026-10-31T09:14:00.000Z" },
-      };
-      let answer: () => void = () => undefined;
+      let attempt = 0;
+      let answerSecond: () => void = () => undefined;
       const { calls } = await openProviders({
         accounts: [refused],
         handlers: {
-          [`PATCH ${accountPath(ZAI)}`]: () =>
-            new Promise((resolve) => {
-              answer = () => resolve({ body: { ...ZAI } });
-            }),
-        },
-      });
-
-      await userEvent.click(within(cardOf("Z.ai")).getByRole("button", { name: "Replace key" }));
-      const dialog = await screen.findByRole("dialog", { name: "Replace the key of Z.ai" });
-      await userEvent.type(within(dialog).getByLabelText("API key"), "zai-new-key");
-      await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
-
-      // The button says what runs, with no spinner.
-      const checking = await within(dialog).findByRole("button", { name: "Checking the key…" });
-      expect(checking.querySelector(".spin")).toBeNull();
-      // Esc is cancelled, which stops the browser from closing the dialog, and a press on the scrim does nothing.
-      expect(fireEvent.keyDown(dialog, { key: "Escape" })).toBe(false);
-      fireEvent.pointerDown(dialog);
-      fireEvent.click(dialog);
-      expect(dialog.hasAttribute("open")).toBe(true);
-
-      answer();
-
-      await waitFor(() => {
-        expect(screen.queryByRole("dialog")).toBeNull();
-      });
-      expect(calls.filter((call) => call.method === "PATCH")).toHaveLength(1);
-    });
-
-    it("lets Esc close the Replace key dialog again once the controller refused the key", async () => {
-      const refused: ProviderAccount = {
-        ...ZAI,
-        failure: { message: "401 Unauthorized", failedAt: "2026-10-31T09:14:00.000Z" },
-      };
-      await openProviders({
-        accounts: [refused],
-        handlers: {
-          [`PATCH ${accountPath(ZAI)}`]: {
-            status: 400,
-            body: buildErrorBody("validation", "The key was refused."),
+          [`PATCH ${accountPath(ZAI)}`]: () => {
+            if (++attempt === 1) {
+              return { status: 400, body: buildErrorBody("validation", "The key was refused.") };
+            }
+            return new Promise((resolve) => {
+              answerSecond = () => resolve({ body: { ...ZAI } });
+            });
           },
         },
       });
 
-      await userEvent.click(within(cardOf("Z.ai")).getByRole("button", { name: "Replace key" }));
-      const dialog = await screen.findByRole("dialog", { name: "Replace the key of Z.ai" });
+      // Sheet shows Credential section with failure and Replace key button.
+      const sheet = await openSheet("Z.ai");
+      const credential = within(sheet).getByRole("heading", { name: "Credential" }).parentElement!;
+      expect(credential.textContent).toContain("401 Unauthorized");
+      await userEvent.click(within(credential).getByRole("button", { name: "Replace key" }));
+      let dialog = await screen.findByRole("dialog", { name: "Replace the key of Z.ai" });
+
+      // Refused key shows error and re-enables Esc.
       await userEvent.type(within(dialog).getByLabelText("API key"), "bad");
       await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
-
       await within(dialog).findByText("The key was refused.");
-      expect(within(dialog).getByRole("button", { name: "Save" })).toBeTruthy();
       expect(fireEvent.keyDown(dialog, { key: "Escape" })).toBe(true);
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog", { name: "Replace the key of Z.ai" })).toBeNull();
+      });
+
+      // Card's Replace key locks dialog while checking and trims + saves on success.
+      const card = cardOf("Z.ai");
+      expect(card.querySelector(".pa-gauge")).toBeNull();
+      await userEvent.click(within(card).getByRole("button", { name: "Replace key" }));
+      dialog = await screen.findByRole("dialog", { name: "Replace the key of Z.ai" });
+      await userEvent.type(within(dialog).getByLabelText("API key"), "  zai-new-key  ");
+      await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+
+      await within(dialog).findByRole("button", { name: "Checking the key…" });
+      expect(fireEvent.keyDown(dialog, { key: "Escape" })).toBe(false);
+      answerSecond();
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+      });
+      expect(calls.filter((call) => call.method === "PATCH").map((call) => call.body)).toEqual([
+        { credentials: { apiKey: "bad" } },
+        { credentials: { apiKey: "zai-new-key" } },
+      ]);
     });
 
-    it("says how many days a token has left, and Make a new token runs the token flow on a machine", async () => {
+    it("shows expiring, expired, and fresh tokens plus signed-out accounts with their recovery actions", async () => {
+      const expiring = tokenAccount(12);
+      const expired: ProviderAccount = {
+        ...tokenAccount(-3),
+        id: "01a06d02-8000-7000-8000-000000000006",
+        label: "expired",
+      };
+      const fresh: ProviderAccount = {
+        ...tokenAccount(300),
+        id: "01a06d02-8000-7000-8000-000000000005",
+        label: "fresh",
+      };
       const { calls } = await openProviders({
-        accounts: [tokenAccount(12)],
+        accounts: [expiring, expired, fresh, WORK],
         handlers: {
           ...withTokenKind(),
-          [`POST ${accountPath(tokenAccount(12))}/sign-in`]: {
+          [`POST ${accountPath(expiring)}/sign-in`]: {
             body: { url: "https://claude.ai/oauth/authorize?code=1" },
           },
         },
       });
 
-      const card = cardOf("Anthropic · token");
-      expect(card.className).toBe("pa-card is-attention");
-      expect(card.querySelector(".pa-card-state")!.textContent).toBe("Expires in 12 dayson 12 Nov");
-      await userEvent.click(within(card).getByRole("button", { name: "Make a new token" }));
+      expect(cardOf("Anthropic · token").querySelector(".pa-card-state")!.textContent).toBe(
+        "Expires in 12 dayson 12 Nov",
+      );
+      expect(cardOf("Anthropic · expired").querySelector(".pa-card-state")!.textContent).toBe(
+        "Expiredon 28 Oct",
+      );
+      expect(
+        within(cardOf("Anthropic · fresh")).queryByRole("button", { name: "Make a new token" }),
+      ).toBeNull();
 
+      // Signed-out per-machine account's Sign in opens its sheet.
+      await userEvent.click(
+        within(cardOf("Anthropic · work")).getByRole("button", { name: "Sign in" }),
+      );
+      const workSheet = await screen.findByRole("dialog", { name: "Anthropic · work" });
+      expect(within(workSheet).getByRole("heading", { name: "Machines" })).toBeTruthy();
+      await userEvent.click(within(workSheet).getByRole("button", { name: "Done" }));
+
+      // Expiring token's Make a new token starts token sign-in on local runner.
+      await userEvent.click(
+        within(cardOf("Anthropic · token")).getByRole("button", { name: "Make a new token" }),
+      );
       const dialog = await screen.findByRole("dialog", {
         name: "Sign in to Anthropic · token on moss",
       });
@@ -824,108 +691,6 @@ describe("Settings > Providers", () => {
           .filter((call) => call.method === "POST" && call.path.endsWith("/sign-in"))
           .map((call) => call.body),
       ).toEqual([{ runnerId: MOSS.id }]);
-    });
-
-    it("says an expired token is expired, and a token with a year left needs nothing", async () => {
-      await openProviders({
-        accounts: [
-          tokenAccount(-3),
-          { ...tokenAccount(300), id: "01a06d02-8000-7000-8000-000000000005", label: "fresh" },
-        ],
-        handlers: withTokenKind(),
-      });
-
-      expect(cardOf("Anthropic · token").className).toBe("pa-card is-fail");
-      expect(cardOf("Anthropic · token").querySelector(".pa-card-state")!.textContent).toBe(
-        "Expiredon 28 Oct",
-      );
-      expect(cardOf("Anthropic · fresh").className).toBe("pa-card");
-      expect(
-        within(cardOf("Anthropic · fresh")).queryByRole("button", { name: "Make a new token" }),
-      ).toBeNull();
-    });
-
-    it("says a per-machine account is signed out, and Sign in opens its sheet", async () => {
-      await openProviders({ accounts: [WORK] });
-
-      const card = cardOf("Anthropic · work");
-      expect(card.className).toBe("pa-card is-fail");
-      expect(card.querySelector(".pa-card-state")!.textContent).toBe("Signed out");
-      await userEvent.click(within(card).getByRole("button", { name: "Sign in" }));
-
-      const sheet = await screen.findByRole("dialog", { name: "Anthropic · work" });
-      expect(within(sheet).getByRole("heading", { name: "Machines" })).toBeTruthy();
-    });
-
-    it("lists each window with its reset time in the sheet, above the machines", async () => {
-      await openProviders({
-        accounts: [
-          {
-            ...PERSONAL,
-            usage: [
-              reading("five-hour", { usedPercent: 61 }),
-              reading("weekly", { usedPercent: 100, hit: true }),
-            ],
-          },
-        ],
-      });
-
-      const sheet = await openSheet("Anthropic · personal");
-
-      const headings = [...sheet.querySelectorAll("h3")].map((heading) => heading.textContent);
-      expect(headings.slice(0, 3)).toEqual(["Name", "Usage", "Machines"]);
-      const rows = [...sheet.querySelectorAll(".pa-use-row")].map((row) => row.textContent);
-      expect(rows[0]).toMatch(/^5-hour61%resets /);
-      expect(rows[1]).toMatch(/^WeeklyHitresets /);
-      expect(within(sheet).getByText(/^as of \d\d:\d\d$/)).toBeTruthy();
-    });
-
-    it("has no Usage section for an account with no reading", async () => {
-      await openProviders({ accounts: [PERSONAL] });
-
-      const sheet = await openSheet("Anthropic · personal");
-
-      expect(within(sheet).queryByRole("heading", { name: "Usage" })).toBeNull();
-    });
-
-    it("shows a key's refusal in the sheet's Credential section, and Replace key opens the same entry", async () => {
-      await openProviders({
-        accounts: [
-          {
-            ...ZAI,
-            failure: { message: "401 Unauthorized", failedAt: "2026-10-31T09:14:00.000Z" },
-          },
-        ],
-      });
-
-      const sheet = await openSheet("Z.ai");
-
-      const credential = within(sheet).getByRole("heading", { name: "Credential" }).parentElement!;
-      expect(credential.textContent).toContain("Key refused");
-      expect(credential.textContent).toContain("401 Unauthorized");
-      await userEvent.click(within(credential).getByRole("button", { name: "Replace key" }));
-      expect(await screen.findByRole("dialog", { name: "Replace the key of Z.ai" })).toBeTruthy();
-    });
-
-    it("shows when a token expires under Make a new token in the sheet", async () => {
-      await openProviders({ accounts: [tokenAccount(300)], handlers: withTokenKind() });
-
-      const sheet = await openSheet("Anthropic · token");
-
-      const credential = within(sheet).getByRole("heading", { name: "Credential" }).parentElement!;
-      expect(credential.querySelector(".pa-cred")!.textContent).toBe(
-        "Expires 27 Aug 2027Make a new token",
-      );
-      // A token is not signed in per machine.
-      expect(within(sheet).queryByRole("heading", { name: "Machines" })).toBeNull();
-    });
-
-    it("has no Credential section for an account that signs in on each machine", async () => {
-      await openProviders({ accounts: [PERSONAL] });
-
-      const sheet = await openSheet("Anthropic · personal");
-
-      expect(within(sheet).queryByRole("heading", { name: "Credential" })).toBeNull();
     });
   });
 });

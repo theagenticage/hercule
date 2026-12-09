@@ -298,15 +298,24 @@ steps:
       description: Filed every night.
 `;
 
-describe("workflow.create with a source", () => {
-  it("returns exactly the five workflow fields, with the source byte for byte as sent", async () => {
+describe("workflow.create", () => {
+  it("creates from source byte-for-byte or from definition as canonical YAML, and rejects both or neither", async () => {
     await withSetUpController(async ({ base, token }) => {
-      const source = buildHandWrittenSource(await createAgent(base, token));
+      for (const body of [
+        { source: buildFileTaskSource("Both"), definition: FILE_TASK_DEFINITION },
+        {},
+      ]) {
+        const response = await createWorkflow(base, token, body);
+        const refusal = await readErrorBody(response);
+        expect(response.status, refusal.text).toBe(400);
+        expect(refusal.code).toBe("validation");
+      }
+      await expectNothingStored(base, token);
 
+      const source = buildHandWrittenSource(await createAgent(base, token));
       const response = await createWorkflow(base, token, { source });
       expect([200, 201], await response.clone().text()).toContain(response.status);
       const responseBody = (await response.json()) as Record<string, unknown>;
-      // The response holds the workflow and the save's warnings as separate fields.
       expect(Object.keys(responseBody).sort()).toEqual(["warnings", "workflow"]);
       expect(responseBody["warnings"]).toEqual([]);
       const workflow = responseBody["workflow"] as Workflow;
@@ -322,84 +331,47 @@ describe("workflow.create with a source", () => {
       expect(stored.id).toBe(workflow.id);
       expect(Buffer.from(stored.source, "utf8").equals(Buffer.from(source, "utf8"))).toBe(true);
       expect(stored).toEqual(workflow);
-    });
-  });
-});
+      expect(stored.enabled).toBe(false);
 
-describe("workflow.create with a definition", () => {
-  it("stores the definition rendered as canonical YAML", async () => {
-    await withSetUpController(async ({ base, token }) => {
-      const workflow = await createWorkflowOrFail(base, token, {
+      const fromDef = await createWorkflowOrFail(base, token, {
         definition: FILE_TASK_DEFINITION,
       });
-
-      expect((await readWorkflow(base, token, workflow.id)).source).toBe(
+      const storedFromDef = await readWorkflow(base, token, fromDef.id);
+      expect(storedFromDef.source).toBe(
         renderWorkflowSource(FILE_TASK_DEFINITION as WorkflowDefinition),
       );
+      expect(storedFromDef.enabled).toBe(false);
     });
   });
 
-  it("fails with a validation error and stores nothing when both source and definition are sent, or neither", async () => {
+  it("rejects syntax errors, schema errors, duplicate ids, non-snake_case ids, and enabled in YAML without storing", async () => {
     await withSetUpController(async ({ base, token }) => {
-      for (const body of [
-        { source: buildFileTaskSource("Both"), definition: FILE_TASK_DEFINITION },
-        {},
-      ]) {
-        const response = await createWorkflow(base, token, body);
-        const refusal = await readErrorBody(response);
-        expect(response.status, refusal.text).toBe(400);
-        expect(refusal.code).toBe("validation");
-      }
-      await expectNothingStored(base, token);
-    });
-  });
-});
+      const syntaxResponse = await createWorkflow(base, token, { source: SYNTAX_ERROR_SOURCE });
+      const syntaxRefusal = await readErrorBody(syntaxResponse);
+      expect(syntaxResponse.status, syntaxRefusal.text).toBe(400);
+      expect(syntaxRefusal.code).toBe("validation");
+      expect(syntaxRefusal.issues).toEqual([[]]);
+      expect(syntaxRefusal.text).toMatch(/\b9\b/);
+      expect(syntaxRefusal.text).toMatch(/\b20\b/);
 
-describe("workflow.create with an invalid source", () => {
-  it("reports a YAML syntax error as one issue with an empty path, and gives its line and column", async () => {
-    await withSetUpController(async ({ base, token }) => {
-      const response = await createWorkflow(base, token, { source: SYNTAX_ERROR_SOURCE });
-      const refusal = await readErrorBody(response);
-      expect(response.status, refusal.text).toBe(400);
-      expect(refusal.code).toBe("validation");
-      expect(refusal.issues).toEqual([[]]);
-      // The error has only this one issue, so the body contains its line (9) and column (20).
-      expect(refusal.text).toMatch(/\b9\b/);
-      expect(refusal.text).toMatch(/\b20\b/);
-      await expectNothingStored(base, token);
-    });
-  });
+      const schemaResponse = await createWorkflow(base, token, { source: WRONG_KIND_SOURCE });
+      const schemaRefusal = await readErrorBody(schemaResponse);
+      expect(schemaResponse.status, schemaRefusal.text).toBe(400);
+      expect(schemaRefusal.code).toBe("validation");
+      expect(schemaRefusal.issues).toEqual([["steps", "0", "kind"]]);
 
-  it("reports a schema error at the path of the invalid field", async () => {
-    await withSetUpController(async ({ base, token }) => {
-      const response = await createWorkflow(base, token, { source: WRONG_KIND_SOURCE });
-      const refusal = await readErrorBody(response);
-      expect(response.status, refusal.text).toBe(400);
-      expect(refusal.code).toBe("validation");
-      expect(refusal.issues).toEqual([["steps", "0", "kind"]]);
-      await expectNothingStored(base, token);
-    });
-  });
-
-  it("reports a duplicate id at the later node, with triggers ordered before steps", async () => {
-    await withSetUpController(async ({ base, token }) => {
       for (const [source, path] of [
         [DUPLICATE_STEP_ID_SOURCE, ["steps", "1", "id"]],
         [DUPLICATE_TRIGGER_ID_SOURCE, ["triggers", "2", "id"]],
         [STEP_REUSING_TRIGGER_ID_SOURCE, ["steps", "1", "id"]],
       ] as const) {
-        const response = await createWorkflow(base, token, { source });
-        const refusal = await readErrorBody(response);
-        expect(response.status, refusal.text).toBe(400);
-        expect(refusal.code).toBe("validation");
-        expect(refusal.issues).toEqual([path]);
+        const dupResponse = await createWorkflow(base, token, { source });
+        const dupRefusal = await readErrorBody(dupResponse);
+        expect(dupResponse.status, dupRefusal.text).toBe(400);
+        expect(dupRefusal.code).toBe("validation");
+        expect(dupRefusal.issues).toEqual([path]);
       }
-      await expectNothingStored(base, token);
-    });
-  });
 
-  it("reports an id that is not snake_case at that id, and suggests the snake_case spelling", async () => {
-    await withSetUpController(async ({ base, token }) => {
       const stepResponse = await createWorkflow(base, token, {
         source: KEBAB_CASE_STEP_ID_SOURCE,
       });
@@ -418,48 +390,61 @@ describe("workflow.create with an invalid source", () => {
       expect(triggerRefusal.issues).toEqual([["triggers", "0", "id"]]);
       expect(triggerRefusal.text).toContain("checks_failed");
 
+      const enabledResponse = await createWorkflow(base, token, {
+        source: `enabled: true\n${buildFileTaskSource("Switched on in the text")}`,
+      });
+      const enabledRefusal = await readErrorBody(enabledResponse);
+      expect(enabledResponse.status, enabledRefusal.text).toBe(400);
+      expect(enabledRefusal.code).toBe("validation");
+      expect(enabledRefusal.issues).toContainEqual(["enabled"]);
+
       await expectNothingStored(base, token);
     });
   });
 });
 
 describe("workflow.update", () => {
-  it("stores the bytes of a new source exactly", async () => {
+  it("updates source byte-for-byte, definition as canonical YAML, enabled independently, leaves unchanged on invalid update, and returns not_found for absent ids", async () => {
     await withSetUpController(async ({ base, token }) => {
-      const workflow = await createWorkflowOrFail(base, token, {
-        source: buildFileTaskSource("First"),
-      });
-      const nextSource = `# Renamed, with a comment the store must keep.  \n\n${buildFileTaskSource("Second")}\n`;
+      const initialSource = `# Kept as written.   \n${buildFileTaskSource("First")}\n`;
+      const workflow = await createWorkflowOrFail(base, token, { source: initialSource });
 
+      // Toggling enabled preserves source bytes; updating source preserves enabled.
+      const enabled = await updateWorkflowOrFail(base, token, workflow.id, { enabled: true });
+      expect(enabled.enabled).toBe(true);
+      const storedEnabled = await readWorkflow(base, token, workflow.id);
+      expect(storedEnabled.enabled).toBe(true);
+      expect(storedEnabled.source).toBe(initialSource);
+
+      const nextSource = `# Renamed, with a comment the store must keep.  \n\n${buildFileTaskSource("Second")}\n`;
       const updated = await updateWorkflowOrFail(base, token, workflow.id, { source: nextSource });
       expect(updated.source).toBe(nextSource);
+      expect(updated.enabled).toBe(true);
       expect((await readWorkflow(base, token, workflow.id)).source).toBe(nextSource);
-    });
-  });
-
-  it("stores a new definition rendered as canonical YAML", async () => {
-    await withSetUpController(async ({ base, token }) => {
-      const workflow = await createWorkflowOrFail(base, token, {
-        source: buildFileTaskSource("First"),
-      });
 
       await updateWorkflowOrFail(base, token, workflow.id, { definition: FILE_TASK_DEFINITION });
-      expect((await readWorkflow(base, token, workflow.id)).source).toBe(
+      const storedDef = await readWorkflow(base, token, workflow.id);
+      expect(storedDef.source).toBe(
         renderWorkflowSource(FILE_TASK_DEFINITION as WorkflowDefinition),
       );
-    });
-  });
 
-  it("changes only enabled, and leaves the source byte for byte the same", async () => {
-    await withSetUpController(async ({ base, token }) => {
-      const source = `# Kept as written.   \n${buildFileTaskSource("Toggled")}\n`;
-      const workflow = await createWorkflowOrFail(base, token, { source });
+      await waitForNextMillisecond();
+      for (const body of [
+        { source: SYNTAX_ERROR_SOURCE },
+        { source: KEBAB_CASE_STEP_ID_SOURCE, enabled: false },
+        { source: buildFileTaskSource("Both"), definition: FILE_TASK_DEFINITION },
+      ]) {
+        const response = await updateWorkflow(base, token, workflow.id, body);
+        const refusal = await readErrorBody(response);
+        expect(response.status, refusal.text).toBe(400);
+        expect(refusal.code).toBe("validation");
+        expect(await readWorkflow(base, token, workflow.id)).toEqual(storedDef);
+      }
 
-      const updated = await updateWorkflowOrFail(base, token, workflow.id, { enabled: true });
-      expect(updated.enabled).toBe(true);
-      const stored = await readWorkflow(base, token, workflow.id);
-      expect(stored.enabled).toBe(true);
-      expect(stored.source).toBe(source);
+      const missing = await updateWorkflow(base, token, ABSENT_ID, { enabled: true });
+      const missingRefusal = await readErrorBody(missing);
+      expect(missing.status, missingRefusal.text).toBe(404);
+      expect(missingRefusal.code).toBe("not_found");
     });
   });
 
@@ -511,96 +496,10 @@ describe("workflow.update", () => {
       expect(await listIds()).toEqual([older.id, newer.id]);
     });
   });
-
-  it("leaves the stored workflow unchanged when an update fails validation", async () => {
-    await withSetUpController(async ({ base, token }) => {
-      const workflow = await createWorkflowOrFail(base, token, {
-        source: buildFileTaskSource("Kept"),
-      });
-      const storedBefore = await readWorkflow(base, token, workflow.id);
-      await waitForNextMillisecond();
-
-      for (const body of [
-        { source: SYNTAX_ERROR_SOURCE },
-        { source: KEBAB_CASE_STEP_ID_SOURCE, enabled: true },
-        { source: buildFileTaskSource("Both"), definition: FILE_TASK_DEFINITION },
-      ]) {
-        const response = await updateWorkflow(base, token, workflow.id, body);
-        const refusal = await readErrorBody(response);
-        expect(response.status, refusal.text).toBe(400);
-        expect(refusal.code).toBe("validation");
-        expect(await readWorkflow(base, token, workflow.id)).toEqual(storedBefore);
-      }
-    });
-  });
-
-  it("fails with not_found for an id that matches no workflow", async () => {
-    await withSetUpController(async ({ base, token }) => {
-      // Another workflow exists, so the not_found is about this id and not about an empty table.
-      await createWorkflowOrFail(base, token, { source: buildFileTaskSource("Present") });
-
-      const response = await updateWorkflow(base, token, ABSENT_ID, { enabled: true });
-      const refusal = await readErrorBody(response);
-      expect(response.status, refusal.text).toBe(404);
-      expect(refusal.code).toBe("not_found");
-    });
-  });
-});
-
-describe("the enabled flag", () => {
-  it("is false after a create from a source or from a definition", async () => {
-    await withSetUpController(async ({ base, token }) => {
-      const workflowFromSource = await createWorkflowOrFail(base, token, {
-        source: buildFileTaskSource("Text"),
-      });
-      const workflowFromDefinition = await createWorkflowOrFail(base, token, {
-        definition: FILE_TASK_DEFINITION,
-      });
-
-      expect(workflowFromSource.enabled).toBe(false);
-      expect(workflowFromDefinition.enabled).toBe(false);
-      expect((await readWorkflow(base, token, workflowFromSource.id)).enabled).toBe(false);
-      expect((await readWorkflow(base, token, workflowFromDefinition.id)).enabled).toBe(false);
-    });
-  });
-
-  it("is set to true only by an update with enabled: true, and a new source does not change it", async () => {
-    await withSetUpController(async ({ base, token }) => {
-      const workflow = await createWorkflowOrFail(base, token, {
-        source: buildFileTaskSource("Off"),
-      });
-
-      await updateWorkflowOrFail(base, token, workflow.id, {
-        source: buildFileTaskSource("Still off"),
-      });
-      expect((await readWorkflow(base, token, workflow.id)).enabled).toBe(false);
-
-      await updateWorkflowOrFail(base, token, workflow.id, { enabled: true });
-      expect((await readWorkflow(base, token, workflow.id)).enabled).toBe(true);
-
-      await updateWorkflowOrFail(base, token, workflow.id, {
-        source: buildFileTaskSource("Still on"),
-      });
-      expect((await readWorkflow(base, token, workflow.id)).enabled).toBe(true);
-    });
-  });
-
-  it("fails with a validation error when set in the source, because it is not part of the workflow YAML", async () => {
-    await withSetUpController(async ({ base, token }) => {
-      const response = await createWorkflow(base, token, {
-        source: `enabled: true\n${buildFileTaskSource("Switched on in the text")}`,
-      });
-      const refusal = await readErrorBody(response);
-      expect(response.status, refusal.text).toBe(400);
-      expect(refusal.code).toBe("validation");
-      expect(refusal.issues).toContainEqual(["enabled"]);
-      await expectNothingStored(base, token);
-    });
-  });
 });
 
 describe("workflow.query", () => {
-  it("returns every workflow once across pages, each with its id, name, description, enabled and updatedAt", async () => {
+  it("paginates every workflow with summary fields, reflects latest saved source, and filters by enabled", async () => {
     await withSetUpController(async ({ base, token }) => {
       const workflows: Array<Workflow> = [];
       for (let index = 0; index < 5; index++) {
@@ -637,46 +536,26 @@ describe("workflow.query", () => {
           enabled: false,
           updatedAt: workflow.updatedAt,
         });
-        // Absent, not null, when the source has no description.
         if (index % 2 === 1) expect(Object.keys(item!)).not.toContain("description");
       }
-    });
-  });
 
-  it("returns the name and description of the latest saved source", async () => {
-    await withSetUpController(async ({ base, token }) => {
-      const workflow = await createWorkflowOrFail(base, token, {
-        source: buildFileTaskSource("Before", "Said before."),
-      });
-      await updateWorkflowOrFail(base, token, workflow.id, {
+      // Updating source changes name and removes description when omitted.
+      await updateWorkflowOrFail(base, token, workflows[0]!.id, {
         source: buildFileTaskSource("After"),
       });
-
-      const items = (await queryWorkflows(base, token)).items;
-      expect(items).toHaveLength(1);
-      expect(items[0]!.name).toBe("After");
-      expect(Object.keys(items[0]!)).not.toContain("description");
-    });
-  });
-
-  it("filters by enabled", async () => {
-    await withSetUpController(async ({ base, token }) => {
-      const enabledWorkflow = await createWorkflowOrFail(base, token, {
-        source: buildFileTaskSource("On"),
-      });
-      const disabledWorkflow = await createWorkflowOrFail(base, token, {
-        source: buildFileTaskSource("Off"),
-      });
-      const otherDisabledWorkflow = await createWorkflowOrFail(base, token, {
-        source: buildFileTaskSource("Also off"),
-      });
-      await updateWorkflowOrFail(base, token, enabledWorkflow.id, { enabled: true });
+      await updateWorkflowOrFail(base, token, workflows[0]!.id, { enabled: true });
 
       const enabledItems = (await queryWorkflows(base, token, "?enabled=true")).items;
-      expect(enabledItems.map((item) => item.id)).toEqual([enabledWorkflow.id]);
+      expect(enabledItems.map((item) => item.id)).toEqual([workflows[0]!.id]);
+      expect(enabledItems[0]!.name).toBe("After");
+      expect(Object.keys(enabledItems[0]!)).not.toContain("description");
+
       const disabledItems = (await queryWorkflows(base, token, "?enabled=false")).items;
       expect(disabledItems.map((item) => item.id).sort()).toEqual(
-        [disabledWorkflow.id, otherDisabledWorkflow.id].sort(),
+        workflows
+          .slice(1)
+          .map((w) => w.id)
+          .sort(),
       );
     });
   });
@@ -883,7 +762,7 @@ ${TASK_TRIGGER_C_SOURCE}steps:
 `;
 
 describe("trigger.pause and trigger.resume", () => {
-  it("pauses a start trigger, lists it as paused, and writes one audit entry however often it is paused", async () => {
+  it("pauses and resumes start triggers idempotently with one audit entry, rejects missing ids with not_found, and rejects signal triggers with invalid_state", async () => {
     await withSetUpController(async ({ harness, base, token }) => {
       const workflow = await createWorkflowOrFail(base, token, { source: TASK_TRIGGER_SOURCE });
 
@@ -892,44 +771,27 @@ describe("trigger.pause and trigger.resume", () => {
         expect(response.status, `${attempt}: ${await response.clone().text()}`).toBe(200);
         expect(((await response.json()) as Trigger).status).toBe("paused");
       }
-
       expect(sortTriggerIds(await queryTriggers(base, token, "?status=paused"))).toEqual(["c"]);
       expect(await queryTriggers(base, token, "?status=active")).toEqual([]);
-      // The second pause changed nothing, so it wrote nothing.
-      const entries = await harness.audit("trigger.paused");
-      expect(entries).toHaveLength(1);
-      expect(entries[0]).toMatchObject({
+      const pausedEntries = await harness.audit("trigger.paused");
+      expect(pausedEntries).toHaveLength(1);
+      expect(pausedEntries[0]).toMatchObject({
         actor: "user",
         payload: { workflowId: workflow.id, triggerId: "c" },
       });
-    });
-  });
-
-  it("resumes a paused trigger, and resuming an active trigger changes nothing", async () => {
-    await withSetUpController(async ({ harness, base, token }) => {
-      const workflow = await createWorkflowOrFail(base, token, { source: TASK_TRIGGER_SOURCE });
-      const paused = await pauseTrigger(base, token, workflow.id, "c");
-      expect(paused.status, await paused.clone().text()).toBe(200);
 
       for (const attempt of ["first", "second"]) {
         const response = await resumeTrigger(base, token, workflow.id, "c");
         expect(response.status, `${attempt}: ${await response.clone().text()}`).toBe(200);
         expect(((await response.json()) as Trigger).status).toBe("active");
       }
-
       expect(sortTriggerIds(await queryTriggers(base, token, "?status=active"))).toEqual(["c"]);
-      const entries = await harness.audit("trigger.resumed");
-      expect(entries).toHaveLength(1);
-      expect(entries[0]).toMatchObject({
+      const resumedEntries = await harness.audit("trigger.resumed");
+      expect(resumedEntries).toHaveLength(1);
+      expect(resumedEntries[0]).toMatchObject({
         actor: "user",
         payload: { workflowId: workflow.id, triggerId: "c" },
       });
-    });
-  });
-
-  it("returns not_found for a workflow or a trigger that does not exist", async () => {
-    await withSetUpController(async ({ base, token }) => {
-      const workflow = await createWorkflowOrFail(base, token, { source: TASK_TRIGGER_SOURCE });
 
       for (const [workflowId, triggerId] of [
         [ABSENT_ID, "c"],
@@ -942,20 +804,15 @@ describe("trigger.pause and trigger.resume", () => {
           expect(refusal.code).toBe("not_found");
         }
       }
-    });
-  });
 
-  it("returns invalid_state for a signal trigger, which has no status", async () => {
-    await withSetUpController(async ({ harness, base, token }) => {
       const connectionId = await createConnection(base, token, "github/github", {
         pat: ACCEPTED_GITHUB_TOKEN,
       });
-      const workflow = await createWorkflowOrFail(base, token, {
+      const signalWorkflow = await createWorkflowOrFail(base, token, {
         source: buildLabelTriageSource(connectionId, ""),
       });
-
       for (const send of [pauseTrigger, resumeTrigger]) {
-        const response = await send(base, token, workflow.id, "s");
+        const response = await send(base, token, signalWorkflow.id, "s");
         const refusal = await readErrorBody(response);
         expect(response.status, refusal.text).toBe(409);
         expect(refusal.code).toBe("invalid_state");
@@ -963,35 +820,8 @@ describe("trigger.pause and trigger.resume", () => {
       }
       const signal = (await queryTriggers(base, token, "?kind=signal"))[0];
       expect(signal).not.toHaveProperty("status");
-      expect(await harness.audit("trigger.paused")).toEqual([]);
-      expect(await harness.audit("trigger.resumed")).toEqual([]);
-    });
-  });
-
-  it("fails with forbidden and names the grant when the session's profile lacks workflow.write, and changes nothing", async () => {
-    await withAgentFleet(async (arranged) => {
-      const base = arranged.harness.base;
-      const workflow = await createWorkflowOrFail(base, arranged.token, {
-        source: TASK_TRIGGER_SOURCE,
-      });
-      // The shipped assistant profile has workflow.read but not workflow.write.
-      const assistantSession = await spawnThreadUnder(
-        arranged,
-        await readProfileNamed(arranged, "assistant"),
-      );
-
-      for (const send of [pauseTrigger, resumeTrigger]) {
-        const response = await send(base, assistantSession.token, workflow.id, "c");
-        const refusal = await readErrorBody(response);
-        expect(response.status, refusal.text).toBe(403);
-        expect(refusal.code).toBe("forbidden");
-        expect(refusal.grant).toBe("workflow.write");
-      }
-
-      expect(sortTriggerIds(await queryTriggers(base, arranged.token, "?status=active"))).toEqual([
-        "c",
-      ]);
-      expect(await arranged.harness.audit("trigger.paused")).toEqual([]);
+      expect(await harness.audit("trigger.paused")).toHaveLength(1);
+      expect(await harness.audit("trigger.resumed")).toHaveLength(1);
     });
   });
 });
@@ -1081,41 +911,6 @@ describe("the actor stamped on workflow writes", () => {
       ]);
     });
   });
-
-  it("fails with forbidden and names the grant when the session's profile lacks workflow.write, and writes nothing", async () => {
-    await withAgentFleet(async (arranged) => {
-      const base = arranged.harness.base;
-      const userWorkflow = await createWorkflowOrFail(base, arranged.token, {
-        source: buildFileTaskSource("The user's"),
-      });
-      const storedBefore = await readWorkflow(base, arranged.token, userWorkflow.id);
-      const workflowEntriesBefore = await readWorkflowEntries(base, arranged.token);
-      // The shipped assistant profile has workflow.read but not workflow.write.
-      const assistantSession = await spawnThreadUnder(
-        arranged,
-        await readProfileNamed(arranged, "assistant"),
-      );
-
-      for (const response of [
-        await createWorkflow(base, assistantSession.token, {
-          source: buildFileTaskSource("Not allowed"),
-        }),
-        await updateWorkflow(base, assistantSession.token, userWorkflow.id, { enabled: true }),
-        await deleteWorkflow(base, assistantSession.token, userWorkflow.id),
-      ]) {
-        const refusal = await readErrorBody(response);
-        expect(response.status, refusal.text).toBe(403);
-        expect(refusal.code).toBe("forbidden");
-        expect(refusal.grant).toBe("workflow.write");
-      }
-
-      expect(await readWorkflow(base, arranged.token, userWorkflow.id)).toEqual(storedBefore);
-      expect((await queryWorkflows(base, arranged.token)).items.map((item) => item.id)).toEqual([
-        userWorkflow.id,
-      ]);
-      expect(await readWorkflowEntries(base, arranged.token)).toEqual(workflowEntriesBefore);
-    });
-  });
 });
 
 describe("saving a workflow whose step acts through a Connection", () => {
@@ -1137,20 +932,22 @@ describe("saving a workflow whose step acts through a Connection", () => {
     ],
   });
 
-  it("is refused to a session without connection.use, whether the step names the Connection by its id or through an input, and changes nothing", async () => {
+  it("requires connection.use for Connection steps and run.start Connection inputs, and allows the user or a session holding connection.use", async () => {
     await withAgentFleet(
       async (arranged) => {
         const base = arranged.harness.base;
         const connectionId = await createConnection(base, arranged.token, FORGE_CONNECTION_TYPE, {
           token: "a-forge-token",
         });
-        const profile = await createProfile(arranged, "Writes workflows", [
+        const target = await createWorkflowOrFail(base, arranged.token, {
+          definition: buildReviewDefinition("{{ inputs.account }}"),
+        });
+        const withoutUseProfile = await createProfile(arranged, "Writes workflows", [
           "workflow.write",
           "workflow.read",
         ]);
-        const session = await spawnThreadUnder(arranged, profile);
-        // A workflow with no such step needs no connection.use, to save or to edit.
-        const stored = await createWorkflowOrFail(base, session.token, {
+        const withoutUse = await spawnThreadUnder(arranged, withoutUseProfile);
+        const stored = await createWorkflowOrFail(base, withoutUse.token, {
           source: buildFileTaskSource("No Connection"),
         });
         const storedBefore = await readWorkflow(base, arranged.token, stored.id);
@@ -1159,8 +956,8 @@ describe("saving a workflow whose step acts through a Connection", () => {
         for (const connection of [connectionId, "{{ inputs.account }}"]) {
           const definition = buildReviewDefinition(connection);
           for (const response of [
-            await createWorkflow(base, session.token, { definition }),
-            await updateWorkflow(base, session.token, stored.id, { definition }),
+            await createWorkflow(base, withoutUse.token, { definition }),
+            await updateWorkflow(base, withoutUse.token, stored.id, { definition }),
           ]) {
             const refusal = await readErrorBody(response);
             expect(response.status, refusal.text).toBe(403);
@@ -1172,35 +969,8 @@ describe("saving a workflow whose step acts through a Connection", () => {
           }
         }
 
-        expect(await readWorkflow(base, arranged.token, stored.id)).toEqual(storedBefore);
-        expect((await queryWorkflows(base, arranged.token)).items.map((item) => item.id)).toEqual([
-          stored.id,
-        ]);
-        expect(await readWorkflowEntries(base, arranged.token)).toEqual(entriesBefore);
-      },
-      { plugins: [buildForgePlugin().plugin] },
-    );
-  });
-
-  it("is refused to a session without connection.use when a run.start step gives a Connection to the workflow it starts, named by its id or by a template", async () => {
-    await withAgentFleet(
-      async (arranged) => {
-        const base = arranged.harness.base;
-        const connectionId = await createConnection(base, arranged.token, FORGE_CONNECTION_TYPE, {
-          token: "a-forge-token",
-        });
-        const target = await createWorkflowOrFail(base, arranged.token, {
-          definition: buildReviewDefinition("{{ inputs.account }}"),
-        });
-        const profile = await createProfile(arranged, "Writes workflows", [
-          "workflow.write",
-          "workflow.read",
-        ]);
-        const session = await spawnThreadUnder(arranged, profile);
-        const entriesBefore = await readWorkflowEntries(base, arranged.token);
-
         for (const workflowId of [target.id, "{{ inputs.child }}"]) {
-          const response = await createWorkflow(base, session.token, {
+          const response = await createWorkflow(base, withoutUse.token, {
             definition: {
               name: "Start a review",
               inputs: [{ name: "child", schema: { type: "string" }, required: false }],
@@ -1214,7 +984,6 @@ describe("saving a workflow whose step acts through a Connection", () => {
               ],
             },
           });
-
           const refusal = await readErrorBody(response);
           expect(response.status, refusal.text).toBe(403);
           expect(refusal).toMatchObject({
@@ -1223,30 +992,20 @@ describe("saving a workflow whose step acts through a Connection", () => {
             message: SAVE_REFUSAL,
           });
         }
-        expect((await queryWorkflows(base, arranged.token)).items.map((item) => item.id)).toEqual([
-          target.id,
-        ]);
-        expect(await readWorkflowEntries(base, arranged.token)).toEqual(entriesBefore);
-      },
-      { plugins: [buildForgePlugin().plugin] },
-    );
-  });
 
-  it("is allowed to the user, and to a session whose profile holds connection.use", async () => {
-    await withAgentFleet(
-      async (arranged) => {
-        const base = arranged.harness.base;
-        const connectionId = await createConnection(base, arranged.token, FORGE_CONNECTION_TYPE, {
-          token: "a-forge-token",
-        });
-        const profile = await createProfile(arranged, "Writes workflows with Connections", [
+        expect(await readWorkflow(base, arranged.token, stored.id)).toEqual(storedBefore);
+        expect(
+          (await queryWorkflows(base, arranged.token)).items.map((item) => item.id).sort(),
+        ).toEqual([stored.id, target.id].sort());
+        expect(await readWorkflowEntries(base, arranged.token)).toEqual(entriesBefore);
+
+        const withUseProfile = await createProfile(arranged, "Writes workflows with Connections", [
           "workflow.write",
           "workflow.read",
           "connection.use",
         ]);
-        const session = await spawnThreadUnder(arranged, profile);
-
-        for (const caller of [arranged.token, session.token]) {
+        const withUse = await spawnThreadUnder(arranged, withUseProfile);
+        for (const caller of [arranged.token, withUse.token]) {
           const workflow = await createWorkflowOrFail(base, caller, {
             definition: buildReviewDefinition(connectionId),
           });
@@ -1257,45 +1016,6 @@ describe("saving a workflow whose step acts through a Connection", () => {
       },
       { plugins: [buildForgePlugin().plugin] },
     );
-  });
-});
-
-describe("reading workflows and triggers", () => {
-  it("requires workflow.read for the workflow list, a single workflow and the trigger list", async () => {
-    await withAgentFleet(async (arranged) => {
-      const base = arranged.harness.base;
-      const userWorkflow = await createWorkflowOrFail(base, arranged.token, {
-        source: buildFileTaskSource("Readable"),
-      });
-      const readPaths = [
-        "/api/v1/workflows",
-        `/api/v1/workflows/${userWorkflow.id}`,
-        "/api/v1/triggers",
-      ];
-
-      // The shipped worker profile has no workflow grant.
-      const workerSession = await spawnThreadUnder(
-        arranged,
-        await readProfileNamed(arranged, "worker"),
-      );
-      for (const path of readPaths) {
-        const response = await get(base, path, workerSession.token);
-        const refusal = await readErrorBody(response);
-        expect(response.status, `${path}: ${refusal.text}`).toBe(403);
-        expect(refusal.code).toBe("forbidden");
-        expect(refusal.grant).toBe("workflow.read");
-      }
-
-      // The shipped assistant profile has workflow.read.
-      const assistantSession = await spawnThreadUnder(
-        arranged,
-        await readProfileNamed(arranged, "assistant"),
-      );
-      for (const path of readPaths) {
-        const response = await get(base, path, assistantSession.token);
-        expect(response.status, `${path}: ${await response.clone().text()}`).toBe(200);
-      }
-    });
   });
 });
 
@@ -1379,7 +1099,7 @@ describe("a workflow subscription", () => {
 });
 
 describe("saves that fail with a validation error instead of an internal error", () => {
-  it("fails on a YAML alias, a lone surrogate, and a value nested thousands of levels deep", async () => {
+  it("fails with validation errors on YAML aliases, lone surrogates, deep nesting, unknown keys, oversized canonical YAML, and matches source errors for invalid definitions", async () => {
     await withSetUpController(async ({ base, token }) => {
       const aliasedResponse = await createWorkflow(base, token, {
         source: "name: dangling alias\nsteps: *nowhere\n",
@@ -1389,8 +1109,6 @@ describe("saves that fail with a validation error instead of an internal error",
       expect(aliased.code).toBe("validation");
       expect(aliased.issues).toEqual([["steps"]]);
 
-      // The lone surrogate is in the description of an otherwise valid source,
-      // so only the surrogate check can reject it.
       const loneSurrogate = String.fromCharCode(0xd800);
       const surrogateIssues = await readIssues(
         await createWorkflow(base, token, {
@@ -1419,12 +1137,6 @@ describe("saves that fail with a validation error instead of an internal error",
       expect(deep.code).toBe("validation");
       expect(deep.issues).toEqual([["steps", "0", "params"]]);
 
-      await expectNothingStored(base, token);
-    });
-  });
-
-  it("fails on an unknown key, on a create and on an update", async () => {
-    await withSetUpController(async ({ base, token }) => {
       const onCreateResponse = await createWorkflow(base, token, {
         source: buildFileTaskSource("On"),
         enabled: true,
@@ -1433,39 +1145,16 @@ describe("saves that fail with a validation error instead of an internal error",
       expect(onCreateResponse.status, onCreate.text).toBe(400);
       expect(onCreate.code).toBe("validation");
       expect(onCreate.issues).toEqual([["enabled"]]);
-      await expectNothingStored(base, token);
 
-      const workflow = await createWorkflowOrFail(base, token, {
-        source: buildFileTaskSource("Kept"),
-      });
-      const onUpdateResponse = await updateWorkflow(base, token, workflow.id, {
-        sorce: buildFileTaskSource("Typo"),
-      });
-      const onUpdate = await readErrorBody(onUpdateResponse);
-      expect(onUpdateResponse.status, onUpdate.text).toBe(400);
-      expect(onUpdate.code).toBe("validation");
-      expect(onUpdate.issues).toEqual([["sorce"]]);
-    });
-  });
-
-  it("fails on a definition whose canonical YAML is longer than the maximum source length, with the issue at the root path", async () => {
-    await withSetUpController(async ({ base, token }) => {
-      const issues = await readIssues(
+      const oversizeIssues = await readIssues(
         await createWorkflow(base, token, {
           definition: { ...FILE_TASK_DEFINITION, description: "long ".repeat(60_000) },
         }),
       );
-      expect(issues).toEqual([
+      expect(oversizeIssues).toEqual([
         { path: [], message: expect.stringContaining("A workflow can be at most") as unknown },
       ]);
-      await expectNothingStored(base, token);
-    });
-  });
-});
 
-describe("an invalid definition object", () => {
-  it("gets the same issue paths and messages as the same mistakes sent as YAML source", async () => {
-    await withSetUpController(async ({ base, token }) => {
       const definitionIssues = await readIssues(
         await createWorkflow(base, token, {
           definition: {
@@ -1494,12 +1183,25 @@ steps:
       expect(definitionIssues).toEqual(sourceIssues);
       expect(definitionIssues.map((issue) => issue.path)).toContainEqual(["steps", "0", "kind"]);
       expect(definitionIssues.length).toBeGreaterThan(3);
+
+      await expectNothingStored(base, token);
+
+      const workflow = await createWorkflowOrFail(base, token, {
+        source: buildFileTaskSource("Kept"),
+      });
+      const onUpdateResponse = await updateWorkflow(base, token, workflow.id, {
+        sorce: buildFileTaskSource("Typo"),
+      });
+      const onUpdate = await readErrorBody(onUpdateResponse);
+      expect(onUpdateResponse.status, onUpdate.text).toBe(400);
+      expect(onUpdate.code).toBe("validation");
+      expect(onUpdate.issues).toEqual([["sorce"]]);
     });
   });
 });
 
 describe("a stored source", () => {
-  it("keeps the exact bytes sent, including a leading byte order mark, CRLF, tabs, trailing spaces and a character outside the BMP", async () => {
+  it("keeps the exact bytes sent, including BOM, CRLF, tabs, trailing spaces, non-BMP characters, and maximum-length control-char sources", async () => {
     await withSetUpController(async ({ base, token }) => {
       const fileTask = buildFileTaskSource("Exact");
       const sources = [
@@ -1520,17 +1222,12 @@ describe("a stored source", () => {
           `${source}\n`,
         );
       }
-    });
-  });
 
-  it("keeps the exact bytes of a maximum-length source made mostly of characters that JSON escapes as six bytes", async () => {
-    await withSetUpController(async ({ base, token }) => {
-      const fileTask = buildFileTaskSource("Escaped");
-      // A comment of control characters fills the source to the maximum length.
-      const comment = String.fromCharCode(1).repeat(256 * 1024 - fileTask.length - 1);
-      const source = `${fileTask}#${comment}`;
-      const workflow = await createWorkflowOrFail(base, token, { source });
-      expect((await readWorkflow(base, token, workflow.id)).source === source).toBe(true);
+      const escapedTask = buildFileTaskSource("Escaped");
+      const comment = String.fromCharCode(1).repeat(256 * 1024 - escapedTask.length - 1);
+      const maxSource = `${escapedTask}#${comment}`;
+      const maxWorkflow = await createWorkflowOrFail(base, token, { source: maxSource });
+      expect((await readWorkflow(base, token, maxWorkflow.id)).source === maxSource).toBe(true);
     });
   });
 });

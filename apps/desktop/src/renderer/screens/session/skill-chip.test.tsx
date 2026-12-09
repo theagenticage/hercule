@@ -1,7 +1,6 @@
 /**
- * Tests the skill chip: that React and the editor's plain DOM draw the same
- * markup, that the icon is the app's skill icon, and that the hover card
- * opens for a skill the session has and for no other.
+ * Tests the skill chip: React/ProseMirror markup parity, icon and CSP safety,
+ * name splitting, and the hover card popover anchoring.
  */
 import { DOMSerializer } from "@tiptap/pm/model";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -12,7 +11,6 @@ import { SkillIcon } from "../../icons/skill";
 import { HoverableSkillChip, SkillChip } from "./skill-chip";
 import { buildSkillChipSpec, splitSkillName } from "./skill-chip-markup";
 
-/** Draws the chip for `name` as the editor does: ProseMirror turns the spec of `renderHTML` into DOM. */
 const drawEditorChip = (
   name: string,
   options?: Parameters<typeof buildSkillChipSpec>[1],
@@ -30,98 +28,69 @@ const REPOSITORY_SKILL = {
   path: "webshop/.claude/skills/release",
 } as unknown as SessionSkill;
 
-describe("the chip's markup", () => {
-  it.each([
-    ["a library skill", "review", undefined],
-    ["a repository skill", "webshop:release", undefined],
-    ["a chip in a message", "review", { placement: "message" as const }],
-  ])("is the same in React and in the DOM the editor draws for %s", (_label, name, options) => {
-    const { container } = render(<SkillChip name={name} {...options} />);
-    expect(container.innerHTML).toBe(drawEditorChip(name, options).outerHTML);
-  });
-
-  it("draws the icon the app draws for a skill", () => {
-    const icon = drawEditorChip("review").querySelector("svg")!;
-    expect(icon.outerHTML).toBe(renderToStaticMarkup(<SkillIcon />));
-  });
-
-  it("carries the skill's full name for the editor to find", () => {
-    expect(drawEditorChip("webshop:release").dataset["skill"]).toBe("webshop:release");
-  });
-
-  it("draws a repository skill's checkout apart from its name", () => {
-    const chip = drawEditorChip("webshop:release");
-    expect(chip.querySelector(".skill-label-checkout")?.textContent).toBe("webshop:");
-    expect(chip.textContent).toBe("webshop:release");
-    expect(drawEditorChip("review").querySelector(".skill-label-checkout")).toBeNull();
-  });
-
-  it("holds the $ of a chip in a message, so that a copy of the chip is `$name`", () => {
-    const message = drawEditorChip("webshop:release", { placement: "message" });
-    expect(message.querySelector(".skill-sigil")?.textContent).toBe("$");
-    expect(message.textContent).toBe("$webshop:release");
-    // The composer writes `$name` itself when it copies a chip.
-    expect(drawEditorChip("review").textContent).toBe("review");
-  });
-
-  it("sets no style attribute, which the Content-Security-Policy refuses", () => {
-    const chip = drawEditorChip("review");
-    expect(chip.outerHTML).not.toContain("style=");
-  });
-
-  it("splits a name at its first colon", () => {
-    expect(splitSkillName("review")).toEqual({ checkout: "", skill: "review" });
-    expect(splitSkillName("webshop:release")).toEqual({ checkout: "webshop:", skill: "release" });
-  });
-});
-
-// jsdom cannot tell whether a popover is open, so the stylesheet's `display: none` for a closed
-// one hides every card from the role queries. The card's presence in the DOM is what is tested.
 const readCard = (): HTMLElement => screen.getByRole("tooltip", { hidden: true });
 const queryCard = (): HTMLElement | null => screen.queryByRole("tooltip", { hidden: true });
 
-describe("the hover card", () => {
-  it("shows a library skill's name, source and description on hover", () => {
-    const { container } = render(<HoverableSkillChip name="review" skill={LIBRARY_SKILL} />);
+describe("SkillChip", () => {
+  it("matches ProseMirror editor markup across placements, uses SkillIcon, carries data-skill, and sets no inline style", () => {
+    const cases: ReadonlyArray<readonly [string, Parameters<typeof buildSkillChipSpec>[1]]> = [
+      ["review", undefined],
+      ["webshop:release", undefined],
+      ["review", { placement: "message" }],
+    ];
+    for (const [name, options] of cases) {
+      const { container, unmount } = render(<SkillChip name={name} {...options} />);
+      expect(container.innerHTML).toBe(drawEditorChip(name, options).outerHTML);
+      unmount();
+    }
+
+    const libChip = drawEditorChip("review");
+    expect(libChip.querySelector("svg")!.outerHTML).toBe(renderToStaticMarkup(<SkillIcon />));
+    expect(libChip.outerHTML).not.toContain("style=");
+    expect(libChip.textContent).toBe("review");
+
+    const repoChip = drawEditorChip("webshop:release");
+    expect(repoChip.dataset["skill"]).toBe("webshop:release");
+    expect(repoChip.textContent).toBe("webshop:release");
+
+    const msgChip = drawEditorChip("webshop:release", { placement: "message" });
+    expect(msgChip.textContent).toBe("$webshop:release");
+
+    expect(splitSkillName("review")).toEqual({ checkout: "", skill: "review" });
+    expect(splitSkillName("webshop:release")).toEqual({ checkout: "webshop:", skill: "release" });
+  });
+
+  it("shows anchored hover card for known library/repository skills and none for unknown skills", () => {
+    const first = render(<HoverableSkillChip name="review" skill={LIBRARY_SKILL} />);
     expect(queryCard()).toBeNull();
-
-    fireEvent.pointerEnter(container.querySelector(".skill-chip")!);
-    const card = readCard();
-    expect(card.textContent).toContain("review");
-    expect(card.textContent).toContain("Library");
-    expect(card.textContent).toContain("Review a diff with independent reviewers");
-    expect(card.querySelector("code")).toBeNull();
-  });
-
-  it("shows a repository skill's folder and source", () => {
-    const { container } = render(
-      <HoverableSkillChip name="webshop:release" skill={REPOSITORY_SKILL} />,
-    );
-    fireEvent.pointerEnter(container.querySelector(".skill-chip")!);
-    const card = readCard();
-    expect(card.textContent).toContain("webshop:release");
-    expect(card.textContent).toContain("Repository");
-    expect(card.querySelector("code")?.textContent).toBe("webshop/.claude/skills/release");
-  });
-
-  it("anchors itself to the chip while it is open, and lets go afterwards", () => {
-    const { container } = render(<HoverableSkillChip name="review" skill={LIBRARY_SKILL} />);
-    const chip = container.querySelector<HTMLElement>(".skill-chip")!;
+    const chip = first.container.querySelector<HTMLElement>("[data-skill='review']")!;
     fireEvent.pointerEnter(chip);
+    const libCard = readCard();
+    expect(libCard.textContent).toContain("review");
+    expect(libCard.textContent).toContain("Library");
+    expect(libCard.textContent).toContain("Review a diff with independent reviewers");
+    expect(libCard.querySelector("code")).toBeNull();
     const anchorName = chip.style.getPropertyValue("anchor-name");
     expect(anchorName).toMatch(/^--skill-hover-/);
-    expect(readCard().style.getPropertyValue("position-anchor")).toBe(anchorName);
+    expect(libCard.style.getPropertyValue("position-anchor")).toBe(anchorName);
 
     act(() => {
       fireEvent.pointerLeave(chip);
     });
     expect(queryCard()).toBeNull();
     expect(chip.style.getPropertyValue("anchor-name")).toBe("");
-  });
+    first.unmount();
 
-  it("shows no card for a skill the session no longer has", () => {
-    const { container } = render(<HoverableSkillChip name="gone" skill={undefined} />);
-    fireEvent.pointerEnter(container.querySelector(".skill-chip")!);
+    const second = render(<HoverableSkillChip name="webshop:release" skill={REPOSITORY_SKILL} />);
+    fireEvent.pointerEnter(second.container.querySelector("[data-skill='webshop:release']")!);
+    const repoCard = readCard();
+    expect(repoCard.textContent).toContain("webshop:release");
+    expect(repoCard.textContent).toContain("Repository");
+    expect(repoCard.querySelector("code")?.textContent).toBe("webshop/.claude/skills/release");
+    second.unmount();
+
+    const third = render(<HoverableSkillChip name="gone" skill={undefined} />);
+    fireEvent.pointerEnter(third.container.querySelector("[data-skill='gone']")!);
     expect(queryCard()).toBeNull();
   });
 });

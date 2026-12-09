@@ -15,14 +15,17 @@ describe("EntityCardsQuery", () => {
     }
   });
 
-  it.each([
-    ["an empty list", [], "at least 1"],
-    ["a repeated id", [idOf(1), idOf(1)], "remove the repeated entity id"],
-    ["more than fifty ids", Array.from({ length: 51 }, (_, index) => idOf(index)), "50"],
-    ["a value that is not an id", ["SHOP-142"], "ids"],
-  ])("refuses %s", (_name, ids, reason) => {
-    const exit = decode({ ids });
-    expect(exit._tag).toBe("Failure");
-    expect(String(exit)).toContain(reason);
+  it("refuses empty, duplicate, over-cap, or non-id lists", () => {
+    const cases: ReadonlyArray<readonly [string, ReadonlyArray<string>, string]> = [
+      ["an empty list", [], "at least 1"],
+      ["a repeated id", [idOf(1), idOf(1)], "remove the repeated entity id"],
+      ["more than fifty ids", Array.from({ length: 51 }, (_, index) => idOf(index)), "50"],
+      ["a value that is not an id", ["SHOP-142"], "ids"],
+    ];
+    for (const [label, ids, reason] of cases) {
+      const exit = decode({ ids });
+      expect(exit._tag, label).toBe("Failure");
+      expect(String(exit), label).toContain(reason);
+    }
   });
 });

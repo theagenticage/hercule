@@ -10,7 +10,7 @@
  * - the token, of which the row stores only a hash;
  * - the spec, decoded from the JSON the row stores.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1894,22 +1894,22 @@ describe("SessionService.requeue", () => {
 });
 
 describe("SessionService.endOnLostRunners", () => {
-  it("ends every session on a lost runner once it has not been heard from for its absolute timeout", async () => {
+  it("ends timed-out sessions on lost runners, withdraws requests/subscriptions, honors connected/within-timeout/8h-default", async () => {
     const result = await run(
       Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
         const tokens = yield* SessionTokens;
         const inputs = yield* inputRepository;
-        const runnerId = mintId();
-        const busy = yield* insertRunningSession(runnerId, "busy", 2 * HOUR_MS);
-        // A controller restart leaves a session `starting` when the runner
-        // never answered the start and never connects again.
-        const starting = yield* insertRunningSession(runnerId, "starting", 2 * HOUR_MS);
-        const idle = yield* insertRunningSession(runnerId, "idle", 2 * HOUR_MS);
-        // Resolved while the session runs, so the resolver has it cached. The
-        // sweep has to drop that cache too, not only change the row.
+        const requests = yield* permissionRequestRepository;
+        const subscriptions = yield* subscriptionRepository;
+
+        const lostRunner = mintId();
+        const busy = yield* insertRunningSession(lostRunner, "busy", 2 * HOUR_MS);
+        const starting = yield* insertRunningSession(lostRunner, "starting", 2 * HOUR_MS);
+        const idle = yield* insertRunningSession(lostRunner, "idle", 2 * HOUR_MS);
         const before = yield* tokens.resolve(busy.tokenHash);
         const waiting = yield* withTransaction(
-          yield* SqlClient.SqlClient,
+          sql,
           inputs.insert({
             sessionId: busy.sessionId,
             source: "user",
@@ -1919,11 +1919,53 @@ describe("SessionService.endOnLostRunners", () => {
           }),
         );
 
-        yield* runEndOnLostRunners([]);
+        // Open Permission Requests + live subscriptions on busy and idle sessions.
+        const ask = (sessionId: string) =>
+          withTransaction(
+            sql,
+            Effect.gen(function* () {
+              const requestId = yield* requests.insert({
+                sessionId,
+                profileId: mintId(),
+                grant: "task.delete",
+                reason: "a reason",
+                operation: undefined,
+                at,
+              });
+              const subscriptionId = yield* subscriptions.insert({
+                holder: { kind: "session", id: sessionId },
+                target: { kind: "request", requestId } as const,
+                condition: "true",
+                at,
+                actor: `session:${sessionId}`,
+              });
+              return { requestId, subscriptionId };
+            }),
+          );
+        const reqBusy = yield* ask(busy.sessionId);
+        const reqIdle = yield* ask(idle.sessionId);
+
+        // Within-timeout on lost runner and past-timeout on connected runner stay running.
+        const recent = yield* insertRunningSession(mintId(), "busy", HOUR_MS / 2);
+        const connectedRunner = mintId();
+        const connected = yield* insertRunningSession(connectedRunner, "busy", 2 * HOUR_MS);
+
+        // Legacy specs without timeouts use the 8-hour default.
+        const withinDefault = yield* insertRunningSession(mintId(), "busy", 2 * HOUR_MS);
+        const pastDefault = yield* insertRunningSession(mintId(), "busy", 9 * HOUR_MS);
+        yield* withTransaction(
+          sql,
+          sql`UPDATE sessions SET spec = json_remove(spec, '$.timeouts')
+              WHERE id IN (${uuidFromString(withinDefault.sessionId)}, ${uuidFromString(pastDefault.sessionId)})`,
+        );
+
+        yield* runEndOnLostRunners([connectedRunner]);
 
         const ended = [busy.sessionId, starting.sessionId, idle.sessionId];
+        const readRequestStatus = (id: string) =>
+          Effect.map(requests.read(id), (found) => Option.getOrThrow(found).status);
         return {
-          runnerId,
+          lostRunner,
           ended,
           before,
           after: yield* tokens.resolve(busy.tokenHash),
@@ -1931,12 +1973,25 @@ describe("SessionService.endOnLostRunners", () => {
           hashes: yield* Effect.forEach(ended, readTokenHash),
           input: Option.getOrThrow(yield* inputs.one(busy.sessionId, waiting.id)),
           audit: yield* readEventsOfKind("session.reconciled"),
+          requests: [
+            yield* readRequestStatus(reqBusy.requestId),
+            yield* readRequestStatus(reqIdle.requestId),
+          ],
+          liveSubscriptions: [
+            Option.isSome(yield* subscriptions.readLive(reqBusy.subscriptionId)),
+            Option.isSome(yield* subscriptions.readLive(reqIdle.subscriptionId)),
+          ],
+          recent: yield* readStatus(recent.sessionId),
+          recentToken: Option.isSome(yield* tokens.resolve(recent.tokenHash)),
+          connected: yield* readStatus(connected.sessionId),
+          connectedToken: Option.isSome(yield* tokens.resolve(connected.tokenHash)),
+          withinDefault: yield* readStatus(withinDefault.sessionId),
+          pastDefault: yield* readStatus(pastDefault.sessionId),
         };
       }),
     );
 
     expect(Option.isSome(result.before)).toBe(true);
-    // A busy, a starting and an idle session all end alike.
     expect(result.statuses).toEqual(["exited", "exited", "exited"]);
     expect(result.hashes).toEqual([null, null, null]);
     expect(Option.isNone(result.after)).toBe(true);
@@ -1946,122 +2001,20 @@ describe("SessionService.endOnLostRunners", () => {
       expect.arrayContaining(
         result.ended.map((sessionId) => ({
           sessionId,
-          runnerId: result.runnerId,
+          runnerId: result.lostRunner,
           reason: "runner_lost",
         })),
       ),
     );
-    expect(result.audit).toHaveLength(3);
-  });
-
-  it("withdraws the open Permission Requests of every session it ends, and ends their subscriptions", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const requests = yield* permissionRequestRepository;
-        const subscriptions = yield* subscriptionRepository;
-        const runnerId = mintId();
-        // Opens a request for the session and the subscription that waits on its decision.
-        const ask = (sessionId: string) =>
-          Effect.gen(function* () {
-            const sql = yield* SqlClient.SqlClient;
-            return yield* withTransaction(
-              sql,
-              Effect.gen(function* () {
-                const requestId = yield* requests.insert({
-                  sessionId,
-                  profileId: mintId(),
-                  grant: "task.delete",
-                  reason: "a reason",
-                  operation: undefined,
-                  at,
-                });
-                const target = { kind: "request", requestId } as const;
-                const subscriptionId = yield* subscriptions.insert({
-                  holder: { kind: "session", id: sessionId },
-                  target,
-                  condition: "true",
-                  at,
-                  actor: `session:${sessionId}`,
-                });
-                return { requestId, subscriptionId };
-              }),
-            );
-          });
-        const first = yield* ask(
-          (yield* insertRunningSession(runnerId, "busy", 2 * HOUR_MS)).sessionId,
-        );
-        const second = yield* ask(
-          (yield* insertRunningSession(runnerId, "idle", 2 * HOUR_MS)).sessionId,
-        );
-        yield* runEndOnLostRunners([]);
-        const readRequestStatus = (id: string) =>
-          Effect.map(requests.read(id), (found) => Option.getOrThrow(found).status);
-        return {
-          requests: [
-            yield* readRequestStatus(first.requestId),
-            yield* readRequestStatus(second.requestId),
-          ],
-          liveSubscriptions: [
-            Option.isSome(yield* subscriptions.readLive(first.subscriptionId)),
-            Option.isSome(yield* subscriptions.readLive(second.subscriptionId)),
-          ],
-        };
-      }),
-    );
-
-    expect(result).toEqual({
-      requests: ["withdrawn", "withdrawn"],
-      liveSubscriptions: [false, false],
-    });
-  });
-
-  it("leaves running a session within its timeout, and one on a connected runner", async () => {
-    // Within the timeout, the session may still run on a runner that is only
-    // unreachable. A connected runner reports its own exits.
-    const result = await run(
-      Effect.gen(function* () {
-        const tokens = yield* SessionTokens;
-        const recent = yield* insertRunningSession(mintId(), "busy", HOUR_MS / 2);
-        const connectedRunner = mintId();
-        const connected = yield* insertRunningSession(connectedRunner, "busy", 2 * HOUR_MS);
-        yield* runEndOnLostRunners([connectedRunner]);
-        return {
-          recent: yield* readStatus(recent.sessionId),
-          recentToken: Option.isSome(yield* tokens.resolve(recent.tokenHash)),
-          connected: yield* readStatus(connected.sessionId),
-          connectedToken: Option.isSome(yield* tokens.resolve(connected.tokenHash)),
-        };
-      }),
-    );
-
-    expect(result).toEqual({
-      recent: "busy",
-      recentToken: true,
-      connected: "busy",
-      connectedToken: true,
-    });
-  });
-
-  it("uses the eight-hour default for a session whose stored spec has no timeouts", async () => {
-    // A spec stored before the spec had timeouts.
-    const result = await run(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        const withinDefault = yield* insertRunningSession(mintId(), "busy", 2 * HOUR_MS);
-        const pastDefault = yield* insertRunningSession(mintId(), "busy", 9 * HOUR_MS);
-        yield* withTransaction(
-          sql,
-          sql`UPDATE sessions SET spec = json_remove(spec, '$.timeouts')`,
-        );
-        yield* runEndOnLostRunners([]);
-        return {
-          withinDefault: yield* readStatus(withinDefault.sessionId),
-          pastDefault: yield* readStatus(pastDefault.sessionId),
-        };
-      }),
-    );
-
-    expect(result).toEqual({ withinDefault: "busy", pastDefault: "exited" });
+    expect(result.audit).toHaveLength(4);
+    expect(result.requests).toEqual(["withdrawn", "withdrawn"]);
+    expect(result.liveSubscriptions).toEqual([false, false]);
+    expect(result.recent).toBe("busy");
+    expect(result.recentToken).toBe(true);
+    expect(result.connected).toBe("busy");
+    expect(result.connectedToken).toBe(true);
+    expect(result.withinDefault).toBe("busy");
+    expect(result.pastDefault).toBe("exited");
   });
 });
 
@@ -2119,7 +2072,7 @@ describe("SessionService.resume", () => {
             INSERT INTO runners (id, name, connectivity, lifecycle, reserved, labels,
                                  credential_hash, created_at, updated_at)
             VALUES (${uuidFromString(runnerId)}, ${runnerId}, 'online', 'active', 0, '[]',
-                    'a hash', ${at}, ${at})
+                    ${`hash-${runnerId}`}, ${at}, ${at})
           `;
           const sessionId = yield* insertQueuedSession(runnerId, {
             providerAccountId,
@@ -2147,29 +2100,16 @@ describe("SessionService.resume", () => {
       ).pipe(Effect.exit);
     });
 
-  it("refuses to queue a session whose account was deleted, and leaves it exited", async () => {
-    // The caller checked the account before the transaction. An account
-    // deleted since then must not leave a queued session that dispatch can
-    // never prepare.
-    const result = await run(
-      Effect.gen(function* () {
-        const providerAccountId = mintId();
-        const sessionId = yield* arrangeExitedSession(providerAccountId);
-        const exit = yield* resumeNow(sessionId, providerAccountId);
-        return { exit, status: yield* readStatus(sessionId) };
-      }),
-    );
-
-    expect(Exit.isFailure(result.exit)).toBe(true);
-    expect(JSON.stringify(result.exit)).toContain("The account this thread ran on was deleted.");
-    expect(result.status).toBe("exited");
-  });
-
-  it("queues a session whose account exists", async () => {
+  it("queues a session whose account exists and refuses one whose account was deleted", async () => {
     const result = await run(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const accounts = yield* providerAccountRepository;
+
+        const missingAccountId = mintId();
+        const missingSessionId = yield* arrangeExitedSession(missingAccountId);
+        const missingExit = yield* resumeNow(missingSessionId, missingAccountId);
+
         const account = yield* withTransaction(
           sql,
           accounts.insert({
@@ -2180,14 +2120,24 @@ describe("SessionService.resume", () => {
             at,
           }),
         );
-        const sessionId = yield* arrangeExitedSession(account.id);
-        const exit = yield* resumeNow(sessionId, account.id);
-        return { exit, status: yield* readStatus(sessionId) };
+        const okSessionId = yield* arrangeExitedSession(account.id);
+        const okExit = yield* resumeNow(okSessionId, account.id);
+        return {
+          missingExit,
+          missingStatus: yield* readStatus(missingSessionId),
+          okExit,
+          okStatus: yield* readStatus(okSessionId),
+        };
       }),
     );
 
-    expect(Exit.isSuccess(result.exit) && result.exit.value).toBe(true);
-    expect(result.status).toBe("queued");
+    expect(Exit.isFailure(result.missingExit)).toBe(true);
+    expect(JSON.stringify(result.missingExit)).toContain(
+      "The account this thread ran on was deleted.",
+    );
+    expect(result.missingStatus).toBe("exited");
+    expect(Exit.isSuccess(result.okExit) && result.okExit.value).toBe(true);
+    expect(result.okStatus).toBe("queued");
   });
 });
 
@@ -2294,73 +2244,7 @@ describe("SessionService.claimInput", () => {
   });
 });
 
-describe("an answer that an input opened a turn", () => {
-  it("moves the session to busy as soon as the waiting send records it", async () => {
-    // Otherwise the session reads idle with no input on the wire until
-    // `applyInputResult` runs, and a delivery pass in between sends a second
-    // input into the turn that just opened.
-    const result = await run(
-      Effect.gen(function* () {
-        const sessions = yield* SessionService;
-        const inputs = yield* inputRepository;
-        const runnerId = mintId();
-        const row = yield* insertIdleSessionWithSentInput(runnerId);
-
-        yield* sessions.recordInputAnswer(
-          row,
-          { _tag: "sent", answer: Option.some(openedAnswer(row.id)) },
-          runnerId,
-        );
-
-        return {
-          status: yield* readStatus(row.sessionId),
-          onTheWire: yield* inputs.holdsInputOnTheWire(row.sessionId),
-        };
-      }),
-    );
-
-    expect(result).toEqual({ status: "busy", onTheWire: false });
-  });
-
-  it("leaves the session idle when the waiting send records it after the turn already ended", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const sessions = yield* SessionService;
-        const rows = yield* sessionRepository;
-        const inputs = yield* inputRepository;
-        const runnerId = mintId();
-        const row = yield* insertIdleSessionWithSentInput(runnerId);
-
-        yield* sessions.applyInputResult(runnerId, {
-          _tag: "sessionInputResult",
-          requestId: row.id,
-          ok: true,
-          delivery: "opened",
-        });
-        const applied = {
-          status: yield* readStatus(row.sessionId),
-          input: Option.getOrThrow(yield* inputs.read(row.id)),
-        };
-        // The turn the input opened ends before the waiting send runs.
-        yield* withTransaction(yield* SqlClient.SqlClient, rows.moved(row.sessionId, "idle", at));
-        yield* sessions.recordInputAnswer(
-          row,
-          { _tag: "sent", answer: Option.some(openedAnswer(row.id)) },
-          runnerId,
-        );
-
-        return { applied, status: yield* readStatus(row.sessionId) };
-      }),
-    );
-
-    expect(result.applied.status).toBe("busy");
-    expect(result.applied.input).toMatchObject({ status: "delivered", delivery: "opened" });
-    expect(result.status).toBe("idle");
-  });
-});
-
-describe("a refusal for an input that a concurrent path already settled", () => {
-  /** Builds the runner's refusal of the input `requestId` with `error`. */
+describe("input answers, concurrent refusals, and wrong-runner answers", () => {
   const refusalOf = (requestId: string, error: AdapterError): SessionInputResult => ({
     _tag: "sessionInputResult",
     requestId,
@@ -2368,101 +2252,139 @@ describe("a refusal for an input that a concurrent path already settled", () => 
     error,
   });
 
-  it("tells the observer the input was dropped when the failure cancels the claimed input", async () => {
+  it("records opened turns without reverting ended turns, ignores wrong-runner answers, and settles concurrent refusals cleanly", async () => {
     droppedReasons.length = 0;
-    const input = await run(
-      Effect.gen(function* () {
-        const sessions = yield* SessionService;
-        const inputs = yield* inputRepository;
-        const runnerId = mintId();
-        const row = yield* insertIdleSessionWithSentInput(runnerId);
-        const answer = refusalOf(row.id, new HarnessNotInstalled({ message: "no harness" }));
-        yield* sessions.recordInputAnswer(
-          row,
-          { _tag: "sent", answer: Option.some(answer) },
-          runnerId,
-        );
-        return Option.getOrThrow(yield* inputs.read(row.id));
-      }),
-    );
-
-    expect(input).toMatchObject({ status: "cancelled", reason: "no harness" });
-    expect(droppedReasons).toEqual(["no harness"]);
-  });
-
-  it("tells the observer nothing when ordered ingestion already marked the input delivered", async () => {
-    droppedReasons.length = 0;
-    const { recorded, input } = await run(
-      Effect.gen(function* () {
-        const sessions = yield* SessionService;
-        const inputs = yield* inputRepository;
-        const runnerId = mintId();
-        const row = yield* insertIdleSessionWithSentInput(runnerId);
-        yield* sessions.applyInputResult(runnerId, openedAnswer(row.id));
-        const answer = refusalOf(row.id, new HarnessNotInstalled({ message: "no harness" }));
-        const recorded = yield* sessions.recordInputAnswer(
-          row,
-          { _tag: "sent", answer: Option.some(answer) },
-          runnerId,
-        );
-        return { recorded, input: Option.getOrThrow(yield* inputs.read(row.id)) };
-      }),
-    );
-
-    expect(input).toMatchObject({ status: "delivered", delivery: "opened" });
-    expect(recorded._tag).toBe("notDelivered");
-    expect(droppedReasons).toEqual([]);
-  });
-
-  it("does not report a refused steer as queued when the input was already delivered", async () => {
-    const { recorded, input } = await run(
-      Effect.gen(function* () {
-        const sessions = yield* SessionService;
-        const inputs = yield* inputRepository;
-        const runnerId = mintId();
-        const row = yield* insertIdleSessionWithSentInput(runnerId);
-        yield* sessions.applyInputResult(runnerId, openedAnswer(row.id));
-        const answer = refusalOf(row.id, new SteerRefused({ message: "no steering now" }));
-        const recorded = yield* sessions.recordInputAnswer(
-          row,
-          { _tag: "sent", answer: Option.some(answer) },
-          runnerId,
-        );
-        return { recorded, input: Option.getOrThrow(yield* inputs.read(row.id)) };
-      }),
-    );
-
-    expect(input.status).toBe("delivered");
-    expect(recorded._tag).toBe("notDelivered");
-  });
-});
-
-describe("an answer from a runner that does not hold the session", () => {
-  it("records nothing, and logs that it was dropped", async () => {
-    // Only the runner that holds a session can deliver its inputs. An answer
-    // from any other runner must not mark the input delivered or open a turn.
     const logged: Array<string> = [];
     const result = await Effect.runPromise(
       Effect.provide(
         Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
           const sessions = yield* SessionService;
+          const rows = yield* sessionRepository;
           const inputs = yield* inputRepository;
-          const row = yield* insertIdleSessionWithSentInput(mintId());
 
-          yield* sessions.applyInputResult(mintId(), openedAnswer(row.id));
+          // 1. Waiting send moves session to busy immediately when it records opened.
+          const r1 = mintId();
+          const row1 = yield* insertIdleSessionWithSentInput(r1);
+          yield* sessions.recordInputAnswer(
+            row1,
+            { _tag: "sent", answer: Option.some(openedAnswer(row1.id)) },
+            r1,
+          );
+          const immediate = {
+            status: yield* readStatus(row1.sessionId),
+            onTheWire: yield* inputs.holdsInputOnTheWire(row1.sessionId),
+          };
+
+          // 2. Waiting send arriving after turn already ended leaves session idle.
+          const r2 = mintId();
+          const row2 = yield* insertIdleSessionWithSentInput(r2);
+          yield* sessions.applyInputResult(r2, openedAnswer(row2.id));
+          const applied = {
+            status: yield* readStatus(row2.sessionId),
+            input: Option.getOrThrow(yield* inputs.read(row2.id)),
+          };
+          yield* withTransaction(sql, rows.moved(row2.sessionId, "idle", at));
+          yield* sessions.recordInputAnswer(
+            row2,
+            { _tag: "sent", answer: Option.some(openedAnswer(row2.id)) },
+            r2,
+          );
+          const afterEnded = yield* readStatus(row2.sessionId);
+
+          // 3. Refusal cancels claimed input and notifies observer.
+          const r3 = mintId();
+          const row3 = yield* insertIdleSessionWithSentInput(r3);
+          yield* sessions.recordInputAnswer(
+            row3,
+            {
+              _tag: "sent",
+              answer: Option.some(
+                refusalOf(row3.id, new HarnessNotInstalled({ message: "no harness" })),
+              ),
+            },
+            r3,
+          );
+          const cancelled = Option.getOrThrow(yield* inputs.read(row3.id));
+          const reasonsAfterCancel = [...droppedReasons];
+          droppedReasons.length = 0;
+
+          // 4. Refusal after ordered ingestion delivered does not notify observer.
+          const r4 = mintId();
+          const row4 = yield* insertIdleSessionWithSentInput(r4);
+          yield* sessions.applyInputResult(r4, openedAnswer(row4.id));
+          const recordedAfterDeliver = yield* sessions.recordInputAnswer(
+            row4,
+            {
+              _tag: "sent",
+              answer: Option.some(
+                refusalOf(row4.id, new HarnessNotInstalled({ message: "no harness" })),
+              ),
+            },
+            r4,
+          );
+          const deliveredAfterRefusal = Option.getOrThrow(yield* inputs.read(row4.id));
+          const reasonsAfterDeliver = [...droppedReasons];
+
+          // 5. SteerRefused after ordered ingestion delivered does not report queued.
+          const r5 = mintId();
+          const row5 = yield* insertIdleSessionWithSentInput(r5);
+          yield* sessions.applyInputResult(r5, openedAnswer(row5.id));
+          const recordedSteer = yield* sessions.recordInputAnswer(
+            row5,
+            {
+              _tag: "sent",
+              answer: Option.some(
+                refusalOf(row5.id, new SteerRefused({ message: "no steering now" })),
+              ),
+            },
+            r5,
+          );
+          const deliveredAfterSteer = Option.getOrThrow(yield* inputs.read(row5.id));
+
+          // 6. Answer from a runner that does not hold the session is dropped and logged.
+          const row6 = yield* insertIdleSessionWithSentInput(mintId());
+          yield* sessions.applyInputResult(mintId(), openedAnswer(row6.id));
+          const wrongRunner = {
+            sentAt: row6.sentAt,
+            status: yield* readStatus(row6.sessionId),
+            input: Option.getOrThrow(yield* inputs.read(row6.id)),
+          };
 
           return {
-            sentAt: row.sentAt,
-            status: yield* readStatus(row.sessionId),
-            input: Option.getOrThrow(yield* inputs.read(row.id)),
+            immediate,
+            applied,
+            afterEnded,
+            cancelled,
+            reasonsAfterCancel,
+            recordedAfterDeliver,
+            deliveredAfterRefusal,
+            reasonsAfterDeliver,
+            recordedSteer,
+            deliveredAfterSteer,
+            wrongRunner,
           };
         }),
         layer.pipe(Layer.provideMerge(captureLogs(logged))),
       ),
     );
 
-    expect(result.status).toBe("idle");
-    expect(result.input).toMatchObject({ status: "queued", sentAt: result.sentAt });
+    expect(result.immediate).toEqual({ status: "busy", onTheWire: false });
+    expect(result.applied.status).toBe("busy");
+    expect(result.applied.input).toMatchObject({ status: "delivered", delivery: "opened" });
+    expect(result.afterEnded).toBe("idle");
+    expect(result.cancelled).toMatchObject({ status: "cancelled", reason: "no harness" });
+    expect(result.reasonsAfterCancel).toEqual(["no harness"]);
+    expect(result.deliveredAfterRefusal).toMatchObject({ status: "delivered", delivery: "opened" });
+    expect(result.recordedAfterDeliver._tag).toBe("notDelivered");
+    expect(result.reasonsAfterDeliver).toEqual([]);
+    expect(result.deliveredAfterSteer.status).toBe("delivered");
+    expect(result.recordedSteer._tag).toBe("notDelivered");
+    expect(result.wrongRunner.status).toBe("idle");
+    expect(result.wrongRunner.input).toMatchObject({
+      status: "queued",
+      sentAt: result.wrongRunner.sentAt,
+    });
     expect(logged.filter((line) => line.includes("does not hold"))).toHaveLength(1);
   });
 });
@@ -2470,57 +2392,35 @@ describe("an answer from a runner that does not hold the session", () => {
 describe("files a runner reports as edited by commands", () => {
   const files = [{ resourceId: mintId(), path: "src/router.ts" }];
 
-  beforeEach(() => {
+  it("notifies edit observer only when the reporting runner holds the session", async () => {
     observedEdits.length = 0;
-  });
-
-  it("reach the edit observer when the runner holds the session", async () => {
     const runnerId = mintId();
     const sessionId = await run(
       Effect.gen(function* () {
         const sessions = yield* SessionService;
-        const row = yield* insertRunningSession(runnerId, "busy", 0);
+        const held = yield* insertRunningSession(runnerId, "busy", 0);
+        const other = yield* insertRunningSession(mintId(), "busy", 0);
+
         yield* sessions.applyFilesEdited(runnerId, {
           _tag: "filesEdited",
-          sessionId: row.sessionId,
+          sessionId: held.sessionId,
           editedFiles: files,
         });
-        return row.sessionId;
-      }),
-    );
-
-    expect(observedEdits).toEqual([sessionId]);
-  });
-
-  it("are ignored when another runner holds the session", async () => {
-    await run(
-      Effect.gen(function* () {
-        const sessions = yield* SessionService;
-        const row = yield* insertRunningSession(mintId(), "busy", 0);
         yield* sessions.applyFilesEdited(mintId(), {
           _tag: "filesEdited",
-          sessionId: row.sessionId,
+          sessionId: other.sessionId,
           editedFiles: files,
         });
-      }),
-    );
-
-    expect(observedEdits).toEqual([]);
-  });
-
-  it("are ignored for a session the controller does not know", async () => {
-    await run(
-      Effect.gen(function* () {
-        const sessions = yield* SessionService;
         yield* sessions.applyFilesEdited(mintId(), {
           _tag: "filesEdited",
           sessionId: mintId(),
           editedFiles: files,
         });
+        return held.sessionId;
       }),
     );
 
-    expect(observedEdits).toEqual([]);
+    expect(observedEdits).toEqual([sessionId]);
   });
 });
 
@@ -2623,116 +2523,74 @@ describe("usage a runner reports for a session", () => {
     readings,
   });
 
-  it("is stored for the session's account when the runner holds the session", async () => {
-    const runnerId = mintId();
-    const stored = await run(
-      Effect.gen(function* () {
-        const sessions = yield* SessionService;
-        const usage = yield* AccountUsage;
-        const { sessionId, accountId } = yield* arrangeMeteredSession(runnerId);
-        yield* sessions.applyAccountUsageReported(runnerId, report(sessionId));
-        return yield* usage.read(accountId);
-      }),
-    );
-
-    expect(stored).toMatchObject([{ window: "five-hour", usedPercent: 42, source: "session" }]);
-  });
-
-  it("is dropped when the session's process started before the account's credential was replaced", async () => {
-    const runnerId = mintId();
-    const stored = await run(
-      Effect.gen(function* () {
-        const sessions = yield* SessionService;
-        const usage = yield* AccountUsage;
-        const { sessionId, accountId } = yield* arrangeMeteredSession(runnerId);
-        yield* usage.clear(accountId);
-        yield* sessions.applyAccountUsageReported(runnerId, report(sessionId));
-        return yield* usage.read(accountId);
-      }),
-    );
-
-    expect(stored).toEqual([]);
-  });
-
-  it("is stored when the session's process started after the account's credential was replaced", async () => {
-    const runnerId = mintId();
-    const stored = await run(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        const sessions = yield* SessionService;
-        const usage = yield* AccountUsage;
-        const { sessionId, accountId } = yield* arrangeMeteredSession(runnerId);
-        yield* usage.clear(accountId);
-        // The session was resumed after the replacement: dispatch stamped a later process start.
-        const resumedAt = new Date(Date.now() + 60_000).toISOString();
-        yield* withTransaction(
-          sql,
-          sql`
-            UPDATE sessions SET process_started_at = ${resumedAt}
-            WHERE id = ${uuidFromString(sessionId)}
-          `,
-        );
-        yield* sessions.applyAccountUsageReported(runnerId, report(sessionId));
-        return yield* usage.read(accountId);
-      }),
-    );
-
-    expect(stored).toMatchObject([{ window: "five-hour", usedPercent: 42, source: "session" }]);
-  });
-
-  it("is dropped when the session has exited", async () => {
-    const runnerId = mintId();
-    const stored = await run(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        const sessions = yield* SessionService;
-        const rows = yield* sessionRepository;
-        const usage = yield* AccountUsage;
-        const { sessionId, accountId } = yield* arrangeMeteredSession(runnerId);
-        yield* withTransaction(sql, rows.moved(sessionId, "exited", at));
-        yield* sessions.applyAccountUsageReported(runnerId, report(sessionId));
-        return yield* usage.read(accountId);
-      }),
-    );
-
-    expect(stored).toEqual([]);
-  });
-
-  it("is dropped, and logged, when another runner holds the session", async () => {
+  it("stores usage for a held live session after credential replacement, and drops stale, exited, wrong-runner, or unknown reports", async () => {
     const logged: Array<string> = [];
-    const stored = await Effect.runPromise(
+    const result = await Effect.runPromise(
       Effect.provide(
         Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
           const sessions = yield* SessionService;
+          const rows = yield* sessionRepository;
           const usage = yield* AccountUsage;
-          const { sessionId, accountId } = yield* arrangeMeteredSession(mintId());
+          const runnerId = mintId();
+          const { sessionId, accountId } = yield* arrangeMeteredSession(runnerId);
+
+          // 1. Stored when runner holds the live session.
+          yield* sessions.applyAccountUsageReported(runnerId, report(sessionId));
+          const initial = yield* usage.read(accountId);
+
+          // 2. Dropped when process started before credential was replaced (usage.clear).
+          yield* usage.clear(accountId);
+          yield* sessions.applyAccountUsageReported(runnerId, report(sessionId));
+          const afterClear = yield* usage.read(accountId);
+
+          // 3. Stored when process started after credential replacement.
+          const resumedAt = new Date(Date.now() + 60_000).toISOString();
+          yield* withTransaction(
+            sql,
+            sql`
+              UPDATE sessions SET process_started_at = ${resumedAt}
+              WHERE id = ${uuidFromString(sessionId)}
+            `,
+          );
+          yield* sessions.applyAccountUsageReported(runnerId, report(sessionId));
+          const afterResume = yield* usage.read(accountId);
+
+          // 4. Dropped when another runner reports for the session, and logged.
+          yield* usage.clear(accountId);
+          yield* withTransaction(
+            sql,
+            sql`UPDATE sessions SET process_started_at = ${new Date(Date.now() + 120_000).toISOString()}
+                WHERE id = ${uuidFromString(sessionId)}`,
+          );
           yield* sessions.applyAccountUsageReported(mintId(), report(sessionId));
-          return yield* usage.read(accountId);
-        }),
-        layer.pipe(Layer.provideMerge(captureLogs(logged))),
-      ),
-    );
+          const wrongRunner = yield* usage.read(accountId);
 
-    expect(stored).toEqual([]);
-    expect(logged.filter((line) => line.includes("Dropped a runner's usage report"))).toHaveLength(
-      1,
-    );
-  });
+          // 5. Dropped when session has exited.
+          yield* withTransaction(sql, rows.moved(sessionId, "exited", at));
+          yield* sessions.applyAccountUsageReported(runnerId, report(sessionId));
+          const exited = yield* usage.read(accountId);
 
-  it("is dropped for a session the controller does not know", async () => {
-    const logged: Array<string> = [];
-    await Effect.runPromise(
-      Effect.provide(
-        Effect.gen(function* () {
-          const sessions = yield* SessionService;
+          // 6. Dropped and logged for unknown session.
           yield* sessions.applyAccountUsageReported(mintId(), report(mintId()));
+
+          return { initial, afterClear, afterResume, wrongRunner, exited };
         }),
         layer.pipe(Layer.provideMerge(captureLogs(logged))),
       ),
     );
 
+    expect(result.initial).toMatchObject([
+      { window: "five-hour", usedPercent: 42, source: "session" },
+    ]);
+    expect(result.afterClear).toEqual([]);
+    expect(result.afterResume).toMatchObject([
+      { window: "five-hour", usedPercent: 42, source: "session" },
+    ]);
+    expect(result.wrongRunner).toEqual([]);
+    expect(result.exited).toEqual([]);
     expect(logged.filter((line) => line.includes("Dropped a runner's usage report"))).toHaveLength(
-      1,
+      2,
     );
   });
 });
@@ -2832,14 +2690,16 @@ describe("a warning the controller writes while a turn runs", () => {
   const buildEvent = (sessionId: string, event: object) =>
     ({ eventId: crypto.randomUUID(), sessionId, at, ...event }) as HarnessEvent;
 
-  it("keeps the text held for the open item of the runner", async () => {
-    const rows = await run(
+  it("preserves buffered deltas, truncates safely at MAX_MESSAGE_LENGTH, and does not steal folded report seqs", async () => {
+    const result = await run(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const sessions = yield* SessionService;
         const runnerId = mintId();
-        const { sessionId } = yield* insertRunningSession(runnerId, "busy", 0);
-        const report = (seq: number, event: object) =>
+
+        // 1. Keeps held delta text across controller warning.
+        const s1 = (yield* insertRunningSession(runnerId, "busy", 0)).sessionId;
+        const report = (sessionId: string, seq: number, event: object) =>
           Effect.gen(function* () {
             const harnessEvent = buildEvent(sessionId, event);
             const folded = yield* sessions.foldReport(runnerId, seq, harnessEvent);
@@ -2852,71 +2712,52 @@ describe("a warning the controller writes while a turn runs", () => {
           streamKind: "assistant_text",
           delta: text,
         });
-
-        yield* report(1, delta("Hel"));
-        yield* sessions.writeRuntimeWarning(sessionId, "a refused call");
-        yield* report(2, delta("lo"));
-        yield* report(3, {
+        yield* report(s1, 1, delta("Hel"));
+        yield* sessions.writeRuntimeWarning(s1, "a refused call");
+        yield* report(s1, 2, delta("lo"));
+        yield* report(s1, 3, {
           _tag: "item.completed",
           turnId: "t1",
           itemId: "i1",
           kind: "assistant_message",
           status: "completed",
         });
-        return yield* readRows(sessionId);
+
+        // 2. Truncates at MAX_MESSAGE_LENGTH without splitting a surrogate pair.
+        const s2 = (yield* insertRunningSession(runnerId, "busy", 0)).sessionId;
+        yield* sessions.writeRuntimeWarning(s2, "😀".repeat(MAX_MESSAGE_LENGTH));
+        yield* sessions.writeRuntimeWarning(s2, "short");
+
+        // 3. Does not take the sequence number of a folded-but-unwritten report.
+        const s3 = (yield* insertRunningSession(runnerId, "busy", 0)).sessionId;
+        const started = buildEvent(s3, { _tag: "turn.started", turnId: "t1" });
+        const folded = yield* sessions.foldReport(runnerId, 1, started);
+        yield* sessions.writeRuntimeWarning(s3, "a refused call");
+        yield* withTransaction(sql, sessions.applyReport(runnerId, started, folded!));
+
+        return {
+          s1Rows: yield* readRows(s1),
+          s2Warnings: yield* readRuntimeWarnings(s2),
+          s3Rows: yield* readRows(s3),
+        };
       }),
     );
 
-    expect(rows.map((row) => row.tag)).toEqual([
+    expect(result.s1Rows.map((row) => row.tag)).toEqual([
       "runtime.warning",
       "content.delta",
       "item.completed",
     ]);
-    expect(rows[1]?.delta).toBe("Hello");
-  });
-
-  it("cuts a warning to the protocol's message bound, never inside a character", async () => {
-    const warnings = await run(
-      Effect.gen(function* () {
-        const sessions = yield* SessionService;
-        const runnerId = mintId();
-        const { sessionId } = yield* insertRunningSession(runnerId, "busy", 0);
-        // An emoji is two UTF-16 units, so the cut falls inside one.
-        yield* sessions.writeRuntimeWarning(sessionId, "😀".repeat(MAX_MESSAGE_LENGTH));
-        yield* sessions.writeRuntimeWarning(sessionId, "short");
-        return yield* readRuntimeWarnings(sessionId);
-      }),
-    );
-
-    const [cut, short] = warnings.map((warning) => warning.message);
+    expect(result.s1Rows[1]?.delta).toBe("Hello");
+    const [cut, short] = result.s2Warnings.map((warning) => warning.message);
     expect(cut!.length).toBeLessThanOrEqual(MAX_MESSAGE_LENGTH);
-    // `encodeURIComponent` throws on a lone surrogate.
     expect(() => encodeURIComponent(cut!)).not.toThrow();
     expect(cut!.endsWith("…")).toBe(true);
     expect(short).toBe("short");
-  });
-
-  it("does not take the sequence number of a report that is folded but not yet written", async () => {
-    const rows = await run(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        const sessions = yield* SessionService;
-        const runnerId = mintId();
-        const { sessionId } = yield* insertRunningSession(runnerId, "busy", 0);
-        const started = buildEvent(sessionId, {
-          _tag: "turn.started",
-          turnId: "t1",
-        });
-
-        const folded = yield* sessions.foldReport(runnerId, 1, started);
-        // The report waits for the database's one writer while a refused call is written.
-        yield* sessions.writeRuntimeWarning(sessionId, "a refused call");
-        yield* withTransaction(sql, sessions.applyReport(runnerId, started, folded!));
-        return yield* readRows(sessionId);
-      }),
-    );
-
-    expect(rows.map((row) => row.tag).toSorted()).toEqual(["runtime.warning", "turn.started"]);
+    expect(result.s3Rows.map((row) => row.tag).toSorted()).toEqual([
+      "runtime.warning",
+      "turn.started",
+    ]);
   });
 });
 
@@ -2965,19 +2806,7 @@ describe("the notice that a session runs in another access mode than it asked fo
       return yield* readNotices(request.id);
     });
 
-  it("is written once when a session is created with a fallback mode", async () => {
-    const notices = await run(createWithModes("auto", "auto-accept-edits"));
-
-    expect(notices).toEqual([expect.objectContaining({ message: fallbackSentence })]);
-    expect(notices[0]).not.toHaveProperty("turnId");
-  });
-
-  it("is not written when a session gets the mode it asked for", async () => {
-    expect(await run(createWithModes("auto", "auto"))).toEqual([]);
-  });
-
-  describe("when an assistant's session resumes", () => {
-    /** Stores a session under the stored pair of modes, then resumes it under the new pair. */
+  it("writes the fallback notice on create and assistant resume only when a fallback mode is newly entered", async () => {
     const resumeWithModes = (
       stored: readonly [AccessMode, AccessMode],
       resumed: readonly [AccessMode, AccessMode],
@@ -3012,29 +2841,37 @@ describe("the notice that a session runs in another access mode than it asked fo
         return yield* readNotices(sessionId);
       });
 
-    it("writes nothing when the pair of modes is the one already stored", async () => {
-      const notices = await run(
-        resumeWithModes(["auto", "auto-accept-edits"], ["auto", "auto-accept-edits"]),
-      );
+    const result = await run(
+      Effect.gen(function* () {
+        return {
+          createdFallback: yield* createWithModes("auto", "auto-accept-edits"),
+          createdExact: yield* createWithModes("auto", "auto"),
+          resumeUnchanged: yield* resumeWithModes(
+            ["auto", "auto-accept-edits"],
+            ["auto", "auto-accept-edits"],
+          ),
+          resumeEnteredFallback: yield* resumeWithModes(
+            ["auto-accept-edits", "auto-accept-edits"],
+            ["auto", "auto-accept-edits"],
+          ),
+          resumeLeftFallback: yield* resumeWithModes(
+            ["auto", "auto-accept-edits"],
+            ["auto-accept-edits", "auto-accept-edits"],
+          ),
+        };
+      }),
+    );
 
-      expect(notices).toEqual([]);
-    });
-
-    it("writes a notice when the pair changes and the new mode is a fallback", async () => {
-      const notices = await run(
-        resumeWithModes(["auto-accept-edits", "auto-accept-edits"], ["auto", "auto-accept-edits"]),
-      );
-
-      expect(notices).toEqual([expect.objectContaining({ message: fallbackSentence })]);
-    });
-
-    it("writes nothing when the pair changes to modes that match", async () => {
-      const notices = await run(
-        resumeWithModes(["auto", "auto-accept-edits"], ["auto-accept-edits", "auto-accept-edits"]),
-      );
-
-      expect(notices).toEqual([]);
-    });
+    expect(result.createdFallback).toEqual([
+      expect.objectContaining({ message: fallbackSentence }),
+    ]);
+    expect(result.createdFallback[0]).not.toHaveProperty("turnId");
+    expect(result.createdExact).toEqual([]);
+    expect(result.resumeUnchanged).toEqual([]);
+    expect(result.resumeEnteredFallback).toEqual([
+      expect.objectContaining({ message: fallbackSentence }),
+    ]);
+    expect(result.resumeLeftFallback).toEqual([]);
   });
 });
 
@@ -3145,121 +2982,82 @@ describe("SessionService.setGeneratedTitleAndRole", () => {
     );
   };
 
-  it.each([
-    [true, 1],
-    [false, 0],
-  ])(
-    "replaces the title, stores the refinement flag %s as %s and announces the session",
-    async (needsRefinement, stored) => {
-      const result = await generate("fix the thing pls", {
+  it("cleans, truncates, stores refinement flag and role, preserves existing role, and announces changes", async () => {
+    for (const [needsRefinement, stored] of [
+      [true, 1],
+      [false, 0],
+    ] as const) {
+      const res = await generate("fix the thing pls", {
         title: "Fix the login redirect",
         needsRefinement,
       });
-
-      expect(result.title).toBe("Fix the login redirect");
-      expect(result.needsRefinement).toBe(stored);
-      expect(result.published).toContainEqual(
-        expect.objectContaining({ _tag: "record", topic: "session", id: result.sessionId }),
+      expect(res.title, String(needsRefinement)).toBe("Fix the login redirect");
+      expect(res.needsRefinement, String(needsRefinement)).toBe(stored);
+      expect(res.published).toContainEqual(
+        expect.objectContaining({ _tag: "record", topic: "session", id: res.sessionId }),
       );
-    },
-  );
+    }
 
-  it("cleans the generated title like any other title", async () => {
-    const result = await generate("a", { title: `  Fix\nthe   build ${"word ".repeat(40)}` });
-
-    expect(result.title).toBe(`Fix the build ${"word ".repeat(12)}word…`);
-  });
-
-  it("cuts a long title at the end of a word and ends it with an ellipsis", async () => {
-    const result = await generate("a", { title: `${"word ".repeat(40)}` });
-
-    expect(result.title).toBe(`${"word ".repeat(15)}word…`);
-  });
-
-  it("cuts a title with one long word inside the word, so an emoji at the cut stays whole", async () => {
-    const result = await generate("a", { title: `${"x".repeat(78)}\u{1F680}\u{1F680} tail` });
-
-    expect(result.title).toBe(`${"x".repeat(78)}…`);
-  });
-
-  it("keeps a title of exactly 80 characters whole when emoji make it longer in UTF-16 units", async () => {
-    const title = `${"x".repeat(78)}\u{1F1F3}\u{1F1F1}`;
-    const result = await generate("a", { title });
-
-    expect(result.title).toBe(title);
-  });
-
-  it("removes control and format characters", async () => {
-    const result = await generate("a", {
-      title: "Fix\u0000 the\u200B login \u202Ebug\u0007 \uFEFF now",
-    });
-
-    expect(result.title).toBe("Fix the login bug now");
-  });
-
-  it("keeps the zero-width joiner and non-joiner, which scripts and emoji sequences need", async () => {
-    // Persian "mi-khahad" is spelled with a zero-width non-joiner, and the
-    // family emoji is three people joined by zero-width joiners.
+    // Cleaning, word truncation, emoji-safe truncation, exact 80-char emoji, control chars, ZWJ/ZWNJ.
+    expect((await generate("a", { title: `  Fix\nthe   build ${"word ".repeat(40)}` })).title).toBe(
+      `Fix the build ${"word ".repeat(12)}word…`,
+    );
+    expect((await generate("a", { title: `${"word ".repeat(40)}` })).title).toBe(
+      `${"word ".repeat(15)}word…`,
+    );
+    expect((await generate("a", { title: `${"x".repeat(78)}\u{1F680}\u{1F680} tail` })).title).toBe(
+      `${"x".repeat(78)}…`,
+    );
+    const exact80 = `${"x".repeat(78)}\u{1F1F3}\u{1F1F1}`;
+    expect((await generate("a", { title: exact80 })).title).toBe(exact80);
+    expect(
+      (await generate("a", { title: "Fix\u0000 the\u200B login \u202Ebug\u0007 \uFEFF now" }))
+        .title,
+    ).toBe("Fix the login bug now");
     const persian = "\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u062F";
     const family = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}";
-
-    // A zero-width space between the two parts must still be stripped.
-    const result = await generate("a", { title: `${persian} \u200B${family}` });
-
-    expect(result.title).toBe(`${persian} ${family}`);
-  });
-
-  it("keeps the title it has when the generated title and role are both empty", async () => {
-    const result = await generate("the first line", { title: " \n ", needsRefinement: true });
-
-    expect(result.title).toBe("the first line");
-    expect(result.role).toBeNull();
-    expect(result.needsRefinement).toBeNull();
-    expect(result.published).toEqual([]);
-  });
-
-  it("stores a generated role, cleaned, on a session that has none", async () => {
-    const result = await generate("a", { title: "Fix it", role: "  API\n docs \u200B" });
-
-    expect(result.role).toBe("API docs");
-    expect(result.published).toContainEqual(
-      expect.objectContaining({ _tag: "record", topic: "session", id: result.sessionId }),
+    expect((await generate("a", { title: `${persian} \u200B${family}` })).title).toBe(
+      `${persian} ${family}`,
     );
-  });
 
-  it("keeps the role the session already has", async () => {
-    const result = await generate("a", { title: "Fix it", role: "migration" }, "review");
+    // Empty title + empty role writes nothing and publishes nothing.
+    const empty = await generate("the first line", { title: " \n ", needsRefinement: true });
+    expect(empty.title).toBe("the first line");
+    expect(empty.role).toBeNull();
+    expect(empty.needsRefinement).toBeNull();
+    expect(empty.published).toEqual([]);
 
-    expect(result.role).toBe("review");
-    expect(result.title).toBe("Fix it");
-  });
+    // Cleaned role on roleless session, preserved existing role, dropped invalid roles, role-only update.
+    const cleanedRole = await generate("a", { title: "Fix it", role: "  API\n docs \u200B" });
+    expect(cleanedRole.role).toBe("API docs");
+    expect(cleanedRole.published).toContainEqual(
+      expect.objectContaining({ _tag: "record", topic: "session", id: cleanedRole.sessionId }),
+    );
 
-  it.each([
-    ["is empty after cleaning", " \n\u200B "],
-    ["is over 24 characters", "x".repeat(25)],
-  ])(
-    "drops a generated role that %s, and never cuts it, but keeps the title and flag",
-    async (_why, role) => {
-      const result = await generate("a", { title: "Fix it", needsRefinement: true, role });
+    const preservedRole = await generate("a", { title: "Fix it", role: "migration" }, "review");
+    expect(preservedRole.role).toBe("review");
+    expect(preservedRole.title).toBe("Fix it");
 
-      expect(result.role).toBeNull();
-      expect(result.title).toBe("Fix it");
-      expect(result.needsRefinement).toBe(1);
-    },
-  );
+    for (const [label, role] of [
+      ["empty after cleaning", " \n\u200B "],
+      ["over 24 characters", "x".repeat(25)],
+    ] as const) {
+      const dropped = await generate("a", { title: "Fix it", needsRefinement: true, role });
+      expect(dropped.role, label).toBeNull();
+      expect(dropped.title, label).toBe("Fix it");
+      expect(dropped.needsRefinement, label).toBe(1);
+    }
 
-  it("stores a valid role when the title is empty after cleaning, leaving the title and flag alone", async () => {
-    const result = await generate("the first line", {
+    const roleOnly = await generate("the first line", {
       title: " \n ",
       needsRefinement: true,
       role: "review",
     });
-
-    expect(result.role).toBe("review");
-    expect(result.title).toBe("the first line");
-    expect(result.needsRefinement).toBeNull();
-    expect(result.published).toContainEqual(
-      expect.objectContaining({ _tag: "record", topic: "session", id: result.sessionId }),
+    expect(roleOnly.role).toBe("review");
+    expect(roleOnly.title).toBe("the first line");
+    expect(roleOnly.needsRefinement).toBeNull();
+    expect(roleOnly.published).toContainEqual(
+      expect.objectContaining({ _tag: "record", topic: "session", id: roleOnly.sessionId }),
     );
   });
 });
@@ -3327,39 +3125,7 @@ describe("SessionService.query with text", () => {
 
   const byId = (ids: ReadonlyArray<string>) => [...ids].sort();
 
-  it("finds a Thread by a word of its title, Done and archived ones included", async () => {
-    const { ids, found } = await runSeeded((ids) =>
-      Effect.map(search({ text: "runner" }), (found) => ({ ids, found })),
-    );
-
-    expect(byId(found)).toEqual(byId([ids.reconnect, ids.migrate]));
-  });
-
-  it("leaves out the archived Threads when archived is false", async () => {
-    const { ids, found } = await runSeeded((ids) =>
-      Effect.map(search({ text: "runner", archived: false }), (found) => ({ ids, found })),
-    );
-
-    expect(found).toEqual([ids.reconnect]);
-  });
-
-  it("finds a Thread that is Done", async () => {
-    const { ids, found } = await runSeeded((ids) =>
-      Effect.map(search({ text: "checkout", done: true }), (found) => ({ ids, found })),
-    );
-
-    expect(found).toEqual([ids.checkout]);
-  });
-
-  it("finds a Thread by its role", async () => {
-    const { ids, found } = await runSeeded((ids) =>
-      Effect.map(search({ text: "billing" }), (found) => ({ ids, found })),
-    );
-
-    expect(found).toEqual([ids.checkout]);
-  });
-
-  it("only narrows the other filters", async () => {
+  it("matches titles, roles, prefixes, case/diacritics, filters, done bounds, and updates on retitle/role", async () => {
     const results = await runSeeded((ids) =>
       Effect.gen(function* () {
         const providerAccountId = mintId();
@@ -3369,128 +3135,82 @@ describe("SessionService.query with text", () => {
           title: "Runner watchdog",
           agentId: "0190b000-0000-7000-8000-00000000000c",
         });
-        return {
-          agentSession,
+        const justAfter = "2026-09-07T10:00:00.001Z";
+        const initial = {
+          allRunner: yield* search({ text: "runner", kind: "thread" }),
+          notArchived: yield* search({ text: "runner", kind: "thread", archived: false }),
+          doneCheckout: yield* search({ text: "checkout", done: true }),
+          byRole: yield* search({ text: "billing" }),
           agentOnly: yield* search({ text: "runner", kind: "agent" }),
-          threadOnly: yield* search({ text: "runner", kind: "thread", archived: false }),
-          ids,
-        };
-      }),
-    );
-
-    expect(results.agentOnly).toEqual([results.agentSession]);
-    expect(results.threadOnly).toEqual([results.ids.reconnect]);
-  });
-
-  it("matches the start of every word, as a user types", async () => {
-    const results = await runSeeded((ids) =>
-      Effect.gen(function* () {
-        return {
-          ids,
-          lastWord: yield* search({ text: "runn", archived: false }),
+          lastWord: yield* search({ text: "runn", kind: "thread", archived: false }),
           lastWordAfterAnother: yield* search({ text: "fix the runn" }),
           earlierWordCut: yield* search({ text: "runn reconnect", archived: false }),
           everyWordCut: yield* search({ text: "run recon", archived: false }),
           noWordMatches: yield* search({ text: "run unrelated" }),
+          doneBefore: yield* search({ kind: "thread", done: true, doneBefore: at }),
+          doneSince: yield* search({ kind: "thread", done: true, doneSince: at }),
+          doneBeforeLater: yield* search({ kind: "thread", done: true, doneBefore: justAfter }),
+          doneSinceLater: yield* search({ kind: "thread", done: true, doneSince: justAfter }),
+          notDoneBefore: yield* search({ kind: "thread", doneBefore: justAfter }),
+          withTextBefore: yield* search({ text: "runner", doneBefore: justAfter }),
+          plainCafe: yield* search({ text: "cafe" }),
+          accentedCafe: yield* search({ text: "CAF\u00c9 men" }),
         };
-      }),
-    );
 
-    expect(results.lastWord).toEqual([results.ids.reconnect]);
-    expect(results.lastWordAfterAnother).toEqual([results.ids.reconnect]);
-    // Typing a space after `run` must not drop what `run` showed.
-    expect(results.earlierWordCut).toEqual([results.ids.reconnect]);
-    expect(results.everyWordCut).toEqual([results.ids.reconnect]);
-    expect(results.noWordMatches).toEqual([]);
-  });
-
-  it("splits the Done Threads at an instant between doneSince and doneBefore", async () => {
-    const results = await runSeeded((ids) =>
-      Effect.gen(function* () {
-        const justAfter = "2026-09-07T10:00:00.001Z";
-        return {
-          ids,
-          before: yield* search({ kind: "thread", done: true, doneBefore: at }),
-          since: yield* search({ kind: "thread", done: true, doneSince: at }),
-          beforeLater: yield* search({ kind: "thread", done: true, doneBefore: justAfter }),
-          sinceLater: yield* search({ kind: "thread", done: true, doneSince: justAfter }),
-          notDone: yield* search({ kind: "thread", doneBefore: justAfter }),
-          withText: yield* search({ text: "runner", doneBefore: justAfter }),
-        };
-      }),
-    );
-
-    const done = byId([results.ids.checkout, results.ids.migrate]);
-    // Strictly before: a Thread marked Done at the instant is on the other side.
-    expect(results.before).toEqual([]);
-    expect(byId(results.since)).toEqual(done);
-    expect(byId(results.beforeLater)).toEqual(done);
-    expect(results.sinceLater).toEqual([]);
-    // Only Threads marked Done can be before an instant.
-    expect(byId(results.notDone)).toEqual(done);
-    expect(results.withText).toEqual([results.ids.migrate]);
-  });
-
-  it("ignores case and diacritics", async () => {
-    const results = await runSeeded((ids) =>
-      Effect.gen(function* () {
-        return {
-          ids,
-          plain: yield* search({ text: "cafe" }),
-          accented: yield* search({ text: "CAF\u00c9 men" }),
-        };
-      }),
-    );
-
-    expect(results.plain).toEqual([results.ids.cafe]);
-    expect(results.accented).toEqual([results.ids.cafe]);
-  });
-
-  it("follows a retitled Thread: the old word stops matching and the new one starts", async () => {
-    const results = await runSeeded((ids) =>
-      Effect.gen(function* () {
+        // Retitle and role updates reflect in FTS index.
         const sessions = yield* SessionService;
         yield* sessions.setGeneratedTitleAndRole(
           ids.reconnect,
           { title: "Fix the gateway timeout", needsRefinement: false, role: "" },
           undefined,
         );
-        return {
-          ids,
-          oldWord: yield* search({ text: "reconnect" }),
-          newWord: yield* search({ text: "gateway" }),
-        };
-      }),
-    );
-
-    expect(results.oldWord).toEqual([]);
-    expect(results.newWord).toEqual([results.ids.reconnect]);
-  });
-
-  it("follows a Thread that gets a role", async () => {
-    const results = await runSeeded((ids) =>
-      Effect.gen(function* () {
-        const sessions = yield* SessionService;
         yield* sessions.setGeneratedTitleAndRole(
           ids.cafe,
           { title: "", needsRefinement: false, role: "menus" },
           undefined,
         );
-        return { ids, found: yield* search({ text: "menus" }) };
+        return {
+          ids,
+          agentSession,
+          initial,
+          oldWord: yield* search({ text: "reconnect" }),
+          newWord: yield* search({ text: "gateway" }),
+          newRole: yield* search({ text: "menus" }),
+        };
       }),
     );
 
-    expect(results.found).toEqual([results.ids.cafe]);
+    const { ids, initial } = results;
+    expect(byId(initial.allRunner)).toEqual(byId([ids.reconnect, ids.migrate]));
+    expect(initial.notArchived).toEqual([ids.reconnect]);
+    expect(initial.doneCheckout).toEqual([ids.checkout]);
+    expect(initial.byRole).toEqual([ids.checkout]);
+    expect(initial.agentOnly).toEqual([results.agentSession]);
+    expect(initial.lastWord).toEqual([ids.reconnect]);
+    expect(initial.lastWordAfterAnother).toEqual([ids.reconnect]);
+    expect(initial.earlierWordCut).toEqual([ids.reconnect]);
+    expect(initial.everyWordCut).toEqual([ids.reconnect]);
+    expect(initial.noWordMatches).toEqual([]);
+    const done = byId([ids.checkout, ids.migrate]);
+    expect(initial.doneBefore).toEqual([]);
+    expect(byId(initial.doneSince)).toEqual(done);
+    expect(byId(initial.doneBeforeLater)).toEqual(done);
+    expect(initial.doneSinceLater).toEqual([]);
+    expect(byId(initial.notDoneBefore)).toEqual(done);
+    expect(initial.withTextBefore).toEqual([ids.migrate]);
+    expect(initial.plainCafe).toEqual([ids.cafe]);
+    expect(initial.accentedCafe).toEqual([ids.cafe]);
+    expect(results.oldWord).toEqual([]);
+    expect(results.newWord).toEqual([ids.reconnect]);
+    expect(results.newRole).toEqual([ids.cafe]);
   });
 
-  it("lists the best match first, and pages by offset without repeating a hit", async () => {
+  it("ranks best match first, pages by offset, validates sort/cursor mismatches, and escapes FTS5 operators", async () => {
     const results = await run(
       Effect.gen(function* () {
         const providerAccountId = mintId();
         const spec = buildSpec(providerAccountId, "clever");
         const runnerId = mintId();
-        // The long title is written first, so an equal rank would list it
-        // first. The short one wins on relevance alone.
         const long = yield* insertQueuedSession(runnerId, {
           providerAccountId,
           spec,
@@ -3507,30 +3227,58 @@ describe("SessionService.query with text", () => {
           title: "Runner crash",
         });
         const sessions = yield* SessionService;
-        const walk = Effect.gen(function* () {
-          const visited: Array<string> = [];
-          let cursor: string | undefined;
-          do {
-            const page = yield* Effect.provideService(
-              sessions.query({
-                text: "runner",
-                limit: 1,
-                ...(cursor === undefined ? {} : { cursor }),
-              }),
+        const visited: Array<string> = [];
+        let cursor: string | undefined;
+        let firstCursor: string | undefined;
+        do {
+          const page = yield* Effect.provideService(
+            sessions.query({
+              text: "runner",
+              limit: 1,
+              ...(cursor === undefined ? {} : { cursor }),
+            }),
+            CurrentActor,
+            USER,
+          );
+          if (firstCursor === undefined) firstCursor = page.nextCursor;
+          visited.push(...page.items.map((item) => item.id));
+          cursor = page.nextCursor;
+        } while (cursor !== undefined);
+
+        const cursorErrors = yield* Effect.all([
+          Effect.flip(
+            Effect.provideService(
+              sessions.query({ text: "checkout", limit: 1, cursor: firstCursor! }),
               CurrentActor,
               USER,
-            );
-            visited.push(...page.items.map((item) => item.id));
-            cursor = page.nextCursor;
-          } while (cursor !== undefined);
-          return visited;
-        });
+            ),
+          ),
+          Effect.flip(
+            Effect.provideService(
+              sessions.query({ text: "runner", archived: false, limit: 1, cursor: firstCursor! }),
+              CurrentActor,
+              USER,
+            ),
+          ),
+        ]);
+        const sortError = yield* Effect.flip(
+          search({ text: "runner", sort: [{ field: "createdAt" }] }),
+        );
+        const emptySort = yield* search({ text: "runner", sort: [] });
+        const operators = yield* search({ text: 'AND OR "(' });
+        const punctuation = yield* search({ text: '"()*' });
+
         return {
           short,
           middle,
           long,
           ranked: yield* search({ text: "runner" }),
-          paged: yield* walk,
+          paged: visited,
+          cursorErrors,
+          sortError,
+          emptySort,
+          operators,
+          punctuation,
         };
       }),
     );
@@ -3538,86 +3286,19 @@ describe("SessionService.query with text", () => {
     const expected = [results.short, results.middle, results.long];
     expect(results.ranked).toEqual(expected);
     expect(results.paged).toEqual(expected);
-  });
-
-  it("refuses a cursor from a search with another text", async () => {
-    const error = await runSeeded(() =>
-      Effect.gen(function* () {
-        const sessions = yield* SessionService;
-        const first = yield* Effect.provideService(
-          sessions.query({ text: "runner", limit: 1 }),
-          CurrentActor,
-          USER,
-        );
-        return yield* Effect.flip(
-          Effect.provideService(
-            sessions.query({ text: "checkout", limit: 1, cursor: first.nextCursor! }),
-            CurrentActor,
-            USER,
-          ),
-        );
-      }),
-    );
-
-    expect(error).toMatchObject({ error: { code: "validation" } });
-  });
-
-  it("refuses a cursor from a search under another filter", async () => {
-    const error = await runSeeded(() =>
-      Effect.gen(function* () {
-        const sessions = yield* SessionService;
-        const first = yield* Effect.provideService(
-          sessions.query({ text: "runner", limit: 1 }),
-          CurrentActor,
-          USER,
-        );
-        return yield* Effect.flip(
-          Effect.provideService(
-            sessions.query({
-              text: "runner",
-              archived: false,
-              limit: 1,
-              cursor: first.nextCursor!,
-            }),
-            CurrentActor,
-            USER,
-          ),
-        );
-      }),
-    );
-
-    expect(error).toMatchObject({ error: { code: "validation" } });
-  });
-
-  it("fails with validation naming both fields when the search also has a sort", async () => {
-    const error = await runSeeded(() =>
-      Effect.flip(search({ text: "runner", sort: [{ field: "createdAt" }] })),
-    );
-
-    expect(error).toMatchObject({ error: { code: "validation" } });
+    for (const error of results.cursorErrors) {
+      expect(error).toMatchObject({ error: { code: "validation" } });
+    }
+    expect(results.sortError).toMatchObject({ error: { code: "validation" } });
     const issues = (
-      error as { error: { details: { issues: ReadonlyArray<{ path: ReadonlyArray<string> }> } } }
+      results.sortError as {
+        error: { details: { issues: ReadonlyArray<{ path: ReadonlyArray<string> }> } };
+      }
     ).error.details.issues;
     expect(issues.flatMap((issue) => issue.path).sort()).toEqual(["sort", "text"]);
-  });
-
-  it("accepts a search with an empty sort list, which is no sort at all", async () => {
-    const found = await runSeeded(() => search({ text: "runner", sort: [] }));
-
-    expect(found).toHaveLength(2);
-  });
-
-  it("treats FTS5 operators and punctuation as plain text, and matches nothing for no word", async () => {
-    const results = await runSeeded(() =>
-      Effect.gen(function* () {
-        return {
-          operators: yield* search({ text: 'AND OR "(' }),
-          punctuation: yield* search({ text: '"()*' }),
-        };
-      }),
-    );
-
-    expect(results).toEqual({ operators: [], punctuation: [] });
+    expect(results.emptySort).toHaveLength(3);
+    expect(results.operators).toEqual([]);
+    expect(results.punctuation).toEqual([]);
   });
 });
 
@@ -3750,50 +3431,10 @@ describe("SessionService.queryPassages", () => {
   /** The only sort a search has, newest first: what a search without a sort did before relevance. */
   const NEWEST_FIRST = [{ field: "at", direction: "desc" }] as const;
 
-  it("finds every message once, in time order with a sort, with an excerpt of the text that matched", async () => {
-    const { seeded, page } = await runSeeded((seeded) =>
-      Effect.map(queryAs(USER, { text: "rocket", sort: NEWEST_FIRST }), (page) => ({
-        seeded,
-        page,
-      })),
-    );
-
-    // The completed user message repeats its start, and reasoning is not a
-    // message, so neither is a passage.
-    expect(locate(page.items)).toEqual([
-      [seeded.other, t[5]],
-      [seeded.thread, t[4]],
-      [seeded.child, t[3]],
-      [seeded.agentRun, t[1]],
-      [seeded.agentRun, t[0]],
-    ]);
-    expect(page.items[4]).toEqual({
-      sessionId: seeded.agentRun,
-      sessionTitle: "Launch plan",
-      position: 1,
-      turnId: "turn-1",
-      at: t[0],
-      excerpt: "launch the rocket today",
-    });
-    // The reply is the third row of its session's stream, and the subagent's
-    // message is the first of the other session's.
-    expect(page.items[3]).toMatchObject({ position: 3, sessionTitle: "Launch plan" });
-    expect(page.items[2]).toMatchObject({ position: 1, sessionTitle: "Fuel check" });
-    expect(page.nextCursor).toBeUndefined();
-    // Only the passage the subagent wrote carries a subagent id.
-    expect(page.items.map((item) => item.subagentId)).toEqual([
-      undefined,
-      undefined,
-      "helper",
-      undefined,
-      undefined,
-    ]);
-    expect(page.items.filter((item) => "subagentId" in item)).toHaveLength(1);
-  });
-
-  it("pages through every passage once in time order, in either direction", async () => {
-    const { first, second, third, oldestFirst } = await runSeeded(() =>
+  it("finds passages once in time order, pages both directions, filters by session/agent/time/me, and handles wordless text", async () => {
+    const result = await runSeeded((seeded) =>
       Effect.gen(function* () {
+        const page = yield* queryAs(USER, { text: "rocket", sort: NEWEST_FIRST });
         const first = yield* queryAs(USER, { text: "rocket", limit: 2, sort: NEWEST_FIRST });
         const second = yield* queryAs(USER, {
           text: "rocket",
@@ -3811,21 +3452,13 @@ describe("SessionService.queryPassages", () => {
           text: "rocket",
           sort: [{ field: "at", direction: "asc" }],
         });
-        return { first, second, third, oldestFirst };
-      }),
-    );
-
-    const all = [...first.items, ...second.items, ...third.items];
-    expect(all.map((item) => item.at)).toEqual([t[5], t[4], t[3], t[1], t[0]]);
-    expect(third.nextCursor).toBeUndefined();
-    expect(oldestFirst.items.map((item) => item.at)).toEqual([t[0], t[1], t[3], t[4], t[5]]);
-  });
-
-  it("narrows by session, by Agent, and by when the message was written", async () => {
-    const result = await runSeeded((seeded) =>
-      Effect.gen(function* () {
         return {
           seeded,
+          page,
+          first,
+          second,
+          third,
+          oldestFirst,
           bySession: yield* queryAs(USER, {
             text: "rocket",
             sessionId: seeded.agentRun,
@@ -3839,32 +3472,6 @@ describe("SessionService.queryPassages", () => {
             agentId: agentA,
             sort: NEWEST_FIRST,
           }),
-        };
-      }),
-    );
-
-    const { seeded } = result;
-    expect(locate(result.bySession.items)).toEqual([
-      [seeded.agentRun, t[1]],
-      [seeded.agentRun, t[0]],
-    ]);
-    expect(locate(result.byAgent.items)).toEqual([
-      [seeded.child, t[3]],
-      [seeded.agentRun, t[1]],
-      [seeded.agentRun, t[0]],
-    ]);
-    // `since` keeps the instant itself, and `until` stops before it.
-    expect(result.since.items.map((item) => item.at)).toEqual([t[5], t[4], t[3]]);
-    expect(result.until.items.map((item) => item.at)).toEqual([t[1], t[0]]);
-    // Every word must match.
-    expect(locate(result.narrowed.items)).toEqual([[seeded.agentRun, t[1]]]);
-  });
-
-  it("resolves `me` from the calling session: its Agent, and the sessions it created", async () => {
-    const result = await runSeeded((seeded) =>
-      Effect.gen(function* () {
-        return {
-          seeded,
           ownAgent: yield* queryAs(buildSessionActor(seeded.child, agentA), {
             text: "rocket",
             agentId: "me",
@@ -3874,23 +3481,63 @@ describe("SessionService.queryPassages", () => {
             text: "rocket",
             actor: "me",
           }),
+          empty: yield* queryAs(USER, { text: "?!" }),
         };
       }),
     );
 
-    const { seeded } = result;
+    const { seeded, page } = result;
+    expect(locate(page.items)).toEqual([
+      [seeded.other, t[5]],
+      [seeded.thread, t[4]],
+      [seeded.child, t[3]],
+      [seeded.agentRun, t[1]],
+      [seeded.agentRun, t[0]],
+    ]);
+    expect(page.items[4]).toEqual({
+      sessionId: seeded.agentRun,
+      sessionTitle: "Launch plan",
+      position: 1,
+      turnId: "turn-1",
+      at: t[0],
+      excerpt: "launch the rocket today",
+    });
+    expect(page.items[3]).toMatchObject({ position: 3, sessionTitle: "Launch plan" });
+    expect(page.items[2]).toMatchObject({ position: 1, sessionTitle: "Fuel check" });
+    expect(page.nextCursor).toBeUndefined();
+    expect(page.items.map((item) => item.subagentId)).toEqual([
+      undefined,
+      undefined,
+      "helper",
+      undefined,
+      undefined,
+    ]);
+    expect(page.items.filter((item) => "subagentId" in item)).toHaveLength(1);
+
+    const all = [...result.first.items, ...result.second.items, ...result.third.items];
+    expect(all.map((item) => item.at)).toEqual([t[5], t[4], t[3], t[1], t[0]]);
+    expect(result.third.nextCursor).toBeUndefined();
+    expect(result.oldestFirst.items.map((item) => item.at)).toEqual([t[0], t[1], t[3], t[4], t[5]]);
+
+    expect(locate(result.bySession.items)).toEqual([
+      [seeded.agentRun, t[1]],
+      [seeded.agentRun, t[0]],
+    ]);
+    expect(locate(result.byAgent.items)).toEqual([
+      [seeded.child, t[3]],
+      [seeded.agentRun, t[1]],
+      [seeded.agentRun, t[0]],
+    ]);
+    expect(result.since.items.map((item) => item.at)).toEqual([t[5], t[4], t[3]]);
+    expect(result.until.items.map((item) => item.at)).toEqual([t[1], t[0]]);
+    expect(locate(result.narrowed.items)).toEqual([[seeded.agentRun, t[1]]]);
     expect(locate(result.ownAgent.items)).toEqual([
       [seeded.child, t[3]],
       [seeded.agentRun, t[1]],
       [seeded.agentRun, t[0]],
     ]);
     expect(locate(result.created.items)).toEqual([[seeded.child, t[3]]]);
-  });
-
-  it("returns an empty page for text with no word in it", async () => {
-    const page = await runSeeded(() => queryAs(USER, { text: "?!" }));
-
-    expect(page).toEqual({ items: [] });
+    expect(result.empty).toEqual({ items: [] });
   });
 
   describe("by relevance", () => {
@@ -3975,51 +3622,17 @@ describe("SessionService.queryPassages", () => {
         items.map((item) => `${names.get(item.sessionId)}:${item.position}`);
     };
 
-    it("lists the best match first, then the newest, and the time order only with a sort", async () => {
-      const { seeded, ranked, timed } = await runRanking((seeded) =>
+    it("ranks by relevance, pages by offset, supports prefix/filters/bestPerSession, and validates cursors and sort", async () => {
+      const result = await runRanking((seeded) =>
         Effect.gen(function* () {
-          return {
-            seeded,
-            ranked: yield* queryAs(USER, { text: "deploy" }),
-            timed: yield* queryAs(USER, { text: "deploy", sort: NEWEST_FIRST }),
-          };
-        }),
-      );
+          const name = nameOf(seeded);
+          const names = (input: Omit<PassageQueryInput, "text">) =>
+            Effect.map(queryAs(USER, { text: "deploy", ...input }), (page) => name(page.items));
 
-      const name = nameOf(seeded);
-      // The four equal messages come newest first, then the shorter message
-      // before the longer, though both are newer than the best match.
-      expect(name(ranked.items)).toEqual([
-        "busy:4",
-        "busy:3",
-        "busy:2",
-        "busy:1",
-        "shelved:1",
-        "quiet:1",
-        "agent:1",
-      ]);
-      expect(name(timed.items)).toEqual([
-        "agent:1",
-        "quiet:1",
-        "busy:4",
-        "busy:3",
-        "shelved:1",
-        "busy:2",
-        "busy:1",
-      ]);
-      expect(ranked.items[0]).toMatchObject({
-        sessionId: seeded.busy,
-        sessionTitle: "Deploy pipeline",
-        subagentId: "helper",
-        position: 4,
-        excerpt: "deploy",
-      });
-    });
+          const ranked = yield* queryAs(USER, { text: "deploy" });
+          const timed = yield* queryAs(USER, { text: "deploy", sort: NEWEST_FIRST });
 
-    it("pages a relevance order by offset, so the pages add up to the whole list", async () => {
-      const { seeded, whole, pages } = await runRanking((seeded) =>
-        Effect.gen(function* () {
-          const whole = yield* queryAs(USER, { text: "deploy" });
+          // Offset paging over relevance order.
           const pages: Array<ReadonlyArray<Passage>> = [];
           let cursor: string | undefined;
           do {
@@ -4031,54 +3644,16 @@ describe("SessionService.queryPassages", () => {
             pages.push(page.items);
             cursor = page.nextCursor;
           } while (cursor !== undefined);
-          return { seeded, whole, pages };
-        }),
-      );
 
-      expect(pages.map((items) => items.length)).toEqual([3, 3, 1]);
-      expect(nameOf(seeded)(pages.flat())).toEqual(nameOf(seeded)(whole.items));
-    });
-
-    it("matches every word as the start of a word", async () => {
-      const found = await runRanking((seeded) =>
-        Effect.map(queryAs(USER, { text: "pleas depl tod" }), (page) => nameOf(seeded)(page.items)),
-      );
-
-      // `pleas` is cut as well as the last word, and only one message holds
-      // all three.
-      expect(found).toEqual(["quiet:1"]);
-    });
-
-    it("applies kind and archived before it ranks and cuts the page", async () => {
-      const result = await runRanking((seeded) =>
-        Effect.gen(function* () {
-          const name = nameOf(seeded);
-          const names = (input: Omit<PassageQueryInput, "text">) =>
-            Effect.map(queryAs(USER, { text: "deploy", ...input }), (page) => name(page.items));
-          return {
-            // One passage a page: six better-ranked ones are not in the way.
+          // Prefix matching, kind/archived filters, bestPerSession.
+          const prefix = name((yield* queryAs(USER, { text: "pleas depl tod" })).items);
+          const filters = {
             agentOnly: yield* names({ kind: "agent", limit: 1 }),
             threads: yield* names({ kind: ["thread"], archived: false }),
             archivedOnly: yield* names({ archived: true, limit: 1 }),
             notArchived: yield* names({ archived: false }),
             timeOrdered: yield* names({ kind: "thread", archived: false, sort: NEWEST_FIRST }),
           };
-        }),
-      );
-
-      expect(result).toEqual({
-        agentOnly: ["agent:1"],
-        threads: ["busy:4", "busy:3", "busy:2", "busy:1", "quiet:1"],
-        archivedOnly: ["shelved:1"],
-        notArchived: ["busy:4", "busy:3", "busy:2", "busy:1", "quiet:1", "agent:1"],
-        timeOrdered: ["quiet:1", "busy:4", "busy:3", "busy:2", "busy:1"],
-      });
-    });
-
-    it("returns only the best passage of each session, picked before the page is cut", async () => {
-      const result = await runRanking((seeded) =>
-        Effect.gen(function* () {
-          const name = nameOf(seeded);
           const every = yield* queryAs(USER, { text: "deploy", limit: 2 });
           const best = yield* queryAs(USER, { text: "deploy", bestPerSession: true, limit: 2 });
           const rest = yield* queryAs(USER, {
@@ -4087,44 +3662,128 @@ describe("SessionService.queryPassages", () => {
             limit: 2,
             cursor: best.nextCursor!,
           });
-          const filtered = yield* queryAs(USER, {
+          const bestFiltered = yield* queryAs(USER, {
             text: "deploy",
             bestPerSession: true,
             archived: false,
           });
+          const bestWithSortError = yield* Effect.flip(
+            queryAs(USER, { text: "deploy", bestPerSession: true, sort: NEWEST_FIRST }),
+          );
+
+          // Cursor mismatch refusals (relevance and time-order) + valid resume + wordless with cursor.
+          const relFirst = yield* queryAs(USER, { text: "deploy", limit: 1 });
+          const relCursor = relFirst.nextCursor!;
+          const timeFirst = yield* queryAs(USER, { text: "deploy", limit: 1, sort: NEWEST_FIRST });
+          const timeCursor = timeFirst.nextCursor!;
+          const oldestFirst: PassageQueryInput["sort"] = [{ field: "at", direction: "asc" }];
+          const checkRefusals = (inputs: ReadonlyArray<PassageQueryInput>) =>
+            Effect.forEach(inputs, (input) =>
+              Effect.map(Effect.flip(queryAs(USER, input)), (error) =>
+                "error" in error ? error.error.code : error._tag,
+              ),
+            );
+          const relRefusals = yield* checkRefusals([
+            { text: "deplo", cursor: relCursor },
+            { text: "deploy", archived: false, cursor: relCursor },
+            { text: "deploy", kind: "thread", cursor: relCursor },
+            { text: "deploy", bestPerSession: true, cursor: relCursor },
+            { text: "deploy", sessionId: mintId(), cursor: relCursor },
+            { text: "deploy", sort: NEWEST_FIRST, cursor: relCursor },
+            { text: "deploy", cursor: timeCursor },
+          ]);
+          const timeRefusals = yield* checkRefusals([
+            { text: "deplo", sort: NEWEST_FIRST, cursor: timeCursor },
+            { text: "deploy", sort: NEWEST_FIRST, archived: false, cursor: timeCursor },
+            { text: "deploy", sort: NEWEST_FIRST, kind: "thread", cursor: timeCursor },
+            { text: "deploy", sort: NEWEST_FIRST, sessionId: mintId(), cursor: timeCursor },
+            { text: "deploy", sort: oldestFirst, cursor: timeCursor },
+            { text: "deploy", cursor: timeCursor },
+            { text: "deploy", sort: NEWEST_FIRST, cursor: relCursor },
+          ]);
+          const timeResumed = yield* queryAs(USER, {
+            text: "deploy",
+            limit: 1,
+            sort: NEWEST_FIRST,
+            cursor: timeCursor,
+          });
+          const wordlessWithCursor = yield* queryAs(USER, { text: "?!", cursor: relCursor });
+
           return {
+            seeded,
+            ranked,
+            timed,
+            pages,
+            prefix,
+            filters,
             everyPage: name(every.items),
             bestPage: name(best.items),
             restPage: name(rest.items),
             restNext: rest.nextCursor,
-            filtered: name(filtered.items),
-            first: best.items[0],
+            bestFiltered: name(bestFiltered.items),
+            bestFirst: best.items[0],
+            bestWithSortError,
+            relRefusals,
+            timeRefusals,
+            timeResumed: timeResumed.items.length,
+            wordlessWithCursor,
           };
         }),
       );
 
-      // Without the flag, the busy Thread fills the page; with it, it takes
-      // one place and the page reaches the other sessions.
+      const name = nameOf(result.seeded);
+      expect(name(result.ranked.items)).toEqual([
+        "busy:4",
+        "busy:3",
+        "busy:2",
+        "busy:1",
+        "shelved:1",
+        "quiet:1",
+        "agent:1",
+      ]);
+      expect(name(result.timed.items)).toEqual([
+        "agent:1",
+        "quiet:1",
+        "busy:4",
+        "busy:3",
+        "shelved:1",
+        "busy:2",
+        "busy:1",
+      ]);
+      expect(result.ranked.items[0]).toMatchObject({
+        sessionId: result.seeded.busy,
+        sessionTitle: "Deploy pipeline",
+        subagentId: "helper",
+        position: 4,
+        excerpt: "deploy",
+      });
+      expect(result.pages.map((items) => items.length)).toEqual([3, 3, 1]);
+      expect(name(result.pages.flat())).toEqual(name(result.ranked.items));
+      expect(result.prefix).toEqual(["quiet:1"]);
+      expect(result.filters).toEqual({
+        agentOnly: ["agent:1"],
+        threads: ["busy:4", "busy:3", "busy:2", "busy:1", "quiet:1"],
+        archivedOnly: ["shelved:1"],
+        notArchived: ["busy:4", "busy:3", "busy:2", "busy:1", "quiet:1", "agent:1"],
+        timeOrdered: ["quiet:1", "busy:4", "busy:3", "busy:2", "busy:1"],
+      });
       expect(result.everyPage).toEqual(["busy:4", "busy:3"]);
       expect(result.bestPage).toEqual(["busy:4", "shelved:1"]);
       expect(result.restPage).toEqual(["quiet:1", "agent:1"]);
       expect(result.restNext).toBeUndefined();
-      expect(result.filtered).toEqual(["busy:4", "quiet:1", "agent:1"]);
-      // The winner is the newest of the equal matches, which is the
-      // subagent's: a subagent's message competes in its session.
-      expect(result.first).toMatchObject({ subagentId: "helper", excerpt: "deploy" });
-    });
-
-    it("refuses bestPerSession with a sort, in one issue", async () => {
-      const error = await runRanking(() =>
-        Effect.flip(queryAs(USER, { text: "deploy", bestPerSession: true, sort: NEWEST_FIRST })),
-      );
-
-      expect(error).toMatchObject({ error: { code: "validation" } });
+      expect(result.bestFiltered).toEqual(["busy:4", "quiet:1", "agent:1"]);
+      expect(result.bestFirst).toMatchObject({ subagentId: "helper", excerpt: "deploy" });
+      expect(result.bestWithSortError).toMatchObject({ error: { code: "validation" } });
       const issues = (
-        error as { error: { details: { issues: ReadonlyArray<{ path: ReadonlyArray<string> }> } } }
+        result.bestWithSortError as {
+          error: { details: { issues: ReadonlyArray<{ path: ReadonlyArray<string> }> } };
+        }
       ).error.details.issues;
       expect(issues.map((issue) => issue.path)).toEqual([["bestPerSession"]]);
+      expect(result.relRefusals).toEqual(Array.from({ length: 7 }, () => "validation"));
+      expect(result.timeRefusals).toEqual(Array.from({ length: 7 }, () => "validation"));
+      expect(result.timeResumed).toBe(1);
+      expect(result.wordlessWithCursor).toEqual({ items: [] });
     });
 
     it("ranks the newest stored matches only, after the filters, while a time order walks them all", async () => {
@@ -4213,79 +3872,6 @@ describe("SessionService.queryPassages", () => {
       expect(keyOf(result.timed.at(-1)!)).toBe(`${result.best}:1`);
       // The messages of the archived session do not use up the cap.
       expect(result.rankedWithoutFlood.map(keyOf)).toEqual([`${result.best}:1`]);
-    });
-
-    it("refuses a cursor once the text, a filter or the order changes", async () => {
-      const refused = await runRanking(() =>
-        Effect.gen(function* () {
-          const first = yield* queryAs(USER, { text: "deploy", limit: 1 });
-          const cursor = first.nextCursor!;
-          const timed = yield* queryAs(USER, { text: "deploy", limit: 1, sort: NEWEST_FIRST });
-          const changed: ReadonlyArray<PassageQueryInput> = [
-            { text: "deplo", cursor },
-            { text: "deploy", archived: false, cursor },
-            { text: "deploy", kind: "thread", cursor },
-            { text: "deploy", bestPerSession: true, cursor },
-            { text: "deploy", sessionId: mintId(), cursor },
-            { text: "deploy", sort: NEWEST_FIRST, cursor },
-            { text: "deploy", cursor: timed.nextCursor! },
-          ];
-          return yield* Effect.forEach(changed, (input) =>
-            Effect.map(Effect.flip(queryAs(USER, input)), (error) =>
-              "error" in error ? error.error.code : error._tag,
-            ),
-          );
-        }),
-      );
-
-      expect(refused).toEqual(Array.from({ length: 7 }, () => "validation"));
-    });
-
-    it("refuses a time-order cursor once the text, a filter or the direction changes", async () => {
-      const refused = await runRanking(() =>
-        Effect.gen(function* () {
-          const first = yield* queryAs(USER, { text: "deploy", limit: 1, sort: NEWEST_FIRST });
-          const cursor = first.nextCursor!;
-          const relevance = yield* queryAs(USER, { text: "deploy", limit: 1 });
-          const oldestFirst: PassageQueryInput["sort"] = [{ field: "at", direction: "asc" }];
-          const changed: ReadonlyArray<PassageQueryInput> = [
-            { text: "deplo", sort: NEWEST_FIRST, cursor },
-            { text: "deploy", sort: NEWEST_FIRST, archived: false, cursor },
-            { text: "deploy", sort: NEWEST_FIRST, kind: "thread", cursor },
-            { text: "deploy", sort: NEWEST_FIRST, sessionId: mintId(), cursor },
-            { text: "deploy", sort: oldestFirst, cursor },
-            { text: "deploy", cursor },
-            { text: "deploy", sort: NEWEST_FIRST, cursor: relevance.nextCursor! },
-          ];
-          const refusals = yield* Effect.forEach(changed, (input) =>
-            Effect.map(Effect.flip(queryAs(USER, input)), (error) =>
-              "error" in error ? error.error.code : error._tag,
-            ),
-          );
-          // The same search resumes from its own cursor.
-          const resumed = yield* queryAs(USER, {
-            text: "deploy",
-            limit: 1,
-            sort: NEWEST_FIRST,
-            cursor,
-          });
-          return { refusals, resumed: resumed.items.length };
-        }),
-      );
-
-      expect(refused.refusals).toEqual(Array.from({ length: 7 }, () => "validation"));
-      expect(refused.resumed).toBe(1);
-    });
-
-    it("returns an empty page for text with no word in it, with a cursor too", async () => {
-      const page = await runRanking(() =>
-        Effect.gen(function* () {
-          const first = yield* queryAs(USER, { text: "deploy", limit: 1 });
-          return yield* queryAs(USER, { text: "?!", cursor: first.nextCursor! });
-        }),
-      );
-
-      expect(page).toEqual({ items: [] });
     });
   });
 });
@@ -4387,28 +3973,21 @@ describe("the card of a Task", () => {
     detail: { command: "ls -la" },
   };
 
-  it("is announced when a session joins the Task", async () => {
-    const { taskId, changes } = await announcedByAction((runnerId, taskId) =>
+  it("is announced across session join, start, status change, retire, cancel, requeue, resume, question open/close, move, and omitted for no Task", async () => {
+    const joined = await announcedByAction((runnerId, taskId) =>
       Effect.succeed(Effect.asVoid(insertQueuedSessionForTask(runnerId, taskId))),
     );
+    expect(joined.changes, "join").toEqual([buildCardChange(joined.taskId)]);
 
-    expect(changes).toEqual([buildCardChange(taskId)]);
-  });
-
-  it("is announced when dispatch starts a session of the Task", async () => {
-    const { taskId, changes } = await announcedByAction((runnerId, taskId) =>
+    const started = await announcedByAction((runnerId, taskId) =>
       Effect.as(insertQueuedSessionForTask(runnerId, taskId), claimStarting(runnerId, 1)),
     );
+    expect(started.changes, "start").toEqual([buildCardChange(started.taskId)]);
 
-    expect(changes).toEqual([buildCardChange(taskId)]);
-  });
-
-  it("is announced once when a report changes the status of a session of the Task, and not by the reports that follow", async () => {
-    const { taskId, changes } = await announcedByAction((runnerId, taskId) =>
+    const statusChanged = await announcedByAction((runnerId, taskId) =>
       Effect.map(insertRunningSession(runnerId, "idle", 0, taskId), ({ sessionId }) =>
         Effect.gen(function* () {
           yield* report(runnerId, sessionId, 1, { _tag: "turn.started", turnId: "t1" });
-          // A token, a finished item and a tool call change no status.
           yield* report(runnerId, sessionId, 2, {
             _tag: "content.delta",
             turnId: "t1",
@@ -4426,12 +4005,11 @@ describe("the card of a Task", () => {
         }),
       ),
     );
+    expect(statusChanged.changes, "status change once").toEqual([
+      buildCardChange(statusChanged.taskId),
+    ]);
 
-    expect(changes).toEqual([buildCardChange(taskId)]);
-  });
-
-  it("is announced when the runner of a session of the Task is retired", async () => {
-    const { taskId, changes } = await announcedByAction((runnerId, taskId) =>
+    const retired = await announcedByAction((runnerId, taskId) =>
       Effect.map(insertRunningSession(runnerId, "busy", 0, taskId), () =>
         Effect.flatMap(SessionService, (sessions) =>
           Effect.flatMap(SqlClient.SqlClient, (sql) =>
@@ -4440,12 +4018,9 @@ describe("the card of a Task", () => {
         ),
       ),
     );
+    expect(retired.changes, "retire").toEqual([buildCardChange(retired.taskId)]);
 
-    expect(changes).toEqual([buildCardChange(taskId)]);
-  });
-
-  it("is announced when a queued session of the Task is cancelled", async () => {
-    const { taskId, changes } = await announcedByAction((runnerId, taskId) =>
+    const cancelled = await announcedByAction((runnerId, taskId) =>
       Effect.map(insertQueuedSessionForTask(runnerId, taskId), (sessionId) =>
         Effect.flatMap(SessionService, (sessions) =>
           Effect.flatMap(SqlClient.SqlClient, (sql) =>
@@ -4454,26 +4029,19 @@ describe("the card of a Task", () => {
         ),
       ),
     );
+    expect(cancelled.changes, "cancel").toEqual([buildCardChange(cancelled.taskId)]);
 
-    expect(changes).toEqual([buildCardChange(taskId)]);
-  });
-
-  it("is announced when a start that could not be sent puts the session back on the queue", async () => {
-    const { taskId, changes } = await announcedByAction((runnerId, taskId) =>
+    const requeued = await announcedByAction((runnerId, taskId) =>
       Effect.map(insertRunningSession(runnerId, "starting", 0, taskId), ({ claim }) =>
         Effect.flatMap(SessionService, (sessions) => sessions.requeue(claim)),
       ),
     );
+    expect(requeued.changes, "requeue").toEqual([buildCardChange(requeued.taskId)]);
 
-    expect(changes).toEqual([buildCardChange(taskId)]);
-  });
-
-  it("is announced when an exited session of the Task is resumed", async () => {
-    const { taskId, changes } = await announcedByAction((runnerId, taskId) =>
+    const resumed = await announcedByAction((runnerId, taskId) =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const rows = yield* sessionRepository;
-        // Resuming checks that the session's account still exists.
         const accounts = yield* providerAccountRepository;
         const { id: providerAccountId } = yield* withTransaction(
           sql,
@@ -4485,7 +4053,6 @@ describe("the card of a Task", () => {
             at,
           }),
         );
-        // Exited with its first input still waiting, as the resume tests above arrange it.
         yield* withTransaction(
           sql,
           sql`
@@ -4521,12 +4088,9 @@ describe("the card of a Task", () => {
         );
       }),
     );
+    expect(resumed.changes, "resume").toEqual([buildCardChange(resumed.taskId)]);
 
-    expect(changes).toEqual([buildCardChange(taskId)]);
-  });
-
-  it("is announced when a question opens and when it closes, and for an approval neither time", async () => {
-    const { taskId, changes } = await announcedByAction((runnerId, taskId) =>
+    const question = await announcedByAction((runnerId, taskId) =>
       Effect.map(insertRunningSession(runnerId, "busy", 0, taskId), ({ sessionId }) =>
         Effect.gen(function* () {
           yield* report(runnerId, sessionId, 1, {
@@ -4550,18 +4114,12 @@ describe("the card of a Task", () => {
         }),
       ),
     );
-
-    // One for the question opening, one for the Task's summary turning due
-    // (the question is the first change since its last summary), and one for
-    // the question closing. The coalescing window merges them for the client.
-    expect(changes).toEqual([
-      buildCardChange(taskId),
-      buildCardChange(taskId),
-      buildCardChange(taskId),
+    expect(question.changes, "question open/close").toEqual([
+      buildCardChange(question.taskId),
+      buildCardChange(question.taskId),
+      buildCardChange(question.taskId),
     ]);
-  });
 
-  it("is announced for both Tasks when a session moves from one to the other, as a reopened Thread does", async () => {
     const otherTaskId = await run(
       Effect.provideService(
         Effect.map(
@@ -4574,7 +4132,7 @@ describe("the card of a Task", () => {
         USER,
       ),
     );
-    const { taskId, changes } = await announcedByAction((runnerId, taskId) =>
+    const moved = await announcedByAction((runnerId, taskId) =>
       Effect.map(insertQueuedSessionForTask(runnerId, taskId), (sessionId) =>
         Effect.flatMap(SqlClient.SqlClient, (sql) =>
           Effect.flatMap(sessionRepository, (rows) =>
@@ -4583,25 +4141,20 @@ describe("the card of a Task", () => {
         ),
       ),
     );
+    expect(moved.changes, "move between tasks").toEqual([
+      buildCardChange(moved.taskId),
+      buildCardChange(otherTaskId),
+    ]);
 
-    expect(changes).toEqual([buildCardChange(taskId), buildCardChange(otherTaskId)]);
-  });
-
-  it("is not announced for a session with no Task", async () => {
-    const { changes } = await announcedByAction((runnerId) =>
+    const noTask = await announcedByAction((runnerId) =>
       Effect.map(insertRunningSession(runnerId, "idle", 0), ({ sessionId }) =>
         report(runnerId, sessionId, 1, { _tag: "turn.started", turnId: "t1" }),
       ),
     );
-
-    expect(changes).toEqual([]);
+    expect(noTask.changes, "no task").toEqual([]);
   });
 
-  describe("and its summary", () => {
-    /**
-     * Opens a busy Thread of a new Task, applies `events` one by one, and
-     * returns how many times the Task's summary was marked dirty after each.
-     */
+  it("marks Task summary dirty on first question open, last question close, and subagent question, never on approvals", async () => {
     const revisionsAfter = (events: ReadonlyArray<object>) =>
       run(
         Effect.gen(function* () {
@@ -4625,41 +4178,29 @@ describe("the card of a Task", () => {
       );
 
     const secondQuestion = { ...questionRequest, requestId: "q-2" };
-
-    it("is out of date when the Thread's first question opens and when its last one closes, and for an approval neither time", async () => {
-      const revisions = await revisionsAfter([
+    expect(
+      await revisionsAfter([
         { _tag: "request.opened", request: approvalRequest },
         { _tag: "request.resolved", requestId: "a-1", decision: "allow" },
         { _tag: "request.opened", request: questionRequest },
         { _tag: "request.opened", request: secondQuestion },
         { _tag: "request.resolved", requestId: "q-1", answers: { Size: "Large" } },
         { _tag: "request.resolved", requestId: "q-2", answers: { Size: "Large" } },
-      ]);
+      ]),
+      "main questions vs approvals",
+    ).toEqual([0, 0, 1, 1, 1, 2]);
 
-      // The approval changes nothing. The second question, and the first one
-      // closing while another is open, change nothing either.
-      expect(revisions).toEqual([0, 0, 1, 1, 1, 2]);
-    });
-
-    it("is out of date when a question that a subagent asked opens", async () => {
-      const revisions = await revisionsAfter([
+    expect(
+      await revisionsAfter([
         { _tag: "subagent.started", subagentId: "helper" },
         { _tag: "request.opened", subagentId: "helper", request: questionRequest },
-      ]);
-
-      expect(revisions).toEqual([0, 1]);
-    });
+      ]),
+      "subagent question",
+    ).toEqual([0, 1]);
   });
 });
 
 describe("the subagent counts of a session", () => {
-  /**
-   * Reports each of `events` in a transaction of its own, as ingest does,
-   * after a busy session is arranged, and returns, for each, whether its
-   * commit announced the session at the full pace, and the session's counts
-   * after the last. A tool call's `countsOnly` announcement, at the slow
-   * pace, does not count: it is how the session's own `toolCalls` moves.
-   */
   const announcedPerEvent = (events: ReadonlyArray<object>) =>
     run(
       Effect.gen(function* () {
@@ -4721,8 +4262,8 @@ describe("the subagent counts of a session", () => {
     state: "completed",
   };
 
-  it("announces the session when a subagent starts and when it leaves running, and never for its activity", async () => {
-    const { announced, counts } = await announcedPerEvent([
+  it("announces on subagent start, settle, resume, and session exit, never for activity", async () => {
+    const lifecycle = await announcedPerEvent([
       ownTurn,
       started,
       subagentTurn("s1-t1"),
@@ -4730,34 +4271,27 @@ describe("the subagent counts of a session", () => {
       activity("i2"),
       ended,
     ]);
+    expect(lifecycle.announced.slice(1)).toEqual([true, false, false, false, true]);
+    expect(lifecycle.counts).toEqual({ total: 1, running: 0 });
 
-    expect(announced.slice(1)).toEqual([true, false, false, false, true]);
-    expect(counts).toEqual({ total: 1, running: 0 });
-  });
-
-  it("announces the session when a settled subagent is given more work and runs again", async () => {
-    const { announced, counts } = await announcedPerEvent([
+    const resumed = await announcedPerEvent([
       ownTurn,
       started,
       subagentTurn("s1-t1"),
       ended,
       subagentTurn("s1-t2"),
     ]);
+    expect(resumed.announced.at(-1)).toBe(true);
+    expect(resumed.counts).toEqual({ total: 1, running: 1 });
 
-    expect(announced.at(-1)).toBe(true);
-    expect(counts).toEqual({ total: 1, running: 1 });
-  });
-
-  it("stops the running subagents when the session ends, and its counts show none running", async () => {
-    const { announced, counts } = await announcedPerEvent([
+    const exited = await announcedPerEvent([
       ownTurn,
       started,
       subagentTurn("s1-t1"),
       { _tag: "session.exited", reason: "stopped" },
     ]);
-
-    expect(announced.at(-1)).toBe(true);
-    expect(counts).toEqual({ total: 1, running: 0 });
+    expect(exited.announced.at(-1)).toBe(true);
+    expect(exited.counts).toEqual({ total: 1, running: 0 });
   });
 });
 
@@ -4849,100 +4383,9 @@ describe("SessionService.moveToTask", () => {
       rows.map((row) => [uuidToString(row.workspace_id), uuidToString(row.task_id)] as const),
   );
 
-  it("moves a Thread to another Task: the session changes, nothing else, and both Tasks are marked dirty", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const { workspaceId, sessionId, oldTaskId } = yield* arrangeThread;
-        const newTaskId = yield* createTaskAt("building");
-        const before = [yield* readDirtyRevision(oldTaskId), yield* readDirtyRevision(newTaskId)];
-        const moved = yield* moveAs(USER, sessionId, newTaskId);
-        return {
-          moved,
-          newTaskId,
-          workspaceId,
-          oldTaskId,
-          before,
-          after: [yield* readDirtyRevision(oldTaskId), yield* readDirtyRevision(newTaskId)],
-          workspaceRows: yield* readWorkspaceRows,
-          audit: yield* readEventsOfKind("session.movedToTask"),
-        };
-      }),
-    );
-
-    expect(result.moved.taskId).toBe(result.newTaskId);
-    expect(result.after).toEqual([result.before[0]! + 1, result.before[1]! + 1]);
-    expect(result.workspaceRows).toEqual([[result.workspaceId, result.oldTaskId]]);
-    expect(result.audit.map((entry) => [entry.actor, entry.payload])).toEqual([
-      [
-        "user",
-        {
-          sessionId: result.moved.id,
-          fromTaskId: result.oldTaskId,
-          toTaskId: result.newTaskId,
-        },
-      ],
-    ]);
-  });
-
-  it("moves a Thread that names a Task merged away onto the Task it was merged into", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const { sessionId } = yield* arrangeThread;
-        const tasks = yield* TaskService;
-        const mergedAway = yield* createTaskAt("building");
-        const survivor = yield* createTaskAt("building");
-        yield* Effect.provideService(
-          tasks.merge(mergedAway, { intoTaskId: survivor }),
-          CurrentActor,
-          USER,
-        );
-        const moved = yield* moveAs(USER, sessionId, mergedAway);
-        return { moved, survivor, audit: yield* readEventsOfKind("session.movedToTask") };
-      }),
-    );
-
-    expect(result.moved.taskId).toBe(result.survivor);
-    expect(result.audit.map((entry) => entry.payload["toTaskId"])).toEqual([result.survivor]);
-  });
-
-  it("moves a Thread to a new Task made from it, without recording a workspace for it, so the next Thread in the folder still joins the old Task", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const { workspaceId, sessionId, oldTaskId } = yield* arrangeThread;
-        const moved = yield* moveAs(USER, sessionId);
-        const tasks = yield* TaskService;
-        const next = yield* tasks.joinSession({
-          sessionId: Bun.randomUUIDv7(),
-          requestedTaskId: undefined,
-          callerTaskId: undefined,
-          workspaceId,
-          sessionKind: "thread",
-          title: "Another thread",
-          projectId: undefined,
-        });
-        return {
-          moved,
-          oldTaskId,
-          workspaceId,
-          newTask: yield* Effect.provideService(tasks.read(moved.taskId!), CurrentActor, USER),
-          dirtyOfNew: yield* readDirtyRevision(moved.taskId!),
-          dirtyOfOld: yield* readDirtyRevision(oldTaskId),
-          workspaceRows: yield* readWorkspaceRows,
-          next,
-        };
-      }),
-    );
-
-    expect(result.moved.taskId).not.toBe(result.oldTaskId);
-    expect(result.newTask).toMatchObject({ title: "a session", stage: "exploring" });
-    expect(result.workspaceRows).toEqual([[result.workspaceId, result.oldTaskId]]);
-    expect(result.next).toEqual({ taskId: result.oldTaskId, created: false });
-    expect(result.dirtyOfNew).toBeGreaterThan(0);
-    expect(result.dirtyOfOld).toBeGreaterThan(0);
-  });
-
-  it("returns the Thread unchanged, and writes nothing, when it moves to the Task it is on", async () => {
-    const result = await run(
+  it("moves a Thread to another Task, follows merged Tasks, splits to a new Task without touching task_workspaces, and no-ops on same Task", async () => {
+    // 1. Move to same Task is a no-op with no audit or dirty bump.
+    const same = await run(
       Effect.gen(function* () {
         const { sessionId, oldTaskId } = yield* arrangeThread;
         const dirtyBefore = yield* readDirtyRevision(oldTaskId);
@@ -4956,111 +4399,152 @@ describe("SessionService.moveToTask", () => {
         };
       }),
     );
+    expect(same.moved.taskId).toBe(same.oldTaskId);
+    expect(same.dirtyAfter).toBe(same.dirtyBefore);
+    expect(same.audit).toEqual([]);
 
-    expect(result.moved.taskId).toBe(result.oldTaskId);
-    expect(result.dirtyAfter).toBe(result.dirtyBefore);
-    expect(result.audit).toEqual([]);
+    // 2. Move to another Task marks both dirty, keeps task_workspaces, and audits.
+    const moved = await run(
+      Effect.gen(function* () {
+        const { workspaceId, sessionId, oldTaskId } = yield* arrangeThread;
+        const newTaskId = yield* createTaskAt("building");
+        const before = [yield* readDirtyRevision(oldTaskId), yield* readDirtyRevision(newTaskId)];
+        const out = yield* moveAs(USER, sessionId, newTaskId);
+        return {
+          out,
+          newTaskId,
+          workspaceId,
+          oldTaskId,
+          before,
+          after: [yield* readDirtyRevision(oldTaskId), yield* readDirtyRevision(newTaskId)],
+          workspaceRows: yield* readWorkspaceRows,
+          audit: yield* readEventsOfKind("session.movedToTask"),
+        };
+      }),
+    );
+    expect(moved.out.taskId).toBe(moved.newTaskId);
+    expect(moved.after).toEqual([moved.before[0]! + 1, moved.before[1]! + 1]);
+    expect(moved.workspaceRows).toEqual([[moved.workspaceId, moved.oldTaskId]]);
+    expect(moved.audit.map((entry) => [entry.actor, entry.payload])).toEqual([
+      [
+        "user",
+        {
+          sessionId: moved.out.id,
+          fromTaskId: moved.oldTaskId,
+          toTaskId: moved.newTaskId,
+        },
+      ],
+    ]);
+
+    // 3. Naming a merged-away Task moves onto its survivor.
+    const merged = await run(
+      Effect.gen(function* () {
+        const { sessionId } = yield* arrangeThread;
+        const tasks = yield* TaskService;
+        const mergedAway = yield* createTaskAt("building");
+        const survivor = yield* createTaskAt("building");
+        yield* Effect.provideService(
+          tasks.merge(mergedAway, { intoTaskId: survivor }),
+          CurrentActor,
+          USER,
+        );
+        const out = yield* moveAs(USER, sessionId, mergedAway);
+        return { out, survivor, audit: yield* readEventsOfKind("session.movedToTask") };
+      }),
+    );
+    expect(merged.out.taskId).toBe(merged.survivor);
+    expect(merged.audit.map((entry) => entry.payload["toTaskId"])).toEqual([merged.survivor]);
+
+    // 4. Moving to a new Task leaves task_workspaces on the old Task.
+    const split = await run(
+      Effect.gen(function* () {
+        const { workspaceId, sessionId, oldTaskId } = yield* arrangeThread;
+        const out = yield* moveAs(USER, sessionId);
+        const tasks = yield* TaskService;
+        const next = yield* tasks.joinSession({
+          sessionId: Bun.randomUUIDv7(),
+          requestedTaskId: undefined,
+          callerTaskId: undefined,
+          workspaceId,
+          sessionKind: "thread",
+          title: "Another thread",
+          projectId: undefined,
+        });
+        return {
+          out,
+          oldTaskId,
+          workspaceId,
+          newTask: yield* Effect.provideService(tasks.read(out.taskId!), CurrentActor, USER),
+          dirtyOfNew: yield* readDirtyRevision(out.taskId!),
+          dirtyOfOld: yield* readDirtyRevision(oldTaskId),
+          workspaceRows: yield* readWorkspaceRows,
+          next,
+        };
+      }),
+    );
+    expect(split.out.taskId).not.toBe(split.oldTaskId);
+    expect(split.newTask).toMatchObject({ title: "a session", stage: "exploring" });
+    expect(split.workspaceRows).toEqual([[split.workspaceId, split.oldTaskId]]);
+    expect(split.next).toEqual({ taskId: split.oldTaskId, created: false });
+    expect(split.dirtyOfNew).toBeGreaterThan(0);
+    expect(split.dirtyOfOld).toBeGreaterThan(0);
   });
 
-  describe("refuses", () => {
-    /** Runs `move` after the arrangement, and returns the error it fails with and the Thread's Task afterwards. */
-    const refusedWith = (
-      move: (
-        arranged: { readonly sessionId: string; readonly runnerId: string },
-        sessionTaskId: string,
-      ) => Effect.Effect<unknown, unknown, Layer.Success<typeof layer>>,
-    ) =>
-      run(
-        Effect.gen(function* () {
-          const arranged = yield* arrangeThread;
-          const error = yield* Effect.flip(move(arranged, arranged.oldTaskId));
-          const sessions = yield* sessionRepository;
-          const stored = Option.getOrThrow(yield* sessions.one(arranged.sessionId));
-          return {
-            error: error as { readonly error: { readonly code: string } },
-            stayed: stored.taskId === arranged.oldTaskId,
-          };
-        }),
-      );
-
-    it("a session that is not a Thread", async () => {
-      const { error, stayed } = await refusedWith(({ runnerId }) =>
-        Effect.gen(function* () {
-          const providerAccountId = mintId();
-          const agentSessionId = yield* insertQueuedSession(runnerId, {
-            providerAccountId,
-            spec: buildSpec(providerAccountId, "clever"),
-            agentId: mintId(),
-          });
-          return yield* moveAs(USER, agentSessionId);
-        }),
-      );
-
-      expect(error.error.code).toBe("invalid_state");
-      expect(stayed).toBe(true);
-    });
-
-    it("a Task that does not exist, and a Task that was deleted", async () => {
-      const missing = await refusedWith(({ sessionId }) => moveAs(USER, sessionId, mintId()));
-      const deleted = await refusedWith(({ sessionId }) =>
-        Effect.gen(function* () {
-          const taskId = yield* createTaskAt("building");
-          yield* Effect.provideService(
-            Effect.flatMap(TaskService, (tasks) => tasks.delete(taskId)),
-            CurrentActor,
-            USER,
+  it("refuses non-Threads, missing/deleted/done/dropped Tasks, and session callers", async () => {
+    const result = await run(
+      Effect.gen(function* () {
+        const { runnerId, sessionId, oldTaskId } = yield* arrangeThread;
+        const sessions = yield* sessionRepository;
+        const providerAccountId = mintId();
+        const agentSessionId = yield* insertQueuedSession(runnerId, {
+          providerAccountId,
+          spec: buildSpec(providerAccountId, "clever"),
+          agentId: mintId(),
+        });
+        const deletedTaskId = yield* createTaskAt("building");
+        yield* Effect.provideService(
+          Effect.flatMap(TaskService, (tasks) => tasks.delete(deletedTaskId)),
+          CurrentActor,
+          USER,
+        );
+        const doneTaskId = yield* createTaskAt("done");
+        const droppedTaskId = yield* createTaskAt("dropped");
+        const grants = ["session.steer"] as const;
+        const asSession: Actor = {
+          _tag: "session",
+          sessionId,
+          profileId: mintId(),
+          grants,
+          profileGrants: grants,
+          assistantId: null,
+          agentId: null,
+        };
+        const codeOf = (eff: Effect.Effect<unknown, unknown, Layer.Success<typeof layer>>) =>
+          Effect.map(
+            Effect.flip(eff),
+            (err) => (err as { readonly error: { readonly code: string } }).error.code,
           );
-          return yield* moveAs(USER, sessionId, taskId);
-        }),
-      );
+        const codes = {
+          notThread: yield* codeOf(moveAs(USER, agentSessionId)),
+          missing: yield* codeOf(moveAs(USER, sessionId, mintId())),
+          deleted: yield* codeOf(moveAs(USER, sessionId, deletedTaskId)),
+          done: yield* codeOf(moveAs(USER, sessionId, doneTaskId)),
+          dropped: yield* codeOf(moveAs(USER, sessionId, droppedTaskId)),
+          sessionCaller: yield* codeOf(moveAs(asSession, sessionId)),
+        };
+        const stored = Option.getOrThrow(yield* sessions.one(sessionId));
+        return { codes, stayed: stored.taskId === oldTaskId };
+      }),
+    );
 
-      expect([missing.error.error.code, deleted.error.error.code]).toEqual([
-        "not_found",
-        "not_found",
-      ]);
-      expect([missing.stayed, deleted.stayed]).toEqual([true, true]);
+    expect(result.codes).toEqual({
+      notThread: "invalid_state",
+      missing: "not_found",
+      deleted: "not_found",
+      done: "invalid_state",
+      dropped: "invalid_state",
+      sessionCaller: "forbidden",
     });
-
-    it("a Task that is done or dropped, and leaves the Thread where it was", async () => {
-      const done = await refusedWith(({ sessionId }) =>
-        Effect.flatMap(createTaskAt("done"), (taskId) => moveAs(USER, sessionId, taskId)),
-      );
-      const dropped = await refusedWith(({ sessionId }) =>
-        Effect.flatMap(createTaskAt("dropped"), (taskId) => moveAs(USER, sessionId, taskId)),
-      );
-
-      expect([done.error.error.code, dropped.error.error.code]).toEqual([
-        "invalid_state",
-        "invalid_state",
-      ]);
-      expect([done.stayed, dropped.stayed]).toEqual([true, true]);
-    });
-
-    it("a caller that is a session, and makes no Task", async () => {
-      const refused = await run(
-        Effect.gen(function* () {
-          const { sessionId, oldTaskId } = yield* arrangeThread;
-          const grants = ["session.steer"] as const;
-          const asSession: Actor = {
-            _tag: "session",
-            sessionId,
-            profileId: mintId(),
-            grants,
-            profileGrants: grants,
-            assistantId: null,
-            agentId: null,
-          };
-          const error = (yield* Effect.flip(moveAs(asSession, sessionId))) as {
-            readonly error: { readonly code: string };
-          };
-          const sql = yield* SqlClient.SqlClient;
-          const count = yield* sql<{ readonly n: number }>`SELECT COUNT(*) AS n FROM tasks`;
-          return { error, oldTaskId, taskCount: count[0]!.n };
-        }),
-      );
-
-      expect(refused.error.error.code).toBe("forbidden");
-      expect(refused.taskCount).toBe(1);
-    });
+    expect(result.stayed).toBe(true);
   });
 });

@@ -69,60 +69,44 @@ const readLinkedSkill = (ctx: SkillsContext, name: string): string =>
   readFileSync(join(ctx.sessionSkillsFolder!, ".agents", "skills", name, "SKILL.md"), "utf8");
 
 describe("stageAgySkills", () => {
-  it("links the library skills and returns the session skills folder", async () => {
-    const ctx = createSession({ library: ["review", "release"] });
-    expect((await stage(ctx))?.folder).toBe(ctx.sessionSkillsFolder);
-    expect(listLinked(ctx)).toEqual(["release", "review"]);
-    expect(readLinkedSkill(ctx, "review")).toBe("library review\n");
-  });
+  it("links library and repository skills with relative symlinks, resolves linked session folders, and writes an empty .git boundary", async () => {
+    const lib = createSession({ library: ["review", "release"] });
+    expect((await stage(lib))?.folder).toBe(lib.sessionSkillsFolder);
+    expect(listLinked(lib)).toEqual(["release", "review"]);
+    expect(readLinkedSkill(lib, "review")).toBe("library review\n");
+    const boundary = join(lib.sessionSkillsFolder!, ".git");
+    expect(lstatSync(boundary).isFile()).toBe(true);
+    expect(readFileSync(boundary, "utf8")).toBe("");
 
-  it("returns the folder with its links resolved, and writes everything under it, when the folder is reached through a link", async () => {
     const real = createSession({ library: ["review"] });
     const linked = join(createScratchHome("antigravity-skills-link"), "linked");
     symlinkSync(real.sessionSkillsFolder!, linked);
-    const ctx = { sessionSkillsFolder: linked, librarySkillsFolder: linked };
-
-    expect((await stage(ctx))?.folder).toBe(realpathSync(real.sessionSkillsFolder!));
+    const linkedCtx = { sessionSkillsFolder: linked, librarySkillsFolder: linked };
+    expect((await stage(linkedCtx))?.folder).toBe(realpathSync(real.sessionSkillsFolder!));
     expect(listLinked(real)).toEqual(["review"]);
     expect(readLinkedSkill(real, "review")).toBe("library review\n");
     expect(lstatSync(join(real.sessionSkillsFolder!, ".git")).isFile()).toBe(true);
-  });
 
-  it("puts an empty .git file in the folder, so agy does not walk up into a parent repository", async () => {
-    const ctx = createSession({ library: ["review"] });
-    await stage(ctx);
-    const boundary = join(ctx.sessionSkillsFolder!, ".git");
-    expect(lstatSync(boundary).isFile()).toBe(true);
-    expect(readFileSync(boundary, "utf8")).toBe("");
-  });
-
-  it("links with relative links, so the folder can be read from any path", async () => {
-    const ctx = createSession({
+    const both = createSession({
       library: ["review"],
-      repositories: [{ checkout: "webshop", skills: ["deploy"] }],
+      repositories: [
+        { checkout: "webshop", skills: ["deploy"] },
+        { checkout: "api", skills: ["migrate"] },
+      ],
     });
-    await stage(ctx);
-    const linkFolder = join(ctx.sessionSkillsFolder!, ".agents", "skills");
+    const stagedBoth = await stage(both);
+    expect(stagedBoth?.shadowed).toEqual([]);
+    expect(listLinked(both)).toEqual(["deploy", "migrate", "review"]);
+    expect(readLinkedSkill(both, "deploy")).toBe("webshop deploy\n");
+    expect(readLinkedSkill(both, "migrate")).toBe("api migrate\n");
+    const linkFolder = join(both.sessionSkillsFolder!, ".agents", "skills");
     expect(readlinkSync(join(linkFolder, "review"))).toBe(join("..", "..", "skills", "review"));
     expect(readlinkSync(join(linkFolder, "deploy"))).toBe(
       join("..", "..", "repositories", "webshop", "skills", "deploy"),
     );
   });
 
-  it("links the skills of every checkout, reading through the repository links into the checkout", async () => {
-    const ctx = createSession({
-      repositories: [
-        { checkout: "webshop", skills: ["deploy"] },
-        { checkout: "api", skills: ["migrate"] },
-      ],
-    });
-    expect((await stage(ctx))?.folder).toBe(ctx.sessionSkillsFolder);
-    expect(listLinked(ctx)).toEqual(["deploy", "migrate"]);
-    expect(readLinkedSkill(ctx, "deploy")).toBe("webshop deploy\n");
-    expect(readLinkedSkill(ctx, "migrate")).toBe("api migrate\n");
-  });
-
-  it("links the first skill of a shared name: library, then repositories in order", async () => {
+  it("resolves shadowing precedence (library then repositories in order)", async () => {
     const ctx = createSession({
       library: ["release"],
       repositories: [
@@ -140,38 +124,23 @@ describe("stageAgySkills", () => {
     ]);
   });
 
-  it("returns no shadowed skill when no two skills share a name", async () => {
-    const ctx = createSession({
-      library: ["review"],
-      repositories: [{ checkout: "webshop", skills: ["deploy"] }],
-    });
-    expect((await stage(ctx))?.shadowed).toEqual([]);
-  });
-
-  it("returns nothing and writes nothing when the session has no skill", async () => {
-    const noFolders = createSession({});
-    const emptyFolders = createSession({
-      library: [],
-      repositories: [{ checkout: "x", skills: [] }],
-    });
-    for (const ctx of [noFolders, emptyFolders]) {
+  it("returns undefined when no skills exist and fails without leaking paths when .agents already exists", async () => {
+    expect(await stage({})).toBeUndefined();
+    for (const ctx of [
+      createSession({}),
+      createSession({ library: [], repositories: [{ checkout: "x", skills: [] }] }),
+    ]) {
       expect(await stage(ctx)).toBeUndefined();
       expect(existsSync(join(ctx.sessionSkillsFolder!, ".agents"))).toBe(false);
       expect(existsSync(join(ctx.sessionSkillsFolder!, ".git"))).toBe(false);
     }
-  });
 
-  it("returns nothing when the session has no session skills folder", async () => {
-    expect(await stage({})).toBeUndefined();
-  });
-
-  it("fails without a path in the message when the links cannot be written", async () => {
-    const ctx = createSession({ library: ["review"] });
-    mkdirSync(join(ctx.sessionSkillsFolder!, ".agents"));
-    const failure = await Effect.runPromise(Effect.flip(stageAgySkills(ctx)));
+    const blocked = createSession({ library: ["review"] });
+    mkdirSync(join(blocked.sessionSkillsFolder!, ".agents"));
+    const failure = await Effect.runPromise(Effect.flip(stageAgySkills(blocked)));
     expect(failure.message).toMatch(
       /^The runner could not prepare the session's skills folder: [^/]+\. The Thread did not start\.$/,
     );
-    expect(lstatSync(join(ctx.sessionSkillsFolder!, ".agents")).isDirectory()).toBe(true);
+    expect(lstatSync(join(blocked.sessionSkillsFolder!, ".agents")).isDirectory()).toBe(true);
   });
 });

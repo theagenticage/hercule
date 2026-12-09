@@ -90,81 +90,35 @@ const provisionUsedWorkspace = async (
 };
 
 describe("removing a workspace whole", () => {
-  it.each([1, 2])(
-    "removes the dependencies, uncommitted work and root files of a workspace with %i checkouts",
-    async (count) => {
+  it("removes dependencies, uncommitted work, and root files when discarding, and refuses otherwise, for 1 or 2 checkouts", async () => {
+    for (const count of [1, 2]) {
       const { workspaces, workspaceId, root, checkoutDirs, caches } =
         await provisionUsedWorkspace(count);
 
-      const report = await Effect.runPromise(
-        workspaces.dispose({ _tag: "workspaceDispose", workspaceId, discardChanges: true }),
-      );
-
-      expect(report.status).toBe("deleted");
-      expect(report.warnings).toBeUndefined();
-      expect(existsSync(root)).toBe(false);
-      // Each repository keeps no record of a worktree whose folder is gone.
-      caches.forEach((cache, at) => {
-        expect(runGitOrThrow(cache, "worktree", "list")).not.toContain(checkoutDirs[at]!);
-      });
-      // A restart must not resurrect it.
-      expect(Effect.runSync(workspaces.resolve(workspaceId))).toBeUndefined();
-    },
-  );
-
-  it.each([1, 2])(
-    "refuses to remove a workspace with %i checkouts that holds those files, when changes are not discarded",
-    async (count) => {
-      const { workspaces, workspaceId, root, checkoutDirs, caches } =
-        await provisionUsedWorkspace(count);
-
-      const report = await Effect.runPromise(
+      const refused = await Effect.runPromise(
         workspaces.dispose({ _tag: "workspaceDispose", workspaceId }),
       );
-
-      expect(report.status).toBe("failed");
+      expect(refused.status, `refuse count=${count}`).toBe("failed");
       expect(existsSync(join(checkoutDirs[0]!, "node_modules", "left-pad", "index.js"))).toBe(true);
       expect(existsSync(root)).toBe(true);
       expect(runGitOrThrow(caches[0]!, "worktree", "list")).toContain(checkoutDirs[0]!);
-    },
-  );
-});
 
-describe("removing a workspace whose repository is gone", () => {
-  it("deletes the folder and warns when changes are discarded", async () => {
-    const { workspaces, workspaceId, root, caches } = await provisionUsedWorkspace(2);
-    caches.forEach((cache) => rmSync(cache, { recursive: true }));
-
-    const report = await Effect.runPromise(
-      workspaces.dispose({ _tag: "workspaceDispose", workspaceId, discardChanges: true }),
-    );
-
-    expect(report.status).toBe("deleted");
-    expect(existsSync(root)).toBe(false);
-    expect(report.warnings).toHaveLength(2);
-    expect(report.warnings![0]).toMatch(
-      /repository of the checkout at .*repo-0.* could not be found/,
-    );
-  });
-
-  it("refuses when changes are not discarded, and keeps the folder", async () => {
-    const { workspaces, workspaceId, root, caches } = await provisionUsedWorkspace(1);
-    caches.forEach((cache) => rmSync(cache, { recursive: true }));
-
-    const report = await Effect.runPromise(
-      workspaces.dispose({ _tag: "workspaceDispose", workspaceId }),
-    );
-
-    expect(report.status).toBe("failed");
-    expect(existsSync(root)).toBe(true);
+      const deleted = await Effect.runPromise(
+        workspaces.dispose({ _tag: "workspaceDispose", workspaceId, discardChanges: true }),
+      );
+      expect(deleted.status, `delete count=${count}`).toBe("deleted");
+      expect(deleted.warnings).toBeUndefined();
+      expect(existsSync(root)).toBe(false);
+      caches.forEach((cache, at) => {
+        expect(runGitOrThrow(cache, "worktree", "list")).not.toContain(checkoutDirs[at]!);
+      });
+      expect(Effect.runSync(workspaces.resolve(workspaceId))).toBeUndefined();
+    }
   });
 });
 
-describe("removing a workspace whose repository cannot be determined", () => {
-  /** Breaks the one checkout so that Git cannot say where its repository is. */
+describe("removing a workspace with missing, broken, or mismatched Git repositories", () => {
   const breakCheckout = (storageDir: string, root: string): void => {
-    // An older registry entry has no recorded repository path, so Git must say
-    // where it is, and a broken checkout cannot.
     const registryPath = join(storageDir, "workspaces.json");
     const registry = JSON.parse(readFileSync(registryPath, "utf8")) as {
       workspaces: Array<{ checkouts: Array<Record<string, unknown>> }>;
@@ -178,89 +132,96 @@ describe("removing a workspace whose repository cannot be determined", () => {
     writeFileSync(join(root, ".git"), "gitdir: /nonexistent\n");
   };
 
-  it("deletes the folder and warns when changes are discarded", async () => {
-    const { storageDir, workspaces, workspaceId, root } = await provisionUsedWorkspace(1);
-    breakCheckout(storageDir, root);
+  it("refuses without discardChanges and deletes with warnings when discarding", async () => {
+    // 1. Repository cache gone.
+    {
+      const { workspaces, workspaceId, root, caches } = await provisionUsedWorkspace(2);
+      caches.forEach((cache) => rmSync(cache, { recursive: true }));
 
-    const report = await Effect.runPromise(
-      workspaces.dispose({ _tag: "workspaceDispose", workspaceId, discardChanges: true }),
-    );
+      const refused = await Effect.runPromise(
+        workspaces.dispose({ _tag: "workspaceDispose", workspaceId }),
+      );
+      expect(refused.status, "gone repo refuse").toBe("failed");
+      expect(existsSync(root)).toBe(true);
 
-    expect(report.status).toBe("deleted");
-    expect(existsSync(root)).toBe(false);
-    expect(report.warnings).toEqual([
-      expect.stringMatching(/repository of the checkout at .* could not be determined/),
-    ]);
-  });
+      const deleted = await Effect.runPromise(
+        workspaces.dispose({ _tag: "workspaceDispose", workspaceId, discardChanges: true }),
+      );
+      expect(deleted.status, "gone repo delete").toBe("deleted");
+      expect(existsSync(root)).toBe(false);
+      expect(deleted.warnings).toHaveLength(2);
+      expect(deleted.warnings![0]).toMatch(
+        /repository of the checkout at .*repo-0.* could not be found/,
+      );
+    }
 
-  it("refuses when changes are not discarded, and keeps the folder", async () => {
-    const { storageDir, workspaces, workspaceId, root } = await provisionUsedWorkspace(1);
-    breakCheckout(storageDir, root);
+    // 2. Repository cannot be determined.
+    {
+      const { storageDir, workspaces, workspaceId, root } = await provisionUsedWorkspace(1);
+      breakCheckout(storageDir, root);
 
-    const report = await Effect.runPromise(
-      workspaces.dispose({ _tag: "workspaceDispose", workspaceId }),
-    );
+      const refused = await Effect.runPromise(
+        workspaces.dispose({ _tag: "workspaceDispose", workspaceId }),
+      );
+      expect(refused.status, "broken refuse").toBe("failed");
+      expect(refused.message).toMatch(/repository is unavailable/);
+      expect(existsSync(join(root, "node_modules"))).toBe(true);
 
-    expect(report.status).toBe("failed");
-    expect(report.message).toMatch(/repository is unavailable/);
-    expect(existsSync(join(root, "node_modules"))).toBe(true);
-  });
-});
+      const deleted = await Effect.runPromise(
+        workspaces.dispose({ _tag: "workspaceDispose", workspaceId, discardChanges: true }),
+      );
+      expect(deleted.status, "broken delete").toBe("deleted");
+      expect(existsSync(root)).toBe(false);
+      expect(deleted.warnings).toEqual([
+        expect.stringMatching(/repository of the checkout at .* could not be determined/),
+      ]);
+    }
 
-describe("removing a workspace whose checkout no longer matches its record", () => {
-  it("deletes the folder and warns when changes are discarded", async () => {
-    const { workspaces, workspaceId, root, caches } = await provisionUsedWorkspace(1);
-    runGitOrThrow(root, "remote", "set-url", "origin", makeRemote().url);
+    // 3. Checkout remote no longer matches record.
+    {
+      const { workspaces, workspaceId, root, caches } = await provisionUsedWorkspace(1);
+      runGitOrThrow(root, "remote", "set-url", "origin", makeRemote().url);
 
-    const report = await Effect.runPromise(
-      workspaces.dispose({ _tag: "workspaceDispose", workspaceId, discardChanges: true }),
-    );
+      const refused = await Effect.runPromise(
+        workspaces.dispose({ _tag: "workspaceDispose", workspaceId }),
+      );
+      expect(refused.status, "mismatch refuse").toBe("failed");
+      expect(refused.message).toMatch(/Git binding changed/);
+      expect(existsSync(root)).toBe(true);
 
-    expect(report.status).toBe("deleted");
-    expect(existsSync(root)).toBe(false);
-    expect(report.warnings).toEqual([
-      expect.stringMatching(/checkout at .* no longer matches its recorded Git repository/),
-    ]);
-    // Its repository is never asked to remove a checkout it may not own.
-    runGitOrThrow(caches[0]!, "worktree", "prune");
-    expect(runGitOrThrow(caches[0]!, "worktree", "list")).not.toContain(root);
-  });
-
-  it("refuses when changes are not discarded, and keeps the folder", async () => {
-    const { workspaces, workspaceId, root } = await provisionUsedWorkspace(1);
-    runGitOrThrow(root, "remote", "set-url", "origin", makeRemote().url);
-
-    const report = await Effect.runPromise(
-      workspaces.dispose({ _tag: "workspaceDispose", workspaceId }),
-    );
-
-    expect(report.status).toBe("failed");
-    expect(report.message).toMatch(/Git binding changed/);
-    expect(existsSync(root)).toBe(true);
+      const deleted = await Effect.runPromise(
+        workspaces.dispose({ _tag: "workspaceDispose", workspaceId, discardChanges: true }),
+      );
+      expect(deleted.status, "mismatch delete").toBe("deleted");
+      expect(existsSync(root)).toBe(false);
+      expect(deleted.warnings).toEqual([
+        expect.stringMatching(/checkout at .* no longer matches its recorded Git repository/),
+      ]);
+      runGitOrThrow(caches[0]!, "worktree", "prune");
+      expect(runGitOrThrow(caches[0]!, "worktree", "list")).not.toContain(root);
+    }
   });
 });
 
 describe("removing a workspace that Git or the file system resists", () => {
-  it("removes a locked worktree when changes are discarded", async () => {
-    const { workspaces, workspaceId, root, checkoutDirs, caches } = await provisionUsedWorkspace(1);
-    runGitOrThrow(caches[0]!, "worktree", "lock", checkoutDirs[0]!);
+  it("removes locked worktrees and read-only folders for 1 or 2 checkouts when discarding", async () => {
+    {
+      const { workspaces, workspaceId, root, checkoutDirs, caches } =
+        await provisionUsedWorkspace(1);
+      runGitOrThrow(caches[0]!, "worktree", "lock", checkoutDirs[0]!);
 
-    const report = await Effect.runPromise(
-      workspaces.dispose({ _tag: "workspaceDispose", workspaceId, discardChanges: true }),
-    );
+      const report = await Effect.runPromise(
+        workspaces.dispose({ _tag: "workspaceDispose", workspaceId, discardChanges: true }),
+      );
+      expect(report.status, "locked").toBe("deleted");
+      expect(report.warnings).toBeUndefined();
+      expect(existsSync(root)).toBe(false);
+      expect(runGitOrThrow(caches[0]!, "worktree", "list")).not.toContain(checkoutDirs[0]!);
+    }
 
-    expect(report.status).toBe("deleted");
-    expect(report.warnings).toBeUndefined();
-    expect(existsSync(root)).toBe(false);
-    expect(runGitOrThrow(caches[0]!, "worktree", "list")).not.toContain(checkoutDirs[0]!);
-  });
-
-  it.each([1, 2])(
-    "removes read-only folders, such as a Go module cache, from a workspace with %i checkouts",
-    async (count) => {
+    for (const count of [1, 2]) {
       const { workspaces, workspaceId, root, checkoutDirs, caches } =
         await provisionUsedWorkspace(count);
-      // Read-only folders inside a checkout, and, with several checkouts, at the root.
       const readOnly = [join(checkoutDirs[0]!, "node_modules"), join(root, "gomod", "pkg")];
       mkdirSync(readOnly[1]!, { recursive: true });
       writeFileSync(join(readOnly[1]!, "mod.go"), "package mod\n");
@@ -270,15 +231,14 @@ describe("removing a workspace that Git or the file system resists", () => {
       const report = await Effect.runPromise(
         workspaces.dispose({ _tag: "workspaceDispose", workspaceId, discardChanges: true }),
       );
-
-      expect(report.status, report.message).toBe("deleted");
+      expect(report.status, `read-only count=${count}: ${report.message}`).toBe("deleted");
       expect(report.warnings).toBeUndefined();
       expect(existsSync(root)).toBe(false);
       caches.forEach((cache, at) => {
         expect(runGitOrThrow(cache, "worktree", "list")).not.toContain(checkoutDirs[at]!);
       });
-    },
-  );
+    }
+  });
 });
 
 describe("deleting the harness files of archived sessions", () => {
@@ -290,7 +250,6 @@ describe("deleting the harness files of archived sessions", () => {
 
   const WARNING = "Claude Code kept the files of 2 sessions: permission denied";
 
-  /** A delete function that records the sessions of each call and returns one warning. */
   const makeRecordingDelete = () => {
     const calls: Array<ReadonlyArray<ArchivedSession>> = [];
     const deleteArchivedSessionFiles: DeleteArchivedSessionFiles = (listed) =>
@@ -301,113 +260,118 @@ describe("deleting the harness files of archived sessions", () => {
     return { calls, deleteArchivedSessionFiles };
   };
 
-  it("deletes the archived sessions' files after the workspace, and reports the warnings it gets back", async () => {
-    const { calls, deleteArchivedSessionFiles } = makeRecordingDelete();
-    const { workspaces, workspaceId, root } = await provisionUsedWorkspace(
-      1,
-      deleteArchivedSessionFiles,
-    );
+  it("deletes archived session files only after removal, putting harness warnings before checkout warnings", async () => {
+    // 1. Failed removal does not delete session files.
+    {
+      const { calls, deleteArchivedSessionFiles } = makeRecordingDelete();
+      const { workspaces, workspaceId, root } = await provisionUsedWorkspace(
+        1,
+        deleteArchivedSessionFiles,
+      );
+      const report = await Effect.runPromise(
+        workspaces.dispose({ _tag: "workspaceDispose", workspaceId, archivedSessions: sessions }),
+      );
+      expect(report.status, "refused").toBe("failed");
+      expect(existsSync(root)).toBe(true);
+      expect(calls).toEqual([]);
+    }
 
-    const report = await Effect.runPromise(
-      workspaces.dispose({
+    // 2. Successful removal deletes session files and returns warnings.
+    {
+      const { calls, deleteArchivedSessionFiles } = makeRecordingDelete();
+      const { workspaces, workspaceId, root } = await provisionUsedWorkspace(
+        1,
+        deleteArchivedSessionFiles,
+      );
+      const report = await Effect.runPromise(
+        workspaces.dispose({
+          _tag: "workspaceDispose",
+          workspaceId,
+          discardChanges: true,
+          archivedSessions: sessions,
+        }),
+      );
+      expect(report.status, "deleted").toBe("deleted");
+      expect(existsSync(root)).toBe(false);
+      expect(calls).toEqual([sessions]);
+      expect(report.warnings).toEqual([WARNING]);
+    }
+
+    // 3. Harness warnings precede checkout warnings.
+    {
+      const { deleteArchivedSessionFiles } = makeRecordingDelete();
+      const { workspaces, workspaceId, caches } = await provisionUsedWorkspace(
+        1,
+        deleteArchivedSessionFiles,
+      );
+      caches.forEach((cache) => rmSync(cache, { recursive: true }));
+      const report = await Effect.runPromise(
+        workspaces.dispose({
+          _tag: "workspaceDispose",
+          workspaceId,
+          discardChanges: true,
+          archivedSessions: sessions,
+        }),
+      );
+      expect(report.status, "warning order").toBe("deleted");
+      expect(report.warnings).toHaveLength(2);
+      expect(report.warnings![0]).toBe(WARNING);
+    }
+  });
+
+  it("handles idempotent replays (with or without archivedSessions) and rejects conflicting discard choices", async () => {
+    // 1. Exact replay does not delete again.
+    {
+      const { calls, deleteArchivedSessionFiles } = makeRecordingDelete();
+      const { workspaces, workspaceId } = await provisionUsedWorkspace(
+        1,
+        deleteArchivedSessionFiles,
+      );
+      const frame = {
         _tag: "workspaceDispose",
         workspaceId,
+        requestId: createId(),
         discardChanges: true,
         archivedSessions: sessions,
-      }),
-    );
+      } as const;
+      const first = await Effect.runPromise(workspaces.dispose(frame));
+      const replay = await Effect.runPromise(workspaces.dispose(frame));
+      expect(replay).toEqual(first);
+      expect(replay.warnings).toHaveLength(1);
+      expect(calls).toHaveLength(1);
+    }
 
-    expect(report.status).toBe("deleted");
-    expect(existsSync(root)).toBe(false);
-    expect(calls).toEqual([sessions]);
-    expect(report.warnings).toEqual([WARNING]);
-  });
-
-  it("lists the harness warnings before the checkout warnings", async () => {
-    const { deleteArchivedSessionFiles } = makeRecordingDelete();
-    const { workspaces, workspaceId, caches } = await provisionUsedWorkspace(
-      1,
-      deleteArchivedSessionFiles,
-    );
-    caches.forEach((cache) => rmSync(cache, { recursive: true }));
-
-    const report = await Effect.runPromise(
-      workspaces.dispose({
+    // 2. Replay adding archivedSessions after legacy frame returns same report without deleting.
+    {
+      const { calls, deleteArchivedSessionFiles } = makeRecordingDelete();
+      const { workspaces, workspaceId } = await provisionUsedWorkspace(
+        1,
+        deleteArchivedSessionFiles,
+      );
+      const frame = {
         _tag: "workspaceDispose",
         workspaceId,
+        requestId: createId(),
         discardChanges: true,
-        archivedSessions: sessions,
-      }),
-    );
+      } as const;
+      const first = await Effect.runPromise(workspaces.dispose(frame));
+      const resent = await Effect.runPromise(
+        workspaces.dispose({ ...frame, archivedSessions: sessions }),
+      );
+      expect(resent).toEqual(first);
+      expect(calls).toEqual([]);
+    }
 
-    expect(report.status).toBe("deleted");
-    expect(report.warnings).toHaveLength(2);
-    expect(report.warnings![0]).toBe(WARNING);
-  });
-
-  it("deletes no session files when the workspace is not removed", async () => {
-    const { calls, deleteArchivedSessionFiles } = makeRecordingDelete();
-    const { workspaces, workspaceId, root } = await provisionUsedWorkspace(
-      1,
-      deleteArchivedSessionFiles,
-    );
-
-    const report = await Effect.runPromise(
-      workspaces.dispose({ _tag: "workspaceDispose", workspaceId, archivedSessions: sessions }),
-    );
-
-    expect(report.status).toBe("failed");
-    expect(existsSync(root)).toBe(true);
-    expect(calls).toEqual([]);
-  });
-
-  it("replays the same report without deleting anything again", async () => {
-    const { calls, deleteArchivedSessionFiles } = makeRecordingDelete();
-    const { workspaces, workspaceId } = await provisionUsedWorkspace(1, deleteArchivedSessionFiles);
-    const frame = {
-      _tag: "workspaceDispose",
-      workspaceId,
-      requestId: createId(),
-      discardChanges: true,
-      archivedSessions: sessions,
-    } as const;
-    const first = await Effect.runPromise(workspaces.dispose(frame));
-
-    const replay = await Effect.runPromise(workspaces.dispose(frame));
-
-    expect(replay).toEqual(first);
-    expect(replay.warnings).toHaveLength(1);
-    expect(calls).toHaveLength(1);
-  });
-
-  it("treats a request id that comes back with the list as the same request", async () => {
-    const { calls, deleteArchivedSessionFiles } = makeRecordingDelete();
-    const { workspaces, workspaceId } = await provisionUsedWorkspace(1, deleteArchivedSessionFiles);
-    const frame = {
-      _tag: "workspaceDispose",
-      workspaceId,
-      requestId: createId(),
-      discardChanges: true,
-    } as const;
-    // An older runner removed the workspace from a frame that had no list.
-    const first = await Effect.runPromise(workspaces.dispose(frame));
-
-    const resent = await Effect.runPromise(
-      workspaces.dispose({ ...frame, archivedSessions: sessions }),
-    );
-
-    expect(resent).toEqual(first);
-    expect(calls).toEqual([]);
-  });
-
-  it("refuses a request id that comes back with another discard choice", async () => {
-    const { workspaces, workspaceId } = await provisionUsedWorkspace(1);
-    const frame = { _tag: "workspaceDispose", workspaceId, requestId: createId() } as const;
-    await Effect.runPromise(workspaces.dispose(frame));
-
-    const changed = await Effect.runPromise(workspaces.dispose({ ...frame, discardChanges: true }));
-
-    expect(changed.status).toBe("failed");
-    expect(changed.message).toMatch(/different removal instruction/);
+    // 3. Conflicting discardChanges for same requestId is refused.
+    {
+      const { workspaces, workspaceId } = await provisionUsedWorkspace(1);
+      const frame = { _tag: "workspaceDispose", workspaceId, requestId: createId() } as const;
+      await Effect.runPromise(workspaces.dispose(frame));
+      const changed = await Effect.runPromise(
+        workspaces.dispose({ ...frame, discardChanges: true }),
+      );
+      expect(changed.status).toBe("failed");
+      expect(changed.message).toMatch(/different removal instruction/);
+    }
   });
 });

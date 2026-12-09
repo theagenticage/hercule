@@ -88,57 +88,56 @@ const waitOn = (
 ): WaitingRequest => ({ ...waiting, requestId: openRequestIds.at(-1)!, openRequestIds, body });
 
 describe("WaitingNotifications", () => {
-  it("counts the first list after signing in on the badge, and shows no notification for it", async () => {
-    const seen = await runWithNotifications(false, (notifications) =>
+  it("badges silently on first list, notifies only while unfocused, and does not duplicate after reload", async () => {
+    const initial = await runWithNotifications(false, (notifications) =>
       Effect.all([notifications.setSignedIn(true), notifications.setWaitingRequests([LOGIN])]),
     );
-    expect(seen.badgeCounts).toEqual([1]);
-    expect(seen.notifications).toEqual([]);
-  });
+    expect(initial.badgeCounts).toEqual([1]);
+    expect(initial.notifications).toEqual([]);
 
-  it("counts a thread that starts waiting and shows its notification while the window is not focused", async () => {
-    const seen = await runWithNotifications(false, (notifications) =>
+    const focused = await runWithNotifications(true, (notifications) =>
       Effect.all([
         notifications.setSignedIn(true),
         notifications.setWaitingRequests([]),
         notifications.setWaitingRequests([LOGIN]),
       ]),
     );
-    expect(seen.badgeCounts).toEqual([0, 1]);
-    expect(describeNotifications(seen)).toEqual([
+    expect(focused.badgeCounts).toEqual([0, 1]);
+    expect(focused.notifications).toEqual([]);
+
+    const unfocused = await runWithNotifications(false, (notifications) =>
+      Effect.all([
+        notifications.setSignedIn(true),
+        notifications.setWaitingRequests([]),
+        notifications.setWaitingRequests([LOGIN]),
+        notifications.setSignedIn(true),
+        notifications.setWaitingRequests([LOGIN, CHECKOUT]),
+      ]),
+    );
+    expect(describeNotifications(unfocused)).toEqual([
       { title: "Fix the login bug", body: "Run the migration?", state: "shown" },
+      { title: "Speed up checkout", body: "Run pnpm test?", state: "shown" },
     ]);
   });
 
-  it("shows nothing while the window is focused", async () => {
-    const seen = await runWithNotifications(true, (notifications) =>
+  it("replaces a thread's notification on a new Request, closes it when resolved or focused", async () => {
+    const replaced = await runWithNotifications(false, (notifications) =>
       Effect.all([
         notifications.setSignedIn(true),
         notifications.setWaitingRequests([]),
-        notifications.setWaitingRequests([LOGIN]),
+        notifications.setWaitingRequests([LOGIN, CHECKOUT]),
+        notifications.setWaitingRequests([waitOn(LOGIN, ["request-3"], "Deploy it?"), CHECKOUT]),
+        notifications.setWaitingRequests([CHECKOUT]),
       ]),
     );
-    expect(seen.badgeCounts).toEqual([0, 1]);
-    expect(seen.notifications).toEqual([]);
-  });
-
-  it("replaces a thread's notification when the thread waits on a new Request", async () => {
-    const seen = await runWithNotifications(false, (notifications) =>
-      Effect.all([
-        notifications.setSignedIn(true),
-        notifications.setWaitingRequests([]),
-        notifications.setWaitingRequests([LOGIN]),
-        notifications.setWaitingRequests([waitOn(LOGIN, ["request-3"], "Deploy it?")]),
-      ]),
-    );
-    expect(describeNotifications(seen).map(({ body, state }) => [body, state])).toEqual([
+    expect(replaced.badgeCounts).toEqual([0, 2, 2, 1]);
+    expect(describeNotifications(replaced).map(({ body, state }) => [body, state])).toEqual([
       ["Run the migration?", "closed"],
-      ["Deploy it?", "shown"],
+      ["Run pnpm test?", "shown"],
+      ["Deploy it?", "closed"],
     ]);
-  });
 
-  it("removes a thread's old notification, and shows none, when its new Request comes while the window is focused", async () => {
-    const seen = await runWithNotifications(false, (notifications, seen) =>
+    const whileFocused = await runWithNotifications(false, (notifications, seen) =>
       Effect.all([
         notifications.setSignedIn(true),
         notifications.setWaitingRequests([]),
@@ -149,44 +148,11 @@ describe("WaitingNotifications", () => {
         notifications.setWaitingRequests([waitOn(LOGIN, ["request-3"], "Deploy it?")]),
       ]),
     );
-    expect(describeNotifications(seen).map(({ state }) => state)).toEqual(["closed"]);
+    expect(describeNotifications(whileFocused).map(({ state }) => state)).toEqual(["closed"]);
   });
 
-  it("removes only the notification of the thread that no longer waits", async () => {
-    const seen = await runWithNotifications(false, (notifications) =>
-      Effect.all([
-        notifications.setSignedIn(true),
-        notifications.setWaitingRequests([]),
-        notifications.setWaitingRequests([LOGIN, CHECKOUT]),
-        notifications.setWaitingRequests([CHECKOUT]),
-      ]),
-    );
-    expect(seen.badgeCounts).toEqual([0, 2, 1]);
-    expect(describeNotifications(seen).map(({ title, state }) => [title, state])).toEqual([
-      ["Fix the login bug", "closed"],
-      ["Speed up checkout", "shown"],
-    ]);
-  });
-
-  it("shows nothing twice for a list sent again, as after the page reloads", async () => {
-    const seen = await runWithNotifications(false, (notifications) =>
-      Effect.all([
-        notifications.setSignedIn(true),
-        notifications.setWaitingRequests([]),
-        notifications.setWaitingRequests([LOGIN]),
-        // The reloaded page reads the token again, then sends its first list.
-        notifications.setSignedIn(true),
-        notifications.setWaitingRequests([LOGIN, CHECKOUT]),
-      ]),
-    );
-    expect(describeNotifications(seen).map(({ title, state }) => [title, state])).toEqual([
-      ["Fix the login bug", "shown"],
-      ["Speed up checkout", "shown"],
-    ]);
-  });
-
-  it("shows the window and asks the page to open the thread when its notification is clicked", async () => {
-    const seen = await runWithNotifications(false, (notifications, seen) =>
+  it("opens destination on active notification click and ignores clicks on removed notifications", async () => {
+    const active = await runWithNotifications(false, (notifications, seen) =>
       Effect.all([
         notifications.setSignedIn(true),
         notifications.setWaitingRequests([]),
@@ -194,13 +160,11 @@ describe("WaitingNotifications", () => {
         Effect.sync(() => seen.notifications[0]?.click()),
       ]),
     );
-    expect(seen.window.calls).toEqual([
+    expect(active.window.calls).toEqual([
       'showAndSend destination.open {"kind":"thread","sessionId":"session-1"}',
     ]);
-  });
 
-  it("does nothing when a notification it removed is clicked", async () => {
-    const seen = await runWithNotifications(false, (notifications, seen) =>
+    const removed = await runWithNotifications(false, (notifications, seen) =>
       Effect.all([
         notifications.setSignedIn(true),
         notifications.setWaitingRequests([]),
@@ -209,32 +173,24 @@ describe("WaitingNotifications", () => {
         Effect.sync(() => seen.notifications[0]?.click()),
       ]),
     );
-    expect(seen.window.calls).toEqual([]);
+    expect(removed.window.calls).toEqual([]);
   });
 
-  it("asks to notify on signing in, and asks no more while the user stays signed in", async () => {
-    const seen = await runWithNotifications(false, (notifications) =>
-      Effect.all([notifications.setSignedIn(true), notifications.setSignedIn(true)]),
-    );
-    expect(seen.asks).toBe(1);
-  });
-
-  it("does not ask to notify, and ignores the lists it is sent, while signed out", async () => {
-    const seen = await runWithNotifications(false, (notifications) =>
+  it("asks to notify once per sign-in, ignores updates while signed out, and clears everything on sign-out", async () => {
+    const signedOut = await runWithNotifications(false, (notifications) =>
       Effect.all([
         notifications.setSignedIn(false),
         notifications.setWaitingRequests([]),
         notifications.setWaitingRequests([LOGIN]),
       ]),
     );
-    expect(seen.asks).toBe(0);
-    expect(seen.badgeCounts).toEqual([]);
-    expect(seen.notifications).toEqual([]);
-  });
+    expect(signedOut.asks).toBe(0);
+    expect(signedOut.badgeCounts).toEqual([]);
+    expect(signedOut.notifications).toEqual([]);
 
-  it("hides the badge and removes every notification when the user signs out, and shows none for the first list after signing in again", async () => {
-    const seen = await runWithNotifications(false, (notifications) =>
+    const cycle = await runWithNotifications(false, (notifications) =>
       Effect.all([
+        notifications.setSignedIn(true),
         notifications.setSignedIn(true),
         notifications.setWaitingRequests([]),
         notifications.setWaitingRequests([LOGIN, CHECKOUT]),
@@ -244,42 +200,29 @@ describe("WaitingNotifications", () => {
         notifications.setWaitingRequests([LOGIN, CHECKOUT]),
       ]),
     );
-    expect(seen.badgeCounts).toEqual([0, 2, 0, 2]);
-    expect(describeNotifications(seen).map(({ state }) => state)).toEqual(["closed", "closed"]);
+    expect(cycle.asks).toBe(2);
+    expect(cycle.badgeCounts).toEqual([0, 2, 0, 2]);
+    expect(describeNotifications(cycle).map(({ state }) => state)).toEqual(["closed", "closed"]);
   });
 
-  it("shows an assistant's notification with the title it is sent, and asks the page to open the assistant when it is clicked", async () => {
-    const seen = await runWithNotifications(false, (notifications, seen) =>
+  it("handles assistant notifications: shows, replaces on new Request, and opens assistant on click", async () => {
+    const seen = await runWithNotifications(false, (notifications, s) =>
       Effect.all([
         notifications.setSignedIn(true),
         notifications.setWaitingRequests([LOGIN]),
         notifications.setWaitingRequests([LOGIN, ADA]),
-        Effect.sync(() => seen.notifications[0]?.click()),
+        notifications.setWaitingRequests([LOGIN, ADA]),
+        notifications.setWaitingRequests([LOGIN, waitOn(ADA, ["request-6"], "Book a hotel?")]),
+        Effect.sync(() => s.notifications[1]?.click()),
       ]),
     );
-    expect(seen.badgeCounts).toEqual([1, 2]);
+    expect(seen.badgeCounts).toEqual([1, 2, 2, 2]);
     expect(describeNotifications(seen)).toEqual([
-      { title: "Ada", body: "Book the train to Utrecht?", state: "shown" },
+      { title: "Ada", body: "Book the train to Utrecht?", state: "closed" },
+      { title: "Ada", body: "Book a hotel?", state: "shown" },
     ]);
     expect(seen.window.calls).toEqual([
       'showAndSend destination.open {"kind":"assistant","assistantId":"assistant-1"}',
-    ]);
-  });
-
-  it("keeps an assistant's notification while it waits on the same Request, and replaces it for a new one", async () => {
-    const seen = await runWithNotifications(false, (notifications) =>
-      Effect.all([
-        notifications.setSignedIn(true),
-        notifications.setWaitingRequests([]),
-        notifications.setWaitingRequests([ADA]),
-        notifications.setWaitingRequests([ADA, LOGIN]),
-        notifications.setWaitingRequests([LOGIN, waitOn(ADA, ["request-6"], "Book a hotel?")]),
-      ]),
-    );
-    expect(describeNotifications(seen).map(({ title, state }) => [title, state])).toEqual([
-      ["Ada", "closed"],
-      ["Fix the login bug", "shown"],
-      ["Ada", "shown"],
     ]);
   });
 
@@ -288,24 +231,8 @@ describe("WaitingNotifications", () => {
     const LOGIN_THREE = waitOn(LOGIN, ["request-3"], "Deploy it?");
     const LOGIN_ONE = waitOn(LOGIN, ["request-1"], "Run the migration?");
 
-    it("replaces the notification with the newest Request's when another opens", async () => {
-      const seen = await runWithNotifications(false, (notifications) =>
-        Effect.all([
-          notifications.setSignedIn(true),
-          notifications.setWaitingRequests([]),
-          notifications.setWaitingRequests([LOGIN]),
-          notifications.setWaitingRequests([LOGIN_TWO]),
-        ]),
-      );
-      expect(seen.badgeCounts).toEqual([0, 1, 1]);
-      expect(describeNotifications(seen).map(({ body, state }) => [body, state])).toEqual([
-        ["Run the migration?", "closed"],
-        ["Deploy it?\n+1 more waiting", "shown"],
-      ]);
-    });
-
-    it("keeps the newest Request's notification, and shows none again, when an older one is answered", async () => {
-      const seen = await runWithNotifications(false, (notifications) =>
+    it("replaces on a newer Request, keeps it when an older one closes, and closes without re-notifying when the newest closes", async () => {
+      const olderClosed = await runWithNotifications(false, (notifications) =>
         Effect.all([
           notifications.setSignedIn(true),
           notifications.setWaitingRequests([]),
@@ -314,14 +241,13 @@ describe("WaitingNotifications", () => {
           notifications.setWaitingRequests([LOGIN_THREE]),
         ]),
       );
-      expect(describeNotifications(seen).map(({ body, state }) => [body, state])).toEqual([
+      expect(olderClosed.badgeCounts).toEqual([0, 1, 1, 1]);
+      expect(describeNotifications(olderClosed).map(({ body, state }) => [body, state])).toEqual([
         ["Run the migration?", "closed"],
         ["Deploy it?\n+1 more waiting", "shown"],
       ]);
-    });
 
-    it("removes the notification, and shows none in its place, when its Request is answered and an older one stays open", async () => {
-      const seen = await runWithNotifications(false, (notifications) =>
+      const newestClosed = await runWithNotifications(false, (notifications) =>
         Effect.all([
           notifications.setSignedIn(true),
           notifications.setWaitingRequests([]),
@@ -330,15 +256,14 @@ describe("WaitingNotifications", () => {
           notifications.setWaitingRequests([LOGIN_ONE]),
         ]),
       );
-      expect(seen.badgeCounts).toEqual([0, 1, 1, 1]);
-      expect(describeNotifications(seen).map(({ body, state }) => [body, state])).toEqual([
+      expect(describeNotifications(newestClosed).map(({ body, state }) => [body, state])).toEqual([
         ["Run the migration?", "closed"],
         ["Deploy it?\n+1 more waiting", "closed"],
       ]);
     });
 
-    it("removes the notification, and shows none, when another Request opens while the window is focused", async () => {
-      const seen = await runWithNotifications(false, (notifications, seen) =>
+    it("closes without re-notifying when another Request opens while focused, and follows the same rules for assistants", async () => {
+      const focused = await runWithNotifications(false, (notifications, seen) =>
         Effect.all([
           notifications.setSignedIn(true),
           notifications.setWaitingRequests([]),
@@ -349,13 +274,11 @@ describe("WaitingNotifications", () => {
           notifications.setWaitingRequests([LOGIN_TWO]),
         ]),
       );
-      expect(describeNotifications(seen).map(({ body, state }) => [body, state])).toEqual([
+      expect(describeNotifications(focused).map(({ body, state }) => [body, state])).toEqual([
         ["Run the migration?", "closed"],
       ]);
-    });
 
-    it("follows the same rules for an assistant", async () => {
-      const seen = await runWithNotifications(false, (notifications) =>
+      const assistant = await runWithNotifications(false, (notifications) =>
         Effect.all([
           notifications.setSignedIn(true),
           notifications.setWaitingRequests([]),
@@ -370,7 +293,7 @@ describe("WaitingNotifications", () => {
           notifications.setWaitingRequests([waitOn(ADA, ["request-6"], "Book a hotel?")]),
         ]),
       );
-      expect(describeNotifications(seen).map(({ body, state }) => [body, state])).toEqual([
+      expect(describeNotifications(assistant).map(({ body, state }) => [body, state])).toEqual([
         ["Book the train to Utrecht?", "closed"],
         ["Book a hotel?\n+1 more waiting", "closed"],
         ["Pay the bill?\n+1 more waiting", "closed"],

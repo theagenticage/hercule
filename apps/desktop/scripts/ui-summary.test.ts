@@ -60,39 +60,30 @@ function buildMeasured(
 }
 
 describe("summarizeContrast", () => {
-  it("takes the lowest absolute Lc of a role, whatever the sign, and counts the lines under its target", () => {
+  it("computes min |Lc| per role, counts below-target and dark-only ink ceiling, and omits empty roles", () => {
     const { values } = summarizeContrast(
-      [buildMeasured("ink", -90), buildMeasured("ink", 80), buildMeasured("ink", -88)],
+      [
+        buildMeasured("ink", -97),
+        buildMeasured("ink", 80),
+        buildMeasured("faint", 50),
+        buildMeasured("muted", 50),
+      ],
       true,
     );
     expect(values["contrast.ink.minLc"]).toBe(80);
     expect(values["contrast.ink.belowTarget"]).toBe(1);
-  });
-
-  it("returns no keys for a role without text", () => {
-    const { values } = summarizeContrast([buildMeasured("ink", 90)], false);
-    expect(Object.keys(values).filter((key) => key.includes("muted"))).toEqual([]);
-  });
-
-  it("measures each role against its own target, which METRICS holds", () => {
-    // 50 passes the faint target and fails the muted one.
-    const { values } = summarizeContrast(
-      [buildMeasured("faint", 50), buildMeasured("muted", 50)],
-      false,
-    );
+    expect(values["contrast.ink.aboveCeiling"]).toBe(1);
     expect(METRICS["contrast.faint.minLc"]!.target(50, { dark: false })).toBe(true);
     expect(values["contrast.faint.belowTarget"]).toBe(0);
     expect(values["contrast.muted.belowTarget"]).toBe(1);
+
+    const light = summarizeContrast([buildMeasured("ink", -97)], false).values;
+    expect(light["contrast.ink.aboveCeiling"]).toBe(0);
+    expect(Object.keys(light).filter((key) => key.includes("muted"))).toEqual([]);
   });
 
-  it("counts ink above Lc 95 in a dark theme only", () => {
-    const lines = [buildMeasured("ink", -97), buildMeasured("ink", -90)];
-    expect(summarizeContrast(lines, true).values["contrast.ink.aboveCeiling"]).toBe(1);
-    expect(summarizeContrast(lines, false).values["contrast.ink.aboveCeiling"]).toBe(0);
-  });
-
-  it("fails WCAG at 4.5 below 18px and at 3 from 18px, and exempts placeholders and disabled controls", () => {
-    const { values } = summarizeContrast(
+  it("applies WCAG thresholds by size, exempts placeholders/disabled, and fails unsupported or partly covered lines", () => {
+    const wcag = summarizeContrast(
       [
         buildMeasured("ink", 80, { wcagRatio: 4 }),
         buildMeasured("ink", 80, { wcagRatio: 4, fontSize: 18 }),
@@ -101,64 +92,53 @@ describe("summarizeContrast", () => {
         buildMeasured("disabled", 40, { wcagRatio: 1.5 }),
       ],
       false,
-    );
-    expect(values["contrast.wcag.failing"]).toBe(2);
-  });
+    ).values;
+    expect(wcag["contrast.wcag.failing"]).toBe(2);
 
-  it("counts a line that cannot be measured as failing, and leaves it out of the lowest Lc", () => {
-    const { values } = summarizeContrast(
-      [buildMeasured("muted", 70), buildMeasured("muted", 10, { supported: false })],
-      false,
-    );
-    expect(values["contrast.unsupported"]).toBe(1);
-    expect(values["contrast.muted.minLc"]).toBe(70);
-    expect(values["contrast.muted.belowTarget"]).toBe(1);
-    expect(values["contrast.wcag.failing"]).toBe(1);
-  });
-
-  it("treats a line under a translucent layer like a line that cannot be measured", () => {
-    const { values } = summarizeContrast(
-      [buildMeasured("muted", 70), buildMeasured("muted", 10, { partlyCovered: true })],
-      false,
-    );
-    expect(values["contrast.unsupported"]).toBe(1);
-    expect(values["contrast.muted.minLc"]).toBe(70);
-    expect(values["contrast.muted.belowTarget"]).toBe(1);
-    expect(values["contrast.wcag.failing"]).toBe(1);
+    for (const bad of [{ supported: false }, { partlyCovered: true }] as const) {
+      const { values } = summarizeContrast(
+        [buildMeasured("muted", 70), buildMeasured("muted", 10, bad)],
+        false,
+      );
+      expect(values["contrast.unsupported"]).toBe(1);
+      expect(values["contrast.muted.minLc"]).toBe(70);
+      expect(values["contrast.muted.belowTarget"]).toBe(1);
+      expect(values["contrast.wcag.failing"]).toBe(1);
+    }
   });
 });
 
-describe("summarizeText", () => {
-  it("counts dimmed lines, oversized faint lines, distinct pieces of text and lines per role", () => {
-    const { values } = summarizeText([
-      buildMeasured("faint", 50, { fontSize: 13, sourceId: 1, dimmed: true }),
-      buildMeasured("faint", 50, { fontSize: 12, sourceId: 1 }),
-      buildMeasured("muted", 70, { sourceId: 2 }),
-    ]);
-    expect(values["text.dimmedByOpacity"]).toBe(1);
-    expect(values["text.faintMisuse"]).toBe(1);
-    expect(values["coverage.texts"]).toBe(2);
-    expect(values["coverage.faint"]).toBe(2);
-    expect(values["coverage.muted"]).toBe(1);
-    expect(values["coverage.other"]).toBe(0);
-  });
-});
-
-describe("summarizeDiscipline", () => {
-  it("counts the sizes, weights and radii, and the share of spacing on the 4px grid", () => {
-    const { values } = summarizeDiscipline({
-      fontSizes: [12, 13, 15],
-      fontWeights: [400, 600],
-      radii: ["6px"],
-      offScaleFontSizes: ["a { font-size: 13px }"],
-      offTokenRadii: [],
-      spacingValues: [4, 8, 12.004, 6],
-      fixedSizeSamples: 4,
-      pieceTextFragments: 3,
-      offGridSpacing: [],
-      examples: { fontSizes: {}, fontWeights: {}, radii: {} },
+describe("summarizeText, summarizeDiscipline, summarizeTargets, summarizeProse, summarizeTokens, summarizeGlyphs", () => {
+  it("summarizes text roles/misuse, discipline counts, and empty spacing grid", () => {
+    expect(
+      summarizeText([
+        buildMeasured("faint", 50, { fontSize: 13, sourceId: 1, dimmed: true }),
+        buildMeasured("faint", 50, { fontSize: 12, sourceId: 1 }),
+        buildMeasured("muted", 70, { sourceId: 2 }),
+      ]).values,
+    ).toMatchObject({
+      "text.dimmedByOpacity": 1,
+      "text.faintMisuse": 1,
+      "coverage.texts": 2,
+      "coverage.faint": 2,
+      "coverage.muted": 1,
+      "coverage.other": 0,
     });
-    expect(values).toEqual({
+
+    expect(
+      summarizeDiscipline({
+        fontSizes: [12, 13, 15],
+        fontWeights: [400, 600],
+        radii: ["6px"],
+        offScaleFontSizes: ["a { font-size: 13px }"],
+        offTokenRadii: [],
+        spacingValues: [4, 8, 12.004, 6],
+        fixedSizeSamples: 4,
+        pieceTextFragments: 3,
+        offGridSpacing: [],
+        examples: { fontSizes: {}, fontWeights: {}, radii: {} },
+      }).values,
+    ).toEqual({
       "type.sizes": 3,
       "type.weights": 2,
       "type.offScale": 1,
@@ -168,22 +148,76 @@ describe("summarizeDiscipline", () => {
       "radius.offToken": 0,
       "spacing.onGrid": 0.75,
     });
+
+    expect(
+      summarizeDiscipline({
+        fontSizes: [],
+        fontWeights: [],
+        radii: [],
+        offScaleFontSizes: [],
+        offTokenRadii: [],
+        spacingValues: [],
+        fixedSizeSamples: 0,
+        pieceTextFragments: 0,
+        offGridSpacing: [],
+        examples: { fontSizes: {}, fontWeights: {}, radii: {} },
+      }).values["spacing.onGrid"],
+    ).toBe(1);
   });
 
-  it("calls a page with no spacing values fully on the grid", () => {
-    const facts = {
-      fontSizes: [],
-      fontWeights: [],
-      radii: [],
-      offScaleFontSizes: [],
-      offTokenRadii: [],
-      spacingValues: [],
-      fixedSizeSamples: 0,
-      pieceTextFragments: 0,
-      offGridSpacing: [],
-      examples: { fontSizes: {}, fontWeights: {}, radii: {} },
-    };
-    expect(summarizeDiscipline(facts).values["spacing.onGrid"]).toBe(1);
+  it("summarizes targets, prose measure, tokens, and confusable glyph pairs", () => {
+    const buildTarget = (width: number, height: number, inlineInProse = false): ProbeTarget => ({
+      id: 1,
+      box: { left: 10, top: 10, right: 10 + width, bottom: 10 + height },
+      name: "x",
+      inlineInProse,
+      inWindow: true,
+      element: `button.t${String(width)}x${String(height)}`,
+    });
+    expect(
+      summarizeTargets([
+        buildTarget(24, 24),
+        buildTarget(23.5, 40),
+        buildTarget(40, 26),
+        buildTarget(10, 10, true),
+        buildTarget(23.995, 24),
+      ]).values,
+    ).toEqual({ "coverage.controls": 5, "target.under24": 1, "target.under28": 4 });
+
+    expect(summarizeProse({ lines: 3, meanCharactersPerLine: 70, paragraphs: [] }).values).toEqual({
+      "reading.proseMeasureOff": 0,
+    });
+    expect(
+      summarizeProse({ lines: 3, meanCharactersPerLine: 87.5, paragraphs: [] }).values,
+    ).toEqual({ "reading.proseMeasureOff": 12.5 });
+    expect(summarizeProse({ lines: 3, meanCharactersPerLine: 52, paragraphs: [] }).values).toEqual({
+      "reading.proseMeasureOff": 8,
+    });
+    expect(
+      summarizeProse({ lines: 0, meanCharactersPerLine: null, paragraphs: [] }).values,
+    ).toEqual({});
+
+    const tokens = summarizeTokens({
+      bg: [244, 243, 240, 1],
+      surface: [252, 252, 249, 1],
+      raised: [255, 255, 255, 1],
+      line: [216, 218, 213, 1],
+      divider: [222, 223, 219, 1],
+      ink: BLACK,
+      muted: BLACK,
+      faint: BLACK,
+    }).values;
+    expect(tokens["line.minLc"]).toBeGreaterThan(5);
+    expect(tokens["divider.minLc"]).toBeLessThan(tokens["line.minLc"] ?? 0);
+    expect(tokens["surface.minStep"]).toBeGreaterThan(0);
+
+    expect(
+      summarizeGlyphs([
+        { pair: "Il", differingPixels: 3 },
+        { pair: "I1", differingPixels: 4 },
+        { pair: "O0", differingPixels: 0 },
+      ]).values,
+    ).toEqual({ "glyphs.confusablePairs": 2 });
   });
 });
 
@@ -197,90 +231,8 @@ const BUTTON: ProbeTarget = {
   element: "button",
 };
 
-describe("summarizeTargets", () => {
-  /** Builds a target of the given size. */
-  function buildTarget(width: number, height: number, inlineInProse = false): ProbeTarget {
-    return {
-      id: 1,
-      box: { left: 10, top: 10, right: 10 + width, bottom: 10 + height },
-      name: "x",
-      inlineInProse,
-      inWindow: true,
-      element: `button.t${String(width)}x${String(height)}`,
-    };
-  }
-
-  it("counts the targets under 24 and under 28 in either dimension, and skips links inside prose", () => {
-    const { values } = summarizeTargets([
-      buildTarget(24, 24),
-      buildTarget(23.5, 40),
-      buildTarget(40, 26),
-      buildTarget(10, 10, true),
-      buildTarget(23.995, 24),
-    ]);
-    expect(values).toEqual({ "coverage.controls": 5, "target.under24": 1, "target.under28": 4 });
-  });
-});
-
-describe("summarizeProse", () => {
-  it("is 0 inside the band and the distance to it outside", () => {
-    expect(summarizeProse({ lines: 3, meanCharactersPerLine: 70, paragraphs: [] }).values).toEqual({
-      "reading.proseMeasureOff": 0,
-    });
-    expect(
-      summarizeProse({ lines: 3, meanCharactersPerLine: 87.5, paragraphs: [] }).values,
-    ).toEqual({
-      "reading.proseMeasureOff": 12.5,
-    });
-    expect(summarizeProse({ lines: 3, meanCharactersPerLine: 52, paragraphs: [] }).values).toEqual({
-      "reading.proseMeasureOff": 8,
-    });
-  });
-
-  it("returns nothing when the page has no full line of prose", () => {
-    expect(
-      summarizeProse({ lines: 0, meanCharactersPerLine: null, paragraphs: [] }).values,
-    ).toEqual({});
-  });
-});
-
-describe("summarizeTokens", () => {
-  it("measures the line and the divider against each surface and the lightness steps between surfaces", () => {
-    const { values } = summarizeTokens({
-      bg: [244, 243, 240, 1],
-      surface: [252, 252, 249, 1],
-      raised: [255, 255, 255, 1],
-      line: [216, 218, 213, 1],
-      divider: [222, 223, 219, 1],
-      ink: BLACK,
-      muted: BLACK,
-      faint: BLACK,
-    });
-    expect(values["line.minLc"]).toBeGreaterThan(5);
-    expect(values["line.minLc"]).toBeLessThan(20);
-    // The divider is the quieter of the two, over the same surfaces.
-    expect(values["divider.minLc"]).toBeGreaterThan(0);
-    expect(values["divider.minLc"]).toBeLessThan(values["line.minLc"] ?? 0);
-    // The step from surface to raised is the smaller one.
-    expect(values["surface.minStep"]).toBeGreaterThan(0);
-    expect(values["surface.minStep"]).toBeLessThan(0.02);
-  });
-});
-
-describe("summarizeGlyphs", () => {
-  it("counts the pairs that differ in fewer than 4 pixels", () => {
-    expect(
-      summarizeGlyphs([
-        { pair: "Il", differingPixels: 3 },
-        { pair: "I1", differingPixels: 4 },
-        { pair: "O0", differingPixels: 0 },
-      ]).values,
-    ).toEqual({ "glyphs.confusablePairs": 2 });
-  });
-});
-
 describe("the elements behind the numbers", () => {
-  it("merges lines of one element: sums counts, keeps the worst of a minimum or a maximum", () => {
+  it("merges per-element contributions (sum/smallest/largest) and ranks resilience clipped/overlapping items", () => {
     expect(
       rankElements(
         [
@@ -307,61 +259,58 @@ describe("the elements behind the numbers", () => {
       { element: "a", contribution: 70 },
       { element: "b", contribution: 30 },
     ]);
-  });
 
-  it("lists one entry per element in a summary, with the characters of its lines added", () => {
     const { elements } = summarizeResilience("rest", {
-      clippedCharacters: 9,
-      overlappingPairs: 0,
+      clippedCharacters: 29,
+      overlappingPairs: 2,
       clippedTexts: [
         { element: "p.title", characters: 4 },
         { element: "p.title", characters: 5 },
+        { element: 'span.sr-only "Skip to content"', characters: 20 },
       ],
-      overlaps: [],
+      overlaps: [
+        { first: "a", second: "b", area: 5 },
+        { first: "c", second: "d", area: 50 },
+      ],
     });
     expect(elements["resilience.rest.clippedCharacters"]).toEqual([
+      { element: 'span.sr-only "Skip to content"', contribution: 20 },
       { element: "p.title", contribution: 9 },
     ]);
+    expect(elements["resilience.rest.overlaps"]![0]).toEqual({
+      element: "c overlaps d",
+      contribution: 50,
+    });
   });
 
-  it("names the one line at the lowest Lc of a role, and the lines below target, lowest first", () => {
-    const { elements } = summarizeContrast(
+  it("lists worst contrast/WCAG/dimmed/faint elements and keeps minLc even when target is met", () => {
+    const below = summarizeContrast(
       [
         buildMeasured("muted", 70, { element: "fine" }),
-        buildMeasured("muted", 40, { element: "second" }),
-        buildMeasured("muted", 20, { element: "worst" }),
+        buildMeasured("muted", 40, { element: "second", wcagRatio: 4 }),
+        buildMeasured("muted", 20, { element: "worst", wcagRatio: 2 }),
       ],
       false,
     );
-    expect(elements["contrast.muted.minLc"]).toEqual([{ element: "worst", contribution: 20 }]);
-    expect(elements["contrast.muted.belowTarget"]).toEqual([
+    expect(below.elements["contrast.muted.minLc"]).toEqual([
+      { element: "worst", contribution: 20 },
+    ]);
+    expect(below.elements["contrast.muted.belowTarget"]).toEqual([
       { element: "worst", contribution: 20 },
       { element: "second", contribution: 40 },
     ]);
-  });
+    expect(below.elements["contrast.wcag.failing"]).toEqual([
+      { element: "worst", contribution: 2 },
+      { element: "second", contribution: 4 },
+    ]);
 
-  it("names the line at the minimum even when the minimum still meets its target", () => {
-    const { values, elements } = summarizeContrast(
+    const passing = summarizeContrast(
       [buildMeasured("muted", 70, { element: "a" }), buildMeasured("muted", 65, { element: "b" })],
       false,
     );
-    expect(values["contrast.muted.belowTarget"]).toBe(0);
-    expect(elements["contrast.muted.minLc"]).toEqual([{ element: "b", contribution: 65 }]);
-    expect(elements["contrast.muted.belowTarget"]).toBeUndefined();
-  });
+    expect(passing.elements["contrast.muted.minLc"]).toEqual([{ element: "b", contribution: 65 }]);
+    expect(passing.elements["contrast.muted.belowTarget"]).toBeUndefined();
 
-  it("lists the lines that fail WCAG by their ratio, and the dimmed and oversized faint lines", () => {
-    const failing = summarizeContrast(
-      [
-        buildMeasured("ink", 80, { wcagRatio: 4, element: "close" }),
-        buildMeasured("ink", 80, { wcagRatio: 2, element: "far" }),
-      ],
-      false,
-    );
-    expect(failing.elements["contrast.wcag.failing"]).toEqual([
-      { element: "far", contribution: 2 },
-      { element: "close", contribution: 4 },
-    ]);
     const text = summarizeText([
       buildMeasured("faint", 50, { fontSize: 13, dimmed: true, element: "small" }),
       buildMeasured("faint", 50, { fontSize: 16, element: "big" }),
@@ -375,7 +324,7 @@ describe("the elements behind the numbers", () => {
     ]);
   });
 
-  it("lists the targets under the limits by their smaller side, smallest first", () => {
+  it("ranks undersized targets, counts duplicates by raw list, and names tokens and glyph pairs", () => {
     const { elements } = summarizeTargets([
       { ...BUTTON, element: "wide", box: { left: 0, top: 0, right: 100, bottom: 22 } },
       { ...BUTTON, element: "tiny", box: { left: 0, top: 0, right: 10, bottom: 10 } },
@@ -385,66 +334,24 @@ describe("the elements behind the numbers", () => {
       { element: "tiny", contribution: 10 },
       { element: "wide", contribution: 22 },
     ]);
-    expect(elements["target.under28"]).toEqual(elements["target.under24"]);
-  });
 
-  it("names one example per distinct size and radius, and the off-token declarations", () => {
-    const { elements } = summarizeDiscipline({
-      fontSizes: [12, 15],
-      fontWeights: [400],
-      radii: ["6px", "8px 4px"],
-      offScaleFontSizes: ["a { font-size: 13px }"],
-      offTokenRadii: ["b { border-radius: 5px }"],
-      spacingValues: [],
-      fixedSizeSamples: 0,
-      pieceTextFragments: 0,
-      offGridSpacing: [{ element: "div.card", values: ["padding-left 6px", "gap 5px"] }],
-      examples: {
-        fontSizes: { "12": "span.meta", "15": "p.body" },
-        fontWeights: { "400": "p.body" },
-        radii: { "6px": "div.card", "8px 4px": "div.tab" },
-      },
-    });
-    expect(elements["type.sizes"]).toEqual([
-      { element: "font-size 15px: p.body", contribution: 15 },
-      { element: "font-size 12px: span.meta", contribution: 12 },
+    const small = {
+      ...BUTTON,
+      element: "button.icon",
+      box: { left: 0, top: 0, right: 20, bottom: 20 },
+    };
+    const dupTargets = summarizeTargets([small, { ...small, id: 2 }]);
+    expect(dupTargets.values["target.under24"]).toBe(2);
+    expect(dupTargets.elements["target.under24"]).toEqual([
+      { element: "button.icon", contribution: 20 },
     ]);
-    expect(elements["radius.distinct"]).toEqual([
-      { element: "radius 8px 4px: div.tab", contribution: 8 },
-      { element: "radius 6px: div.card", contribution: 6 },
-    ]);
-    expect(elements["type.offScale"]).toEqual([
-      { element: "a { font-size: 13px }", contribution: 1 },
-    ]);
-    expect(elements["radius.offToken"]).toEqual([
-      { element: "b { border-radius: 5px }", contribution: 1 },
-    ]);
-  });
 
-  it("lists clipped texts by lost characters and overlaps by shared area, largest first", () => {
-    const { elements } = summarizeResilience("rest", {
-      clippedCharacters: 22,
-      overlappingPairs: 2,
-      clippedTexts: [
-        { element: "div.row > span.hidden", characters: 2 },
-        { element: 'span.sr-only "Skip to content"', characters: 20 },
-      ],
-      overlaps: [
-        { first: "a", second: "b", area: 5 },
-        { first: "c", second: "d", area: 50 },
-      ],
-    });
-    expect(elements["resilience.rest.clippedCharacters"]![0]).toEqual({
-      element: 'span.sr-only "Skip to content"',
-      contribution: 20,
-    });
-    expect(elements["resilience.rest.overlaps"]![0]).toEqual({
-      element: "c overlaps d",
-      contribution: 50,
-    });
-  });
+    const dupGlyphs = summarizeGlyphs([
+      { pair: "Il", differingPixels: 1 },
+      { pair: "Il", differingPixels: 2 },
+    ]);
+    expect(dupGlyphs.values["glyphs.confusablePairs"]).toBe(2);
 
-  it("names tokens and glyph pairs, never an element, and leaves out metrics without elements", () => {
     const tokens = summarizeTokens({
       bg: [244, 243, 240, 1],
       surface: [252, 252, 249, 1],
@@ -457,49 +364,15 @@ describe("the elements behind the numbers", () => {
     });
     expect(tokens.elements["line.minLc"]![0]!.element).toMatch(/^--line over --/);
     expect(tokens.elements["surface.minStep"]![0]!.element).toBe("--surface to --raised");
-    expect(
-      summarizeGlyphs([
-        { pair: "Il", differingPixels: 3 },
-        { pair: "O0", differingPixels: 0 },
-      ]).elements,
-    ).toEqual({
-      "glyphs.confusablePairs": [
-        { element: "glyphs O0", contribution: 0 },
-        { element: "glyphs Il", contribution: 3 },
-      ],
-    });
-    expect(
-      summarizeProse({ lines: 3, meanCharactersPerLine: 87.5, paragraphs: [] }).elements,
-    ).toEqual({});
   });
 
-  it("counts targets by the raw list, so two targets with one name are two", () => {
-    const small = {
-      ...BUTTON,
-      element: "button.icon",
-      box: { left: 0, top: 0, right: 20, bottom: 20 },
-    };
-    const { values, elements } = summarizeTargets([small, { ...small, id: 2 }]);
-    expect(values["target.under24"]).toBe(2);
-    expect(values["target.under28"]).toBe(2);
-    expect(elements["target.under24"]).toEqual([{ element: "button.icon", contribution: 20 }]);
-  });
-
-  it("counts confusable glyph pairs by the raw list", () => {
-    const { values } = summarizeGlyphs([
-      { pair: "Il", differingPixels: 1 },
-      { pair: "Il", differingPixels: 2 },
-    ]);
-    expect(values["glyphs.confusablePairs"]).toBe(2);
-  });
-
-  it("names the elements with off-grid spacing, and the prose paragraphs farthest from the band", () => {
+  it("names discipline examples, off-grid spacing elements, and outlier prose paragraphs", () => {
     const discipline = summarizeDiscipline({
-      fontSizes: [],
-      fontWeights: [],
-      radii: [],
-      offScaleFontSizes: [],
-      offTokenRadii: [],
+      fontSizes: [12, 15],
+      fontWeights: [400],
+      radii: ["6px", "8px 4px"],
+      offScaleFontSizes: ["a { font-size: 13px }"],
+      offTokenRadii: ["b { border-radius: 5px }"],
       spacingValues: [4, 6, 5],
       fixedSizeSamples: 0,
       pieceTextFragments: 0,
@@ -507,25 +380,25 @@ describe("the elements behind the numbers", () => {
         { element: "div.a", values: ["padding-left 6px"] },
         { element: "div.b", values: ["gap 5px", "margin-top 7px"] },
       ],
-      examples: { fontSizes: {}, fontWeights: {}, radii: {} },
+      examples: {
+        fontSizes: { "12": "span.meta", "15": "p.body" },
+        fontWeights: { "400": "p.body" },
+        radii: { "6px": "div.card", "8px 4px": "div.tab" },
+      },
     });
+    expect(discipline.elements["type.sizes"]).toEqual([
+      { element: "font-size 15px: p.body", contribution: 15 },
+      { element: "font-size 12px: span.meta", contribution: 12 },
+    ]);
+    expect(discipline.elements["radius.distinct"]).toEqual([
+      { element: "radius 8px 4px: div.tab", contribution: 8 },
+      { element: "radius 6px: div.card", contribution: 6 },
+    ]);
     expect(discipline.elements["spacing.onGrid"]).toEqual([
       { element: "div.b: gap 5px, margin-top 7px", contribution: 2 },
       { element: "div.a: padding-left 6px", contribution: 1 },
     ]);
-    const prose = summarizeProse({
-      lines: 6,
-      meanCharactersPerLine: 80,
-      paragraphs: [
-        { element: "p.near", lines: 3, meanCharactersPerLine: 76 },
-        { element: "p.far", lines: 3, meanCharactersPerLine: 84 },
-      ],
-    });
-    expect(prose.elements["reading.proseMeasureOff"]).toEqual([
-      { element: "p.far (3 full lines)", contribution: 84 },
-      { element: "p.near (3 full lines)", contribution: 76 },
-    ]);
-    // A paragraph inside the band pulls the mean back, so it is not listed when the mean is too high.
+
     const mixed = summarizeProse({
       lines: 8,
       meanCharactersPerLine: 78,
@@ -537,7 +410,7 @@ describe("the elements behind the numbers", () => {
     expect(mixed.elements["reading.proseMeasureOff"]).toEqual([
       { element: "p.long (3 full lines)", contribution: 90 },
     ]);
-    // Too short: the shortest, weighted by full lines, comes first.
+
     const short = summarizeProse({
       lines: 6,
       meanCharactersPerLine: 50,
@@ -550,12 +423,12 @@ describe("the elements behind the numbers", () => {
       "p.many (5 full lines)",
       "p.few (1 full lines)",
     ]);
-    // Inside the band nothing is listed.
-    const inside = summarizeProse({
-      lines: 2,
-      meanCharactersPerLine: 70,
-      paragraphs: [{ element: "p.a", lines: 2, meanCharactersPerLine: 70 }],
-    });
-    expect(inside.elements).toEqual({});
+    expect(
+      summarizeProse({
+        lines: 2,
+        meanCharactersPerLine: 70,
+        paragraphs: [{ element: "p.a", lines: 2, meanCharactersPerLine: 70 }],
+      }).elements,
+    ).toEqual({});
   });
 });

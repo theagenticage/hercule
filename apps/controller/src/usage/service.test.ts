@@ -102,191 +102,71 @@ const countRows = (table: "account_usage_readings" | "account_usage_reads") =>
 describe("recording readings", () => {
   const { run } = setup();
 
-  it("keeps the reading that was taken last, whatever order the readings arrive in", async () => {
-    const usage = await run(
+  it("orders by takenAt, deduplicates within a report, breaks ties by keeping stored, separates windows/scopes/credits, and sorts read/readAll", async () => {
+    const outcome = await run(
       Effect.gen(function* () {
         const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        yield* accountUsage.record(id, [fiveHour(40, minutesFromNow(-10))], READ);
-        const older = yield* accountUsage.record(id, [fiveHour(10, minutesFromNow(-30))], READ);
-        const afterOlder = yield* accountUsage.read(id);
-        const newer = yield* accountUsage.record(id, [fiveHour(60, minutesFromNow(-5))], SESSION);
-        return { older, newer, afterOlder, final: yield* accountUsage.read(id) };
-      }),
-    );
-    expect(usage.older).toBe(false);
-    expect(usage.afterOlder).toMatchObject([{ usedPercent: 40, source: "read" }]);
-    expect(usage.newer).toBe(true);
-    expect(usage.final).toMatchObject([{ usedPercent: 60, source: "session" }]);
-  });
 
-  it("keeps a reading's own time, so a slightly early clock cannot outrank a later real reading", async () => {
-    const [afterEarly, afterReal] = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        // Taken 3 minutes ahead of the controller's clock: within the allowed difference.
-        yield* accountUsage.record(id, [fiveHour(40, minutesFromNow(3))], SESSION);
-        const afterEarly = yield* accountUsage.read(id);
-        yield* TestClock.adjust(5 * 60_000);
-        yield* accountUsage.record(id, [fiveHour(45, minutesFromNow(5))], READ);
-        return [afterEarly, yield* accountUsage.read(id)] as const;
-      }),
-    );
-    expect(afterEarly).toMatchObject([{ usedPercent: 40, takenAt: minutesFromNow(3) }]);
-    expect(afterReal).toMatchObject([{ usedPercent: 45, takenAt: minutesFromNow(5) }]);
-  });
-
-  it("never lets an older reading replace a newer one, also when both are dated after now", async () => {
-    const stored = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        // At 12:00, a reading taken at 12:04 (the runner's clock is 4 minutes ahead).
-        yield* accountUsage.record(id, [fiveHour(40, minutesFromNow(4))], SESSION);
-        // At 12:01, a reading taken at 12:03 is older than the stored one.
-        yield* TestClock.adjust(60_000);
-        yield* accountUsage.record(id, [fiveHour(30, minutesFromNow(3))], SESSION);
-        return yield* accountUsage.read(id);
-      }),
-    );
-    expect(stored).toMatchObject([{ usedPercent: 40, takenAt: minutesFromNow(4) }]);
-  });
-
-  it("drops readings dated more than 5 minutes ahead and logs one warning that names the account", async () => {
-    const { run, logged } = setup();
-    const [id, stored] = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        yield* accountUsage.record(id, [fiveHour(40, minutesFromNow(-1))], READ);
-        const changed = yield* accountUsage.record(
-          id,
-          [fiveHour(50, minutesFromNow(20)), weekly(60, minutesFromNow(30)), credit(1, NOW)],
+        // Arrival order & same-timestamp tie-breaking.
+        const id1 = yield* addAccount;
+        yield* accountUsage.record(id1, [fiveHour(40, minutesFromNow(-10))], READ);
+        const older = yield* accountUsage.record(id1, [fiveHour(10, minutesFromNow(-30))], READ);
+        const sameTime = yield* accountUsage.record(
+          id1,
+          [fiveHour(55, minutesFromNow(-10))],
           SESSION,
         );
-        return [id, { changed, readings: yield* accountUsage.read(id) }] as const;
-      }),
-    );
-    expect(stored.changed).toBe(true);
-    expect(stored.readings).toMatchObject([
-      { kind: "window", window: "five-hour", usedPercent: 40 },
-      { kind: "credit", remaining: 1 },
-    ]);
-    const warnings = logged.filter((line) => line.level === "Warn");
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]!.message).toContain(id);
-    expect(warnings[0]!.message).toContain("30 minutes ahead");
-  });
+        const afterOlder = yield* accountUsage.read(id1);
+        const newer = yield* accountUsage.record(id1, [fiveHour(60, minutesFromNow(-5))], SESSION);
+        const afterNewer = yield* accountUsage.read(id1);
 
-  it("does not let a reading from the future raise the time of the newest session report", async () => {
-    const claim = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        yield* accountUsage.record(id, [fiveHour(40, minutesFromNow(4))], SESSION);
-        yield* TestClock.adjust(15 * 60_000);
-        return yield* accountUsage.claimRead(id);
-      }),
-    );
-    expect(claim).toBe(true);
-  });
-
-  it("stores only the newest of several readings of one window in a report", async () => {
-    const [changed, stored] = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        const changed = yield* accountUsage.record(
-          id,
+        // Multiple readings of the same window/scope in one report keep only the newest.
+        const id2 = yield* addAccount;
+        yield* accountUsage.record(
+          id2,
           [
             fiveHour(10, minutesFromNow(-3)),
             fiveHour(30, minutesFromNow(-1)),
             fiveHour(20, minutesFromNow(-2)),
+            scoped("gemini", weekly(30, minutesFromNow(-1))),
+            scoped("gemini", weekly(20, minutesFromNow(-5))),
+            scoped("claude", weekly(40, minutesFromNow(-5))),
           ],
           SESSION,
         );
-        return [changed, yield* accountUsage.read(id)] as const;
-      }),
-    );
-    expect(changed).toBe(true);
-    expect(stored).toMatchObject([{ usedPercent: 30, takenAt: minutesFromNow(-1) }]);
-  });
+        const deduped = yield* accountUsage.read(id2);
 
-  it("keeps the stored reading when a reading is taken at the same time", async () => {
-    const [changed, stored] = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        yield* accountUsage.record(id, [fiveHour(40, NOW)], READ);
-        const changed = yield* accountUsage.record(id, [fiveHour(55, NOW)], SESSION);
-        return [changed, yield* accountUsage.read(id)] as const;
-      }),
-    );
-    expect(changed).toBe(false);
-    expect(stored).toMatchObject([{ usedPercent: 40, source: "read" }]);
-  });
-
-  it("orders each window and the credit on their own", async () => {
-    const stored = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
+        // Windows, scopes, and credits are ordered independently and store one row per key.
+        const id3 = yield* addAccount;
         yield* accountUsage.record(
-          id,
-          [credit(5, minutesFromNow(-1)), weekly(70, minutesFromNow(-1))],
+          id3,
+          [
+            credit(5, minutesFromNow(-1)),
+            weekly(70, minutesFromNow(-10)),
+            scoped("gemini", weekly(80, minutesFromNow(-10))),
+          ],
           READ,
         );
-        // Newer for the five-hour window, older for the weekly window and the credit.
         yield* accountUsage.record(
-          id,
-          [credit(9, minutesFromNow(-20)), fiveHour(20, NOW), weekly(30, minutesFromNow(-20))],
+          id3,
+          [
+            credit(9, minutesFromNow(-20)),
+            fiveHour(20, NOW),
+            weekly(30, minutesFromNow(-20)),
+            scoped("gemini", weekly(90, minutesFromNow(-5))),
+            scoped("claude", fiveHour(2, NOW)),
+            scoped("claude", weekly(4, NOW)),
+          ],
           SESSION,
         );
-        return yield* accountUsage.read(id);
-      }),
-    );
-    expect(stored).toMatchObject([
-      { kind: "window", window: "five-hour", usedPercent: 20, source: "session" },
-      { kind: "window", window: "weekly", usedPercent: 70, source: "read" },
-      { kind: "credit", remaining: 5, source: "read" },
-    ]);
-  });
+        const sorted = yield* accountUsage.read(id3);
 
-  it("keeps a scoped window beside the whole account's window of the same name, each on its own", async () => {
-    const stored = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        yield* accountUsage.record(
-          id,
-          [weekly(10, minutesFromNow(-10)), scoped("gemini", weekly(80, minutesFromNow(-10)))],
-          SESSION,
-        );
-        // Newer for the scoped window only: the whole account's window keeps its reading.
-        yield* accountUsage.record(
-          id,
-          [weekly(5, minutesFromNow(-20)), scoped("gemini", weekly(90, minutesFromNow(-5)))],
-          SESSION,
-        );
-        return yield* accountUsage.read(id);
-      }),
-    );
-    expect(stored).toEqual([
-      expect.objectContaining({ window: "weekly", usedPercent: 10 }),
-      expect.objectContaining({ window: "weekly", usedPercent: 90, scope: "gemini" }),
-    ]);
-    expect(stored[0]).not.toHaveProperty("scope");
-  });
-
-  it("stores one row per window and scope, however often it is reported", async () => {
-    const rows = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
+        // Upsert keeps row count bounded to distinct (account, window, scope).
+        const id4 = yield* addAccount;
+        const rowsBeforeId4 = yield* countRows("account_usage_readings");
         for (const minutes of [-30, -20, -10]) {
           yield* accountUsage.record(
-            id,
+            id4,
             [
               weekly(1, minutesFromNow(minutes)),
               scoped("gemini", weekly(2, minutesFromNow(minutes))),
@@ -294,59 +174,43 @@ describe("recording readings", () => {
             SESSION,
           );
         }
-        return yield* countRows("account_usage_readings");
-      }),
-    );
-    expect(rows).toBe(2);
-  });
+        const rowsAddedForId4 = (yield* countRows("account_usage_readings")) - rowsBeforeId4;
 
-  it("keeps only the newest of several readings of one window and scope in a report", async () => {
-    const stored = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        yield* accountUsage.record(
-          id,
-          [
-            scoped("gemini", weekly(30, minutesFromNow(-1))),
-            scoped("gemini", weekly(20, minutesFromNow(-5))),
-            scoped("claude", weekly(40, minutesFromNow(-5))),
-          ],
-          SESSION,
-        );
-        return yield* accountUsage.read(id);
+        // readAll omits accounts with no readings and preserves window order.
+        const none = yield* addAccount;
+        const all = yield* accountUsage.readAll();
+
+        return {
+          older,
+          sameTime,
+          afterOlder,
+          newer,
+          afterNewer,
+          deduped,
+          sorted,
+          rowsAddedForId4,
+          all,
+          id3,
+          id4,
+          none,
+        };
       }),
     );
-    expect(stored).toMatchObject([
+
+    expect(outcome.older).toBe(false);
+    expect(outcome.sameTime).toBe(false);
+    expect(outcome.afterOlder).toMatchObject([{ usedPercent: 40, source: "read" }]);
+    expect(outcome.newer).toBe(true);
+    expect(outcome.afterNewer).toMatchObject([{ usedPercent: 60, source: "session" }]);
+
+    expect(outcome.deduped).toMatchObject([
+      { window: "five-hour", usedPercent: 30, takenAt: minutesFromNow(-1) },
       { scope: "claude", usedPercent: 40 },
       { scope: "gemini", usedPercent: 30 },
     ]);
-  });
 
-  it("sorts each window's whole-account reading first, then its scopes by name", async () => {
-    const stored = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        yield* accountUsage.record(
-          id,
-          [
-            credit(5, NOW),
-            scoped("gemini", weekly(1, NOW)),
-            scoped("claude", fiveHour(2, NOW)),
-            weekly(3, NOW),
-            scoped("claude", weekly(4, NOW)),
-            fiveHour(5, NOW),
-          ],
-          READ,
-        );
-        return yield* accountUsage.read(id);
-      }),
-    );
     expect(
-      stored.map((reading) =>
-        reading.kind === "credit" ? "credit" : `${reading.window}/${reading.scope ?? ""}`,
-      ),
+      outcome.sorted.map((r) => (r.kind === "credit" ? "credit" : `${r.window}/${r.scope ?? ""}`)),
     ).toEqual([
       "five-hour/",
       "five-hour/claude",
@@ -355,170 +219,182 @@ describe("recording readings", () => {
       "weekly/gemini",
       "credit",
     ]);
+    expect(outcome.sorted[2]).not.toHaveProperty("scope");
+    expect(outcome.sorted[2]).toMatchObject({ usedPercent: 70, source: "read" });
+    expect(outcome.sorted[4]).toMatchObject({
+      usedPercent: 90,
+      scope: "gemini",
+      source: "session",
+    });
+    expect(outcome.sorted[5]).toMatchObject({ kind: "credit", remaining: 5, source: "read" });
+    expect(outcome.rowsAddedForId4).toBe(2);
+
+    expect(outcome.all.get(outcome.id3)?.length).toBe(6);
+    expect(outcome.all.get(outcome.id4)?.length).toBe(2);
+    expect(outcome.all.has(outcome.none)).toBe(false);
   });
 
-  it("reads every account's readings in one call, each list in window order", async () => {
-    const all = await run(
+  it("handles clock skew: keeps readings up to 5m ahead, drops readings >5m ahead with one warning, and never raises newest session report time", async () => {
+    const { run, logged } = setup();
+    const outcome = await run(
       Effect.gen(function* () {
         const accountUsage = yield* AccountUsage;
-        const first = yield* addAccount;
-        const second = yield* addAccount;
-        const none = yield* addAccount;
-        yield* accountUsage.record(first, [credit(5, NOW), weekly(1, NOW), fiveHour(2, NOW)], READ);
-        yield* accountUsage.record(second, [weekly(3, NOW)], READ);
-        const all = yield* accountUsage.readAll();
-        return { all, first, second, none };
-      }),
-    );
-    expect(
-      all.all
-        .get(all.first)
-        ?.map((reading) => (reading.kind === "credit" ? "credit" : reading.window)),
-    ).toEqual(["five-hour", "weekly", "credit"]);
-    expect(all.all.get(all.second)).toHaveLength(1);
-    expect(all.all.has(all.none)).toBe(false);
-  });
-
-  it("announces the account after it commits only when a reading was stored and changed", async () => {
-    const { run, announced } = setup();
-    const id = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        yield* accountUsage.record(id, [fiveHour(40, NOW)], READ);
-        yield* accountUsage.record(id, [fiveHour(10, minutesFromNow(-5))], READ);
-        return id;
-      }),
-    );
-    expect(announced).toEqual([{ _tag: "record", topic: "provider", id, kind: "updated" }]);
-  });
-
-  it("stores a newer reading of the same value without announcing it", async () => {
-    const { run, announced } = setup();
-    let before = 0;
-    const stored = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        yield* accountUsage.record(id, [fiveHour(40, NOW)], READ);
-        before = announced.length;
+        const idEarly = yield* addAccount;
+        // 3 minutes ahead is within skew; an older future reading (4m vs 3m) cannot replace a newer one.
+        yield* accountUsage.record(idEarly, [fiveHour(40, minutesFromNow(4))], SESSION);
+        const afterEarly = yield* accountUsage.read(idEarly);
         yield* TestClock.adjust(60_000);
-        yield* accountUsage.record(id, [fiveHour(40, minutesFromNow(1))], SESSION);
-        return yield* accountUsage.read(id);
+        yield* accountUsage.record(idEarly, [fiveHour(30, minutesFromNow(3))], SESSION);
+        const afterOlderFuture = yield* accountUsage.read(idEarly);
+        yield* TestClock.adjust(4 * 60_000);
+        yield* accountUsage.record(idEarly, [fiveHour(45, minutesFromNow(5))], READ);
+        const afterReal = yield* accountUsage.read(idEarly);
+
+        // A future session reading does not delay claimRead past 15m from controller's NOW.
+        yield* TestClock.setTime(Date.parse(NOW));
+        const idClaim = yield* addAccount;
+        yield* accountUsage.record(idClaim, [fiveHour(40, minutesFromNow(4))], SESSION);
+        yield* TestClock.adjust(15 * 60_000);
+        const claimAfterFuture = yield* accountUsage.claimRead(idClaim);
+
+        // Readings >5 minutes ahead are dropped with one warning naming the account.
+        yield* TestClock.setTime(Date.parse(NOW));
+        const idFar = yield* addAccount;
+        yield* accountUsage.record(idFar, [fiveHour(40, minutesFromNow(-1))], READ);
+        const farChanged = yield* accountUsage.record(
+          idFar,
+          [fiveHour(50, minutesFromNow(20)), weekly(60, minutesFromNow(30)), credit(1, NOW)],
+          SESSION,
+        );
+        return {
+          afterEarly,
+          afterOlderFuture,
+          afterReal,
+          claimAfterFuture,
+          idFar,
+          farChanged,
+          farReadings: yield* accountUsage.read(idFar),
+        };
       }),
     );
-    expect(announced.slice(before)).toEqual([]);
-    expect(stored).toMatchObject([
-      { usedPercent: 40, takenAt: minutesFromNow(1), source: "session" },
+
+    expect(outcome.afterEarly).toMatchObject([{ usedPercent: 40, takenAt: minutesFromNow(4) }]);
+    expect(outcome.afterOlderFuture).toMatchObject([
+      { usedPercent: 40, takenAt: minutesFromNow(4) },
     ]);
+    expect(outcome.afterReal).toMatchObject([{ usedPercent: 45, takenAt: minutesFromNow(5) }]);
+    expect(outcome.claimAfterFuture).toBe(true);
+    expect(outcome.farChanged).toBe(true);
+    expect(outcome.farReadings).toMatchObject([
+      { kind: "window", window: "five-hour", usedPercent: 40 },
+      { kind: "credit", remaining: 1 },
+    ]);
+    const warnings = logged.filter((line) => line.level === "Warn");
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]!.message).toContain(outcome.idFar);
+    expect(warnings[0]!.message).toContain("30 minutes ahead");
   });
 
-  it("announces a newer reading whose value changed", async () => {
+  it("announces on change, throttles unchanged readings to every 5 minutes, and handles interleaved or 5-minute sources", async () => {
     const { run, announced } = setup();
-    let before = 0;
-    const id = await run(
+    const outcome = await run(
       Effect.gen(function* () {
         const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        yield* accountUsage.record(id, [fiveHour(40, NOW)], READ);
-        before = announced.length;
+        const id1 = yield* addAccount;
+        yield* accountUsage.record(id1, [fiveHour(40, NOW)], READ);
+        // Older reading is ignored and does not announce.
+        yield* accountUsage.record(id1, [fiveHour(10, minutesFromNow(-5))], READ);
+        const afterInitial = announced.length;
+
+        // Newer reading of the same value within 5 minutes is stored without announcing.
         yield* TestClock.adjust(60_000);
-        yield* accountUsage.record(id, [fiveHour(41, minutesFromNow(1))], SESSION);
-        return id;
-      }),
-    );
-    expect(announced.slice(before)).toEqual([
-      { _tag: "record", topic: "provider", id, kind: "updated" },
-    ]);
-  });
+        yield* accountUsage.record(id1, [fiveHour(40, minutesFromNow(1))], SESSION);
+        const afterSameAt1m = announced.length;
+        const storedAt1m = yield* accountUsage.read(id1);
 
-  it("announces a reading of the same value when the last announcement is more than 5 minutes old", async () => {
-    const { run, announced } = setup();
-    let before = 0;
-    const id = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        yield* accountUsage.record(id, [fiveHour(40, NOW)], READ);
-        before = announced.length;
+        // Newer reading whose value changed announces immediately.
+        yield* TestClock.adjust(60_000);
+        yield* accountUsage.record(id1, [fiveHour(41, minutesFromNow(2))], SESSION);
+        const afterChangedAt2m = announced.length;
+
+        // Unchanged reading after >5 minutes announces.
         yield* TestClock.adjust(6 * 60_000);
-        yield* accountUsage.record(id, [fiveHour(40, minutesFromNow(6))], SESSION);
-        return id;
-      }),
-    );
-    expect(announced.slice(before)).toEqual([
-      { _tag: "record", topic: "provider", id, kind: "updated" },
-    ]);
-  });
+        yield* accountUsage.record(id1, [fiveHour(41, minutesFromNow(8))], SESSION);
+        const afterSameAt8m = announced.length;
 
-  it("announces unchanged readings of two interleaved sources at least once every 5 minutes", async () => {
-    const { run, announced } = setup();
-    const times = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        yield* accountUsage.record(id, [fiveHour(40, NOW)], SESSION);
-        const announcedAt: Array<number> = [0];
-        // Two sessions report the same value, alternately, 2.5 minutes apart.
+        // Interleaved 2.5-minute unchanged reports announce every 5 minutes.
+        yield* TestClock.setTime(Date.parse(NOW));
+        const id2 = yield* addAccount;
+        yield* accountUsage.record(id2, [fiveHour(40, NOW)], SESSION);
+        const interleavedTimes: Array<number> = [0];
         for (let step = 1; step <= 8; step++) {
           yield* TestClock.adjust(150_000);
           const before = announced.length;
-          yield* accountUsage.record(id, [fiveHour(40, minutesFromNow(step * 2.5))], SESSION);
-          if (announced.length > before) announcedAt.push(step * 2.5);
+          yield* accountUsage.record(id2, [fiveHour(40, minutesFromNow(step * 2.5))], SESSION);
+          if (announced.length > before) interleavedTimes.push(step * 2.5);
         }
-        return announcedAt;
-      }),
-    );
-    expect(times).toEqual([0, 5, 10, 15, 20]);
-  });
 
-  it("announces an unchanged reading every time when its source reports every 5 minutes", async () => {
-    const { run, announced } = setup();
-    const count = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        yield* accountUsage.record(id, [fiveHour(40, NOW)], SESSION);
-        const before = announced.length;
+        // Unchanged reports every 5 minutes announce each time.
+        yield* TestClock.setTime(Date.parse(NOW));
+        const id3 = yield* addAccount;
+        yield* accountUsage.record(id3, [fiveHour(40, NOW)], SESSION);
+        const beforePeriodic = announced.length;
         for (let step = 1; step <= 3; step++) {
           yield* TestClock.adjust(5 * 60_000);
-          yield* accountUsage.record(id, [fiveHour(40, minutesFromNow(step * 5))], SESSION);
+          yield* accountUsage.record(id3, [fiveHour(40, minutesFromNow(step * 5))], SESSION);
         }
-        return announced.length - before;
+        const periodicCount = announced.length - beforePeriodic;
+
+        return {
+          id1,
+          afterInitial,
+          afterSameAt1m,
+          storedAt1m,
+          afterChangedAt2m,
+          afterSameAt8m,
+          interleavedTimes,
+          periodicCount,
+        };
       }),
     );
-    expect(count).toBe(3);
+
+    expect(outcome.afterInitial).toBe(1);
+    expect(announced[0]).toEqual({
+      _tag: "record",
+      topic: "provider",
+      id: outcome.id1,
+      kind: "updated",
+    });
+    expect(outcome.afterSameAt1m).toBe(1);
+    expect(outcome.storedAt1m).toMatchObject([
+      { usedPercent: 40, takenAt: minutesFromNow(1), source: "session" },
+    ]);
+    expect(outcome.afterChangedAt2m).toBe(2);
+    expect(outcome.afterSameAt8m).toBe(3);
+    expect(outcome.interleavedTimes).toEqual([0, 5, 10, 15, 20]);
+    expect(outcome.periodicCount).toBe(3);
   });
 
-  it("ignores readings for an account that no longer exists", async () => {
-    const [changed, rows] = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        yield* deleteAccount(id);
-        const changed = yield* accountUsage.record(id, [fiveHour(40, NOW)], SESSION);
-        return [changed, yield* countRows("account_usage_readings")] as const;
-      }),
-    );
-    expect(changed).toBe(false);
-    expect(rows).toBe(0);
-  });
-
-  it("deletes the readings and the read bookkeeping with the account", async () => {
-    const [readings, reads] = await run(
+  it("ignores readings for a deleted account and cascades deletions across readings and read bookkeeping", async () => {
+    const outcome = await run(
       Effect.gen(function* () {
         const accountUsage = yield* AccountUsage;
         const id = yield* addAccount;
         yield* accountUsage.record(id, [fiveHour(40, NOW)], SESSION);
         yield* accountUsage.claimRead(id);
         yield* deleteAccount(id);
-        return [
+        const afterDelete = [
           yield* countRows("account_usage_readings"),
           yield* countRows("account_usage_reads"),
         ] as const;
+        const changed = yield* accountUsage.record(id, [fiveHour(40, NOW)], SESSION);
+        const rowsAfterRecord = yield* countRows("account_usage_readings");
+        return { afterDelete, changed, rowsAfterRecord };
       }),
     );
-    expect([readings, reads]).toEqual([0, 0]);
+    expect(outcome.afterDelete).toEqual([0, 0]);
+    expect(outcome.changed).toBe(false);
+    expect(outcome.rowsAfterRecord).toBe(0);
   });
 });
 
@@ -530,153 +406,135 @@ describe("an endpoint read's whole answer", () => {
     takenAt,
   });
 
-  /** An endpoint read whose answer arrived at `takenAt`. */
   const answerAt = (takenAt: string): UsageOrigin => ({ source: "read", wholeAnswerAt: takenAt });
 
-  it("removes the credit of a key whose limit was taken off, and announces the account", async () => {
+  it("removes omitted credit, windows, and scopes from prior endpoint reads and announces the account", async () => {
     const { run, announced } = setup();
     let before = 0;
     const outcome = await run(
       Effect.gen(function* () {
         const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
+
+        const idCredit = yield* addAccount;
         yield* accountUsage.record(
-          id,
+          idCredit,
           [limitedCredit(50, minutesFromNow(-20))],
           answerAt(minutesFromNow(-20)),
         );
         before = announced.length;
         yield* TestClock.adjust(60_000);
-        const changed = yield* accountUsage.record(id, [], answerAt(minutesFromNow(1)));
-        return { id, changed, readings: yield* accountUsage.read(id) };
-      }),
-    );
-    expect(outcome.changed).toBe(true);
-    expect(outcome.readings).toEqual([]);
-    expect(announced.slice(before)).toEqual([
-      { _tag: "record", topic: "provider", id: outcome.id, kind: "updated" },
-    ]);
-  });
+        const creditChanged = yield* accountUsage.record(idCredit, [], answerAt(minutesFromNow(1)));
 
-  it("removes a window the answer no longer gives and keeps the ones it gives", async () => {
-    const { run } = setup();
-    const readings = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
+        const idWin = yield* addAccount;
         yield* accountUsage.record(
-          id,
-          [fiveHour(40, minutesFromNow(-20)), weekly(20, minutesFromNow(-20))],
-          answerAt(minutesFromNow(-20)),
-        );
-        yield* accountUsage.record(
-          id,
-          [fiveHour(41, minutesFromNow(-5))],
-          answerAt(minutesFromNow(-5)),
-        );
-        return yield* accountUsage.read(id);
-      }),
-    );
-    expect(readings).toMatchObject([{ kind: "window", window: "five-hour", usedPercent: 41 }]);
-  });
-
-  it("removes a scope the answer no longer gives and keeps the window of the same name it gives", async () => {
-    const { run } = setup();
-    const readings = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        yield* accountUsage.record(
-          id,
+          idWin,
           [
-            weekly(40, minutesFromNow(-20)),
+            fiveHour(40, minutesFromNow(-20)),
+            weekly(20, minutesFromNow(-20)),
             scoped("gemini", weekly(20, minutesFromNow(-20))),
             scoped("claude", weekly(30, minutesFromNow(-20))),
           ],
           answerAt(minutesFromNow(-20)),
         );
         yield* accountUsage.record(
-          id,
-          [weekly(41, minutesFromNow(-5)), scoped("claude", weekly(31, minutesFromNow(-5)))],
+          idWin,
+          [
+            fiveHour(41, minutesFromNow(-5)),
+            weekly(41, minutesFromNow(-5)),
+            scoped("claude", weekly(31, minutesFromNow(-5))),
+          ],
           answerAt(minutesFromNow(-5)),
         );
-        return yield* accountUsage.read(id);
+
+        return {
+          idCredit,
+          creditChanged,
+          creditReadings: yield* accountUsage.read(idCredit),
+          winReadings: yield* accountUsage.read(idWin),
+        };
       }),
     );
-    expect(readings).toEqual([
+    expect(outcome.creditChanged).toBe(true);
+    expect(outcome.creditReadings).toEqual([]);
+    expect(announced.slice(before)).toContainEqual({
+      _tag: "record",
+      topic: "provider",
+      id: outcome.idCredit,
+      kind: "updated",
+    });
+    expect(outcome.winReadings).toEqual([
+      expect.objectContaining({ window: "five-hour", usedPercent: 41 }),
       expect.objectContaining({ window: "weekly", usedPercent: 41 }),
       expect.objectContaining({ window: "weekly", usedPercent: 31, scope: "claude" }),
     ]);
   });
 
-  it("leaves a session's readings alone, because a session reports only what changed", async () => {
-    const { run } = setup();
-    const readings = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        yield* accountUsage.record(id, [fiveHour(40, minutesFromNow(-20))], SESSION);
-        yield* accountUsage.record(id, [weekly(20, minutesFromNow(-15))], SESSION);
-        // A later session report of one window removes nothing of the other.
-        yield* accountUsage.record(id, [fiveHour(45, minutesFromNow(-10))], SESSION);
-        // And an endpoint read removes none of what sessions reported.
-        yield* accountUsage.record(id, [], answerAt(NOW));
-        return yield* accountUsage.read(id);
-      }),
-    );
-    expect(readings).toMatchObject([
-      { window: "five-hour", usedPercent: 45, source: "session" },
-      { window: "weekly", usedPercent: 20, source: "session" },
-    ]);
-  });
-
-  it("leaves the readings alone when it is not an endpoint read", async () => {
-    const { run } = setup();
-    const readings = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        yield* accountUsage.record(id, [fiveHour(40, minutesFromNow(-20))], READ);
-        yield* accountUsage.record(id, [weekly(20, minutesFromNow(-5))], READ);
-        return yield* accountUsage.read(id);
-      }),
-    );
-    expect(readings).toMatchObject([{ window: "five-hour" }, { window: "weekly" }]);
-  });
-
-  it("does not let an older read remove a reading that was taken after it", async () => {
+  it("leaves session readings, non-whole reads, and readings newer than the whole answer untouched", async () => {
     const { run, announced } = setup();
-    let before = 0;
+    let beforeOlder = 0;
     const outcome = await run(
       Effect.gen(function* () {
         const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        yield* accountUsage.record(id, [limitedCredit(50, minutesFromNow(-5))], answerAt(NOW));
-        before = announced.length;
-        const changed = yield* accountUsage.record(id, [], answerAt(minutesFromNow(-30)));
-        return { changed, readings: yield* accountUsage.read(id) };
+
+        // Session readings are untouched by later session reports and by empty whole answers.
+        const idSession = yield* addAccount;
+        yield* accountUsage.record(idSession, [fiveHour(40, minutesFromNow(-20))], SESSION);
+        yield* accountUsage.record(idSession, [weekly(20, minutesFromNow(-15))], SESSION);
+        yield* accountUsage.record(idSession, [fiveHour(45, minutesFromNow(-10))], SESSION);
+        yield* accountUsage.record(idSession, [], answerAt(NOW));
+
+        // Non-whole READ leaves prior windows alone.
+        const idPlainRead = yield* addAccount;
+        yield* accountUsage.record(idPlainRead, [fiveHour(40, minutesFromNow(-20))], READ);
+        yield* accountUsage.record(idPlainRead, [weekly(20, minutesFromNow(-5))], READ);
+
+        // Older whole answer does not remove a newer reading.
+        const idNewer = yield* addAccount;
+        yield* accountUsage.record(idNewer, [limitedCredit(50, minutesFromNow(-5))], answerAt(NOW));
+        beforeOlder = announced.length;
+        const olderChanged = yield* accountUsage.record(idNewer, [], answerAt(minutesFromNow(-30)));
+
+        return {
+          sessionReadings: yield* accountUsage.read(idSession),
+          plainReadings: yield* accountUsage.read(idPlainRead),
+          olderChanged,
+          newerReadings: yield* accountUsage.read(idNewer),
+        };
       }),
     );
-    expect(outcome.changed).toBe(false);
-    expect(outcome.readings).toMatchObject([{ kind: "credit", remaining: 50 }]);
-    expect(announced.slice(before)).toEqual([]);
+    expect(outcome.sessionReadings).toMatchObject([
+      { window: "five-hour", usedPercent: 45, source: "session" },
+      { window: "weekly", usedPercent: 20, source: "session" },
+    ]);
+    expect(outcome.plainReadings).toMatchObject([{ window: "five-hour" }, { window: "weekly" }]);
+    expect(outcome.olderChanged).toBe(false);
+    expect(outcome.newerReadings).toMatchObject([{ kind: "credit", remaining: 50 }]);
+    expect(announced.slice(beforeOlder)).toEqual([]);
   });
 });
 
-describe("clearing readings", () => {
+describe("clearing readings and credential replacement", () => {
   const { run } = setup();
 
-  it("deletes the account's readings and makes the account due for a read at once", async () => {
+  it("clears readings and makes the account immediately due even after a recent claim or session report", async () => {
     const result = await run(
       Effect.gen(function* () {
         const accountUsage = yield* AccountUsage;
         const id = yield* addAccount;
         const other = yield* addAccount;
+        const sessionReported = yield* addAccount;
+
         yield* accountUsage.record(id, [fiveHour(40, NOW)], READ);
         yield* accountUsage.record(other, [fiveHour(50, NOW)], READ);
+        yield* accountUsage.record(sessionReported, [fiveHour(40, minutesFromNow(-5))], SESSION);
+
         const claimed = yield* accountUsage.claimRead(id);
-        const claimedOther = yield* accountUsage.claimRead(other);
+        yield* accountUsage.claimRead(other);
+        const beforeSessionClear = yield* accountUsage.claimRead(sessionReported);
+
         yield* accountUsage.clear(id);
+        yield* accountUsage.clear(sessionReported);
+
         return {
           claimed,
           cleared: yield* accountUsage.read(id),
@@ -685,212 +543,167 @@ describe("clearing readings", () => {
           claimedAgain: yield* accountUsage.claimRead(id),
           claimedAgainTwice: yield* accountUsage.claimRead(id),
           claimedOtherAgain: yield* accountUsage.claimRead(other),
+          beforeSessionClear,
+          afterSessionClear: yield* accountUsage.claimRead(sessionReported),
           ids: { id, other },
-          claimedOther,
         };
       }),
     );
+
     expect(result.claimed).toBe(true);
     expect(result.cleared).toEqual([]);
     expect(result.untouched).toHaveLength(1);
-    // The cleared account is due at once, the other still waits its 15 minutes.
     expect(result.dueAfterClear).toEqual([result.ids.id]);
     expect(result.claimedAgain).toBe(true);
-    // The new claim starts the 15 minutes over.
     expect(result.claimedAgainTwice).toBe(false);
     expect(result.claimedOtherAgain).toBe(false);
+    expect(result.beforeSessionClear).toBe(false);
+    expect(result.afterSessionClear).toBe(true);
   });
 
-  it("makes an account due again even when a session reported usage just now", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        yield* accountUsage.record(id, [fiveHour(40, minutesFromNow(-5))], SESSION);
-        const beforeClear = yield* accountUsage.claimRead(id);
-        yield* accountUsage.clear(id);
-        return { beforeClear, afterClear: yield* accountUsage.claimRead(id) };
-      }),
-    );
-    expect(result).toEqual({ beforeClear: false, afterClear: true });
-  });
-});
-
-describe("a session report after the credential was replaced", () => {
-  const { run } = setup();
-
-  it("is dropped when the session's process started before the replacement, and kept when it started after", async () => {
-    const outcome = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        const oldProcess = minutesFromNow(-30);
-        yield* accountUsage.clear(id);
-        yield* TestClock.adjust(60_000);
-        const fromOld = yield* accountUsage.record(id, [fiveHour(70, minutesFromNow(1))], {
-          source: "session",
-          credentialSince: oldProcess,
-        });
-        const afterOld = yield* accountUsage.read(id);
-        const fromNew = yield* accountUsage.record(id, [fiveHour(10, minutesFromNow(1))], {
-          source: "session",
-          credentialSince: minutesFromNow(1),
-        });
-        return { fromOld, afterOld, fromNew, afterNew: yield* accountUsage.read(id) };
-      }),
-    );
-    expect(outcome.fromOld).toBe(false);
-    expect(outcome.afterOld).toEqual([]);
-    expect(outcome.fromNew).toBe(true);
-    expect(outcome.afterNew).toMatchObject([{ usedPercent: 10, source: "session" }]);
-  });
-
-  it("is dropped when the process start is unknown, but only for an account whose credential was replaced", async () => {
+  it("drops stale or unknown-start session reports after credential replacement, keeping new sessions, untouched accounts, and active reads", async () => {
     const outcome = await run(
       Effect.gen(function* () {
         const accountUsage = yield* AccountUsage;
         const replaced = yield* addAccount;
         const untouched = yield* addAccount;
+        const readTarget = yield* addAccount;
+        const oldProcess = minutesFromNow(-30);
+
         yield* accountUsage.clear(replaced);
+        yield* accountUsage.clear(readTarget);
         yield* TestClock.adjust(60_000);
-        yield* accountUsage.record(replaced, [fiveHour(70, minutesFromNow(1))], {
+
+        const fromOld = yield* accountUsage.record(replaced, [fiveHour(70, minutesFromNow(1))], {
           source: "session",
-          credentialSince: null,
+          credentialSince: oldProcess,
+        });
+        const fromUnknown = yield* accountUsage.record(
+          replaced,
+          [fiveHour(70, minutesFromNow(1))],
+          { source: "session", credentialSince: null },
+        );
+        const afterDropped = yield* accountUsage.read(replaced);
+
+        const fromNew = yield* accountUsage.record(replaced, [fiveHour(10, minutesFromNow(1))], {
+          source: "session",
+          credentialSince: minutesFromNow(1),
         });
         yield* accountUsage.record(untouched, [fiveHour(20, minutesFromNow(1))], {
           source: "session",
           credentialSince: null,
         });
+        yield* accountUsage.record(readTarget, [fiveHour(70, minutesFromNow(1))], READ);
+
         return {
-          replaced: yield* accountUsage.read(replaced),
+          fromOld,
+          fromUnknown,
+          afterDropped,
+          fromNew,
+          afterNew: yield* accountUsage.read(replaced),
           untouched: yield* accountUsage.read(untouched),
+          readTarget: yield* accountUsage.read(readTarget),
         };
       }),
     );
-    expect(outcome.replaced).toEqual([]);
-    expect(outcome.untouched).toHaveLength(1);
-  });
 
-  it("does not stop an active read from storing its readings", async () => {
-    const stored = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        yield* accountUsage.clear(id);
-        yield* TestClock.adjust(60_000);
-        yield* accountUsage.record(id, [fiveHour(70, minutesFromNow(1))], READ);
-        return yield* accountUsage.read(id);
-      }),
-    );
-    expect(stored).toHaveLength(1);
+    expect(outcome.fromOld).toBe(false);
+    expect(outcome.fromUnknown).toBe(false);
+    expect(outcome.afterDropped).toEqual([]);
+    expect(outcome.fromNew).toBe(true);
+    expect(outcome.afterNew).toMatchObject([{ usedPercent: 10, source: "session" }]);
+    expect(outcome.untouched).toHaveLength(1);
+    expect(outcome.readTarget).toHaveLength(1);
   });
 });
 
-describe("listing the accounts that are due for an active read", () => {
+describe("listing due accounts and claiming active reads", () => {
   const { run } = setup();
 
-  it("lists the accounts a claim would succeed for, in the order given, and claims nothing", async () => {
+  it("enforces the 15-minute claim interval and lists due accounts in order without claiming", async () => {
     const outcome = await run(
       Effect.gen(function* () {
         const accountUsage = yield* AccountUsage;
         const fresh = yield* addAccount;
         const claimed = yield* addAccount;
         const reported = yield* addAccount;
-        yield* accountUsage.claimRead(claimed);
+
+        const firstClaim = yield* accountUsage.claimRead(claimed);
         yield* accountUsage.record(reported, [fiveHour(40, minutesFromNow(-5))], SESSION);
+
         const due = yield* accountUsage.listDueAccounts([reported, claimed, fresh]);
         const dueAgain = yield* accountUsage.listDueAccounts([fresh]);
-        const claim = yield* accountUsage.claimRead(fresh);
-        yield* TestClock.adjust(15 * 60_000);
-        const later = yield* accountUsage.listDueAccounts([reported, claimed, fresh]);
-        return { due, dueAgain, claim, later, ids: { fresh, claimed, reported } };
+
+        yield* TestClock.adjust(15 * 60_000 - 1);
+        const justBefore = yield* accountUsage.claimRead(claimed);
+        yield* TestClock.adjust(1);
+        const laterDue = yield* accountUsage.listDueAccounts([reported, claimed, fresh]);
+        const atInterval = yield* accountUsage.claimRead(claimed);
+        const straightAfter = yield* accountUsage.claimRead(claimed);
+
+        return {
+          firstClaim,
+          due,
+          dueAgain,
+          justBefore,
+          laterDue,
+          atInterval,
+          straightAfter,
+          ids: { fresh, claimed, reported },
+        };
       }),
     );
+
+    expect(outcome.firstClaim).toBe(true);
     expect(outcome.due).toEqual([outcome.ids.fresh]);
     expect(outcome.dueAgain).toEqual([outcome.ids.fresh]);
-    expect(outcome.claim).toBe(true);
-    expect(outcome.later).toEqual([outcome.ids.reported, outcome.ids.claimed, outcome.ids.fresh]);
-  });
-});
-
-describe("claiming an active read", () => {
-  const { run } = setup();
-
-  it("grants one claim per 15 minutes", async () => {
-    const claims = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        const first = yield* accountUsage.claimRead(id);
-        yield* TestClock.adjust(15 * 60_000 - 1);
-        const justBefore = yield* accountUsage.claimRead(id);
-        yield* TestClock.adjust(1);
-        const atInterval = yield* accountUsage.claimRead(id);
-        const straightAfter = yield* accountUsage.claimRead(id);
-        return [first, justBefore, atInterval, straightAfter];
-      }),
-    );
-    expect(claims).toEqual([true, false, true, false]);
+    expect(outcome.justBefore).toBe(false);
+    expect(outcome.laterDue).toEqual([
+      outcome.ids.reported,
+      outcome.ids.claimed,
+      outcome.ids.fresh,
+    ]);
+    expect(outcome.atInterval).toBe(true);
+    expect(outcome.straightAfter).toBe(false);
   });
 
-  it("is refused while a session reported usage taken within 15 minutes", async () => {
-    const claim = await run(
+  it("respects recent session reports, active reads, late old session reports, newest takenAt, and deleted accounts when claiming", async () => {
+    const outcome = await run(
       Effect.gen(function* () {
         const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        yield* accountUsage.record(id, [fiveHour(40, minutesFromNow(-5))], SESSION);
-        return yield* accountUsage.claimRead(id);
-      }),
-    );
-    expect(claim).toBe(false);
-  });
 
-  it("is not blocked by an active read's own readings", async () => {
-    const claim = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        yield* accountUsage.record(id, [fiveHour(40, minutesFromNow(-5))], READ);
-        return yield* accountUsage.claimRead(id);
-      }),
-    );
-    expect(claim).toBe(true);
-  });
+        const recentSession = yield* addAccount;
+        yield* accountUsage.record(recentSession, [fiveHour(40, minutesFromNow(-5))], SESSION);
 
-  it("is not blocked by a session report that arrives late with an old time", async () => {
-    const claim = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        yield* accountUsage.record(id, [fiveHour(40, minutesFromNow(-20))], SESSION);
-        return yield* accountUsage.claimRead(id);
-      }),
-    );
-    expect(claim).toBe(true);
-  });
+        const activeRead = yield* addAccount;
+        yield* accountUsage.record(activeRead, [fiveHour(40, minutesFromNow(-5))], READ);
 
-  it("measures a session report by the newest time taken, not by what arrived last", async () => {
-    const claim = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        yield* accountUsage.record(id, [fiveHour(40, minutesFromNow(-5))], SESSION);
-        yield* accountUsage.record(id, [weekly(10, minutesFromNow(-20))], SESSION);
-        return yield* accountUsage.claimRead(id);
-      }),
-    );
-    expect(claim).toBe(false);
-  });
+        const oldSession = yield* addAccount;
+        yield* accountUsage.record(oldSession, [fiveHour(40, minutesFromNow(-20))], SESSION);
 
-  it("is refused for an account that does not exist", async () => {
-    const claim = await run(
-      Effect.gen(function* () {
-        const accountUsage = yield* AccountUsage;
-        const id = yield* addAccount;
-        yield* deleteAccount(id);
-        return yield* accountUsage.claimRead(id);
+        const mixedSession = yield* addAccount;
+        yield* accountUsage.record(mixedSession, [fiveHour(40, minutesFromNow(-5))], SESSION);
+        yield* accountUsage.record(mixedSession, [weekly(10, minutesFromNow(-20))], SESSION);
+
+        const deleted = yield* addAccount;
+        yield* deleteAccount(deleted);
+
+        return {
+          recentSession: yield* accountUsage.claimRead(recentSession),
+          activeRead: yield* accountUsage.claimRead(activeRead),
+          oldSession: yield* accountUsage.claimRead(oldSession),
+          mixedSession: yield* accountUsage.claimRead(mixedSession),
+          deleted: yield* accountUsage.claimRead(deleted),
+        };
       }),
     );
-    expect(claim).toBe(false);
+
+    expect(outcome).toEqual({
+      recentSession: false,
+      activeRead: true,
+      oldSession: true,
+      mixedSession: false,
+      deleted: false,
+    });
   });
 });

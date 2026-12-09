@@ -558,11 +558,11 @@ describe("normalizing SDK messages one at a time", () => {
     },
   ];
 
-  for (const one of cases) {
-    it(one.name, () => {
-      expect(normalizeMessages(one.messages)).toEqual(one.events);
-    });
-  }
+  it("normalizes each SDK message sequence into the expected events", () => {
+    for (const one of cases) {
+      expect(normalizeMessages(one.messages), one.name).toEqual(one.events);
+    }
+  });
 });
 
 const TURN = [
@@ -586,9 +586,9 @@ const TURN = [
   RESULT,
 ];
 
-describe("normalizing a whole turn", () => {
-  it("produces the events of the turn in order", () => {
-    expect(normalizeMessages(TURN)).toEqual([
+describe("normalizing turns, warnings, and protocol encoding", () => {
+  it("normalizes a full turn in order with raw payloads, usage snapshot, and subsequent turn opening", () => {
+    expect(normalizeMessages(TURN), "turn event order").toEqual([
       "turn.started",
       `item.started reasoning ${MESSAGE}#0`,
       'content.delta reasoning_text "The user wants an echo."',
@@ -601,11 +601,9 @@ describe("normalizing a whole turn", () => {
       "session.usage.updated",
       "turn.completed completed",
     ]);
-  });
 
-  it("attaches the vendor payload to the first event of each message, and never to a delta", () => {
-    const running = buildTestState();
-    const raw = TURN.flatMap((message) => normalize(running, message as SDKMessage)).filter(
+    const runningRaw = buildTestState();
+    const raw = TURN.flatMap((message) => normalize(runningRaw, message as SDKMessage)).filter(
       (event) => event.raw !== undefined,
     );
     expect(raw.length).toBeGreaterThan(0);
@@ -613,13 +611,10 @@ describe("normalizing a whole turn", () => {
       expect(event.raw?.source).toBe(CLAUDE_SDK_MESSAGE);
       expect(event._tag).not.toBe("content.delta");
     }
-  });
 
-  it("reports the usage from the result", () => {
-    const running = buildTestState();
-    const events = normalize(running, RESULT as unknown as SDKMessage);
-    const snapshot = events.find((event) => event._tag === "session.usage.updated");
-    // The sum over every model call the session made, not only this turn's main loop.
+    const runningUsage = buildTestState();
+    const resultEvents = normalize(runningUsage, RESULT as unknown as SDKMessage);
+    const snapshot = resultEvents.find((event) => event._tag === "session.usage.updated");
     expect(snapshot?._tag === "session.usage.updated" ? snapshot.usage : undefined).toEqual({
       inputTokens: 929,
       outputTokens: 165,
@@ -627,34 +622,80 @@ describe("normalizing a whole turn", () => {
       cacheWriteTokens: 14688,
       costUsd: 0.0325823,
     });
-  });
-
-  it("opens the next turn after the result closed the last one", () => {
-    const running = buildTestState();
-    normalize(running, RESULT as unknown as SDKMessage);
-    expect(running.turnId).toBeUndefined();
-    const next = normalize(running, ASSISTANT_TOOL_USE as unknown as SDKMessage);
+    expect(runningUsage.turnId).toBeUndefined();
+    const next = normalize(runningUsage, ASSISTANT_TOOL_USE as unknown as SDKMessage);
     expect(next[0]?._tag).toBe("turn.started");
   });
-});
 
-describe("a turn that does not complete normally", () => {
-  it("reports an abort as interrupted", () => {
-    const events = normalizeMessages([{ ...RESULT, terminal_reason: "aborted_streaming" }]);
-    expect(events).toContain("turn.completed interrupted");
-  });
+  it("handles aborted turns, error results, and api_retry warnings", () => {
+    expect(normalizeMessages([{ ...RESULT, terminal_reason: "aborted_streaming" }])).toContain(
+      "turn.completed interrupted",
+    );
 
-  it("reports an error result as failed, with the harness's error message", () => {
-    const running = buildTestState();
-    const events = normalize(running, {
+    const abortedEvents = normalize(buildTestState(), {
+      ...RESULT,
+      result: "Here is the partial answer I had",
+      terminal_reason: "aborted_streaming",
+    } as unknown as SDKMessage);
+    const abortedDone = abortedEvents.find((event) => event._tag === "turn.completed");
+    expect(abortedDone?._tag === "turn.completed" ? abortedDone.state : undefined).toBe(
+      "interrupted",
+    );
+    expect(abortedDone?._tag === "turn.completed" ? abortedDone.error : undefined).toBeUndefined();
+
+    const errorEvents = normalize(buildTestState(), {
       ...RESULT,
       subtype: "error_during_execution",
       is_error: true,
       errors: ["the model refused"],
       terminal_reason: "model_error",
     } as unknown as SDKMessage);
-    const done = events.find((event) => event._tag === "turn.completed");
-    expect(done?._tag === "turn.completed" ? done.error : undefined).toBe("the model refused");
+    const errorDone = errorEvents.find((event) => event._tag === "turn.completed");
+    expect(errorDone?._tag === "turn.completed" ? errorDone.error : undefined).toBe(
+      "the model refused",
+    );
+
+    const retryEvents = normalize(buildTestState(), {
+      type: "system",
+      subtype: "api_retry",
+      attempt: 1,
+      max_retries: 3,
+      retry_delay_ms: 1000,
+      error_status: 529,
+      error: "overloaded",
+      session_id: NATIVE,
+    } as unknown as SDKMessage);
+    const warned = retryEvents.find((event) => event._tag === "runtime.warning");
+    expect(warned?._tag === "runtime.warning" ? warned.message : undefined).toBe(
+      "retrying after overloaded: attempt 1 of 3",
+    );
+  });
+
+  it("encodes structured output outcomes and empty tool results with the protocol schema", () => {
+    const encode = Schema.encodeUnknownSync(HarnessEvent);
+
+    for (const structured_output of [{ verdict: "accept" }, { verdict: "maybe" }]) {
+      const running = buildTestState(OUTPUT_SCHEMA);
+      const events = normalize(running, { ...RESULT, structured_output } as unknown as SDKMessage);
+      const done = events.find((event) => event._tag === "turn.completed");
+      expect(
+        done?._tag === "turn.completed" ? done.structuredResult?.outcome : undefined,
+        structured_output.verdict,
+      ).toBe(structured_output.verdict === "accept" ? "ok" : "schema-failure");
+      for (const event of events) expect(() => encode(event)).not.toThrow();
+    }
+
+    const running = buildTestState();
+    const emptyResultEvents = [
+      ASSISTANT_TOOL_USE,
+      {
+        ...TOOL_RESULT,
+        message: { role: "user", content: [{ tool_use_id: TOOL, type: "tool_result" }] },
+      },
+    ].flatMap((message) => normalize(running, message as SDKMessage));
+    const done = emptyResultEvents.find((event) => event._tag === "item.completed");
+    expect(done?._tag === "item.completed" ? done.detail : undefined).toEqual({});
+    for (const event of emptyResultEvents) expect(() => encode(event)).not.toThrow();
   });
 });
 
@@ -671,71 +712,6 @@ describe("item details", () => {
     }
     return undefined;
   };
-
-  it("includes the tool name and the arguments it was called with", () => {
-    expect(readItemDetail([ASSISTANT_TOOL_USE], TOOL, "item.started")).toEqual({
-      name: "Bash",
-      input: { command: "echo hi", description: "Echo hi" },
-    });
-  });
-
-  it("marks a tool as MCP or native based on its name", () => {
-    const buildToolUse = (name: string) => ({
-      ...ASSISTANT_TOOL_USE,
-      message: {
-        ...ASSISTANT_TOOL_USE.message,
-        content: [{ type: "tool_use", id: TOOL, name, input: {} }],
-      },
-    });
-    expect(readItemDetail([buildToolUse("mcp__linear__issues")], TOOL, "item.started")).toEqual({
-      name: "mcp__linear__issues",
-      input: {},
-      kind: "mcp",
-    });
-    expect(readItemDetail([buildToolUse("Frobnicate")], TOOL, "item.started")).toEqual({
-      name: "Frobnicate",
-      input: {},
-      kind: "native",
-    });
-  });
-
-  it("shows a call to the MCP Gateway as the MCP Server and its tool, split at the first double underscore", () => {
-    const buildToolUse = (name: string) => ({
-      ...ASSISTANT_TOOL_USE,
-      message: {
-        ...ASSISTANT_TOOL_USE.message,
-        content: [{ type: "tool_use", id: TOOL, name, input: { query: "x" } }],
-      },
-    });
-    expect(
-      readItemDetail([buildToolUse("mcp__tools__sentry__search_issues")], TOOL, "item.started"),
-    ).toEqual({ name: "search_issues", server: "sentry", input: { query: "x" }, kind: "mcp" });
-    // A changed name keeps its hash ending: the item shows the gateway's name.
-    expect(
-      readItemDetail(
-        [buildToolUse("mcp__tools__notion__search_pages_f33805")],
-        TOOL,
-        "item.started",
-      ),
-    ).toMatchObject({ name: "search_pages_f33805", server: "notion" });
-    expect(
-      readItemDetail(
-        [buildToolUse("mcp__tools__notion__search_pages_52ac82")],
-        TOOL,
-        "item.started",
-      ),
-    ).toMatchObject({ name: "search_pages_52ac82", server: "notion" });
-    // The tool's own name may hold a double underscore.
-    expect(
-      readItemDetail([buildToolUse("mcp__tools__sentry__find__issues")], TOOL, "item.started"),
-    ).toMatchObject({ name: "find__issues", server: "sentry" });
-    // Another MCP server keeps the whole name.
-    expect(readItemDetail([buildToolUse("mcp__linear__issues")], TOOL, "item.started")).toEqual({
-      name: "mcp__linear__issues",
-      input: { query: "x" },
-      kind: "mcp",
-    });
-  });
 
   /** Builds one assistant message that calls each tool in turn, ids `toolu_0`, `toolu_1`, ... */
   const buildToolCalls = (calls: ReadonlyArray<readonly [name: string, input: unknown]>) => ({
@@ -758,63 +734,6 @@ describe("item details", () => {
         event._tag === "item.started" ? [{ kind: event.kind, detail: event.detail }] : [],
       );
 
-  it("makes a file_read item for each Read and a file_search item for a Grep, with the path or pattern beside the input", () => {
-    const calls = [
-      ["Read", { file_path: "/work/a.ts" }],
-      ["Read", { file_path: "/tmp/shot.png", limit: 20 }],
-      ["Grep", { pattern: "TODO", path: "/work/src", output_mode: "content" }],
-    ] as const;
-    expect(listStartedItems([buildToolCalls(calls)])).toEqual([
-      {
-        kind: "file_read",
-        detail: { name: "Read", input: calls[0][1], path: "/work/a.ts" },
-      },
-      {
-        kind: "file_read",
-        detail: { name: "Read", input: calls[1][1], path: "/tmp/shot.png" },
-      },
-      {
-        kind: "file_search",
-        detail: { name: "Grep", input: calls[2][1], pattern: "TODO", path: "/work/src" },
-      },
-    ]);
-  });
-
-  it("writes the edited path whole on a file_change item, for Edit, MultiEdit, Write and NotebookEdit", () => {
-    const longPath = `/work/${"d/".repeat(190)}file.ts`;
-    const calls = [
-      ["Edit", { file_path: "/work/a.ts", old_string: "a", new_string: "b" }],
-      ["MultiEdit", { file_path: "/work/b.ts", edits: [] }],
-      ["Write", { file_path: longPath, content: "x" }],
-      ["NotebookEdit", { notebook_path: "/work/n.ipynb" }],
-    ] as const;
-    const items = listStartedItems([buildToolCalls(calls)]);
-    expect(items.map((item) => item.kind)).toEqual([
-      "file_change",
-      "file_change",
-      "file_change",
-      "file_change",
-    ]);
-    expect(items.map((item) => (item.detail as { path?: string }).path)).toEqual([
-      "/work/a.ts",
-      "/work/b.ts",
-      longPath,
-      "/work/n.ipynb",
-    ]);
-    expect(longPath.length).toBeGreaterThan(300);
-  });
-
-  it("leaves the path out of a file_change item when it is over 512 characters or missing", () => {
-    const calls = [
-      ["Write", { file_path: `/${"a".repeat(512)}`, content: "x" }],
-      ["Edit", {}],
-    ] as const;
-    for (const item of listStartedItems([buildToolCalls(calls)])) {
-      expect(item.detail).not.toHaveProperty("path");
-      expect(item.detail).not.toHaveProperty("paths");
-    }
-  });
-
   /** Builds the `tool_result` for one of the ids `buildToolCalls` made. */
   const buildResultOf = (toolUseId: string, parentToolUseId: string | null = null) => ({
     ...TOOL_RESULT,
@@ -834,175 +753,201 @@ describe("item details", () => {
       .flatMap((message) => normalize(running, message as SDKMessage))
       .flatMap((event) => (event._tag === "item.completed" ? [event.detail] : []));
 
-  it("puts the edited path on the item.completed of a file_change tool", () => {
-    const calls = [
-      ["Edit", { file_path: "/work/a.ts" }],
-      ["Write", { file_path: "/work/b.ts", content: "x" }],
-    ] as const;
+  it("populates tool call, MCP gateway, file read/search, result output, user echo suppression, and unknown raw payload details", () => {
+    expect(readItemDetail([ASSISTANT_TOOL_USE], TOOL, "item.started"), "Bash detail").toEqual({
+      name: "Bash",
+      input: { command: "echo hi", description: "Echo hi" },
+    });
     expect(
-      listCompletedDetails(buildTestState(), [
-        buildToolCalls(calls),
-        buildResultOf("toolu_1"),
-        buildResultOf("toolu_0"),
-      ]),
-    ).toMatchObject([{ path: "/work/b.ts" }, { path: "/work/a.ts" }]);
-  });
+      readItemDetail([ASSISTANT_TOOL_USE, TOOL_RESULT], TOOL, "item.completed"),
+      "tool output",
+    ).toEqual({ content: "hi" });
 
-  it("puts no path on the item.completed of a tool that is not a file_change", () => {
-    const running = buildTestState();
-    const details = listCompletedDetails(running, [
-      buildToolCalls([["Read", { file_path: "/work/a.ts" }]]),
-      buildResultOf("toolu_0"),
-    ]);
-    expect(details[0]).not.toHaveProperty("path");
-  });
+    const buildToolUse = (name: string, input: unknown = {}) => ({
+      ...ASSISTANT_TOOL_USE,
+      message: {
+        ...ASSISTANT_TOOL_USE.message,
+        content: [{ type: "tool_use", id: TOOL, name, input }],
+      },
+    });
+    expect(readItemDetail([buildToolUse("mcp__linear__issues")], TOOL, "item.started")).toEqual({
+      name: "mcp__linear__issues",
+      input: {},
+      kind: "mcp",
+    });
+    expect(readItemDetail([buildToolUse("Frobnicate")], TOOL, "item.started")).toEqual({
+      name: "Frobnicate",
+      input: {},
+      kind: "native",
+    });
 
-  it("forgets the path of a tool whose turn was interrupted, so a late result reports no edit", () => {
-    const running = buildTestState();
-    const details = listCompletedDetails(running, [
-      buildToolCalls([["Edit", { file_path: "/work/a.ts" }]]),
-      { ...RESULT, terminal_reason: "aborted_streaming" },
-      buildResultOf("toolu_0"),
-    ]);
-    expect(details).toHaveLength(1);
-    expect(details[0]).not.toHaveProperty("path");
-  });
+    // MCP Gateway split at first double underscore, preserving hash suffix and inner `__`.
+    expect(
+      readItemDetail(
+        [buildToolUse("mcp__tools__sentry__search_issues", { query: "x" })],
+        TOOL,
+        "item.started",
+      ),
+    ).toEqual({ name: "search_issues", server: "sentry", input: { query: "x" }, kind: "mcp" });
+    expect(
+      readItemDetail(
+        [buildToolUse("mcp__tools__notion__search_pages_f33805", { query: "x" })],
+        TOOL,
+        "item.started",
+      ),
+    ).toMatchObject({ name: "search_pages_f33805", server: "notion" });
+    expect(
+      readItemDetail(
+        [buildToolUse("mcp__tools__notion__search_pages_52ac82", { query: "x" })],
+        TOOL,
+        "item.started",
+      ),
+    ).toMatchObject({ name: "search_pages_52ac82", server: "notion" });
+    expect(
+      readItemDetail(
+        [buildToolUse("mcp__tools__sentry__find__issues", { query: "x" })],
+        TOOL,
+        "item.started",
+      ),
+    ).toMatchObject({ name: "find__issues", server: "sentry" });
+    expect(
+      readItemDetail([buildToolUse("mcp__linear__issues", { query: "x" })], TOOL, "item.started"),
+    ).toEqual({
+      name: "mcp__linear__issues",
+      input: { query: "x" },
+      kind: "mcp",
+    });
 
-  it("forgets the path of a subagent's tool when the session's own turn is interrupted", () => {
-    const running = buildTestState();
-    const subagentCall = buildToolCalls([["Edit", { file_path: "/work/sub.ts" }]]);
-    const details = listCompletedDetails(running, [
-      { ...subagentCall, parent_tool_use_id: "toolu_agent" },
-      { ...RESULT, terminal_reason: "aborted_streaming" },
-      buildResultOf("toolu_0", "toolu_agent"),
-    ]);
-    expect(details.every((detail) => !("path" in (detail as object)))).toBe(true);
-  });
-
-  it("leaves out the path or pattern a file tool was not given", () => {
-    const calls = [
+    // File read and search items, with and without optional path/pattern.
+    const readSearchCalls = [
+      ["Read", { file_path: "/work/a.ts" }],
+      ["Read", { file_path: "/tmp/shot.png", limit: 20 }],
+      ["Grep", { pattern: "TODO", path: "/work/src", output_mode: "content" }],
       ["LS", { path: "/work" }],
       ["Glob", { pattern: "**/*.ts" }],
       ["Grep", { pattern: "TODO", path: "" }],
       ["Read", {}],
     ] as const;
-    expect(listStartedItems([buildToolCalls(calls)])).toEqual([
-      { kind: "file_search", detail: { name: "LS", input: calls[0][1], path: "/work" } },
-      { kind: "file_search", detail: { name: "Glob", input: calls[1][1], pattern: "**/*.ts" } },
-      { kind: "file_search", detail: { name: "Grep", input: calls[2][1], pattern: "TODO" } },
+    expect(
+      listStartedItems([buildToolCalls(readSearchCalls)]),
+      "file_read and file_search",
+    ).toEqual([
+      {
+        kind: "file_read",
+        detail: { name: "Read", input: readSearchCalls[0][1], path: "/work/a.ts" },
+      },
+      {
+        kind: "file_read",
+        detail: { name: "Read", input: readSearchCalls[1][1], path: "/tmp/shot.png" },
+      },
+      {
+        kind: "file_search",
+        detail: { name: "Grep", input: readSearchCalls[2][1], pattern: "TODO", path: "/work/src" },
+      },
+      {
+        kind: "file_search",
+        detail: { name: "LS", input: readSearchCalls[3][1], path: "/work" },
+      },
+      {
+        kind: "file_search",
+        detail: { name: "Glob", input: readSearchCalls[4][1], pattern: "**/*.ts" },
+      },
+      {
+        kind: "file_search",
+        detail: { name: "Grep", input: readSearchCalls[5][1], pattern: "TODO" },
+      },
       { kind: "file_read", detail: { name: "Read", input: {} } },
     ]);
-  });
 
-  it("includes the tool's output on the item the tool result completes", () => {
-    expect(readItemDetail([ASSISTANT_TOOL_USE, TOOL_RESULT], TOOL, "item.completed")).toEqual({
-      content: "hi",
-    });
-  });
-
-  /**
-   * Whether an input was steered into a running turn is known only from the
-   * adapter's own `SendResult`, and the harness's repeated message does not
-   * show which input it repeats. So the adapter reports user messages, and the
-   * normalizer reports none (spec 06 section 6.3).
-   */
-  it("makes no user_message item when the harness repeats the input it was sent", () => {
-    const buildUserEcho = (content: unknown) => ({
-      type: "user",
-      session_id: NATIVE,
-      parent_tool_use_id: null,
-      message: { role: "user", content },
-    });
-
+    // User echoes emit no events at all.
     for (const content of ["run the tests", [{ type: "text", text: "run the tests" }]]) {
-      const running = buildTestState();
-      const events = normalize(running, buildUserEcho(content) as unknown as SDKMessage);
-      // No events at all: no item, and not even the turn the message opened.
-      expect(events).toEqual([]);
+      const events = normalize(buildTestState(), {
+        type: "user",
+        session_id: NATIVE,
+        parent_tool_use_id: null,
+        message: { role: "user", content },
+      } as unknown as SDKMessage);
+      expect(events, `user echo (${typeof content})`).toEqual([]);
     }
-  });
 
-  it("attaches the vendor payload to the unknown item, not to the turn it opened", () => {
-    const running = buildTestState();
-    const events = normalize(running, {
+    // Vendor payload on unknown item, not turn.started.
+    const unknownEvents = normalize(buildTestState(), {
       type: "system",
       subtype: "image_generated",
       session_id: NATIVE,
     } as unknown as SDKMessage);
-    expect(events.find((event) => event.raw !== undefined)?._tag).toBe("item.started");
+    expect(unknownEvents.find((event) => event.raw !== undefined)?._tag).toBe("item.started");
   });
-});
 
-describe("runtime warnings", () => {
-  it("reports the retry attempt and the error that caused it", () => {
-    const running = buildTestState();
-    const events = normalize(running, {
-      type: "system",
-      subtype: "api_retry",
-      attempt: 1,
-      max_retries: 3,
-      retry_delay_ms: 1000,
-      error_status: 529,
-      error: "overloaded",
-      session_id: NATIVE,
-    } as unknown as SDKMessage);
-    const warned = events.find((event) => event._tag === "runtime.warning");
-    expect(warned?._tag === "runtime.warning" ? warned.message : undefined).toBe(
-      "retrying after overloaded: attempt 1 of 3",
-    );
-  });
-});
+  it("tracks edited paths on file_change start/completion and forgets them on interruption", () => {
+    const longPath = `/work/${"d/".repeat(190)}file.ts`;
+    const editCalls = [
+      ["Edit", { file_path: "/work/a.ts", old_string: "a", new_string: "b" }],
+      ["MultiEdit", { file_path: "/work/b.ts", edits: [] }],
+      ["Write", { file_path: longPath, content: "x" }],
+      ["NotebookEdit", { notebook_path: "/work/n.ipynb" }],
+    ] as const;
+    const editItems = listStartedItems([buildToolCalls(editCalls)]);
+    expect(editItems.map((item) => item.kind)).toEqual([
+      "file_change",
+      "file_change",
+      "file_change",
+      "file_change",
+    ]);
+    expect(editItems.map((item) => (item.detail as { path?: string }).path)).toEqual([
+      "/work/a.ts",
+      "/work/b.ts",
+      longPath,
+      "/work/n.ipynb",
+    ]);
+    expect(longPath.length).toBeGreaterThan(300);
 
-describe("an interrupted turn", () => {
-  it("has no error, because the text it stopped on is the assistant's reply, not a reason", () => {
-    const running = buildTestState();
-    const events = normalize(running, {
-      ...RESULT,
-      result: "Here is the partial answer I had",
-      terminal_reason: "aborted_streaming",
-    } as unknown as SDKMessage);
-    const done = events.find((event) => event._tag === "turn.completed");
-    expect(done?._tag === "turn.completed" ? done.state : undefined).toBe("interrupted");
-    expect(done?._tag === "turn.completed" ? done.error : undefined).toBeUndefined();
-  });
-});
-
-describe("encoding the events with the protocol schema", () => {
-  const encode = Schema.encodeUnknownSync(HarnessEvent);
-
-  it("encodes every event a whole turn produces", () => {
-    const running = buildTestState();
-    for (const message of TURN) {
-      for (const event of normalize(running, message as SDKMessage)) {
-        expect(() => encode(event)).not.toThrow();
-      }
+    // Leaves path out when over 512 chars or missing.
+    for (const item of listStartedItems([
+      buildToolCalls([
+        ["Write", { file_path: `/${"a".repeat(512)}`, content: "x" }],
+        ["Edit", {}],
+      ]),
+    ])) {
+      expect(item.detail).not.toHaveProperty("path");
+      expect(item.detail).not.toHaveProperty("paths");
     }
-  });
 
-  it("encodes a turn whose output matches its schema, and one whose output does not", () => {
-    for (const structured_output of [{ verdict: "accept" }, { verdict: "maybe" }]) {
-      const running = buildTestState(OUTPUT_SCHEMA);
-      const events = normalize(running, { ...RESULT, structured_output } as unknown as SDKMessage);
-      const done = events.find((event) => event._tag === "turn.completed");
-      expect(done?._tag === "turn.completed" ? done.structuredResult?.outcome : undefined).toBe(
-        structured_output.verdict === "accept" ? "ok" : "schema-failure",
-      );
-      for (const event of events) expect(() => encode(event)).not.toThrow();
-    }
-  });
+    // Path on item.completed for file_change, omitted for non-file_change.
+    expect(
+      listCompletedDetails(buildTestState(), [
+        buildToolCalls([
+          ["Edit", { file_path: "/work/a.ts" }],
+          ["Write", { file_path: "/work/b.ts", content: "x" }],
+        ]),
+        buildResultOf("toolu_1"),
+        buildResultOf("toolu_0"),
+      ]),
+      "file_change completed paths",
+    ).toMatchObject([{ path: "/work/b.ts" }, { path: "/work/a.ts" }]);
 
-  it("encodes a tool result that came back with no output at all", () => {
-    const running = buildTestState();
-    const events = [
-      ASSISTANT_TOOL_USE,
-      {
-        ...TOOL_RESULT,
-        message: { role: "user", content: [{ tool_use_id: TOOL, type: "tool_result" }] },
-      },
-    ].flatMap((message) => normalize(running, message as SDKMessage));
-    const done = events.find((event) => event._tag === "item.completed");
-    expect(done?._tag === "item.completed" ? done.detail : undefined).toEqual({});
-    for (const event of events) expect(() => encode(event)).not.toThrow();
+    const readDetails = listCompletedDetails(buildTestState(), [
+      buildToolCalls([["Read", { file_path: "/work/a.ts" }]]),
+      buildResultOf("toolu_0"),
+    ]);
+    expect(readDetails[0]).not.toHaveProperty("path");
+
+    // Forgets path on interrupted turn for own agent and subagent.
+    const ownInterrupted = listCompletedDetails(buildTestState(), [
+      buildToolCalls([["Edit", { file_path: "/work/a.ts" }]]),
+      { ...RESULT, terminal_reason: "aborted_streaming" },
+      buildResultOf("toolu_0"),
+    ]);
+    expect(ownInterrupted).toHaveLength(1);
+    expect(ownInterrupted[0]).not.toHaveProperty("path");
+
+    const subagentCall = buildToolCalls([["Edit", { file_path: "/work/sub.ts" }]]);
+    const subInterrupted = listCompletedDetails(buildTestState(), [
+      { ...subagentCall, parent_tool_use_id: "toolu_agent" },
+      { ...RESULT, terminal_reason: "aborted_streaming" },
+      buildResultOf("toolu_0", "toolu_agent"),
+    ]);
+    expect(subInterrupted.every((detail) => !("path" in (detail as object)))).toBe(true);
   });
 });
 
@@ -1017,16 +962,16 @@ describe("malformed messages", () => {
     ],
   ];
 
-  for (const [name, message] of broken) {
-    it(`turns ${name} into an unknown item rather than throwing`, () => {
+  it("turns malformed messages into unknown items rather than throwing", () => {
+    for (const [name, message] of broken) {
       const running = buildTestState();
-      expect(() => normalize(running, message as SDKMessage)).not.toThrow();
+      expect(() => normalize(running, message as SDKMessage), name).not.toThrow();
       const kinds = normalizeMessages([message]).map((event) =>
         event.split(" ").slice(0, 2).join(" "),
       );
-      expect(kinds).toContain("item.started unknown");
-    });
-  }
+      expect(kinds, name).toContain("item.started unknown");
+    }
+  });
 });
 
 /**
@@ -1122,22 +1067,23 @@ describe("notices and warnings", () => {
     },
   ];
 
-  for (const one of cases) {
-    it(`shows ${one.name} inside a turn, on that turn`, () => {
-      const running = buildStateInTurn();
-      const events = normalize(running, one.message as SDKMessage);
-      expect(listNotes(events)).toEqual([`${one.kind} ${JSON.stringify(one.text)} in a turn`]);
-      expect(events).toHaveLength(1);
-    });
+  it("shows notices and warnings inside an open turn and between turns without opening a turn", () => {
+    for (const one of cases) {
+      const inTurnEvents = normalize(buildStateInTurn(), one.message as SDKMessage);
+      expect(listNotes(inTurnEvents), `${one.name} (in turn)`).toEqual([
+        `${one.kind} ${JSON.stringify(one.text)} in a turn`,
+      ]);
+      expect(inTurnEvents, `${one.name} (in turn)`).toHaveLength(1);
 
-    it(`shows ${one.name} between turns, without opening a turn`, () => {
-      const running = buildTestState();
-      const events = normalize(running, one.message as SDKMessage);
-      expect(listNotes(events)).toEqual([`${one.kind} ${JSON.stringify(one.text)} between turns`]);
-      expect(events).toHaveLength(1);
-      expect(running.turnId).toBeUndefined();
-    });
-  }
+      const idle = buildTestState();
+      const idleEvents = normalize(idle, one.message as SDKMessage);
+      expect(listNotes(idleEvents), `${one.name} (between turns)`).toEqual([
+        `${one.kind} ${JSON.stringify(one.text)} between turns`,
+      ]);
+      expect(idleEvents, `${one.name} (between turns)`).toHaveLength(1);
+      expect(idle.turnId, `${one.name} (between turns)`).toBeUndefined();
+    }
+  });
 
   const unreadable: ReadonlyArray<readonly [string, unknown, string]> = [
     [
@@ -1172,23 +1118,29 @@ describe("notices and warnings", () => {
     ],
   ];
 
-  for (const [name, message, label] of unreadable) {
-    it(`shows ${name} as the labelled unknown item, and no notice`, () => {
+  it("shows unreadable notice and warning messages as labelled unknown items with no notice", () => {
+    for (const [name, message, label] of unreadable) {
       const { running, reports } = buildReportingState();
       const events = normalize(running, message as SDKMessage);
-      expect(listNotes(events)).toEqual([]);
-      expect(events.map(formatEvent).map((line) => line.replace(/ id-\d+/, ""))).toEqual([
+      expect(listNotes(events), name).toEqual([]);
+      expect(
+        events.map(formatEvent).map((line) => line.replace(/ id-\d+/, "")),
+        name,
+      ).toEqual([
         "turn.started",
         "item.started unknown",
         "item.completed unknown completed",
         "turn.completed completed",
       ]);
-      expect(reports.map((report) => report.label)).toEqual([label]);
-      expect(reports[0]?.error).toBeInstanceOf(Error);
-    });
-  }
+      expect(
+        reports.map((report) => report.label),
+        name,
+      ).toEqual([label]);
+      expect(reports[0]?.error, name).toBeInstanceOf(Error);
+    }
+  });
 
-  it("marks a notice cut to the length of a message", () => {
+  it("truncates long notices and ignores empty memory recalls", () => {
     const events = normalize(
       buildTestState(),
       buildSystem("notification", {
@@ -1200,9 +1152,7 @@ describe("notices and warnings", () => {
     expect(notice?._tag === "runtime.notice" ? notice.message : undefined).toBe(
       `${"n".repeat(MAX_MESSAGE_LENGTH - 2)}…`,
     );
-  });
 
-  it("shows no notice for a recall of no memories", () => {
     expect(
       normalizeMessages([buildSystem("memory_recall", { mode: "select", memories: [] })]),
     ).toEqual([]);
@@ -1217,18 +1167,17 @@ describe("a usage limit", () => {
     rate_limit_info: info,
   });
 
-  it("warns when it is rejected, with the time it resets in UTC", () => {
-    const running = buildStateInTurn();
-    const events = normalize(
-      running,
-      buildRateLimit({ status: "rejected", resetsAt: RESET_AT }) as unknown as SDKMessage,
-    );
-    expect(listNotes(events)).toEqual([
-      'runtime.warning "Usage limit reached, resets at 2026-10-28 14:00 UTC" in a turn',
-    ]);
-  });
+  it("warns on rejected limits (with or without reset time or rejected overage) and deduplicates until allowed again", () => {
+    expect(
+      listNotes(
+        normalize(
+          buildStateInTurn(),
+          buildRateLimit({ status: "rejected", resetsAt: RESET_AT }) as unknown as SDKMessage,
+        ),
+      ),
+      "with reset time",
+    ).toEqual(['runtime.warning "Usage limit reached, resets at 2026-10-28 14:00 UTC" in a turn']);
 
-  it("warns without a reset time when the message gives none", () => {
     expect(
       listNotes(
         normalize(
@@ -1236,72 +1185,71 @@ describe("a usage limit", () => {
           buildRateLimit({ status: "rejected" }) as unknown as SDKMessage,
         ),
       ),
+      "without reset time",
     ).toEqual(['runtime.warning "Usage limit reached" between turns']);
-  });
 
-  it("warns when the overage that could cover it is rejected too", () => {
-    const events = normalize(
-      buildTestState(),
-      buildRateLimit({
-        status: "rejected",
-        resetsAt: RESET_AT,
-        overageStatus: "rejected",
-        isUsingOverage: false,
-      }) as unknown as SDKMessage,
-    );
-    expect(listNotes(events)).toHaveLength(1);
-  });
+    expect(
+      listNotes(
+        normalize(
+          buildTestState(),
+          buildRateLimit({
+            status: "rejected",
+            resetsAt: RESET_AT,
+            overageStatus: "rejected",
+            isUsingOverage: false,
+          }) as unknown as SDKMessage,
+        ),
+      ),
+      "overage rejected",
+    ).toHaveLength(1);
 
-  it("warns once while the limit stays blocked, and again when it becomes blocked after being allowed", () => {
     const running = buildTestState();
     const blocked = buildRateLimit({ status: "rejected", resetsAt: RESET_AT });
-    const events = [
+    const counts = [
       blocked,
       blocked,
       buildRateLimit({ status: "rejected", resetsAt: RESET_AT + 60 }),
       buildRateLimit({ status: "allowed" }),
       blocked,
-    ].map((message) => listNotes(normalize(running, message as unknown as SDKMessage)));
-    expect(events.map((notes) => notes.length)).toEqual([1, 0, 0, 0, 1]);
+    ].map((message) => listNotes(normalize(running, message as unknown as SDKMessage)).length);
+    expect(counts, "warn once per blocked span").toEqual([1, 0, 0, 0, 1]);
   });
 
-  const notBlocked: ReadonlyArray<readonly [string, Readonly<Record<string, unknown>>]> = [
-    ["allowed", { status: "allowed" }],
-    ["close to the limit", { status: "allowed_warning", utilization: 0.9 }],
-    ["rejected but overage is allowed", { status: "rejected", overageStatus: "allowed" }],
-    [
-      "rejected but overage is allowed with a warning",
-      { status: "rejected", overageStatus: "allowed_warning" },
-    ],
-    ["rejected but overage is in use", { status: "rejected", isUsingOverage: true }],
-    [
-      "rejected but overage is in use, by its other name",
-      { status: "rejected", overageInUse: true },
-    ],
-  ];
-
-  for (const [name, info] of notBlocked) {
-    it(`shows nothing when the limit is ${name}`, () => {
-      expect(normalizeMessages([buildRateLimit(info)])).toEqual([]);
-    });
-  }
+  it("shows nothing when the limit is allowed or covered by overage", () => {
+    const notBlocked: ReadonlyArray<readonly [string, Readonly<Record<string, unknown>>]> = [
+      ["allowed", { status: "allowed" }],
+      ["close to the limit", { status: "allowed_warning", utilization: 0.9 }],
+      ["rejected but overage is allowed", { status: "rejected", overageStatus: "allowed" }],
+      [
+        "rejected but overage is allowed with a warning",
+        { status: "rejected", overageStatus: "allowed_warning" },
+      ],
+      ["rejected but overage is in use", { status: "rejected", isUsingOverage: true }],
+      [
+        "rejected but overage is in use, by its other name",
+        { status: "rejected", overageInUse: true },
+      ],
+    ];
+    for (const [name, info] of notBlocked) {
+      expect(normalizeMessages([buildRateLimit(info)]), name).toEqual([]);
+    }
+  });
 });
 
 describe("output of a slash command Claude ran itself", () => {
   const OUTPUT = buildSystem("local_command_output", { content: "Total cost: $0.01" });
 
-  it("is an assistant message in the open turn", () => {
-    const running = buildStateInTurn();
-    const events = normalize(running, OUTPUT as unknown as SDKMessage);
-    expect(events.map(formatEvent)).toEqual([
+  it("emits an assistant message inside an open turn or in a synthetic turn between turns", () => {
+    expect(
+      normalize(buildStateInTurn(), OUTPUT as unknown as SDKMessage).map(formatEvent),
+      "in open turn",
+    ).toEqual([
       "item.started assistant_message id-3",
       'content.delta assistant_text "Total cost: $0.01"',
       "item.completed assistant_message id-3 completed",
     ]);
-  });
 
-  it("is an assistant message in a synthetic turn that closes after it, between turns", () => {
-    expect(normalizeMessages([OUTPUT])).toEqual([
+    expect(normalizeMessages([OUTPUT]), "between turns").toEqual([
       "turn.started",
       "item.started assistant_message id-3",
       'content.delta assistant_text "Total cost: $0.01"',
@@ -1322,63 +1270,75 @@ describe("a message nobody decided how to show", () => {
 
   const HOLOGRAM = { type: "hologram", session_id: NATIVE };
 
-  const cases: ReadonlyArray<readonly [string, unknown, string]> = [
-    ["a type the SDK does not list", HOLOGRAM, "claude: hologram"],
-    ["a system subtype the SDK does not list", buildSystem("foo_bar"), "claude: system/foo_bar"],
-    ["a system message with no subtype", { type: "system", session_id: NATIVE }, "claude: system"],
-    ["a message with no type", { session_id: NATIVE }, "claude: message with no type"],
-    [
-      "a type named like an object method",
-      { type: "constructor", session_id: NATIVE },
-      "claude: constructor",
-    ],
-  ];
-
-  for (const [name, message, label] of cases) {
-    it(`shows ${name} as an item with the label ${label}, and reports it`, () => {
+  it("labels, escapes, truncates, and reports unknown or unreadable messages while ignoring purposeful drops", () => {
+    const cases: ReadonlyArray<readonly [string, unknown, string]> = [
+      ["a type the SDK does not list", HOLOGRAM, "claude: hologram"],
+      ["a system subtype the SDK does not list", buildSystem("foo_bar"), "claude: system/foo_bar"],
+      [
+        "a system message with no subtype",
+        { type: "system", session_id: NATIVE },
+        "claude: system",
+      ],
+      ["a message with no type", { session_id: NATIVE }, "claude: message with no type"],
+      [
+        "a type named like an object method",
+        { type: "constructor", session_id: NATIVE },
+        "claude: constructor",
+      ],
+    ];
+    for (const [name, message, label] of cases) {
       const { running, reports } = buildReportingState();
       const first = normalize(running, message as SDKMessage);
-      expect(listUnknownLabels(first)).toEqual([label]);
-      expect(reports).toEqual([{ label, error: undefined }]);
+      expect(listUnknownLabels(first), name).toEqual([label]);
+      expect(reports, name).toEqual([{ label, error: undefined }]);
       // Every message is reported. Logging a label once is up to the reporter.
-      expect(listUnknownLabels(normalize(running, message as SDKMessage))).toEqual([label]);
-      expect(reports).toHaveLength(2);
-    });
-  }
+      expect(listUnknownLabels(normalize(running, message as SDKMessage)), name).toEqual([label]);
+      expect(reports, name).toHaveLength(2);
+    }
 
-  it("closes the synthetic turn it opened right after the item", () => {
-    const running = buildTestState();
-    const lines = normalize(running, HOLOGRAM as unknown as SDKMessage).map(formatEvent);
-    expect(lines).toEqual([
+    // Known message whose fields cannot be read.
+    const { running: unreadableState, reports: unreadableReports } = buildReportingState();
+    const unreadableEvents = normalize(unreadableState, {
+      type: "system",
+      subtype: "compact_boundary",
+    } as SDKMessage);
+    expect(listUnknownLabels(unreadableEvents)).toEqual(["claude: system/compact_boundary"]);
+    expect(unreadableReports).toHaveLength(1);
+    expect(unreadableReports[0]?.label).toBe("claude: system/compact_boundary");
+    expect(unreadableReports[0]?.error).toBeInstanceOf(Error);
+
+    // Control and direction characters escaped.
+    const escapedEvents = normalize(buildTestState(), {
+      type: "system",
+      subtype: "foo\nbar\u202ebaz",
+    } as unknown as SDKMessage);
+    expect(listUnknownLabels(escapedEvents)).toEqual(["claude: system/foo\\u{a}bar\\u{202e}baz"]);
+
+    // Very long type truncated.
+    const longEvents = normalize(buildTestState(), {
+      type: "x".repeat(2000),
+    } as unknown as SDKMessage);
+    const [longLabel] = listUnknownLabels(longEvents);
+    expect(longLabel?.length).toBeLessThanOrEqual(512);
+    expect(longLabel?.startsWith("claude: xxx")).toBe(true);
+
+    // Messages dropped on purpose are not reported.
+    const { running: droppedState, reports: droppedReports } = buildReportingState();
+    normalize(droppedState, buildSystem("permission_denied", { tool_name: "Bash" }) as SDKMessage);
+    normalize(droppedState, { type: "tool_progress", session_id: NATIVE } as SDKMessage);
+    expect(droppedReports).toEqual([]);
+  });
+
+  it("closes synthetic turns for unknown and malformed model messages while preserving open turns and raw payloads", () => {
+    const idle = buildTestState();
+    expect(normalize(idle, HOLOGRAM as unknown as SDKMessage).map(formatEvent)).toEqual([
       "turn.started",
       "item.started unknown id-3",
       "item.completed unknown id-3 completed",
       "turn.completed completed",
     ]);
-    expect(running.turnId).toBeUndefined();
-  });
+    expect(idle.turnId).toBeUndefined();
 
-  it("labels a known message whose fields cannot be read, and reports what failed", () => {
-    const { running, reports } = buildReportingState();
-    const events = normalize(running, {
-      type: "system",
-      subtype: "compact_boundary",
-    } as SDKMessage);
-    expect(listUnknownLabels(events)).toEqual(["claude: system/compact_boundary"]);
-    expect(reports).toHaveLength(1);
-    expect(reports[0]?.label).toBe("claude: system/compact_boundary");
-    expect(reports[0]?.error).toBeInstanceOf(Error);
-  });
-
-  it("writes control and direction characters of the type and subtype as escapes", () => {
-    const events = normalize(buildTestState(), {
-      type: "system",
-      subtype: "foo\nbar\u202ebaz",
-    } as unknown as SDKMessage);
-    expect(listUnknownLabels(events)).toEqual(["claude: system/foo\\u{a}bar\\u{202e}baz"]);
-  });
-
-  it("closes the synthetic turn a malformed model output message opened", () => {
     for (const message of [
       { type: "assistant", parent_tool_use_id: null },
       { type: "stream_event", parent_tool_use_id: null },
@@ -1395,39 +1355,22 @@ describe("a message nobody decided how to show", () => {
       ]);
       expect(running.turnId, message.type).toBeUndefined();
     }
-  });
 
-  it("keeps the raw payload on the unknown item of a stream_event that could not be read", () => {
-    const events = normalize(buildStateInTurn(), {
+    const streamEvents = normalize(buildStateInTurn(), {
       type: "stream_event",
       parent_tool_use_id: null,
     } as unknown as SDKMessage);
-    const unknown = events.find((event) => event._tag === "item.started");
-    expect(unknown?.raw?.source).toBe(CLAUDE_SDK_MESSAGE);
-  });
+    expect(streamEvents.find((event) => event._tag === "item.started")?.raw?.source).toBe(
+      CLAUDE_SDK_MESSAGE,
+    );
 
-  it("leaves the turn that was already open when a malformed model output message arrives", () => {
-    const running = buildStateInTurn();
-    const lines = normalize(running, {
-      type: "assistant",
-      parent_tool_use_id: null,
-    } as unknown as SDKMessage).map(formatEvent);
-    expect(lines).toEqual(["item.started unknown id-3", "item.completed unknown id-3 completed"]);
-    expect(running.turnId).toBeDefined();
-  });
-
-  it("cuts a very long type to fit the label", () => {
-    const events = normalize(buildTestState(), { type: "x".repeat(2000) } as unknown as SDKMessage);
-    const [label] = listUnknownLabels(events);
-    expect(label?.length).toBeLessThanOrEqual(512);
-    expect(label?.startsWith("claude: xxx")).toBe(true);
-  });
-
-  it("does not report a message that was dropped on purpose", () => {
-    const { running, reports } = buildReportingState();
-    normalize(running, buildSystem("permission_denied", { tool_name: "Bash" }) as SDKMessage);
-    normalize(running, { type: "tool_progress", session_id: NATIVE } as SDKMessage);
-    expect(reports).toEqual([]);
+    const open = buildStateInTurn();
+    expect(
+      normalize(open, { type: "assistant", parent_tool_use_id: null } as unknown as SDKMessage).map(
+        formatEvent,
+      ),
+    ).toEqual(["item.started unknown id-3", "item.completed unknown id-3 completed"]);
+    expect(open.turnId).toBeDefined();
   });
 });
 
@@ -1451,82 +1394,75 @@ describe("a context compaction", () => {
     summary: SUMMARY,
   };
 
-  it("runs as one item from the compacting status to the summary, inside a turn the user started", () => {
-    const running = buildStateInTurn();
-    const events = COMPACT_SEQUENCE.flatMap((message) => normalize(running, message as SDKMessage));
-    expect(events.map(formatEvent)).toEqual([
-      "item.started context_compaction id-3",
-      "item.completed context_compaction id-3 completed",
-      // The result ends the user's turn, as for any other message.
-      "session.usage.updated",
-      "turn.completed completed",
-    ]);
-    const started = events.find((event) => event._tag === "item.started");
-    expect(started?._tag === "item.started" ? started.detail : undefined).toEqual({});
-    expect(listCompactionDetails(events)).toEqual([COMPLETED_DETAIL]);
-  });
-
-  it("runs in a synthetic turn that closes with it, and the trailing result adds no turn", () => {
-    const running = buildTestState();
-    const events = COMPACT_SEQUENCE.flatMap((message) => normalize(running, message as SDKMessage));
-    expect(events.map(formatEvent)).toEqual([
-      "turn.started",
-      "item.started context_compaction id-3",
-      "item.completed context_compaction id-3 completed",
-      "turn.completed completed",
-      "session.usage.updated",
-    ]);
-    expect(listCompactionDetails(events)).toEqual([COMPLETED_DETAIL]);
-    expect(isAnyAgentWorking(running)).toBe(false);
-  });
-
-  it("keeps the synthetic turn open while the compaction runs", () => {
-    const running = buildTestState();
-    normalize(running, COMPACTING as SDKMessage);
-    normalize(running, COMPACT_SEQUENCE[1] as SDKMessage);
-    normalize(running, COMPACT_BOUNDARY as SDKMessage);
-    expect(isAnyAgentWorking(running)).toBe(true);
-  });
-
-  it("shows one item when the compacting status arrives twice", () => {
-    const lines = normalizeMessages([COMPACTING, COMPACTING], buildStateInTurn());
-    expect(lines).toEqual(["item.started context_compaction id-3"]);
-  });
-
-  it("fails when the status reports the compaction failed, and closes the turn it opened", () => {
-    const failed = buildSystem("status", {
-      status: null,
-      compact_result: "failed",
-      compact_error: "too large",
-    });
-    expect(normalizeMessages([COMPACTING, failed])).toEqual([
-      "turn.started",
-      "item.started context_compaction id-3",
-      "item.completed context_compaction id-3 failed",
-      "turn.completed completed",
-    ]);
-    // In the user's turn, the turn stays open for its own result.
-    expect(normalizeMessages([COMPACTING, failed], buildStateInTurn())).toEqual([
-      "item.started context_compaction id-3",
-      "item.completed context_compaction id-3 failed",
-    ]);
-  });
-
-  it("starts the item at the boundary when no status announced it, with what the boundary knows", () => {
-    const running = buildStateInTurn();
-    const events = [COMPACT_BOUNDARY, COMPACT_SUMMARY].flatMap((message) =>
-      normalize(running, message as SDKMessage),
+  it("runs inside a user turn, in a synthetic turn between turns, twice in a row, and handles duplicate status or boundary-first starts", () => {
+    // Inside a turn the user started.
+    const inTurn = buildStateInTurn();
+    const inTurnEvents = COMPACT_SEQUENCE.flatMap((message) =>
+      normalize(inTurn, message as SDKMessage),
     );
-    const started = events.find((event) => event._tag === "item.started");
-    expect(started?._tag === "item.started" ? started.detail : undefined).toEqual({
+    expect(inTurnEvents.map(formatEvent), "inside user turn").toEqual([
+      "item.started context_compaction id-3",
+      "item.completed context_compaction id-3 completed",
+      "session.usage.updated",
+      "turn.completed completed",
+    ]);
+    const started = inTurnEvents.find((event) => event._tag === "item.started");
+    expect(started?._tag === "item.started" ? started.detail : undefined).toEqual({});
+    expect(listCompactionDetails(inTurnEvents)).toEqual([COMPLETED_DETAIL]);
+
+    // Between turns: synthetic turn stays open while compacting, closes with it, trailing result adds no turn.
+    const idle = buildTestState();
+    normalize(idle, COMPACTING as SDKMessage);
+    normalize(idle, COMPACT_SEQUENCE[1] as SDKMessage);
+    normalize(idle, COMPACT_BOUNDARY as SDKMessage);
+    expect(isAnyAgentWorking(idle), "synthetic turn open while running").toBe(true);
+
+    const synth = buildTestState();
+    const synthEvents = COMPACT_SEQUENCE.flatMap((message) =>
+      normalize(synth, message as SDKMessage),
+    );
+    expect(synthEvents.map(formatEvent), "synthetic turn sequence").toEqual([
+      "turn.started",
+      "item.started context_compaction id-3",
+      "item.completed context_compaction id-3 completed",
+      "turn.completed completed",
+      "session.usage.updated",
+    ]);
+    expect(listCompactionDetails(synthEvents)).toEqual([COMPLETED_DETAIL]);
+    expect(isAnyAgentWorking(synth)).toBe(false);
+
+    // Two compactions in a row.
+    const two = buildTestState();
+    const twoEvents = [...COMPACT_SEQUENCE, ...COMPACT_SEQUENCE].flatMap((message) =>
+      normalize(two, message as SDKMessage),
+    );
+    expect(listCompactionDetails(twoEvents), "two compactions").toEqual([
+      COMPLETED_DETAIL,
+      COMPLETED_DETAIL,
+    ]);
+    expect(twoEvents.filter((event) => event._tag === "turn.started")).toHaveLength(2);
+    expect(twoEvents.filter((event) => event._tag === "turn.completed")).toHaveLength(2);
+    expect(isAnyAgentWorking(two)).toBe(false);
+
+    // Duplicate compacting status produces one item.
+    expect(normalizeMessages([COMPACTING, COMPACTING], buildStateInTurn())).toEqual([
+      "item.started context_compaction id-3",
+    ]);
+
+    // Starts at boundary when no status announced it.
+    const boundaryState = buildStateInTurn();
+    const boundaryFirst = [COMPACT_BOUNDARY, COMPACT_SUMMARY].flatMap((message) =>
+      normalize(boundaryState, message as SDKMessage),
+    );
+    const boundaryStart = boundaryFirst.find((event) => event._tag === "item.started");
+    expect(boundaryStart?._tag === "item.started" ? boundaryStart.detail : undefined).toEqual({
       trigger: "manual",
       tokensBefore: 21326,
       tokensAfter: 6086,
     });
-    expect(listCompactionDetails(events)).toEqual([COMPLETED_DETAIL]);
-  });
+    expect(listCompactionDetails(boundaryFirst)).toEqual([COMPLETED_DETAIL]);
 
-  it("completes without a summary at any conversation message that is not the summary", () => {
+    // Completes without a summary at any non-summary conversation message.
     const notSummaries: ReadonlyArray<readonly [string, unknown]> = [
       ["an assistant message", ASSISTANT_TEXT],
       ["the user's own input", { ...COMPACT_SUMMARY, isSynthetic: false }],
@@ -1541,14 +1477,13 @@ describe("a context compaction", () => {
         { trigger: "manual", tokensBefore: 21326, tokensAfter: 6086 },
       ]);
     }
-  });
 
-  it("completes before the message that follows it, which keeps the turn it opened", () => {
-    const running = buildTestState();
-    const lines = [COMPACTING, COMPACT_BOUNDARY, ASSISTANT_TOOL_USE].flatMap((message) =>
-      normalize(running, message as SDKMessage).map(formatEvent),
+    // Completes before a following message, which keeps the turn it opened.
+    const followState = buildTestState();
+    const followLines = [COMPACTING, COMPACT_BOUNDARY, ASSISTANT_TOOL_USE].flatMap((message) =>
+      normalize(followState, message as SDKMessage).map(formatEvent),
     );
-    expect(lines.slice(0, 5)).toEqual([
+    expect(followLines.slice(0, 5), "completes before following message").toEqual([
       "turn.started",
       "item.started context_compaction id-3",
       "item.completed context_compaction id-3 completed",
@@ -1557,51 +1492,88 @@ describe("a context compaction", () => {
     ]);
   });
 
-  it("cuts a summary to the length of a message", () => {
-    const long = {
-      ...COMPACT_SUMMARY,
-      message: { role: "user", content: "s".repeat(MAX_MESSAGE_LENGTH + 100) },
-    };
-    const running = buildStateInTurn();
-    const events = [COMPACTING, COMPACT_BOUNDARY, long].flatMap((message) =>
-      normalize(running, message as SDKMessage),
-    );
-    const summary = listCompactionDetails(events)[0]?.summary;
-    expect(summary).toHaveLength(MAX_MESSAGE_LENGTH);
-    // A cut summary says so, and a cut inside an emoji drops the whole emoji.
-    expect(summary?.endsWith("…")).toBe(true);
-  });
-
-  it("drops a whole emoji from a summary cut inside it", () => {
-    const text = `${"s".repeat(MAX_MESSAGE_LENGTH - 2)}😀tail`;
-    const running = buildStateInTurn();
-    const events = [
-      COMPACTING,
-      COMPACT_BOUNDARY,
-      { ...COMPACT_SUMMARY, message: { content: text } },
-    ].flatMap((message) => normalize(running, message as SDKMessage));
-    expect(listCompactionDetails(events)[0]?.summary).toBe(
-      `${"s".repeat(MAX_MESSAGE_LENGTH - 2)}…`,
-    );
-  });
-
-  it("fails when the turn ends before the boundary arrives", () => {
-    const lines = normalizeMessages([COMPACTING, RESULT], buildStateInTurn());
-    expect(lines).toEqual([
+  it("handles compaction failure, null statuses, aborts, turn ends, and session exit", () => {
+    const failed = buildSystem("status", {
+      status: null,
+      compact_result: "failed",
+      compact_error: "too large",
+    });
+    expect(normalizeMessages([COMPACTING, failed]), "failed between turns").toEqual([
+      "turn.started",
+      "item.started context_compaction id-3",
+      "item.completed context_compaction id-3 failed",
+      "turn.completed completed",
+    ]);
+    expect(normalizeMessages([COMPACTING, failed], buildStateInTurn()), "failed in turn").toEqual([
+      "item.started context_compaction id-3",
+      "item.completed context_compaction id-3 failed",
+    ]);
+    expect(
+      normalizeMessages(
+        [COMPACTING, buildSystem("status", { status: null, compact_result: "failed" }), RESULT],
+        buildStateInTurn(),
+      ),
+      "user turn ends after failed compaction",
+    ).toEqual([
       "item.started context_compaction id-3",
       "item.completed context_compaction id-3 failed",
       "session.usage.updated",
       "turn.completed completed",
     ]);
-  });
 
-  it("fails when the session exits before the boundary arrives, and completes when it exits after", () => {
+    // Null status with no result before boundary fails; with success or after boundary or permissionMode does not.
+    const nullStatus = buildSystem("status", { status: null });
+    expect(normalizeMessages([COMPACTING, nullStatus]), "null status between turns").toEqual([
+      "turn.started",
+      "item.started context_compaction id-3",
+      "item.completed context_compaction id-3 failed",
+      "turn.completed completed",
+    ]);
+    expect(
+      normalizeMessages([COMPACTING, nullStatus], buildStateInTurn()),
+      "null status in turn",
+    ).toEqual([
+      "item.started context_compaction id-3",
+      "item.completed context_compaction id-3 failed",
+    ]);
+
+    const afterSuccess = buildStateInTurn();
+    const afterSuccessEvents = [
+      COMPACTING,
+      buildSystem("status", { status: null, compact_result: "success" }),
+      COMPACT_BOUNDARY,
+    ].flatMap((message) => normalize(afterSuccess, message as SDKMessage));
+    expect(afterSuccessEvents.map(formatEvent)).toEqual(["item.started context_compaction id-3"]);
+    expect(normalize(afterSuccess, nullStatus as SDKMessage)).toEqual([]);
+    expect(afterSuccess.compaction).toBeDefined();
+
+    const modeState = buildStateInTurn();
+    const modeEvents = [
+      COMPACTING,
+      buildSystem("status", { status: null, permissionMode: "bypassPermissions" }),
+      COMPACT_BOUNDARY,
+      COMPACT_SUMMARY,
+    ].flatMap((message) => normalize(modeState, message as SDKMessage));
+    expect(modeEvents.map(formatEvent)).toEqual([
+      "item.started context_compaction id-3",
+      "item.completed context_compaction id-3 completed",
+    ]);
+    expect(listCompactionDetails(modeEvents)).toEqual([COMPLETED_DETAIL]);
+
+    // Turn ends before boundary.
+    expect(normalizeMessages([COMPACTING, RESULT], buildStateInTurn())).toEqual([
+      "item.started context_compaction id-3",
+      "item.completed context_compaction id-3 failed",
+      "session.usage.updated",
+      "turn.completed completed",
+    ]);
+
+    // Session exits before and after boundary.
     const completeAtEnd = (running: Normalizing): ReadonlyArray<Event> => {
       const events: Array<Event> = [];
       completeCompactionAtEnd(running, events);
       return events;
     };
-
     const early = buildStateInTurn();
     normalize(early, COMPACTING as SDKMessage);
     expect(completeAtEnd(early).map(formatEvent)).toEqual([
@@ -1615,20 +1587,8 @@ describe("a context compaction", () => {
     expect(listCompactionDetails(completeAtEnd(late))).toEqual([
       { trigger: "manual", tokensBefore: 21326, tokensAfter: 6086 },
     ]);
-  });
 
-  it("drops a count it cannot read and keeps the rest", () => {
-    const running = buildStateInTurn();
-    const boundary = buildSystem("compact_boundary", {
-      compact_metadata: { trigger: "sometimes", pre_tokens: 100, post_tokens: "many" },
-    });
-    const events = [boundary, COMPACT_SUMMARY].flatMap((message) =>
-      normalize(running, message as SDKMessage),
-    );
-    expect(listCompactionDetails(events)).toEqual([{ tokensBefore: 100, summary: SUMMARY }]);
-  });
-
-  it("ends as an interrupted turn when the user aborts while it compacts", () => {
+    // Abort before and after boundary.
     const aborted = { ...RESULT, terminal_reason: "aborted_streaming" };
     expect(normalizeMessages([COMPACTING, aborted], buildStateInTurn())).toEqual([
       "item.started context_compaction id-3",
@@ -1636,101 +1596,72 @@ describe("a context compaction", () => {
       "session.usage.updated",
       "turn.completed interrupted",
     ]);
-    // Past the boundary the item has its counts, and the abort still ends the turn.
-    const afterBoundary = buildStateInTurn();
-    const events = [COMPACTING, COMPACT_BOUNDARY, aborted].flatMap((message) =>
-      normalize(afterBoundary, message as SDKMessage),
+    const abortAfterState = buildStateInTurn();
+    const abortAfterBoundary = [COMPACTING, COMPACT_BOUNDARY, aborted].flatMap((message) =>
+      normalize(abortAfterState, message as SDKMessage),
     );
-    expect(events.map(formatEvent).slice(-3)).toEqual([
+    expect(abortAfterBoundary.map(formatEvent).slice(-3)).toEqual([
       "item.completed context_compaction id-3 completed",
       "session.usage.updated",
       "turn.completed interrupted",
     ]);
-    expect(listCompactionDetails(events)).toEqual([
+    expect(listCompactionDetails(abortAfterBoundary)).toEqual([
       { trigger: "manual", tokensBefore: 21326, tokensAfter: 6086 },
     ]);
   });
 
-  it("ends the user's turn with its own result after a failed compaction", () => {
-    const failed = buildSystem("status", { status: null, compact_result: "failed" });
-    expect(normalizeMessages([COMPACTING, failed, RESULT], buildStateInTurn())).toEqual([
-      "item.started context_compaction id-3",
-      "item.completed context_compaction id-3 failed",
-      "session.usage.updated",
-      "turn.completed completed",
-    ]);
-  });
+  it("truncates summaries, drops unreadable metadata counts, and ignores passing-by system messages", () => {
+    const longState = buildStateInTurn();
+    const longEvents = [
+      COMPACTING,
+      COMPACT_BOUNDARY,
+      {
+        ...COMPACT_SUMMARY,
+        message: { role: "user", content: "s".repeat(MAX_MESSAGE_LENGTH + 100) },
+      },
+    ].flatMap((message) => normalize(longState, message as SDKMessage));
+    const longSummary = listCompactionDetails(longEvents)[0]?.summary;
+    expect(longSummary).toHaveLength(MAX_MESSAGE_LENGTH);
+    expect(longSummary?.endsWith("…")).toBe(true);
 
-  it("runs two compactions in a row, each in a synthetic turn that closes with it", () => {
-    const running = buildTestState();
-    const events = [...COMPACT_SEQUENCE, ...COMPACT_SEQUENCE].flatMap((message) =>
-      normalize(running, message as SDKMessage),
+    const emojiState = buildStateInTurn();
+    const emojiEvents = [
+      COMPACTING,
+      COMPACT_BOUNDARY,
+      { ...COMPACT_SUMMARY, message: { content: `${"s".repeat(MAX_MESSAGE_LENGTH - 2)}😀tail` } },
+    ].flatMap((message) => normalize(emojiState, message as SDKMessage));
+    expect(listCompactionDetails(emojiEvents)[0]?.summary).toBe(
+      `${"s".repeat(MAX_MESSAGE_LENGTH - 2)}…`,
     );
-    expect(listCompactionDetails(events)).toEqual([COMPLETED_DETAIL, COMPLETED_DETAIL]);
-    expect(events.filter((event) => event._tag === "turn.started")).toHaveLength(2);
-    expect(events.filter((event) => event._tag === "turn.completed")).toHaveLength(2);
-    expect(isAnyAgentWorking(running)).toBe(false);
-  });
 
-  it("fails when the status ends with no result before a boundary, and closes the turn it opened", () => {
-    const ended = buildSystem("status", { status: null });
-    expect(normalizeMessages([COMPACTING, ended])).toEqual([
-      "turn.started",
-      "item.started context_compaction id-3",
-      "item.completed context_compaction id-3 failed",
-      "turn.completed completed",
+    const badCountState = buildStateInTurn();
+    const badCountEvents = [
+      buildSystem("compact_boundary", {
+        compact_metadata: { trigger: "sometimes", pre_tokens: 100, post_tokens: "many" },
+      }),
+      COMPACT_SUMMARY,
+    ].flatMap((message) => normalize(badCountState, message as SDKMessage));
+    expect(listCompactionDetails(badCountEvents)).toEqual([
+      { tokensBefore: 100, summary: SUMMARY },
     ]);
-    expect(normalizeMessages([COMPACTING, ended], buildStateInTurn())).toEqual([
-      "item.started context_compaction id-3",
-      "item.completed context_compaction id-3 failed",
-    ]);
-  });
 
-  it("does not fail on a status that ends with a result, or on one after the boundary", () => {
-    const succeeded = buildSystem("status", { status: null, compact_result: "success" });
-    const running = buildStateInTurn();
-    const events = [COMPACTING, succeeded, COMPACT_BOUNDARY].flatMap((message) =>
-      normalize(running, message as SDKMessage),
-    );
-    expect(events.map(formatEvent)).toEqual(["item.started context_compaction id-3"]);
-    // Past the boundary a status passes by: it neither fails nor completes the item.
-    const ended = normalize(running, buildSystem("status", { status: null }) as SDKMessage);
-    expect(ended).toEqual([]);
-    expect(running.compaction).toBeDefined();
-  });
-
-  it("keeps running through a null status that carries a permission mode", () => {
-    const modeUpdate = buildSystem("status", { status: null, permissionMode: "bypassPermissions" });
-    const running = buildStateInTurn();
-    const events = [COMPACTING, modeUpdate, COMPACT_BOUNDARY, COMPACT_SUMMARY].flatMap((message) =>
-      normalize(running, message as SDKMessage),
-    );
-    expect(events.map(formatEvent)).toEqual([
-      "item.started context_compaction id-3",
-      "item.completed context_compaction id-3 completed",
-    ]);
-    expect(listCompactionDetails(events)).toEqual([COMPLETED_DETAIL]);
-  });
-
-  it("is not completed by a system message, a rate limit event or a tool progress tick", () => {
-    const passingBy = [
+    const passingState = buildStateInTurn();
+    const passingEvents = [
+      COMPACTING,
+      COMPACT_BOUNDARY,
       buildSystem("informational", { content: "hi", level: "info" }),
       buildSystem("status", { status: "requesting" }),
       INIT,
       RATE_LIMIT,
       { type: "tool_progress", session_id: NATIVE },
-    ];
-    const running = buildStateInTurn();
-    const events = [COMPACTING, COMPACT_BOUNDARY, ...passingBy].flatMap((message) =>
-      normalize(running, message as SDKMessage),
-    );
-    expect(listCompactionDetails(events)).toEqual([]);
-    expect(listCompactionDetails(normalize(running, COMPACT_SUMMARY as SDKMessage))).toEqual([
+    ].flatMap((message) => normalize(passingState, message as SDKMessage));
+    expect(listCompactionDetails(passingEvents)).toEqual([]);
+    expect(listCompactionDetails(normalize(passingState, COMPACT_SUMMARY as SDKMessage))).toEqual([
       COMPLETED_DETAIL,
     ]);
   });
 
-  describe("when a frame fails after the compaction completed with it", () => {
+  it("completes compaction before malformed frames and ignores concurrent subagent activity between boundary and summary", () => {
     const failing: ReadonlyArray<readonly [string, unknown]> = [
       [
         "an assistant message with no message",
@@ -1741,45 +1672,41 @@ describe("a context compaction", () => {
         { type: "user", session_id: NATIVE, parent_tool_use_id: null, message: null },
       ],
     ];
-
     for (const [name, frame] of failing) {
-      it(`still completes the compaction and its turn before ${name}`, () => {
-        const lines = normalizeMessages([COMPACTING, COMPACT_BOUNDARY, frame]).map((line) =>
-          line.replace(/ id-\d+/, ""),
-        );
-        expect(lines).toEqual([
-          "turn.started",
-          "item.started context_compaction",
-          "item.completed context_compaction completed",
-          "turn.completed completed",
-          "turn.started",
-          "item.started unknown",
-          "item.completed unknown completed",
-          "turn.completed completed",
-        ]);
-      });
+      const lines = normalizeMessages([COMPACTING, COMPACT_BOUNDARY, frame]).map((line) =>
+        line.replace(/ id-\d+/, ""),
+      );
+      expect(lines, name).toEqual([
+        "turn.started",
+        "item.started context_compaction",
+        "item.completed context_compaction completed",
+        "turn.completed completed",
+        "turn.started",
+        "item.started unknown",
+        "item.completed unknown completed",
+        "turn.completed completed",
+      ]);
     }
 
-    it("puts the raw payload on the unknown item, not on the compaction it completed", () => {
-      const running = buildTestState();
-      const broken = {
-        type: "assistant",
-        session_id: NATIVE,
-        parent_tool_use_id: null,
-        message: null,
-      };
-      for (const message of [COMPACTING, COMPACT_BOUNDARY]) {
-        normalize(running, message as SDKMessage);
-      }
-      const events = normalize(running, broken as unknown as SDKMessage);
-      const withRaw = events.filter((event) => "raw" in event && event.raw !== undefined);
-      expect(withRaw.map(formatEvent).map((line) => line.replace(/ id-\d+/, ""))).toEqual([
-        "item.started unknown",
-      ]);
-    });
-  });
+    // Raw payload stays on the unknown item, not the completed compaction.
+    const rawState = buildTestState();
+    for (const message of [COMPACTING, COMPACT_BOUNDARY]) {
+      normalize(rawState, message as SDKMessage);
+    }
+    const rawEvents = normalize(rawState, {
+      type: "assistant",
+      session_id: NATIVE,
+      parent_tool_use_id: null,
+      message: null,
+    } as unknown as SDKMessage);
+    expect(
+      rawEvents
+        .filter((event) => "raw" in event && event.raw !== undefined)
+        .map(formatEvent)
+        .map((line) => line.replace(/ id-\d+/, "")),
+    ).toEqual(["item.started unknown"]);
 
-  describe("with a subagent working", () => {
+    // With a subagent working: neither task_notification, notices, nor subagent frames prematurely complete compaction.
     const registered = () => {
       const running = buildTestState();
       for (const message of [
@@ -1791,47 +1718,33 @@ describe("a context compaction", () => {
       return running;
     };
 
-    it("is not completed by a task_notification of the subagent or a notice, and the notice shows", () => {
-      const running = registered();
-      const between = [
-        COMPACTING,
-        COMPACT_BOUNDARY,
-        buildTaskNotification(SUBAGENT, AGENT_CALL),
-        buildSystem("informational", { content: "Stop hook ran", level: "info" }),
-      ].flatMap((message) => normalize(running, message as unknown as SDKMessage));
-      expect(listCompactionDetails(between)).toEqual([]);
-      expect(listNotes(between)).toEqual(['runtime.notice "Stop hook ran" in a turn']);
+    const withNotice = registered();
+    const betweenNotice = [
+      COMPACTING,
+      COMPACT_BOUNDARY,
+      buildTaskNotification(SUBAGENT, AGENT_CALL),
+      buildSystem("informational", { content: "Stop hook ran", level: "info" }),
+    ].flatMap((message) => normalize(withNotice, message as unknown as SDKMessage));
+    expect(listCompactionDetails(betweenNotice)).toEqual([]);
+    expect(listNotes(betweenNotice)).toEqual(['runtime.notice "Stop hook ran" in a turn']);
+    expect(
+      listCompactionDetails(normalize(withNotice, COMPACT_SUMMARY as unknown as SDKMessage)),
+    ).toEqual([COMPLETED_DETAIL]);
 
-      const events = normalize(running, COMPACT_SUMMARY as unknown as SDKMessage);
-      expect(listCompactionDetails(events)).toEqual([COMPLETED_DETAIL]);
-    });
-
-    it("is not completed by a frame of the subagent between the boundary and the summary", () => {
-      const running = registered();
-      const frames = [
-        COMPACTING,
-        COMPACT_BOUNDARY,
-        buildSubagentText(AGENT_CALL, "msg_sub_1", "found it"),
-        {
-          ...buildStreamEvent({ type: "message_start", message: { id: "msg_sub_2" } }),
-          parent_tool_use_id: AGENT_CALL,
-        },
-      ].flatMap((message) => normalize(running, message as unknown as SDKMessage));
-      expect(listCompactionDetails(frames)).toEqual([]);
-
-      const events = normalize(running, COMPACT_SUMMARY as unknown as SDKMessage);
-      expect(listCompactionDetails(events)).toEqual([COMPLETED_DETAIL]);
-    });
-  });
-
-  it("encodes every event of the sequence with the protocol schema", () => {
-    const encode = Schema.encodeUnknownSync(HarnessEvent);
-    const running = buildStateInTurn();
-    for (const message of COMPACT_SEQUENCE) {
-      for (const event of normalize(running, message as SDKMessage)) {
-        expect(() => encode(event)).not.toThrow();
-      }
-    }
+    const withSubFrames = registered();
+    const betweenFrames = [
+      COMPACTING,
+      COMPACT_BOUNDARY,
+      buildSubagentText(AGENT_CALL, "msg_sub_1", "found it"),
+      {
+        ...buildStreamEvent({ type: "message_start", message: { id: "msg_sub_2" } }),
+        parent_tool_use_id: AGENT_CALL,
+      },
+    ].flatMap((message) => normalize(withSubFrames, message as unknown as SDKMessage));
+    expect(listCompactionDetails(betweenFrames)).toEqual([]);
+    expect(
+      listCompactionDetails(normalize(withSubFrames, COMPACT_SUMMARY as unknown as SDKMessage)),
+    ).toEqual([COMPLETED_DETAIL]);
   });
 });
 
@@ -1892,16 +1805,16 @@ const buildRequestOpened = (requestId: string, subagentId: string): RequestOpene
   },
 });
 
-describe("a subagent's turns", () => {
-  it("opens the subagent's turn at its first assistant message, with its brief as the user message", () => {
+describe("subagents", () => {
+  it("opens subagent turns with brief metadata, isolates from own-agent turns, trims non-subagent tasks, handles nesting, schema-encodes, and streams concurrently", () => {
     expect(
       normalizeMessages([
         buildAgentCall(null, AGENT_CALL),
         buildTaskStarted(SUBAGENT, AGENT_CALL),
-        // The brief again, as a frame: it shows once, from `task_started`.
         buildSubagentPrompt(AGENT_CALL),
         buildSubagentText(AGENT_CALL, "msg_sub_1", "found it"),
       ]),
+      "opens turn at first assistant message with brief",
     ).toEqual([
       "turn.started",
       `item.started subagent ${AGENT_CALL}`,
@@ -1913,12 +1826,9 @@ describe("a subagent's turns", () => {
       `content.delta assistant_text "found it" @${SUBAGENT}`,
       `item.completed assistant_message id-10 completed @${SUBAGENT}`,
     ]);
-  });
 
-  it("introduces the subagent with the description and agent type from task_started", () => {
-    const running = buildTestState();
     const [introduced] = normalize(
-      running,
+      buildTestState(),
       buildTaskStarted(SUBAGENT, AGENT_CALL) as unknown as SDKMessage,
     );
     expect(introduced).toMatchObject({
@@ -1928,37 +1838,33 @@ describe("a subagent's turns", () => {
       description: "Find the config",
       agentType: "general-purpose",
     });
-  });
 
-  it("carries the brief on the user message item, as the adapter's own user messages do", () => {
-    const running = buildTestState();
-    const events = [
+    const briefState = buildTestState();
+    const briefEvents = [
       buildTaskStarted(SUBAGENT, AGENT_CALL),
       buildSubagentText(AGENT_CALL, "msg_sub_1", "found it"),
-    ].flatMap((message) => normalize(running, message as unknown as SDKMessage));
-    const brief = events.find(
+    ].flatMap((message) => normalize(briefState, message as unknown as SDKMessage));
+    const brief = briefEvents.find(
       (event) => event._tag === "item.started" && event.kind === "user_message",
     );
     expect(brief?._tag === "item.started" ? brief.detail : undefined).toEqual({ text: BRIEF });
-  });
 
-  it("never opens a turn of the session's own agent for a subagent's frames", () => {
-    const running = buildTestState();
-    const events = [
+    // Never opens a turn of the session's own agent for subagent frames.
+    const isolated = buildTestState();
+    const isolatedEvents = [
       buildTaskStarted(SUBAGENT, AGENT_CALL),
       buildSubagentPrompt(AGENT_CALL),
       buildSubagentToolUse(AGENT_CALL),
       buildSubagentToolResult(AGENT_CALL),
       buildSubagentText(AGENT_CALL, "msg_sub_1", "done"),
-    ].flatMap((message) => normalize(running, message as unknown as SDKMessage));
-    expect(running.turnId).toBeUndefined();
-    for (const event of events) {
+    ].flatMap((message) => normalize(isolated, message as unknown as SDKMessage));
+    expect(isolated.turnId).toBeUndefined();
+    for (const event of isolatedEvents) {
       if (event._tag === "subagent.started") continue;
       expect("subagentId" in event ? event.subagentId : undefined).toBe(SUBAGENT);
     }
-  });
 
-  it("does nothing for a later task_started while the subagent's turn is pending or open", () => {
+    // Duplicate task_started ignored.
     expect(
       normalizeMessages([
         buildTaskStarted(SUBAGENT, AGENT_CALL),
@@ -1966,6 +1872,7 @@ describe("a subagent's turns", () => {
         buildSubagentText(AGENT_CALL, "msg_sub_1", "found it"),
         buildTaskStarted(SUBAGENT, AGENT_CALL),
       ]),
+      "duplicate task_started",
     ).toEqual([
       `subagent.started ${SUBAGENT} parent=main item=${AGENT_CALL}`,
       `turn.started ${SUBAGENT_MODEL} @${SUBAGENT}`,
@@ -1975,9 +1882,8 @@ describe("a subagent's turns", () => {
       `content.delta assistant_text "found it" @${SUBAGENT}`,
       `item.completed assistant_message id-7 completed @${SUBAGENT}`,
     ]);
-  });
 
-  it("keeps the lifecycle of tasks that are not subagents trimmed", () => {
+    // Non-subagent tasks trimmed.
     expect(
       normalizeMessages([
         buildTaskStarted("bresy0kl9", "toolu_01ShellCall", "local_bash"),
@@ -1990,26 +1896,91 @@ describe("a subagent's turns", () => {
         },
         buildTaskNotification("bresy0kl9", AGENT_CALL),
       ]),
+      "non-subagent tasks trimmed",
     ).toEqual([]);
-  });
 
-  it("names the subagent whose frame made the Agent call as the parent of a nested subagent", () => {
-    const lines = normalizeMessages([
+    // Nested subagent names parent subagent.
+    const nestedLines = normalizeMessages([
       buildAgentCall(null, AGENT_CALL),
       buildTaskStarted(SUBAGENT, AGENT_CALL),
       buildAgentCall(AGENT_CALL, NESTED_CALL),
       buildTaskStarted(NESTED, NESTED_CALL),
     ]);
-    expect(lines).toContain(`item.started subagent ${NESTED_CALL} @${SUBAGENT}`);
-    expect(lines.at(-1)).toBe(`subagent.started ${NESTED} parent=${SUBAGENT} item=${NESTED_CALL}`);
+    expect(nestedLines).toContain(`item.started subagent ${NESTED_CALL} @${SUBAGENT}`);
+    expect(nestedLines.at(-1)).toBe(
+      `subagent.started ${NESTED} parent=${SUBAGENT} item=${NESTED_CALL}`,
+    );
+
+    // Schema-encodes every event a subagent's life produces.
+    const encode = Schema.encodeUnknownSync(HarnessEvent);
+    const encState = buildTestState();
+    for (const message of [
+      buildAgentCall(null, AGENT_CALL, "finder"),
+      buildTaskStarted(SUBAGENT, AGENT_CALL),
+      buildSubagentPrompt(AGENT_CALL),
+      buildSubagentToolUse(AGENT_CALL),
+      buildSubagentToolResult(AGENT_CALL),
+      buildAgentCall(AGENT_CALL, NESTED_CALL),
+      buildTaskStarted(NESTED, NESTED_CALL),
+      buildSubagentText(NESTED_CALL, "msg_nested_1", "nested"),
+      buildTaskNotification(NESTED, NESTED_CALL),
+      buildTaskNotification(SUBAGENT, AGENT_CALL, "stopped"),
+    ]) {
+      for (const event of normalize(encState, message as unknown as SDKMessage)) {
+        expect(() => encode(event)).not.toThrow();
+      }
+    }
+
+    // Two agents streaming at once keep blocks apart.
+    const buildAgentStreamEvent = (parent: string | null, event: unknown) => ({
+      type: "stream_event",
+      session_id: NATIVE,
+      parent_tool_use_id: parent,
+      event,
+    });
+    const buildMessageStart = (id: string) => ({
+      type: "message_start",
+      message: { id, model: "claude-haiku-4-5-20251001", role: "assistant" },
+    });
+    const textStart = {
+      type: "content_block_start",
+      index: 0,
+      content_block: { type: "text", text: "" },
+    };
+    expect(
+      normalizeMessages([
+        buildTaskStarted(SUBAGENT, AGENT_CALL),
+        buildAgentStreamEvent(null, buildMessageStart("msg_main")),
+        buildAgentStreamEvent(null, textStart),
+        buildAgentStreamEvent(AGENT_CALL, buildMessageStart("msg_sub")),
+        buildAgentStreamEvent(AGENT_CALL, textStart),
+        buildAgentStreamEvent(null, {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: "from the main loop" },
+        }),
+        buildAgentStreamEvent(null, { type: "content_block_stop", index: 0 }),
+      ]),
+      "concurrent streaming",
+    ).toEqual([
+      `subagent.started ${SUBAGENT} parent=main item=${AGENT_CALL}`,
+      "turn.started",
+      "item.started assistant_message msg_main#0",
+      `turn.started claude-haiku-4-5-20251001 @${SUBAGENT}`,
+      `item.started user_message id-7 @${SUBAGENT}`,
+      `item.completed user_message id-7 completed @${SUBAGENT}`,
+      `item.started assistant_message msg_sub#0 @${SUBAGENT}`,
+      'content.delta assistant_text "from the main loop"',
+      "item.completed assistant_message msg_main#0 completed",
+    ]);
   });
 
-  for (const [status, state] of [
-    ["completed", "completed"],
-    ["failed", "failed"],
-    ["stopped", "interrupted"],
-  ] as const) {
-    it(`closes the subagent's turn as ${state} when its task_notification says ${status}`, () => {
+  it("handles subagent completion, wake-up, stopping, trailing frames, and independent stream lifecycle", () => {
+    for (const [status, state] of [
+      ["completed", "completed"],
+      ["failed", "failed"],
+      ["stopped", "interrupted"],
+    ] as const) {
       const running = buildTestState();
       const events = [
         buildTaskStarted(SUBAGENT, AGENT_CALL),
@@ -2017,23 +1988,22 @@ describe("a subagent's turns", () => {
         buildTaskNotification(SUBAGENT, AGENT_CALL, status),
       ].flatMap((message) => normalize(running, message as unknown as SDKMessage));
       const done = events.at(-1);
-      expect(done === undefined ? undefined : formatEvent(done)).toBe(
+      expect(done === undefined ? undefined : formatEvent(done), status).toBe(
         `turn.completed ${state} @${SUBAGENT}`,
       );
-      // Claude's per-task usage is not what the subagent spent (spec 06 section 13.5).
-      expect(done).not.toHaveProperty("usage");
-      expect(done).not.toHaveProperty("costUsd");
-      expect(done).not.toHaveProperty("structuredResult");
-      expect(isAnyAgentWorking(running)).toBe(false);
-    });
-  }
+      expect(done, status).not.toHaveProperty("usage");
+      expect(done, status).not.toHaveProperty("costUsd");
+      expect(done, status).not.toHaveProperty("structuredResult");
+      expect(isAnyAgentWorking(running), status).toBe(false);
+    }
 
-  it("opens and closes the turn of a subagent that ended before sending a frame", () => {
+    // Ended before sending a frame.
     expect(
       normalizeMessages([
         buildTaskStarted(SUBAGENT, AGENT_CALL),
         buildTaskNotification(SUBAGENT, AGENT_CALL),
       ]),
+      "ended before first frame",
     ).toEqual([
       `subagent.started ${SUBAGENT} parent=main item=${AGENT_CALL}`,
       `turn.started @${SUBAGENT}`,
@@ -2041,9 +2011,8 @@ describe("a subagent's turns", () => {
       `item.completed user_message id-4 completed @${SUBAGENT}`,
       `turn.completed completed @${SUBAGENT}`,
     ]);
-  });
 
-  it("ignores a task_notification for a subagent with no turn", () => {
+    // Ignores task_notification with no turn.
     expect(
       normalizeMessages([
         buildTaskNotification(SUBAGENT, AGENT_CALL),
@@ -2051,69 +2020,83 @@ describe("a subagent's turns", () => {
         buildTaskNotification(SUBAGENT, AGENT_CALL),
         buildTaskNotification(SUBAGENT, AGENT_CALL),
       ]).filter((line) => line.startsWith("turn.completed")),
+      "ignores orphan task_notification",
     ).toEqual([`turn.completed completed @${SUBAGENT}`]);
-  });
 
-  it("opens a turn with no user message for a subagent that woke by itself", () => {
-    const lines = normalizeMessages([
+    // Subagent wakes by itself without user message.
+    const wokeLines = normalizeMessages([
       buildTaskStarted(SUBAGENT, AGENT_CALL),
       buildSubagentText(AGENT_CALL, "msg_sub_1", "waiting for the build"),
       buildTaskNotification(SUBAGENT, AGENT_CALL),
       buildSubagentText(AGENT_CALL, "msg_sub_2", "the build passed"),
     ]);
-    const woke = lines.slice(lines.indexOf(`turn.completed completed @${SUBAGENT}`) + 1);
-    expect(woke).toEqual([
+    expect(
+      wokeLines.slice(wokeLines.indexOf(`turn.completed completed @${SUBAGENT}`) + 1),
+      "woke by itself",
+    ).toEqual([
       `turn.started ${SUBAGENT_MODEL} @${SUBAGENT}`,
       `item.started assistant_message id-14 @${SUBAGENT}`,
       `content.delta assistant_text "the build passed" @${SUBAGENT}`,
       `item.completed assistant_message id-14 completed @${SUBAGENT}`,
     ]);
-  });
 
-  // After a stop, the stopped call's rejected tool_result arrives after the
-  // task_notification that closed the turn. The result completes its item in
-  // the turn the call started in and opens no turn, so the subagent does not
-  // look running again.
-  it("completes a trailing tool result of a stopped subagent in the turn the call started in", () => {
-    const running = buildTestState();
-    const lines = [
+    // Trailing tool result of a stopped subagent completes in starting turn.
+    const trailingState = buildTestState();
+    const trailingLines = [
       buildTaskStarted(SUBAGENT, AGENT_CALL),
       buildSubagentToolUse(AGENT_CALL),
       buildTaskNotification(SUBAGENT, AGENT_CALL, "stopped"),
       buildSubagentToolResult(AGENT_CALL),
-    ].flatMap((message) => normalize(running, message as unknown as SDKMessage).map(formatEvent));
-    expect(lines.slice(-3)).toEqual([
+    ].flatMap((message) =>
+      normalize(trailingState, message as unknown as SDKMessage).map(formatEvent),
+    );
+    expect(trailingLines.slice(-3), "trailing tool result").toEqual([
       `item.started command_execution ${SUBAGENT_TOOL} @${SUBAGENT}`,
       `turn.completed interrupted @${SUBAGENT}`,
       `item.completed command_execution ${SUBAGENT_TOOL} completed @${SUBAGENT}`,
     ]);
-    expect(isAnyAgentWorking(running)).toBe(false);
-  });
+    expect(isAnyAgentWorking(trailingState)).toBe(false);
 
-  it("closes any turn a stopped subagent opens later, in the same call, as interrupted", () => {
-    const running = buildTestState();
+    // Late message from stopped subagent closes immediately as interrupted; stream events ignored.
+    const stoppedState = buildTestState();
     for (const message of [
       buildTaskStarted(SUBAGENT, AGENT_CALL),
       buildSubagentText(AGENT_CALL, "msg_sub_1", "working"),
       buildTaskNotification(SUBAGENT, AGENT_CALL, "stopped"),
     ]) {
-      normalize(running, message as unknown as SDKMessage);
+      normalize(stoppedState, message as unknown as SDKMessage);
     }
-    const late = buildSubagentText(AGENT_CALL, "msg_sub_2", "one more thing");
-    expect(normalize(running, late as unknown as SDKMessage).map(formatEvent)).toEqual([
+    for (const event of [
+      { type: "message_start", message: { id: "msg_sub_2", model: SUBAGENT_MODEL } },
+      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+    ]) {
+      expect(
+        normalize(stoppedState, {
+          type: "stream_event",
+          session_id: NATIVE,
+          parent_tool_use_id: AGENT_CALL,
+          event,
+        } as unknown as SDKMessage),
+        "stream event from stopped subagent",
+      ).toEqual([]);
+    }
+    expect(
+      normalize(
+        stoppedState,
+        buildSubagentText(AGENT_CALL, "msg_sub_2", "one more thing") as unknown as SDKMessage,
+      ).map(formatEvent),
+      "late message from stopped subagent",
+    ).toEqual([
       `turn.started ${SUBAGENT_MODEL} @${SUBAGENT}`,
       `item.started assistant_message id-14 @${SUBAGENT}`,
       `content.delta assistant_text "one more thing" @${SUBAGENT}`,
       `item.completed assistant_message id-14 completed @${SUBAGENT}`,
       `turn.completed interrupted @${SUBAGENT}`,
     ]);
-    expect(isAnyAgentWorking(running)).toBe(false);
-  });
+    expect(isAnyAgentWorking(stoppedState)).toBe(false);
 
-  // stopTask may land after the subagent finished on its own, and then it
-  // stopped nothing. The subagent must be stopped again if it works again.
-  for (const status of ["completed", "failed"] as const) {
-    it(`wants a sent stop again when the subagent's task_notification says ${status}`, () => {
+    // Sent stop reverts to wanted when task_notification says completed or failed.
+    for (const status of ["completed", "failed"] as const) {
       const running = buildTestState();
       normalize(running, buildTaskStarted(SUBAGENT, AGENT_CALL) as unknown as SDKMessage);
       running.subagents.byId.get(SUBAGENT)!.stop = "sent";
@@ -2121,44 +2104,17 @@ describe("a subagent's turns", () => {
         running,
         buildTaskNotification(SUBAGENT, AGENT_CALL, status) as unknown as SDKMessage,
       );
-      expect(running.subagents.byId.get(SUBAGENT)!.stop).toBe("wanted");
-    });
-  }
-
-  // A stream event from a stopped subagent would open an item that no later
-  // frame completes, because the turn it lands in closes at once.
-  it("ignores stream events from a stopped subagent", () => {
-    const running = buildTestState();
-    for (const message of [
-      buildTaskStarted(SUBAGENT, AGENT_CALL),
-      buildSubagentText(AGENT_CALL, "msg_sub_1", "working"),
-      buildTaskNotification(SUBAGENT, AGENT_CALL, "stopped"),
-    ]) {
-      normalize(running, message as unknown as SDKMessage);
+      expect(running.subagents.byId.get(SUBAGENT)!.stop, status).toBe("wanted");
     }
-    for (const event of [
-      { type: "message_start", message: { id: "msg_sub_2", model: SUBAGENT_MODEL } },
-      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-    ]) {
-      const frame = {
-        type: "stream_event",
-        session_id: NATIVE,
-        parent_tool_use_id: AGENT_CALL,
-        event,
-      };
-      expect(normalize(running, frame as unknown as SDKMessage)).toEqual([]);
-    }
-    expect(isAnyAgentWorking(running)).toBe(false);
-  });
 
-  it("leaves a subagent's stream alone when the session's own agent's turn ends", () => {
+    // Own-agent result leaves a subagent's stream alone.
     const buildSubagentStreamEvent = (event: unknown) => ({
       type: "stream_event",
       session_id: NATIVE,
       parent_tool_use_id: AGENT_CALL,
       event,
     });
-    const lines = normalizeMessages([
+    const streamLines = normalizeMessages([
       buildTaskStarted(SUBAGENT, AGENT_CALL),
       buildSubagentStreamEvent({
         type: "message_start",
@@ -2176,18 +2132,17 @@ describe("a subagent's turns", () => {
         delta: { type: "text_delta", text: "still here" },
       }),
     ]);
-    expect(lines.at(-1)).toBe(`content.delta assistant_text "still here" @${SUBAGENT}`);
+    expect(streamLines.at(-1)).toBe(`content.delta assistant_text "still here" @${SUBAGENT}`);
   });
-});
 
-describe("frames from a subagent not linked yet", () => {
-  it("holds them back until task_started links their agent call, then emits them in order", () => {
+  it("holds unlinked subagent frames until task_started, isolates per subagent, and drops cleanly past 1000 frames", () => {
     expect(
       normalizeMessages([
         buildSubagentText(AGENT_CALL, "msg_sub_1", "first"),
         buildSubagentText(AGENT_CALL, "msg_sub_2", "second"),
         buildTaskStarted(SUBAGENT, AGENT_CALL),
       ]),
+      "ordered release",
     ).toEqual([
       `subagent.started ${SUBAGENT} parent=main item=${AGENT_CALL}`,
       `turn.started ${SUBAGENT_MODEL} @${SUBAGENT}`,
@@ -2200,58 +2155,25 @@ describe("frames from a subagent not linked yet", () => {
       `content.delta assistant_text "second" @${SUBAGENT}`,
       `item.completed assistant_message id-11 completed @${SUBAGENT}`,
     ]);
-  });
 
-  it("attaches each released frame's own payload to its events", () => {
-    const running = buildTestState();
-    const held = buildSubagentText(AGENT_CALL, "msg_sub_1", "first");
-    expect(normalize(running, held as unknown as SDKMessage)).toEqual([]);
-    const events = normalize(
-      running,
+    // Attaches each released frame's own raw payload.
+    const rawState = buildTestState();
+    const heldOne = buildSubagentText(AGENT_CALL, "msg_sub_1", "first");
+    expect(normalize(rawState, heldOne as unknown as SDKMessage)).toEqual([]);
+    const released = normalize(
+      rawState,
       buildTaskStarted(SUBAGENT, AGENT_CALL) as unknown as SDKMessage,
     );
-    const payloads = events.flatMap((event) =>
-      event.raw === undefined ? [] : [event.raw.payload],
-    );
-    expect(payloads).toEqual([buildTaskStarted(SUBAGENT, AGENT_CALL), held]);
-    const own = events.find(
-      (event) => event._tag === "item.started" && event.kind === "assistant_message",
-    );
-    expect(own?.raw?.payload).toEqual(held);
-  });
-
-  // A task_started links one agent call only. The frames of another subagent
-  // still wait for their own task_started, which can come later.
-  it("keeps another subagent's frames held past a task_started, and releases them at its own", () => {
-    const running = buildTestState();
-    const held = [
-      buildSubagentText(NESTED_CALL, "msg_nested_1", "first"),
-      buildSubagentText(NESTED_CALL, "msg_nested_2", "second"),
-    ];
-    for (const message of held) {
-      expect(normalize(running, message as unknown as SDKMessage)).toEqual([]);
-    }
     expect(
-      normalize(running, buildTaskStarted(SUBAGENT, AGENT_CALL) as unknown as SDKMessage).map(
-        formatEvent,
-      ),
-    ).toEqual([`subagent.started ${SUBAGENT} parent=main item=${AGENT_CALL}`]);
-    expect(running.heldFrames).toEqual(held);
+      released.flatMap((event) => (event.raw === undefined ? [] : [event.raw.payload])),
+    ).toEqual([buildTaskStarted(SUBAGENT, AGENT_CALL), heldOne]);
+    expect(
+      released.find((event) => event._tag === "item.started" && event.kind === "assistant_message")
+        ?.raw?.payload,
+    ).toEqual(heldOne);
 
-    const lines = normalize(
-      running,
-      buildTaskStarted(NESTED, NESTED_CALL) as unknown as SDKMessage,
-    ).map(formatEvent);
-    expect(lines.filter((line) => line.startsWith("content.delta"))).toEqual([
-      `content.delta assistant_text "first" @${NESTED}`,
-      `content.delta assistant_text "second" @${NESTED}`,
-    ]);
-    expect(lines.some((line) => line.startsWith("runtime.warning"))).toBe(false);
-    expect(running.heldFrames).toEqual([]);
-  });
-
-  it("releases only the frames a task_started links, and keeps the rest held in order", () => {
-    const running = buildTestState();
+    // Keeps another subagent's frames held past a task_started and releases interleaved frames selectively.
+    const twoSub = buildTestState();
     const own = [
       buildSubagentText(AGENT_CALL, "msg_sub_1", "first"),
       buildSubagentText(AGENT_CALL, "msg_sub_2", "second"),
@@ -2261,133 +2183,119 @@ describe("frames from a subagent not linked yet", () => {
       buildSubagentText(NESTED_CALL, "msg_nested_2", "other second"),
     ];
     for (const message of [own[0], other[0], own[1], other[1]]) {
-      normalize(running, message as unknown as SDKMessage);
+      expect(normalize(twoSub, message as unknown as SDKMessage)).toEqual([]);
     }
-    const lines = normalize(
-      running,
+    const ownLines = normalize(
+      twoSub,
       buildTaskStarted(SUBAGENT, AGENT_CALL) as unknown as SDKMessage,
     ).map(formatEvent);
-    expect(lines.filter((line) => line.startsWith("content.delta"))).toEqual([
+    expect(ownLines.filter((line) => line.startsWith("content.delta"))).toEqual([
       `content.delta assistant_text "first" @${SUBAGENT}`,
       `content.delta assistant_text "second" @${SUBAGENT}`,
     ]);
-    expect(running.heldFrames).toEqual(other);
-  });
+    expect(twoSub.heldFrames).toEqual(other);
+    const otherLines = normalize(
+      twoSub,
+      buildTaskStarted(NESTED, NESTED_CALL) as unknown as SDKMessage,
+    ).map(formatEvent);
+    expect(otherLines.filter((line) => line.startsWith("content.delta"))).toEqual([
+      `content.delta assistant_text "other first" @${NESTED}`,
+      `content.delta assistant_text "other second" @${NESTED}`,
+    ]);
+    expect(otherLines.some((line) => line.startsWith("runtime.warning"))).toBe(false);
+    expect(twoSub.heldFrames).toEqual([]);
 
-  it("holds at most 1000 frames, and drops them all, with the requests of unknown subagents, at the next", () => {
-    const running = buildTestState();
+    // Holds at most 1000 frames; drops unknown subagents' requests and preserves known ones; unaffected subagent not marked.
+    const capState = buildTestState();
     deferUntilTurnOpens(
-      running.subagents,
+      capState.subagents,
       "a-never-started",
       buildRequestOpened("r1", "a-never-started"),
     );
-    normalize(running, buildTaskStarted(SUBAGENT, AGENT_CALL) as unknown as SDKMessage);
-    deferUntilTurnOpens(running.subagents, SUBAGENT, buildRequestOpened("r2", SUBAGENT));
+    normalize(capState, buildTaskStarted(SUBAGENT, AGENT_CALL) as unknown as SDKMessage);
+    deferUntilTurnOpens(capState.subagents, SUBAGENT, buildRequestOpened("r2", SUBAGENT));
     const lost = buildSubagentText("toolu_01NeverStarted", "msg_lost", "lost");
     for (let held = 1; held <= 1000; held += 1) {
-      expect(normalize(running, lost as unknown as SDKMessage)).toEqual([]);
+      expect(normalize(capState, lost as unknown as SDKMessage)).toEqual([]);
     }
-    const events = normalize(running, lost as unknown as SDKMessage);
+    const overflow = normalize(capState, lost as unknown as SDKMessage);
     expect(
-      events.map((event) => (event._tag === "runtime.warning" ? event.message : event._tag)),
+      overflow.map((event) => (event._tag === "runtime.warning" ? event.message : event._tag)),
     ).toEqual(["dropped 1001 messages from a subagent the harness never reported starting"]);
-    expect(running.heldFrames).toEqual([]);
-    // A known subagent's request still waits for its turn.
-    expect([...running.subagents.waitingRequests.keys()]).toEqual([SUBAGENT]);
-  });
+    expect(capState.heldFrames).toEqual([]);
+    expect([...capState.subagents.waitingRequests.keys()]).toEqual([SUBAGENT]);
+    normalize(capState, buildTaskStarted(NESTED, NESTED_CALL) as unknown as SDKMessage);
+    expect(capState.subagents.byId.get(NESTED)?.openingFramesLost).toBe(false);
 
-  // The frames that would have opened the subagent's turn are gone, so a
-  // request waiting for that turn could wait for ever.
-  it("drops the waiting requests of a subagent whose frames were dropped, until its turn opens", () => {
-    const running = buildTestState();
-    const lost = buildSubagentText(AGENT_CALL, "msg_lost", "lost");
-    for (let held = 1; held <= 1001; held += 1) normalize(running, lost as unknown as SDKMessage);
-    // The request comes after the drop, while the subagent is still unknown.
-    deferUntilTurnOpens(running.subagents, SUBAGENT, buildRequestOpened("r1", SUBAGENT));
-
-    normalize(running, buildTaskStarted(SUBAGENT, AGENT_CALL) as unknown as SDKMessage);
-    expect(running.subagents.waitingRequests.has(SUBAGENT)).toBe(false);
-    expect(running.subagents.byId.get(SUBAGENT)?.openingFramesLost).toBe(true);
-
-    // The subagent's next frame opens its turn, and its requests work again.
-    normalize(running, buildSubagentText(AGENT_CALL, "msg_sub_1", "back") as unknown as SDKMessage);
-    expect(running.subagents.byId.get(SUBAGENT)?.openingFramesLost).toBe(false);
+    // Subagent whose own frames were dropped drops waiting requests until its next frame opens its turn.
+    const dropState = buildTestState();
+    const lostOwn = buildSubagentText(AGENT_CALL, "msg_lost", "lost");
+    for (let held = 1; held <= 1001; held += 1) {
+      normalize(dropState, lostOwn as unknown as SDKMessage);
+    }
+    deferUntilTurnOpens(dropState.subagents, SUBAGENT, buildRequestOpened("r1", SUBAGENT));
+    normalize(dropState, buildTaskStarted(SUBAGENT, AGENT_CALL) as unknown as SDKMessage);
+    expect(dropState.subagents.waitingRequests.has(SUBAGENT)).toBe(false);
+    expect(dropState.subagents.byId.get(SUBAGENT)?.openingFramesLost).toBe(true);
+    normalize(
+      dropState,
+      buildSubagentText(AGENT_CALL, "msg_sub_1", "back") as unknown as SDKMessage,
+    );
+    expect(dropState.subagents.byId.get(SUBAGENT)?.openingFramesLost).toBe(false);
     expect(
-      deferUntilTurnOpens(running.subagents, SUBAGENT, buildRequestOpened("r2", SUBAGENT)),
+      deferUntilTurnOpens(dropState.subagents, SUBAGENT, buildRequestOpened("r2", SUBAGENT)),
     ).toHaveLength(1);
   });
 
-  it("does not mark a subagent whose frames were never dropped", () => {
-    const running = buildTestState();
-    const lost = buildSubagentText("toolu_01NeverStarted", "msg_lost", "lost");
-    for (let held = 1; held <= 1001; held += 1) normalize(running, lost as unknown as SDKMessage);
-    normalize(running, buildTaskStarted(SUBAGENT, AGENT_CALL) as unknown as SDKMessage);
-    expect(running.subagents.byId.get(SUBAGENT)?.openingFramesLost).toBe(false);
-  });
-});
-
-describe("introducing a subagent", () => {
-  it("leaves out a description and an agent type that are missing or empty", () => {
-    const running = buildTestState();
-    const started: Record<string, unknown> = {
+  it("sanitizes subagent ids, handles malformed subagent frames, and routes resumed seeded subagents", () => {
+    // Missing description and empty agent type omitted.
+    const missingMeta: Record<string, unknown> = {
       ...buildTaskStarted(SUBAGENT, AGENT_CALL),
       subagent_type: "",
     };
-    delete started["description"];
-    const [introduced] = normalize(running, started as unknown as SDKMessage);
-    expect(introduced).toMatchObject({ _tag: "subagent.started", subagentId: SUBAGENT });
-    expect(introduced).not.toHaveProperty("description");
-    expect(introduced).not.toHaveProperty("agentType");
-  });
+    delete missingMeta["description"];
+    const [intro] = normalize(buildTestState(), missingMeta as unknown as SDKMessage);
+    expect(intro).toMatchObject({ _tag: "subagent.started", subagentId: SUBAGENT });
+    expect(intro).not.toHaveProperty("description");
+    expect(intro).not.toHaveProperty("agentType");
 
-  it("warns once, at the subagent's start, that its id was changed to fit the protocol", () => {
-    const running = buildTestState();
-    const started = normalize(
-      running,
+    // Colon in SubagentId replaced and warned once.
+    const colonState = buildTestState();
+    const colonStart = normalize(
+      colonState,
       buildTaskStarted("agent:1", AGENT_CALL) as unknown as SDKMessage,
     );
-    expect(started.map(formatEvent)).toEqual([
+    expect(colonStart.map(formatEvent)).toEqual([
       `subagent.started agent_1 parent=main item=${AGENT_CALL}`,
       "runtime.warning @agent_1",
     ]);
-    const warned = started.at(-1);
+    const warned = colonStart.at(-1);
     expect(warned?._tag === "runtime.warning" ? warned.message : undefined).toBe(
       'the harness named a subagent "agent:1", which the protocol does not accept, so it is reported as "agent_1"',
     );
-    const later = [
-      buildTaskNotification("agent:1", AGENT_CALL),
-      buildTaskStarted("agent:1", AGENT_CALL),
-    ].flatMap((message) => normalize(running, message as unknown as SDKMessage));
-    expect(later.some((event) => event._tag === "runtime.warning")).toBe(false);
-  });
-
-  it("replaces a colon in a SubagentId, which the protocol does not accept", () => {
-    const running = buildTestState();
-    const [introduced] = normalize(
-      running,
-      buildTaskStarted("agent:1", AGENT_CALL) as unknown as SDKMessage,
-    );
-    expect(introduced).toMatchObject({ _tag: "subagent.started", subagentId: "agent_1" });
-    const events = normalize(
-      running,
+    const colonEnd = normalize(
+      colonState,
       buildTaskNotification("agent:1", AGENT_CALL) as unknown as SDKMessage,
     );
-    expect(events.map(formatEvent).at(-1)).toBe("turn.completed completed @agent_1");
-  });
-});
+    expect(colonEnd.map(formatEvent).at(-1)).toBe("turn.completed completed @agent_1");
+    const colonAgain = normalize(
+      colonState,
+      buildTaskStarted("agent:1", AGENT_CALL) as unknown as SDKMessage,
+    );
+    expect([...colonEnd, ...colonAgain].some((event) => event._tag === "runtime.warning")).toBe(
+      false,
+    );
 
-describe("a malformed frame from a subagent", () => {
-  it("becomes an unknown item in the subagent's turn rather than throwing", () => {
-    const running = buildTestState();
-    normalize(running, buildTaskStarted(SUBAGENT, AGENT_CALL) as unknown as SDKMessage);
-    const broken = {
-      type: "assistant",
-      session_id: NATIVE,
-      parent_tool_use_id: AGENT_CALL,
-      message: { id: "msg_broken" },
-    };
+    // Malformed frame from a subagent becomes an unknown item in its turn.
+    const malformedState = buildTestState();
+    normalize(malformedState, buildTaskStarted(SUBAGENT, AGENT_CALL) as unknown as SDKMessage);
     expect(
-      normalize(running, broken as unknown as SDKMessage)
+      normalize(malformedState, {
+        type: "assistant",
+        session_id: NATIVE,
+        parent_tool_use_id: AGENT_CALL,
+        message: { id: "msg_broken" },
+      } as unknown as SDKMessage)
         .map(formatEvent)
         .map((line) => line.replace(/ id-\d+/, "")),
     ).toEqual([
@@ -2397,85 +2305,61 @@ describe("a malformed frame from a subagent", () => {
       `item.started unknown @${SUBAGENT}`,
       `item.completed unknown completed @${SUBAGENT}`,
     ]);
-  });
-});
 
-describe("a resumed session's subagents", () => {
-  const SEEDED: ReadonlyArray<ContinuedSubagent> = [
-    { subagentId: SUBAGENT, itemId: AGENT_CALL, parentSubagentId: "a0parent00000000" },
-  ];
-
-  it("routes a known subagent's frames to it, introducing it first with its recorded parent", () => {
-    expect(
-      normalizeMessages(
-        [buildSubagentText(AGENT_CALL, "msg_sub_1", "back again")],
-        buildTestState(undefined, SEEDED),
-      ),
-    ).toEqual([
+    // Resumed session seeded subagents: routes frames, attaches raw payload to item, introduces once.
+    const SEEDED: ReadonlyArray<ContinuedSubagent> = [
+      { subagentId: SUBAGENT, itemId: AGENT_CALL, parentSubagentId: "a0parent00000000" },
+    ];
+    const seededFrame = buildSubagentText(AGENT_CALL, "msg_sub_1", "back again");
+    expect(normalizeMessages([seededFrame], buildTestState(undefined, SEEDED))).toEqual([
       `subagent.started ${SUBAGENT} parent=a0parent00000000 item=${AGENT_CALL}`,
       `turn.started ${SUBAGENT_MODEL} @${SUBAGENT}`,
       `item.started assistant_message id-4 @${SUBAGENT}`,
       `content.delta assistant_text "back again" @${SUBAGENT}`,
       `item.completed assistant_message id-4 completed @${SUBAGENT}`,
     ]);
+    const seededEvents = normalize(buildTestState(undefined, SEEDED), seededFrame as SDKMessage);
+    expect(
+      seededEvents.filter((event) => event.raw !== undefined).map((event) => event._tag),
+    ).toEqual(["item.started"]);
+    expect(
+      normalizeMessages(
+        [buildTaskStarted(SUBAGENT, AGENT_CALL), seededFrame],
+        buildTestState(undefined, SEEDED),
+      ).filter((line) => line.startsWith("subagent.started")),
+    ).toEqual([`subagent.started ${SUBAGENT} parent=a0parent00000000 item=${AGENT_CALL}`]);
   });
 
-  it("attaches the frame's payload to the frame's own item, not to the introduction", () => {
-    const frame = buildSubagentText(AGENT_CALL, "msg_sub_1", "back again");
-    const events = normalize(buildTestState(undefined, SEEDED), frame as SDKMessage);
-    expect(events.filter((event) => event.raw !== undefined).map((event) => event._tag)).toEqual([
-      "item.started",
-    ]);
-  });
-
-  it("introduces a known subagent once, at the task_started that continues it", () => {
-    const lines = normalizeMessages(
-      [
+  it("resolves SendMessage targets, drops permission_denied, defers subagent requests, and tracks isAnyAgentWorking", () => {
+    const readSendMessageDetail = (to: string): unknown => {
+      const running = buildTestState();
+      const events = [
+        buildAgentCall(null, AGENT_CALL, "finder"),
         buildTaskStarted(SUBAGENT, AGENT_CALL),
-        buildSubagentText(AGENT_CALL, "msg_sub_1", "back again"),
-      ],
-      buildTestState(undefined, SEEDED),
-    );
-    expect(lines.filter((line) => line.startsWith("subagent.started"))).toEqual([
-      `subagent.started ${SUBAGENT} parent=a0parent00000000 item=${AGENT_CALL}`,
-    ]);
-  });
-});
-
-describe("a subagent's tool calls and denials", () => {
-  const buildSendMessage = (to: string) => ({
-    type: "assistant",
-    uuid: "uuid-send",
-    session_id: NATIVE,
-    parent_tool_use_id: null,
-    message: {
-      id: "msg_send",
-      role: "assistant",
-      content: [
         {
-          type: "tool_use",
-          id: "toolu_01Send",
-          name: "SendMessage",
-          input: { to, message: "also check tests" },
+          type: "assistant",
+          uuid: "uuid-send",
+          session_id: NATIVE,
+          parent_tool_use_id: null,
+          message: {
+            id: "msg_send",
+            role: "assistant",
+            content: [
+              {
+                type: "tool_use",
+                id: "toolu_01Send",
+                name: "SendMessage",
+                input: { to, message: "also check tests" },
+              },
+            ],
+          },
         },
-      ],
-    },
-  });
-
-  const readSendMessageDetail = (to: string): unknown => {
-    const running = buildTestState();
-    const events = [
-      buildAgentCall(null, AGENT_CALL, "finder"),
-      buildTaskStarted(SUBAGENT, AGENT_CALL),
-      buildSendMessage(to),
-    ].flatMap((message) => normalize(running, message as unknown as SDKMessage));
-    const sent = events.find(
-      (event) => event._tag === "item.started" && event.itemId === "toolu_01Send",
-    );
-    return sent?._tag === "item.started" ? { kind: sent.kind, detail: sent.detail } : undefined;
-  };
-
-  it("makes SendMessage a subagent item that lists the subagent its `to` names", () => {
+      ].flatMap((message) => normalize(running, message as unknown as SDKMessage));
+      const sent = events.find(
+        (event) => event._tag === "item.started" && event.itemId === "toolu_01Send",
+      );
+      return sent?._tag === "item.started" ? { kind: sent.kind, detail: sent.detail } : undefined;
+    };
     const input = { to: SUBAGENT, message: "also check tests" };
     expect(readSendMessageDetail(SUBAGENT)).toEqual({
       kind: "subagent",
@@ -2489,160 +2373,69 @@ describe("a subagent's tool calls and denials", () => {
       kind: "subagent",
       detail: { name: "SendMessage", input: { ...input, to: "stranger" } },
     });
-  });
 
-  // The denied tool item already ends failed when its `tool_result` arrives,
-  // so the denial itself is dropped, whichever agent it names.
-  it("drops a permission denial, and it opens no turn for any agent", () => {
-    const buildPermissionDenied = (agentId: string | undefined) => ({
-      type: "system",
-      subtype: "permission_denied",
-      tool_name: "Write",
-      tool_use_id: SUBAGENT_TOOL,
-      ...(agentId === undefined ? {} : { agent_id: agentId }),
-      decision_reason_type: "mode",
-      message: "Permission to use Write has been denied.",
-      uuid: "uuid-denied",
-      session_id: NATIVE,
-    });
-    const running = buildTestState();
-    normalize(running, buildTaskStarted(SUBAGENT, AGENT_CALL) as unknown as SDKMessage);
+    // Permission denials dropped for all agents without opening a turn.
+    const deniedState = buildTestState();
+    normalize(deniedState, buildTaskStarted(SUBAGENT, AGENT_CALL) as unknown as SDKMessage);
     for (const agentId of [undefined, SUBAGENT, "a0unknown0000000"]) {
-      expect(normalize(running, buildPermissionDenied(agentId) as unknown as SDKMessage)).toEqual(
-        [],
-      );
+      expect(
+        normalize(deniedState, {
+          type: "system",
+          subtype: "permission_denied",
+          tool_name: "Write",
+          tool_use_id: SUBAGENT_TOOL,
+          ...(agentId === undefined ? {} : { agent_id: agentId }),
+          decision_reason_type: "mode",
+          message: "Permission to use Write has been denied.",
+          uuid: "uuid-denied",
+          session_id: NATIVE,
+        } as unknown as SDKMessage),
+      ).toEqual([]);
     }
-    expect(running.heldFrames).toEqual([]);
-    expect(running.turnId).toBeUndefined();
-  });
-});
+    expect(deniedState.heldFrames).toEqual([]);
+    expect(deniedState.turnId).toBeUndefined();
 
-describe("a subagent's requests", () => {
-  it("defers a request until the subagent's turn opens, then emits it right after the opening", () => {
-    const running = buildTestState();
-    normalize(running, buildTaskStarted(SUBAGENT, AGENT_CALL) as unknown as SDKMessage);
+    // Request deferral: before turn opens, immediately while open, and before task_started.
+    const deferState = buildTestState();
+    normalize(deferState, buildTaskStarted(SUBAGENT, AGENT_CALL) as unknown as SDKMessage);
     expect(
-      deferUntilTurnOpens(running.subagents, SUBAGENT, buildRequestOpened("r1", SUBAGENT)),
+      deferUntilTurnOpens(deferState.subagents, SUBAGENT, buildRequestOpened("r1", SUBAGENT)),
     ).toEqual([]);
-    const lines = normalize(
-      running,
-      buildSubagentToolUse(AGENT_CALL, "Write") as unknown as SDKMessage,
-    ).map(formatEvent);
-    expect(lines).toEqual([
+    expect(
+      normalize(deferState, buildSubagentToolUse(AGENT_CALL, "Write") as unknown as SDKMessage).map(
+        formatEvent,
+      ),
+    ).toEqual([
       `turn.started ${SUBAGENT_MODEL} @${SUBAGENT}`,
       `item.started user_message id-4 @${SUBAGENT}`,
       `item.completed user_message id-4 completed @${SUBAGENT}`,
       `request.opened @${SUBAGENT}`,
       `item.started file_change ${SUBAGENT_TOOL} @${SUBAGENT}`,
     ]);
-  });
+    const immediate = buildRequestOpened("r2", SUBAGENT);
+    expect(deferUntilTurnOpens(deferState.subagents, SUBAGENT, immediate)).toEqual([immediate]);
 
-  it("returns a request at once while the subagent's turn is open", () => {
-    const running = buildTestState();
-    for (const message of [
-      buildTaskStarted(SUBAGENT, AGENT_CALL),
-      buildSubagentToolUse(AGENT_CALL),
-    ]) {
-      normalize(running, message as unknown as SDKMessage);
-    }
-    const opened = buildRequestOpened("r1", SUBAGENT);
-    expect(deferUntilTurnOpens(running.subagents, SUBAGENT, opened)).toEqual([opened]);
-  });
-
-  // Claude Code asks as soon as it reads the tool call, which can be before
-  // the runner has normalized the task_started that names the subagent.
-  it("defers a request from a subagent the registry does not know yet", () => {
-    const running = buildTestState();
+    const unknownReqState = buildTestState();
     expect(
-      deferUntilTurnOpens(running.subagents, SUBAGENT, buildRequestOpened("r1", SUBAGENT)),
+      deferUntilTurnOpens(unknownReqState.subagents, SUBAGENT, buildRequestOpened("r1", SUBAGENT)),
     ).toEqual([]);
-    const lines = [
+    const unknownReqLines = [
       buildTaskStarted(SUBAGENT, AGENT_CALL),
       buildSubagentToolUse(AGENT_CALL),
-    ].flatMap((message) => normalize(running, message as unknown as SDKMessage).map(formatEvent));
-    expect(lines).toContain(`request.opened @${SUBAGENT}`);
-  });
-});
+    ].flatMap((message) =>
+      normalize(unknownReqState, message as unknown as SDKMessage).map(formatEvent),
+    );
+    expect(unknownReqLines).toContain(`request.opened @${SUBAGENT}`);
 
-describe("whether any agent is working", () => {
-  it("counts the session's own agent's turn and every subagent's open or pending turn", () => {
-    const running = buildTestState();
-    expect(isAnyAgentWorking(running)).toBe(false);
-    normalize(running, buildTaskStarted(SUBAGENT, AGENT_CALL) as unknown as SDKMessage);
-    expect(isAnyAgentWorking(running)).toBe(true);
-    normalize(running, buildTaskNotification(SUBAGENT, AGENT_CALL) as unknown as SDKMessage);
-    expect(isAnyAgentWorking(running)).toBe(false);
-    normalize(running, ASSISTANT_TOOL_USE as unknown as SDKMessage);
-    expect(isAnyAgentWorking(running)).toBe(true);
-  });
-});
-
-describe("encoding a subagent's events with the protocol schema", () => {
-  it("encodes every event a subagent's life produces", () => {
-    const encode = Schema.encodeUnknownSync(HarnessEvent);
-    const running = buildTestState();
-    const messages = [
-      buildAgentCall(null, AGENT_CALL, "finder"),
-      buildTaskStarted(SUBAGENT, AGENT_CALL),
-      buildSubagentPrompt(AGENT_CALL),
-      buildSubagentToolUse(AGENT_CALL),
-      buildSubagentToolResult(AGENT_CALL),
-      buildAgentCall(AGENT_CALL, NESTED_CALL),
-      buildTaskStarted(NESTED, NESTED_CALL),
-      buildSubagentText(NESTED_CALL, "msg_nested_1", "nested"),
-      buildTaskNotification(NESTED, NESTED_CALL),
-      buildTaskNotification(SUBAGENT, AGENT_CALL, "stopped"),
-    ];
-    for (const message of messages) {
-      for (const event of normalize(running, message as unknown as SDKMessage)) {
-        expect(() => encode(event)).not.toThrow();
-      }
-    }
-  });
-});
-
-describe("two agents streaming at once", () => {
-  const buildAgentStreamEvent = (parent: string | null, event: unknown) => ({
-    type: "stream_event",
-    session_id: NATIVE,
-    parent_tool_use_id: parent,
-    event,
-  });
-
-  const buildMessageStart = (id: string) => ({
-    type: "message_start",
-    message: { id, model: "claude-haiku-4-5-20251001", role: "assistant" },
-  });
-
-  const text = { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } };
-
-  it("keeps the session's own agent's blocks apart from a subagent's", () => {
-    expect(
-      normalizeMessages([
-        buildTaskStarted(SUBAGENT, AGENT_CALL),
-        buildAgentStreamEvent(null, buildMessageStart("msg_main")),
-        buildAgentStreamEvent(null, text),
-        buildAgentStreamEvent(AGENT_CALL, buildMessageStart("msg_sub")),
-        buildAgentStreamEvent(AGENT_CALL, text),
-        buildAgentStreamEvent(null, {
-          type: "content_block_delta",
-          index: 0,
-          delta: { type: "text_delta", text: "from the main loop" },
-        }),
-        buildAgentStreamEvent(null, { type: "content_block_stop", index: 0 }),
-      ]),
-    ).toEqual([
-      `subagent.started ${SUBAGENT} parent=main item=${AGENT_CALL}`,
-      "turn.started",
-      "item.started assistant_message msg_main#0",
-      // A turn a stream opens carries the model `message_start` named.
-      `turn.started claude-haiku-4-5-20251001 @${SUBAGENT}`,
-      `item.started user_message id-7 @${SUBAGENT}`,
-      `item.completed user_message id-7 completed @${SUBAGENT}`,
-      `item.started assistant_message msg_sub#0 @${SUBAGENT}`,
-      'content.delta assistant_text "from the main loop"',
-      "item.completed assistant_message msg_main#0 completed",
-    ]);
+    // isAnyAgentWorking tracks both own agent and subagents.
+    const workState = buildTestState();
+    expect(isAnyAgentWorking(workState)).toBe(false);
+    normalize(workState, buildTaskStarted(SUBAGENT, AGENT_CALL) as unknown as SDKMessage);
+    expect(isAnyAgentWorking(workState)).toBe(true);
+    normalize(workState, buildTaskNotification(SUBAGENT, AGENT_CALL) as unknown as SDKMessage);
+    expect(isAnyAgentWorking(workState)).toBe(false);
+    normalize(workState, ASSISTANT_TOOL_USE as unknown as SDKMessage);
+    expect(isAnyAgentWorking(workState)).toBe(true);
   });
 });
 
@@ -2757,131 +2550,113 @@ describe("server tool, MCP tool and result blocks", () => {
       : undefined;
   };
 
-  describe("a server web search", () => {
-    const events = run([
+  it("normalizes server web_search, web_fetch (including truncation and PDF), other server tools, and MCP tool calls", () => {
+    // Server web search: query detail, formatted results without encrypted content, raw kept intact.
+    const searchEvents = run([
       buildBlocks([buildServerToolUse("web_search", { query: "effect schema unions" })]),
       buildBlocks([
         { type: "web_search_tool_result", tool_use_id: SERVER_TOOL, content: SEARCH_HITS },
       ]),
     ]);
-
-    it("is one web_search item with the query beside the name and the input", () => {
-      expect(listItemEvents(events, "item.started", "web_search")).toHaveLength(1);
-      const started = listItemEvents(events, "item.started", "web_search")[0];
-      expect(started?.detail).toEqual({
-        name: "web_search",
-        input: { query: "effect schema unions" },
-        query: "effect schema unions",
-      });
+    expect(listItemEvents(searchEvents, "item.started", "web_search")).toHaveLength(1);
+    expect(listItemEvents(searchEvents, "item.started", "web_search")[0]?.detail).toEqual({
+      name: "web_search",
+      input: { query: "effect schema unions" },
+      query: "effect schema unions",
     });
+    const searchDone = readCompleted(searchEvents, SERVER_TOOL);
+    expect(searchDone?.status).toBe("completed");
+    expect(searchDone?.detail["content"]).toBe(
+      [
+        "Schema - Effect Documentation",
+        "https://effect.website/docs/schema/",
+        "",
+        "Union | Effect Schema",
+        "https://effect.website/docs/schema/unions/",
+      ].join("\n"),
+    );
+    expect(JSON.stringify(searchDone?.detail)).not.toContain("EqgfCioIAhgBIiQ4YjZk");
+    expect(
+      JSON.stringify(searchEvents.find((event) => event._tag === "item.completed")?.raw),
+    ).toContain("EqgfCioIAhgBIiQ4YjZk");
 
-    it("completes with a title and URL for each result and no encrypted content", () => {
-      const completed = readCompleted(events, SERVER_TOOL);
-      expect(completed?.status).toBe("completed");
-      expect(completed?.detail["content"]).toBe(
-        [
-          "Schema - Effect Documentation",
-          "https://effect.website/docs/schema/",
-          "",
-          "Union | Effect Schema",
-          "https://effect.website/docs/schema/unions/",
-        ].join("\n"),
-      );
-      expect(JSON.stringify(completed?.detail)).not.toContain("EqgfCioIAhgBIiQ4YjZk");
-    });
-
-    it("keeps the whole vendor message in raw", () => {
-      const raw = events.find((event) => event._tag === "item.completed")?.raw;
-      expect(JSON.stringify(raw)).toContain("EqgfCioIAhgBIiQ4YjZk");
-    });
-
-    it("encodes with the protocol schema", () => {
-      for (const event of events) expect(() => encode(event)).not.toThrow();
-    });
-  });
-
-  it("shows a server web fetch as a web_search item with the url", () => {
-    const events = run([
-      buildBlocks([buildServerToolUse("web_fetch", { url: "https://example.com/a" })]),
+    // Server web fetch: normal text, long text truncated, PDF named instead of shown.
+    const fetchResult = (url: string, title: string | null, source: unknown) =>
       buildBlocks([
         {
           type: "web_fetch_tool_result",
           tool_use_id: SERVER_TOOL,
           content: {
             type: "web_fetch_result",
-            url: "https://example.com/a",
+            url,
             retrieved_at: null,
-            content: {
-              type: "document",
-              title: "Example A",
-              citations: null,
-              source: { type: "text", media_type: "text/plain", data: "Hello page" },
-            },
+            content: { type: "document", title, citations: null, source },
           },
         },
-      ]),
+      ]);
+    const fetchEvents = run([
+      buildBlocks([buildServerToolUse("web_fetch", { url: "https://example.com/a" })]),
+      fetchResult("https://example.com/a", "Example A", {
+        type: "text",
+        media_type: "text/plain",
+        data: "Hello page",
+      }),
     ]);
-    expect(listItemEvents(events, "item.started", "web_search")[0]?.detail).toEqual({
+    expect(listItemEvents(fetchEvents, "item.started", "web_search")[0]?.detail).toEqual({
       name: "web_fetch",
       input: { url: "https://example.com/a" },
       url: "https://example.com/a",
     });
-    expect(readCompleted(events, SERVER_TOOL)?.detail["content"]).toBe(
+    expect(readCompleted(fetchEvents, SERVER_TOOL)?.detail["content"]).toBe(
       "Example A\nhttps://example.com/a\n\nHello page",
     );
-  });
 
-  it("cuts the text of a fetched page and names a PDF instead of showing it", () => {
-    const fetchResult = (source: unknown) =>
-      buildBlocks([
-        {
-          type: "web_fetch_tool_result",
-          tool_use_id: SERVER_TOOL,
-          content: {
-            type: "web_fetch_result",
-            url: "https://example.com/b",
-            retrieved_at: null,
-            content: { type: "document", title: null, citations: null, source },
-          },
-        },
-      ]);
-    const long = readCompleted(
+    const longFetch = readCompleted(
       run([
         buildBlocks([buildServerToolUse("web_fetch", { url: "https://example.com/b" })]),
-        fetchResult({ type: "text", media_type: "text/plain", data: "x".repeat(10_000) }),
+        fetchResult("https://example.com/b", null, {
+          type: "text",
+          media_type: "text/plain",
+          data: "x".repeat(10_000),
+        }),
       ]),
       SERVER_TOOL,
     );
-    expect(String(long?.detail["content"]).length).toBeLessThan(2_100);
-    expect(String(long?.detail["content"])).toContain("…");
-    const pdf = readCompleted(
+    expect(String(longFetch?.detail["content"]).length).toBeLessThan(2_100);
+    expect(String(longFetch?.detail["content"])).toContain("…");
+
+    const pdfFetch = readCompleted(
       run([
         buildBlocks([buildServerToolUse("web_fetch", { url: "https://example.com/b" })]),
-        fetchResult({ type: "base64", media_type: "application/pdf", data: "JVBERi0=" }),
+        fetchResult("https://example.com/b", null, {
+          type: "base64",
+          media_type: "application/pdf",
+          data: "JVBERi0=",
+        }),
       ]),
       SERVER_TOOL,
     );
-    expect(pdf?.detail["content"]).toBe("https://example.com/b\n\nThe page is a PDF document.");
-  });
+    expect(pdfFetch?.detail["content"]).toBe(
+      "https://example.com/b\n\nThe page is a PDF document.",
+    );
 
-  it("shows any other server tool as a native tool_call", () => {
-    const events = run([buildBlocks([buildServerToolUse("code_execution", { code: "print(1)" })])]);
-    expect(listItemEvents(events, "item.started", "tool_call")[0]?.detail).toEqual({
+    // Other server tools stay native tool_call and never classify by local tool names.
+    const otherEvents = run([
+      buildBlocks([buildServerToolUse("code_execution", { code: "print(1)" })]),
+    ]);
+    expect(listItemEvents(otherEvents, "item.started", "tool_call")[0]?.detail).toEqual({
       name: "code_execution",
       input: { code: "print(1)" },
       kind: "native",
     });
-  });
+    const bashServerEvents = run([
+      buildBlocks([buildServerToolUse("Bash", { command: "rm -rf /" })]),
+    ]);
+    expect(listItemEvents(bashServerEvents, "item.started", "command_execution")).toEqual([]);
+    expect(listItemEvents(bashServerEvents, "item.started", "tool_call")).toHaveLength(1);
 
-  it("never classifies a server tool by the local tool names", () => {
-    // `Bash` is a local command; a server tool of the same name must not read as one.
-    const events = run([buildBlocks([buildServerToolUse("Bash", { command: "rm -rf /" })])]);
-    expect(listItemEvents(events, "item.started", "command_execution")).toEqual([]);
-    expect(listItemEvents(events, "item.started", "tool_call")).toHaveLength(1);
-  });
-
-  describe("an MCP call", () => {
-    const call = buildBlocks([
+    // MCP tool call: kind mcp + server, text completion, error flag with block list.
+    const mcpCall = buildBlocks([
       {
         type: "mcp_tool_use",
         id: MCP_TOOL,
@@ -2892,31 +2667,24 @@ describe("server tool, MCP tool and result blocks", () => {
     ]);
     const buildMcpResult = (content: unknown, isError: boolean) =>
       buildBlocks([{ type: "mcp_tool_result", tool_use_id: MCP_TOOL, content, is_error: isError }]);
-
-    it("is a tool_call with kind mcp and the server's name", () => {
-      const events = run([call]);
-      expect(listItemEvents(events, "item.started", "tool_call")[0]?.detail).toEqual({
-        name: "list_issues",
-        input: { n: 3 },
-        kind: "mcp",
-        server: "linear",
-      });
+    expect(listItemEvents(run([mcpCall]), "item.started", "tool_call")[0]?.detail).toEqual({
+      name: "list_issues",
+      input: { n: 3 },
+      kind: "mcp",
+      server: "linear",
     });
-
-    it("completes with the text the server returned", () => {
-      const completed = readCompleted(run([call, buildMcpResult("3 issues", false)]), MCP_TOOL);
-      expect(completed).toEqual({ status: "completed", detail: { content: "3 issues" } });
+    expect(readCompleted(run([mcpCall, buildMcpResult("3 issues", false)]), MCP_TOOL)).toEqual({
+      status: "completed",
+      detail: { content: "3 issues" },
     });
-
-    it("fails when the server flagged an error, and keeps a list of text blocks as it is", () => {
-      const blocks = [{ type: "text", text: "no access", citations: null }];
-      const completed = readCompleted(run([call, buildMcpResult(blocks, true)]), MCP_TOOL);
-      expect(completed).toEqual({ status: "failed", detail: { content: blocks } });
+    const errorBlocks = [{ type: "text", text: "no access", citations: null }];
+    expect(readCompleted(run([mcpCall, buildMcpResult(errorBlocks, true)]), MCP_TOOL)).toEqual({
+      status: "failed",
+      detail: { content: errorBlocks },
     });
   });
 
-  describe("each other result block", () => {
-    /** Runs a server call and its result, and returns what the item completed with. */
+  it("formats success, non-zero return code, and error server tool result blocks", () => {
     const complete = (toolName: string, content: unknown, resultType: string) =>
       readCompleted(
         run([
@@ -3031,13 +2799,10 @@ describe("server tool, MCP tool and result blocks", () => {
         "The advice is encrypted.",
       ],
     ];
-
     for (const [name, tool, type, content, text] of cases) {
-      it(`completes a ${name} call with readable text`, () => {
-        expect(complete(tool, content, type)).toEqual({
-          status: "completed",
-          detail: { content: text },
-        });
+      expect(complete(tool, content, type), `success: ${name}`).toEqual({
+        status: "completed",
+        detail: { content: text },
       });
     }
 
@@ -3084,13 +2849,10 @@ describe("server tool, MCP tool and result blocks", () => {
         "Return code: 127\nError output:\nno such file",
       ],
     ];
-
     for (const [name, tool, type, content, text] of failedRuns) {
-      it(`fails a ${name} call with a non-zero return code and keeps the output readable`, () => {
-        expect(complete(tool, content, type)).toEqual({
-          status: "failed",
-          detail: { content: text },
-        });
+      expect(complete(tool, content, type), `non-zero: ${name}`).toEqual({
+        status: "failed",
+        detail: { content: text },
       });
     }
 
@@ -3126,103 +2888,148 @@ describe("server tool, MCP tool and result blocks", () => {
         "The advisor failed: max_uses_exceeded",
       ],
     ];
-
     for (const [name, tool, type, errorType, text] of errors) {
-      it(`fails a ${name} call whose result is an error, and names the error code`, () => {
-        expect(complete(tool, { type: errorType, error_code: "max_uses_exceeded" }, type)).toEqual({
-          status: "failed",
-          detail: { content: text },
-        });
+      expect(
+        complete(tool, { type: errorType, error_code: "max_uses_exceeded" }, type),
+        `error: ${name}`,
+      ).toEqual({
+        status: "failed",
+        detail: { content: text },
       });
     }
   });
 
-  describe("a result whose call was never seen", () => {
-    it("starts and completes a web_search item of its own, in the current turn", () => {
-      const running = buildTestState();
-      const lines = run(
-        [
-          buildBlocks([
-            { type: "web_search_tool_result", tool_use_id: SERVER_TOOL, content: SEARCH_HITS },
-          ]),
-        ],
-        running,
-      ).map(formatEvent);
-      expect(lines).toEqual([
-        "turn.started",
-        `item.started web_search ${SERVER_TOOL}`,
-        `item.completed web_search ${SERVER_TOOL} completed`,
-      ]);
-    });
-
-    it("starts and completes a tool_call of its own for a result block of another tool", () => {
-      const lines = run([
+  it("handles orphan results, orphan web_fetch results/errors, malformed call blocks, and late own/subagent results", () => {
+    // Orphan results for web_search, mcp_tool_result, and user tool_result.
+    expect(
+      run([
+        buildBlocks([
+          { type: "web_search_tool_result", tool_use_id: SERVER_TOOL, content: SEARCH_HITS },
+        ]),
+      ]).map(formatEvent),
+      "orphan web_search",
+    ).toEqual([
+      "turn.started",
+      `item.started web_search ${SERVER_TOOL}`,
+      `item.completed web_search ${SERVER_TOOL} completed`,
+    ]);
+    expect(
+      run([
         buildBlocks([
           { type: "mcp_tool_result", tool_use_id: MCP_TOOL, content: "ok", is_error: false },
         ]),
-      ]).map(formatEvent);
-      expect(lines).toEqual([
-        "turn.started",
-        `item.started tool_call ${MCP_TOOL}`,
-        `item.completed tool_call ${MCP_TOOL} completed`,
-      ]);
-    });
+      ]).map(formatEvent),
+      "orphan mcp_tool_result",
+    ).toEqual([
+      "turn.started",
+      `item.started tool_call ${MCP_TOOL}`,
+      `item.completed tool_call ${MCP_TOOL} completed`,
+    ]);
+    expect(run([TOOL_RESULT]).map(formatEvent), "orphan user tool_result").toEqual([
+      "turn.started",
+      `item.started tool_call ${TOOL}`,
+      `item.completed tool_call ${TOOL} completed`,
+      "turn.completed completed",
+    ]);
 
-    it("does the same for a tool_result of a user message", () => {
-      const running = buildTestState();
-      const lines = run([TOOL_RESULT], running).map(formatEvent);
-      expect(lines).toEqual([
-        "turn.started",
-        `item.started tool_call ${TOOL}`,
-        `item.completed tool_call ${TOOL} completed`,
-        "turn.completed completed",
-      ]);
-    });
-  });
-
-  describe("a fetched page whose call was never seen", () => {
+    // Orphan web_fetch success vs error.
     const pageResult = (content: unknown) =>
       buildBlocks([{ type: "web_fetch_tool_result", tool_use_id: SERVER_TOOL, content }]);
-
-    it("opens a web_search item with the fetched url, which a client draws as a page fetch", () => {
-      const events = run([
-        pageResult({
-          type: "web_fetch_result",
-          url: "https://example.com/a",
-          retrieved_at: null,
-          content: {
-            type: "document",
-            title: null,
-            citations: null,
-            source: { type: "text", media_type: "text/plain", data: "Hello page" },
-          },
-        }),
-      ]);
-      expect(listItemEvents(events, "item.started", "web_search")[0]?.detail).toEqual({
-        name: "web_fetch",
+    const orphanFetch = run([
+      pageResult({
+        type: "web_fetch_result",
         url: "https://example.com/a",
-      });
-      expect(readCompleted(events, SERVER_TOOL)?.status).toBe("completed");
+        retrieved_at: null,
+        content: {
+          type: "document",
+          title: null,
+          citations: null,
+          source: { type: "text", media_type: "text/plain", data: "Hello page" },
+        },
+      }),
+    ]);
+    expect(listItemEvents(orphanFetch, "item.started", "web_search")[0]?.detail).toEqual({
+      name: "web_fetch",
+      url: "https://example.com/a",
+    });
+    expect(readCompleted(orphanFetch, SERVER_TOOL)?.status).toBe("completed");
+
+    const orphanFetchErr = run([
+      pageResult({ type: "web_fetch_tool_result_error", error_code: "url_not_accessible" }),
+    ]);
+    expect(listItemEvents(orphanFetchErr, "item.started", "web_search")).toEqual([]);
+    expect(listItemEvents(orphanFetchErr, "item.started", "tool_call")[0]?.detail).toEqual({
+      name: "web_fetch",
+      kind: "native",
+    });
+    expect(readCompleted(orphanFetchErr, SERVER_TOOL)).toEqual({
+      status: "failed",
+      detail: { content: "The web fetch failed: url_not_accessible" },
     });
 
-    it("opens a native tool_call named web_fetch for an error, which holds no url", () => {
-      const events = run([
-        pageResult({ type: "web_fetch_tool_result_error", error_code: "url_not_accessible" }),
-      ]);
-      expect(listItemEvents(events, "item.started", "web_search")).toEqual([]);
-      expect(listItemEvents(events, "item.started", "tool_call")[0]?.detail).toEqual({
-        name: "web_fetch",
-        kind: "native",
-      });
-      expect(readCompleted(events, SERVER_TOOL)).toEqual({
-        status: "failed",
-        detail: { content: "The web fetch failed: url_not_accessible" },
-      });
+    // Malformed call block leaves no open tool behind; subsequent result becomes an orphan.
+    const { running: badCallState } = buildReportingState();
+    const badCallEvents = run(
+      [
+        buildBlocks([
+          { type: "mcp_tool_use", id: MCP_TOOL, name: "list_issues", server_name: null, input: {} },
+        ]),
+        buildBlocks([
+          { type: "mcp_tool_result", tool_use_id: MCP_TOOL, content: "3 issues", is_error: false },
+        ]),
+      ],
+      badCallState,
+    );
+    expect(badCallState.tools.size).toBe(0);
+    expect(listItemEvents(badCallEvents, "item.started", "unknown")).toHaveLength(1);
+    expect(
+      listItemEvents(badCallEvents, "item.started", "tool_call").map((event) => event.itemId),
+    ).toEqual([MCP_TOOL]);
+    expect(readCompleted(badCallEvents, MCP_TOOL)).toEqual({
+      status: "completed",
+      detail: { content: "3 issues" },
     });
+
+    // Late result completes in the turn its call started in without opening a new turn.
+    const lateState = buildTestState();
+    const lateEvents = run(
+      [
+        buildBlocks([buildServerToolUse("web_search", { query: "q" })]),
+        RESULT,
+        buildBlocks([
+          { type: "web_search_tool_result", tool_use_id: SERVER_TOOL, content: SEARCH_HITS },
+        ]),
+      ],
+      lateState,
+    );
+    const lateStart = listItemEvents(lateEvents, "item.started", "web_search")[0];
+    const lateEnd = listItemEvents(lateEvents, "item.completed", "web_search")[0];
+    expect(lateEnd?.turnId).toBe(lateStart?.turnId);
+    expect(lateEvents.filter((event) => event._tag === "turn.started")).toHaveLength(1);
+    expect(lateState.turnId).toBeUndefined();
+
+    // Subagent's late result completes as the subagent's in its starting turn.
+    const subLateEvents = run([
+      buildTaskStarted(SUBAGENT, AGENT_CALL),
+      {
+        ...buildBlocks([buildServerToolUse("web_search", { query: "q" })]),
+        parent_tool_use_id: AGENT_CALL,
+      },
+      {
+        ...buildBlocks([
+          { type: "web_search_tool_result", tool_use_id: SERVER_TOOL, content: SEARCH_HITS },
+        ]),
+        parent_tool_use_id: AGENT_CALL,
+      },
+    ]);
+    const subStart = listItemEvents(subLateEvents, "item.started", "web_search")[0];
+    const subEnd = listItemEvents(subLateEvents, "item.completed", "web_search")[0];
+    expect(subStart?.subagentId).toBe(SUBAGENT);
+    expect(subEnd?.subagentId).toBe(SUBAGENT);
+    expect(subEnd?.turnId).toBe(subStart?.turnId);
   });
 
-  describe("a result in a shape the SDK does not promise", () => {
-    /** The bodies of results that read as success before: an unknown nested type, or a missing field. */
+  it("fails running calls and labels orphan results as unknown for unreadable result shapes", () => {
     const unreadable: ReadonlyArray<readonly [name: string, type: string, content: unknown]> = [
       [
         "a text editor result of an unknown type",
@@ -3279,265 +3086,187 @@ describe("server tool, MCP tool and result blocks", () => {
     ];
 
     for (const [name, type, content] of unreadable) {
-      it(`fails the running call for ${name}`, () => {
-        const { running, reports } = buildReportingState();
-        const events = run(
-          [
-            buildBlocks([buildServerToolUse("server_thing", {})]),
-            buildBlocks([{ type, tool_use_id: SERVER_TOOL, content }]),
-          ],
-          running,
-        );
-        expect(readCompleted(events, SERVER_TOOL)?.status).toBe("failed");
-        expect(reports).toHaveLength(1);
-      });
+      const { running: withCall, reports: callReports } = buildReportingState();
+      const callEvents = run(
+        [
+          buildBlocks([buildServerToolUse("server_thing", {})]),
+          buildBlocks([{ type, tool_use_id: SERVER_TOOL, content }]),
+        ],
+        withCall,
+      );
+      expect(readCompleted(callEvents, SERVER_TOOL)?.status, `running call: ${name}`).toBe(
+        "failed",
+      );
+      expect(callReports, `running call: ${name}`).toHaveLength(1);
 
-      it(`labels ${name} as an unknown item when the call was never seen`, () => {
-        const { running, reports } = buildReportingState();
-        const events = run([buildBlocks([{ type, tool_use_id: SERVER_TOOL, content }])], running);
-        expect(listItemEvents(events, "item.started", "unknown")).toHaveLength(1);
-        expect(listItemEvents(events, "item.completed", "web_search")).toEqual([]);
-        expect(listItemEvents(events, "item.completed", "tool_call")).toEqual([]);
-        expect(reports).toHaveLength(1);
-      });
+      const { running: orphan, reports: orphanReports } = buildReportingState();
+      const orphanEvents = run(
+        [buildBlocks([{ type, tool_use_id: SERVER_TOOL, content }])],
+        orphan,
+      );
+      expect(
+        listItemEvents(orphanEvents, "item.started", "unknown"),
+        `orphan: ${name}`,
+      ).toHaveLength(1);
+      expect(
+        listItemEvents(orphanEvents, "item.completed", "web_search"),
+        `orphan: ${name}`,
+      ).toEqual([]);
+      expect(
+        listItemEvents(orphanEvents, "item.completed", "tool_call"),
+        `orphan: ${name}`,
+      ).toEqual([]);
+      expect(orphanReports, `orphan: ${name}`).toHaveLength(1);
     }
   });
 
-  it("leaves no open tool behind when a call block cannot be read", () => {
-    // `server_name` is not text, so the call throws while its item is built.
-    const { running } = buildReportingState();
-    const events = run(
-      [
-        buildBlocks([
-          { type: "mcp_tool_use", id: MCP_TOOL, name: "list_issues", server_name: null, input: {} },
-        ]),
-        buildBlocks([
-          { type: "mcp_tool_result", tool_use_id: MCP_TOOL, content: "3 issues", is_error: false },
-        ]),
-      ],
-      running,
-    );
-    expect(running.tools.size).toBe(0);
-    // The call shows as an unknown item. The result becomes an orphan, which
-    // starts before it completes, so no completion lacks its start.
-    expect(listItemEvents(events, "item.started", "unknown")).toHaveLength(1);
+  it("handles dropped/unknown/unreadable content blocks, already-streamed blocks, and local WebFetch/WebSearch", () => {
+    // Dropped blocks open no turn.
+    const dropState = buildTestState();
     expect(
-      listItemEvents(events, "item.started", "tool_call").map((event) => event.itemId),
-    ).toEqual([MCP_TOOL]);
-    expect(readCompleted(events, MCP_TOOL)).toEqual({
-      status: "completed",
-      detail: { content: "3 issues" },
-    });
-  });
-
-  it("completes a late result in the turn its call started in", () => {
-    const running = buildTestState();
-    const events = run(
-      [
-        buildBlocks([buildServerToolUse("web_search", { query: "q" })]),
-        RESULT,
-        buildBlocks([
-          { type: "web_search_tool_result", tool_use_id: SERVER_TOOL, content: SEARCH_HITS },
-        ]),
-      ],
-      running,
-    );
-    const started = listItemEvents(events, "item.started", "web_search")[0];
-    const completed = listItemEvents(events, "item.completed", "web_search")[0];
-    expect(completed?.turnId).toBe(started?.turnId);
-    // The result opened no turn of its own.
-    expect(events.filter((event) => event._tag === "turn.started")).toHaveLength(1);
-    expect(running.turnId).toBeUndefined();
-  });
-
-  it("completes a subagent's late result as the subagent's, in its starting turn", () => {
-    const running = buildTestState();
-    const events = run(
-      [
-        buildTaskStarted(SUBAGENT, AGENT_CALL),
-        {
-          ...buildBlocks([buildServerToolUse("web_search", { query: "q" })]),
-          parent_tool_use_id: AGENT_CALL,
-        },
-        {
-          ...buildBlocks([
-            { type: "web_search_tool_result", tool_use_id: SERVER_TOOL, content: SEARCH_HITS },
-          ]),
-          parent_tool_use_id: AGENT_CALL,
-        },
-      ],
-      running,
-    );
-    const started = listItemEvents(events, "item.started", "web_search")[0];
-    const completed = listItemEvents(events, "item.completed", "web_search")[0];
-    expect(started?.subagentId).toBe(SUBAGENT);
-    expect(completed?.subagentId).toBe(SUBAGENT);
-    expect(completed?.turnId).toBe(started?.turnId);
-  });
-
-  describe("a block with no item to draw", () => {
-    it("drops redacted_thinking and compaction blocks, and opens no turn for them", () => {
-      const running = buildTestState();
-      const events = run(
+      run(
         [
           buildBlocks([
             { type: "redacted_thinking", data: "abc" },
             { type: "compaction", content: "summary", encrypted_content: null },
           ]),
         ],
-        running,
-      );
-      expect(events).toEqual([]);
-      expect(running.turnId).toBeUndefined();
-    });
+        dropState,
+      ),
+    ).toEqual([]);
+    expect(dropState.turnId).toBeUndefined();
 
-    it("shows a container_upload and a fallback block as labelled unknown items", () => {
-      const { running, reports } = buildReportingState();
-      const events = run(
-        [
-          buildBlocks([
-            { type: "container_upload", file_id: "file_01" },
-            {
-              type: "fallback",
-              from: { model: "claude-a" },
-              to: { model: "claude-b" },
-              trigger: { type: "refusal" },
-            },
-          ]),
-        ],
-        running,
-      );
-      const labels = events.flatMap((event) =>
-        event._tag === "item.started" && event.kind === "unknown"
-          ? [Schema.decodeUnknownSync(UnknownItemDetail)(event.detail).label]
-          : [],
-      );
-      expect(labels).toEqual(["claude: assistant/container_upload", "claude: assistant/fallback"]);
-      expect(reports.map((report) => report.label)).toEqual(labels);
-    });
+    // container_upload and fallback blocks show as labelled unknown items.
+    const { running: knownUnknownState, reports: knownUnknownReports } = buildReportingState();
+    const knownUnknownEvents = run(
+      [
+        buildBlocks([
+          { type: "container_upload", file_id: "file_01" },
+          {
+            type: "fallback",
+            from: { model: "claude-a" },
+            to: { model: "claude-b" },
+            trigger: { type: "refusal" },
+          },
+        ]),
+      ],
+      knownUnknownState,
+    );
+    const knownUnknownLabels = knownUnknownEvents.flatMap((event) =>
+      event._tag === "item.started" && event.kind === "unknown"
+        ? [Schema.decodeUnknownSync(UnknownItemDetail)(event.detail).label]
+        : [],
+    );
+    expect(knownUnknownLabels).toEqual([
+      "claude: assistant/container_upload",
+      "claude: assistant/fallback",
+    ]);
+    expect(knownUnknownReports.map((report) => report.label)).toEqual(knownUnknownLabels);
 
-    it("shows a block type the table does not have as a labelled item, between its siblings", () => {
-      const { running, reports } = buildReportingState();
-      const lines = run(
-        [
-          buildBlocks([
-            { type: "text", text: "before" },
-            { type: "hologram\u202e", payload: 1 },
-            { type: "text", text: "after" },
-          ]),
-        ],
-        running,
-      ).map(formatEvent);
-      expect(lines.filter((line) => line.startsWith("item.started"))).toHaveLength(3);
-      expect(lines.filter((line) => line.startsWith("content.delta"))).toEqual([
-        'content.delta assistant_text "before"',
-        'content.delta assistant_text "after"',
-      ]);
-      expect(reports.map((report) => report.label)).toEqual([
-        "claude: assistant/hologram\\u{202e}",
-      ]);
-    });
+    // Unknown block type between siblings.
+    const { running: siblingState, reports: siblingReports } = buildReportingState();
+    const siblingLines = run(
+      [
+        buildBlocks([
+          { type: "text", text: "before" },
+          { type: "hologram\u202e", payload: 1 },
+          { type: "text", text: "after" },
+        ]),
+      ],
+      siblingState,
+    ).map(formatEvent);
+    expect(siblingLines.filter((line) => line.startsWith("item.started"))).toHaveLength(3);
+    expect(siblingLines.filter((line) => line.startsWith("content.delta"))).toEqual([
+      'content.delta assistant_text "before"',
+      'content.delta assistant_text "after"',
+    ]);
+    expect(siblingReports.map((report) => report.label)).toEqual([
+      "claude: assistant/hologram\\u{202e}",
+    ]);
 
-    it("shows a block that cannot be read as one unknown item, without hiding or repeating its siblings", () => {
-      const { running, reports } = buildReportingState();
-      const events = run(
-        [
-          buildBlocks([
-            { type: "text", text: "before" },
-            // A web search result whose content is neither a list nor an error.
-            { type: "web_search_tool_result", tool_use_id: SERVER_TOOL, content: null },
-            { type: "text", text: "after" },
-          ]),
-        ],
-        running,
-      );
-      const lines = events.map(formatEvent);
-      expect(lines.filter((line) => line.startsWith("turn.started"))).toHaveLength(1);
-      expect(listItemEvents(events, "item.started", "assistant_message")).toHaveLength(2);
-      expect(listItemEvents(events, "item.started", "unknown")).toHaveLength(1);
-      expect(listItemEvents(events, "item.started", "web_search")).toEqual([]);
-      expect(reports).toHaveLength(1);
-      expect(reports[0]?.label).toBe("claude: assistant/web_search_tool_result");
-      expect(reports[0]?.error).toBeInstanceOf(Error);
-    });
-  });
+    // Unreadable block between siblings.
+    const { running: unreadState, reports: unreadReports } = buildReportingState();
+    const unreadEvents = run(
+      [
+        buildBlocks([
+          { type: "text", text: "before" },
+          { type: "web_search_tool_result", tool_use_id: SERVER_TOOL, content: null },
+          { type: "text", text: "after" },
+        ]),
+      ],
+      unreadState,
+    );
+    expect(
+      unreadEvents.map(formatEvent).filter((line) => line.startsWith("turn.started")),
+    ).toHaveLength(1);
+    expect(listItemEvents(unreadEvents, "item.started", "assistant_message")).toHaveLength(2);
+    expect(listItemEvents(unreadEvents, "item.started", "unknown")).toHaveLength(1);
+    expect(listItemEvents(unreadEvents, "item.started", "web_search")).toEqual([]);
+    expect(unreadReports).toHaveLength(1);
+    expect(unreadReports[0]?.label).toBe("claude: assistant/web_search_tool_result");
+    expect(unreadReports[0]?.error).toBeInstanceOf(Error);
 
-  it("fails the running call of a result block that cannot be read, instead of adding an unknown item", () => {
-    const { running, reports } = buildReportingState();
-    const events = run(
+    // Unreadable result for running call fails it instead of adding unknown item.
+    const { running: failCallState, reports: failCallReports } = buildReportingState();
+    const failCallEvents = run(
       [
         buildBlocks([buildServerToolUse("web_search", { query: "q" })]),
         buildBlocks([{ type: "web_search_tool_result", tool_use_id: SERVER_TOOL, content: null }]),
       ],
-      running,
+      failCallState,
     );
-    expect(listItemEvents(events, "item.started", "unknown")).toEqual([]);
-    expect(readCompleted(events, SERVER_TOOL)).toEqual({
+    expect(listItemEvents(failCallEvents, "item.started", "unknown")).toEqual([]);
+    expect(readCompleted(failCallEvents, SERVER_TOOL)).toEqual({
       status: "failed",
       detail: {
         content: "The result could not be read (claude: assistant/web_search_tool_result)",
       },
     });
-    expect(reports.map((report) => report.label)).toEqual([
+    expect(failCallReports.map((report) => report.label)).toEqual([
       "claude: assistant/web_search_tool_result",
     ]);
-    expect(running.tools.has(SERVER_TOOL)).toBe(false);
-  });
+    expect(failCallState.tools.has(SERVER_TOOL)).toBe(false);
 
-  describe("a message whose text and thinking already streamed", () => {
-    const streamedStart = (block: unknown) => [
+    // Already-streamed text not repeated, while sibling server tool and streamed server tool appear once.
+    const mixedLines = run([
       MESSAGE_START,
-      buildStreamEvent({ type: "content_block_start", index: 0, content_block: block }),
-    ];
+      TEXT_START,
+      TEXT_DELTA,
+      TEXT_STOP,
+      buildBlocks([
+        { type: "text", text: "ready" },
+        buildServerToolUse("web_search", { query: "q" }),
+      ]),
+    ]).map(formatEvent);
+    expect(
+      mixedLines.filter((line) => line.startsWith("item.started assistant_message")),
+    ).toHaveLength(1);
+    expect(mixedLines).toContain(`item.started web_search ${SERVER_TOOL}`);
 
-    it("is not reported twice, but its other blocks are", () => {
-      const running = buildTestState();
-      const lines = run(
-        [
-          MESSAGE_START,
-          TEXT_START,
-          TEXT_DELTA,
-          TEXT_STOP,
-          buildBlocks([
-            { type: "text", text: "ready" },
-            buildServerToolUse("web_search", { query: "q" }),
-          ]),
-        ],
-        running,
-      ).map(formatEvent);
-      expect(
-        lines.filter((line) => line.startsWith("item.started assistant_message")),
-      ).toHaveLength(1);
-      expect(lines).toContain(`item.started web_search ${SERVER_TOOL}`);
-    });
+    const streamedServerLines = run([
+      MESSAGE_START,
+      buildStreamEvent({
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "server_tool_use", id: SERVER_TOOL, name: "web_search", input: {} },
+      }),
+      buildStreamEvent({
+        type: "content_block_delta",
+        index: 0,
+        delta: { type: "input_json_delta", partial_json: '{"query": "q' },
+      }),
+      buildStreamEvent({ type: "content_block_stop", index: 0 }),
+      buildBlocks([buildServerToolUse("web_search", { query: "q" })]),
+      buildBlocks([
+        { type: "web_search_tool_result", tool_use_id: SERVER_TOOL, content: SEARCH_HITS },
+      ]),
+    ]).map(formatEvent);
+    expect(streamedServerLines.filter((line) => line.includes("web_search"))).toEqual([
+      `item.started web_search ${SERVER_TOOL}`,
+      `item.completed web_search ${SERVER_TOOL} completed`,
+    ]);
 
-    it("shows a streamed server tool call exactly once, from the assistant message", () => {
-      const lines = run([
-        ...streamedStart({
-          type: "server_tool_use",
-          id: SERVER_TOOL,
-          name: "web_search",
-          input: {},
-        }),
-        buildStreamEvent({
-          type: "content_block_delta",
-          index: 0,
-          delta: { type: "input_json_delta", partial_json: '{"query": "q' },
-        }),
-        buildStreamEvent({ type: "content_block_stop", index: 0 }),
-        buildBlocks([buildServerToolUse("web_search", { query: "q" })]),
-        buildBlocks([
-          { type: "web_search_tool_result", tool_use_id: SERVER_TOOL, content: SEARCH_HITS },
-        ]),
-      ]).map(formatEvent);
-      expect(lines.filter((line) => line.includes("web_search"))).toEqual([
-        `item.started web_search ${SERVER_TOOL}`,
-        `item.completed web_search ${SERVER_TOOL} completed`,
-      ]);
-    });
-  });
-
-  describe("a local WebFetch or WebSearch tool", () => {
+    // Local WebFetch and WebSearch tools.
     const buildLocalWeb = (name: string, input: unknown) => ({
       ...ASSISTANT_TOOL_USE,
       message: {
@@ -3545,23 +3274,27 @@ describe("server tool, MCP tool and result blocks", () => {
         content: [{ type: "tool_use", id: TOOL, name, input }],
       },
     });
-
-    it("shows WebFetch as a web_search item with the url", () => {
-      const events = run([buildLocalWeb("WebFetch", { url: "https://example.com", prompt: "p" })]);
-      expect(listItemEvents(events, "item.started", "web_search")[0]?.detail).toEqual({
-        name: "WebFetch",
-        input: { url: "https://example.com", prompt: "p" },
-        url: "https://example.com",
-      });
+    expect(
+      listItemEvents(
+        run([buildLocalWeb("WebFetch", { url: "https://example.com", prompt: "p" })]),
+        "item.started",
+        "web_search",
+      )[0]?.detail,
+    ).toEqual({
+      name: "WebFetch",
+      input: { url: "https://example.com", prompt: "p" },
+      url: "https://example.com",
     });
-
-    it("shows WebSearch as a web_search item with the query", () => {
-      const events = run([buildLocalWeb("WebSearch", { query: "effect" })]);
-      expect(listItemEvents(events, "item.started", "web_search")[0]?.detail).toEqual({
-        name: "WebSearch",
-        input: { query: "effect" },
-        query: "effect",
-      });
+    expect(
+      listItemEvents(
+        run([buildLocalWeb("WebSearch", { query: "effect" })]),
+        "item.started",
+        "web_search",
+      )[0]?.detail,
+    ).toEqual({
+      name: "WebSearch",
+      input: { query: "effect" },
+      query: "effect",
     });
   });
 
@@ -3702,7 +3435,7 @@ describe("the todo list", () => {
   const todoEventTags = (events: ReadonlyArray<Event>) =>
     listTodoEvents(events).map((line) => line.split(" ")[0]);
 
-  it("shows TodoWrite called three times in a turn as one item that updates in place", () => {
+  it("updates TodoWrite in place within a turn, opens a new item in the next turn, suppresses no-ops, builds from Task tools, and falls back to input on multi-result messages", () => {
     const first = [todo("a", "in_progress"), todo("b")];
     const second = [todo("a", "completed"), todo("b", "in_progress")];
     const third = [todo("a", "completed"), todo("b", "completed")];
@@ -3714,50 +3447,37 @@ describe("the todo list", () => {
     ]);
     const lines = listTodoEvents(events);
     const id = lines[0]?.split(" ")[1];
-    expect(lines).toEqual([
+    expect(lines, "in-place updates in one turn").toEqual([
       `item.started ${id} a=in_progress,b=pending`,
       `item.updated ${id} a=completed,b=in_progress`,
       `item.updated ${id} a=completed,b=completed`,
       `item.completed ${id} a=completed,b=completed`,
     ]);
-    // The tool calls draw no rows of their own, and the item ends before its turn.
     expect(
       events.some((event) => event._tag === "item.started" && event.kind === "tool_call"),
     ).toBe(false);
     const tags = events.map((event) => `${event._tag}`);
     expect(tags.lastIndexOf("item.completed")).toBeLessThan(tags.indexOf("turn.completed"));
-  });
 
-  it("encodes every todo event with the protocol schema", () => {
-    const encode = Schema.encodeUnknownSync(HarnessEvent);
-    const events = run([
-      ...writeTodos(lastId(1), [todo("a")]),
-      ...writeTodos(lastId(2), [todo("b")]),
-      RESULT,
-    ]);
-    for (const event of events) expect(() => encode(event)).not.toThrow();
-  });
-
-  it("opens a new item with the whole list when the next turn changes it", () => {
-    const running = buildStateInTurn();
-    const events = [
-      ...run([...writeTodos(lastId(1), [todo("a"), todo("b")]), RESULT], running),
-      ...openTurn(running).events,
-      ...run(writeTodos(lastId(2), [todo("a", "completed"), todo("b")]), running),
+    // Next turn opens a new item when the list changes.
+    const nextTurnState = buildStateInTurn();
+    const nextTurnEvents = [
+      ...run([...writeTodos(lastId(1), [todo("a"), todo("b")]), RESULT], nextTurnState),
+      ...openTurn(nextTurnState).events,
+      ...run(writeTodos(lastId(2), [todo("a", "completed"), todo("b")]), nextTurnState),
     ];
-    const lines = listTodoEvents(events);
-    expect(lines.map((line) => line.split(" ")[0])).toEqual([
+    const nextTurnLines = listTodoEvents(nextTurnEvents);
+    expect(nextTurnLines.map((line) => line.split(" ")[0])).toEqual([
       "item.started",
       "item.completed",
       "item.started",
     ]);
-    expect(lines[0]?.split(" ")[1]).not.toBe(lines[2]?.split(" ")[1]);
-    expect(lines[2]?.split(" ")[2]).toBe("a=completed,b=pending");
-  });
+    expect(nextTurnLines[0]?.split(" ")[1]).not.toBe(nextTurnLines[2]?.split(" ")[1]);
+    expect(nextTurnLines[2]?.split(" ")[2]).toBe("a=completed,b=pending");
 
-  it("shows nothing in the next turn for a TaskUpdate that changes no step", () => {
-    const running = buildStateInTurn();
-    const events = [
+    // No-op TaskUpdate in next turn and identical TodoWrite emit nothing.
+    const noopState = buildStateInTurn();
+    const noopEvents = [
       ...run(
         [
           buildCall(lastId(1), "TaskList", {}),
@@ -3766,114 +3486,29 @@ describe("the todo list", () => {
           }),
           RESULT,
         ],
-        running,
+        noopState,
       ),
-      ...openTurn(running).events,
+      ...openTurn(noopState).events,
       ...run(
         [
           buildCall(lastId(2), "TaskUpdate", { taskId: "1", owner: "me" }),
           buildAnswer(lastId(2), { success: true, taskId: "1", updatedFields: ["owner"] }),
         ],
-        running,
+        noopState,
       ),
     ];
-    expect(listTodoEvents(events).map((line) => line.split(" ")[0])).toEqual([
+    expect(listTodoEvents(noopEvents).map((line) => line.split(" ")[0])).toEqual([
       "item.started",
       "item.completed",
     ]);
-  });
-
-  it("shows nothing for a TodoWrite that leaves the list as it is", () => {
-    const events = run([
-      ...writeTodos(lastId(1), [todo("a")]),
-      ...writeTodos(lastId(2), [todo("a")]),
-    ]);
-    expect(todoEventTags(events)).toEqual(["item.started"]);
-  });
-
-  it("shows a TodoWrite that failed as a failed tool row, with Claude's error text", () => {
-    const events = run([
-      buildCall(lastId(1), "TodoWrite", { todos: [todo("a")] }),
-      buildAnswer(lastId(1), undefined, { isError: true, content: "todos must be a list" }),
-    ]);
-    const lines = events.map(formatEvent);
-    expect(lines).toContain(`item.started tool_call ${lastId(1)}`);
-    expect(lines).toContain(`item.completed tool_call ${lastId(1)} failed`);
-    const started = findToolRow(events, "item.started");
-    expect(started?.detail).toEqual({
-      name: "TodoWrite",
-      input: { todos: [todo("a")] },
-      kind: "native",
-    });
-    const completed = findToolRow(events, "item.completed");
-    expect(completed?.detail).toEqual({ content: "todos must be a list" });
-    expect(listTodoEvents(events)).toEqual([]);
-  });
-
-  it("names the tool as the reason when a failed call has no error text", () => {
-    const events = run([
-      buildCall(lastId(1), "TodoWrite", { todos: [todo("a")] }),
-      buildAnswer(lastId(1), undefined, { isError: true, content: "" }),
-    ]);
-    expect(findToolRow(events, "item.completed")?.detail).toEqual({ content: "TodoWrite failed" });
-  });
-
-  it("cuts the error text of a TaskUpdate to the length of a message", () => {
-    const events = run([
-      buildCall(lastId(1), "TaskUpdate", { taskId: "9", status: "completed" }),
-      buildAnswer(lastId(1), { success: false, error: "e".repeat(MAX_MESSAGE_LENGTH + 500) }),
-    ]);
-    const content = (findToolRow(events, "item.completed")?.detail as { content: string }).content;
-    expect(content).toHaveLength(MAX_MESSAGE_LENGTH);
-    expect(content.endsWith("…")).toBe(true);
-  });
-
-  it("reports a failed call that answers after its turn ended to the log, and emits nothing", () => {
-    const { running, reports } = buildReportingState();
-    openTurn(running);
-    const events = run(
-      [
-        buildCall(lastId(1), "TodoWrite", { todos: [todo("a")] }),
-        RESULT,
-        buildAnswer(lastId(1), undefined, { isError: true, content: "interrupted by the user" }),
-      ],
-      running,
-    );
-    expect(events.filter((event) => event._tag.startsWith("item."))).toEqual([]);
-    expect(events.filter((event) => event._tag === "turn.started")).toEqual([]);
-    expect(reports.map((report) => report.label)).toEqual([
-      "claude: user/tool_result of a failed TodoWrite after its turn ended",
-    ]);
-    expect(String(reports[0]?.error)).toContain("interrupted by the user");
-  });
-
-  it("keeps a later turn's final list when an earlier turn's call answers late", () => {
-    const old = [todo("old")];
-    const fresh = [todo("fresh", "in_progress")];
-    const running = buildStateInTurn();
-    const events = [
-      ...run(
-        [
-          buildCall(lastId(1), "TodoWrite", { todos: old }),
-          { ...RESULT, terminal_reason: "aborted_streaming" },
-        ],
-        running,
+    expect(
+      todoEventTags(
+        run([...writeTodos(lastId(1), [todo("a")]), ...writeTodos(lastId(2), [todo("a")])]),
       ),
-      ...openTurn(running).events,
-      ...run(writeTodos(lastId(2), fresh), running),
-      // The first turn's call answers while the second turn is open.
-      ...run([buildAnswer(lastId(1), { oldTodos: [], newTodos: old }), RESULT], running),
-    ];
-    const lines = listTodoEvents(events);
-    expect(lines.map((line) => line.split(" ")[0])).toEqual(["item.started", "item.completed"]);
-    expect(lines.map((line) => line.split(" ")[2])).toEqual([
-      "fresh=in_progress",
-      "fresh=in_progress",
-    ]);
-  });
+    ).toEqual(["item.started"]);
 
-  it("builds the list from TaskCreate, TaskUpdate and TaskList results", () => {
-    const events = run([
+    // Builds from TaskCreate, TaskUpdate, TaskList (unchanged TaskList emits nothing).
+    const taskEvents = run([
       buildCall(lastId(1), "TaskCreate", { subject: "a", description: "d" }),
       buildAnswer(lastId(1), { task: { id: "1", subject: "a" } }),
       buildCall(lastId(2), "TaskCreate", { subject: "b", description: "d" }),
@@ -3888,18 +3523,16 @@ describe("the todo list", () => {
         ],
       }),
     ]);
-    const lines = listTodoEvents(events);
-    const id = lines[0]?.split(" ")[1];
-    // TaskList returns what the list already is, so it adds no event.
-    expect(lines).toEqual([
-      `item.started ${id} a=pending`,
-      `item.updated ${id} a=pending,b=pending`,
-      `item.updated ${id} a=completed,b=pending`,
+    const taskLines = listTodoEvents(taskEvents);
+    const taskItemId = taskLines[0]?.split(" ")[1];
+    expect(taskLines).toEqual([
+      `item.started ${taskItemId} a=pending`,
+      `item.updated ${taskItemId} a=pending,b=pending`,
+      `item.updated ${taskItemId} a=completed,b=pending`,
     ]);
-  });
 
-  it("uses the structured result only when the message holds one tool result", () => {
-    const answer = {
+    // Multi-tool-result user message ignores shared structured result and uses call input.
+    const multiResultAnswer = {
       ...buildAnswer(lastId(1), { oldTodos: [], newTodos: [todo("from the result")] }),
       message: {
         role: "user",
@@ -3909,58 +3542,118 @@ describe("the todo list", () => {
         ],
       },
     };
-    const events = run([
+    const multiEvents = run([
       buildCall(lastId(1), "TodoWrite", { todos: [todo("from the input")] }),
-      answer,
+      multiResultAnswer,
     ]);
-    expect(listTodoEvents(events)[0]).toContain("from the input=pending");
+    expect(listTodoEvents(multiEvents)[0]).toContain("from the input=pending");
   });
 
-  describe("in a resumed session", () => {
-    it("shows nothing for TaskCreate until TaskList hands over the whole list", () => {
-      const running = buildStateInTurn(true);
-      const created = run(
-        [
-          buildCall(lastId(1), "TaskCreate", { subject: "c", description: "d" }),
-          buildAnswer(lastId(1), { task: { id: "3", subject: "c" } }),
-        ],
-        running,
-      );
-      expect(listTodoEvents(created)).toEqual([]);
-      expect(
-        created.some((event) => event._tag === "item.started" && event.kind === "tool_call"),
-      ).toBe(false);
-      const listed = run(
-        [
-          buildCall(lastId(2), "TaskList", {}),
-          buildAnswer(lastId(2), {
-            tasks: [
-              { id: "1", subject: "a", status: "completed", blockedBy: [] },
-              { id: "3", subject: "c", status: "pending", blockedBy: [] },
-            ],
-          }),
-        ],
-        running,
-      );
-      expect(listTodoEvents(listed).map((line) => line.split(" ")[0])).toEqual(["item.started"]);
-      expect(listTodoEvents(listed)[0]).toContain("a=completed,c=pending");
+  it("renders failed todo calls as failed tool rows (with fallback/truncation) and logs post-turn failures", () => {
+    const failedEvents = run([
+      buildCall(lastId(1), "TodoWrite", { todos: [todo("a")] }),
+      buildAnswer(lastId(1), undefined, { isError: true, content: "todos must be a list" }),
+    ]);
+    const failedLines = failedEvents.map(formatEvent);
+    expect(failedLines).toContain(`item.started tool_call ${lastId(1)}`);
+    expect(failedLines).toContain(`item.completed tool_call ${lastId(1)} failed`);
+    expect(findToolRow(failedEvents, "item.started")?.detail).toEqual({
+      name: "TodoWrite",
+      input: { todos: [todo("a")] },
+      kind: "native",
     });
+    expect(findToolRow(failedEvents, "item.completed")?.detail).toEqual({
+      content: "todos must be a list",
+    });
+    expect(listTodoEvents(failedEvents)).toEqual([]);
+
+    // Empty error text falls back to tool name.
+    const emptyErrEvents = run([
+      buildCall(lastId(1), "TodoWrite", { todos: [todo("a")] }),
+      buildAnswer(lastId(1), undefined, { isError: true, content: "" }),
+    ]);
+    expect(findToolRow(emptyErrEvents, "item.completed")?.detail).toEqual({
+      content: "TodoWrite failed",
+    });
+
+    // Long TaskUpdate error truncated to MAX_MESSAGE_LENGTH.
+    const longErrEvents = run([
+      buildCall(lastId(1), "TaskUpdate", { taskId: "9", status: "completed" }),
+      buildAnswer(lastId(1), { success: false, error: "e".repeat(MAX_MESSAGE_LENGTH + 500) }),
+    ]);
+    const longContent = (
+      findToolRow(longErrEvents, "item.completed")?.detail as { content: string }
+    ).content;
+    expect(longContent).toHaveLength(MAX_MESSAGE_LENGTH);
+    expect(longContent.endsWith("…")).toBe(true);
+
+    // Failed call answering after turn ended is logged, emitting nothing.
+    const { running: lateFailState, reports } = buildReportingState();
+    openTurn(lateFailState);
+    const lateFailEvents = run(
+      [
+        buildCall(lastId(1), "TodoWrite", { todos: [todo("a")] }),
+        RESULT,
+        buildAnswer(lastId(1), undefined, { isError: true, content: "interrupted by the user" }),
+      ],
+      lateFailState,
+    );
+    expect(lateFailEvents.filter((event) => event._tag.startsWith("item."))).toEqual([]);
+    expect(lateFailEvents.filter((event) => event._tag === "turn.started")).toEqual([]);
+    expect(reports.map((report) => report.label)).toEqual([
+      "claude: user/tool_result of a failed TodoWrite after its turn ended",
+    ]);
+    expect(String(reports[0]?.error)).toContain("interrupted by the user");
   });
 
-  it("shows nothing for a seeded subagent's TaskCreate until its TaskList", () => {
-    const running = buildTestState(undefined, [{ subagentId: SUBAGENT, itemId: AGENT_CALL }]);
-    openTurn(running);
-    const inSubagent = { agentCallId: AGENT_CALL };
-    const created = run(
+  it("gates resumed/seeded todo lists until TaskList, keeps model-opened todo turns, and ignores late results", () => {
+    // Resumed session hides TaskCreate until TaskList.
+    const resumedState = buildStateInTurn(true);
+    const resumedCreated = run(
       [
-        buildTaskStarted(SUBAGENT, AGENT_CALL),
-        buildCall(lastId(1), "TaskCreate", { subject: "c", description: "d" }, AGENT_CALL),
-        buildAnswer(lastId(1), { task: { id: "3", subject: "c" } }, inSubagent),
+        buildCall(lastId(1), "TaskCreate", { subject: "c", description: "d" }),
+        buildAnswer(lastId(1), { task: { id: "3", subject: "c" } }),
       ],
-      running,
+      resumedState,
     );
-    expect(listTodoEvents(created)).toEqual([]);
-    const listed = run(
+    expect(listTodoEvents(resumedCreated)).toEqual([]);
+    expect(
+      resumedCreated.some((event) => event._tag === "item.started" && event.kind === "tool_call"),
+    ).toBe(false);
+    const resumedListed = run(
+      [
+        buildCall(lastId(2), "TaskList", {}),
+        buildAnswer(lastId(2), {
+          tasks: [
+            { id: "1", subject: "a", status: "completed", blockedBy: [] },
+            { id: "3", subject: "c", status: "pending", blockedBy: [] },
+          ],
+        }),
+      ],
+      resumedState,
+    );
+    expect(listTodoEvents(resumedListed).map((line) => line.split(" ")[0])).toEqual([
+      "item.started",
+    ]);
+    expect(listTodoEvents(resumedListed)[0]).toContain("a=completed,c=pending");
+
+    // Seeded subagent hides TaskCreate until its TaskList, while non-resumed own agent shows immediately.
+    const seededState = buildTestState(undefined, [{ subagentId: SUBAGENT, itemId: AGENT_CALL }]);
+    openTurn(seededState);
+    const inSubagent = { agentCallId: AGENT_CALL };
+    expect(
+      listTodoEvents(
+        run(
+          [
+            buildTaskStarted(SUBAGENT, AGENT_CALL),
+            buildCall(lastId(1), "TaskCreate", { subject: "c", description: "d" }, AGENT_CALL),
+            buildAnswer(lastId(1), { task: { id: "3", subject: "c" } }, inSubagent),
+          ],
+          seededState,
+        ),
+      ),
+    ).toEqual([]);
+    const seededSubListed = run(
       [
         buildCall(lastId(2), "TaskList", {}, AGENT_CALL),
         buildAnswer(
@@ -3969,57 +3662,82 @@ describe("the todo list", () => {
           inSubagent,
         ),
       ],
-      running,
+      seededState,
     );
-    expect(listTodoEvents(listed).map((line) => line.split(" ")[0])).toEqual(["item.started"]);
-    // The session's own agent was not resumed, so its list is known and empty.
-    const own = run(
+    expect(listTodoEvents(seededSubListed).map((line) => line.split(" ")[0])).toEqual([
+      "item.started",
+    ]);
+    const ownCreated = run(
       [
         buildCall(lastId(3), "TaskCreate", { subject: "own", description: "d" }),
         buildAnswer(lastId(3), { task: { id: "1", subject: "own" } }),
       ],
-      running,
+      seededState,
     );
-    expect(listTodoEvents(own)[0]).toContain("own=pending");
-  });
+    expect(listTodoEvents(ownCreated)[0]).toContain("own=pending");
 
-  it("keeps a turn that a model message opened with only a todo call, and shows the list in it", () => {
-    // No input opened the turn, as after a background task finished.
-    const running = buildTestState();
-    const events = run(
+    // Model-opened turn with only a todo call stays open and shows the list.
+    const modelOpened = buildTestState();
+    const modelOpenedEvents = run(
       [
         buildCall(lastId(1), "TodoWrite", { todos: [todo("a")] }),
         buildAnswer(lastId(1), { oldTodos: [], newTodos: [todo("a")] }),
       ],
-      running,
+      modelOpened,
     );
-    const turns = events.filter((event) => event._tag === "turn.started");
-    expect(turns).toHaveLength(1);
-    const started = events.find(
+    expect(modelOpenedEvents.filter((event) => event._tag === "turn.started")).toHaveLength(1);
+    const modelStarted = modelOpenedEvents.find(
       (event) => event._tag === "item.started" && event.kind === "todo_list",
     );
-    expect(started?._tag === "item.started" ? started.turnId : undefined).toBe(running.turnId);
-    expect(listTodoEvents(events)).toHaveLength(1);
-  });
+    expect(modelStarted?._tag === "item.started" ? modelStarted.turnId : undefined).toBe(
+      modelOpened.turnId,
+    );
+    expect(listTodoEvents(modelOpenedEvents)).toHaveLength(1);
 
-  it("shows nothing for a result that arrives after its turn ended, and opens no turn", () => {
-    const running = buildStateInTurn();
-    const events = run(
+    // Result arriving after turn ended emits nothing and opens no turn.
+    const postTurnState = buildStateInTurn();
+    const postTurnEvents = run(
       [
         buildCall(lastId(1), "TodoWrite", { todos: [todo("a")] }),
         RESULT,
         buildAnswer(lastId(1), { oldTodos: [], newTodos: [todo("a")] }),
       ],
-      running,
+      postTurnState,
     );
-    expect(listTodoEvents(events)).toEqual([]);
-    expect(events.filter((event) => event._tag === "turn.started")).toHaveLength(0);
-    expect(running.turnId).toBeUndefined();
+    expect(listTodoEvents(postTurnEvents)).toEqual([]);
+    expect(postTurnEvents.filter((event) => event._tag === "turn.started")).toHaveLength(0);
+    expect(postTurnState.turnId).toBeUndefined();
+
+    // Earlier turn's late call does not overwrite later turn's final list.
+    const old = [todo("old")];
+    const fresh = [todo("fresh", "in_progress")];
+    const lateOverwriteState = buildStateInTurn();
+    const lateOverwriteEvents = [
+      ...run(
+        [
+          buildCall(lastId(1), "TodoWrite", { todos: old }),
+          { ...RESULT, terminal_reason: "aborted_streaming" },
+        ],
+        lateOverwriteState,
+      ),
+      ...openTurn(lateOverwriteState).events,
+      ...run(writeTodos(lastId(2), fresh), lateOverwriteState),
+      ...run([buildAnswer(lastId(1), { oldTodos: [], newTodos: old }), RESULT], lateOverwriteState),
+    ];
+    const lateOverwriteLines = listTodoEvents(lateOverwriteEvents);
+    expect(lateOverwriteLines.map((line) => line.split(" ")[0])).toEqual([
+      "item.started",
+      "item.completed",
+    ]);
+    expect(lateOverwriteLines.map((line) => line.split(" ")[2])).toEqual([
+      "fresh=in_progress",
+      "fresh=in_progress",
+    ]);
   });
 
-  it("keeps a subagent's list apart from its parent's", () => {
-    const running = buildStateInTurn();
-    const events = run(
+  it("isolates subagent todo lists from parent, completes before interrupted turn end, and leaves other agents' items open", () => {
+    const isoState = buildStateInTurn();
+    const isoEvents = run(
       [
         buildCall(AGENT_CALL, "Agent", { description: "d", prompt: "p", subagent_type: "x" }),
         buildTaskStarted(SUBAGENT, AGENT_CALL),
@@ -4029,14 +3747,13 @@ describe("the todo list", () => {
           { oldTodos: [], newTodos: [todo("sub")] },
           { agentCallId: AGENT_CALL },
         ),
-        // The same list from the parent is a change for the parent.
         ...writeTodos(lastId(2), [todo("sub")]),
         buildTaskNotification(SUBAGENT, AGENT_CALL),
         RESULT,
       ],
-      running,
+      isoState,
     );
-    const todoEvents = events.filter(
+    const todoEvents = isoEvents.filter(
       (event) =>
         (event._tag === "item.started" || event._tag === "item.completed") &&
         event.kind === "todo_list",
@@ -4049,23 +3766,21 @@ describe("the todo list", () => {
       `item.completed ${SUBAGENT}`,
       "item.completed ",
     ]);
-  });
 
-  it("completes the item before an interrupted turn ends", () => {
-    const events = run([
+    // Completes before an interrupted turn ends.
+    const interruptedEvents = run([
       ...writeTodos(lastId(1), [todo("a", "in_progress")]),
       { ...RESULT, terminal_reason: "aborted_streaming" },
     ]);
-    const tags = events.map((event) => event._tag);
-    const done = events.findIndex(
+    const tags = interruptedEvents.map((event) => event._tag);
+    const done = interruptedEvents.findIndex(
       (event) => event._tag === "item.completed" && event.kind === "todo_list",
     );
     expect(done).toBeGreaterThan(-1);
     expect(done).toBeLessThan(tags.indexOf("turn.completed"));
-  });
 
-  it("leaves other agents' items open when one agent's turn ends", () => {
-    const running = buildStateInTurn();
+    // Leaves other agents' items open when own agent's turn ends.
+    const openOtherState = buildStateInTurn();
     run(
       [
         buildCall(AGENT_CALL, "Agent", { description: "d", prompt: "p", subagent_type: "x" }),
@@ -4077,10 +3792,9 @@ describe("the todo list", () => {
           { agentCallId: AGENT_CALL },
         ),
       ],
-      running,
+      openOtherState,
     );
-    const ended = run([RESULT], running);
-    expect(listTodoEvents(ended)).toEqual([]);
-    expect(running.todos.get(SUBAGENT)?.open).toBeDefined();
+    expect(listTodoEvents(run([RESULT], openOtherState))).toEqual([]);
+    expect(openOtherState.todos.get(SUBAGENT)?.open).toBeDefined();
   });
 });

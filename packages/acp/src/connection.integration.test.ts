@@ -458,121 +458,141 @@ const RECORDINGS_THE_GENERIC_REPLAY_CANNOT_PLAY: ReadonlyArray<RecordingName> = 
   "tmpdir-resume",
 ];
 
-it.live.each(
-  RECORDING_NAMES.filter((name) => !RECORDINGS_THE_GENERIC_REPLAY_CANNOT_PLAY.includes(name)),
-)("plays the recording %s through the connection", (name) =>
-  Effect.gen(function* () {
-    const played = yield* replayRecording(name);
-    const { recording } = played;
+const PLAYABLE_RECORDINGS = RECORDING_NAMES.filter(
+  (name) => !RECORDINGS_THE_GENERIC_REPLAY_CANNOT_PLAY.includes(name),
+);
 
-    const recordedUpdates = recording
-      .filter((entry) => isHarnessCall(entry) && entry.message.method === "session/update")
-      .map((entry) => Schema.decodeUnknownSync(SessionUpdateParams)(entry.message.params));
-    expect(recordedUpdates.length).toBeGreaterThan(0);
+it.live(
+  "plays every recorded harness session through the connection",
+  () =>
+    Effect.forEach(
+      PLAYABLE_RECORDINGS,
+      (name) =>
+        Effect.gen(function* () {
+          const played = yield* replayRecording(name);
+          const { recording } = played;
 
-    // Every update arrives once, in order, with the fields the harness sent.
-    expect(played.updates.map((notification) => notification.raw)).toEqual(
-      recording
-        .filter((entry) => isHarnessCall(entry) && entry.message.method === "session/update")
-        .map((entry) => entry.message.params),
-    );
-    expect(played.updates.map((notification) => notification.nativeSessionId)).toEqual(
-      recordedUpdates.map((params) => params.sessionId),
-    );
-    // The update itself keeps every field our types name, with its value. A change
-    // in the vendored client that renames or drops one (`rawInput`, `content`,
-    // `title`) shows here. It may carry more: the vendored client keeps what it knows.
-    expect(played.updates.map((notification) => notification.update)).toMatchObject(
-      recordedUpdates.map(({ update }) => expectUpdate(update)),
-    );
+          const recordedUpdates = recording
+            .filter((entry) => isHarnessCall(entry) && entry.message.method === "session/update")
+            .map((entry) => Schema.decodeUnknownSync(SessionUpdateParams)(entry.message.params));
+          expect(recordedUpdates.length, name).toBeGreaterThan(0);
 
-    // Requests of the harness arrive with their id and params untouched, and in our types.
-    const recordedRequests = recording
-      .filter((entry) => isHarnessCall(entry) && entry.message.method !== "session/update")
-      .map((entry) => entry.message);
-    expect(
-      [...played.approvalRequests, ...played.elicitationRequests]
-        .map(({ requestId, raw }) => ({ id: requestId, params: raw }))
-        .sort((a, b) => String(a.id).localeCompare(String(b.id))),
-    ).toEqual(
-      recordedRequests
-        .map(({ id, params }) => ({ id, params }))
-        .sort((a, b) => String(a.id).localeCompare(String(b.id))),
-    );
-    for (const request of played.approvalRequests) {
-      const sent = Schema.decodeUnknownSync(ApprovalParams)(request.raw);
-      expect(request.nativeSessionId).toBe(sent.sessionId);
-      expect(request.toolCall).toMatchObject(
-        omitFields(sent.toolCall, UNNAMED_FIELDS_OF_A_TOOL_CALL_TO_APPROVE),
-      );
-      expect(request.options).toEqual(sent.options);
-    }
-    for (const request of played.elicitationRequests) {
-      const sent = Schema.decodeUnknownSync(ElicitationParams)(request.raw);
-      expect(request.nativeSessionId).toBe(sent.sessionId);
-      expect(request.toolCallId).toBe(sent.toolCallId);
-      expect(request.message).toBe(sent.message);
-      expect(request.requestedSchema).toMatchObject(sent.requestedSchema as object);
-    }
+          // Every update arrives once, in order, with the fields the harness sent.
+          expect(
+            played.updates.map((notification) => notification.raw),
+            name,
+          ).toEqual(
+            recording
+              .filter((entry) => isHarnessCall(entry) && entry.message.method === "session/update")
+              .map((entry) => entry.message.params),
+          );
+          expect(
+            played.updates.map((notification) => notification.nativeSessionId),
+            name,
+          ).toEqual(recordedUpdates.map((params) => params.sessionId));
+          // The update itself keeps every field our types name, with its value. A change
+          // in the vendored client that renames or drops one (`rawInput`, `content`,
+          // `title`) shows here. It may carry more: the vendored client keeps what it knows.
+          expect(
+            played.updates.map((notification) => notification.update),
+            name,
+          ).toMatchObject(recordedUpdates.map(({ update }) => expectUpdate(update)));
 
-    // Every call the client made reached the harness with the parameters of the recording.
-    // The handshake is left out: it carries the identity of this client, not the recorded one.
-    const sentByClient = played.fake.received.map(({ method, params }) => ({ method, params }));
-    for (const entry of recording.filter(isClientCall)) {
-      const { method, params } = entry.message;
-      if (method === "initialize") continue;
-      expect(sentByClient).toContainEqual({ method, params });
-    }
+          // Requests of the harness arrive with their id and params untouched, and in our types.
+          const recordedRequests = recording
+            .filter((entry) => isHarnessCall(entry) && entry.message.method !== "session/update")
+            .map((entry) => entry.message);
+          expect(
+            [...played.approvalRequests, ...played.elicitationRequests]
+              .map(({ requestId, raw }) => ({ id: requestId, params: raw }))
+              .sort((a, b) => String(a.id).localeCompare(String(b.id))),
+            name,
+          ).toEqual(
+            recordedRequests
+              .map(({ id, params }) => ({ id, params }))
+              .sort((a, b) => String(a.id).localeCompare(String(b.id))),
+          );
+          for (const request of played.approvalRequests) {
+            const sent = Schema.decodeUnknownSync(ApprovalParams)(request.raw);
+            expect(request.nativeSessionId, name).toBe(sent.sessionId);
+            expect(request.toolCall, name).toMatchObject(
+              omitFields(sent.toolCall, UNNAMED_FIELDS_OF_A_TOOL_CALL_TO_APPROVE),
+            );
+            expect(request.options, name).toEqual(sent.options);
+          }
+          for (const request of played.elicitationRequests) {
+            const sent = Schema.decodeUnknownSync(ElicitationParams)(request.raw);
+            expect(request.nativeSessionId, name).toBe(sent.sessionId);
+            expect(request.toolCallId, name).toBe(sent.toolCallId);
+            expect(request.message, name).toBe(sent.message);
+            expect(request.requestedSchema, name).toMatchObject(sent.requestedSchema as object);
+          }
 
-    // Every answer the client gave in the recording was written to the harness unchanged.
-    for (const entry of recording.filter(isClientReply)) {
-      expect(played.fake.received).toContainEqual(entry.message);
-    }
+          // Every call the client made reached the harness with the parameters of the recording.
+          // The handshake is left out: it carries the identity of this client, not the recorded one.
+          const sentByClient = played.fake.received.map(({ method, params }) => ({
+            method,
+            params,
+          }));
+          for (const entry of recording.filter(isClientCall)) {
+            const { method, params } = entry.message;
+            if (method === "initialize") continue;
+            expect(sentByClient, name).toContainEqual({ method, params });
+          }
 
-    // What the handshake and the setup calls returned is what the harness replied.
-    const recordedInitialize = recording.find(
-      ({ direction, message }) => direction === "in" && message.result !== undefined,
-    )?.message.result as RecordedInitializeResult;
-    expect(played.harness).toEqual({
-      version: recordedInitialize.agentInfo.version,
-      acceptsImages: recordedInitialize.agentCapabilities.promptCapabilities.image,
-      acceptsHttpMcpServers: recordedInitialize.agentCapabilities.mcpCapabilities.http,
-      acceptsAdditionalDirectories:
-        recordedInitialize.agentCapabilities.sessionCapabilities.additionalDirectories !==
-        undefined,
-      acceptsFork: recordedInitialize.agentCapabilities.sessionCapabilities.fork !== undefined,
-      meta: recordedInitialize.agentCapabilities._meta,
-    });
-    for (const { reply, recordedReply } of played.authentications) {
-      expect(reply.meta).toEqual((recordedReply?.result as { _meta?: unknown })._meta);
-    }
-    for (const { reply, recordedReply } of played.sessions) {
-      const recorded = Schema.decodeUnknownSync(NewSessionResult)(recordedReply?.result);
-      expect(reply.nativeSessionId).toBe(recorded.sessionId);
-      expect(reply.modes).toEqual(recorded.modes);
-      expect(reply.models).toEqual(recorded.models);
-      expect(reply.configOptions).toMatchObject(recorded.configOptions);
-    }
+          // Every answer the client gave in the recording was written to the harness unchanged.
+          for (const entry of recording.filter(isClientReply)) {
+            expect(played.fake.received, name).toContainEqual(entry.message);
+          }
 
-    // Every prompt that was answered ends as it did.
-    for (const { reply, recordedReply } of played.replies) {
-      const recorded = Schema.decodeUnknownSync(PromptResult)(recordedReply.result);
-      expect(reply.stopReason).toBe(recorded.stopReason);
-      expect(reply.usage).toEqual(recorded.usage);
-    }
-    // A change refused by the harness fails with its code and message.
-    for (const { error, recordedReply } of played.refusalErrors) {
-      expect(error).toMatchObject({
-        reason: "refused",
-        code: recordedReply.error?.code,
-      });
-      expect(error.message).toContain(recordedReply.error?.message);
-    }
-    // A prompt with no recorded reply waited until the connection ended.
-    expect(played.stillWaiting.every(Boolean)).toBe(true);
-    for (const ending of played.endings) expect(ending.reason).toBe("closed");
+          // What the handshake and the setup calls returned is what the harness replied.
+          const recordedInitialize = recording.find(
+            ({ direction, message }) => direction === "in" && message.result !== undefined,
+          )?.message.result as RecordedInitializeResult;
+          expect(played.harness, name).toEqual({
+            version: recordedInitialize.agentInfo.version,
+            acceptsImages: recordedInitialize.agentCapabilities.promptCapabilities.image,
+            acceptsHttpMcpServers: recordedInitialize.agentCapabilities.mcpCapabilities.http,
+            acceptsAdditionalDirectories:
+              recordedInitialize.agentCapabilities.sessionCapabilities.additionalDirectories !==
+              undefined,
+            acceptsFork:
+              recordedInitialize.agentCapabilities.sessionCapabilities.fork !== undefined,
+            meta: recordedInitialize.agentCapabilities._meta,
+          });
+          for (const { reply, recordedReply } of played.authentications) {
+            expect(reply.meta, name).toEqual((recordedReply?.result as { _meta?: unknown })._meta);
+          }
+          for (const { reply, recordedReply } of played.sessions) {
+            const recorded = Schema.decodeUnknownSync(NewSessionResult)(recordedReply?.result);
+            expect(reply.nativeSessionId, name).toBe(recorded.sessionId);
+            expect(reply.modes, name).toEqual(recorded.modes);
+            expect(reply.models, name).toEqual(recorded.models);
+            expect(reply.configOptions, name).toMatchObject(recorded.configOptions);
+          }
 
-    // The harness sent nothing this client does not understand.
-    expect(played.unhandled).toEqual([]);
-  }),
+          // Every prompt that was answered ends as it did.
+          for (const { reply, recordedReply } of played.replies) {
+            const recorded = Schema.decodeUnknownSync(PromptResult)(recordedReply.result);
+            expect(reply.stopReason, name).toBe(recorded.stopReason);
+            expect(reply.usage, name).toEqual(recorded.usage);
+          }
+          // A change refused by the harness fails with its code and message.
+          for (const { error, recordedReply } of played.refusalErrors) {
+            expect(error, name).toMatchObject({
+              reason: "refused",
+              code: recordedReply.error?.code,
+            });
+            expect(error.message, name).toContain(recordedReply.error?.message);
+          }
+          // A prompt with no recorded reply waited until the connection ended.
+          expect(played.stillWaiting.every(Boolean), name).toBe(true);
+          for (const ending of played.endings) expect(ending.reason, name).toBe("closed");
+
+          // The harness sent nothing this client does not understand.
+          expect(played.unhandled, name).toEqual([]);
+        }),
+      { concurrency: 8 },
+    ),
+  60_000,
 );

@@ -27,20 +27,16 @@ describe("chooseRankBetween", () => {
     ["a gap next to zero", "0V", "1"],
   ];
 
-  it.each(cases)("puts a rank strictly between the neighbours: %s", (_name, before, after) => {
-    const rank = chooseRankBetween(before, after);
-    expect(rank).toBeDefined();
-    expect(isWellFormed(rank!)).toBe(true);
-    if (before !== undefined) expect(rank! > before).toBe(true);
-    if (after !== undefined) expect(rank! < after).toBe(true);
-  });
-
-  it("reports that no rank fits when the neighbours are equal or reversed", () => {
+  it("puts a rank strictly between neighbours, rejects equal/reversed/overflow pairs", () => {
+    for (const [name, before, after] of cases) {
+      const rank = chooseRankBetween(before, after);
+      expect(rank, name).toBeDefined();
+      expect(isWellFormed(rank!), name).toBe(true);
+      if (before !== undefined) expect(rank! > before, name).toBe(true);
+      if (after !== undefined) expect(rank! < after, name).toBe(true);
+    }
     expect(chooseRankBetween("V", "V")).toBeUndefined();
     expect(chooseRankBetween("W", "V")).toBeUndefined();
-  });
-
-  it("reports that no rank fits when the result would pass the limit", () => {
     const longest = "V".repeat(MAX_BOARD_RANK_LENGTH);
     expect(chooseRankBetween(longest, `${longest}V`)).toBeUndefined();
     expect(chooseRankBetween("z".repeat(MAX_BOARD_RANK_LENGTH), undefined)).toBeUndefined();
@@ -84,18 +80,14 @@ describe("chooseRankBetween", () => {
 });
 
 describe("spreadBoardRanks", () => {
-  it.each([0, 1, 2, 3, 61, 62, 63, 500, 5000])(
-    "gives %i distinct, well formed ranks in ascending order",
-    (count) => {
+  it("gives distinct, well-formed ascending ranks across counts and leaves room to insert anywhere", () => {
+    for (const count of [0, 1, 2, 3, 61, 62, 63, 500, 5000]) {
       const ranks = spreadBoardRanks(count);
-      expect(ranks).toHaveLength(count);
-      expect(ranks.every(isWellFormed)).toBe(true);
-      expect(ranks).toEqual([...ranks].sort());
-      expect(new Set(ranks).size).toBe(count);
-    },
-  );
-
-  it("leaves room to insert between any two neighbours and at both ends", () => {
+      expect(ranks, `count=${count}`).toHaveLength(count);
+      expect(ranks.every(isWellFormed), `count=${count}`).toBe(true);
+      expect(ranks, `count=${count}`).toEqual([...ranks].sort());
+      expect(new Set(ranks).size, `count=${count}`).toBe(count);
+    }
     const ranks = spreadBoardRanks(100);
     for (let index = 0; index <= ranks.length; index++) {
       const rank = chooseRankBetween(ranks[index - 1], ranks[index]);

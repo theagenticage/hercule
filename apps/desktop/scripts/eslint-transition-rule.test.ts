@@ -6,6 +6,7 @@ import { transitionProperties } from "./eslint-transition-rule.ts";
 
 RuleTester.describe = describe;
 RuleTester.it = it;
+// eslint-disable-next-line no-restricted-properties -- ESLint RuleTester requires the it.only hook reference.
 RuleTester.itOnly = it.only;
 
 const tester = new RuleTester({

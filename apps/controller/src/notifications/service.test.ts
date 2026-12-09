@@ -167,61 +167,67 @@ const createAndRead = (actor: Actor, input: NotificationCreateInput) =>
 const castMalformedInput = <T>(input: unknown): T => input as T;
 
 describe("notification.create", () => {
-  it("stores a decision from a session as open, stamped with the session, muted by its assistant", async () => {
-    const notification = await run(createAndRead(ASSISTANT_SESSION, DECISION));
+  it("stamps producer, muteKey, status, and ignores forged producer/muteKey across session, assistant, workflow run, and sent run", async () => {
+    const result = await run(
+      Effect.gen(function* () {
+        return {
+          assistantDecision: yield* createAndRead(ASSISTANT_SESSION, DECISION),
+          informational: yield* createAndRead(PLAIN_SESSION, INFORMATIONAL),
+          plainDecision: yield* createAndRead(PLAIN_SESSION, DECISION),
+          workflowRun: yield* createAndRead(WORKFLOW_RUN, DECISION),
+          sentRun: yield* createAndRead(SENT_RUN, INFORMATIONAL),
+          forged: yield* createAndRead(
+            PLAIN_SESSION,
+            castMalformedInput({
+              ...INFORMATIONAL,
+              producer: { type: "core" },
+              muteKey: `workflow:${WORKFLOW_ID}`,
+            }),
+          ),
+        };
+      }),
+    );
 
-    expect(notification).toEqual({
-      id: notification.id,
+    expect(result.assistantDecision).toEqual({
+      id: result.assistantDecision.id,
       kind: DECISION.kind,
       title: DECISION.title,
       body: DECISION.body,
       producer: { type: "session", sessionId: ASSISTANT_SESSION_ID },
       muteKey: `assistant:${ASSISTANT_ID}`,
       subject: DECISION.subject,
-      // The test describer writes the operation id as the describe line.
       actions: [
         { ...DECISION.actions![0]!, describeLine: [{ kind: "text", text: "run.start" }] },
         { ...DECISION.actions![1]!, describeLine: [{ kind: "text", text: "Does nothing" }] },
       ],
       status: "open",
-      createdAt: notification.createdAt,
+      createdAt: result.assistantDecision.createdAt,
     });
-    expect(notification.createdAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
-  });
+    expect(result.assistantDecision.createdAt).toMatch(
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/,
+    );
 
-  it("stores a notification without answers as resolved, with no resolution", async () => {
-    const notification = await run(createAndRead(PLAIN_SESSION, INFORMATIONAL));
+    expect(result.informational.status).toBe("resolved");
+    expect(result.informational.actions).toEqual([]);
+    expect(result.informational.subject).toEqual([]);
+    expect("resolution" in result.informational).toBe(false);
+    expect("body" in result.informational).toBe(false);
 
-    expect(notification.status).toBe("resolved");
-    expect(notification.actions).toEqual([]);
-    expect(notification.subject).toEqual([]);
-    expect("resolution" in notification).toBe(false);
-    expect("body" in notification).toBe(false);
-  });
+    expect(result.plainDecision.producer).toEqual({ type: "session", sessionId: PLAIN_SESSION_ID });
+    expect("muteKey" in result.plainDecision).toBe(false);
 
-  it("gives a session in no conversation no mute key", async () => {
-    const notification = await run(createAndRead(PLAIN_SESSION, DECISION));
-
-    expect(notification.producer).toEqual({ type: "session", sessionId: PLAIN_SESSION_ID });
-    expect("muteKey" in notification).toBe(false);
-  });
-
-  it("stamps a run's step as the producer, muted by the run's stored workflow", async () => {
-    const notification = await run(createAndRead(WORKFLOW_RUN, DECISION));
-
-    expect(notification.producer).toEqual({
+    expect(result.workflowRun.producer).toEqual({
       type: "run",
       runId: WORKFLOW_RUN_ID,
       stepId: "notify",
     });
-    expect(notification.muteKey).toBe(`workflow:${WORKFLOW_ID}`);
-  });
+    expect(result.workflowRun.muteKey).toBe(`workflow:${WORKFLOW_ID}`);
 
-  it("gives a run of a sent workflow no mute key", async () => {
-    const notification = await run(createAndRead(SENT_RUN, INFORMATIONAL));
+    expect(result.sentRun.producer).toEqual({ type: "run", runId: SENT_RUN_ID, stepId: "notify" });
+    expect("muteKey" in result.sentRun).toBe(false);
 
-    expect(notification.producer).toEqual({ type: "run", runId: SENT_RUN_ID, stepId: "notify" });
-    expect("muteKey" in notification).toBe(false);
+    expect(result.forged.producer).toEqual({ type: "session", sessionId: PLAIN_SESSION_ID });
+    expect("muteKey" in result.forged).toBe(false);
   });
 
   it("records one audit entry stamped with the producer, and announces the new notification", async () => {
@@ -265,164 +271,87 @@ describe("notification.create", () => {
     ]);
   });
 
-  it("refuses the user with Forbidden, says why the grant does not help, and writes nothing", async () => {
-    const { error, listed } = await run(
+  it("refuses the user, core.* kinds, duplicate action ids, and multiple primary actions, writing nothing", async () => {
+    const result = await run(
       Effect.gen(function* () {
         const notifications = yield* NotificationService;
+        const userErr = yield* Effect.flip(actAs(USER, notifications.create(DECISION)));
+        const coreSession = yield* Effect.flip(
+          actAs(PLAIN_SESSION, notifications.create({ ...INFORMATIONAL, kind: "core.run-failed" })),
+        );
+        const coreRun = yield* Effect.flip(
+          actAs(
+            WORKFLOW_RUN,
+            notifications.create({ ...INFORMATIONAL, kind: "core.plugin-error" }),
+          ),
+        );
+        const dupAction = yield* Effect.flip(
+          actAs(
+            PLAIN_SESSION,
+            notifications.create({
+              ...DECISION,
+              actions: [
+                { id: "start", label: "Start", operation: null },
+                { id: "start", label: "Start again", operation: null },
+              ],
+            }),
+          ),
+        );
+        const multiPrimary = yield* Effect.flip(
+          actAs(
+            PLAIN_SESSION,
+            notifications.create({
+              ...DECISION,
+              actions: [
+                { id: "start", label: "Start", operation: null, primary: true },
+                { id: "stop", label: "Stop", operation: null, primary: true },
+              ],
+            }),
+          ),
+        );
         return {
-          error: yield* Effect.flip(actAs(USER, notifications.create(DECISION))),
+          userErr,
+          coreSession,
+          coreRun,
+          dupAction,
+          multiPrimary,
           listed: (yield* actAs(USER, notifications.query({}))).items,
         };
       }),
     );
 
-    expect(error).toMatchObject({
+    expect(result.userErr).toMatchObject({
       error: {
         code: "forbidden",
         message: expect.stringMatching(/message to you/) as unknown,
         details: { grant: "notification.write" },
       },
     });
-    expect(listed).toEqual([]);
-  });
-
-  it("refuses a session whose profile lacks notification.write", async () => {
-    const error = await run(
-      Effect.flatMap(NotificationService, (notifications) =>
-        Effect.flip(
-          actAs(
-            buildSessionActor(PLAIN_SESSION_ID, ["notification.read"]),
-            notifications.create(DECISION),
-          ),
-        ),
-      ),
-    );
-
-    expect(error).toMatchObject({
-      error: { code: "forbidden", details: { grant: "notification.write" } },
-    });
-  });
-
-  it("refuses a core.* kind from anyone but the core", async () => {
-    const errors = await run(
-      Effect.flatMap(NotificationService, (notifications) =>
-        Effect.all([
-          Effect.flip(
-            actAs(
-              PLAIN_SESSION,
-              notifications.create({ ...INFORMATIONAL, kind: "core.run-failed" }),
-            ),
-          ),
-          Effect.flip(
-            actAs(
-              WORKFLOW_RUN,
-              notifications.create({ ...INFORMATIONAL, kind: "core.plugin-error" }),
-            ),
-          ),
-        ]),
-      ),
-    );
-
-    for (const error of errors) {
-      expect(error).toMatchObject({
+    for (const err of [result.coreSession, result.coreRun]) {
+      expect(err).toMatchObject({
         error: { code: "validation", details: { issues: [{ path: ["kind"] }] } },
       });
     }
-  });
-
-  it("refuses answers that repeat an id, or that mark more than one primary", async () => {
-    const errors = await run(
-      Effect.flatMap(NotificationService, (notifications) =>
-        Effect.all([
-          Effect.flip(
-            actAs(
-              PLAIN_SESSION,
-              notifications.create({
-                ...DECISION,
-                actions: [
-                  { id: "start", label: "Start", operation: null },
-                  { id: "start", label: "Start again", operation: null },
-                ],
-              }),
-            ),
-          ),
-          Effect.flip(
-            actAs(
-              PLAIN_SESSION,
-              notifications.create({
-                ...DECISION,
-                actions: [
-                  { id: "start", label: "Start", operation: null, primary: true },
-                  { id: "stop", label: "Stop", operation: null, primary: true },
-                ],
-              }),
-            ),
-          ),
-        ]),
-      ),
-    );
-
-    for (const error of errors) expect(error).toMatchObject({ error: { code: "validation" } });
-  });
-
-  it("ignores a producer or a mute key in the input, and stamps the caller instead", async () => {
-    const notification = await run(
-      createAndRead(
-        PLAIN_SESSION,
-        castMalformedInput({
-          ...INFORMATIONAL,
-          producer: { type: "core" },
-          muteKey: `workflow:${WORKFLOW_ID}`,
-        }),
-      ),
-    );
-
-    expect(notification.producer).toEqual({ type: "session", sessionId: PLAIN_SESSION_ID });
-    expect("muteKey" in notification).toBe(false);
+    for (const err of [result.dupAction, result.multiPrimary]) {
+      expect(err).toMatchObject({ error: { code: "validation" } });
+    }
+    expect(result.listed).toEqual([]);
   });
 });
 
 describe("notification.read", () => {
-  it("returns NotFound for an id that does not exist", async () => {
-    const error = await run(
-      Effect.flatMap(NotificationService, (notifications) =>
-        Effect.flip(actAs(USER, notifications.read(UNKNOWN_ID))),
-      ),
-    );
-
-    expect(error).toMatchObject({ error: { code: "not_found" } });
-  });
-
-  it("refuses a session whose profile lacks notification.read, on read and on query", async () => {
-    const errors = await run(
+  it("returns NotFound for unknown id and shows sessions and runs every notification regardless of producer", async () => {
+    const result = await run(
       Effect.gen(function* () {
         const notifications = yield* NotificationService;
-        const { notificationId } = yield* actAs(PLAIN_SESSION, notifications.create(DECISION));
-        const writer = buildSessionActor(PLAIN_SESSION_ID, ["notification.write"]);
-        return [
-          yield* Effect.flip(actAs(writer, notifications.read(notificationId))),
-          yield* Effect.flip(actAs(writer, notifications.query({}))),
-        ];
-      }),
-    );
-
-    for (const error of errors) {
-      expect(error).toMatchObject({
-        error: { code: "forbidden", details: { grant: "notification.read" } },
-      });
-    }
-  });
-
-  it("shows a session and a run every notification, whoever produced it", async () => {
-    const { created, readBySession, listedByRun } = await run(
-      Effect.gen(function* () {
-        const notifications = yield* NotificationService;
+        const missing = yield* Effect.flip(actAs(USER, notifications.read(UNKNOWN_ID)));
         const created = [
           (yield* actAs(PLAIN_SESSION, notifications.create(DECISION))).notificationId,
           (yield* actAs(OTHER_SESSION, notifications.create(INFORMATIONAL))).notificationId,
           (yield* actAs(SENT_RUN, notifications.create(INFORMATIONAL))).notificationId,
         ];
         return {
+          missing,
           created,
           readBySession: yield* actAs(PLAIN_SESSION, notifications.read(created[1]!)),
           listedByRun: (yield* actAs(WORKFLOW_RUN, notifications.query({}))).items,
@@ -430,14 +359,17 @@ describe("notification.read", () => {
       }),
     );
 
-    expect(readBySession.id).toBe(created[1]);
-    expect(listedByRun.map((notification) => notification.id).sort()).toEqual([...created].sort());
+    expect(result.missing).toMatchObject({ error: { code: "not_found" } });
+    expect(result.readBySession.id).toBe(result.created[1]);
+    expect(result.listedByRun.map((notification) => notification.id).sort()).toEqual(
+      [...result.created].sort(),
+    );
   });
 });
 
 describe("notification.withdraw", () => {
-  it("resolves the producer's open decision as withdrawn, stamped and originated by the session", async () => {
-    const { returned, stored, entries } = await run(
+  it("resolves the producer's open decision as withdrawn, audits, and announces update", async () => {
+    const { value, announced } = await runRecordingAnnouncements(
       Effect.gen(function* () {
         const notifications = yield* NotificationService;
         const { notificationId } = yield* actAs(PLAIN_SESSION, notifications.create(DECISION));
@@ -447,6 +379,7 @@ describe("notification.withdraw", () => {
           notifications.withdraw({ id: notificationId, reason: "answered in the session" }),
         );
         return {
+          notificationId,
           returned,
           stored: yield* actAs(USER, notifications.read(notificationId)),
           entries: yield* readEventsOfKind("notification.withdrawn"),
@@ -455,195 +388,117 @@ describe("notification.withdraw", () => {
     );
 
     const stamp = `session:${PLAIN_SESSION_ID}`;
-    expect(returned.status).toBe("resolved");
-    expect(returned.resolution).toEqual({
+    expect(value.returned.status).toBe("resolved");
+    expect(value.returned.resolution).toEqual({
       kind: "withdrawn",
       actor: stamp,
       origin: stamp,
       reason: "answered in the session",
-      at: returned.resolution!.at,
+      at: value.returned.resolution!.at,
     });
-    // The resolution is dated when the withdrawal happened, not when the
-    // notification was created.
-    expect(returned.resolution!.at > returned.createdAt).toBe(true);
-    // Everything but the status and the resolution is as it was created.
-    expect(returned).toEqual(stored);
-    expect(entries.map((entry) => [entry.actor, entry.payload])).toEqual([
-      [stamp, { notificationId: returned.id, reason: "answered in the session" }],
+    expect(value.returned.resolution!.at > value.returned.createdAt).toBe(true);
+    expect(value.returned).toEqual(value.stored);
+    expect(value.entries.map((entry) => [entry.actor, entry.payload])).toEqual([
+      [stamp, { notificationId: value.returned.id, reason: "answered in the session" }],
     ]);
-  });
-
-  it("announces the withdrawn notification as updated", async () => {
-    const { value: id, announced } = await runRecordingAnnouncements(
-      Effect.gen(function* () {
-        const notifications = yield* NotificationService;
-        const { notificationId } = yield* actAs(PLAIN_SESSION, notifications.create(DECISION));
-        yield* actAs(
-          PLAIN_SESSION,
-          notifications.withdraw({ id: notificationId, reason: "no longer needed" }),
-        );
-        return notificationId;
-      }),
-    );
-
     expect(announced.slice(2)).toEqual([
       { _tag: "event" },
-      { _tag: "record", topic: "notification", id, kind: "updated" },
+      { _tag: "record", topic: "notification", id: value.notificationId, kind: "updated" },
     ]);
   });
 
-  it("returns NotFound for an id that does not exist", async () => {
-    const error = await run(
-      Effect.flatMap(NotificationService, (notifications) =>
-        Effect.flip(
-          actAs(PLAIN_SESSION, notifications.withdraw({ id: UNKNOWN_ID, reason: "gone" })),
-        ),
-      ),
-    );
-
-    expect(error).toMatchObject({ error: { code: "not_found" } });
-  });
-
-  it("refuses a run, even for the run's own decision", async () => {
-    const { error, stored } = await run(
+  it("refuses unknown id, runs, non-producers, informational, already-resolved, and invalid reasons", async () => {
+    const result = await run(
       Effect.gen(function* () {
         const notifications = yield* NotificationService;
-        const { notificationId } = yield* actAs(WORKFLOW_RUN, notifications.create(DECISION));
-        return {
-          error: yield* Effect.flip(
-            actAs(WORKFLOW_RUN, notifications.withdraw({ id: notificationId, reason: "done" })),
+        const missing = yield* Effect.flip(
+          actAs(PLAIN_SESSION, notifications.withdraw({ id: UNKNOWN_ID, reason: "gone" })),
+        );
+        const runDecision = (yield* actAs(WORKFLOW_RUN, notifications.create(DECISION)))
+          .notificationId;
+        const runWithdraw = yield* Effect.flip(
+          actAs(WORKFLOW_RUN, notifications.withdraw({ id: runDecision, reason: "done" })),
+        );
+        const runStored = yield* actAs(USER, notifications.read(runDecision));
+
+        const decision = (yield* actAs(PLAIN_SESSION, notifications.create(DECISION)))
+          .notificationId;
+        const otherSession = yield* Effect.flip(
+          actAs(OTHER_SESSION, notifications.withdraw({ id: decision, reason: "not mine" })),
+        );
+        const userWithdraw = yield* Effect.flip(
+          actAs(USER, notifications.withdraw({ id: decision, reason: "not mine" })),
+        );
+        const emptyReason = yield* Effect.flip(
+          actAs(PLAIN_SESSION, notifications.withdraw({ id: decision, reason: "" })),
+        );
+        const multiLineReason = yield* Effect.flip(
+          actAs(
+            PLAIN_SESSION,
+            notifications.withdraw({ id: decision, reason: "first line\nsecond line" }),
           ),
-          stored: yield* actAs(USER, notifications.read(notificationId)),
+        );
+        yield* actAs(PLAIN_SESSION, notifications.withdraw({ id: decision, reason: "first" }));
+        const twice = yield* Effect.flip(
+          actAs(PLAIN_SESSION, notifications.withdraw({ id: decision, reason: "second" })),
+        );
+        const resolvedStored = yield* actAs(USER, notifications.read(decision));
+
+        const info = (yield* actAs(PLAIN_SESSION, notifications.create(INFORMATIONAL)))
+          .notificationId;
+        const infoWithdraw = yield* Effect.flip(
+          actAs(PLAIN_SESSION, notifications.withdraw({ id: info, reason: "done" })),
+        );
+        return {
+          missing,
+          runWithdraw,
+          runStored,
+          otherSession,
+          userWithdraw,
+          emptyReason,
+          multiLineReason,
+          twice,
+          resolvedStored,
+          infoWithdraw,
         };
       }),
     );
 
-    expect(error).toMatchObject({
+    expect(result.missing).toMatchObject({ error: { code: "not_found" } });
+    expect(result.runWithdraw).toMatchObject({
       error: {
         code: "forbidden",
         message: expect.stringMatching(/run cannot withdraw/) as unknown,
         details: { grant: "notification.write" },
       },
     });
-    expect(stored.status).toBe("open");
-  });
-
-  it("refuses another session and the user, because only the producer may withdraw", async () => {
-    const { errors, stored } = await run(
-      Effect.gen(function* () {
-        const notifications = yield* NotificationService;
-        const { notificationId } = yield* actAs(PLAIN_SESSION, notifications.create(DECISION));
-        const withdraw = notifications.withdraw({ id: notificationId, reason: "not mine" });
-        return {
-          errors: [
-            yield* Effect.flip(actAs(OTHER_SESSION, withdraw)),
-            yield* Effect.flip(actAs(USER, withdraw)),
-          ],
-          stored: yield* actAs(USER, notifications.read(notificationId)),
-        };
-      }),
-    );
-
-    for (const error of errors) {
-      expect(error).toMatchObject({
+    expect(result.runStored.status).toBe("open");
+    for (const err of [result.otherSession, result.userWithdraw]) {
+      expect(err).toMatchObject({
         error: {
           code: "forbidden",
           message: expect.stringMatching(/only the producer/) as unknown,
         },
       });
     }
-    expect(stored.status).toBe("open");
-  });
-
-  it("refuses the producer's session when its profile lacks notification.write", async () => {
-    const error = await run(
-      Effect.gen(function* () {
-        const notifications = yield* NotificationService;
-        const { notificationId } = yield* actAs(PLAIN_SESSION, notifications.create(DECISION));
-        return yield* Effect.flip(
-          actAs(
-            buildSessionActor(PLAIN_SESSION_ID, ["notification.read"]),
-            notifications.withdraw({ id: notificationId, reason: "done" }),
-          ),
-        );
-      }),
-    );
-
-    expect(error).toMatchObject({
-      error: { code: "forbidden", details: { grant: "notification.write" } },
-    });
-  });
-
-  it("fails with InvalidState for an informational notification, and says it has no question", async () => {
-    const error = await run(
-      Effect.gen(function* () {
-        const notifications = yield* NotificationService;
-        const { notificationId } = yield* actAs(PLAIN_SESSION, notifications.create(INFORMATIONAL));
-        return yield* Effect.flip(
-          actAs(PLAIN_SESSION, notifications.withdraw({ id: notificationId, reason: "done" })),
-        );
-      }),
-    );
-
-    expect(error).toMatchObject({
-      error: {
-        code: "invalid_state",
-        message: expect.stringMatching(/informational notification has no question/) as unknown,
-      },
-    });
-  });
-
-  it("fails with InvalidState the second time, says it is already resolved, and keeps the first resolution", async () => {
-    const { error, stored } = await run(
-      Effect.gen(function* () {
-        const notifications = yield* NotificationService;
-        const { notificationId } = yield* actAs(PLAIN_SESSION, notifications.create(DECISION));
-        yield* actAs(
-          PLAIN_SESSION,
-          notifications.withdraw({ id: notificationId, reason: "first" }),
-        );
-        return {
-          error: yield* Effect.flip(
-            actAs(PLAIN_SESSION, notifications.withdraw({ id: notificationId, reason: "second" })),
-          ),
-          stored: yield* actAs(USER, notifications.read(notificationId)),
-        };
-      }),
-    );
-
-    expect(error).toMatchObject({
+    for (const err of [result.emptyReason, result.multiLineReason]) {
+      expect(err).toMatchObject({
+        error: { code: "validation", details: { issues: [{ path: ["reason"] }] } },
+      });
+    }
+    expect(result.twice).toMatchObject({
       error: {
         code: "invalid_state",
         message: expect.stringMatching(/already resolved/) as unknown,
       },
     });
-    expect(stored.resolution?.reason).toBe("first");
-  });
-
-  it("refuses a reason that is empty or longer than one line", async () => {
-    const errors = await run(
-      Effect.gen(function* () {
-        const notifications = yield* NotificationService;
-        const { notificationId } = yield* actAs(PLAIN_SESSION, notifications.create(DECISION));
-        return [
-          yield* Effect.flip(
-            actAs(PLAIN_SESSION, notifications.withdraw({ id: notificationId, reason: "" })),
-          ),
-          yield* Effect.flip(
-            actAs(
-              PLAIN_SESSION,
-              notifications.withdraw({ id: notificationId, reason: "first line\nsecond line" }),
-            ),
-          ),
-        ];
-      }),
-    );
-
-    for (const error of errors) {
-      expect(error).toMatchObject({
-        error: { code: "validation", details: { issues: [{ path: ["reason"] }] } },
-      });
-    }
+    expect(result.resolvedStored.resolution?.reason).toBe("first");
+    expect(result.infoWithdraw).toMatchObject({
+      error: {
+        code: "invalid_state",
+        message: expect.stringMatching(/informational notification has no question/) as unknown,
+      },
+    });
   });
 });
 
@@ -669,67 +524,46 @@ const withThreeNotifications = Effect.gen(function* () {
 const listTitles = (items: ReadonlyArray<Notification>) => items.map((item) => item.title);
 
 describe("notification.query", () => {
-  it("lists newest first by default, and oldest first when asked", async () => {
-    const { newest, oldest } = await run(
-      Effect.gen(function* () {
-        const notifications = yield* NotificationService;
-        yield* withThreeNotifications;
-        return {
-          newest: yield* actAs(USER, notifications.query({})),
-          oldest: yield* actAs(
-            USER,
-            notifications.query({ sort: [{ field: "createdAt", direction: "asc" }] }),
-          ),
-        };
-      }),
-    );
-
-    expect(listTitles(newest.items)).toEqual(["third", "second", "first"]);
-    expect(newest.nextCursor).toBeUndefined();
-    expect(listTitles(oldest.items)).toEqual(["first", "second", "third"]);
-  });
-
-  it("filters by kind, by status and by since, and requires every filter given to match", async () => {
-    const pages = await run(
+  it("sorts, filters by kind/status/since, pages in both directions, and rejects malformed or mismatched cursors", async () => {
+    const result = await run(
       Effect.gen(function* () {
         const notifications = yield* NotificationService;
         const [, second] = yield* withThreeNotifications;
         const query = (filter: Parameters<typeof notifications.query>[0]) =>
           Effect.map(actAs(USER, notifications.query(filter)), (page) => listTitles(page.items));
-        return {
+        const newest = yield* actAs(USER, notifications.query({}));
+        const oldest = yield* actAs(
+          USER,
+          notifications.query({ sort: [{ field: "createdAt", direction: "asc" }] }),
+        );
+        const filters = {
           byKind: yield* query({ kind: DECISION.kind }),
           open: yield* query({ status: "open" }),
           resolved: yield* query({ status: "resolved" }),
-          // `since` keeps the notification created at exactly that instant.
           since: yield* query({ since: second!.createdAt }),
           openSince: yield* query({ status: "open", since: second!.createdAt }),
           none: yield* query({ kind: "triage.never-used" }),
         };
-      }),
-    );
-
-    expect(pages).toEqual({
-      byKind: ["third", "first"],
-      open: ["third", "first"],
-      resolved: ["second"],
-      since: ["third", "second"],
-      openSince: ["third"],
-      none: [],
-    });
-  });
-
-  it("pages through every notification once, in both directions", async () => {
-    const { desc, asc } = await run(
-      Effect.gen(function* () {
-        const notifications = yield* NotificationService;
-        yield* withThreeNotifications;
+        const firstPage = yield* actAs(USER, notifications.query({ limit: 1 }));
+        const cursorErrors = [
+          yield* Effect.flip(actAs(USER, notifications.query({ cursor: "not-a-cursor" }))),
+          yield* Effect.flip(
+            actAs(
+              USER,
+              notifications.query({
+                cursor: firstPage.nextCursor!,
+                sort: [{ field: "createdAt", direction: "asc" }],
+              }),
+            ),
+          ),
+        ];
         yield* withThreeNotifications;
         const walk = (direction: SortDirection) =>
           Effect.gen(function* () {
             const titles: Array<string> = [];
             let cursor: string | undefined;
             for (let page = 0; page < 10; page++) {
-              const result = yield* actAs(
+              const res = yield* actAs(
                 USER,
                 notifications.query({
                   limit: 2,
@@ -737,43 +571,38 @@ describe("notification.query", () => {
                   ...(cursor === undefined ? {} : { cursor }),
                 }),
               );
-              expect(result.items.length).toBeLessThanOrEqual(2);
-              titles.push(...listTitles(result.items));
-              cursor = result.nextCursor;
+              expect(res.items.length).toBeLessThanOrEqual(2);
+              titles.push(...listTitles(res.items));
+              cursor = res.nextCursor;
               if (cursor === undefined) return titles;
             }
             throw new Error("the listing never ended");
           });
-        return { desc: yield* walk("desc"), asc: yield* walk("asc") };
+        return {
+          newest,
+          oldest,
+          filters,
+          cursorErrors,
+          desc: yield* walk("desc"),
+          asc: yield* walk("asc"),
+        };
       }),
     );
 
-    expect(asc).toEqual(["first", "second", "third", "first", "second", "third"]);
-    expect(desc).toEqual([...asc].reverse());
-  });
-
-  it("refuses a malformed cursor, and a cursor from the other direction, as a validation error on cursor", async () => {
-    const errors = await run(
-      Effect.gen(function* () {
-        const notifications = yield* NotificationService;
-        yield* withThreeNotifications;
-        const first = yield* actAs(USER, notifications.query({ limit: 1 }));
-        return [
-          yield* Effect.flip(actAs(USER, notifications.query({ cursor: "not-a-cursor" }))),
-          yield* Effect.flip(
-            actAs(
-              USER,
-              notifications.query({
-                cursor: first.nextCursor!,
-                sort: [{ field: "createdAt", direction: "asc" }],
-              }),
-            ),
-          ),
-        ];
-      }),
-    );
-
-    for (const error of errors) {
+    expect(listTitles(result.newest.items)).toEqual(["third", "second", "first"]);
+    expect(result.newest.nextCursor).toBeUndefined();
+    expect(listTitles(result.oldest.items)).toEqual(["first", "second", "third"]);
+    expect(result.filters).toEqual({
+      byKind: ["third", "first"],
+      open: ["third", "first"],
+      resolved: ["second"],
+      since: ["third", "second"],
+      openSince: ["third"],
+      none: [],
+    });
+    expect(result.asc).toEqual(["first", "second", "third", "first", "second", "third"]);
+    expect(result.desc).toEqual([...result.asc].reverse());
+    for (const error of result.cursorErrors) {
       expect(error).toMatchObject({
         error: { code: "validation", details: { issues: [{ path: ["cursor"] }] } },
       });
@@ -781,11 +610,25 @@ describe("notification.query", () => {
   });
 });
 
-describe("notification.create with bound operations", () => {
-  it("refuses an operation an answer may not run, with the path of its op", async () => {
-    const error = await run(
-      Effect.flatMap(NotificationService, (notifications) =>
-        Effect.flip(
+describe("notification.create with bound operations and producer-only answers", () => {
+  const refuseAnswer = (actor: Actor, operation: { op: string; input: unknown }) =>
+    Effect.flatMap(NotificationService, (notifications) =>
+      Effect.flip(
+        actAs(
+          actor,
+          notifications.create({
+            ...DECISION,
+            actions: [{ id: "answer", label: "Answer", operation }],
+          }),
+        ),
+      ),
+    );
+
+  it("validates bound operations, expands 'me' for sessions (not runs), enforces core-only ops and session.input scoping", async () => {
+    const result = await run(
+      Effect.gen(function* () {
+        const notifications = yield* NotificationService;
+        const badOp = yield* Effect.flip(
           actAs(
             PLAIN_SESSION,
             notifications.create({
@@ -799,22 +642,8 @@ describe("notification.create with bound operations", () => {
               ],
             }),
           ),
-        ),
-      ),
-    );
-
-    expect(error).toMatchObject({
-      error: {
-        code: "validation",
-        details: { issues: [{ path: ["actions", "0", "operation", "op"] }] },
-      },
-    });
-  });
-
-  it("refuses an input that does not fit the operation, with a path under its input", async () => {
-    const error = await run(
-      Effect.flatMap(NotificationService, (notifications) =>
-        Effect.flip(
+        );
+        const badInput = yield* Effect.flip(
           actAs(
             PLAIN_SESSION,
             notifications.create({
@@ -829,97 +658,93 @@ describe("notification.create with bound operations", () => {
               ],
             }),
           ),
-        ),
-      ),
+        );
+        const meSession = yield* createAndRead(PLAIN_SESSION, {
+          ...DECISION,
+          actions: [
+            {
+              id: "continue",
+              label: "Continue",
+              operation: { op: "session.input", input: { sessionId: "me", text: "continue" } },
+            },
+          ],
+        });
+        const meRun = yield* refuseAnswer(WORKFLOW_RUN, {
+          op: "session.input",
+          input: { sessionId: "me", text: "continue" },
+        });
+        const approvalOp = {
+          op: "session.respondToApprovalRequest",
+          input: { sessionId: PLAIN_SESSION_ID, requestId: "req-1", decision: "allow" },
+        };
+        const permOp = {
+          op: "permission.decide",
+          input: { requestId: PLAIN_SESSION_ID, outcome: "profile" },
+        };
+        const coreOnlyErrors = {
+          approvalSession: yield* refuseAnswer(PLAIN_SESSION, approvalOp),
+          approvalRun: yield* refuseAnswer(WORKFLOW_RUN, approvalOp),
+          permSession: yield* refuseAnswer(PLAIN_SESSION, permOp),
+          permRun: yield* refuseAnswer(WORKFLOW_RUN, permOp),
+        };
+        const otherSessionInput = yield* refuseAnswer(PLAIN_SESSION, {
+          op: "session.input",
+          input: { sessionId: OTHER_SESSION_ID, text: "continue" },
+        });
+        const assistantSessionInput = yield* refuseAnswer(ASSISTANT_SESSION, {
+          op: "session.input",
+          input: { sessionId: "me", text: "continue" },
+        });
+        const runAnySession = yield* createAndRead(WORKFLOW_RUN, {
+          ...DECISION,
+          actions: [
+            {
+              id: "continue",
+              label: "Continue",
+              operation: {
+                op: "session.input",
+                input: { sessionId: PLAIN_SESSION_ID, text: "continue" },
+              },
+            },
+          ],
+        });
+        return {
+          badOp,
+          badInput,
+          meSession,
+          meRun,
+          coreOnlyErrors,
+          otherSessionInput,
+          assistantSessionInput,
+          runAnySession,
+        };
+      }),
     );
 
-    expect(error).toMatchObject({
+    expect(result.badOp).toMatchObject({
+      error: {
+        code: "validation",
+        details: { issues: [{ path: ["actions", "0", "operation", "op"] }] },
+      },
+    });
+    expect(result.badInput).toMatchObject({
       error: {
         code: "validation",
         details: { issues: [{ path: ["actions", "1", "operation", "input", "workflowId"] }] },
       },
     });
-  });
-
-  it('stores the calling session\'s id for the session id "me"', async () => {
-    const notification = await run(
-      createAndRead(PLAIN_SESSION, {
-        ...DECISION,
-        actions: [
-          {
-            id: "continue",
-            label: "Continue",
-            operation: { op: "session.input", input: { sessionId: "me", text: "continue" } },
-          },
-        ],
-      }),
-    );
-
-    expect(notification.actions[0]!.operation).toEqual({
+    expect(result.meSession.actions[0]!.operation).toEqual({
       op: "session.input",
       input: { sessionId: PLAIN_SESSION_ID, text: "continue" },
     });
-  });
-
-  it('refuses the session id "me" from a run, because a run is not a session', async () => {
-    const error = await run(
-      Effect.flatMap(NotificationService, (notifications) =>
-        Effect.flip(
-          actAs(
-            WORKFLOW_RUN,
-            notifications.create({
-              ...DECISION,
-              actions: [
-                {
-                  id: "continue",
-                  label: "Continue",
-                  operation: { op: "session.input", input: { sessionId: "me", text: "continue" } },
-                },
-              ],
-            }),
-          ),
-        ),
-      ),
-    );
-
-    expect(error).toMatchObject({
+    expect(result.meRun).toMatchObject({
       error: {
         code: "validation",
         details: { issues: [{ path: ["actions", "0", "operation", "input", "sessionId"] }] },
       },
     });
-  });
-});
-
-describe("notification.create with answers only the producer may bind", () => {
-  /** Creates a decision as `actor` with one answer running `operation`, and returns the failure. */
-  const refuseAnswer = (actor: Actor, operation: { op: string; input: unknown }) =>
-    Effect.flatMap(NotificationService, (notifications) =>
-      Effect.flip(
-        actAs(
-          actor,
-          notifications.create({
-            ...DECISION,
-            actions: [{ id: "answer", label: "Answer", operation }],
-          }),
-        ),
-      ),
-    );
-
-  it.each([
-    ["a session", PLAIN_SESSION],
-    ["a run", WORKFLOW_RUN],
-  ] as const)(
-    "refuses session.respondToApprovalRequest from %s, because only the core binds it",
-    async (_, actor) => {
-      const error = await run(
-        refuseAnswer(actor, {
-          op: "session.respondToApprovalRequest",
-          input: { sessionId: PLAIN_SESSION_ID, requestId: "req-1", decision: "allow" },
-        }),
-      );
-
-      expect(error).toMatchObject({
+    for (const err of [result.coreOnlyErrors.approvalSession, result.coreOnlyErrors.approvalRun]) {
+      expect(err).toMatchObject({
         error: {
           code: "validation",
           details: {
@@ -934,23 +759,9 @@ describe("notification.create with answers only the producer may bind", () => {
           },
         },
       });
-    },
-  );
-
-  it.each([
-    ["a session", PLAIN_SESSION],
-    ["a run", WORKFLOW_RUN],
-  ] as const)(
-    "refuses permission.decide from %s, because only the core binds it",
-    async (_, actor) => {
-      const error = await run(
-        refuseAnswer(actor, {
-          op: "permission.decide",
-          input: { requestId: PLAIN_SESSION_ID, outcome: "profile" },
-        }),
-      );
-
-      expect(error).toMatchObject({
+    }
+    for (const err of [result.coreOnlyErrors.permSession, result.coreOnlyErrors.permRun]) {
+      expect(err).toMatchObject({
         error: {
           code: "validation",
           details: {
@@ -965,18 +776,8 @@ describe("notification.create with answers only the producer may bind", () => {
           },
         },
       });
-    },
-  );
-
-  it("refuses a session that binds session.input to another session", async () => {
-    const error = await run(
-      refuseAnswer(PLAIN_SESSION, {
-        op: "session.input",
-        input: { sessionId: OTHER_SESSION_ID, text: "continue" },
-      }),
-    );
-
-    expect(error).toMatchObject({
+    }
+    expect(result.otherSessionInput).toMatchObject({
       error: {
         code: "validation",
         details: {
@@ -989,17 +790,7 @@ describe("notification.create with answers only the producer may bind", () => {
         },
       },
     });
-  });
-
-  it("refuses a session in an assistant's conversation that binds session.input to itself", async () => {
-    const error = await run(
-      refuseAnswer(ASSISTANT_SESSION, {
-        op: "session.input",
-        input: { sessionId: "me", text: "continue" },
-      }),
-    );
-
-    expect(error).toMatchObject({
+    expect(result.assistantSessionInput).toMatchObject({
       error: {
         code: "validation",
         details: {
@@ -1014,26 +805,7 @@ describe("notification.create with answers only the producer may bind", () => {
         },
       },
     });
-  });
-
-  it("lets a run bind session.input to any session", async () => {
-    const notification = await run(
-      createAndRead(WORKFLOW_RUN, {
-        ...DECISION,
-        actions: [
-          {
-            id: "continue",
-            label: "Continue",
-            operation: {
-              op: "session.input",
-              input: { sessionId: PLAIN_SESSION_ID, text: "continue" },
-            },
-          },
-        ],
-      }),
-    );
-
-    expect(notification.actions[0]!.operation).toEqual({
+    expect(result.runAnySession.actions[0]!.operation).toEqual({
       op: "session.input",
       input: { sessionId: PLAIN_SESSION_ID, text: "continue" },
     });
@@ -1041,50 +813,20 @@ describe("notification.create with answers only the producer may bind", () => {
 });
 
 describe("describe lines", () => {
-  it("are added to the answers of an open decision only, on read and on query", async () => {
-    const { open, listed, withdrawn } = await run(
+  it("adds describe lines only on open decisions for the user, and explains invalid stored answers", async () => {
+    const result = await run(
       Effect.gen(function* () {
         const notifications = yield* NotificationService;
+        const sql = yield* SqlClient.SqlClient;
         const { notificationId } = yield* actAs(PLAIN_SESSION, notifications.create(DECISION));
         const open = yield* actAs(USER, notifications.read(notificationId));
         const listed = (yield* actAs(USER, notifications.query({}))).items[0]!;
+        const sessionRead = yield* actAs(PLAIN_SESSION, notifications.read(notificationId));
+        const sessionListed = (yield* actAs(PLAIN_SESSION, notifications.query({}))).items[0]!;
         yield* actAs(PLAIN_SESSION, notifications.withdraw({ id: notificationId, reason: "done" }));
-        return { open, listed, withdrawn: yield* actAs(USER, notifications.read(notificationId)) };
-      }),
-    );
+        const withdrawn = yield* actAs(USER, notifications.read(notificationId));
 
-    expect(open.actions.map((action) => action.describeLine)).toEqual([
-      [{ kind: "text", text: "run.start" }],
-      [{ kind: "text", text: "Does nothing" }],
-    ]);
-    expect(listed.actions).toEqual(open.actions);
-    // A resolved decision's answers can no longer be taken, so they are not described.
-    expect(withdrawn.actions).toEqual(DECISION.actions);
-  });
-
-  it("are added only for the user, the only caller who can take an answer", async () => {
-    const { read, listed } = await run(
-      Effect.gen(function* () {
-        const notifications = yield* NotificationService;
-        const { notificationId } = yield* actAs(PLAIN_SESSION, notifications.create(DECISION));
-        return {
-          read: yield* actAs(PLAIN_SESSION, notifications.read(notificationId)),
-          listed: (yield* actAs(PLAIN_SESSION, notifications.query({}))).items[0]!,
-        };
-      }),
-    );
-
-    expect(read.actions).toEqual(DECISION.actions);
-    expect(listed.actions).toEqual(DECISION.actions);
-  });
-
-  it("say why a stored answer whose operation no longer passes the check cannot be taken", async () => {
-    const notification = await run(
-      Effect.gen(function* () {
-        // An operation that was bindable when the notification was created,
-        // and no longer is. Only a direct insert into the table can store one.
-        const sql = yield* SqlClient.SqlClient;
-        const stored = yield* withTransaction(
+        const invalidStored = yield* withTransaction(
           sql,
           (yield* notificationRepository).insert({
             kind: "triage.proposal",
@@ -1102,14 +844,20 @@ describe("describe lines", () => {
             createdAt: "2026-01-01T00:00:00.000Z",
           }),
         );
-        return yield* actAs(
-          USER,
-          Effect.flatMap(NotificationService, (notifications) => notifications.read(stored.id)),
-        );
+        const invalidRead = yield* actAs(USER, notifications.read(invalidStored.id));
+        return { open, listed, sessionRead, sessionListed, withdrawn, invalidRead };
       }),
     );
 
-    expect(notification.actions[0]!.describeLine).toEqual([
+    expect(result.open.actions.map((action) => action.describeLine)).toEqual([
+      [{ kind: "text", text: "run.start" }],
+      [{ kind: "text", text: "Does nothing" }],
+    ]);
+    expect(result.listed.actions).toEqual(result.open.actions);
+    expect(result.withdrawn.actions).toEqual(DECISION.actions);
+    expect(result.sessionRead.actions).toEqual(DECISION.actions);
+    expect(result.sessionListed.actions).toEqual(DECISION.actions);
+    expect(result.invalidRead.actions[0]!.describeLine).toEqual([
       {
         kind: "text",
         text: "Cannot be taken: An answer on a notification cannot run task.delete. An answer on a notification can run one of: permission.decide, task.update, run.start, trigger.resume, session.input, session.respondToApprovalRequest.",

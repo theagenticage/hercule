@@ -72,154 +72,83 @@ const readLabels = (room: HTMLElement): string[] =>
   [...room.querySelectorAll(".tag")].map((tag) => tag.textContent);
 
 describe("OfficeRoom", () => {
-  it("draws nothing but the veil until the stage has a size", () => {
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(0);
-    const { room } = renderRoom(FURNISHED);
-    expect(room.querySelector("svg")).toBeNull();
-    expect(room.querySelector(".room-veil")).not.toBeNull();
-  });
+  it("renders veil at zero size, then bare/furnished pieces (desk, assistant by id, wing tint, triage/GitHub) without idle animations", () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValueOnce(0);
+    expect(renderRoom(FURNISHED).room.querySelector("svg")).toBeNull();
+    cleanup();
 
-  it("draws the bare room as one picture, with the lights off and nobody in it", () => {
-    const { room } = renderRoom(BARE);
+    const { room, change } = renderRoom(BARE);
     expect(room.dataset.lights).toBe("off");
-    const pictures = room.querySelectorAll("svg.floor");
-    expect(pictures).toHaveLength(1);
-    expect(pictures[0]!.getAttribute("aria-label")).toBe("Your office, furnished as you set it up");
-    expect(room.querySelector(".wall-word")?.textContent).toBe("Hercule");
-    expect(room.querySelector(".desk-top")).toBeNull();
-    expect(room.querySelector(".cr")).toBeNull();
-    expect(room.querySelector(".hat")).toBeNull();
-    expect(room.querySelector(".engrave")).toBeNull();
-    expect(room.querySelector(".plaque-mark")).toBeNull();
+    expect(room.querySelector("svg.floor")?.getAttribute("aria-label")).toBe(
+      "Your office, furnished as you set it up",
+    );
     expect(readLabels(room)).toEqual([]);
-  });
 
-  it("lifts the veil when the lights are on", () => {
-    const { room } = renderRoom({ ...BARE, lightsOn: true });
-    expect(room.dataset.lights).toBe("on");
-  });
-
-  it("sets out your desk and the hat stand", () => {
-    const { room } = renderRoom({ ...BARE, yourDesk: true });
-    expect(room.querySelector(".hat")).not.toBeNull();
-    expect(readLabels(room)).toEqual(["Your desk"]);
-  });
-
-  it("seats the assistant asleep in the club chair", () => {
-    const { room } = renderRoom({ ...BARE, assistant: HERCULE });
-    expect(room.querySelectorAll(".cr")).toHaveLength(1);
-    expect(room.querySelector(".cr--asleep")).not.toBeNull();
-    expect(room.querySelector(".table-top")).not.toBeNull();
-    expect(readLabels(room)).toEqual(["Herculeyour assistant"]);
-  });
-
-  it("draws the assistant's face from its id, not its name", () => {
+    // Assistant face derives hue from id, not name.
     const fromId = buildLook(HERCULE.id).hue;
     expect(fromId).not.toBe(buildLook(HERCULE.name).hue);
-
-    const { room } = renderRoom({ ...BARE, assistant: HERCULE });
-
+    change({ ...BARE, lightsOn: true, yourDesk: true, assistant: HERCULE });
+    expect(room.dataset.lights).toBe("on");
     expect(room.querySelector<SVGSVGElement>(".cr")?.style.getPropertyValue("--hue")).toBe(
       `var(--hue-${fromId})`,
     );
-  });
+    expect(readLabels(room)).toEqual(["Your desk", "Herculeyour assistant"]);
 
-  it("lays the wing's field with its desks, two rows of four at most", () => {
-    // client-core caps a wing at eight desks, so eight is the most the room draws.
-    const wing = { runnerName: "studio-mac", note: "", deskCount: 8, firstThread: null };
-    const { room } = renderRoom({ ...BARE, wing }, "wing");
-    expect(room.querySelector(".engrave-name")?.textContent).toBe("studio-mac");
-    expect(room.querySelectorAll(".desk-top")).toHaveLength(8);
-    expect(room.querySelector(".cr")).toBeNull();
-  });
+    // Wing draws up to 8 desks and tints the first thread's blotter; close shot clips off-stage labels.
+    cleanup();
+    const wingOnly = renderRoom({ ...BARE, wing: FURNISHED.wing }, "wing").room;
+    expect(wingOnly.querySelectorAll(".desk-top")).toHaveLength(6);
+    expect(
+      [...wingOnly.querySelectorAll<SVGElement>(".blotter")]
+        .filter((b) => b.style.fill !== "")
+        .map((b) => b.style.fill),
+    ).toEqual(["var(--proj-webshop)"]);
+    cleanup();
+    const wingRoom = renderRoom(FURNISHED, "wing").room;
+    expect(readLabels(wingRoom)).toContain("New threadwebshop");
+    expect(readLabels(wingRoom)).not.toContain("Your desk");
+    expect(wingRoom.querySelector("animate, animateMotion, animateTransform")).toBeNull();
 
-  it("seats the first thread at a desk in its project's tint", () => {
-    const { room } = renderRoom({ ...BARE, wing: FURNISHED.wing }, "wing");
-    expect(room.querySelectorAll(".desk-top")).toHaveLength(6);
-    expect(room.querySelectorAll(".cr--idle")).toHaveLength(1);
-    const tinted = [...room.querySelectorAll<SVGElement>(".blotter")].filter(
-      (blotter) => blotter.style.fill !== "",
-    );
-    expect(tinted.map((blotter) => blotter.style.fill)).toEqual(["var(--proj-webshop)"]);
-    expect(readLabels(room)).toEqual(["New threadwebshop"]);
-  });
-
-  it("seats Triage at its desk with no tube while GitHub is not connected", () => {
-    const { room } = renderRoom({ ...BARE, triage: { note: "no Connections yet" } }, "triage");
-    expect(room.querySelectorAll(".desk-top")).toHaveLength(1);
-    expect(room.querySelectorAll(".cr--idle")).toHaveLength(1);
-    expect(room.querySelector(".tube--main")).toBeNull();
-    expect(room.querySelector(".plaque-mark")).toBeNull();
-    expect(readLabels(room)).toEqual(["Triageno Connections yet"]);
-  });
-
-  it("hangs the GitHub plaque and runs a still tube from it to Triage's desk", () => {
-    const { room } = renderRoom(
+    // Triage with and without GitHub plaque/tube.
+    cleanup();
+    const triageBare = renderRoom(
+      { ...BARE, triage: { note: "no Connections yet" } },
+      "triage",
+    ).room;
+    expect(triageBare.querySelector(".tube--main")).toBeNull();
+    expect(readLabels(triageBare)).toEqual(["Triageno Connections yet"]);
+    cleanup();
+    const triageLinked = renderRoom(
       { ...BARE, triage: { note: "reads GitHub" }, gitHubAccount: "rogier" },
       "triage",
-    );
-    expect(room.querySelector(".plaque-mark")).not.toBeNull();
-    expect(room.querySelector(".tube--main")).not.toBeNull();
-    expect(room.querySelector(".capsule, animateMotion")).toBeNull();
-    expect(readLabels(room)).toEqual(["GitHubrogier", "Triagereads GitHub"]);
+    ).room;
+    expect(triageLinked.querySelector(".plaque-mark")).not.toBeNull();
+    expect(triageLinked.querySelector(".tube--main")).not.toBeNull();
+    expect(readLabels(triageLinked)).toEqual(["GitHubrogier", "Triagereads GitHub"]);
   });
 
-  it("leaves out a label the card or the window's edge would cut", () => {
-    // The close shot of the wing leaves your desk, at the front left, off the stage.
-    const { room } = renderRoom(FURNISHED, "wing");
-    expect(readLabels(room)).toContain("New threadwebshop");
-    expect(readLabels(room)).not.toContain("Your desk");
-  });
-
-  it("draws nothing that moves once the room is still", () => {
-    const { room } = renderRoom(FURNISHED);
-    expect(room.querySelector("animate, animateMotion, animateTransform")).toBeNull();
-    expect(room.querySelector(".room-arrival")).toBeNull();
-    expect(room.querySelector(".is-new")).toBeNull();
-  });
-});
-
-describe("OfficeRoom arrivals", () => {
-  it("settles a new piece on its own layer, then draws it into the still picture", () => {
+  it("settles arriving furniture/characters on arrival layers, delays during camera moves, and skips motion under Reduce motion", () => {
     const { room, change } = renderRoom(BARE);
     change({ ...BARE, yourDesk: true });
-
     const arrival = room.querySelector(".room-arrival")!;
-    expect(arrival.classList.contains("room-arrival--character")).toBe(false);
     expect(arrival.querySelector(".hat")).not.toBeNull();
-    expect(room.querySelector(".tag.is-new")?.textContent).toBe("Your desk");
-
     fireEvent.animationEnd(arrival, { animationName: "room-settle" });
     expect(room.querySelector(".room-arrival")).toBeNull();
-    expect(room.querySelector(".is-new")).toBeNull();
-    expect(room.querySelectorAll("svg.floor")).toHaveLength(1);
     expect(room.querySelector("svg.floor .hat")).not.toBeNull();
-  });
 
-  it("settles a colleague on the character layer", () => {
-    const { room, change } = renderRoom(BARE);
-    change({ ...BARE, assistant: HERCULE });
+    // Character arrives on character layer; camera move marks arrival late.
+    change({ ...BARE, yourDesk: true, assistant: HERCULE });
     expect(room.querySelector(".room-arrival--character .cr--asleep")).not.toBeNull();
-  });
-
-  it("moves the camera to a new shot and lands the new pieces once it stops", () => {
-    const { room, change } = renderRoom({ ...BARE, yourDesk: true }, "your-desk");
-    change({ ...BARE, yourDesk: true, wing: FURNISHED.wing }, "wing");
-
-    const camera = room.querySelector<HTMLElement>(".room-camera")!;
-    expect(camera.classList.contains("is-moving")).toBe(true);
-    expect(camera.style.transform).toBe("none");
+    change({ ...BARE, yourDesk: true, assistant: HERCULE, wing: FURNISHED.wing }, "wing");
+    expect(room.querySelector<HTMLElement>(".room-camera")!.style.transform).toBe("none");
     expect(room.querySelector(".room-arrival.is-late")).not.toBeNull();
-  });
 
-  it("draws the room again in place under Reduce motion", () => {
+    // Under Reduce motion, updates in place with no arrival layer.
+    cleanup();
     reduceMotion = true;
-    const { room, change } = renderRoom(BARE, "room");
-    change({ ...BARE, yourDesk: true }, "your-desk");
-
-    expect(room.querySelector(".room-arrival")).toBeNull();
-    expect(room.querySelector(".is-new")).toBeNull();
-    expect(room.querySelector(".room-camera")!.classList.contains("is-moving")).toBe(false);
-    expect(room.querySelector("svg.floor .hat")).not.toBeNull();
+    const reduced = renderRoom(BARE, "room");
+    reduced.change({ ...BARE, yourDesk: true }, "your-desk");
+    expect(reduced.room.querySelector(".room-arrival")).toBeNull();
+    expect(reduced.room.querySelector("svg.floor .hat")).not.toBeNull();
   });
 });

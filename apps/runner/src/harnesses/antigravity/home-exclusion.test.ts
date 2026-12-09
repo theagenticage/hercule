@@ -228,57 +228,56 @@ describe("the sign-in's lease", () => {
     return result._tag === "Failure";
   };
 
-  it("is released after a wrong code", async () => {
-    const home = createSignedInHome();
-    const adapter = makeAntigravityAdapter(buildFakeAgy(home));
-    const logins = makeLogins(buildLoginMachine(1).spawn);
-    await run(logins.start(REQUEST, ACCOUNT, adapter, buildContext(home, BINARY), "sign-in"));
+  it("releases the lease on wrong code, stopAll, replacement, and idle timeout", async () => {
+    const wrongHome = createSignedInHome();
+    const wrongAdapter = makeAntigravityAdapter(buildFakeAgy(wrongHome));
+    const wrongLogins = makeLogins(buildLoginMachine(1).spawn);
+    await run(
+      wrongLogins.start(REQUEST, ACCOUNT, wrongAdapter, buildContext(wrongHome, BINARY), "sign-in"),
+    );
+    await run(wrongLogins.submit(ACCOUNT, "wrong"));
+    expect(await holdsHome(wrongAdapter, wrongHome)).toBe(false);
 
-    await run(logins.submit(ACCOUNT, "wrong"));
+    const stopHome = createSignedInHome();
+    const stopAdapter = makeAntigravityAdapter(buildFakeAgy(stopHome));
+    const stopLogins = makeLogins(buildLoginMachine(0).spawn);
+    await run(
+      stopLogins.start(REQUEST, ACCOUNT, stopAdapter, buildContext(stopHome, BINARY), "sign-in"),
+    );
+    expect(await holdsHome(stopAdapter, stopHome)).toBe(true);
+    await run(stopLogins.stopAll);
+    expect(await holdsHome(stopAdapter, stopHome)).toBe(false);
 
-    expect(await holdsHome(adapter, home)).toBe(false);
-  });
-
-  it("is released after the runner stops the login", async () => {
-    const home = createSignedInHome();
-    const adapter = makeAntigravityAdapter(buildFakeAgy(home));
-    const logins = makeLogins(buildLoginMachine(0).spawn);
-    await run(logins.start(REQUEST, ACCOUNT, adapter, buildContext(home, BINARY), "sign-in"));
-    expect(await holdsHome(adapter, home)).toBe(true);
-
-    await run(logins.stopAll);
-
-    expect(await holdsHome(adapter, home)).toBe(false);
-  });
-
-  it("is released when a new login replaces the old one, and the new login holds it", async () => {
-    const home = createSignedInHome();
-    const adapter = makeAntigravityAdapter(buildFakeAgy(home));
-    const machine = buildLoginMachine(0);
-    const logins = makeLogins(machine.spawn);
-    const ctx = buildContext(home, BINARY);
-    await run(logins.start(REQUEST, ACCOUNT, adapter, ctx, "sign-in"));
-
-    const second = await run(logins.start(REQUEST, ACCOUNT, adapter, ctx, "sign-in"));
-
+    const replaceHome = createSignedInHome();
+    const replaceAdapter = makeAntigravityAdapter(buildFakeAgy(replaceHome));
+    const replaceMachine = buildLoginMachine(0);
+    const replaceLogins = makeLogins(replaceMachine.spawn);
+    const replaceCtx = buildContext(replaceHome, BINARY);
+    await run(replaceLogins.start(REQUEST, ACCOUNT, replaceAdapter, replaceCtx, "sign-in"));
+    const second = await run(
+      replaceLogins.start(REQUEST, ACCOUNT, replaceAdapter, replaceCtx, "sign-in"),
+    );
     expect(second._tag).toBe("loginUrl");
-    expect(machine.spawned).toHaveLength(2);
-    expect(await holdsHome(adapter, home)).toBe(true);
-  });
+    expect(replaceMachine.spawned).toHaveLength(2);
+    expect(await holdsHome(replaceAdapter, replaceHome)).toBe(true);
 
-  it("is released when the login sits idle until its timeout", async () => {
-    const home = createSignedInHome();
-    const adapter = makeAntigravityAdapter(buildFakeAgy(home));
-    const logins = makeLogins(buildLoginMachine(0).spawn);
+    const idleHome = createSignedInHome();
+    const idleAdapter = makeAntigravityAdapter(buildFakeAgy(idleHome));
+    const idleLogins = makeLogins(buildLoginMachine(0).spawn);
     await run(
       Effect.gen(function* () {
-        yield* logins.start(REQUEST, ACCOUNT, adapter, buildContext(home, BINARY), "sign-in");
+        yield* idleLogins.start(
+          REQUEST,
+          ACCOUNT,
+          idleAdapter,
+          buildContext(idleHome, BINARY),
+          "sign-in",
+        );
         yield* Effect.promise(settle);
         yield* TestClock.adjust(Duration.sum(LOGIN_IDLE, Duration.seconds(1)));
         yield* Effect.promise(settle);
       }),
     );
-
-    expect(await holdsHome(adapter, home)).toBe(false);
+    expect(await holdsHome(idleAdapter, idleHome)).toBe(false);
   });
 });

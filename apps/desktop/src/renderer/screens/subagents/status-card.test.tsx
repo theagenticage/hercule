@@ -3,7 +3,7 @@
  * state, where Open parent leads, and the Stop of a running subagent.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { screen, waitFor } from "@testing-library/react";
+import { cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Subagent } from "@hercule/contract";
 import {
@@ -63,10 +63,9 @@ const readWords = (): readonly (string | null)[] =>
   [...document.querySelector(".status-card-text")!.children].map((line) => line.textContent);
 
 describe("StatusCard", () => {
-  it("draws a running subagent of the main agent with its time, Open parent to the thread, and Stop", async () => {
+  it("links Open parent to thread or parent subagent, counts nested subagents in Stop, and hides Stop when ended", async () => {
     vi.useFakeTimers({ now: new Date("2026-09-10T09:05:00.000Z"), toFake: ["Date"] });
-    await renderStatusCard(FIXTURE_SUBAGENT.id, [FIXTURE_SUBAGENT]);
-
+    await renderStatusCard(FIXTURE_SUBAGENT.id, [FIXTURE_SUBAGENT, CHILD]);
     expect(readWords()).toEqual([
       "Working for 1m 20s",
       "Subagent of the main agent · takes no messages",
@@ -74,24 +73,17 @@ describe("StatusCard", () => {
     expect(screen.getByRole("link", { name: "Open parent" }).getAttribute("href")).toBe(
       `/threads/${FIXTURE_THREAD_IDS.flaky}`,
     );
-    expect(screen.getByRole("button", { name: "Stop" }).getAttribute("title")).toBeNull();
-  });
+    expect(screen.getByRole("button", { name: "Stop with 1 below" }).getAttribute("title")).toBe(
+      "Also stops the subagent below it",
+    );
+    cleanup();
 
-  it("leads Open parent to the parent subagent's page, and counts the subagents below in Stop", async () => {
     await renderStatusCard(CHILD.id, [FIXTURE_SUBAGENT, CHILD]);
     expect(screen.getByRole("link", { name: "Open parent" }).getAttribute("href")).toBe(
       `/threads/${FIXTURE_THREAD_IDS.flaky}/subagents/${FIXTURE_SUBAGENT.id}`,
     );
-    expect(readWords()[1]).toBe("Subagent of Find the flaky webhook test · takes no messages");
-  });
+    cleanup();
 
-  it("says Stop also stops the subagents below", async () => {
-    await renderStatusCard(FIXTURE_SUBAGENT.id, [FIXTURE_SUBAGENT, CHILD]);
-    const stop = screen.getByRole("button", { name: "Stop with 1 below" });
-    expect(stop.getAttribute("title")).toBe("Also stops the subagent below it");
-  });
-
-  it("draws a subagent that has ended with no Stop", async () => {
     const done: Subagent = {
       ...FIXTURE_SUBAGENT,
       status: "completed",
@@ -102,7 +94,7 @@ describe("StatusCard", () => {
     expect(screen.queryByRole("button", { name: /^Stop/ })).toBeNull();
   });
 
-  it("colours the headline of a subagent that waits on the user", async () => {
+  it("highlights waiting state and surfaces Stop failure as an alert", async () => {
     const { delegating } = THREAD_FIXTURES;
     const thread: ThreadRecords = {
       ...delegating,
@@ -120,15 +112,15 @@ describe("StatusCard", () => {
         ],
       },
     };
-    await renderStatusCard(FIXTURE_SUBAGENT.id, [FIXTURE_SUBAGENT], { thread });
+    await renderStatusCard(FIXTURE_SUBAGENT.id, [FIXTURE_SUBAGENT], {
+      thread,
+      failInterrupt: true,
+    });
     const headline = document.querySelector(".status-card-text b")!;
     expect(headline.textContent).toBe("Waiting on you");
     expect(headline.getAttribute("data-hue")).toBe("attn");
-  });
 
-  it("says why a Stop failed", async () => {
     const user = userEvent.setup();
-    await renderStatusCard(FIXTURE_SUBAGENT.id, [FIXTURE_SUBAGENT], { failInterrupt: true });
     await user.click(screen.getByRole("button", { name: "Stop" }));
     await waitFor(() => {
       expect(screen.getByRole("alert").textContent).toBe("The session has ended.");

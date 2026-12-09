@@ -17,16 +17,11 @@ import {
   type NodeCardReads,
   type RunNodeCardReads,
 } from "./node-details";
-import { buildProviderAccount, buildSnapshot, ANTHROPIC_IDENTITY } from "./providers.testing";
+import { ANTHROPIC_IDENTITY, buildProviderAccount, buildSnapshot } from "./providers.testing";
 import { buildSession } from "./threads/workspaces.testing";
 
 const CREATED = "2026-09-01T09:00:00.000Z";
 
-/**
- * A pull request's review: a label or the nightly schedule starts `review`,
- * which loops through `fix` until it approves; `open_pr` then opens the pull
- * request, and the run listens for it to be merged.
- */
 const REVIEW: WorkflowDefinition = {
   name: "Review",
   triggers: [
@@ -78,7 +73,6 @@ const REVIEW: WorkflowDefinition = {
   ],
 };
 
-/** A mail's screening: one text generation step decides whether the mail needs the user. */
 const SCREEN: WorkflowDefinition = {
   name: "Screen mail",
   steps: [
@@ -96,7 +90,6 @@ const SCREEN: WorkflowDefinition = {
   ],
 };
 
-/** Returns the record of the start trigger `triggerId` of the Review workflow. */
 const buildTrigger = (triggerId: string, fields: Partial<Trigger>): Trigger => ({
   workflowId: "w-1",
   workflowName: "Review",
@@ -115,7 +108,6 @@ const NIGHTLY = buildTrigger("nightly", {
   lastFiredAt: "2026-09-29T02:00:00.000Z",
 });
 
-/** The reviewer runs on Opus, with approval required; `a-coder` is not an Agent. */
 const REVIEWER: Pick<
   Agent,
   "id" | "name" | "providerAccountId" | "harnessId" | "accessMode" | "model"
@@ -142,17 +134,12 @@ const READS: NodeCardReads = {
   workflow: { enabled: true },
 };
 
-/** Builds the card of `nodeId`, failing the test when there is none. */
 const buildCard = (nodeId: string, reads: NodeCardReads = READS): NodeCard => {
   const card = buildNodeCard(REVIEW, nodeId, reads);
   assert.isDefined(card, `no card for ${nodeId}`);
   return card;
 };
 
-/**
- * Returns a card's rows as label and value pairs: the value, the instant of a
- * time or start time row, or the start of an elapsed row.
- */
 const listFacts = (card: NodeCard): Record<string, string> =>
   Object.fromEntries(
     card.facts.map((fact) => [
@@ -162,10 +149,11 @@ const listFacts = (card: NodeCard): Record<string, string> =>
   );
 
 describe("buildNodeCard", () => {
-  it("says which values an agent step takes from its Agent, and keeps the prompt apart", () => {
+  it("builds cards for agent, action, text-generation, start trigger, and signal trigger nodes", () => {
     const review = buildCard("review");
     assert.strictEqual(review.kindText, "Agent step");
     assert.isNull(review.firesOn);
+    assert.isNull(review.run);
     assert.deepStrictEqual(review.texts, [
       { label: "Prompt", text: "Review the change.", isCode: false },
     ]);
@@ -175,19 +163,14 @@ describe("buildNodeCard", () => {
       Access: "Approval required, from the Agent",
       Returns: "verdict, notes",
     });
-  });
 
-  it("shows an agent step's own values, and the id of an Agent that no longer exists", () => {
-    // No catalog lists the step's model, so its slug shows.
     assert.deepStrictEqual(listFacts(buildCard("fix")), {
       Agent: "a-coder",
       Model: "claude-opus-5-5",
       Access: "Auto",
       Session: "A new one each time it runs",
     });
-  });
 
-  it("names an action step's action and lists its parameters and graph fields as code", () => {
     const openPr = buildCard("open_pr");
     assert.strictEqual(openPr.kindText, "Action step");
     assert.deepStrictEqual(openPr.texts, []);
@@ -217,9 +200,7 @@ describe("buildNodeCard", () => {
         isError: false,
       },
     ]);
-  });
 
-  it("shows a text generation step's output fields, and keeps its instructions and input apart", () => {
     const screen = buildNodeCard(SCREEN, "screen", READS);
     assert.isDefined(screen);
     assert.strictEqual(screen.kind, "text-generation");
@@ -230,38 +211,31 @@ describe("buildNodeCard", () => {
       { label: "Input", text: "{{ inputs.mail }}", isCode: true },
     ]);
     assert.deepStrictEqual(listFacts(screen), { Returns: "decision, reason" });
-  });
 
-  it("gives a scheduled trigger's next and last fire as instants for the age clock", () => {
     const nightly = buildCard("nightly");
     assert.strictEqual(nightly.kindText, "Start trigger");
     assert.strictEqual(nightly.firesOn, "schedule");
+    assert.isNull(nightly.run);
     assert.deepStrictEqual(nightly.facts, [
       { kind: "text", label: "Fires on", value: "0 2 * * *", isCode: true, isError: false },
       { kind: "time", label: "Next", at: "2026-09-30T02:00:00.000Z", direction: "future" },
       { kind: "time", label: "Last fired", at: "2026-09-29T02:00:00.000Z", direction: "past" },
     ]);
-  });
 
-  it("leaves out the next fire of a paused trigger, and of any trigger while the workflow is disabled, invalid or not known", () => {
-    const paused = buildCard("nightly", {
-      ...READS,
-      triggers: [{ ...NIGHTLY, status: "paused" }],
-    });
+    const paused = buildCard("nightly", { ...READS, triggers: [{ ...NIGHTLY, status: "paused" }] });
     assert.deepStrictEqual(Object.keys(listFacts(paused)), ["Fires on", "Status", "Last fired"]);
     assert.strictEqual(listFacts(paused).Status, "Paused");
-    const off = buildCard("nightly", { ...READS, workflow: { enabled: false } });
-    assert.deepStrictEqual(Object.keys(listFacts(off)), ["Fires on", "Last fired"]);
-    const invalid = buildCard("nightly", {
-      ...READS,
-      workflow: { enabled: true, invalidSince: CREATED },
-    });
-    assert.deepStrictEqual(Object.keys(listFacts(invalid)), ["Fires on", "Last fired"]);
-    const unknown = buildCard("nightly", { ...READS, workflow: undefined });
-    assert.deepStrictEqual(Object.keys(listFacts(unknown)), ["Fires on", "Last fired"]);
-  });
+    for (const reads of [
+      { ...READS, workflow: { enabled: false } },
+      { ...READS, workflow: { enabled: true, invalidSince: CREATED } },
+      { ...READS, workflow: undefined },
+    ]) {
+      assert.deepStrictEqual(Object.keys(listFacts(buildCard("nightly", reads))), [
+        "Fires on",
+        "Last fired",
+      ]);
+    }
 
-  it("shows an event trigger's kind in words and its filter as code", () => {
     assert.strictEqual(buildCard("labeled").firesOn, "event");
     assert.deepStrictEqual(buildCard("labeled").facts, [
       {
@@ -279,28 +253,19 @@ describe("buildNodeCard", () => {
         isError: false,
       },
     ]);
-  });
 
-  it("shows a signal's event and the values it matches", () => {
     const merged = buildCard("merged");
     assert.strictEqual(merged.kindText, "Signal trigger");
     assert.deepStrictEqual(listFacts(merged), {
       "Listens for": "github.pr.merged",
       Matches: "event.payload.number == steps.open_pr.output.number",
     });
-  });
 
-  it("has no card for an id the definition does not have", () => {
     assert.isUndefined(buildNodeCard(REVIEW, "start bus", READS));
-  });
-
-  it("shows no run on the workflow's own graph", () => {
-    assert.isNull(buildCard("review").run);
-    assert.isNull(buildCard("nightly").run);
   });
 });
 
-describe("buildRunNodeCard", () => {
+describe("buildRunNodeCard and describeNodeRunStatus", () => {
   const START = "2026-09-24T12:00:00.000Z";
   const at = (ms: number): string => new Date(Date.parse(START) + ms).toISOString();
   const RUN_ID = "01a06d02-c111-7a0e-8b3d-9c1f1f3a9c2e";
@@ -308,7 +273,6 @@ describe("buildRunNodeCard", () => {
   const FIX_SESSION_ID = "01a06d02-c111-7a0e-8b3d-9c1f00005e56";
   const SECOND_FIX_SESSION_ID = "01a06d02-c111-7a0e-8b3d-9c1f00005e57";
 
-  /** Returns a completed record of `stepId`'s visit `iteration`, from `from` to `to` seconds after the start. */
   const complete = (stepId: string, iteration: number, from: number, to: number): StepRecord => ({
     stepId,
     iteration,
@@ -318,11 +282,6 @@ describe("buildRunNodeCard", () => {
     output: { verdict: "changes" },
   });
 
-  /**
-   * The label started the run; `review` asked for changes, `fix` made them,
-   * and `review` runs again in the same session. The edges by index:
-   * 0 review>fix, 1 fix>review, 2 review>open_pr, 3 merged>review.
-   */
   const RUN_FIELDS = {
     id: RUN_ID,
     workflowId: null,
@@ -368,7 +327,6 @@ describe("buildRunNodeCard", () => {
     detail: { command: "npm audit fix --force" },
   };
 
-  /** The reviewer's session: it reports exact usage and its cost, and asks to run a command. */
   const REVIEW_SESSION: Session = buildSession({
     id: REVIEW_SESSION_ID,
     runId: RUN_ID,
@@ -380,7 +338,6 @@ describe("buildRunNodeCard", () => {
     openRequests: [COMMAND_REQUEST],
   });
 
-  /** The fixer's session: its count misses some model calls, and it reports no cost. */
   const FIX_SESSION: Session = buildSession({
     id: FIX_SESSION_ID,
     runId: RUN_ID,
@@ -390,7 +347,6 @@ describe("buildRunNodeCard", () => {
     usageReport: { status: "incomplete", counts: { inputTokens: 1_000, outputTokens: 500 } },
   });
 
-  /** Returns the reads of the card of `run`'s node, with the overlay built from the same run and sessions. */
   const buildReads = (run: Run, sessions: ReadonlyArray<Session>): RunNodeCardReads => ({
     ...READS,
     run,
@@ -398,7 +354,6 @@ describe("buildRunNodeCard", () => {
     overlay: buildRunOverlay(buildGraphDrawing(run.plan, [], []), run, sessions),
   });
 
-  /** Builds the card of `nodeId` on `run`'s page, failing the test when there is none. */
   const buildRunCard = (
     nodeId: string,
     run: Run = REVIEWING,
@@ -409,7 +364,7 @@ describe("buildRunNodeCard", () => {
     return card;
   };
 
-  it("shows a waiting step's question, its current visit, what its session used, and every visit", () => {
+  it("shows waiting, working, done, multi-session, and pending visit cards with usage and costs", () => {
     const review = buildRunCard("review");
     assert.strictEqual(review.kindText, "Agent step");
     assert.deepStrictEqual(review.texts, [
@@ -434,7 +389,6 @@ describe("buildRunNodeCard", () => {
           text: "Done",
           startedAt: START,
           finishedAt: at(60_000),
-          // Both visits drive the same session, so both open it.
           sessionId: REVIEW_SESSION_ID,
         },
         {
@@ -448,15 +402,11 @@ describe("buildRunNodeCard", () => {
       ],
       sessionId: REVIEW_SESSION_ID,
     });
-  });
 
-  it("asks nothing while the step's session has no open Request", () => {
     const quiet = buildRunCard("review", REVIEWING, [{ ...REVIEW_SESSION, openRequests: [] }]);
     assert.strictEqual(quiet.run?.statusText, "Working");
     assert.isUndefined(quiet.run?.question);
-  });
 
-  it("shows a done step's time taken, its input on one line, and its output as JSON", () => {
     const fix = buildRunCard("fix");
     assert.deepStrictEqual(fix.facts, [
       { kind: "startTime", label: "Started", at: at(65_000) },
@@ -469,7 +419,6 @@ describe("buildRunNodeCard", () => {
         isError: false,
       },
       { kind: "text", label: "Output", value: '{"files":2}', isCode: true, isError: false },
-      // No catalog lists the model, so its slug shows.
       { kind: "text", label: "Model", value: "claude-opus-5-5", isCode: false, isError: false },
       { kind: "text", label: "Tokens", value: "1.5k (incomplete)", isCode: false, isError: false },
       { kind: "text", label: "Tool calls", value: "3", isCode: false, isError: false },
@@ -478,16 +427,13 @@ describe("buildRunNodeCard", () => {
       state: "done",
       statusText: "Done",
       question: undefined,
-      // One visit lists none.
       visits: [],
       sessionId: FIX_SESSION_ID,
     });
-  });
 
-  it("says Not reported for tokens when a session reports none, never 0", () => {
     const silent = buildSession({ id: FIX_SESSION_ID, runId: RUN_ID, stepId: "fix", toolCalls: 3 });
-    const fix = buildRunCard("fix", REVIEWING, [REVIEW_SESSION, silent]);
-    assert.deepInclude(fix.facts, {
+    const fixSilent = buildRunCard("fix", REVIEWING, [REVIEW_SESSION, silent]);
+    assert.deepInclude(fixSilent.facts, {
       kind: "text",
       label: "Tokens",
       value: "Not reported",
@@ -495,12 +441,10 @@ describe("buildRunNodeCard", () => {
       isError: false,
     });
     assert.notInclude(
-      fix.facts.map((fact) => fact.label),
+      fixSilent.facts.map((fact) => fact.label),
       "Cost",
     );
-  });
 
-  it("adds up the sessions of a step that starts a new one each visit, and lists each visit's", () => {
     const second: Session = {
       ...FIX_SESSION,
       id: SECOND_FIX_SESSION_ID,
@@ -516,15 +460,15 @@ describe("buildRunNodeCard", () => {
         { ...complete("fix", 2, 155, 200), sessionId: SECOND_FIX_SESSION_ID },
       ],
     };
-    const fix = buildRunCard("fix", twice, [REVIEW_SESSION, FIX_SESSION, second]);
-    assert.deepInclude(fix.facts, {
+    const fixTwice = buildRunCard("fix", twice, [REVIEW_SESSION, FIX_SESSION, second]);
+    assert.deepInclude(fixTwice.facts, {
       kind: "text",
       label: "Tool calls",
       value: "7",
       isCode: false,
       isError: false,
     });
-    assert.deepInclude(fix.facts, {
+    assert.deepInclude(fixTwice.facts, {
       kind: "text",
       label: "Tokens",
       value: "3.5k (incomplete)",
@@ -532,28 +476,24 @@ describe("buildRunNodeCard", () => {
       isError: false,
     });
     assert.deepStrictEqual(
-      fix.run?.visits.map((visit) => [visit.number, visit.text, visit.sessionId]),
+      fixTwice.run?.visits.map((visit) => [visit.number, visit.text, visit.sessionId]),
       [
         [1, "Done", FIX_SESSION_ID],
         [2, "Done", SECOND_FIX_SESSION_ID],
       ],
     );
-    assert.strictEqual(fix.run?.sessionId, SECOND_FIX_SESSION_ID);
-  });
+    assert.strictEqual(fixTwice.run?.sessionId, SECOND_FIX_SESSION_ID);
 
-  it("gives a visit that has no session yet no session to open", () => {
     const third: Run = {
-      ...REVIEWING,
-      steps: [
-        ...REVIEWING.steps.slice(0, 2),
-        { ...complete("review", 2, 130, 150), sessionId: REVIEW_SESSION_ID },
-        { ...complete("fix", 2, 155, 200), sessionId: SECOND_FIX_SESSION_ID },
-        { stepId: "fix", iteration: 3, status: "pending" },
-      ],
+      ...twice,
+      steps: [...twice.steps, { stepId: "fix", iteration: 3, status: "pending" }],
     };
-    const fix = buildRunCard("fix", third, [REVIEW_SESSION, FIX_SESSION]);
     assert.deepStrictEqual(
-      fix.run?.visits.map((visit) => [visit.number, visit.text, visit.sessionId]),
+      buildRunCard("fix", third, [REVIEW_SESSION, FIX_SESSION]).run?.visits.map((visit) => [
+        visit.number,
+        visit.text,
+        visit.sessionId,
+      ]),
       [
         [1, "Done", FIX_SESSION_ID],
         [2, "Done", SECOND_FIX_SESSION_ID],
@@ -562,7 +502,7 @@ describe("buildRunNodeCard", () => {
     );
   });
 
-  it("shows a failed step's error in the fail ink", () => {
+  it("shows failed, text-generation, unreached, trigger, and signal cards and describes node run statuses", () => {
     const failed: Run = {
       ...RUN_FIELDS,
       status: "failed",
@@ -583,19 +523,17 @@ describe("buildRunNodeCard", () => {
       ],
       edgeTraversals: [0, 0, 1, 0],
     };
-    const openPr = buildRunCard("open_pr", failed, []);
-    assert.strictEqual(openPr.run?.statusText, "Failed");
-    assert.deepStrictEqual(openPr.facts.at(-1), {
+    const failedCard = buildRunCard("open_pr", failed, []);
+    assert.strictEqual(failedCard.run?.statusText, "Failed");
+    assert.deepStrictEqual(failedCard.facts.at(-1), {
       kind: "text",
       label: "Error",
       value: "The branch is protected.",
       isCode: false,
       isError: true,
     });
-  });
 
-  it("shows a text generation step's visit and output, its texts, and no session", () => {
-    const run: Run = {
+    const screenRun: Run = {
       ...RUN_FIELDS,
       plan: SCREEN,
       status: "completed",
@@ -613,36 +551,32 @@ describe("buildRunNodeCard", () => {
       ],
       edgeTraversals: [],
     };
-    const screen = buildRunCard("screen", run, []);
-    assert.strictEqual(screen.kindText, "Text generation step");
-    assert.strictEqual(screen.run?.statusText, "Done");
-    assert.isUndefined(screen.run?.sessionId);
+    const screenCard = buildRunCard("screen", screenRun, []);
+    assert.strictEqual(screenCard.kindText, "Text generation step");
+    assert.strictEqual(screenCard.run?.statusText, "Done");
+    assert.isUndefined(screenCard.run?.sessionId);
     assert.deepStrictEqual(
-      screen.texts.map((text) => text.label),
+      screenCard.texts.map((text) => text.label),
       ["Instructions", "Input"],
     );
-    assert.deepStrictEqual(screen.facts.at(-1), {
+    assert.deepStrictEqual(screenCard.facts.at(-1), {
       kind: "text",
       label: "Output",
       value: '{"decision":"no","reason":"A newsletter."}',
       isCode: true,
       isError: false,
     });
-  });
 
-  it("says a step the run has not reached was not reached, with no rows but its prompt", () => {
-    const openPr = buildRunCard("open_pr");
-    assert.deepStrictEqual(openPr.facts, []);
-    assert.deepStrictEqual(openPr.run, {
+    const unreached = buildRunCard("open_pr");
+    assert.deepStrictEqual(unreached.facts, []);
+    assert.deepStrictEqual(unreached.run, {
       state: "unreached",
       statusText: "Not reached in this run",
       question: undefined,
       visits: [],
       sessionId: undefined,
     });
-  });
 
-  it("says whether a start trigger started the run, and keeps its declaration and next fire", () => {
     const labeled = buildRunCard("labeled");
     assert.strictEqual(labeled.run?.statusText, "Started this run");
     assert.deepStrictEqual(labeled.facts, [
@@ -661,25 +595,22 @@ describe("buildRunNodeCard", () => {
         isError: false,
       },
     ]);
+
     const nightly = buildRunCard("nightly");
     assert.strictEqual(nightly.run?.statusText, "Did not start this run");
     assert.deepStrictEqual(nightly.facts, [
       { kind: "text", label: "Fires on", value: "0 2 * * *", isCode: true, isError: false },
       { kind: "time", label: "Next", at: "2026-09-30T02:00:00.000Z", direction: "future" },
     ]);
-  });
 
-  it("leaves out a start trigger's next fire while the workflow is invalid", () => {
-    const nightly = buildRunNodeCard("nightly", {
+    const invalidNightly = buildRunNodeCard("nightly", {
       ...buildReads(REVIEWING, [REVIEW_SESSION, FIX_SESSION]),
       workflow: { enabled: true, invalidSince: CREATED },
     });
-    assert.deepStrictEqual(nightly?.facts, [
+    assert.deepStrictEqual(invalidNightly?.facts, [
       { kind: "text", label: "Fires on", value: "0 2 * * *", isCode: true, isError: false },
     ]);
-  });
 
-  it("says whether the run listens for a signal", () => {
     assert.strictEqual(buildRunCard("merged").run?.statusText, "Has not fired");
     const opened: Run = {
       ...REVIEWING,
@@ -692,30 +623,18 @@ describe("buildRunNodeCard", () => {
     const merged = buildRunCard("merged", opened, []);
     assert.strictEqual(merged.run?.statusText, "Listening for its event");
     assert.deepStrictEqual(Object.keys(listFacts(merged)), ["Listens for", "Matches"]);
-  });
 
-  it("has no card for an id the plan does not have", () => {
     assert.isUndefined(buildRunNodeCard("start bus", buildReads(REVIEWING, [])));
-  });
-});
 
-describe("describeNodeRunStatus", () => {
-  it("gives the status line of a step's state", () => {
     assert.strictEqual(
       describeNodeRunStatus("skipped", "agent"),
       "Skipped: its condition was false",
     );
     assert.strictEqual(describeNodeRunStatus("waiting", "agent"), "Waiting on you");
     assert.strictEqual(describeNodeRunStatus("pending", "action"), "Waiting to start");
-  });
-
-  it("reads a signal trigger's states as firing and listening", () => {
     assert.strictEqual(describeNodeRunStatus("fired", "signal"), "Fired");
     assert.strictEqual(describeNodeRunStatus("listening", "signal"), "Listening for its event");
     assert.strictEqual(describeNodeRunStatus("quiet", "signal"), "Has not fired");
-  });
-
-  it("reads a start trigger's states as starting the run or not", () => {
     assert.strictEqual(describeNodeRunStatus("fired", "start"), "Started this run");
     assert.strictEqual(describeNodeRunStatus("quiet", "start"), "Did not start this run");
   });

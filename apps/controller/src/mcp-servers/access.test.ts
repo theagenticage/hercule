@@ -99,114 +99,99 @@ const resolveUsable = (
 };
 
 describe("resolving the access of a plugin server", () => {
-  it.each([
-    [
-      "a plugin that is switched off",
-      { plugin: "switched-off" },
-      { status: "error", detail: "The Desk plugin is switched off", cause: "plugin" },
-    ],
-    [
-      "a Connection that needs sign-in",
-      { connection: "needs-reauth" },
-      {
-        status: "needs-sign-in",
-        detail: "Reconnect work in Settings > Connections",
-        cause: "connection",
-      },
-    ],
-    [
-      "a Connection of another type than the contribution needs",
-      { connectionType: "other/type" },
-      {
-        status: "error",
-        detail: "This server needs a acme/desk Connection, and work is another type",
-        cause: null,
-      },
-    ],
-  ] as const)("is unusable for %s, with what the server shows", (_name, facts, expected) => {
-    expect(resolve(facts)).toEqual({ _tag: "unusable", ...expected });
-  });
+  it("marks unusable servers for disabled plugins, needs-reauth Connections, and wrong Connection types, and resolves usable ones", async () => {
+    for (const [name, facts, expected] of [
+      [
+        "a plugin that is switched off",
+        { plugin: "switched-off" },
+        { status: "error", detail: "The Desk plugin is switched off", cause: "plugin" },
+      ],
+      [
+        "a Connection that needs sign-in",
+        { connection: "needs-reauth" },
+        {
+          status: "needs-sign-in",
+          detail: "Reconnect work in Settings > Connections",
+          cause: "connection",
+        },
+      ],
+      [
+        "a Connection of another type than the contribution needs",
+        { connectionType: "other/type" },
+        {
+          status: "error",
+          detail: "This server needs a acme/desk Connection, and work is another type",
+          cause: null,
+        },
+      ],
+    ] as const) {
+      expect(resolve(facts), name).toEqual({ _tag: "unusable", ...expected });
+    }
 
-  it("is usable with the contribution's origin and name, and the Connection's generation and id", () => {
     const access = resolveUsable({});
-
     expect(access.endpoint).toMatchObject({ origin: "https://desk.example", displayName: "Desk" });
-    expect(access.credentials).toMatchObject({
-      credentialsRecordId: "connection-1",
-    });
+    expect(access.credentials).toMatchObject({ credentialsRecordId: "connection-1" });
     expect(access.credentials.describeRejected(true)).toEqual({
       status: "error",
       detail: "Desk's MCP server refused the Connection's token",
       signInOffered: null,
     });
-  });
 
-  it("gives the status and the words of a Connection that needs sign-in when credentials are read", async () => {
-    const access = resolveUsable({
-      readCredentialsForUse: Effect.fail(
-        new ConnectionCredentialsUnavailable({ reason: "needs-sign-in", message: "provider text" }),
+    const unavailable = await Effect.runPromise(
+      Effect.flip(
+        resolveUsable({
+          readCredentialsForUse: Effect.fail(
+            new ConnectionCredentialsUnavailable({
+              reason: "needs-sign-in",
+              message: "provider text",
+            }),
+          ),
+        }).credentials.readForUse(),
       ),
-    });
-
-    const failure = await Effect.runPromise(Effect.flip(access.credentials.readForUse()));
-
-    expect(failure).toBeInstanceOf(ServerCredentialsUnavailable);
-    expect(failure).toMatchObject({
+    );
+    expect(unavailable).toBeInstanceOf(ServerCredentialsUnavailable);
+    expect(unavailable).toMatchObject({
       status: "needs-sign-in",
       detail: "Reconnect work in Settings > Connections",
       cause: "connection",
     });
-    expect(JSON.stringify(failure)).not.toContain("provider text");
-  });
+    expect(JSON.stringify(unavailable)).not.toContain("provider text");
 
-  it("passes the caller's guard to the Connection's read, and its failure through unchanged", async () => {
     const guardFailure = { _tag: "Superseded" } as const;
-    const access = resolveUsable({});
+    expect(
+      await Effect.runPromise(
+        Effect.flip(access.credentials.readForUse(Effect.fail(guardFailure))),
+      ),
+    ).toBe(guardFailure);
 
-    const failure = await Effect.runPromise(
-      Effect.flip(access.credentials.readForUse(Effect.fail(guardFailure))),
-    );
-
-    expect(failure).toBe(guardFailure);
-  });
-
-  it("says there is nothing to refresh when the Connection cannot refresh the rejected credentials", async () => {
-    const access = resolveUsable({
-      refreshAfterRejection: Effect.fail(new ConnectionCannotRefresh({ message: "pasted" })),
-    });
-
-    const failure = await Effect.runPromise(
-      Effect.flip(access.credentials.refreshAfterRejection("identity-1")),
-    );
-
-    expect(failure).toBeInstanceOf(ServerCredentialsCannotRefresh);
+    expect(
+      await Effect.runPromise(
+        Effect.flip(
+          resolveUsable({
+            refreshAfterRejection: Effect.fail(new ConnectionCannotRefresh({ message: "pasted" })),
+          }).credentials.refreshAfterRejection("identity-1"),
+        ),
+      ),
+    ).toBeInstanceOf(ServerCredentialsCannotRefresh);
   });
 });
 
 describe("resolving the access of a server added by URL", () => {
   const url = { url: { signIn: "token" } } as const;
 
-  it("is usable with no plugin or Connection, at the origin of its address and under its own name", () => {
-    const access = resolveUsable({}, url);
-
+  it("resolves URL servers with secret token credentials, hashed identity, and sign-in descriptions", async () => {
+    const access = resolveUsable({}, url, { token: "t0ken" });
     expect(access.endpoint).toMatchObject({ origin: "https://desk.example", displayName: "desk" });
     expect(access.credentials).toMatchObject({ credentialsRecordId: "server-1" });
-  });
-
-  it("reads its token as a credential that is marked secret, with an identity that never holds the token", async () => {
-    const access = resolveUsable({}, url, { token: "t0ken" });
 
     const credentials = await Effect.runPromise(access.credentials.readForUse());
-
     expect(credentials).toMatchObject({ credentials: { token: "t0ken" }, secretNames: ["token"] });
     expect(credentials.identity).toMatch(/^[0-9a-f]{64}$/);
     const other = await Effect.runPromise(
       resolveUsable({}, url, { token: "other" }).credentials.readForUse(),
     );
     expect(other.identity).not.toBe(credentials.identity);
-  });
 
-  it("says in words the user can act on that the server needs sign-in, whether it holds a token or not", () => {
     expect(
       resolveUsable({}, { url: { signIn: "none" } }).credentials.describeRejected(true),
     ).toEqual({
@@ -229,13 +214,11 @@ describe("resolving the access of a server signed in through the browser", () =>
     detail: "desk's sign-in has expired: paste a token or sign in in Settings > MCP servers",
   };
 
-  it("reads the access token as a credential that is marked secret", async () => {
+  it("reads OAuth tokens, maps refresh failures to fixed messages, and propagates caller guards", async () => {
     const access = resolveUsable({}, oauth, {
       oauthForUse: Effect.succeed({ accessToken: "access-1" }),
     });
-
     const credentials = await Effect.runPromise(access.credentials.readForUse());
-
     expect(credentials).toMatchObject({
       credentials: { token: "access-1" },
       secretNames: ["token"],
@@ -243,50 +226,47 @@ describe("resolving the access of a server signed in through the browser", () =>
     expect(access.endpoint.buildRequest(credentials).headers).toEqual({
       Authorization: "Bearer access-1",
     });
-  });
 
-  it.each([
-    [
-      "the provider refuses the refresh",
-      new ProviderRefused({ message: "provider text" }),
-      expired,
-    ],
-    ["there is no refresh token", new CannotRenew({ message: "no refresh token" }), expired],
-    [
-      "the token endpoint cannot be reached",
-      new ProviderUnreachable({ message: "provider text" }),
-      { status: "unreachable", detail: "desk could not be reached to refresh the sign-in" },
-    ],
-    [
-      "the sign-in changed during the refresh",
-      new SignInReplaced({ message: "replaced" }),
-      {
-        status: "unreachable",
-        detail: "The sign-in of desk was replaced while it was being refreshed",
-      },
-    ],
-  ])("gives fixed words for a read when %s", async (_name, failure, expected) => {
-    const access = resolveUsable({}, oauth, { oauthForUse: Effect.fail(failure) });
+    for (const [name, failure, expected] of [
+      [
+        "the provider refuses the refresh",
+        new ProviderRefused({ message: "provider text" }),
+        expired,
+      ],
+      ["there is no refresh token", new CannotRenew({ message: "no refresh token" }), expired],
+      [
+        "the token endpoint cannot be reached",
+        new ProviderUnreachable({ message: "provider text" }),
+        { status: "unreachable", detail: "desk could not be reached to refresh the sign-in" },
+      ],
+      [
+        "the sign-in changed during the refresh",
+        new SignInReplaced({ message: "replaced" }),
+        {
+          status: "unreachable",
+          detail: "The sign-in of desk was replaced while it was being refreshed",
+        },
+      ],
+    ] as const) {
+      const unavailable = await Effect.runPromise(
+        Effect.flip(
+          resolveUsable({}, oauth, { oauthForUse: Effect.fail(failure) }).credentials.readForUse(),
+        ),
+      );
+      expect(unavailable, name).toBeInstanceOf(ServerCredentialsUnavailable);
+      expect(unavailable, name).toMatchObject(expected);
+      expect(JSON.stringify(unavailable), name).not.toContain("provider text");
+    }
 
-    const unavailable = await Effect.runPromise(Effect.flip(access.credentials.readForUse()));
-
-    expect(unavailable).toBeInstanceOf(ServerCredentialsUnavailable);
-    expect(unavailable).toMatchObject(expected);
-    expect(JSON.stringify(unavailable)).not.toContain("provider text");
-  });
-
-  it("passes the caller's guard to a read, and its failure through unchanged", async () => {
     const guardFailure = { _tag: "Superseded" } as const;
-    const access = resolveUsable({}, oauth, { oauthForUse: Effect.succeed({ accessToken: "a" }) });
-
-    const failure = await Effect.runPromise(
-      Effect.flip(access.credentials.readForUse(Effect.fail(guardFailure))),
-    );
-
-    expect(failure).toBe(guardFailure);
+    expect(
+      await Effect.runPromise(
+        Effect.flip(access.credentials.readForUse(Effect.fail(guardFailure))),
+      ),
+    ).toBe(guardFailure);
   });
 
-  it("renews the token the server refused, and says there is nothing to renew with when it has no refresh token", async () => {
+  it("renews rejected OAuth tokens, guards session continuity, and describes rejections", async () => {
     const access = resolveUsable({}, oauth, {
       oauthAccessToken: "old-token",
       oauthAfterRejection: Effect.succeed({ accessToken: "new-token" }),
@@ -299,8 +279,11 @@ describe("resolving the access of a server signed in through the browser", () =>
       )
     ).identity;
 
-    const renewed = await Effect.runPromise(access.credentials.refreshAfterRejection(rejected));
-    expect(renewed.credentials).toEqual({ token: "new-token" });
+    expect(
+      (await Effect.runPromise(access.credentials.refreshAfterRejection(rejected))).credentials,
+    ).toEqual({
+      token: "new-token",
+    });
 
     const stuck = resolveUsable({}, oauth, {
       oauthAccessToken: "old-token",
@@ -309,37 +292,28 @@ describe("resolving the access of a server signed in through the browser", () =>
     expect(
       await Effect.runPromise(Effect.flip(stuck.credentials.refreshAfterRejection(rejected))),
     ).toBeInstanceOf(ServerCredentialsCannotRefresh);
-  });
 
-  it("returns the stored token when it is not the one the server refused", async () => {
-    const access = resolveUsable({}, oauth, {
+    const newer = resolveUsable({}, oauth, {
       oauthAccessToken: "newer-token",
       oauthAfterRejection: Effect.die("must not renew"),
     });
+    expect(
+      (await Effect.runPromise(newer.credentials.refreshAfterRejection("another-identity")))
+        .credentials,
+    ).toEqual({ token: "newer-token" });
 
-    const credentials = await Effect.runPromise(
-      access.credentials.refreshAfterRejection("another-identity"),
-    );
-
-    expect(credentials.credentials).toEqual({ token: "newer-token" });
-  });
-
-  it("continues an exchange only with the token the session opened with", async () => {
-    const access = resolveUsable({}, oauth, { oauthAccessToken: "access-1" });
+    const continued = resolveUsable({}, oauth, { oauthAccessToken: "access-1" });
     const { identity } = await Effect.runPromise(
       resolveUsable({}, oauth, {
         oauthForUse: Effect.succeed({ accessToken: "access-1" }),
       }).credentials.readForUse(),
     );
-
     expect(
-      (await Effect.runPromise(access.credentials.readWithoutRefresh(identity))).credentials,
-    ).toEqual({
-      token: "access-1",
-    });
+      (await Effect.runPromise(continued.credentials.readWithoutRefresh(identity))).credentials,
+    ).toEqual({ token: "access-1" });
     expect(
       await Effect.runPromise(
-        Effect.flip(access.credentials.readWithoutRefresh("another-identity")),
+        Effect.flip(continued.credentials.readWithoutRefresh("another-identity")),
       ),
     ).toMatchObject({ status: "error", detail: "The sign-in of desk was replaced" });
     expect(
@@ -347,9 +321,7 @@ describe("resolving the access of a server signed in through the browser", () =>
         Effect.flip(resolveUsable({}, oauth).credentials.readWithoutRefresh(identity)),
       ),
     ).toMatchObject({ detail: "The sign-in of desk was replaced" });
-  });
 
-  it("says the server refused its sign-in, and offers the browser sign-in again", () => {
     expect(resolveUsable({}, oauth).credentials.describeRejected(true)).toEqual({
       status: "needs-sign-in",
       detail: "desk refused its sign-in: paste a token or sign in in Settings > MCP servers",

@@ -73,90 +73,59 @@ const buildDrop = (
 const dropOn = (...args: Parameters<typeof buildDrop>) => buildDrop(...args).move;
 
 describe("buildDropMove", () => {
-  it("follows the card before the one the slot is in front of, and names no Project in the card's own lane", () => {
+  it("computes stage, project, and afterTaskId for same-lane, cross-lane, folded, crowded, and failed-card drops", () => {
     expect(dropOn("a", "storefront", "building", null)).toEqual({
       taskId: "a",
       stage: "building",
       afterTaskId: "d",
     });
-  });
-
-  it("puts the card first in a cell when the slot is in front of the first card", () => {
     expect(dropOn("a", "storefront", "building", "d")).toEqual({
       taskId: "a",
       stage: "building",
       afterTaskId: null,
     });
-  });
-
-  it("leaves the moving card out when it reorders inside its own cell", () => {
-    // Dropped in front of c: it now follows b.
     expect(dropOn("a", "storefront", "exploring", "c")).toEqual({
       taskId: "a",
       afterTaskId: "b",
     });
-  });
-
-  it("names the stage only when the card changes stage", () => {
-    // The controller reads a stage in a move as the user's decision, so a reorder must not send one.
     expect(dropOn("a", "storefront", "exploring", "c")).not.toHaveProperty("stage");
     expect(dropOn("a", "storefront", "building", "d")).toHaveProperty("stage", "building");
     expect(buildDrop("a", "storefront", "exploring", "c").targetStage).toBe("exploring");
-  });
 
-  it("sends a move that leaves the order as it was for a drop on the card's own place", () => {
-    const move = dropOn("b", "storefront", "exploring", "c");
+    const samePlace = dropOn("b", "storefront", "exploring", "c");
+    expect(listIds(applyCardMove(buildBoard(...CARDS), samePlace).cards)).toEqual(listIds(CARDS));
 
-    const after = applyCardMove(buildBoard(...CARDS), move);
-    expect(listIds(after.cards)).toEqual(listIds(CARDS));
-  });
-
-  it("names the Project of the lane the card is let go on, also when the move leaves the Project out", () => {
-    // In its own lane the move writes no Project, but a drop there still has a target to check.
     expect(buildDrop("a", "storefront", "building", null)).toMatchObject({
       move: { taskId: "a" },
       targetProjectId: "storefront",
     });
     expect(buildDrop("a", "checkout", "exploring", null).targetProjectId).toBe("checkout");
     expect(buildDrop("a", "no-project", "exploring", null).targetProjectId).toBeNull();
-  });
 
-  it("names the lane's Project when the card goes to another lane", () => {
     expect(dropOn("a", "checkout", "exploring", null)).toEqual({
       taskId: "a",
       projectId: "checkout",
       afterTaskId: "e",
     });
-  });
-
-  it("names no Project (null) when the card goes to the No project lane", () => {
     expect(dropOn("a", "no-project", "exploring", "f")).toEqual({
       taskId: "a",
       projectId: null,
       afterTaskId: null,
     });
-  });
-
-  it("sends a card that came from No project to a Project's lane with that Project", () => {
     expect(dropOn("f", "checkout", "planned", null)).toEqual({
       taskId: "f",
       stage: "planned",
       projectId: "checkout",
       afterTaskId: null,
     });
-  });
 
-  it("does not touch the Project of a card whose Project is gone when it is dropped in the lane it stands in", () => {
     const orphan = buildCard("orphan", { projectId: "deleted-project", stage: "exploring" });
-
     expect(dropOn("orphan", "no-project", "planned", null, { cards: [...CARDS, orphan] })).toEqual({
       taskId: "orphan",
       stage: "planned",
       afterTaskId: null,
     });
-  });
 
-  it("leaves afterTaskId out for a folded lane, and keeps the card's stage when the drop names none", () => {
     expect(dropOn("a", "checkout", null, null, { foldedLaneId: "checkout" })).toEqual({
       taskId: "a",
       projectId: "checkout",
@@ -169,33 +138,25 @@ describe("buildDropMove", () => {
       stage: "in-review",
       projectId: "checkout",
     });
-  });
 
-  it("goes before the first hidden card when the slot is after the last card a cell shows", () => {
     const crowded = [
       ...["m1", "m2", "m3", "m4", "m5", "m6"].map((id) =>
         buildCard(id, { projectId: "storefront", stage: "planned" }),
       ),
       buildCard("x", { projectId: "storefront", stage: "exploring" }),
     ];
-
-    // The cell shows m1 to m4, and m5 and m6 wait behind "2 more".
     expect(dropOn("x", "storefront", "planned", null, { cards: crowded })).toEqual({
       taskId: "x",
       stage: "planned",
       afterTaskId: "m4",
     });
-  });
 
-  it("reads the stored order, not the order on screen, when a failed card leads the cell", () => {
     const withFailure = [
       buildCard("p", { projectId: "storefront", stage: "planned" }),
       buildCard("q", { projectId: "storefront", stage: "planned" }),
       buildCard("r", { projectId: "storefront", stage: "planned", failure: FAILURE }),
       buildCard("x", { projectId: "storefront", stage: "exploring" }),
     ];
-
-    // On screen the cell reads r, p, q. Dropped in front of q, x follows p.
     expect(dropOn("x", "storefront", "planned", "q", { cards: withFailure })).toEqual({
       taskId: "x",
       stage: "planned",
@@ -203,7 +164,7 @@ describe("buildDropMove", () => {
     });
   });
 
-  describe("in a lane for an outside place", () => {
+  it("changes only stage when dropping on outside-place lanes, including folded and multi-card drops", () => {
     const board = {
       ...buildBoard(
         buildCard("a", { projectId: "storefront", contextRefs: ["acme:project:returns"] }),
@@ -234,50 +195,46 @@ describe("buildDropMove", () => {
       });
     };
 
-    it.each([
+    for (const [label, laneId, beforeCardId] of [
       ["a place", "place:acme:project:returns", "b"],
       ["a place, with no slot", "place:acme:project:returns", null],
       ["the lane for Tasks under none", "none:acme/project", null],
-    ])("changes the stage only in %s", (_, laneId, beforeCardId) => {
-      const drop = dropOnOutside(laneId, beforeCardId);
-      expect(drop).toEqual({ move: { taskId: "a", stage: "building" }, targetStage: "building" });
-    });
-
-    it("changes the stage only on a folded lane too", () => {
-      const drop = dropOnOutside("place:acme:project:returns", null, true);
-      expect(drop.move).toEqual({ taskId: "a", stage: "building" });
-    });
-
-    it("changes the stage only for every card of a drop of several, and leaves each in its Project", () => {
-      const drop = dropOnOutside("place:acme:project:returns", null);
-      const followers = [board.cards[1]!, board.cards[2]!];
-
-      const settled = settleGroupDrop(board, PROJECTS, drop, followers);
-
-      expect(settled).toEqual({
-        kind: "send",
-        moves: [{ taskId: "a", stage: "building" }, { taskId: "b" }, { taskId: "c" }],
+    ] as const) {
+      expect(dropOnOutside(laneId, beforeCardId), label).toEqual({
+        move: { taskId: "a", stage: "building" },
+        targetStage: "building",
       });
-      const moved = (settled as { moves: readonly CardMove[] }).moves.reduce(applyCardMove, board);
-      expect(Object.fromEntries(moved.cards.map((card) => [card.id, card.projectId]))).toEqual({
-        a: "storefront",
-        b: "storefront",
-        c: "checkout",
-        d: "storefront",
-      });
+    }
+
+    expect(dropOnOutside("place:acme:project:returns", null, true).move).toEqual({
+      taskId: "a",
+      stage: "building",
     });
 
-    it("leaves the card in its Project, last in its stored cell", () => {
-      const { move } = dropOnOutside("place:acme:project:returns", "b");
-      const moved = applyCardMove(board, move);
-      expect(moved.cards.find((card) => card.id === "a")?.projectId).toBe("storefront");
-      expect(listIds(moved.cards)).toEqual(["b", "c", "d", "a"]);
+    const drop = dropOnOutside("place:acme:project:returns", null);
+    const settled = settleGroupDrop(board, PROJECTS, drop, [board.cards[1]!, board.cards[2]!]);
+    expect(settled).toEqual({
+      kind: "send",
+      moves: [{ taskId: "a", stage: "building" }, { taskId: "b" }, { taskId: "c" }],
     });
+    const movedGroup = (settled as { moves: readonly CardMove[] }).moves.reduce(
+      applyCardMove,
+      board,
+    );
+    expect(Object.fromEntries(movedGroup.cards.map((card) => [card.id, card.projectId]))).toEqual({
+      a: "storefront",
+      b: "storefront",
+      c: "checkout",
+      d: "storefront",
+    });
+
+    const movedSingle = applyCardMove(board, dropOnOutside("place:acme:project:returns", "b").move);
+    expect(movedSingle.cards.find((card) => card.id === "a")?.projectId).toBe("storefront");
+    expect(listIds(movedSingle.cards)).toEqual(["b", "c", "d", "a"]);
   });
 });
 
-describe("dropping several cards", () => {
-  /** Drops `leadId` with the cards `followerIds` and returns the order of the cell it lands in. */
+describe("dropping several cards and buildFollowerMoves", () => {
   const dropGroup = (
     leadId: string,
     followerIds: readonly string[],
@@ -301,74 +258,62 @@ describe("dropping several cards", () => {
     };
   };
 
-  it("leaves the cards that travel out when it looks for the card to follow", () => {
-    // Cell Exploring of Storefront is a, b, c. Dropping d in front of c, with b along: it follows a.
+  it("chains follower moves across same/cross-project, no-project, and folded lanes", () => {
     expect(dropOn("d", "storefront", "exploring", "c", { followerIds: ["b"] })).toEqual({
       taskId: "d",
       stage: "exploring",
       afterTaskId: "a",
     });
-  });
 
-  it("lands the cards in order right after the lead card, whatever the cell held", () => {
-    const { settled, cell } = dropGroup("a", ["c", "e"], "storefront", "building", null);
-
-    expect(settled.moves.map((move) => move.afterTaskId)).toEqual(["d", "a", "c"]);
+    const { settled: ordered, cell } = dropGroup("a", ["c", "e"], "storefront", "building", null);
+    expect(ordered.moves.map((move) => move.afterTaskId)).toEqual(["d", "a", "c"]);
     expect(cell).toEqual(["d", "a", "c", "e"]);
-  });
 
-  it("names the Project only for the cards that stand in another one", () => {
-    const { settled } = dropGroup("e", ["a", "f"], "checkout", "planned", null);
-
-    expect(settled.moves).toEqual([
+    expect(dropGroup("e", ["a", "f"], "checkout", "planned", null).settled.moves).toEqual([
       { taskId: "e", stage: "planned", afterTaskId: null },
       { taskId: "a", stage: "planned", projectId: "checkout", afterTaskId: "e" },
       { taskId: "f", stage: "planned", projectId: "checkout", afterTaskId: "a" },
     ]);
-  });
 
-  it("names the stage only for the cards that change stage, also when the lead card does not", () => {
-    // d is in Building, a and e in Exploring. Dropping d first in its own cell moves a and e into Building.
-    const { settled } = dropGroup("d", ["a", "e"], "storefront", "building", null);
-    expect(settled.moves).toEqual([
+    expect(dropGroup("d", ["a", "e"], "storefront", "building", null).settled.moves).toEqual([
       { taskId: "d", afterTaskId: null },
       { taskId: "a", stage: "building", afterTaskId: "d" },
       { taskId: "e", stage: "building", projectId: "storefront", afterTaskId: "a" },
     ]);
-  });
 
-  it("sends the cards to the No project lane with a null Project", () => {
-    const { settled } = dropGroup("f", ["a"], "no-project", "planned", null);
-
-    expect(settled.moves[1]).toEqual({
+    expect(dropGroup("f", ["a"], "no-project", "planned", null).settled.moves[1]).toEqual({
       taskId: "a",
       stage: "planned",
       projectId: null,
       afterTaskId: "f",
     });
-  });
 
-  it("names no card to follow on a folded lane, so the cards go last in turn", () => {
-    const { settled } = dropGroup("a", ["b", "c"], "checkout", "planned", null, {
+    const folded = dropGroup("a", ["b", "c"], "checkout", "planned", null, {
       foldedLaneId: "checkout",
-    });
+    }).settled;
+    expect(folded.moves.map((move) => move.afterTaskId)).toEqual([undefined, undefined, undefined]);
+    expect(folded.moves.map((move) => move.taskId)).toEqual(["a", "b", "c"]);
 
-    expect(settled.moves.map((move) => move.afterTaskId)).toEqual([
-      undefined,
-      undefined,
-      undefined,
-    ]);
-    expect(settled.moves.map((move) => move.taskId)).toEqual(["a", "b", "c"]);
+    expect(
+      buildFollowerMoves({ move: { taskId: "a", stage: "planned" }, targetProjectId: null }, []),
+    ).toEqual([]);
+    expect(
+      buildFollowerMoves({ move: { taskId: "a", stage: "building" } }, [CARDS[3]!, CARDS[1]!]),
+    ).toEqual([{ taskId: "d" }, { taskId: "b", stage: "building" }]);
   });
 
-  it("leaves a follower that left the board out, and says how many", () => {
-    const drop = buildDrop("a", "storefront", "building", null, { followerIds: ["b", "c"] });
-    const followers = [CARDS[1]!, CARDS[2]!];
-    const board = { cards: CARDS.filter((card) => card.id !== "c") };
-
-    const settled = settleGroupDrop(board, PROJECTS, drop, followers);
-
-    expect(settled).toEqual({
+  it("handles vanished followers, vanished lead, and vanished anchor notes when settling group drops", () => {
+    const dropWithFollowers = buildDrop("a", "storefront", "building", null, {
+      followerIds: ["b", "c"],
+    });
+    expect(
+      settleGroupDrop(
+        { cards: CARDS.filter((card) => card.id !== "c") },
+        PROJECTS,
+        dropWithFollowers,
+        [CARDS[1]!, CARDS[2]!],
+      ),
+    ).toEqual({
       kind: "send",
       moves: [
         { taskId: "a", stage: "building", afterTaskId: "d" },
@@ -376,25 +321,22 @@ describe("dropping several cards", () => {
       ],
       note: "1 of the selected Tasks had left the board, so it was not moved.",
     });
-  });
 
-  it("refuses the whole drop when the lead card has left the board", () => {
-    const drop = buildDrop("a", "storefront", "building", null);
-    const board = { cards: CARDS.filter((card) => card.id !== "a") };
-
-    expect(settleGroupDrop(board, PROJECTS, drop, [CARDS[1]!])).toEqual({
+    const singleDrop = buildDrop("a", "storefront", "building", null);
+    expect(
+      settleGroupDrop({ cards: CARDS.filter((card) => card.id !== "a") }, PROJECTS, singleDrop, [
+        CARDS[1]!,
+      ]),
+    ).toEqual({
       kind: "refuse",
       reason: "The Task has left the board, so it was not moved.",
     });
-  });
 
-  it("keeps the note of the lead card when the card it follows has gone", () => {
-    const drop = buildDrop("a", "storefront", "building", null);
-    const board = { cards: CARDS.filter((card) => card.id !== "d") };
-
-    const settled = settleGroupDrop(board, PROJECTS, drop, [CARDS[1]!]);
-
-    expect(settled).toMatchObject({
+    expect(
+      settleGroupDrop({ cards: CARDS.filter((card) => card.id !== "d") }, PROJECTS, singleDrop, [
+        CARDS[1]!,
+      ]),
+    ).toMatchObject({
       kind: "send",
       moves: [
         { taskId: "a", afterTaskId: null },
@@ -402,23 +344,6 @@ describe("dropping several cards", () => {
       ],
       note: "The card it followed has gone, so it went last in that stage.",
     });
-  });
-});
-
-describe("buildFollowerMoves", () => {
-  it("builds nothing for no followers", () => {
-    expect(
-      buildFollowerMoves({ move: { taskId: "a", stage: "planned" }, targetProjectId: null }, []),
-    ).toEqual([]);
-  });
-
-  it("takes the target stage from the lead move when the drop carries none", () => {
-    const moves = buildFollowerMoves({ move: { taskId: "a", stage: "building" } }, [
-      CARDS[3]!,
-      CARDS[1]!,
-    ]);
-
-    expect(moves).toEqual([{ taskId: "d" }, { taskId: "b", stage: "building" }]);
   });
 });
 
@@ -461,146 +386,145 @@ describe("buildDropMove with Initiatives", () => {
     requestedGroupBy: INITIATIVE_FACET_ID,
   }).everyLane;
 
-  it.each([
-    [
-      "a row, at a stage",
-      onTop,
-      "loose",
-      "initiative-row:platform",
-      "building",
-      { taskId: "loose", stage: "building", initiativeId: "platform" },
-    ],
-    [
-      "a row, keeping the stage",
-      onTop,
-      "loose",
-      "initiative-row:platform",
-      null,
-      { taskId: "loose", initiativeId: "platform" },
-    ],
-    [
-      "another row",
-      onTop,
-      "on-launch",
-      "initiative-row:platform",
-      "building",
-      { taskId: "on-launch", initiativeId: "platform" },
-    ],
-    [
-      "its own row, at another stage",
-      onTop,
-      "on-platform",
-      "initiative-row:platform",
-      "planned",
-      { taskId: "on-platform", stage: "planned" },
-    ],
-    [
-      "its own row, at its own stage",
-      onTop,
-      "on-platform",
-      "initiative-row:platform",
-      "exploring",
-      { taskId: "on-platform" },
-    ],
-    [
-      "a lane of Group by Initiative",
-      byInitiative,
-      "loose",
-      "initiative:launch",
-      "planned",
-      { taskId: "loose", stage: "planned", initiativeId: "launch" },
-    ],
-    [
-      "a card of a closed Initiative",
-      onTop,
-      "on-closed",
-      "initiative-row:launch",
-      null,
-      { taskId: "on-closed", initiativeId: "launch" },
-    ],
-  ] as const)(
-    "on %s names the stage and the Initiative, never a Project or a place",
-    (_, lanes, id, laneId, stage, move) => {
+  it("sets Initiative and stage on Initiative rows and lanes without setting project or place", () => {
+    const cases = [
+      [
+        "a row, at a stage",
+        onTop,
+        "loose",
+        "initiative-row:platform",
+        "building",
+        { taskId: "loose", stage: "building", initiativeId: "platform" },
+      ],
+      [
+        "a row, keeping the stage",
+        onTop,
+        "loose",
+        "initiative-row:platform",
+        null,
+        { taskId: "loose", initiativeId: "platform" },
+      ],
+      [
+        "another row",
+        onTop,
+        "on-launch",
+        "initiative-row:platform",
+        "building",
+        { taskId: "on-launch", initiativeId: "platform" },
+      ],
+      [
+        "its own row, at another stage",
+        onTop,
+        "on-platform",
+        "initiative-row:platform",
+        "planned",
+        { taskId: "on-platform", stage: "planned" },
+      ],
+      [
+        "its own row, at its own stage",
+        onTop,
+        "on-platform",
+        "initiative-row:platform",
+        "exploring",
+        { taskId: "on-platform" },
+      ],
+      [
+        "a lane of Group by Initiative",
+        byInitiative,
+        "loose",
+        "initiative:launch",
+        "planned",
+        { taskId: "loose", stage: "planned", initiativeId: "launch" },
+      ],
+      [
+        "a card of a closed Initiative",
+        onTop,
+        "on-closed",
+        "initiative-row:launch",
+        null,
+        { taskId: "on-closed", initiativeId: "launch" },
+      ],
+    ] as const;
+
+    for (const [label, lanes, id, laneId, stage, move] of cases) {
       const drop = dropOnLane(lanes, id, laneId, stage);
-      expect(drop.move).toEqual(move);
-      expect(drop.targetProjectId).toBeUndefined();
-    },
-  );
-
-  it.each([
-    [
-      "a Project lane, from a row",
-      onTop,
-      "on-launch",
-      "storefront",
-      {
-        taskId: "on-launch",
-        stage: "exploring",
-        projectId: "storefront",
-        initiativeId: null,
-        afterTaskId: "on-closed",
-      },
-    ],
-    [
-      "Not in an initiative, from a row",
-      byInitiative,
-      "on-platform",
-      NO_INITIATIVE_LANE_ID,
-      { taskId: "on-platform", initiativeId: null },
-    ],
-    [
-      "Not in an initiative, from a closed Initiative",
-      byInitiative,
-      "on-closed",
-      NO_INITIATIVE_LANE_ID,
-      { taskId: "on-closed" },
-    ],
-  ] as const)("on %s takes the card off its Initiative", (_, lanes, id, laneId, move) => {
-    const drop = dropOnLane(lanes, id, laneId, "exploring");
-    expect(drop.move).toMatchObject(move);
-    if (laneId === NO_INITIATIVE_LANE_ID) expect(drop.move).toEqual(move);
+      expect(drop.move, label).toEqual(move);
+      expect(drop.targetProjectId, label).toBeUndefined();
+    }
   });
 
-  it("leaves the Initiative of a card of a closed Initiative alone on a Project lane", () => {
-    const drop = dropOnLane(onTop, "on-closed", "checkout", "exploring");
-    expect(drop.move).not.toHaveProperty("initiativeId");
-    expect(drop.move).toMatchObject({ projectId: "checkout" });
-  });
+  it("clears listed Initiatives on Project or No-initiative lanes, preserves closed ones, and propagates to followers", () => {
+    const clearCases = [
+      [
+        "a Project lane, from a row",
+        onTop,
+        "on-launch",
+        "storefront",
+        {
+          taskId: "on-launch",
+          stage: "exploring",
+          projectId: "storefront",
+          initiativeId: null,
+          afterTaskId: "on-closed",
+        },
+      ],
+      [
+        "Not in an initiative, from a row",
+        byInitiative,
+        "on-platform",
+        NO_INITIATIVE_LANE_ID,
+        { taskId: "on-platform", initiativeId: null },
+      ],
+      [
+        "Not in an initiative, from a closed Initiative",
+        byInitiative,
+        "on-closed",
+        NO_INITIATIVE_LANE_ID,
+        { taskId: "on-closed" },
+      ],
+    ] as const;
 
-  it("names no Initiative on a Project lane for a card that is on none, nor on its own lane", () => {
+    for (const [label, lanes, id, laneId, move] of clearCases) {
+      const drop = dropOnLane(lanes, id, laneId, "exploring");
+      expect(drop.move, label).toMatchObject(move);
+      if (laneId === NO_INITIATIVE_LANE_ID) expect(drop.move, label).toEqual(move);
+    }
+
+    const closedOnProject = dropOnLane(onTop, "on-closed", "checkout", "exploring");
+    expect(closedOnProject.move).not.toHaveProperty("initiativeId");
+    expect(closedOnProject.move).toMatchObject({ projectId: "checkout" });
+
     expect(dropOnLane(onTop, "loose", "checkout", "exploring").move).not.toHaveProperty(
       "initiativeId",
     );
     expect(dropOnLane(onTop, "loose", "storefront", "planned").move).not.toHaveProperty(
       "initiativeId",
     );
-  });
 
-  it("gives the cards carried along the same treatment, by their own Initiative", () => {
-    const drop = dropOnLane(byInitiative, "loose", "initiative:launch", "building", [
+    const dropToLaunch = dropOnLane(byInitiative, "loose", "initiative:launch", "building", [
       "on-platform",
       "on-launch",
       "on-closed",
     ]);
-    const followers = ["on-platform", "on-launch", "on-closed"].map((id) =>
-      cards.find((card) => card.id === id)!,
-    );
-    expect(buildFollowerMoves(drop, followers)).toEqual([
+    expect(
+      buildFollowerMoves(
+        dropToLaunch,
+        ["on-platform", "on-launch", "on-closed"].map((id) => cards.find((c) => c.id === id)!),
+      ),
+    ).toEqual([
       { taskId: "on-platform", stage: "building", initiativeId: "launch" },
       { taskId: "on-launch" },
       { taskId: "on-closed", stage: "building", initiativeId: "launch" },
     ]);
-  });
 
-  it("takes a follower off a listed Initiative on a Project lane, and keeps a closed one", () => {
-    const drop = dropOnLane(onTop, "on-launch", "storefront", "exploring", [
+    const dropToProject = dropOnLane(onTop, "on-launch", "storefront", "exploring", [
       "on-platform",
       "on-closed",
     ]);
-    const followers = ["on-platform", "on-closed"].map((id) =>
-      cards.find((card) => card.id === id)!,
+    const [platform, closed] = buildFollowerMoves(
+      dropToProject,
+      ["on-platform", "on-closed"].map((id) => cards.find((c) => c.id === id)!),
     );
-    const [platform, closed] = buildFollowerMoves(drop, followers);
     expect(platform).toMatchObject({ taskId: "on-platform", initiativeId: null });
     expect(closed).not.toHaveProperty("initiativeId");
   });

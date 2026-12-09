@@ -23,6 +23,7 @@ import {
   ConversationService,
   ConversationServiceLayer,
 } from "./index";
+import { messageRepository } from "./message-repository";
 
 const USER_ID = "0199e0e7-0000-7000-8000-000000000000";
 
@@ -188,5 +189,55 @@ describe("ConversationService.send", () => {
     );
 
     expect(next).toMatchObject({ position: 1, text: "again" });
+  });
+
+  it("round-trips null and non-null itemId through messageRepository", async () => {
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* seed;
+        const sql = yield* SqlClient.SqlClient;
+        const messages = yield* messageRepository;
+        yield* withTransaction(
+          sql,
+          Effect.andThen(
+            messages.insert({
+              conversationId: CONVERSATION_ID,
+              containerKey: null,
+              senderRole: "assistant",
+              senderLabel: "Ada",
+              text: "Done.",
+              sessionId: null,
+              turnId: "t1",
+              itemId: null,
+              actor: "system",
+              at,
+            }),
+            messages.insert({
+              conversationId: CONVERSATION_ID,
+              containerKey: null,
+              senderRole: "assistant",
+              senderLabel: "Ada",
+              text: "Again.",
+              sessionId: null,
+              turnId: "t2",
+              itemId: "a1",
+              actor: "system",
+              at,
+            }),
+          ),
+        );
+        const page = yield* messages.list({
+          conversationId: CONVERSATION_ID,
+          limit: 10,
+          cursor: undefined,
+          direction: "asc",
+        });
+        return page.items.map((message) => [message.text, message.itemId]);
+      }).pipe(Effect.provide(TestDatabase), Effect.orDie),
+    );
+    expect(result).toEqual([
+      ["Done.", null],
+      ["Again.", "a1"],
+    ]);
   });
 });

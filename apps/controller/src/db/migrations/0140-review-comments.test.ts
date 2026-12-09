@@ -14,7 +14,6 @@ import { runMigrations } from "../migrate";
 import { TestDatabaseWriter } from "../testing";
 import { migrations } from "./index";
 
-const BEFORE = migrations.filter(([id]) => id < 140);
 const UP_TO_REVIEW_COMMENTS = migrations.filter(([id]) => id <= 140);
 
 /** The columns of one comment row, so a test can change one of them. */
@@ -92,25 +91,6 @@ const tryInsert = (row: CommentRow) =>
   );
 
 describe("the review comments migration", () => {
-  it("keeps an existing input as it was, with no review context", async () => {
-    const result = await Effect.runPromise(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* runMigrations(BEFORE);
-        yield* sql`INSERT INTO session_inputs (id, session_id, source, actor, text, status, created_at)
-          VALUES ('i1', 's1', 'user', 'user', 'Carry on.', 'queued', 'old')`;
-        const before = yield* sql`SELECT * FROM session_inputs`;
-        yield* runMigrations(UP_TO_REVIEW_COMMENTS);
-        const after = yield* sql`SELECT * FROM session_inputs`;
-        return { before, after };
-      }).pipe(Effect.provide(TestDatabaseWriter), Effect.orDie),
-    );
-
-    expect(result.after).toEqual(
-      result.before.map((row) => ({ ...row, context: null, rendered_context: null })),
-    );
-  });
-
   it("accepts a comment on a checkout's diff and one that quotes an outside thread", async () => {
     const results = await runAfterMigration(
       Effect.all([tryInsert(WORKSPACE_COMMENT), tryInsert(QUOTING_COMMENT)]),

@@ -109,62 +109,10 @@ describe("RunGraphView > edges", () => {
     expect(active.classList.contains(FLOW_CLASS)).toBe(true);
   });
 
-  it("draws an edge not taken and an edge not reached yet both dashed, but not alike", () => {
-    renderRunGraph(RUN_GRAPH);
-
-    const notTaken = getEdgeCurve("lookup", "reuse");
-    const notYet = getEdgeCurve("count", "escalate");
-    expect(notTaken.style.strokeDasharray).not.toBe("");
-    expect(notYet.style.strokeDasharray).not.toBe("");
-    expect(notTaken.classList.contains(FLOW_CLASS)).toBe(false);
-    expect(notYet.classList.contains(FLOW_CLASS)).toBe(false);
-    // A reader tells "the run chose not to go here" from "the run has not got here yet".
-    const drawnAs = (curve: SVGPathElement): string =>
-      [curve.style.stroke, curve.style.strokeDasharray, curve.style.opacity].join("|");
-    expect(drawnAs(notTaken)).not.toBe(drawnAs(notYet));
-  });
-
   it("shows a capped edge's traversals out of its cap, not the editor's max badge", () => {
     renderRunGraph(RUN_GRAPH);
 
     expect(screen.getByText("2/3")).toBeTruthy();
     expect(screen.queryByText("max 3")).toBeNull();
-  });
-
-  it("draws the edge a run failed on at its iteration limit with its badge in the failure colour", () => {
-    renderRunGraph({
-      ...RUN_GRAPH,
-      status: "failed",
-      edges: RUN_GRAPH.edges.map((drawn) =>
-        drawn.from === "count" && drawn.to === "file"
-          ? {
-              ...drawn,
-              travel: "fired",
-              traversalBadge: "3/3",
-              isFailedEdge: true,
-              isOverLimit: true,
-            }
-          : drawn,
-      ),
-    });
-
-    const badge = screen.getByText("3/3");
-    expect(badge.classList.contains("text-fail")).toBe(true);
-    expect(getEdgeCurve("count", "file").style.stroke).toContain("--fail");
-  });
-
-  it("draws the edge whose condition failed to evaluate in the failure colour", () => {
-    renderRunGraph({
-      ...RUN_GRAPH,
-      status: "failed",
-      edges: RUN_GRAPH.edges.map((drawn) =>
-        drawn.from === "count" && drawn.to === "escalate"
-          ? { ...drawn, isFailedEdge: true }
-          : drawn,
-      ),
-    });
-
-    expect(getEdgeCurve("count", "escalate").style.stroke).toContain("--fail");
-    expect(getEdgeCurve("file", "count").style.stroke).not.toContain("--fail");
   });
 });

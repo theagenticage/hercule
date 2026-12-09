@@ -60,103 +60,105 @@ const listIds = (page: EventPage): ReadonlyArray<number> =>
   page.items.map((item) => item.id as number);
 
 describe("the event log over HTTP", () => {
-  it("returns pipeline events and audit entries from one unfiltered call, told apart only by kind", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      await createTask(base, token, "a task the log should hold");
-      await failLogin(base);
-
-      const page = await listEvents(base, token, "?limit=500");
-      const created = page.items.find((item) => item.kind === "task.created");
-      const failed = page.items.find((item) => item.kind === "auth.login.failed");
-      expect(created).toBeDefined();
-      expect(failed).toBeDefined();
-
-      // Only `kind` tells the two apart: same source, no connection, same
-      // fields.
-      expect(created).toMatchObject({ source: "platform", connectionId: null });
-      expect(failed).toMatchObject({ source: "platform", connectionId: null });
-
-      // Every row decodes as the contract's Event, actor included.
-      for (const item of page.items) {
-        const decoded = Schema.decodeUnknownExit(ListedEvent)(item);
-        expect(decoded._tag, JSON.stringify(item)).toBe("Success");
-      }
-    });
-  });
-
-  it("filters by kind", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      await createTask(base, token, "one");
-      await createTask(base, token, "two");
-      await failLogin(base);
-
-      const created = await listEvents(base, token, "?kind=task.created");
-      expect(created.items).toHaveLength(2);
-      expect(new Set(listKinds(created))).toEqual(new Set(["task.created"]));
-
-      const failed = await listEvents(base, token, "?kind=auth.login.failed");
-      expect(failed.items).toHaveLength(1);
-
-      const none = await listEvents(base, token, "?kind=task.exploded");
-      expect(none.items).toEqual([]);
-    });
-  });
-
-  it("filters by since and until, and by the two together", async () => {
-    await withServer(async ({ base }) => {
+  it("lists pipeline and audit events, filters by kind/since/until/connectionId/intake/text/source, reads by id, and records null actor on failed login", async () => {
+    await withServer(async ({ base, sql, audit }) => {
       const token = await completeSetup(base);
       await createTask(base, token, "before the boundary");
       const boundary = await captureInstantBetween();
       await createTask(base, token, "after the boundary");
+      await failLogin(base);
 
-      const after = await listEvents(base, token, `?kind=task.created&since=${boundary}`);
-      expect(listTitles(after)).toEqual(["after the boundary"]);
+      // Unfiltered listing returns both pipeline and audit entries, all decoding as ListedEvent
+      const all = await listEvents(base, token, "?limit=500");
+      const created = all.items.find((item) => item.kind === "task.created");
+      const failed = all.items.find((item) => item.kind === "auth.login.failed");
+      expect(created).toMatchObject({ source: "platform", connectionId: null });
+      expect(failed).toMatchObject({ source: "platform", connectionId: null, actor: null });
+      for (const item of all.items) {
+        expect(Schema.decodeUnknownExit(ListedEvent)(item)._tag, JSON.stringify(item)).toBe(
+          "Success",
+        );
+      }
+      const writtenFails = await audit("auth.login.failed");
+      expect(writtenFails).toHaveLength(1);
+      expect(writtenFails[0]?.actor).toBeNull();
 
-      const before = await listEvents(base, token, `?kind=task.created&until=${boundary}`);
-      expect(listTitles(before)).toEqual(["before the boundary"]);
-
-      const both = await listEvents(
-        base,
-        token,
-        `?kind=task.created&since=1970-01-01T00:00:00.000Z&until=2999-01-01T00:00:00.000Z`,
+      // Kind filter & default id desc / asc / unknown sort
+      const createdPage = await listEvents(base, token, "?kind=task.created");
+      expect(createdPage.items).toHaveLength(2);
+      expect(new Set(listKinds(createdPage))).toEqual(new Set(["task.created"]));
+      expect(createdPage.items[0]).toMatchObject({ signals: [], knownBy: [] });
+      const descIds = listIds(createdPage);
+      expect(descIds).toEqual([...descIds].sort((a, b) => b - a));
+      expect(listIds(await listEvents(base, token, "?kind=task.created&sort=id:desc"))).toEqual(
+        descIds,
       );
-      expect(both.items).toHaveLength(2);
-
-      const window = await listEvents(
-        base,
-        token,
-        `?since=2999-01-01T00:00:00.000Z&until=2999-01-02T00:00:00.000Z`,
+      expect(listIds(await listEvents(base, token, "?kind=task.created&sort=id:asc"))).toEqual(
+        [...descIds].reverse(),
       );
-      expect(window.items).toEqual([]);
-    });
-  });
+      const badSort = await get(base, "/api/v1/events?sort=receivedAt", token);
+      expect(badSort.status).toBe(400);
+      expect(await badSort.json()).toMatchObject({ error: { code: "validation" } });
 
-  it("filters by connectionId, which no platform row has", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      await createTask(base, token, "a task through no connection");
+      expect((await listEvents(base, token, "?kind=auth.login.failed")).items).toHaveLength(1);
+      expect((await listEvents(base, token, "?kind=task.exploded")).items).toEqual([]);
 
-      const unfiltered = await listEvents(base, token, "?kind=task.created");
-      expect(unfiltered.items).toHaveLength(1);
+      // since & until filters
+      expect(
+        listTitles(await listEvents(base, token, `?kind=task.created&since=${boundary}`)),
+      ).toEqual(["after the boundary"]);
+      expect(
+        listTitles(await listEvents(base, token, `?kind=task.created&until=${boundary}`)),
+      ).toEqual(["before the boundary"]);
+      expect(
+        (
+          await listEvents(
+            base,
+            token,
+            "?kind=task.created&since=1970-01-01T00:00:00.000Z&until=2999-01-01T00:00:00.000Z",
+          )
+        ).items,
+      ).toHaveLength(2);
+      expect(
+        (
+          await listEvents(
+            base,
+            token,
+            "?since=2999-01-01T00:00:00.000Z&until=2999-01-02T00:00:00.000Z",
+          )
+        ).items,
+      ).toEqual([]);
 
-      const byConnection = await listEvents(
-        base,
-        token,
-        "?kind=task.created&connectionId=0199e0e7-1111-7000-8000-000000000000",
-      );
-      expect(byConnection.items).toEqual([]);
-    });
-  });
+      // Intake / source / text / connectionId filters on platform rows
+      expect((await listEvents(base, token, "?source=platform")).items.length).toBeGreaterThan(0);
+      expect((await listEvents(base, token, "?intake=true")).items).toEqual([]);
+      expect((await listEvents(base, token, "?text=nothing-matches-this")).items).toEqual([]);
+      expect(
+        (
+          await listEvents(
+            base,
+            token,
+            "?kind=task.created&connectionId=0199e0e7-1111-7000-8000-000000000000",
+          )
+        ).items,
+      ).toEqual([]);
 
-  it("finds a row that arrived through a connection, and returns its connection id", async () => {
-    await withServer(async ({ base, sql }) => {
-      const token = await completeSetup(base);
-      // No operation writes a connection event yet, so the row is written
-      // straight to the table. The filter and the returned id are the
-      // reader's job either way, and ingest will build on them.
+      // Read single event by id (includes raw) and 404 for unknown id
+      const id = descIds[0]!;
+      expect(Number.isInteger(id)).toBe(true);
+      const read = await get(base, `/api/v1/events/${String(id)}`, token);
+      expect(read.status).toBe(200);
+      const readEvent = (await read.json()) as Record<string, unknown>;
+      expect(readEvent).toHaveProperty("raw");
+      delete readEvent.raw;
+      expect(createdPage.items[0]).toMatchObject(readEvent);
+      const missing = await get(base, "/api/v1/events/999999", token);
+      expect(missing.status).toBe(404);
+      expect(await missing.json()).toMatchObject({ error: { code: "not_found" } });
+
+      // Connection event: connectionId filter, no raw in list, raw on read, and /events/counts
       const connectionId = "0199e0e7-1111-7000-8000-0000000000ab";
+      const receivedAt = new Date(Date.now() - 60_000).toISOString();
       await Effect.runPromise(
         Effect.orDie(
           withTransaction(
@@ -166,16 +168,15 @@ describe("the event log over HTTP", () => {
                  dedup_key, refs, url, payload, raw, actor)
               VALUES
                 ('github', ${uuidFromString(connectionId)}, 'github', 'github.issue.opened',
-                 '2026-09-04T10:00:00.000Z', '2026-09-04T10:00:01.000Z',
+                 ${receivedAt}, ${receivedAt},
                  'issue-42', '["github:issue:owner/repo#42"]',
                  'https://github.com/owner/repo/issues/42', '{"number":42}', '{"raw":true}', NULL)`,
           ),
         ),
       );
-
-      const page = await listEvents(base, token, `?connectionId=${connectionId}`);
-      expect(page.items).toHaveLength(1);
-      expect(page.items[0]).toMatchObject({
+      const connPage = await listEvents(base, token, `?connectionId=${connectionId}`);
+      expect(connPage.items).toHaveLength(1);
+      expect(connPage.items[0]).toMatchObject({
         source: "github",
         connectionId,
         kind: "github.issue.opened",
@@ -184,91 +185,16 @@ describe("the event log over HTTP", () => {
         payload: { number: 42 },
         actor: null,
       });
-      // A listed event carries no `raw`, and reading it by id still returns it.
-      expect(page.items[0]).not.toHaveProperty("raw");
-      expect(Schema.decodeUnknownExit(ListedEvent)(page.items[0])._tag).toBe("Success");
-      const read = await get(base, `/api/v1/events/${String(page.items[0]!.id)}`, token);
-      expect(await read.json()).toMatchObject({ raw: { raw: true } });
-    });
-  });
+      expect(connPage.items[0]).not.toHaveProperty("raw");
+      const connRead = await get(base, `/api/v1/events/${String(connPage.items[0]!.id)}`, token);
+      expect(await connRead.json()).toMatchObject({ raw: { raw: true } });
 
-  it("reads one row by its integer id, and fails with not_found for an unknown id", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      await createTask(base, token, "readable");
-
-      const page = await listEvents(base, token, "?kind=task.created");
-      const id = listIds(page)[0];
-      expect(typeof id).toBe("number");
-      expect(Number.isInteger(id)).toBe(true);
-
-      const read = await get(base, `/api/v1/events/${String(id)}`, token);
-      expect(read.status).toBe(200);
-      // The listing adds the facts to the event that a read of one does not
-      // carry, and leaves out the event's `raw`, which only a read returns.
-      const readEvent = (await read.json()) as Record<string, unknown>;
-      expect(readEvent).toHaveProperty("raw");
-      delete readEvent.raw;
-      expect(page.items[0]).toMatchObject(readEvent);
-
-      const missing = await get(base, "/api/v1/events/999999", token);
-      expect(missing.status).toBe(404);
-      expect(await missing.json()).toMatchObject({ error: { code: "not_found" } });
-    });
-  });
-});
-
-describe("the event counts over HTTP", () => {
-  it("routes /events/counts to the counts, not to the read of one event", async () => {
-    await withServer(async ({ base, sql }) => {
-      const token = await completeSetup(base);
-      const connectionId = "0199e0e7-1111-7000-8000-0000000000ac";
-      const receivedAt = new Date(Date.now() - 60_000).toISOString();
-      await Effect.runPromise(
-        Effect.orDie(
-          withTransaction(
-            sql,
-            sql`INSERT INTO events
-                (source, connection_id, system, kind, occurred_at, received_at, dedup_key, payload)
-              VALUES
-                ('github', ${uuidFromString(connectionId)}, 'github', 'github.issue.opened',
-                 ${receivedAt}, ${receivedAt}, 'issue-43', '{}')`,
-          ),
-        ),
-      );
-
-      const response = await get(base, "/api/v1/events/counts", token);
-      expect(response.status).toBe(200);
-      const counts = Schema.decodeUnknownSync(EventCountsByConnection)(await response.json());
+      const countsResp = await get(base, "/api/v1/events/counts", token);
+      expect(countsResp.status).toBe(200);
+      const counts = Schema.decodeUnknownSync(EventCountsByConnection)(await countsResp.json());
       expect(counts.connections).toEqual([
         { connectionId, hourly: [...Array.from({ length: 23 }, () => 0), 1] },
       ]);
-    });
-  });
-});
-
-describe("the event log's order and paging", () => {
-  it("defaults to id desc and accepts id as its only sort field", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      await createTask(base, token, "one");
-      await createTask(base, token, "two");
-      await createTask(base, token, "three");
-
-      const byDefault = await listEvents(base, token, "?kind=task.created");
-      const descending = listIds(byDefault);
-      expect(descending).toEqual([...descending].sort((a, b) => b - a));
-      expect(descending).toHaveLength(3);
-
-      const explicit = await listEvents(base, token, "?kind=task.created&sort=id:desc");
-      expect(listIds(explicit)).toEqual(descending);
-
-      const ascending = await listEvents(base, token, "?kind=task.created&sort=id:asc");
-      expect(listIds(ascending)).toEqual([...descending].reverse());
-
-      const unknown = await get(base, "/api/v1/events?sort=receivedAt", token);
-      expect(unknown.status).toBe(400);
-      expect(await unknown.json()).toMatchObject({ error: { code: "validation" } });
     });
   });
 
@@ -294,48 +220,6 @@ describe("the event log's order and paging", () => {
       expect(seen).toHaveLength(7);
       expect(new Set(seen).size).toBe(7);
       expect(seen).toEqual([...seen].sort((a, b) => b - a));
-    });
-  });
-});
-
-describe("a failed login in the log", () => {
-  it("records auth.login.failed with a null actor, and no row names the user", async () => {
-    await withServer(async ({ base, audit }) => {
-      const token = await completeSetup(base);
-      await failLogin(base);
-
-      const page = await listEvents(base, token, "?kind=auth.login.failed");
-      expect(page.items).toHaveLength(1);
-      const row = page.items[0]!;
-      expect(row.actor).toBeNull();
-
-      // The contract's Event decodes the null; the row is not special-cased
-      // on the way out.
-      const decoded = Schema.decodeUnknownExit(ListedEvent)(row);
-      expect(decoded._tag).toBe("Success");
-
-      // Also read through the writer, so the test cannot pass just because
-      // the row was never written and the reader returned an empty page.
-      const written = await audit("auth.login.failed");
-      expect(written).toHaveLength(1);
-      expect(written[0]?.actor).toBeNull();
-      expect(written.map((entry) => entry.actor)).not.toContain("user");
-    });
-  });
-});
-
-describe("the Intake filters over HTTP", () => {
-  it("takes intake, text and source, and returns each event with its facts", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      await createTask(base, token, "readable");
-
-      const all = await listEvents(base, token, "?kind=task.created");
-      expect(all.items[0]).toMatchObject({ signals: [], knownBy: [] });
-      expect((await listEvents(base, token, "?source=platform")).items.length).toBeGreaterThan(0);
-      // Platform events come through no Connection, so none is one of Intake's.
-      expect((await listEvents(base, token, "?intake=true")).items).toEqual([]);
-      expect((await listEvents(base, token, "?text=nothing-matches-this")).items).toEqual([]);
     });
   });
 });

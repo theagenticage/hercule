@@ -108,27 +108,25 @@ describe("handOff", () => {
     });
   });
 
-  it.each([
-    ["planned", "building"],
-    ["exploring", "building"],
-    ["building", "building"],
-    ["in-review", "in-review"],
-  ] as const)("continues the active Task at %s, which is then at %s", async (before, after) => {
-    await withNorthwind(async (controller) => {
-      const { thing, workflowId } = await arrangeOneThing(controller);
-      const earlier = await createTaskFor(controller, thing, before);
+  it("continues active Tasks across stages, selects oldest or chosen account, allows a second workflow, and refuses duplicate workflow or outsider account", async () => {
+    for (const [before, after] of [
+      ["planned", "building"],
+      ["exploring", "building"],
+      ["building", "building"],
+      ["in-review", "in-review"],
+    ] as const) {
+      await withNorthwind(async (controller) => {
+        const { thing, workflowId } = await arrangeOneThing(controller);
+        const earlier = await createTaskFor(controller, thing, before);
+        const result = await handOff(controller, thing, { workflowId });
+        expect(result.taskId, `${before}->${after}`).toBe(earlier.id);
+        const task = await readTask(controller.base, controller.token, earlier.id);
+        expect(task.stage, `${before}->${after}`).toBe(after);
+        expect(task.provenance.at(-1)).toMatchObject({ ref: thing.ref, runId: result.runId });
+        expect(await countRows(controller, "tasks")).toBe(1);
+      });
+    }
 
-      const result = await handOff(controller, thing, { workflowId });
-
-      expect(result.taskId).toBe(earlier.id);
-      const task = await readTask(controller.base, controller.token, earlier.id);
-      expect(task.stage).toBe(after);
-      expect(task.provenance.at(-1)).toMatchObject({ ref: thing.ref, runId: result.runId });
-      expect(await countRows(controller, "tasks")).toBe(1);
-    });
-  });
-
-  it("acts as the oldest account unless the user picks another, and refuses an account that cannot act", async () => {
     await withNorthwind(async (controller) => {
       const first = await createAccount(controller, "first");
       const second = await createAccount(controller, "second");
@@ -143,6 +141,8 @@ describe("handOff", () => {
         name: "Review",
         withAccount: true,
       });
+      const other = await createHandoffWorkflow(controller, { name: "Fix bug" });
+
       const accountOf = async (connectionId?: string) => {
         const result = await handOff(controller, thing, {
           workflowId,
@@ -154,67 +154,65 @@ describe("handOff", () => {
 
       expect(await accountOf()).toBe(first);
       expect(await accountOf(second)).toBe(second);
-      const refused = await requestHandOff(controller, thing, {
+      const refusedAccount = await requestHandOff(controller, thing, {
         workflowId,
         connectionId: outsider,
       });
-      expect(await readRefusal(refused)).toEqual({
+      expect(await readRefusal(refusedAccount)).toEqual({
         status: 409,
         text: expect.stringContaining("That account cannot act on this") as unknown,
       });
-    });
-  });
 
-  it("refuses a second run of the same workflow on the Task, and allows a second workflow", async () => {
-    await withNorthwind(async (controller) => {
-      const { thing, workflowId } = await arrangeOneThing(controller);
-      const other = await createHandoffWorkflow(controller, { name: "Fix bug" });
-      const first = await handOff(controller, thing, { workflowId });
-
-      const again = await requestHandOff(controller, thing, { workflowId });
-      const second = await handOff(controller, thing, { workflowId: other });
-
+      const workThing = await arrangeThing(controller, {
+        kind: CHANGE_KIND,
+        key: "northwind/web#9",
+        title: "Fix retry backoff",
+        accounts: [first],
+      });
+      const tasksBefore = await countRows(controller, "tasks");
+      const runsBefore = await countRows(controller, "runs");
+      const firstRun = await handOff(controller, workThing, { workflowId });
+      const again = await requestHandOff(controller, workThing, { workflowId });
+      const secondRun = await handOff(controller, workThing, { workflowId: other });
       expect(await readRefusal(again)).toEqual({
         status: 409,
         text: expect.stringContaining("Review is already working on this") as unknown,
       });
-      expect(second.taskId).toBe(first.taskId);
-      expect(await countRows(controller, "runs")).toBe(2);
-      expect(await countRows(controller, "tasks")).toBe(1);
+      expect(secondRun.taskId).toBe(firstRun.taskId);
+      expect(await countRows(controller, "runs")).toBe(runsBefore + 2);
+      expect(await countRows(controller, "tasks")).toBe(tasksBefore + 1);
     });
   });
 
-  it.each([
-    ["a place that groups work", "context"],
-    ["a record that is not fully read yet", "partial"],
-  ] as const)("refuses %s, and writes nothing", async (_name, change) => {
-    await withNorthwind(async (controller) => {
-      const { thing, workflowId } = await arrangeOneThing(controller);
-      const { sql } = controller.harness;
-      await Effect.runPromise(
-        Effect.orDie(
-          withTransaction(
-            sql,
-            change === "context"
-              ? sql`UPDATE external_entities SET pace = 'context' WHERE ref = ${thing.ref}`
-              : sql`UPDATE external_entities SET completeness = 'partial' WHERE ref = ${thing.ref}`,
+  it("refuses context/partial entities, unstartable runs, and disabled workflows or accounts without writing", async () => {
+    for (const [label, change] of [
+      ["context", "context"],
+      ["partial", "partial"],
+    ] as const) {
+      await withNorthwind(async (controller) => {
+        const { thing, workflowId } = await arrangeOneThing(controller);
+        const { sql } = controller.harness;
+        await Effect.runPromise(
+          Effect.orDie(
+            withTransaction(
+              sql,
+              change === "context"
+                ? sql`UPDATE external_entities SET pace = 'context' WHERE ref = ${thing.ref}`
+                : sql`UPDATE external_entities SET completeness = 'partial' WHERE ref = ${thing.ref}`,
+            ),
           ),
-        ),
-      );
-
-      const response = await requestHandOff(controller, thing, { workflowId });
-
-      expect(await readRefusal(response)).toEqual({
-        status: 409,
-        text: expect.stringContaining("not a piece of work that can be handed off") as unknown,
+        );
+        const response = await requestHandOff(controller, thing, { workflowId });
+        expect(await readRefusal(response), label).toEqual({
+          status: 409,
+          text: expect.stringContaining("not a piece of work that can be handed off") as unknown,
+        });
+        for (const table of ["tasks", "runs", "entity_handoffs"] as const) {
+          expect(await countRows(controller, table), `${label}:${table}`).toBe(0);
+        }
       });
-      for (const table of ["tasks", "runs", "entity_handoffs"] as const) {
-        expect(await countRows(controller, table), table).toBe(0);
-      }
-    });
-  });
+    }
 
-  it("writes nothing when the run cannot start", async () => {
     await withNorthwind(async (controller) => {
       const account = await createAccount(controller, "bot");
       const thing = await arrangeThing(controller, {
@@ -228,7 +226,6 @@ describe("handOff", () => {
         kind: REVIEW_REQUESTED,
         connectionId: account,
       });
-      // A git step needs a runner, and this controller has none.
       const repository = await post(
         controller.base,
         "/api/v1/resources",
@@ -244,7 +241,6 @@ describe("handOff", () => {
       });
 
       const response = await requestHandOff(controller, thing, { workflowId });
-
       expect(await readRefusal(response)).toEqual({
         status: 400,
         text: expect.stringContaining("no runner can run this workflow") as unknown,
@@ -254,44 +250,41 @@ describe("handOff", () => {
         expect(await countRows(controller, table), table).toBe(0);
       }
     });
-  });
 
-  it.each([
-    [
-      "the workflow was disabled",
-      async (controller: SetUpController, _account: string, workflowId: string) => {
-        const response = await send("PATCH", controller.base, `/api/v1/workflows/${workflowId}`, {
-          body: { enabled: false },
-          token: controller.token,
-        });
-        expect(response.status).toBe(200);
-      },
-      "That workflow cannot take this",
-    ],
-    [
-      "the account was disabled",
-      async (controller: SetUpController, account: string) =>
-        setConnectionStatus(controller.harness, account, "disabled"),
-      "No connected account can act on this",
-    ],
-  ])(
-    "refuses when %s since the card was drawn, and writes nothing",
-    async (_name, change, words) => {
+    const disabledCases = [
+      [
+        "workflow disabled",
+        async (controller: SetUpController, _account: string, workflowId: string) => {
+          const response = await send("PATCH", controller.base, `/api/v1/workflows/${workflowId}`, {
+            body: { enabled: false },
+            token: controller.token,
+          });
+          expect(response.status).toBe(200);
+        },
+        "That workflow cannot take this",
+      ],
+      [
+        "account disabled",
+        async (controller: SetUpController, account: string) =>
+          setConnectionStatus(controller.harness, account, "disabled"),
+        "No connected account can act on this",
+      ],
+    ] as const;
+
+    for (const [label, change, words] of disabledCases) {
       await withNorthwind(async (controller) => {
         const { account, thing, workflowId } = await arrangeOneThing(controller);
         await change(controller, account, workflowId);
-
         const response = await requestHandOff(controller, thing, { workflowId });
-
-        expect(await readRefusal(response)).toEqual({
+        expect(await readRefusal(response), label).toEqual({
           status: 409,
           text: expect.stringContaining(words) as unknown,
         });
-        expect(await countRows(controller, "runs")).toBe(0);
-        expect(await countRows(controller, "tasks")).toBe(0);
+        expect(await countRows(controller, "runs"), label).toBe(0);
+        expect(await countRows(controller, "tasks"), label).toBe(0);
       });
-    },
-  );
+    }
+  });
 });
 
 /**
@@ -342,7 +335,7 @@ const handOffWhileWriterHeld = async (
 };
 
 describe("the signals a handoff ends", () => {
-  it("ends the open signals of the kinds the workflow answers, and leaves the rest open", async () => {
+  it("ends answered open signals without notifying the source or suggesting an Ignore Rule", async () => {
     await withNorthwind(async (controller, northwind) => {
       const account = await createAccount(controller, "bot");
       const thing = await arrangeThing(controller, {
@@ -361,16 +354,34 @@ describe("the signals a handoff ends", () => {
         name: "Review",
         answers: [REVIEW_REQUESTED],
       });
-      const arrange = (target: Thing, kind: string) =>
-        arrangeSignal(controller, { thing: target, kind, connectionId: account, replyBody: "Hi" });
-      const request = await arrange(thing, REVIEW_REQUESTED);
-      const second = await arrange(thing, REVIEW_REQUESTED);
-      const mention = await arrange(thing, MENTIONED);
-      const onOther = await arrange(elsewhere, REVIEW_REQUESTED);
+      const answeredIds: Array<string> = [];
+      for (let count = 0; count < 6; count += 1) {
+        answeredIds.push(
+          await arrangeSignal(controller, {
+            thing,
+            kind: REVIEW_REQUESTED,
+            connectionId: account,
+            replyBody: "Hi",
+            match: { author: "dependabot" },
+          }),
+        );
+      }
+      const mention = await arrangeSignal(controller, {
+        thing,
+        kind: MENTIONED,
+        connectionId: account,
+        replyBody: "Hi",
+      });
+      const onOther = await arrangeSignal(controller, {
+        thing: elsewhere,
+        kind: REVIEW_REQUESTED,
+        connectionId: account,
+        replyBody: "Hi",
+      });
 
       const result = await handOff(controller, thing, { workflowId });
 
-      for (const id of [request, second]) {
+      for (const id of answeredIds) {
         expect((await readSignal(controller, id)).resolution, id).toMatchObject({
           kind: "decided",
           actionId: `hand-to-${workflowId}`,
@@ -382,31 +393,10 @@ describe("the signals a handoff ends", () => {
       }
       expect((await readSignal(controller, mention)).status).toBe("open");
       expect((await readSignal(controller, onOther)).status).toBe("open");
-      expect((await controller.harness.audit("signal.decided")).length).toBe(2);
-      // Ending a signal this way tells its source nothing.
+      expect((await controller.harness.audit("signal.decided")).length).toBe(6);
       expect(northwind.replies).toEqual([]);
-    });
-  });
-
-  it("suggests no Ignore Rule, however many signals of one group it ends", async () => {
-    await withNorthwind(async (controller) => {
-      const { account, thing, workflowId } = await arrangeOneThing(controller, {
-        answers: [REVIEW_REQUESTED],
-      });
-      for (let count = 0; count < 6; count += 1) {
-        await arrangeSignal(controller, {
-          thing,
-          kind: REVIEW_REQUESTED,
-          connectionId: account,
-          match: { author: "dependabot" },
-        });
-      }
-
-      await handOff(controller, thing, { workflowId });
-
-      // The ended signals are not marked Done, so none counts toward the streak that
-      // raises an Ignore Rule offer, which would be a signal of its own.
-      expect(await countRows(controller, "signals")).toBe(6);
+      // 6 answered + 1 mention + 1 onOther = 8; no Ignore Rule offer signal added.
+      expect(await countRows(controller, "signals")).toBe(8);
     });
   });
 
@@ -538,32 +528,34 @@ describe("the signals a handoff ends", () => {
       ],
     ];
 
-    it.each(RACES)("%s", async (_name, buildRace) => {
-      await withNorthwind(async (controller) => {
-        const { account, thing, workflowId } = await arrangeOneThing(controller, {
-          answers: [REVIEW_REQUESTED],
+    it("handles concurrent workflow edits, late signals, and source-withdrawn signals while waiting for the writer", async () => {
+      for (const [, buildRace] of RACES) {
+        await withNorthwind(async (controller) => {
+          const { account, thing, workflowId } = await arrangeOneThing(controller, {
+            answers: [REVIEW_REQUESTED],
+          });
+          const raise = () =>
+            arrangeSignal(controller, { thing, kind: REVIEW_REQUESTED, connectionId: account });
+          const arranged = {
+            account,
+            thing,
+            workflowId,
+            first: await raise(),
+            second: await raise(),
+          };
+          const race = buildRace(controller, arranged);
+
+          const response = await handOffWhileWriterHeld(
+            controller,
+            thing,
+            { workflowId },
+            arranged.first,
+            race.meanwhile,
+          );
+
+          await race.verify(response);
         });
-        const raise = () =>
-          arrangeSignal(controller, { thing, kind: REVIEW_REQUESTED, connectionId: account });
-        const arranged = {
-          account,
-          thing,
-          workflowId,
-          first: await raise(),
-          second: await raise(),
-        };
-        const race = buildRace(controller, arranged);
-
-        const response = await handOffWhileWriterHeld(
-          controller,
-          thing,
-          { workflowId },
-          arranged.first,
-          race.meanwhile,
-        );
-
-        await race.verify(response);
-      });
+      }
     });
   });
 });
@@ -749,57 +741,43 @@ describe("undoHandOff", () => {
     ],
   ];
 
-  it.each(CASES)("%s", async (_name, undoCase) => {
-    await withNorthwind(async (controller) => {
-      const { account, thing, workflowId } = await arrangeOneThing(controller, {
-        answers: [REVIEW_REQUESTED],
-      });
-      const signalId = await arrangeSignal(controller, {
-        thing,
-        kind: REVIEW_REQUESTED,
-        connectionId: account,
-      });
-      if (undoCase.earlier !== undefined) await createTaskFor(controller, thing, undoCase.earlier);
-      const result = await handOff(controller, thing, { workflowId });
-      const handed = { thing, account, workflowId, signalId, ...result };
-      if (undoCase.started === true) await waitForStepToRun(controller, result.runId);
-      else await rewindRunToPending(controller, result.runId);
-      await undoCase.meanwhile?.(controller, handed);
+  it("handles all undo outcomes (delete/restore/stop/too-late) without reopening resolved signals", async () => {
+    for (const [name, undoCase] of CASES) {
+      await withNorthwind(async (controller) => {
+        const { account, thing, workflowId } = await arrangeOneThing(controller, {
+          answers: [REVIEW_REQUESTED],
+        });
+        const signalId = await arrangeSignal(controller, {
+          thing,
+          kind: REVIEW_REQUESTED,
+          connectionId: account,
+        });
+        if (undoCase.earlier !== undefined)
+          await createTaskFor(controller, thing, undoCase.earlier);
+        const result = await handOff(controller, thing, { workflowId });
+        const handed = { thing, account, workflowId, signalId, ...result };
+        if (undoCase.started === true) await waitForStepToRun(controller, result.runId);
+        else await rewindRunToPending(controller, result.runId);
+        await undoCase.meanwhile?.(controller, handed);
 
-      const answer = await undoHandOff(controller, result.runId);
+        const answer = await undoHandOff(controller, result.runId);
 
-      expect(answer).toEqual({ ...undoCase.answer, stopRequested: undoCase.stopRequested ?? true });
-      expect((await readRun(controller.base, controller.token, result.runId)).status).toBe(
-        "cancelled",
-      );
-      // An Undo never brings an ended signal back.
-      expect((await readSignal(controller, signalId)).status).toBe("resolved");
-      await undoCase.verify?.(controller, handed);
-    });
+        expect(answer, name).toEqual({
+          ...undoCase.answer,
+          stopRequested: undoCase.stopRequested ?? true,
+        });
+        expect((await readRun(controller.base, controller.token, result.runId)).status, name).toBe(
+          "cancelled",
+        );
+        expect((await readSignal(controller, signalId)).status, name).toBe("resolved");
+        await undoCase.verify?.(controller, handed);
+      });
+    }
   });
 
-  it("returns the first answer to a repeat, and changes nothing the second time", async () => {
+  it("is idempotent on repeat, tracks lastHandedAt until undo, and returns 404 for unknown runs", async () => {
     await withNorthwind(async (controller) => {
       const { thing, workflowId } = await arrangeOneThing(controller);
-      const result = await handOff(controller, thing, { workflowId });
-      await rewindRunToPending(controller, result.runId);
-
-      const first = await undoHandOff(controller, result.runId);
-      // A new handoff of the same thing makes a new Task; a repeat must not take that back.
-      await handOff(controller, thing, { workflowId });
-      const second = await undoHandOff(controller, result.runId);
-
-      expect(first.outcome).toBe("undone");
-      expect(second).toEqual(first);
-      expect(await listTasks(controller.base, controller.token)).toHaveLength(1);
-    });
-  });
-
-  it("tells the menu when the user last handed a thing of this kind to the workflow, until the hand-off is taken back", async () => {
-    await withNorthwind(async (controller) => {
-      const { thing, workflowId } = await arrangeOneThing(controller);
-      // A Task holds the thing, so it is on the Inbox before and after. The
-      // arranged record lacks the columns a page of the Inbox reads.
       const { sql } = controller.harness;
       await Effect.runPromise(
         Effect.orDie(
@@ -838,16 +816,17 @@ describe("undoHandOff", () => {
       expect(await readLastHandedAt()).toEqual(expect.any(String));
 
       await rewindRunToPending(controller, result.runId);
-      await undoHandOff(controller, result.runId);
+      const first = await undoHandOff(controller, result.runId);
       expect(await readLastHandedAt()).toBeUndefined();
-    });
-  });
 
-  it("answers not found for a run no handoff of an entity started", async () => {
-    await withNorthwind(async (controller) => {
-      const response = await requestUndoHandOff(controller, ABSENT_ID);
+      await handOff(controller, thing, { workflowId });
+      const second = await undoHandOff(controller, result.runId);
+      expect(first.outcome).toBe("undone");
+      expect(second).toEqual(first);
+      expect(await listTasks(controller.base, controller.token)).toHaveLength(1);
 
-      expect(await readRefusal(response)).toEqual({
+      const missing = await requestUndoHandOff(controller, ABSENT_ID);
+      expect(await readRefusal(missing)).toEqual({
         status: 404,
         text: expect.stringContaining("no handoff of an entity has this run") as unknown,
       });
@@ -855,7 +834,6 @@ describe("undoHandOff", () => {
   });
 
   describe("on a Task that shows a failure", () => {
-    /** Hands the thing to a workflow whose only step fails, so its Task shows a failure. */
     const arrangeFailedTask = async (controller: SetUpController) => {
       const { thing, workflowId } = await arrangeOneThing(controller);
       const failing = await createHandoffWorkflow(controller, {
@@ -881,16 +859,14 @@ describe("undoHandOff", () => {
         }
       ).anyFailure;
 
-    it("brings the failure back when the whole handoff is taken back", async () => {
+    it("restores failure on full undo, and leaves it cleared when the run had already started", async () => {
       await withNorthwind(async (controller) => {
         const { thing, workflowId } = await arrangeFailedTask(controller);
         expect(await hasFailure(controller)).toBe(true);
         const retry = await handOff(controller, thing, { workflowId });
         expect(await hasFailure(controller)).toBe(false);
         await rewindRunToPending(controller, retry.runId);
-
         const answer = await undoHandOff(controller, retry.runId);
-
         expect(answer).toMatchObject({
           outcome: "undone",
           stageRestored: true,
@@ -898,16 +874,12 @@ describe("undoHandOff", () => {
         });
         expect(await hasFailure(controller)).toBe(true);
       });
-    });
 
-    it("brings no failure back when the run had started, because it may have done work", async () => {
       await withNorthwind(async (controller) => {
         const { thing, workflowId } = await arrangeFailedTask(controller);
         const retry = await handOff(controller, thing, { workflowId });
         await waitForStepToRun(controller, retry.runId);
-
         const answer = await undoHandOff(controller, retry.runId);
-
         expect(answer).toMatchObject({ outcome: "stopped", failureRestored: false });
         expect(await hasFailure(controller)).toBe(false);
       });
@@ -953,31 +925,26 @@ describe("handing the same thing off from a card and from Intake", () => {
     return { thing, review, fixBug, ways };
   };
 
-  it.each([
-    ["card", "intake"],
-    ["intake", "card"],
-  ] as const)(
-    "%s then %s starts one run on one Task, and a second workflow is still allowed",
-    async (first, second) => {
+  it("deduplicates card/intake handoffs in either order, allows a second workflow, and continues the oldest linked Task", async () => {
+    for (const [first, second] of [
+      ["card", "intake"],
+      ["intake", "card"],
+    ] as const) {
       await withNorthwind(async (controller) => {
         const { review, fixBug, ways } = await arrangeBothWays(controller);
-
-        expect((await ways[first](review)).status).toBe(200);
+        expect((await ways[first](review)).status, `${first}->${second}`).toBe(200);
         const again = await ways[second](review);
         const other = await ways[second](fixBug);
-
-        expect(await readRefusal(again)).toEqual({
+        expect(await readRefusal(again), `${first}->${second}`).toEqual({
           status: 409,
           text: expect.stringContaining("Review is already working on this") as unknown,
         });
-        expect(other.status).toBe(200);
-        expect(await countRows(controller, "runs")).toBe(2);
-        expect(await countRows(controller, "tasks")).toBe(1);
+        expect(other.status, `${first}->${second}`).toBe(200);
+        expect(await countRows(controller, "runs"), `${first}->${second}`).toBe(2);
+        expect(await countRows(controller, "tasks"), `${first}->${second}`).toBe(1);
       });
-    },
-  );
+    }
 
-  it("continues the Task of the oldest link when two Tasks carry the ref", async () => {
     await withNorthwind(async (controller) => {
       const { thing, review, fixBug, ways } = await arrangeBothWays(controller);
       const oldest = await createTaskFor(controller, thing, "planned");

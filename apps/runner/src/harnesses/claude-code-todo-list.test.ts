@@ -65,134 +65,118 @@ const taskUpdate = (list: TodoList, input: Record<string, unknown>, result?: unk
   );
 
 describe("TodoWrite", () => {
-  it("returns the new steps each time the list changes", () => {
+  it("replaces, repeats, clears, resolves result-over-input precedence, and truncates long step text", () => {
     const list = buildTodoList(false);
 
-    expect(todoWrite(list, [todo("a"), todo("b")])).toEqual({
+    expect(todoWrite(list, [todo("a"), todo("b")]), "initial list").toEqual({
       kind: "changed",
       turnId: "turn-1",
       steps: [step("a"), step("b")],
     });
-    expect(todoWrite(list, [todo("a", "in_progress"), todo("b")])).toMatchObject({
-      kind: "changed",
-      steps: [step("a", "in_progress"), step("b")],
-    });
-    expect(todoWrite(list, [todo("a", "completed"), todo("b", "in_progress")])).toMatchObject({
+    expect(todoWrite(list, [todo("a", "in_progress"), todo("b")]), "progress update").toMatchObject(
+      {
+        kind: "changed",
+        steps: [step("a", "in_progress"), step("b")],
+      },
+    );
+    expect(
+      todoWrite(list, [todo("a", "completed"), todo("b", "in_progress")]),
+      "second update",
+    ).toMatchObject({
       kind: "changed",
       steps: [step("a", "completed"), step("b", "in_progress")],
     });
-  });
 
-  it("returns an identical list again, because what a client shows is the caller's to compare", () => {
-    const list = buildTodoList(false);
-    todoWrite(list, [todo("a")]);
-
-    expect(todoWrite(list, [todo("a")])).toEqual({
+    // Returns an identical list again, because what a client shows is the caller's to compare.
+    expect(
+      todoWrite(list, [todo("a", "completed"), todo("b", "in_progress")]),
+      "identical repeat",
+    ).toEqual({
       kind: "changed",
       turnId: "turn-1",
-      steps: [step("a")],
+      steps: [step("a", "completed"), step("b", "in_progress")],
     });
-  });
 
-  it("clears the list with an empty one", () => {
-    const list = buildTodoList(false);
-    todoWrite(list, [todo("a")]);
-
-    expect(todoWrite(list, [])).toEqual({ kind: "changed", turnId: "turn-1", steps: [] });
-  });
-
-  it("prefers the list in the result over the one in the input", () => {
-    const list = buildTodoList(false);
-
-    const outcome = run(
-      list,
-      "TodoWrite",
-      { todos: [todo("from input")] },
-      { oldTodos: [], newTodos: [todo("from result")] },
-    );
-
-    expect(outcome).toMatchObject({ kind: "changed", steps: [step("from result")] });
-  });
-
-  it("falls back to the input when the result is unusable", () => {
-    const list = buildTodoList(false);
-
-    const outcome = run(list, "TodoWrite", { todos: [todo("from input")] }, "not an object");
-
-    expect(outcome).toMatchObject({ kind: "changed", steps: [step("from input")] });
-  });
-
-  it("fails when neither the result nor the input holds a list", () => {
-    const list = buildTodoList(false);
-
-    const outcome = run(list, "TodoWrite", { todos: "nope" }, undefined);
-
-    expect(outcome).toMatchObject({
-      kind: "failed",
-      name: "TodoWrite",
-      input: { todos: "nope" },
+    // Clears the list with an empty one.
+    expect(todoWrite(list, []), "empty clears").toEqual({
+      kind: "changed",
+      turnId: "turn-1",
+      steps: [],
     });
-  });
 
-  it("fails on a step with no text or an unknown status", () => {
-    const list = buildTodoList(false);
+    // Prefers the list in the result over the one in the input.
+    expect(
+      run(
+        list,
+        "TodoWrite",
+        { todos: [todo("from input")] },
+        { oldTodos: [], newTodos: [todo("from result")] },
+      ),
+      "prefers result over input",
+    ).toMatchObject({ kind: "changed", steps: [step("from result")] });
 
-    expect(todoWrite(list, [todo("")]).kind).toBe("failed");
-    expect(run(list, "TodoWrite", { todos: [{ content: "a", status: "stuck" }] }, null).kind).toBe(
-      "failed",
-    );
-  });
+    // Falls back to the input when the result is unusable.
+    expect(
+      run(list, "TodoWrite", { todos: [todo("from input")] }, "not an object"),
+      "falls back to input",
+    ).toMatchObject({ kind: "changed", steps: [step("from input")] });
 
-  it("cuts step text to the length a step holds", () => {
-    const list = buildTodoList(false);
-
-    const outcome = todoWrite(list, [todo("x".repeat(MAX_FACT_LENGTH + 50))]);
-
-    expect(outcome).toMatchObject({ kind: "changed" });
-    const text = outcome.kind === "changed" ? outcome.steps[0]?.text : undefined;
+    // Cuts step text to the length a step holds.
+    const truncated = todoWrite(list, [todo("x".repeat(MAX_FACT_LENGTH + 50))]);
+    expect(truncated, "truncated outcome").toMatchObject({ kind: "changed" });
+    const text = truncated.kind === "changed" ? truncated.steps[0]?.text : undefined;
     expect(text).toHaveLength(MAX_FACT_LENGTH);
     expect(text?.endsWith("…")).toBe(true);
   });
 
-  it("fails on a list longer than a row can show, and the list moves on", () => {
+  it("fails on missing lists, invalid steps, or oversized lists, and recovers on the next valid write", () => {
     const list = buildTodoList(false);
+
+    expect(
+      run(list, "TodoWrite", { todos: "nope" }, undefined),
+      "neither result nor input holds a list",
+    ).toMatchObject({
+      kind: "failed",
+      name: "TodoWrite",
+      input: { todos: "nope" },
+    });
+    expect(todoWrite(list, [todo("")]).kind, "empty text").toBe("failed");
+    expect(
+      run(list, "TodoWrite", { todos: [{ content: "a", status: "stuck" }] }, null).kind,
+      "unknown status",
+    ).toBe("failed");
+
     todoWrite(list, [todo("a")]);
     const tooMany = Array.from({ length: MAX_TODO_STEPS + 1 }, (_, index) => todo(`step ${index}`));
-
-    const outcome = todoWrite(list, tooMany);
-
-    expect(outcome).toMatchObject({
+    expect(todoWrite(list, tooMany), "oversized list").toMatchObject({
       kind: "failed",
       reason: `the list has ${MAX_TODO_STEPS + 1} steps, more than the ${MAX_TODO_STEPS} a row can show`,
     });
     // Back under the bound, the list is returned again.
-    expect(todoWrite(list, [todo("a")])).toMatchObject({ kind: "changed", steps: [step("a")] });
+    expect(todoWrite(list, [todo("a")]), "recovers after oversized").toMatchObject({
+      kind: "changed",
+      steps: [step("a")],
+    });
   });
 });
 
 describe("a failed call", () => {
-  it("returns failed with the name and input, and does not touch the list", () => {
+  it("preserves the list, extracts or falls back on reason text, and truncates long reasons", () => {
     const list = buildTodoList(false);
     taskCreate(list, "1", "a");
     const input = { subject: "b" };
 
-    const outcome = run(
-      list,
-      "TaskCreate",
-      input,
-      { task: { id: "2", subject: "b" } },
-      { failed: true },
-    );
-
-    expect(outcome).toMatchObject({ kind: "failed", turnId: "turn-1", name: "TaskCreate", input });
-    expect(taskCreate(list, "3", "c")).toMatchObject({ steps: [step("a"), step("c")] });
-  });
-
-  it("uses Claude's error text as the reason, from a string or from text blocks", () => {
-    const list = buildTodoList(false);
+    expect(
+      run(list, "TaskCreate", input, { task: { id: "2", subject: "b" } }, { failed: true }),
+      "failed TaskCreate returns name and input",
+    ).toMatchObject({ kind: "failed", turnId: "turn-1", name: "TaskCreate", input });
+    expect(taskCreate(list, "3", "c"), "list untouched after failure").toMatchObject({
+      steps: [step("a"), step("c")],
+    });
 
     expect(
       run(list, "TodoWrite", {}, null, { failed: true, errorContent: "bad input" }),
+      "string error content",
     ).toMatchObject({ reason: "bad input" });
     expect(
       run(list, "TodoWrite", {}, null, {
@@ -203,60 +187,67 @@ describe("a failed call", () => {
           { type: "text", text: "second" },
         ],
       }),
+      "text blocks error content",
     ).toMatchObject({ reason: "first\nsecond" });
-  });
-
-  it("names the tool as the reason when the error has no text", () => {
-    const list = buildTodoList(false);
 
     for (const errorContent of ["", [], undefined, { type: "text", text: "not a list" }]) {
-      expect(run(list, "TaskList", {}, null, { failed: true, errorContent })).toMatchObject({
+      expect(
+        run(list, "TaskList", {}, null, { failed: true, errorContent }),
+        `empty error fallback (${JSON.stringify(errorContent)})`,
+      ).toMatchObject({
         reason: "TaskList failed",
       });
     }
-  });
 
-  it("cuts a reason to the length of a message", () => {
-    const list = buildTodoList(false);
     const long = "x".repeat(MAX_MESSAGE_LENGTH + 100);
-
     const fromError = run(list, "TodoWrite", {}, null, { failed: true, errorContent: long });
     const fromUpdate = run(list, "TaskUpdate", { taskId: "1" }, { success: false, error: long });
-
-    for (const outcome of [fromError, fromUpdate]) {
+    for (const [label, outcome] of [
+      ["errorContent", fromError],
+      ["TaskUpdate error", fromUpdate],
+    ] as const) {
       const reason = outcome.kind === "failed" ? outcome.reason : "";
-      expect(reason).toHaveLength(MAX_MESSAGE_LENGTH);
-      expect(reason.endsWith("…")).toBe(true);
+      expect(reason, label).toHaveLength(MAX_MESSAGE_LENGTH);
+      expect(reason.endsWith("…"), label).toBe(true);
     }
   });
 });
 
-describe("TaskCreate", () => {
-  it("appends a pending step to a known list", () => {
+describe("TaskCreate and TaskList", () => {
+  it("appends steps, falls back to input subject, replaces in given order, and fails on unreadable payloads", () => {
     const list = buildTodoList(false);
     taskCreate(list, "1", "first");
-
-    expect(taskCreate(list, "2", "second")).toEqual({
+    expect(taskCreate(list, "2", "second"), "appends second task").toEqual({
       kind: "changed",
       turnId: "turn-1",
       steps: [step("first"), step("second")],
     });
-  });
 
-  it("takes the subject from the input when the result has none", () => {
-    const list = buildTodoList(false);
+    expect(
+      run(buildTodoList(false), "TaskCreate", { subject: "from input" }, { task: { id: "1" } }),
+      "subject from input",
+    ).toMatchObject({ kind: "changed", steps: [step("from input")] });
 
-    const outcome = run(list, "TaskCreate", { subject: "from input" }, { task: { id: "1" } });
+    expect(
+      run(list, "TaskCreate", { subject: "a" }, { task: {} }),
+      "fails without task id",
+    ).toMatchObject({ kind: "failed", name: "TaskCreate" });
 
-    expect(outcome).toMatchObject({ kind: "changed", steps: [step("from input")] });
-  });
+    expect(
+      taskList(list, [
+        { id: "b", subject: "second id first", status: "in_progress" },
+        { id: "a", subject: "first id second", status: "pending" },
+      ]),
+      "TaskList replaces in given order",
+    ).toMatchObject({
+      kind: "changed",
+      steps: [step("second id first", "in_progress"), step("first id second")],
+    });
 
-  it("fails without a task id in the result", () => {
-    const list = buildTodoList(false);
-
-    const outcome = run(list, "TaskCreate", { subject: "a" }, { task: {} });
-
-    expect(outcome).toMatchObject({ kind: "failed", name: "TaskCreate" });
+    expect(
+      run(list, "TaskList", {}, { tasks: [{ id: "1" }] }).kind,
+      "TaskList fails on unreadable task",
+    ).toBe("failed");
   });
 });
 
@@ -268,196 +259,158 @@ describe("TaskUpdate", () => {
     return list;
   };
 
-  it("changes the subject and status of a task", () => {
+  it("updates subject/status, deletes tasks, treats no-op/metadata/unknown updates as unchanged, and forgets ids after TodoWrite", () => {
     const list = listWithTwoTasks();
 
-    expect(taskUpdate(list, { taskId: "2", subject: "renamed", status: "in_progress" })).toEqual({
+    expect(
+      taskUpdate(list, { taskId: "2", subject: "renamed", status: "in_progress" }),
+      "rename and status change",
+    ).toEqual({
       kind: "changed",
       turnId: "turn-1",
       steps: [step("first"), step("renamed", "in_progress")],
     });
-  });
 
-  it("removes a deleted task", () => {
-    const list = listWithTwoTasks();
+    expect(
+      taskUpdate(list, { taskId: "1", owner: "me", addBlocks: ["2"] }),
+      "metadata-only update",
+    ).toEqual({ kind: "unchanged" });
 
-    expect(taskUpdate(list, { taskId: "1", status: "deleted" })).toMatchObject({
+    expect(
+      taskUpdate(list, { taskId: "1", subject: "first", status: "pending" }),
+      "repeat current subject and status",
+    ).toEqual({ kind: "unchanged" });
+
+    expect(
+      taskUpdate(list, { taskId: "9", status: "completed", subject: "ghost" }),
+      "unknown task id",
+    ).toEqual({ kind: "unchanged" });
+
+    expect(taskUpdate(list, { taskId: "1", status: "deleted" }), "delete task").toMatchObject({
       kind: "changed",
-      steps: [step("second")],
+      steps: [step("renamed", "in_progress")],
     });
-  });
 
-  it("reports an update of owner, metadata or dependencies as unchanged", () => {
-    const list = listWithTwoTasks();
-
-    expect(taskUpdate(list, { taskId: "1", owner: "me", addBlocks: ["2"] })).toEqual({
-      kind: "unchanged",
+    expect(taskCreate(list, "3", "third"), "unknown update did not invent a task").toMatchObject({
+      steps: [step("renamed", "in_progress"), step("third")],
     });
-  });
 
-  it("reports an update that repeats the current subject and status as unchanged", () => {
-    const list = listWithTwoTasks();
-
-    expect(taskUpdate(list, { taskId: "1", subject: "first", status: "pending" })).toEqual({
-      kind: "unchanged",
-    });
-  });
-
-  it("skips a task it never saw, and does not invent one", () => {
-    const list = listWithTwoTasks();
-
-    expect(taskUpdate(list, { taskId: "9", status: "completed", subject: "ghost" })).toEqual({
-      kind: "unchanged",
-    });
-    expect(taskCreate(list, "3", "third")).toMatchObject({
-      steps: [step("first"), step("second"), step("third")],
-    });
-  });
-
-  it("forgets task ids when TodoWrite replaces the list", () => {
-    const list = listWithTwoTasks();
     todoWrite(list, [todo("first"), todo("second")]);
-
-    expect(taskUpdate(list, { taskId: "1", status: "completed" }).kind).toBe("unchanged");
+    expect(
+      taskUpdate(list, { taskId: "2", status: "completed" }).kind,
+      "ids forgotten after TodoWrite",
+    ).toBe("unchanged");
   });
 
-  it("fails when success is false, with the error as the reason", () => {
+  it("fails when success is false or missing", () => {
     const list = listWithTwoTasks();
     const input = { taskId: "1", status: "completed" };
 
-    const outcome = taskUpdate(list, input, {
-      success: false,
-      taskId: "1",
-      updatedFields: [],
-      error: "no such task",
-    });
-
-    expect(outcome).toEqual({
+    expect(
+      taskUpdate(list, input, {
+        success: false,
+        taskId: "1",
+        updatedFields: [],
+        error: "no such task",
+      }),
+      "success: false with error",
+    ).toEqual({
       kind: "failed",
       turnId: "turn-1",
       name: "TaskUpdate",
       input,
       reason: "no such task",
     });
-  });
 
-  it("fails when the result has no success field", () => {
-    const list = listWithTwoTasks();
-
-    const outcome = taskUpdate(list, { taskId: "1", status: "completed" }, { taskId: "1" });
-
-    expect(outcome).toMatchObject({ kind: "failed", name: "TaskUpdate" });
+    expect(
+      taskUpdate(list, { taskId: "1", status: "completed" }, { taskId: "1" }),
+      "missing success field",
+    ).toMatchObject({ kind: "failed", name: "TaskUpdate" });
   });
 });
 
 describe("a resumed session", () => {
-  it("publishes nothing until TaskList hands over the whole list", () => {
+  it("publishes nothing for incremental task calls until TaskList or TodoWrite establishes the list, while still failing unusable results", () => {
     const list = buildTodoList(true);
 
-    expect(taskCreate(list, "3", "new")).toEqual({ kind: "unchanged" });
+    expect(taskCreate(list, "3", "new"), "TaskCreate before list known").toEqual({
+      kind: "unchanged",
+    });
+    expect(
+      taskUpdate(list, { taskId: "1", status: "completed" }).kind,
+      "TaskUpdate before list known",
+    ).toBe("unchanged");
+    expect(
+      taskUpdate(list, { taskId: "1" }, { success: false }).kind,
+      "unusable result still fails",
+    ).toBe("failed");
+
     expect(
       taskList(list, [
         { id: "1", subject: "first", status: "completed" },
         { id: "2", subject: "second", status: "pending" },
         { id: "3", subject: "new", status: "pending" },
       ]),
+      "TaskList establishes list",
     ).toMatchObject({
       kind: "changed",
       steps: [step("first", "completed"), step("second"), step("new")],
     });
-    expect(taskUpdate(list, { taskId: "2", status: "in_progress" })).toMatchObject({
+    expect(
+      taskUpdate(list, { taskId: "2", status: "in_progress" }),
+      "TaskUpdate works after TaskList",
+    ).toMatchObject({
       kind: "changed",
       steps: [step("first", "completed"), step("second", "in_progress"), step("new")],
     });
-  });
 
-  it("publishes nothing for a TaskUpdate before the list is known", () => {
-    const list = buildTodoList(true);
-
-    expect(taskUpdate(list, { taskId: "1", status: "completed" }).kind).toBe("unchanged");
-  });
-
-  it("learns the list from TodoWrite as well", () => {
-    const list = buildTodoList(true);
-
-    expect(todoWrite(list, [todo("a")])).toMatchObject({ kind: "changed", steps: [step("a")] });
-  });
-
-  it("still fails a call whose result is unusable", () => {
-    const list = buildTodoList(true);
-
-    expect(taskUpdate(list, { taskId: "1" }, { success: false }).kind).toBe("failed");
-  });
-});
-
-describe("TaskList", () => {
-  it("replaces the list in the order given", () => {
-    const list = buildTodoList(false);
-    taskCreate(list, "1", "old");
-
+    const fromTodoWrite = buildTodoList(true);
     expect(
-      taskList(list, [
-        { id: "b", subject: "second id first", status: "in_progress" },
-        { id: "a", subject: "first id second", status: "pending" },
-      ]),
+      todoWrite(fromTodoWrite, [todo("a")]),
+      "TodoWrite establishes list on resumed session",
     ).toMatchObject({
       kind: "changed",
-      steps: [step("second id first", "in_progress"), step("first id second")],
+      steps: [step("a")],
     });
-  });
-
-  it("fails when the tasks cannot be read", () => {
-    const list = buildTodoList(false);
-
-    expect(run(list, "TaskList", {}, { tasks: [{ id: "1" }] }).kind).toBe("failed");
   });
 });
 
 describe("pending calls", () => {
-  it("returns not_todo for an id that was never recorded", () => {
-    expect(applyTodoResult(buildTodoList(false), "unknown", ok, {})).toEqual({
+  it("tracks turn ids, reports pending state, and settles each id at most once (including failures)", () => {
+    const list = buildTodoList(false);
+
+    expect(applyTodoResult(list, "unknown", ok, {}), "unrecorded id").toEqual({
       kind: "not_todo",
     });
-  });
 
-  it("returns the turn of the call on its outcome", () => {
-    const list = buildTodoList(false);
     recordTodoCall(list, "a", "TodoWrite", { todos: [todo("a")] }, "turn-a");
-    recordTodoCall(list, "b", "TodoWrite", { todos: [todo("a")] }, "turn-b");
+    recordTodoCall(list, "b", "TodoWrite", { todos: [todo("b")] }, "turn-b");
+    expect(hasPendingTodoCall(list, "turn-a"), "pending before result").toBe(true);
+    expect(hasPendingTodoCall(list, "turn-c"), "unrecorded turn").toBe(false);
 
-    expect(applyTodoResult(list, "b", ok, null)).toMatchObject({
+    expect(applyTodoResult(list, "b", ok, null), "out-of-order b").toMatchObject({
       kind: "changed",
       turnId: "turn-b",
     });
-    expect(applyTodoResult(list, "a", ok, null)).toMatchObject({
+    expect(applyTodoResult(list, "a", ok, null), "out-of-order a").toMatchObject({
       kind: "changed",
       turnId: "turn-a",
     });
-  });
+    expect(hasPendingTodoCall(list, "turn-a"), "cleared after result").toBe(false);
+    expect(applyTodoResult(list, "a", ok, null), "second result for same id").toEqual({
+      kind: "not_todo",
+    });
 
-  it("tells whether a call from a turn is waiting for its result", () => {
-    const list = buildTodoList(false);
-    recordTodoCall(list, "a", "TodoWrite", { todos: [] }, "turn-a");
-
-    expect(hasPendingTodoCall(list, "turn-a")).toBe(true);
-    expect(hasPendingTodoCall(list, "turn-b")).toBe(false);
-    applyTodoResult(list, "a", ok, null);
-    expect(hasPendingTodoCall(list, "turn-a")).toBe(false);
-  });
-
-  it("answers a result once: a second result for the same id is not_todo", () => {
-    const list = buildTodoList(false);
-    recordTodoCall(list, "a", "TodoWrite", { todos: [] }, "turn-1");
-    applyTodoResult(list, "a", ok, null);
-
-    expect(applyTodoResult(list, "a", ok, null)).toEqual({ kind: "not_todo" });
-  });
-
-  it("removes a failed call too", () => {
-    const list = buildTodoList(false);
-    recordTodoCall(list, "a", "TodoWrite", { todos: [] }, "turn-1");
-
-    expect(applyTodoResult(list, "a", { isError: true, content: "" }, null).kind).toBe("failed");
-    expect(applyTodoResult(list, "a", ok, null)).toEqual({ kind: "not_todo" });
+    recordTodoCall(list, "failed-id", "TodoWrite", { todos: [] }, "turn-1");
+    expect(
+      applyTodoResult(list, "failed-id", { isError: true, content: "" }, null).kind,
+      "failed call settles",
+    ).toBe("failed");
+    expect(
+      applyTodoResult(list, "failed-id", ok, null),
+      "second result after failure is not_todo",
+    ).toEqual({
+      kind: "not_todo",
+    });
   });
 });

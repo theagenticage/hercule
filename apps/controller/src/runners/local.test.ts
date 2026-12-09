@@ -265,18 +265,14 @@ const FAST = {
   handshakeDeadline: Duration.seconds(30),
 };
 
-describe("the command the controller spawns", () => {
-  it("is this process's own binary, started as a local runner", () => {
-    // Spawn, never fork: `fork()` is broken in a Bun-compiled binary. A
-    // compiled Hercule spawns `process.execPath` to start another Hercule.
-    // Spec 15 section 11 owns the rule.
+describe("the command and default timings", () => {
+  it("spawns this binary as local runner with the default backoff, stop deadline, and crash-loop window", () => {
     expect(LOCAL_RUNNER_COMMAND).toEqual([process.execPath, "runner", "--local"]);
-  });
-
-  it("respawns after 1 second doubling to 30, and gives a stopping child 10 seconds", () => {
     expect(Duration.toMillis(LOCAL_RUNNER_BACKOFF.first)).toBe(1_000);
     expect(Duration.toMillis(LOCAL_RUNNER_BACKOFF.cap)).toBe(30_000);
     expect(Duration.toMillis(LOCAL_RUNNER_STOP_DEADLINE)).toBe(10_000);
+    expect(CRASH_LOOP_LIMIT).toBe(3);
+    expect(Duration.toMillis(CRASH_LOOP_WINDOW)).toBe(5 * 60 * 1000);
   });
 });
 
@@ -516,11 +512,6 @@ describe("the first boot of an empty home", () => {
 });
 
 describe("supervising the child", () => {
-  it("uses the default crash-loop window and count", () => {
-    expect(CRASH_LOOP_LIMIT).toBe(3);
-    expect(Duration.toMillis(CRASH_LOOP_WINDOW)).toBe(5 * 60 * 1000);
-  });
-
   it("restarts a child that exits, waiting longer each time up to the cap", async () => {
     const home = createTemporaryHome();
     const port = await findFreePort();
@@ -895,97 +886,37 @@ describe("reading the child's stdout", () => {
   const KNOWN = `{"runnerId":"${RUNNER_ID}"}`;
   const JOIN = `{"join":true}`;
 
-  it("reads a runner id on the first line, and forwards every later line", async () => {
-    expect(await readChunks([`${KNOWN}\nlog one\n`, "log two\n"])).toEqual({
+  it("parses runnerId and join announcements across chunks, forwards subsequent and unterminated lines, and flushes lines over 4 KB", async () => {
+    expect(await readChunks([`${KNOWN}\nlog one\n`, "log two\n"]), "known id").toEqual({
       first: KNOWN,
       joinedRunnerId: undefined,
       failure: undefined,
       forwarded: "log one\nlog two\n",
     });
-  });
 
-  it("reads the runner id the child writes after a join", async () => {
-    expect(await readChunks([`${JOIN}\n`, `${KNOWN}\n`, "log\n"])).toEqual({
+    expect(await readChunks([`${JOIN}\n`, `${KNOWN}\n`, "log\n"]), "join then id").toEqual({
       first: JOIN,
       joinedRunnerId: RUNNER_ID,
       failure: undefined,
       forwarded: "log\n",
     });
-  });
 
-  it("reads lines split across chunks, and several lines in one chunk", async () => {
     const whole = `${JOIN}\n${KNOWN}\nlog\n`;
-    expect(await readChunks([whole.slice(0, 5), whole.slice(5, 20), whole.slice(20)])).toEqual({
+    expect(
+      await readChunks([whole.slice(0, 5), whole.slice(5, 20), whole.slice(20)]),
+      "split across chunks",
+    ).toEqual({
       first: JOIN,
       joinedRunnerId: RUNNER_ID,
       failure: undefined,
       forwarded: "log\n",
     });
-  });
 
-  it("completes both announcements empty when the output ends before a whole line", async () => {
-    expect(await readChunks(["no newline"])).toEqual({
-      first: undefined,
-      joinedRunnerId: undefined,
-      failure: undefined,
-      forwarded: "",
-    });
-  });
-
-  it("knows no runner id when the output ends after a join, as it does when the join fails", async () => {
-    expect(await readChunks([`${JOIN}\n`])).toEqual({
-      first: JOIN,
-      joinedRunnerId: undefined,
-      failure: undefined,
-      forwarded: "",
-    });
-  });
-
-  it("knows no runner id when the line after a join is not an announcement", async () => {
-    expect(await readChunks([`${JOIN}\nnot json\n`])).toEqual({
-      first: JOIN,
-      joinedRunnerId: undefined,
-      failure: undefined,
-      forwarded: "",
-    });
-  });
-
-  it("keeps the child's last failed line, and does not forward it", async () => {
-    const failed = `{"failed":"the runner was retired"}`;
     expect(
-      await readChunks([`${KNOWN}\nlog one\n`, failed.slice(0, 9), `${failed.slice(9)}\n`]),
-    ).toEqual({
-      first: KNOWN,
-      joinedRunnerId: undefined,
-      failure: "the runner was retired",
-      forwarded: "log one\n",
-    });
-  });
+      (await readChunks([`${KNOWN}\nlog one\nlast words`])).forwarded,
+      "unterminated tail",
+    ).toBe("log one\nlast words");
 
-  it("keeps a failed line that is the first line, before any runner id", async () => {
-    expect(await readChunks([`{"failed":"no runner.json"}\n`])).toEqual({
-      first: `{"failed":"no runner.json"}`,
-      joinedRunnerId: undefined,
-      failure: "no runner.json",
-      forwarded: "",
-    });
-  });
-
-  it("keeps a failed line that follows a failed join", async () => {
-    expect(await readChunks([`${JOIN}\n{"failed":"the token was refused"}\n`])).toEqual({
-      first: JOIN,
-      joinedRunnerId: undefined,
-      failure: "the token was refused",
-      forwarded: "",
-    });
-  });
-
-  it("forwards a final line that has no line break", async () => {
-    const result = await readChunks([`${KNOWN}\nlog one\nlast words`]);
-    expect(result.forwarded).toBe("log one\nlast words");
-  });
-
-  it("passes on a line that has not ended after 4 KB, so a child that never ends a line costs no memory", async () => {
     const stdout = new ReadableStream<Uint8Array>({
       start: (controller) => {
         const encoder = new TextEncoder();
@@ -996,7 +927,6 @@ describe("reading the child's stdout", () => {
       },
     });
     const pieces: Array<number> = [];
-
     await Effect.runPromise(
       Effect.flatMap(makeChildAnnouncements, (announcements) =>
         readChildOutput(stdout, announcements, (text) => {
@@ -1004,16 +934,61 @@ describe("reading the child's stdout", () => {
         }),
       ),
     );
-
-    // Each 5,000 characters went on as they came, rather than as one piece at the end.
-    expect(pieces).toEqual([5000, 5000, 5000]);
+    expect(pieces, "long line flushed incrementally").toEqual([5000, 5000, 5000]);
   });
 
-  it("returns the first line even when it is not an announcement", async () => {
-    expect(await readChunks(["not json\n"])).toEqual({
+  it("handles truncated output, non-announcement lines, and failed lines at any position without forwarding them", async () => {
+    expect(await readChunks(["no newline"]), "eof before newline").toEqual({
+      first: undefined,
+      joinedRunnerId: undefined,
+      failure: undefined,
+      forwarded: "",
+    });
+    expect(await readChunks([`${JOIN}\n`]), "eof after join").toEqual({
+      first: JOIN,
+      joinedRunnerId: undefined,
+      failure: undefined,
+      forwarded: "",
+    });
+    expect(await readChunks([`${JOIN}\nnot json\n`]), "non-json after join").toEqual({
+      first: JOIN,
+      joinedRunnerId: undefined,
+      failure: undefined,
+      forwarded: "",
+    });
+    expect(await readChunks(["not json\n"]), "non-json first line").toEqual({
       first: "not json",
       joinedRunnerId: undefined,
       failure: undefined,
+      forwarded: "",
+    });
+
+    const failed = `{"failed":"the runner was retired"}`;
+    expect(
+      await readChunks([`${KNOWN}\nlog one\n`, failed.slice(0, 9), `${failed.slice(9)}\n`]),
+      "failed line after logs",
+    ).toEqual({
+      first: KNOWN,
+      joinedRunnerId: undefined,
+      failure: "the runner was retired",
+      forwarded: "log one\n",
+    });
+    expect(
+      await readChunks([`{"failed":"no runner.json"}\n`]),
+      "failed line as first line",
+    ).toEqual({
+      first: `{"failed":"no runner.json"}`,
+      joinedRunnerId: undefined,
+      failure: "no runner.json",
+      forwarded: "",
+    });
+    expect(
+      await readChunks([`${JOIN}\n{"failed":"the token was refused"}\n`]),
+      "failed line after join",
+    ).toEqual({
+      first: JOIN,
+      joinedRunnerId: undefined,
+      failure: "the token was refused",
       forwarded: "",
     });
   });
@@ -1022,27 +997,22 @@ describe("reading the child's stdout", () => {
 describe("counting exits within a window", () => {
   const minute = 60_000;
 
-  it("returns nothing until enough exits fall within the window", () => {
-    const loop = createCrashCounter(3, 5 * minute);
-    expect(loop.record(0)).toBeUndefined();
-    expect(loop.record(1_000)).toBeUndefined();
-    expect(loop.record(2_000)).toBe(3);
-  });
+  it("reports only when enough exits fall within the window, expires old exits, and cools down for one window", () => {
+    const basic = createCrashCounter(3, 5 * minute);
+    expect(basic.record(0)).toBeUndefined();
+    expect(basic.record(1_000)).toBeUndefined();
+    expect(basic.record(2_000)).toBe(3);
 
-  it("does not count exits that are older than the window", () => {
-    const loop = createCrashCounter(3, 5 * minute);
-    // One exit an hour, forever: an unhealthy runner, but not a crash loop.
-    for (let hour = 0; hour < 10; hour++) expect(loop.record(hour * 60 * minute)).toBeUndefined();
-  });
+    const sparse = createCrashCounter(3, 5 * minute);
+    for (let hour = 0; hour < 10; hour++) {
+      expect(sparse.record(hour * 60 * minute)).toBeUndefined();
+    }
 
-  it("reports once, and again only after the window has passed", () => {
-    const loop = createCrashCounter(3, 5 * minute);
-    loop.record(0);
-    loop.record(1);
-    expect(loop.record(2)).toBe(3);
-    // It keeps exiting, which is the same crash loop, not a new one.
-    for (let at = 3; at < 5 * minute; at += 30_000) expect(loop.record(at)).toBeUndefined();
-    // A window has passed since the last report, so this is a new report.
-    expect(loop.record(6 * minute)).toBeGreaterThanOrEqual(3);
+    const cooldown = createCrashCounter(3, 5 * minute);
+    cooldown.record(0);
+    cooldown.record(1);
+    expect(cooldown.record(2)).toBe(3);
+    for (let at = 3; at < 5 * minute; at += 30_000) expect(cooldown.record(at)).toBeUndefined();
+    expect(cooldown.record(6 * minute)).toBeGreaterThanOrEqual(3);
   });
 });

@@ -12,7 +12,7 @@
  * address.
  */
 import { describe, expect, it, vi } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
@@ -115,7 +115,11 @@ const openLoginPanel = async (handlers: Readonly<Record<string, Handler>>) => {
       </ShellStandIn>
     </QueryClientProvider>,
   );
-  await user.click(screen.getByRole("button", { name: "Sign in" }));
+  if (vi.isFakeTimers()) {
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+  } else {
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+  }
   return { api, user, onSignedIn, announce };
 };
 
@@ -200,23 +204,22 @@ describe("a login with a one-time code from the vendor", () => {
   });
 
   it("counts the minutes the code has left down", async () => {
-    // Only the timers and the clock are faked, and they also move with real
-    // time, so the stubbed API and the clicks run as usual.
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], shouldAdvanceTime: true });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     try {
       await openLoginPanel({
         [LOGIN]: { body: { url: DEVICE_URL, userCode: USER_CODE, expiresAt: buildExpiresAt(2) } },
         [ACCOUNTS]: stubProviderAccounts().handler,
       });
-      await waitFor(() => {
-        expect(screen.getByRole("status").textContent).toContain("The code expires in 2 minutes.");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
       });
-      act(() => {
-        vi.advanceTimersByTime(60_000);
+      expect(screen.getByRole("status").textContent).toContain("The code expires in 2 minutes.");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
       });
       expect(screen.getByRole("status").textContent).toContain("The code expires in 1 minute.");
-      act(() => {
-        vi.advanceTimersByTime(60_000);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
       });
       expect(screen.getByRole("alert").textContent).toBe(
         "The code expired before the sign-in finished.",

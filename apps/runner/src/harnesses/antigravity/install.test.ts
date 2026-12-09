@@ -197,37 +197,30 @@ describe("installing Antigravity", () => {
         setLibc(group.libc);
       });
 
-      it.each(group.rows)(
-        "downloads the right release asset on %s %s",
-        async (kernel, machine, asset) => {
+      it("downloads the right release asset and pins a checksum for every architecture", async () => {
+        for (const [kernel, machine, asset] of group.rows) {
           setSystem(kernel, machine);
+          rmSync(join(stubs, "urls"), { force: true });
 
           const outcome = await install();
+          expect(outcome, `${kernel} ${machine}`).toEqual({ ok: true });
+          expect(readLines("urls"), `${kernel} ${machine}`).toEqual([assetUrl(asset)]);
 
-          expect(outcome).toEqual({ ok: true });
-          expect(readLines("urls")).toEqual([assetUrl(asset)]);
-        },
-      );
-
-      // The pinned table has no digest for an archive made by a test, so a
-      // pinned asset fails with the mismatch and an asset missing from the
-      // table fails with a different message.
-      it.each(group.rows)("pins a checksum for the asset on %s %s", async (kernel, machine) => {
-        setSystem(kernel, machine);
-
-        const outcome = await Effect.runPromise(makeAntigravityInstall(runProcess)(environment()));
-
-        expect(outcome.ok).toBe(false);
-        expect(outcome.message).toContain("is not the one this Hercule build was made for");
+          const pinned = await Effect.runPromise(makeAntigravityInstall(runProcess)(environment()));
+          expect(pinned.ok, `${kernel} ${machine} pinned`).toBe(false);
+          expect(pinned.message, `${kernel} ${machine} pinned`).toContain(
+            "is not the one this Hercule build was made for",
+          );
+        }
       });
     });
   }
 
-  it("downloads over https only, and gives up on a stalled connection", async () => {
-    await install();
-
-    const argumentsOfCurl = readLines("curl-arguments");
-    expect(argumentsOfCurl).toEqual(
+  it("downloads over https with timeouts, creates ~/.local/bin, and replaces an existing executable agy cleanly", async () => {
+    const fresh = await install();
+    expect(fresh).toEqual({ ok: true });
+    expect(readFileSync(join(bin(), "agy"), "utf8")).toBe(NEW_AGY);
+    expect(readLines("curl-arguments")).toEqual(
       expect.arrayContaining([
         "--proto",
         "--proto-redir",
@@ -238,24 +231,13 @@ describe("installing Antigravity", () => {
         "240",
       ]),
     );
-  });
 
-  it("installs an executable agy and leaves nothing else in the folder", async () => {
     installOldAgy();
-
-    const outcome = await install();
-
-    expect(outcome).toEqual({ ok: true });
+    const upgraded = await install();
+    expect(upgraded).toEqual({ ok: true });
     expect(readdirSync(bin())).toEqual(["agy"]);
     expect(readFileSync(join(bin(), "agy"), "utf8")).toBe(NEW_AGY);
     expect(statSync(join(bin(), "agy")).mode & 0o777).toBe(0o755);
-  });
-
-  it("creates ~/.local/bin when it does not exist", async () => {
-    const outcome = await install();
-
-    expect(outcome).toEqual({ ok: true });
-    expect(readFileSync(join(bin(), "agy"), "utf8")).toBe(NEW_AGY);
   });
 
   describe("when it fails", () => {
@@ -268,78 +250,61 @@ describe("installing Antigravity", () => {
       installOldAgy();
     });
 
-    it("keeps the existing agy and leaves no staging folder when the download fails", async () => {
+    it("keeps existing agy on download failure, checksum mismatch, missing binary, or symlink entry", async () => {
       writeFileSync(join(stubs, "curl-fails"), "");
-
-      const outcome = await install();
-
-      expect(outcome.ok).toBe(false);
+      expect((await install()).ok).toBe(false);
       expectOldAgyKept();
-    });
+      rmSync(join(stubs, "curl-fails"));
 
-    it("keeps the existing agy when the download is not the one this build was made for", async () => {
-      const outcome = await install({ agy_cli_mac_arm64: "0".repeat(64) });
-
-      expect(outcome.ok).toBe(false);
-      expect(outcome.message).toContain("is not the one this Hercule build was made for");
+      const badHash = await install({ agy_cli_mac_arm64: "0".repeat(64) });
+      expect(badHash.ok).toBe(false);
+      expect(badHash.message).toContain("is not the one this Hercule build was made for");
       expectOldAgyKept();
-    });
 
-    it("keeps the existing agy when the archive lacks antigravity", async () => {
       makeArchive("something-else");
-
-      const outcome = await install();
-
-      expect(outcome.ok).toBe(false);
+      expect((await install()).ok).toBe(false);
       expectOldAgyKept();
-    });
 
-    it("keeps the existing agy when antigravity in the archive is a link", async () => {
       packArchive("antigravity", (path) => symlinkSync("/nonexistent-target", path));
-
-      const outcome = await install();
-
-      expect(outcome.ok).toBe(false);
-      expect(outcome.message).toContain("not a regular file");
+      const symlinkEntry = await install();
+      expect(symlinkEntry.ok).toBe(false);
+      expect(symlinkEntry.message).toContain("not a regular file");
       expectOldAgyKept();
     });
   });
 
-  describe("when ~/.local/bin/agy is a folder", () => {
-    it.each(["a folder", "a link to a folder"])(
-      "refuses and moves nothing into it when it is %s",
-      async (kind) => {
-        const target = join(root, "target-folder");
-        mkdirSync(target);
-        mkdirSync(bin(), { recursive: true });
-        if (kind === "a folder") {
-          rmSync(target, { recursive: true });
-          mkdirSync(join(bin(), "agy"));
-        } else {
-          symlinkSync(target, join(bin(), "agy"));
-        }
+  it("refuses when ~/.local/bin/agy is a folder or folder symlink, and refuses unsupported systems", async () => {
+    for (const kind of ["a folder", "a link to a folder"] as const) {
+      rmSync(bin(), { recursive: true, force: true });
+      const target = join(root, `target-${kind === "a folder" ? "dir" : "link"}`);
+      mkdirSync(target, { recursive: true });
+      mkdirSync(bin(), { recursive: true });
+      if (kind === "a folder") {
+        rmSync(target, { recursive: true });
+        mkdirSync(join(bin(), "agy"));
+      } else {
+        symlinkSync(target, join(bin(), "agy"));
+      }
 
-        const outcome = await install();
+      const outcome = await install();
+      expect(outcome.ok, kind).toBe(false);
+      expect(outcome.message, kind).toContain("folder");
+      expect(readdirSync(bin()), kind).toEqual(["agy"]);
+      expect(readdirSync(kind === "a folder" ? join(bin(), "agy") : target), kind).toEqual([]);
+    }
 
-        expect(outcome.ok).toBe(false);
-        expect(outcome.message).toContain("folder");
-        expect(readdirSync(bin())).toEqual(["agy"]);
-        expect(readdirSync(kind === "a folder" ? join(bin(), "agy") : target)).toEqual([]);
-      },
-    );
-  });
-
-  it.each([
-    ["FreeBSD", "x86_64"],
-    ["Linux", "i686"],
-  ])("refuses %s %s and names the system", async (kernel, machine) => {
-    setSystem(kernel, machine);
-
-    const outcome = await install();
-
-    expect(outcome.ok).toBe(false);
-    expect(outcome.message).toContain(`${kernel} ${machine}`);
-    expect(readLines("urls")).toEqual([]);
-    expect(existsSync(join(bin(), "agy"))).toBe(false);
+    rmSync(bin(), { recursive: true, force: true });
+    for (const [kernel, machine] of [
+      ["FreeBSD", "x86_64"],
+      ["Linux", "i686"],
+    ] as const) {
+      rmSync(join(stubs, "urls"), { force: true });
+      setSystem(kernel, machine);
+      const outcome = await install();
+      expect(outcome.ok, `${kernel} ${machine}`).toBe(false);
+      expect(outcome.message, `${kernel} ${machine}`).toContain(`${kernel} ${machine}`);
+      expect(readLines("urls"), `${kernel} ${machine}`).toEqual([]);
+      expect(existsSync(join(bin(), "agy")), `${kernel} ${machine}`).toBe(false);
+    }
   });
 });

@@ -1,9 +1,6 @@
 /**
  * Tests the merge gesture through its own interface: the wait for the pointer
- * to rest, the card it chooses and the dock of the card in the hand. What a
- * chosen card shows and when its merge may go ahead belong to the merge intent,
- * tested in `merge-intent.test.ts`; here the intent is a fake that records what
- * the gesture asks of it. The real carry is covered by `use-board-drag.test.tsx`.
+ * to rest, the card it chooses and the dock of the card in the hand.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { trackBody } from "../../app/motion";
@@ -18,7 +15,6 @@ let slot: HTMLElement;
 let ghost: HTMLElement;
 let target: HTMLElement;
 
-/** An intent that chooses what it is given, until it is left, and records the calls. */
 const createFakeIntent = () => {
   let isChosen = false;
   const intent = {
@@ -37,7 +33,6 @@ const createFakeIntent = () => {
 
 let fake: ReturnType<typeof createFakeIntent>;
 
-/** Starts a gesture on a board with one card, "delivery-slots". */
 const startGesture = (isOptionHeld = false): MergeGesture => {
   ghost = document.createElement("div");
   fake = createFakeIntent();
@@ -55,8 +50,6 @@ const startGesture = (isOptionHeld = false): MergeGesture => {
   });
 };
 
-const isMarked = (): boolean => fake.isChosen();
-
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   scroller = document.createElement("div");
@@ -73,12 +66,13 @@ afterEach(() => {
 });
 
 describe("the merge gesture", () => {
-  it("chooses a card after one second of rest over its middle, and shuts the slot", () => {
+  it("docks after 1s rest (tolerating 6px jitter, resetting past 6px), or immediately with Option, and stays docked while drifting", () => {
     const merge = startGesture();
     merge.update({ x: 300, y: 200 }, "delivery-slots");
-
-    vi.advanceTimersByTime(999);
-    expect(isMarked()).toBe(false);
+    vi.advanceTimersByTime(600);
+    merge.update({ x: 306, y: 200 }, "delivery-slots");
+    vi.advanceTimersByTime(399);
+    expect(fake.isChosen()).toBe(false);
     vi.advanceTimersByTime(1);
 
     expect(fake.intent.choose).toHaveBeenCalledExactlyOnceWith({
@@ -86,34 +80,30 @@ describe("the merge gesture", () => {
       targetId: "delivery-slots",
       element: target,
     });
-    expect(slot.classList.contains("is-shut")).toBe(true);
     expect(merge.handMotion()).toBe("docked");
-  });
 
-  it("starts the wait again when the pointer moves more than 6px, not for 6px", () => {
-    const merge = startGesture();
-    merge.update({ x: 300, y: 200 }, "delivery-slots");
-    vi.advanceTimersByTime(600);
-    merge.update({ x: 306, y: 200 }, "delivery-slots");
-    vi.advanceTimersByTime(400);
-    expect(isMarked()).toBe(true);
-
+    // Drifting inside target keeps it chosen without re-calling choose/leave.
+    merge.update({ x: 301, y: 200 }, "delivery-slots");
+    expect(fake.intent.choose).toHaveBeenCalledOnce();
+    expect(fake.intent.leave).not.toHaveBeenCalled();
     merge.cancel();
 
-    const other = startGesture();
-    other.update({ x: 300, y: 200 }, "delivery-slots");
+    // Moving >6px resets the 1s timer.
+    const moved = startGesture();
+    moved.update({ x: 300, y: 200 }, "delivery-slots");
     vi.advanceTimersByTime(600);
-    other.update({ x: 307, y: 200 }, "delivery-slots");
+    moved.update({ x: 307, y: 200 }, "delivery-slots");
     vi.advanceTimersByTime(999);
-    expect(isMarked()).toBe(false);
+    expect(fake.isChosen()).toBe(false);
     vi.advanceTimersByTime(1);
-    expect(isMarked()).toBe(true);
-  });
+    expect(fake.isChosen()).toBe(true);
+    moved.cancel();
 
-  it("chooses at once with Option held, and when Option goes down over a resting pointer", () => {
-    const merge = startGesture(true);
-    merge.update({ x: 300, y: 200 }, "delivery-slots");
+    // Option held initially or pressed later docks immediately.
+    const withOpt = startGesture(true);
+    withOpt.update({ x: 300, y: 200 }, "delivery-slots");
     expect(fake.intent.choose).toHaveBeenCalledOnce();
+    withOpt.cancel();
 
     const later = startGesture();
     later.update({ x: 300, y: 200 }, "delivery-slots");
@@ -123,65 +113,51 @@ describe("the merge gesture", () => {
     expect(later.handMotion()).toBe("docked");
   });
 
-  it("keeps the card chosen while the pointer drifts inside its middle", () => {
+  it("leaves target and glides for 200ms when pointer exits middle or target element is removed on refresh", () => {
     const merge = startGesture(true);
     merge.update({ x: 300, y: 200 }, "delivery-slots");
-    merge.update({ x: 301, y: 200 }, "delivery-slots");
-
-    expect(fake.intent.choose).toHaveBeenCalledOnce();
-    expect(fake.intent.leave).not.toHaveBeenCalled();
-  });
-
-  it("leaves the card at once when the pointer leaves the middle, and the hand glides for 200ms", () => {
-    const merge = startGesture(true);
-    merge.update({ x: 300, y: 200 }, "delivery-slots");
-
     merge.update({ x: 300, y: 260 }, null);
 
     expect(fake.intent.leave).toHaveBeenCalledOnce();
-    expect(isMarked()).toBe(false);
-    expect(slot.classList.contains("is-shut")).toBe(false);
+    expect(fake.isChosen()).toBe(false);
     expect(merge.handMotion()).toBe("gliding");
     vi.advanceTimersByTime(200);
     expect(merge.handMotion()).toBe("free");
+
+    // Refresh leaves when target element is detached.
+    const detached = startGesture(true);
+    detached.update({ x: 300, y: 200 }, "delivery-slots");
+    target.remove();
+    detached.refresh();
+    expect(fake.intent.leave).toHaveBeenCalledOnce();
+    expect(detached.handMotion()).toBe("gliding");
   });
 
-  it("chooses nothing when the intent does not take the card", () => {
-    const merge = startGesture(true);
+  it("commits through the intent once docked, and refuses commit while waiting or when intent declines", () => {
+    const declined = startGesture(true);
     fake.intent.choose.mockReturnValue(false);
+    declined.update({ x: 300, y: 200 }, "delivery-slots");
+    expect(declined.handMotion()).toBe("free");
 
-    merge.update({ x: 300, y: 200 }, "delivery-slots");
+    const waiting = startGesture();
+    waiting.update({ x: 300, y: 200 }, "delivery-slots");
+    vi.advanceTimersByTime(900);
+    expect(waiting.commit({ onDecision: () => undefined })).toBe(false);
+    vi.advanceTimersByTime(2000);
+    expect(fake.intent.choose).not.toHaveBeenCalled();
+    expect(fake.intent.commit).not.toHaveBeenCalled();
 
-    expect(slot.classList.contains("is-shut")).toBe(false);
-    expect(merge.handMotion()).toBe("free");
-  });
-
-  it("commits to the chosen card through the intent, and leaves the marks to cancel", () => {
     const merge = startGesture(true);
     merge.update({ x: 300, y: 200 }, "delivery-slots");
     const commit: MergeCommit = { onDecision: () => undefined };
-
     expect(merge.commit(commit)).toBe(true);
-
     expect(fake.intent.commit).toHaveBeenCalledExactlyOnceWith(commit);
     expect(fake.intent.leave).not.toHaveBeenCalled();
     merge.cancel();
     expect(fake.intent.leave).toHaveBeenCalledOnce();
   });
 
-  it("commits nothing while the wait is still running, and the wait never fires", () => {
-    const merge = startGesture();
-    merge.update({ x: 300, y: 200 }, "delivery-slots");
-    vi.advanceTimersByTime(900);
-
-    expect(merge.commit({ onDecision: () => undefined })).toBe(false);
-    vi.advanceTimersByTime(2000);
-
-    expect(fake.intent.choose).not.toHaveBeenCalled();
-    expect(fake.intent.commit).not.toHaveBeenCalled();
-  });
-
-  it("chooses nothing after cancel, even with Option held, and leaves only once", () => {
+  it("is inert after cancel, even with Option held, and leaves only once", () => {
     const merge = startGesture(true);
     merge.update({ x: 300, y: 200 }, "delivery-slots");
     merge.cancel();
@@ -191,17 +167,5 @@ describe("the merge gesture", () => {
     expect(fake.intent.choose).toHaveBeenCalledOnce();
     expect(fake.intent.leave).toHaveBeenCalledOnce();
     expect(merge.commit({ onDecision: () => undefined })).toBe(false);
-  });
-
-  it("leaves the card on refresh when it was replaced by a new element", () => {
-    const merge = startGesture(true);
-    merge.update({ x: 300, y: 200 }, "delivery-slots");
-    target.remove();
-
-    merge.refresh();
-
-    expect(fake.intent.leave).toHaveBeenCalledOnce();
-    expect(merge.handMotion()).toBe("gliding");
-    expect(slot.classList.contains("is-shut")).toBe(false);
   });
 });

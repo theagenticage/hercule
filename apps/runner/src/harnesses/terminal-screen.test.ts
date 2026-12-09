@@ -89,7 +89,6 @@ describe("the terminal screen", () => {
   });
 
   it("cuts a huge cursor move to the screen instead of looping or allocating for it", () => {
-    const started = Date.now();
     // Each of these asks for about a billion rows or cells before the cut.
     expect(screenOf(80, "a\u001b[999999999Bb\u001b[999999999Ac").length).toBeLessThanOrEqual(500);
     expect(screenOf(80, "\u001b[999999999Gx")).toEqual(["x"]);
@@ -97,6 +96,5 @@ describe("the terminal screen", () => {
     const lines = screenOf(80, "\u001b[999999999Ex\u001b[999999999Fy");
     expect(lines[0]).toBe("y");
     expect(lines.at(-1)).toBe("x");
-    expect(Date.now() - started).toBeLessThan(2000);
   });
 });

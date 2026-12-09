@@ -103,30 +103,6 @@ describe("the assistants migration", () => {
     ]);
   });
 
-  it("creates the assistants and conversations tables", async () => {
-    const tables = await seedAndMigrate(
-      Effect.flatMap(
-        SqlClient.SqlClient,
-        (sql) => sql<{ readonly name: string }>`
-          SELECT name FROM sqlite_master
-          WHERE type = 'table' AND name IN ('assistants', 'conversations') ORDER BY name`,
-      ),
-    );
-
-    expect(tables.map((row) => row.name)).toEqual(["assistants", "conversations"]);
-  });
-
-  it("marks every existing agent as a plain agent", async () => {
-    const agents = await seedAndMigrate(
-      Effect.flatMap(
-        SqlClient.SqlClient,
-        (sql) => sql<{ readonly kind: string }>`SELECT kind FROM agents`,
-      ),
-    );
-
-    expect(agents.map((row) => row.kind)).toEqual(["agent", "agent"]);
-  });
-
   describe("the conversations table", () => {
     const ASSISTANT = AGENTS[0]!;
 

@@ -92,28 +92,26 @@ describe("runProgram", () => {
   });
 });
 
-describe("readLastErrorLine", () => {
-  it.each([
-    ["hercule: first\nhercule: last\n\n", "hercule: last"],
-    ["  one line  ", "one line"],
-    ["", undefined],
-    ["\n \n", undefined],
-  ])("reads %j as %j", (stderr, line) => expect(readLastErrorLine(stderr)).toBe(line));
-});
+describe("error formatting and env helpers", () => {
+  it("extracts last non-blank error line, describes failed exits, and strips prefixed env vars", () => {
+    expect(readLastErrorLine("hercule: first\nhercule: last\n\n")).toBe("hercule: last");
+    expect(readLastErrorLine("  one line  ")).toBe("one line");
+    expect(readLastErrorLine("")).toBeUndefined();
+    expect(readLastErrorLine("\n \n")).toBeUndefined();
 
-describe("describeFailedExit", () => {
-  it.each([
-    [
-      { exitCode: 128, stdout: "", stderr: "fatal: not a git repository\n" },
-      "fatal: not a git repository",
-    ],
-    [{ exitCode: 2, stdout: "", stderr: "" }, "Git exited with code 2 and wrote no error."],
-    [{ exitCode: null, stdout: "", stderr: "" }, "Git was stopped by a signal before it finished."],
-  ])("describes %j as %j", (exit, line) => expect(describeFailedExit(exit, "Git")).toBe(line));
-});
+    expect(
+      describeFailedExit(
+        { exitCode: 128, stdout: "", stderr: "fatal: not a git repository\n" },
+        "Git",
+      ),
+    ).toBe("fatal: not a git repository");
+    expect(describeFailedExit({ exitCode: 2, stdout: "", stderr: "" }, "Git")).toBe(
+      "Git exited with code 2 and wrote no error.",
+    );
+    expect(describeFailedExit({ exitCode: null, stdout: "", stderr: "" }, "Git")).toBe(
+      "Git was stopped by a signal before it finished.",
+    );
 
-describe("removeVariablesWithPrefix", () => {
-  it("removes every variable whose name starts with the prefix, and keeps the rest", () => {
     expect(
       removeVariablesWithPrefix(
         { HERCULE_HOME: "/x", HERCULE_PORT: "1", HOME: "/Users/ada", PATH: "/bin" },

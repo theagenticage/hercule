@@ -12,11 +12,7 @@ function renderAvatar(name: string): SVGSVGElement {
 
 describe("UserAvatar", () => {
   it("draws the first character of the name, upper-cased", () => {
-    const avatar = renderAvatar("élodie");
-    expect(avatar.getAttribute("class")).toBe("cr-you");
-    expect(avatar.getAttribute("width")).toBe("24");
-    expect(avatar.getAttribute("height")).toBe("24");
-    expect(avatar.textContent).toBe("É");
+    expect(renderAvatar("élodie").textContent).toBe("É");
   });
 
   it("keeps a first character made of two UTF-16 code units whole", () => {

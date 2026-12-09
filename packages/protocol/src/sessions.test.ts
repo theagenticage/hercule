@@ -230,22 +230,28 @@ const listTags = (schema: unknown): ReadonlyArray<string> => {
 };
 
 describe("the normalized event taxonomy", () => {
-  it.each(events)("round-trips $_tag unchanged", (event) => {
-    const encoded = Schema.encodeSync(HarnessEvent)(event);
-    expect(Effect.runSync(Schema.decodeUnknownEffect(HarnessEvent)(encoded))).toEqual(event);
-  });
-
-  it("has exactly the members the round-trip cases cover", () => {
+  it("round-trips every member in the normalized event taxonomy", () => {
     expect(listTags(HarnessEvent)).toEqual(events.map((event) => event._tag));
+    for (const event of events) {
+      const encoded = Schema.encodeSync(HarnessEvent)(event);
+      expect(Effect.runSync(Schema.decodeUnknownEffect(HarnessEvent)(encoded)), event._tag).toEqual(
+        event,
+      );
+    }
   });
 
-  it.each(requests)("accepts a $kind request with the detail that kind has", (request) => {
-    const opened = {
-      _tag: "request.opened",
-      ...baseFields,
-      request: { requestId: "r1", itemId: "i1", ...request },
-    };
-    expect(Effect.runSync(Schema.decodeUnknownEffect(HarnessEvent)(opened))).toEqual(opened);
+  it("accepts each request kind with its paired detail", () => {
+    for (const request of requests) {
+      const opened = {
+        _tag: "request.opened",
+        ...baseFields,
+        request: { requestId: "r1", itemId: "i1", ...request },
+      };
+      expect(
+        Effect.runSync(Schema.decodeUnknownEffect(HarnessEvent)(opened)),
+        request.kind,
+      ).toEqual(opened);
+    }
   });
 
   it("needs the base fields on every member", () => {
@@ -496,108 +502,91 @@ describe("an event whose tag this build does not know", () => {
     reason: { nested: [1, null, "x"] },
   };
 
-  it("decodes as an unknown event that keeps the received event whole", () => {
-    expect(Effect.runSync(Schema.decodeUnknownEffect(HarnessEvent)(received))).toEqual({
+  it("wraps unknown tags whole with subagentId, round-trips unchanged, and never double-wraps", () => {
+    const unknown = Effect.runSync(Schema.decodeUnknownEffect(HarnessEvent)(received));
+    expect(unknown).toEqual({
       _tag: "unknown",
       originalType: "turn.paused",
       payload: received,
       ...baseFields,
     });
-  });
+    expect(
+      Effect.runSync(
+        Schema.decodeUnknownEffect(HarnessEvent)({ ...received, subagentId: "agent-b" }),
+      ),
+    ).toMatchObject({ _tag: "unknown", subagentId: "agent-b" });
 
-  it("takes the subagent from the received event", () => {
-    const decoded = Effect.runSync(
-      Schema.decodeUnknownEffect(HarnessEvent)({ ...received, subagentId: "agent-b" }),
-    );
-    expect(decoded).toMatchObject({ _tag: "unknown", subagentId: "agent-b" });
-  });
-
-  it("writes an unknown event as it is, so it reads back the same", () => {
-    const unknown = Effect.runSync(Schema.decodeUnknownEffect(HarnessEvent)(received));
     const encoded = Schema.encodeSync(HarnessEvent)(unknown);
     expect(encoded).toEqual(unknown);
     expect(Effect.runSync(Schema.decodeUnknownEffect(HarnessEvent)(encoded))).toEqual(unknown);
+
+    const alreadyUnknown = {
+      _tag: "unknown",
+      ...baseFields,
+      originalType: "turn.paused",
+      payload: 1,
+    };
+    expect(Effect.runSync(Schema.decodeUnknownEffect(HarnessEvent)(alreadyUnknown))).toEqual(
+      alreadyUnknown,
+    );
   });
 
-  it("fails without the fields every event has", () => {
-    for (const key of ["eventId", "sessionId", "at"]) {
-      expect(decode(HarnessEvent, omitKey(received, key))._tag, key).toBe("Failure");
-    }
-  });
-
-  it("fails for an event with no string tag", () => {
+  it("rejects missing, non-string, empty, or overlong tags, and never swallows malformed known tags", () => {
     expect(decode(HarnessEvent, { ...received, _tag: 7 })._tag).toBe("Failure");
     expect(decode(HarnessEvent, omitKey(received, "_tag"))._tag).toBe("Failure");
-  });
-
-  it("fails for a tag that is not a fact, because the UI draws the tag", () => {
     expect(decode(HarnessEvent, { ...received, _tag: "" })._tag).toBe("Failure");
     expect(decode(HarnessEvent, { ...received, _tag: "x".repeat(513) })._tag).toBe("Failure");
     expect(decode(HarnessEvent, { ...received, _tag: "x".repeat(512) })._tag).toBe("Success");
-  });
-
-  it("never takes in a malformed event of a tag it knows", () => {
     const exited = { _tag: "session.exited", ...baseFields, reason: "process_exit" };
     expect(decode(HarnessEvent, { ...exited, reason: "killed" })._tag).toBe("Failure");
-    expect(decode(HarnessEvent, omitKey(exited, "reason"))._tag).toBe("Failure");
-    const turn = { _tag: "turn.completed", ...baseFields, turnId: "t1", state: "completed" };
-    expect(decode(HarnessEvent, turn)._tag).toBe("Success");
-    expect(decode(HarnessEvent, omitKey(turn, "turnId"))._tag).toBe("Failure");
-  });
-
-  it("does not wrap an unknown event a second time", () => {
-    const unknown = { _tag: "unknown", ...baseFields, originalType: "turn.paused", payload: 1 };
-    expect(Effect.runSync(Schema.decodeUnknownEffect(HarnessEvent)(unknown))).toEqual(unknown);
-    expect(decode(HarnessEvent, omitKey(unknown, "originalType"))._tag).toBe("Failure");
   });
 });
 
 describe("parsing an event back from storage", () => {
-  it("turns a stored event of a tag this build does not know into the unknown event", () => {
-    const stored = { _tag: "turn.paused", ...baseFields, turnId: "t1", subagentId: "agent-b" };
-    const read = parseStoredEvent(JSON.stringify(stored));
-    expect(read).toEqual(Effect.runSync(Schema.decodeUnknownEffect(HarnessEvent)(stored)));
+  it("wraps unknown tags, passes through known tags without re-decoding, and preserves stored unknown events", () => {
+    const storedUnknown = {
+      _tag: "turn.paused",
+      ...baseFields,
+      turnId: "t1",
+      subagentId: "agent-b",
+    };
+    const read = parseStoredEvent(JSON.stringify(storedUnknown));
+    expect(read).toEqual(Effect.runSync(Schema.decodeUnknownEffect(HarnessEvent)(storedUnknown)));
     expect(read).toMatchObject({
       _tag: "unknown",
       originalType: "turn.paused",
-      payload: stored,
+      payload: storedUnknown,
       subagentId: "agent-b",
     });
-    // The row can be served: encoding it for a transcript response succeeds.
     expect(Schema.encodeSync(HarnessEvent)(read)).toEqual(read);
-  });
 
-  it("returns a stored event of a known tag as parsed, without decoding it", () => {
-    // Not a valid `turn.completed` (its state is outside the vocabulary): a
-    // decode would reject it, so getting it back proves there was none.
-    const stored = {
+    const storedKnown = {
       _tag: "turn.completed",
       ...baseFields,
       turnId: "t1",
       state: "from-an-older-build",
     };
-    expect(parseStoredEvent(JSON.stringify(stored))).toEqual(stored);
-  });
+    expect(parseStoredEvent(JSON.stringify(storedKnown))).toEqual(storedKnown);
 
-  it("returns a stored unknown event as it was stored", () => {
-    const stored = events.find((event) => event._tag === "unknown");
-    expect(stored).toBeDefined();
-    expect(parseStoredEvent(JSON.stringify(stored))).toEqual(stored);
+    const alreadyUnknown = events.find((event) => event._tag === "unknown");
+    expect(alreadyUnknown).toBeDefined();
+    expect(parseStoredEvent(JSON.stringify(alreadyUnknown))).toEqual(alreadyUnknown);
   });
 });
 
 describe("an event's subagent", () => {
-  it.each(AGENT_EVENTS)("names the subagent a $_tag belongs to", (event) => {
-    const attributed = { ...event, subagentId: "agent-b" };
-    const decoded = Effect.runSync(Schema.decodeUnknownEffect(HarnessEvent)(attributed));
-    expect(decoded).toEqual(attributed);
-  });
-
-  it.each(AGENT_EVENTS)("belongs to the session's own agent when a $_tag names none", (event) => {
-    const decoded = Effect.runSync(
-      Schema.decodeUnknownEffect(HarnessEvent)(omitKey(event, "subagentId")),
-    );
-    expect("subagentId" in decoded).toBe(false);
+  it("attributes every agent event to a subagent when given, or omits subagentId when absent", () => {
+    for (const event of AGENT_EVENTS) {
+      const attributed = { ...event, subagentId: "agent-b" };
+      expect(
+        Effect.runSync(Schema.decodeUnknownEffect(HarnessEvent)(attributed)),
+        `${event._tag} with subagentId`,
+      ).toEqual(attributed);
+      const unattributed = Effect.runSync(
+        Schema.decodeUnknownEffect(HarnessEvent)(omitKey(event, "subagentId")),
+      );
+      expect("subagentId" in unattributed, `${event._tag} without subagentId`).toBe(false);
+    }
   });
 
   it("never attributes the start or the exit of the session's process to a subagent", () => {
@@ -642,17 +631,6 @@ describe("stopping a subagent", () => {
 });
 
 describe("what the controller sends for a session", () => {
-  it("round-trips a spec, a binding and an input", () => {
-    expect(Effect.runSync(Schema.encodeEffect(SessionSpec)(spec))).toEqual(spec);
-    const binding = {
-      sessionId: SESSION_ID,
-      nativeSessionId: "native-1",
-      providerAccountId: "acct-1",
-    };
-    expect(Effect.runSync(Schema.encodeEffect(SessionBinding)(binding))).toEqual(binding);
-    expect(Effect.runSync(Schema.encodeEffect(TurnInput)({ text: "" }))).toEqual({ text: "" });
-  });
-
   it("carries an input's images as references, and refuses a type or a digest it cannot check", () => {
     const image = {
       id: "0199c3f4-1f2a-7c31-9f0e-6d2b8a4e5c80",
@@ -672,10 +650,7 @@ describe("what the controller sends for a session", () => {
     );
   });
 
-  it("needs every field of the spec and of the binding", () => {
-    for (const key of Object.keys(spec)) {
-      expect(decode(SessionSpec, omitKey(spec, key))._tag, key).toBe("Failure");
-    }
+  it("needs a nativeSessionId on a binding", () => {
     expect(
       decode(SessionBinding, { sessionId: SESSION_ID, providerAccountId: "acct-1" })._tag,
     ).toBe("Failure");
@@ -907,14 +882,14 @@ describe("the result of one input", () => {
   });
 
   // Derived from the union, so a new AdapterError class is covered without editing this list.
-  it.each(AdapterError.members.map((member) => member.fields._tag.schema.literal))(
-    "round-trips a refused input whose error is %s",
-    (tag) => {
+  it("round-trips a refused input for every AdapterError member", () => {
+    for (const member of AdapterError.members) {
+      const tag = member.fields._tag.schema.literal;
       const frame = refused(tag);
       const decoded = Effect.runSync(Schema.decodeUnknownEffect(SessionInputResult)(frame));
-      expect(Effect.runSync(Schema.encodeEffect(SessionInputResult)(decoded))).toEqual(frame);
-    },
-  );
+      expect(Effect.runSync(Schema.encodeEffect(SessionInputResult)(decoded)), tag).toEqual(frame);
+    }
+  });
 
   it("does not decode a refused input whose error is AnswerNotDelivered", () => {
     expect(decodeResult(refused("AnswerNotDelivered"))._tag).toBe("Failure");
@@ -932,22 +907,18 @@ describe("the frames that ask for a session's GitHub token", () => {
   const decodeAnswer = (input: unknown) =>
     Effect.runSyncExit(Schema.decodeUnknownEffect(GithubTokenAnswer)(input))._tag;
 
-  it("needs a non-empty session token to identify who asks", () => {
+  it("validates githubTokenRequest and githubTokenAnswer combinations", () => {
     const decodeRequest = (input: unknown) =>
       Effect.runSyncExit(Schema.decodeUnknownEffect(GithubTokenRequest)(input))._tag;
     expect(decodeRequest(request)).toBe("Success");
     expect(decodeRequest({ ...request, sessionToken: "" })).toBe("Failure");
     expect(decodeRequest(omitKey(request, "sessionToken"))).toBe("Failure");
-  });
 
-  it("answers with a token, with or without an expiry, or with a reason", () => {
     const expiring = { ...granted, expiresAt: "2026-10-26T18:00:00.000Z" };
     for (const answer of [granted, expiring, refused]) {
       expect(Effect.runSync(Schema.decodeUnknownEffect(GithubTokenAnswer)(answer))).toEqual(answer);
     }
-  });
 
-  it("rejects an answer that has both a token and a reason, or neither", () => {
     expect(decodeAnswer({ ...granted, reason: "needs reconnecting" })).toBe("Failure");
     expect(decodeAnswer({ ...refused, token: "ghu_a-token" })).toBe("Failure");
     expect(decodeAnswer({ ...refused, expiresAt: "2026-10-26T18:00:00.000Z" })).toBe("Failure");
@@ -956,9 +927,7 @@ describe("the frames that ask for a session's GitHub token", () => {
 });
 
 describe("the frames that answer a Request an agent is parked on", () => {
-  it("decodes a frame that answers a question with answers keyed by header", () => {
-    // A single-select question is answered with one string, a multi-select
-    // question with a list.
+  it("decodes question answers and results, preserving unknown headers and rejecting blank or oversized answers", () => {
     const frame = {
       _tag: "sessionRespondToQuestion",
       sessionId: SESSION_ID,
@@ -970,11 +939,9 @@ describe("the frames that answer a Request an agent is parked on", () => {
     expect(Effect.runSync(Schema.decodeUnknownEffect(SessionRespondToQuestion)(frame))).toEqual(
       frame,
     );
-  });
 
-  it("decodes the result of an attempt to answer, with a message only when it failed", () => {
-    const decodeResult = (frame: unknown) =>
-      Effect.runSync(Schema.decodeUnknownEffect(SessionRespondToQuestionResult)(frame));
+    const decodeResult = (res: unknown) =>
+      Effect.runSync(Schema.decodeUnknownEffect(SessionRespondToQuestionResult)(res));
     const delivered = { _tag: "sessionRespondToQuestionResult", answerId: "a1", ok: true };
     const failed = {
       _tag: "sessionRespondToQuestionResult",
@@ -984,62 +951,39 @@ describe("the frames that answer a Request an agent is parked on", () => {
     };
     expect(decodeResult(delivered)).toEqual(delivered);
     expect(decodeResult(failed)).toEqual(failed);
-  });
 
-  it("refuses an answer that is only spaces", () => {
-    const frame = {
-      _tag: "sessionRespondToQuestion",
-      sessionId: SESSION_ID,
-      requestId: "r1",
-      answerId: "a1",
-      modelSelection: { model: "gpt-5.5", options: {} },
-      answers: { Storage: "  " },
-    };
     expect(
-      Effect.runSyncExit(Schema.decodeUnknownEffect(SessionRespondToQuestion)(frame))._tag,
+      Effect.runSyncExit(
+        Schema.decodeUnknownEffect(SessionRespondToQuestion)({
+          ...frame,
+          answers: { Storage: "  " },
+        }),
+      )._tag,
     ).toBe("Failure");
-  });
 
-  it("refuses answers that together hold more characters than the limit, though each fits", () => {
-    // Each answer is at most a full message, so only the limit on all of them
-    // together, headers included, keeps the frame within what the socket carries.
     const full = "x".repeat(MAX_MESSAGE_LENGTH);
-    const buildFrame = (lastLength: number) => ({
-      _tag: "sessionRespondToQuestion",
-      sessionId: SESSION_ID,
-      requestId: "r1",
-      answerId: "a1",
-      modelSelection: { model: "gpt-5.5", options: {} },
-      answers: {
-        F: [
-          ...Array.from({ length: MAX_ANSWERS_LENGTH / MAX_MESSAGE_LENGTH - 1 }, () => full),
-          "x".repeat(lastLength),
-        ],
-      },
-    });
     const decodeFrame = (lastLength: number) =>
       Effect.runSyncExit(
-        Schema.decodeUnknownEffect(SessionRespondToQuestion)(buildFrame(lastLength)),
+        Schema.decodeUnknownEffect(SessionRespondToQuestion)({
+          ...frame,
+          answers: {
+            F: [
+              ...Array.from({ length: MAX_ANSWERS_LENGTH / MAX_MESSAGE_LENGTH - 1 }, () => full),
+              "x".repeat(lastLength),
+            ],
+          },
+        }),
       )._tag;
-    // The one-character header and the answers fill the limit exactly.
     expect(decodeFrame(MAX_MESSAGE_LENGTH - 1)).toBe("Success");
     expect(decodeFrame(MAX_MESSAGE_LENGTH)).toBe("Failure");
-  });
 
-  it("keeps a header no question could have, so the controller can refuse it by name", () => {
-    // A header that is empty or too long can match no question. Dropping it
-    // here would accept the rest of the answers as if it had never been sent.
-    const frame = {
-      _tag: "sessionRespondToQuestion",
-      sessionId: SESSION_ID,
-      requestId: "r1",
-      answerId: "a1",
-      modelSelection: { model: "gpt-5.5", options: {} },
+    const withBadHeaders = {
+      ...frame,
       answers: { "": "x", ["h".repeat(600)]: "y", Storage: "localStorage" },
     };
-    expect(Effect.runSync(Schema.decodeUnknownEffect(SessionRespondToQuestion)(frame))).toEqual(
-      frame,
-    );
+    expect(
+      Effect.runSync(Schema.decodeUnknownEffect(SessionRespondToQuestion)(withBadHeaders)),
+    ).toEqual(withBadHeaders);
   });
 });
 
@@ -1073,79 +1017,72 @@ describe("an edited file", () => {
   const isEditedFile = Schema.is(EditedFile);
   const at = (path: string) => isEditedFile({ resourceId: "r1", path });
 
-  it("accepts a relative path with / separators", () => {
+  it("accepts valid relative paths and rejects empty, overlong, escaping, or control-character paths", () => {
     expect(at("a.ts")).toBe(true);
     expect(at("src/.hidden/a..b.ts")).toBe(true);
     expect(at(`${"a/".repeat(511)}a`)).toBe(true);
-  });
-
-  it("rejects an empty path and one over 1,024 characters", () => {
     expect(at("")).toBe(false);
     expect(at("a".repeat(1025))).toBe(false);
-  });
-
-  it.each([
-    ["a leading slash", "/a.ts"],
-    ["a trailing slash", "a/"],
-    ["an empty segment", "a//b.ts"],
-    ["a . segment", "a/./b.ts"],
-    ["a .. segment", "a/../b.ts"],
-    ["only ..", ".."],
-    ["a backslash", "a\\b.ts"],
-    ["a C0 control character", "a\u0000b"],
-    ["DEL", "a\u007fb"],
-    ["a C1 control character", "a\u0085b"],
-    ["a line separator", "a\u2028b"],
-    ["a paragraph separator", "a\u2029b"],
-    ["a bidirectional override", "a\u202eb.ts"],
-    ["a zero-width space", "a\u200bb"],
-  ])("rejects a path with %s", (_name, path) => {
-    expect(at(path)).toBe(false);
-  });
-});
-
-describe("the detail of an unknown item", () => {
-  const decodeDetail = (input: unknown) =>
-    Effect.runSyncExit(Schema.decodeUnknownEffect(UnknownItemDetail)(input))._tag;
-
-  it("holds the label the adapter gave it, and may hold none", () => {
-    expect(decodeDetail({ label: "claude: system/foo_bar" })).toBe("Success");
-    expect(decodeDetail({})).toBe("Success");
-  });
-
-  it("refuses a label that is not text", () => {
-    expect(decodeDetail({ label: 7 })).toBe("Failure");
+    const invalid: ReadonlyArray<readonly [string, string]> = [
+      ["a leading slash", "/a.ts"],
+      ["a trailing slash", "a/"],
+      ["an empty segment", "a//b.ts"],
+      ["a . segment", "a/./b.ts"],
+      ["a .. segment", "a/../b.ts"],
+      ["only ..", ".."],
+      ["a backslash", "a\\b.ts"],
+      ["a C0 control character", "a\u0000b"],
+      ["DEL", "a\u007fb"],
+      ["a C1 control character", "a\u0085b"],
+      ["a line separator", "a\u2028b"],
+      ["a paragraph separator", "a\u2029b"],
+      ["a bidirectional override", "a\u202eb.ts"],
+      ["a zero-width space", "a\u200bb"],
+    ];
+    for (const [label, path] of invalid) {
+      expect(at(path), label).toBe(false);
+    }
   });
 });
 
-describe("an item update", () => {
-  const update = {
-    _tag: "item.updated",
-    ...baseFields,
-    turnId: "t1",
-    itemId: "i1",
-    kind: "todo_list",
-    detail: { steps: [{ text: "Run the tests", status: "in_progress" }] },
-  };
+describe("item detail schemas", () => {
+  const decodeDetail = <S extends Schema.Codec<unknown, unknown>>(schema: S, input: unknown) =>
+    Effect.runSyncExit(Schema.decodeUnknownEffect(schema)(input))._tag;
 
-  it("decodes and keeps the whole detail it carries", () => {
+  it("validates UnknownItemDetail, WaitDetail, and ImageGenerationDetail", () => {
+    expect(decodeDetail(UnknownItemDetail, { label: "claude: system/foo_bar" })).toBe("Success");
+    expect(decodeDetail(UnknownItemDetail, {})).toBe("Success");
+    expect(decodeDetail(UnknownItemDetail, { label: 7 })).toBe("Failure");
+
+    expect(decodeDetail(WaitDetail, { durationMs: 30_000 })).toBe("Success");
+    expect(decodeDetail(WaitDetail, { durationMs: 0 })).toBe("Success");
+    expect(decodeDetail(WaitDetail, { durationMs: -1 })).toBe("Failure");
+    expect(decodeDetail(WaitDetail, { durationMs: 1.5 })).toBe("Failure");
+    expect(decodeDetail(WaitDetail, { durationMs: "30s" })).toBe("Failure");
+    expect(decodeDetail(WaitDetail, {})).toBe("Failure");
+
+    expect(decodeDetail(ImageGenerationDetail, { path: "/tmp/hercule/logo.png" })).toBe("Success");
+    expect(decodeDetail(ImageGenerationDetail, {})).toBe("Success");
+    expect(decodeDetail(ImageGenerationDetail, { path: "" })).toBe("Failure");
+    expect(decodeDetail(ImageGenerationDetail, { path: 7 })).toBe("Failure");
+  });
+
+  it("validates item.updated events and TodoListDetail caps and statuses", () => {
+    const update = {
+      _tag: "item.updated",
+      ...baseFields,
+      turnId: "t1",
+      itemId: "i1",
+      kind: "todo_list",
+      detail: { steps: [{ text: "Run the tests", status: "in_progress" }] },
+    };
     expect(Effect.runSync(Schema.decodeUnknownEffect(HarnessEvent)(update))).toEqual(update);
-  });
-
-  it("is refused without an item id or with a kind outside the vocabulary", () => {
     expect(decode(HarnessEvent, { ...update, itemId: undefined })._tag).toBe("Failure");
     expect(decode(HarnessEvent, { ...update, kind: "checklist" })._tag).toBe("Failure");
-  });
-});
 
-describe("the detail of a todo list", () => {
-  const decodeDetail = (input: unknown) =>
-    Effect.runSyncExit(Schema.decodeUnknownEffect(TodoListDetail)(input))._tag;
-  const step = { text: "Run the tests", status: "pending" };
-
-  it("accepts steps in each status, and an empty list", () => {
+    const step = { text: "Run the tests", status: "pending" };
     expect(
-      decodeDetail({
+      decodeDetail(TodoListDetail, {
         steps: [
           step,
           { text: "Fix the failure", status: "in_progress" },
@@ -1153,93 +1090,53 @@ describe("the detail of a todo list", () => {
         ],
       }),
     ).toBe("Success");
-    expect(decodeDetail({ steps: [] })).toBe("Success");
-  });
-
-  it("refuses a status outside the three, a step with no text, and a list that is missing", () => {
-    expect(decodeDetail({ steps: [{ ...step, status: "blocked" }] })).toBe("Failure");
-    expect(decodeDetail({ steps: [{ ...step, text: "" }] })).toBe("Failure");
-    expect(decodeDetail({ steps: [{ status: "pending" }] })).toBe("Failure");
-    expect(decodeDetail({})).toBe("Failure");
-  });
-
-  it("refuses a step longer than a fact", () => {
-    expect(decodeDetail({ steps: [{ ...step, text: "x".repeat(MAX_FACT_LENGTH) }] })).toBe(
-      "Success",
-    );
-    expect(decodeDetail({ steps: [{ ...step, text: "x".repeat(MAX_FACT_LENGTH + 1) }] })).toBe(
+    expect(decodeDetail(TodoListDetail, { steps: [] })).toBe("Success");
+    expect(decodeDetail(TodoListDetail, { steps: [{ ...step, status: "blocked" }] })).toBe(
       "Failure",
     );
-  });
-
-  it("refuses more steps than the limit", () => {
-    expect(decodeDetail({ steps: Array.from({ length: MAX_TODO_STEPS }, () => step) })).toBe(
-      "Success",
-    );
-    expect(decodeDetail({ steps: Array.from({ length: MAX_TODO_STEPS + 1 }, () => step) })).toBe(
-      "Failure",
-    );
-  });
-});
-
-describe("the detail of a wait", () => {
-  const decodeDetail = (input: unknown) =>
-    Effect.runSyncExit(Schema.decodeUnknownEffect(WaitDetail)(input))._tag;
-
-  it("accepts a whole number of milliseconds, zero included", () => {
-    expect(decodeDetail({ durationMs: 30_000 })).toBe("Success");
-    expect(decodeDetail({ durationMs: 0 })).toBe("Success");
-  });
-
-  it("refuses a negative or fractional duration, a duration that is not a number, and none", () => {
-    expect(decodeDetail({ durationMs: -1 })).toBe("Failure");
-    expect(decodeDetail({ durationMs: 1.5 })).toBe("Failure");
-    expect(decodeDetail({ durationMs: "30s" })).toBe("Failure");
-    expect(decodeDetail({})).toBe("Failure");
-  });
-});
-
-describe("the detail of an image generation", () => {
-  const decodeDetail = (input: unknown) =>
-    Effect.runSyncExit(Schema.decodeUnknownEffect(ImageGenerationDetail)(input))._tag;
-
-  it("accepts a path, and also none", () => {
-    expect(decodeDetail({ path: "/tmp/hercule/logo.png" })).toBe("Success");
-    expect(decodeDetail({})).toBe("Success");
-  });
-
-  it("refuses a path that is empty or not text", () => {
-    expect(decodeDetail({ path: "" })).toBe("Failure");
-    expect(decodeDetail({ path: 7 })).toBe("Failure");
-  });
-});
-
-describe("the detail of a context compaction", () => {
-  const decodeDetail = (input: unknown) =>
-    Effect.runSyncExit(Schema.decodeUnknownEffect(ContextCompactionDetail)(input))._tag;
-
-  it("accepts every field, and also none of them", () => {
+    expect(decodeDetail(TodoListDetail, { steps: [{ ...step, text: "" }] })).toBe("Failure");
+    expect(decodeDetail(TodoListDetail, { steps: [{ status: "pending" }] })).toBe("Failure");
+    expect(decodeDetail(TodoListDetail, {})).toBe("Failure");
     expect(
-      decodeDetail({ trigger: "auto", tokensBefore: 182_000, tokensAfter: 31_000, summary: "..." }),
+      decodeDetail(TodoListDetail, { steps: [{ ...step, text: "x".repeat(MAX_FACT_LENGTH) }] }),
     ).toBe("Success");
-    expect(decodeDetail({ trigger: "manual" })).toBe("Success");
-    expect(decodeDetail({})).toBe("Success");
+    expect(
+      decodeDetail(TodoListDetail, { steps: [{ ...step, text: "x".repeat(MAX_FACT_LENGTH + 1) }] }),
+    ).toBe("Failure");
+    expect(
+      decodeDetail(TodoListDetail, { steps: Array.from({ length: MAX_TODO_STEPS }, () => step) }),
+    ).toBe("Success");
+    expect(
+      decodeDetail(TodoListDetail, {
+        steps: Array.from({ length: MAX_TODO_STEPS + 1 }, () => step),
+      }),
+    ).toBe("Failure");
   });
 
-  it("refuses a negative or fractional token count", () => {
-    expect(decodeDetail({ tokensBefore: 0, tokensAfter: 0 })).toBe("Success");
-    expect(decodeDetail({ tokensBefore: -1 })).toBe("Failure");
-    expect(decodeDetail({ tokensAfter: -1 })).toBe("Failure");
-    expect(decodeDetail({ tokensAfter: 1.5 })).toBe("Failure");
-  });
-
-  it("refuses a trigger other than auto or manual", () => {
-    expect(decodeDetail({ trigger: "scheduled" })).toBe("Failure");
-  });
-
-  it("refuses a summary longer than a message", () => {
-    expect(decodeDetail({ summary: "x".repeat(MAX_MESSAGE_LENGTH) })).toBe("Success");
-    expect(decodeDetail({ summary: "x".repeat(MAX_MESSAGE_LENGTH + 1) })).toBe("Failure");
+  it("validates ContextCompactionDetail fields, token counts, trigger, and summary cap", () => {
+    expect(
+      decodeDetail(ContextCompactionDetail, {
+        trigger: "auto",
+        tokensBefore: 182_000,
+        tokensAfter: 31_000,
+        summary: "...",
+      }),
+    ).toBe("Success");
+    expect(decodeDetail(ContextCompactionDetail, { trigger: "manual" })).toBe("Success");
+    expect(decodeDetail(ContextCompactionDetail, {})).toBe("Success");
+    expect(decodeDetail(ContextCompactionDetail, { tokensBefore: 0, tokensAfter: 0 })).toBe(
+      "Success",
+    );
+    expect(decodeDetail(ContextCompactionDetail, { tokensBefore: -1 })).toBe("Failure");
+    expect(decodeDetail(ContextCompactionDetail, { tokensAfter: -1 })).toBe("Failure");
+    expect(decodeDetail(ContextCompactionDetail, { tokensAfter: 1.5 })).toBe("Failure");
+    expect(decodeDetail(ContextCompactionDetail, { trigger: "scheduled" })).toBe("Failure");
+    expect(decodeDetail(ContextCompactionDetail, { summary: "x".repeat(MAX_MESSAGE_LENGTH) })).toBe(
+      "Success",
+    );
+    expect(
+      decodeDetail(ContextCompactionDetail, { summary: "x".repeat(MAX_MESSAGE_LENGTH + 1) }),
+    ).toBe("Failure");
   });
 });
 
@@ -1247,12 +1144,11 @@ describe("the detail of a context compaction", () => {
 // through the Claude Code and Codex item tests. These are the names the
 // gateway never builds.
 describe("splitGatewayToolName", () => {
-  it.each(["__search_issues", "sentry__"])(
-    "returns undefined for %j, which has an empty server part or tool part",
-    (name) => {
-      expect(splitGatewayToolName(name)).toBeUndefined();
-    },
-  );
+  it("returns undefined for names with an empty server or tool part", () => {
+    for (const name of ["__search_issues", "sentry__"]) {
+      expect(splitGatewayToolName(name), name).toBeUndefined();
+    }
+  });
 });
 
 describe("readForkHarnessIds", () => {

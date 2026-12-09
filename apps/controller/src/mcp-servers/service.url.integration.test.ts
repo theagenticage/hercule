@@ -331,44 +331,41 @@ describe("an address on a plugin's origin", () => {
     });
   });
 
-  it.each([
-    [
-      "needs-reauth",
-      "which needs to sign in again: reconnect it in Settings > Connections first, then switch its server on in Settings > MCP servers.",
-    ],
-    [
-      "error",
-      "which is in error: check it in Settings > Connections first, then switch its server on in Settings > MCP servers.",
-    ],
-    [
-      "disabled",
-      "which is switched off: switch it on in Settings > Connections first, then switch its server on in Settings > MCP servers.",
-    ],
-  ])(
-    "points at the Connection to fix first, with no command to run, when its only Connection is %s",
-    async (status, advice) => {
-      await withRig(async ({ controller, fake, connect }) => {
-        const connectionId = await connect();
+  it("points at the Connection to fix first, with no command to run, when its only Connection is needs-reauth, error, or disabled", async () => {
+    await withRig(async ({ controller, fake, connect }) => {
+      const connectionId = await connect();
+      for (const [status, advice] of [
+        [
+          "needs-reauth",
+          "which needs to sign in again: reconnect it in Settings > Connections first, then switch its server on in Settings > MCP servers.",
+        ],
+        [
+          "error",
+          "which is in error: check it in Settings > Connections first, then switch its server on in Settings > MCP servers.",
+        ],
+        [
+          "disabled",
+          "which is switched off: switch it on in Settings > Connections first, then switch its server on in Settings > MCP servers.",
+        ],
+      ] as const) {
         await runSql(controller, controller.harness.sql`UPDATE connections SET status = ${status}`);
-
         const refusal = await readRefusal(
           await createByAddress(controller, { url: fake.url, name: "remote" }),
           409,
         );
-
-        expect(refusal.details).toEqual({
+        expect(refusal.details, status).toEqual({
           reason: "mcp-server-on-plugin-origin",
           contributionId: "acme/desk",
           connectionId,
           pluginState: "active",
         });
-        expect(refusal.message).toBe(
+        expect(refusal.message, status).toBe(
           `${fake.origin} is the Desk MCP server. It is reached with your Desk Connection work, ${advice}`,
         );
-        expect(refusal.message).not.toContain("hercule mcp-server create");
-      });
-    },
-  );
+        expect(refusal.message, status).not.toContain("hercule mcp-server create");
+      }
+    });
+  });
 
   it("is refused with a pointer to Settings > Connections, when the user has no Connection", async () => {
     await withRig(async ({ controller, fake }) => {
@@ -577,26 +574,24 @@ describe("a pasted token", () => {
     ["that is empty", ""],
   ];
 
-  it("accepts a token with characters outside RFC 6750's b64token, as Notion's access tokens have", async () => {
+  it("validates pasted tokens on create and setToken, accepting valid formats and refusing invalid ones without echoing them", async () => {
     await withUrlRig(async ({ controller, fake }) => {
       const created = await readRecord(
         await createByAddress(controller, { url: fake.url, name: "remote" }),
       );
-      const updated = await readRecord(
-        await sendToken(controller, created.id, "6f1c2a9e-1b2c:ab12cd34:EF56_gh78"),
-      );
-      expect(updated.source).toMatchObject({ kind: "url", signIn: "token" });
-    });
-  });
 
-  it.each(refusedTokens)(
-    "is refused as validation when it is %s, without repeating it",
-    async (_why, token) => {
-      await withUrlRig(async ({ controller, fake }) => {
-        const created = await readRecord(
-          await createByAddress(controller, { url: fake.url, name: "remote" }),
-        );
+      for (const token of [
+        "6f1c2a9e-1b2c:ab12cd34:EF56_gh78",
+        "abc12345",
+        "tok-3f9a1c7e5b2d",
+        "eyJhbGciOi.J9_x~y+z/0",
+        "dGVzdA==",
+      ]) {
+        const updated = await readRecord(await sendToken(controller, created.id, token));
+        expect(updated.source, token).toMatchObject({ kind: "url", signIn: "token" });
+      }
 
+      for (const [why, token] of refusedTokens) {
         const onCreate = await readRefusal(
           await createByAddress(controller, { url: `${fake.url}?other=1`, name: "other", token }),
           400,
@@ -607,32 +602,16 @@ describe("a pasted token", () => {
           [onCreate, ["source", "token"]],
           [onSet, ["token"]],
         ] as const) {
-          expect(refusal.code).toBe("validation");
-          expect(refusal.details).toMatchObject({ issues: [{ path }] });
+          expect(refusal.code, why).toBe("validation");
+          expect(refusal.details, why).toMatchObject({ issues: [{ path }] });
           const shown = JSON.stringify(refusal);
-          expect(shown).toContain("without `Bearer ` in front of it");
-          // A token that is not valid is never repeated, so nothing that holds
-          // a secret by mistake echoes it back.
-          if (token !== "") expect(shown).not.toContain(token);
+          expect(shown, why).toContain("without `Bearer ` in front of it");
+          if (token !== "") expect(shown, why).not.toContain(token);
         }
-        expect(await countServers(controller)).toBe(1);
-      });
-    },
-  );
-
-  it.each(["abc12345", "tok-3f9a1c7e5b2d", "eyJhbGciOi.J9_x~y+z/0", "dGVzdA=="])(
-    "is accepted when it is %s",
-    async (token) => {
-      await withUrlRig(async ({ controller, fake }) => {
-        const created = await readRecord(
-          await createByAddress(controller, { url: fake.url, name: "remote", token }),
-        );
-
-        expect(created.source).toMatchObject({ signIn: "token" });
-        expect((await sendToken(controller, created.id, token)).status).toBe(200);
-      });
-    },
-  );
+      }
+      expect(await countServers(controller)).toBe(1);
+    });
+  });
 });
 
 describe("deleting a server added by its address", () => {

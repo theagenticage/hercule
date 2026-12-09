@@ -544,30 +544,36 @@ describe("the file diff batcher", () => {
       expect(requests).toHaveLength(0);
     });
 
-    it.each([
-      ["the runner is offline or the controller is unreachable", new ApiError("forbidden", "No.")],
-      ["a workspace is not found", new ApiError("not_found", "Workspace ws1 not found.")],
-      [
-        "the runner did not answer",
-        new ApiError("invalid_state", "The workspace's runner did not answer within 10 seconds."),
-      ],
-    ])("fails the calls at once for another error: %s", async (_case, error) => {
-      const { client, requests, singles } = buildClient();
-      const read = buildReader(client);
-      const lead = read(TARGET, "lead", never);
-      const calls = ["a", "b"].map((path) => read(TARGET, path, never));
-      const settled = Promise.allSettled(calls);
-      await gather();
-      singles[0]!.resolve();
-      await lead;
-      requests[0]!.reject(error);
-      await gather();
-      singles.slice(1).forEach((single) => {
-        single.reject(error);
-      });
-      const outcomes = await settled;
-      expect(outcomes.map((outcome) => outcome.status)).toEqual(["rejected", "rejected"]);
-      expect(requests).toHaveLength(1);
+    it("fails the calls at once for non-retryable errors", async () => {
+      const errors = [
+        ["forbidden", new ApiError("forbidden", "No.")],
+        ["not_found", new ApiError("not_found", "Workspace ws1 not found.")],
+        [
+          "runner timeout",
+          new ApiError("invalid_state", "The workspace's runner did not answer within 10 seconds."),
+        ],
+      ] as const;
+      for (const [label, error] of errors) {
+        const { client, requests, singles } = buildClient();
+        const read = buildReader(client);
+        const lead = read(TARGET, "lead", never);
+        const calls = ["a", "b"].map((path) => read(TARGET, path, never));
+        const settled = Promise.allSettled(calls);
+        await gather();
+        singles[0]!.resolve();
+        await lead;
+        requests[0]!.reject(error);
+        await gather();
+        singles.slice(1).forEach((single) => {
+          single.reject(error);
+        });
+        const outcomes = await settled;
+        expect(
+          outcomes.map((outcome) => outcome.status),
+          label,
+        ).toEqual(["rejected", "rejected"]);
+        expect(requests, label).toHaveLength(1);
+      }
     });
   });
 

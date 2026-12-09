@@ -131,8 +131,10 @@ describe("recognizing Sentry text", () => {
     },
   ];
 
-  it.each(cases)("recognizes $name", ({ text, expected }) => {
-    expect(recognizeSentryIssues(text)).toEqual(expected);
+  it("recognizes valid Sentry issue keys and URLs and ignores non-issues", () => {
+    for (const { name, text, expected } of cases) {
+      expect(recognizeSentryIssues(text), name).toEqual(expected);
+    }
   });
 
   it("returns at most 20 recognitions", () => {

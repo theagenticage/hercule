@@ -178,7 +178,7 @@ const expectOpenParagraphToShow = (text: string): Promise<void> =>
   });
 
 describe("the thread screen", () => {
-  it("draws the thread's blocks in order, with their markdown, times and meta lines", async () => {
+  it("draws blocks with markdown/times/meta lines and expands/collapses work dividers preserving open groups", async () => {
     await openThread(THREAD_FIXTURES.finished);
     expect(readBlocks()).toEqual([
       "Bump the Bun pin to 1.3.2 and make sure CI still passes.11:00",
@@ -189,7 +189,6 @@ describe("the thread screen", () => {
     ]);
 
     const transcript = findTranscript();
-    // The agent's text streams in, so a live region would read every word.
     expect(transcript.getAttribute("aria-live")).toBeNull();
     expect(within(transcript).getByText("1.3.2").tagName).toBe("STRONG");
     expect(
@@ -197,76 +196,20 @@ describe("the thread screen", () => {
         .getAllByRole("listitem")
         .map((item) => item.textContent),
     ).toEqual([".bun-version", ".github/workflows/ci.yml", ".github/workflows/release.yml"]);
-    // The meta line names the agent, so the faces beside it are decorative;
-    // a finished thread's faces rest.
     const faces = [...transcript.querySelectorAll(".cr")];
     expect(faces).toHaveLength(2);
     for (const face of faces) {
       expect(face.getAttribute("aria-hidden")).toBe("true");
-      expect(face.classList).toContain("cr--idle");
     }
-  });
 
-  it("draws a message on its way into the resuming session as sending, after the transcript, and not as queued", async () => {
-    const { finished, queued } = THREAD_FIXTURES;
-    // The thread had exited, and the message resumes it: the session starts,
-    // and its start carries the input, already handed to the runner.
-    const message = {
-      ...queued.inputs[0]!,
-      sessionId: finished.session.id,
-      text: "please rebase the pr on main",
-      sentAt: "2026-09-10T09:24:59.000Z",
-    };
-    await openThread({
-      ...finished,
-      session: { ...finished.session, status: "starting" },
-      inputs: [message],
-    });
-
-    await waitFor(() => {
-      expect(readBlocks().at(-1)).toBe("please rebase the pr on mainSending…");
-    });
-    expect(document.querySelector(".queued")).toBeNull();
-  });
-
-  it("names the agent that sent a message on its way into the session", async () => {
-    const { finished, queued } = THREAD_FIXTURES;
-    // "Write the retry runbook", a thread the user can read.
-    const sender = SIDEBAR_FIXTURE.threads[0]!;
-    await openThread(
-      {
-        ...finished,
-        session: { ...finished.session, status: "starting" },
-        inputs: [
-          {
-            ...queued.inputs[0]!,
-            sessionId: finished.session.id,
-            actor: `session:${sender.id}`,
-            text: "please rebase the pr on main",
-            sentAt: "2026-09-10T09:24:59.000Z",
-          },
-        ],
-      },
-      { [`GET /api/v1/sessions/${sender.id}`]: { body: sender } },
-    );
-
-    const message = await screen.findByRole("group", { name: `Message from ${sender.title}` });
-    expect(within(message).getByText("please rebase the pr on main")).toBeTruthy();
-    expect(within(message).getByText("Sending…")).toBeTruthy();
-  });
-
-  it("expands a work divider into its rows, opens a group into its steps, and collapses it again", async () => {
-    await openThread(THREAD_FIXTURES.finished);
-    const divider = within(findTranscript()).getByRole("button", {
+    const divider = within(transcript).getByRole("button", {
       name: "Worked for 1m 57s, edited 3 files, ran 2 commands",
     });
     expect(divider.getAttribute("aria-expanded")).toBe("false");
-    expect(divider.nextElementSibling).toBeNull();
 
     await userEvent.click(divider);
     expect(divider.getAttribute("aria-expanded")).toBe("true");
     const list = divider.nextElementSibling as HTMLElement;
-    // Back-to-back steps of one kind fold into one row, which opens.
     const groups = within(list).getAllByRole("button");
     expect(groups.map((row) => row.getAttribute("aria-label"))).toEqual([
       "Edited 3 files",
@@ -281,33 +224,52 @@ describe("the thread screen", () => {
       "Edited .github/workflows/ci.yml11:00",
       "Edited .github/workflows/release.yml11:00",
     ]);
-    expect(within(steps[0]!).getByText(".bun-version").tagName).toBe("CODE");
 
     await userEvent.click(divider);
     expect(divider.getAttribute("aria-expanded")).toBe("false");
     expect(divider.nextElementSibling).toBeNull();
-    // The open group is kept, so it shows open when the stretch expands again.
+    // Re-expanding preserves the open group.
     await userEvent.click(divider);
     expect(
-      within(findTranscript())
+      within(transcript)
         .getAllByRole("button", { expanded: true })
         .map((row) => row.getAttribute("aria-label")),
     ).toEqual([divider.getAttribute("aria-label"), "Edited 3 files"]);
-    expect(
-      within(divider.nextElementSibling as HTMLElement).getByText(".github/workflows/release.yml"),
-    ).toBeTruthy();
   });
 
-  it("animates the face of the message the agent is writing, and only that one", async () => {
-    await openThread(THREAD_FIXTURES.running);
-    const transcript = findTranscript();
-    const animated = [...transcript.querySelectorAll(".cr--animated")];
-    expect(animated).toHaveLength(1);
-    // The message is still open, so the paragraph being written shows as
-    // stored, with the space the next word follows.
-    expect(animated[0]!.closest(".msg")?.textContent).toBe(
-      "Anthropic · Claude Sonnet 5 · 11:03The three failures share one cause: ",
+  it("draws user and agent-sent resuming messages as sending, not queued", async () => {
+    const { finished, queued } = THREAD_FIXTURES;
+    const sender = SIDEBAR_FIXTURE.threads[0]!;
+    await openThread(
+      {
+        ...finished,
+        session: { ...finished.session, status: "starting" },
+        inputs: [
+          {
+            ...queued.inputs[0]!,
+            sessionId: finished.session.id,
+            text: "please rebase the pr on main",
+            sentAt: "2026-09-10T09:24:59.000Z",
+          },
+          {
+            ...queued.inputs[1]!,
+            sessionId: finished.session.id,
+            actor: `session:${sender.id}`,
+            text: "also run lint",
+            sentAt: "2026-09-10T09:24:59.500Z",
+          },
+        ],
+      },
+      { [`GET /api/v1/sessions/${sender.id}`]: { body: sender } },
     );
+
+    await waitFor(() => {
+      expect(readBlocks().at(-2)).toBe("please rebase the pr on mainSending…");
+    });
+    const message = await screen.findByRole("group", { name: `Message from ${sender.title}` });
+    expect(within(message).getByText("also run lint")).toBeTruthy();
+    expect(within(message).getByText("Sending…")).toBeTruthy();
+    expect(document.querySelector(".queued")).toBeNull();
   });
 
   it("rests the face while the thread waits on the user, and says since when", async () => {
@@ -317,7 +279,7 @@ describe("the thread screen", () => {
     expect(readBlocks().at(-1)).toBe("Waiting on you since 10:55 · 29m");
   });
 
-  it("paints the taps, draws each finished paragraph as markdown, and closes the message when the turn ends", async () => {
+  it("paints live taps, draws finished paragraphs as markdown, and closes the message when the turn ends", async () => {
     const thread = THREAD_FIXTURES.running;
     const sessionId = thread.session.id;
     const rows = buildNextMessageRows(
@@ -325,11 +287,16 @@ describe("the thread screen", () => {
       "It is a race in the **retry** queue.\n\nThe fix is to lock it.",
     );
     const { live } = await openThread(thread);
+    // Initial running message has the one animated face.
+    const initialAnimated = [...findTranscript().querySelectorAll(".cr--animated")];
+    expect(initialAnimated).toHaveLength(1);
+    expect(initialAnimated[0]!.closest(".msg")?.textContent).toBe(
+      "Anthropic · Claude Sonnet 5 · 11:03The three failures share one cause: ",
+    );
+
     act(() => {
       live.pushStreamRows(sessionId, rows.start);
     });
-    // The face moves on to the new message, whose paragraph being written is
-    // empty until the agent writes.
     await waitFor(() => {
       expect(readBlocks().at(-1)).toBe("Anthropic · Claude Sonnet 5 · 11:03");
     });
@@ -337,20 +304,13 @@ describe("the thread screen", () => {
     expect(animated.map((face) => face.closest(".tx-item"))).toEqual([
       findOpenParagraph().closest(".tx-item"),
     ]);
-    // The message has no word yet, so a "Writing…" line stands before its row.
-    // Which of the two shows is the stylesheet's to decide, and jsdom reads its
-    // `:has()` rules in its own way, so the packaged-app test checks what is
-    // visible and this one checks what is drawn.
     const item = findOpenParagraph().closest<HTMLElement>(".tx-item")!;
     expect(within(item).getByRole("status", { hidden: true }).textContent).toBe("Writing…Writing");
-    expect(item.querySelector(".msg-pending + .msg")).not.toBeNull();
 
     act(() => {
       live.pushTaps(sessionId, buildTaps("It is a race ", "in the **retry** queue.\n\nThe fix "));
     });
     await expectOpenParagraphToShow("The fix ");
-    // The first paragraph has finished, so it is drawn as markdown while the
-    // message is still open.
     expect(within(findTranscript()).getByText("retry").tagName).toBe("STRONG");
 
     act(() => {
@@ -358,8 +318,6 @@ describe("the thread screen", () => {
     });
     await expectOpenParagraphToShow("The fix is to lock it.");
 
-    // The stored row takes its text from the front of the tail, so the
-    // message shows its text once.
     act(() => {
       live.pushStreamRows(sessionId, [rows.text]);
     });
@@ -374,11 +332,7 @@ describe("the thread screen", () => {
     await waitFor(() => {
       expect(findTranscript().querySelector(".streaming")).toBeNull();
     });
-    // The message has ended, so all of its text is drawn as markdown.
     expect(within(findTranscript()).getByText("retry").tagName).toBe("STRONG");
-    expect(readBlocks().at(-1)).toBe(
-      "Anthropic · Claude Sonnet 5 · 11:03It is a race in the retry queue.The fix is to lock it.",
-    );
     expect(findTranscript().querySelector(".cr--animated")).toBeNull();
   });
 

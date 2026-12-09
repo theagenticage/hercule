@@ -114,7 +114,7 @@ const geminiAnswer = (buckets: ReadonlyArray<Record<string, unknown>>): string =
   buildAnswer([{ name: "Gemini", buckets }]);
 
 describe("the readings of an answer", () => {
-  it("reads the Gemini group's weekly and five-hour windows, scoped gemini, and leaves Claude and GPT out", () => {
+  it("parses Gemini weekly/5h/monthly windows, clamps and picks max usage, ignores non-Gemini/disabled/invalid buckets, and returns undefined for malformed JSON", () => {
     expect(parseAgyUsage(JSON.stringify(ANSWER), TAKEN_AT)).toEqual([
       geminiWindow("weekly", {
         usedPercent: expect.closeTo(12.91, 2) as number,
@@ -122,9 +122,7 @@ describe("the readings of an answer", () => {
       }),
       geminiWindow("five-hour", { usedPercent: 0, resetsAt: "2026-12-04T17:45:28.000Z" }),
     ]);
-  });
 
-  it("reads a monthly window, and the window from the bucket's name when it names none", () => {
     expect(
       parseAgyUsage(
         geminiAnswer([
@@ -134,18 +132,14 @@ describe("the readings of an answer", () => {
         TAKEN_AT,
       ),
     ).toEqual([geminiWindow("monthly", { usedPercent: 50 })]);
-  });
 
-  it("marks a window with nothing left as hit", () => {
     expect(
       parseAgyUsage(
         geminiAnswer([{ name: "Gemini", window: "5h", remaining_fraction: 0 }]),
         TAKEN_AT,
       ),
     ).toEqual([geminiWindow("five-hour", { usedPercent: 100, hit: true })]);
-  });
 
-  it("clamps a remaining share outside 0 to 1", () => {
     expect(
       parseAgyUsage(
         geminiAnswer([
@@ -158,9 +152,7 @@ describe("the readings of an answer", () => {
       geminiWindow("five-hour", { usedPercent: 100, hit: true }),
       geminiWindow("weekly", { usedPercent: 0 }),
     ]);
-  });
 
-  it("keeps the most used of two buckets of one window", () => {
     expect(
       parseAgyUsage(
         geminiAnswer([
@@ -171,24 +163,7 @@ describe("the readings of an answer", () => {
         TAKEN_AT,
       ),
     ).toEqual([geminiWindow("weekly", { usedPercent: 70 })]);
-  });
 
-  it.each([
-    [
-      "a disabled bucket",
-      { name: "Gemini", window: "5 hours", disabled: true, remaining_fraction: 0 },
-    ],
-    [
-      "a bucket with no remaining share",
-      { name: "Gemini", window: "5 hours", remaining_amount: 3 },
-    ],
-    ["a window of another length", { name: "Gemini", window: "Daily", remaining_fraction: 0.5 }],
-    ["no window, and a name that names none", { name: "Gemini", remaining_fraction: 0.5 }],
-  ])("leaves out %s", (_case, bucket) => {
-    expect(parseAgyUsage(geminiAnswer([bucket]), TAKEN_AT)).toEqual([]);
-  });
-
-  it("gives no reset time for one that is missing or not a time", () => {
     expect(
       parseAgyUsage(
         geminiAnswer([
@@ -201,28 +176,43 @@ describe("the readings of an answer", () => {
       geminiWindow("five-hour", { usedPercent: 50 }),
       geminiWindow("weekly", { usedPercent: 50 }),
     ]);
-  });
 
-  it.each([
-    ["no groups", buildAnswer(null)],
-    ["a Gemini group with no buckets", buildAnswer([{ name: "Gemini", buckets: null }])],
-    ["only other groups", buildAnswer(ANSWER.command.data.groups.slice(1))],
-  ])("gives no readings for %s", (_case, text) => {
-    expect(parseAgyUsage(text, TAKEN_AT)).toEqual([]);
-  });
+    for (const [label, bucket] of [
+      [
+        "a disabled bucket",
+        { name: "Gemini", window: "5 hours", disabled: true, remaining_fraction: 0 },
+      ],
+      [
+        "a bucket with no remaining share",
+        { name: "Gemini", window: "5 hours", remaining_amount: 3 },
+      ],
+      ["a window of another length", { name: "Gemini", window: "Daily", remaining_fraction: 0.5 }],
+      ["no window, and a name that names none", { name: "Gemini", remaining_fraction: 0.5 }],
+    ] as const) {
+      expect(parseAgyUsage(geminiAnswer([bucket]), TAKEN_AT), label).toEqual([]);
+    }
 
-  it.each([
-    ["text that is not JSON", "Error: Please sign in"],
-    ["an empty text", ""],
-    ["the quota outside the result envelope", JSON.stringify(ANSWER.command.data)],
-    ["a quota with no groups field", JSON.stringify({ command: { data: { description: "" } } })],
-    ["a group with no name", buildAnswer([{ buckets: [] }])],
-    [
-      "a remaining share that is not a number",
-      geminiAnswer([{ name: "Gemini", window: "weekly", remaining_fraction: "half" }]),
-    ],
-  ])("cannot read %s", (_case, text) => {
-    expect(parseAgyUsage(text, TAKEN_AT)).toBeUndefined();
+    for (const [label, text] of [
+      ["no groups", buildAnswer(null)],
+      ["a Gemini group with no buckets", buildAnswer([{ name: "Gemini", buckets: null }])],
+      ["only other groups", buildAnswer(ANSWER.command.data.groups.slice(1))],
+    ] as const) {
+      expect(parseAgyUsage(text, TAKEN_AT), label).toEqual([]);
+    }
+
+    for (const [label, text] of [
+      ["text that is not JSON", "Error: Please sign in"],
+      ["an empty text", ""],
+      ["the quota outside the result envelope", JSON.stringify(ANSWER.command.data)],
+      ["a quota with no groups field", JSON.stringify({ command: { data: { description: "" } } })],
+      ["a group with no name", buildAnswer([{ buckets: [] }])],
+      [
+        "a remaining share that is not a number",
+        geminiAnswer([{ name: "Gemini", window: "weekly", remaining_fraction: "half" }]),
+      ],
+    ] as const) {
+      expect(parseAgyUsage(text, TAKEN_AT), label).toBeUndefined();
+    }
   });
 });
 
@@ -291,19 +281,19 @@ describe("running agy usage", () => {
     expect(existsSync(ran!.env["HOME"]!)).toBe(false);
   });
 
-  it.each([
-    ["exits with an error", { code: 1, stdout: "", stderr: "Error: Eligibility check failed" }],
-    ["prints an answer it cannot read", { code: 0, stdout: "not json", stderr: "" }],
-    ["prints no Gemini window", { code: 0, stdout: buildAnswer(null), stderr: "" }],
-  ])("gives no readings, and removes its HOME, when agy %s", async (_case, answer) => {
-    const runs: Array<UsageRun> = [];
-
-    const readings = await Effect.runPromise(
-      readAgyUsage(buildUsageRun(answer, runs), buildContext(createSignedInHome()), BINARY),
-    );
-
-    expect(readings).toBeNull();
-    expect(existsSync(runs[0]!.env["HOME"]!)).toBe(false);
+  it("returns null and cleans up HOME when agy fails, prints unreadable output, or returns no Gemini windows", async () => {
+    for (const [label, answer] of [
+      ["exits with an error", { code: 1, stdout: "", stderr: "Error: Eligibility check failed" }],
+      ["prints an answer it cannot read", { code: 0, stdout: "not json", stderr: "" }],
+      ["prints no Gemini window", { code: 0, stdout: buildAnswer(null), stderr: "" }],
+    ] as const) {
+      const runs: Array<UsageRun> = [];
+      const readings = await Effect.runPromise(
+        readAgyUsage(buildUsageRun(answer, runs), buildContext(createSignedInHome()), BINARY),
+      );
+      expect(readings, label).toBeNull();
+      expect(existsSync(runs[0]!.env["HOME"]!), label).toBe(false);
+    }
   });
 
   it("gives no readings, and runs nothing, when its HOME cannot be made", async () => {

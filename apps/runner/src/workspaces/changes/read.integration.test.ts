@@ -363,38 +363,43 @@ describe("the kinds of change", () => {
     ).toBeNull();
   });
 
-  it.each([
-    "with space.txt",
-    "ünïcødé/文件.txt",
-    "new\nline.txt",
-    '"leading quote.txt',
-    "tab\there.txt",
-    "back\\slash.txt",
-    "\ufeffstarts with a byte order mark.txt",
-  ])("reads a path like %j, untracked and modified, with its line counts", async (name) => {
-    const { path, checkout } = makeManagedWorktree();
-    write(path, `tracked-${name}`, "before\n");
-    git(path, "add", ".");
-    git(path, "commit", "-m", "tracked");
-    write(path, `tracked-${name}`, "after\n");
-    write(path, name, "content\n");
+  it("reads special paths (spaces, unicode, newlines, quotes, tabs, backslashes, BOM), untracked and modified", async () => {
+    const names = [
+      "with space.txt",
+      "ünïcødé/文件.txt",
+      "new\nline.txt",
+      '"leading quote.txt',
+      "tab\there.txt",
+      "back\\slash.txt",
+      "\ufeffstarts with a byte order mark.txt",
+    ];
+    for (const name of names) {
+      const { path, checkout } = makeManagedWorktree();
+      write(path, `tracked-${name}`, "before\n");
+      git(path, "add", ".");
+      git(path, "commit", "-m", "tracked");
+      write(path, `tracked-${name}`, "after\n");
+      write(path, name, "content\n");
 
-    const changes = await run(readChanges(STORAGE_DIR, checkout, UNCOMMITTED));
-
-    expect(
-      changes.files.map((file) => [file.path, file.change, file.additions, file.deletions]),
-    ).toEqual(
-      [
-        [name, "added", 1, 0],
-        [`tracked-${name}`, "modified", 1, 1],
-      ].sort((left, right) => (left[0]! < right[0]! ? -1 : 1)),
-    );
-    expect((await run(readFileDiff(STORAGE_DIR, checkout, UNCOMMITTED, name))).patch).toContain(
-      "+content",
-    );
-    expect(
-      (await run(readFileDiff(STORAGE_DIR, checkout, UNCOMMITTED, `tracked-${name}`))).patch,
-    ).toContain("+after");
+      const changes = await run(readChanges(STORAGE_DIR, checkout, UNCOMMITTED));
+      expect(
+        changes.files.map((file) => [file.path, file.change, file.additions, file.deletions]),
+        name,
+      ).toEqual(
+        [
+          [name, "added", 1, 0],
+          [`tracked-${name}`, "modified", 1, 1],
+        ].sort((left, right) => (left[0]! < right[0]! ? -1 : 1)),
+      );
+      expect(
+        (await run(readFileDiff(STORAGE_DIR, checkout, UNCOMMITTED, name))).patch,
+        `untracked ${name}`,
+      ).toContain("+content");
+      expect(
+        (await run(readFileDiff(STORAGE_DIR, checkout, UNCOMMITTED, `tracked-${name}`))).patch,
+        `tracked ${name}`,
+      ).toContain("+after");
+    }
   });
 
   it("lists a file left out of the snapshot even when its base held a one-byte NUL, and never pairs it as a rename", async () => {
@@ -564,49 +569,45 @@ describe("reading several paths in one pass", () => {
     expect(single[1]).toMatchObject({ change: "renamed", previousPath: "old-name.txt" });
   });
 
-  it("answers a path that did not change as failed and still reads the others", async () => {
-    const { path, checkout } = makeManagedWorktree();
-    write(path, "changed.txt", "x\n");
-    write(path, "also-changed.txt", "y\n");
+  it("answers unchanged or git-failed paths as failed while still reading the others", async () => {
+    {
+      const { path, checkout } = makeManagedWorktree();
+      write(path, "changed.txt", "x\n");
+      write(path, "also-changed.txt", "y\n");
+      const results = await run(
+        readFileDiffs(STORAGE_DIR, checkout, UNCOMMITTED, [
+          "changed.txt",
+          "README.md",
+          "also-changed.txt",
+        ]),
+      );
+      expect(
+        results.map((result) => (result._tag === "read" ? result.file.path : result.path)),
+      ).toEqual(["changed.txt", "README.md", "also-changed.txt"]);
+      expect(results[1]).toEqual({
+        _tag: "failed",
+        path: "README.md",
+        message: "It did not change in this scope.",
+      });
+      const patches = results.map((result) => (result._tag === "read" ? result.file.patch : null));
+      expect(patches[0]).toContain("+x");
+      expect(patches[2]).toContain("+y");
+    }
 
-    const results = await run(
-      readFileDiffs(STORAGE_DIR, checkout, UNCOMMITTED, [
-        "changed.txt",
-        "README.md",
-        "also-changed.txt",
-      ]),
-    );
-
-    expect(
-      results.map((result) => (result._tag === "read" ? result.file.path : result.path)),
-    ).toEqual(["changed.txt", "README.md", "also-changed.txt"]);
-    expect(results[1]).toEqual({
-      _tag: "failed",
-      path: "README.md",
-      message: "It did not change in this scope.",
-    });
-    expect(results[0]).toMatchObject({ _tag: "read" });
-    expect(results[2]).toMatchObject({ _tag: "read" });
-    const patches = results.map((result) => (result._tag === "read" ? result.file.patch : null));
-    expect(patches[0]).toContain("+x");
-    expect(patches[2]).toContain("+y");
-  });
-
-  it("answers a path whose patch git could not read as failed and still reads the others", async () => {
-    const { path, checkout } = makeManagedWorktree();
-    for (const name of ["a.txt", "b.txt", "c.txt"]) write(path, name, `${name}\n`);
-    patchFailures.paths.push("b.txt");
-
-    const results = await run(
-      readFileDiffs(STORAGE_DIR, checkout, UNCOMMITTED, ["a.txt", "b.txt", "c.txt"]),
-    );
-
-    expect(results.map((result) => result._tag)).toEqual(["read", "failed", "read"]);
-    expect(results[1]).toEqual({
-      _tag: "failed",
-      path: "b.txt",
-      message: "git could not read the patch.",
-    });
+    {
+      const { path, checkout } = makeManagedWorktree();
+      for (const name of ["a.txt", "b.txt", "c.txt"]) write(path, name, `${name}\n`);
+      patchFailures.paths.push("b.txt");
+      const results = await run(
+        readFileDiffs(STORAGE_DIR, checkout, UNCOMMITTED, ["a.txt", "b.txt", "c.txt"]),
+      );
+      expect(results.map((result) => result._tag)).toEqual(["read", "failed", "read"]);
+      expect(results[1]).toEqual({
+        _tag: "failed",
+        path: "b.txt",
+        message: "git could not read the patch.",
+      });
+    }
   });
 
   // Rename matching runs among the requested added files and every deletion, so
@@ -750,141 +751,154 @@ describe("the scopes", () => {
     ).toBe(`The commit ${"0".repeat(40)} is not in this checkout's repository.`);
   });
 
-  it("falls back to the recorded base commit when the base branch's ref is missing", async () => {
-    const { path, checkout } = makeManagedWorktree();
-    const common = checkout.commonDirectory!;
-    git(common, "update-ref", "-d", "refs/remotes/origin/main");
-    write(path, "x.txt", "x\n");
-    const changes = await run(readChanges(STORAGE_DIR, checkout, null));
-    expect(changes).toMatchObject({ scope: { kind: "branch" }, base: checkout.baseCommit });
-  });
+  it("handles missing base refs, unresolved bases, unborn HEAD, and unpushed commit counts", async () => {
+    // 1. Falls back to recorded baseCommit when base branch ref is missing.
+    {
+      const { path, checkout } = makeManagedWorktree();
+      const common = checkout.commonDirectory!;
+      git(common, "update-ref", "-d", "refs/remotes/origin/main");
+      write(path, "x.txt", "x\n");
+      const changes = await run(readChanges(STORAGE_DIR, checkout, null));
+      expect(changes, "recorded base fallback").toMatchObject({
+        scope: { kind: "branch" },
+        base: checkout.baseCommit,
+      });
+    }
 
-  it("offers only uncommitted when no base resolves, and says why branch is unavailable", async () => {
-    const remote = makeRemote();
-    const path = cloneUserCheckout(remote);
-    git(path, "remote", "remove", "origin");
-    const checkout = registerClone(path);
-    write(path, "x.txt", "x\n");
+    // 2. Offers only uncommitted when no base resolves, and explains why branch is unavailable.
+    {
+      const path = cloneUserCheckout(makeRemote());
+      git(path, "remote", "remove", "origin");
+      const checkout = registerClone(path);
+      write(path, "x.txt", "x\n");
+      expect((await run(readChanges(STORAGE_DIR, checkout, null))).scope, "no base").toEqual(
+        UNCOMMITTED,
+      );
+      expect(await failureOf(readChanges(STORAGE_DIR, checkout, { kind: "branch" }))).toMatch(
+        /^The branch scope is unavailable/,
+      );
+    }
 
-    expect((await run(readChanges(STORAGE_DIR, checkout, null))).scope).toEqual(UNCOMMITTED);
-    expect(await failureOf(readChanges(STORAGE_DIR, checkout, { kind: "branch" }))).toMatch(
-      /^The branch scope is unavailable/,
-    );
-  });
+    // 3. Unborn HEAD lists staged and untracked files with null base/head.
+    {
+      const path = createTemporaryDir("diff-unborn-");
+      git(path, "init", "-b", "main");
+      write(path, "staged.txt", "s\n");
+      git(path, "add", "staged.txt");
+      write(path, "untracked.txt", "u\n");
+      const checkout = registerClone(path);
+      const changes = await run(readChanges(STORAGE_DIR, checkout, null));
+      expect(changes, "unborn").toMatchObject({ scope: UNCOMMITTED, base: null, head: null });
+      expect(changes.files.map((file) => [file.path, file.change])).toEqual([
+        ["staged.txt", "added"],
+        ["untracked.txt", "added"],
+      ]);
+      expect(await run(readChangeTotals(STORAGE_DIR, checkout))).toEqual({
+        files: 2,
+        additions: 2,
+        deletions: 0,
+        unpushed: null,
+      });
+    }
 
-  it("reads an unborn HEAD: staged and untracked files are added, with no base and no head", async () => {
-    const path = createTemporaryDir("diff-unborn-");
-    git(path, "init", "-b", "main");
-    write(path, "staged.txt", "s\n");
-    git(path, "add", "staged.txt");
-    write(path, "untracked.txt", "u\n");
-    const checkout = registerClone(path);
-
-    const changes = await run(readChanges(STORAGE_DIR, checkout, null));
-
-    expect(changes).toMatchObject({ scope: UNCOMMITTED, base: null, head: null });
-    expect(changes.files.map((file) => [file.path, file.change])).toEqual([
-      ["staged.txt", "added"],
-      ["untracked.txt", "added"],
-    ]);
-    expect(await run(readChangeTotals(STORAGE_DIR, checkout))).toEqual({
-      files: 2,
-      additions: 2,
-      deletions: 0,
-      unpushed: null,
-    });
-  });
-
-  it("counts the commits its upstream does not have", async () => {
-    const remote = makeRemote();
-    const path = cloneUserCheckout(remote);
-    write(path, "a.txt", "a\n");
-    git(path, "add", ".");
-    git(path, "commit", "-m", "local");
-    expect((await run(readChangeTotals(STORAGE_DIR, registerClone(path))))!.unpushed).toBe(1);
+    // 4. Counts unpushed commits.
+    {
+      const path = cloneUserCheckout(makeRemote());
+      write(path, "a.txt", "a\n");
+      git(path, "add", ".");
+      git(path, "commit", "-m", "local");
+      expect((await run(readChangeTotals(STORAGE_DIR, registerClone(path))))!.unpushed).toBe(1);
+    }
   });
 });
 
 describe("the forms of a checkout", () => {
-  it("reads an existing clone's linked worktree, with the clone as its registered Git directory", async () => {
-    const remote = makeRemote();
-    const clone = cloneUserCheckout(remote);
-    const path = join(createTemporaryDir("diff-linked-"), "linked");
-    git(clone, "worktree", "add", "-b", "side", path);
-    write(path, "x.txt", "x\n");
-    const changes = await run(
-      readChanges(STORAGE_DIR, registerWorktree(path, join(clone, ".git")), null),
-    );
-    expect(changes.scope).toEqual({ kind: "branch" });
-    expect(changes.files.map((file) => file.path)).toEqual(["x.txt"]);
-  });
+  it("reads linked worktrees, split indexes, sparse checkouts, SHA-256 repos, and moved submodules", async () => {
+    // 1. Linked worktree.
+    {
+      const clone = cloneUserCheckout(makeRemote());
+      const path = join(createTemporaryDir("diff-linked-"), "linked");
+      git(clone, "worktree", "add", "-b", "side", path);
+      write(path, "x.txt", "x\n");
+      const changes = await run(
+        readChanges(STORAGE_DIR, registerWorktree(path, join(clone, ".git")), null),
+      );
+      expect(changes.scope, "linked worktree").toEqual({ kind: "branch" });
+      expect(changes.files.map((file) => file.path)).toEqual(["x.txt"]);
+    }
 
-  it("reads a checkout with a split index and one with a sparse checkout", async () => {
-    const split = cloneUserCheckout(makeRemote());
-    git(split, "update-index", "--split-index");
-    write(split, "README.md", "changed\n");
-    git(split, "add", "README.md");
-    write(split, "README.md", "changed twice\n");
-    expect(readdirSync(join(split, ".git")).some((name) => name.startsWith("sharedindex."))).toBe(
-      true,
-    );
-    expect(
-      (await run(readChanges(STORAGE_DIR, registerClone(split), UNCOMMITTED))).files.map(
-        (file) => file.path,
-      ),
-    ).toEqual(["README.md"]);
+    // 2. Split index & sparse checkout.
+    {
+      const split = cloneUserCheckout(makeRemote());
+      git(split, "update-index", "--split-index");
+      write(split, "README.md", "changed\n");
+      git(split, "add", "README.md");
+      write(split, "README.md", "changed twice\n");
+      expect(readdirSync(join(split, ".git")).some((name) => name.startsWith("sharedindex."))).toBe(
+        true,
+      );
+      expect(
+        (await run(readChanges(STORAGE_DIR, registerClone(split), UNCOMMITTED))).files.map(
+          (file) => file.path,
+        ),
+        "split index",
+      ).toEqual(["README.md"]);
 
-    const remote = makeRemote();
-    write(remote.work, "inside/a.txt", "a\n");
-    write(remote.work, "outside/b.txt", "b\n");
-    git(remote.work, "add", ".");
-    git(remote.work, "commit", "-m", "two folders");
-    git(remote.work, "push", remote.path, "main");
-    const sparse = cloneUserCheckout(remote);
-    git(sparse, "sparse-checkout", "set", "--cone", "inside");
-    expect(existsSync(join(sparse, "outside"))).toBe(false);
-    write(sparse, "inside/a.txt", "changed\n");
-    expect(
-      (await run(readChanges(STORAGE_DIR, registerClone(sparse), UNCOMMITTED))).files.map(
-        (file) => file.path,
-      ),
-    ).toEqual(["inside/a.txt"]);
-  });
+      const remote = makeRemote();
+      write(remote.work, "inside/a.txt", "a\n");
+      write(remote.work, "outside/b.txt", "b\n");
+      git(remote.work, "add", ".");
+      git(remote.work, "commit", "-m", "two folders");
+      git(remote.work, "push", remote.path, "main");
+      const sparse = cloneUserCheckout(remote);
+      git(sparse, "sparse-checkout", "set", "--cone", "inside");
+      expect(existsSync(join(sparse, "outside"))).toBe(false);
+      write(sparse, "inside/a.txt", "changed\n");
+      expect(
+        (await run(readChanges(STORAGE_DIR, registerClone(sparse), UNCOMMITTED))).files.map(
+          (file) => file.path,
+        ),
+        "sparse checkout",
+      ).toEqual(["inside/a.txt"]);
+    }
 
-  it("reads a SHA-256 repository", async () => {
-    const path = createTemporaryDir("diff-sha256-");
-    git(path, "init", "--object-format=sha256", "-b", "main");
-    write(path, "a.txt", "a\n");
-    git(path, "add", ".");
-    git(path, "commit", "-m", "first");
-    write(path, "a.txt", "b\n");
-    const checkout = registerClone(path);
-    const changes = await run(readChanges(STORAGE_DIR, checkout, null));
-    expect(changes.head).toMatch(/^[0-9a-f]{64}$/);
-    expect(changes.files.map((file) => file.path)).toEqual(["a.txt"]);
-    expect((await run(readFileDiff(STORAGE_DIR, checkout, null, "a.txt"))).patch).toContain("+b");
-  });
+    // 3. SHA-256 repository.
+    {
+      const path = createTemporaryDir("diff-sha256-");
+      git(path, "init", "--object-format=sha256", "-b", "main");
+      write(path, "a.txt", "a\n");
+      git(path, "add", ".");
+      git(path, "commit", "-m", "first");
+      write(path, "a.txt", "b\n");
+      const checkout = registerClone(path);
+      const changes = await run(readChanges(STORAGE_DIR, checkout, null));
+      expect(changes.head, "sha256").toMatch(/^[0-9a-f]{64}$/);
+      expect(changes.files.map((file) => file.path)).toEqual(["a.txt"]);
+      expect((await run(readFileDiff(STORAGE_DIR, checkout, null, "a.txt"))).patch).toContain("+b");
+    }
 
-  it("shows a submodule whose recorded commit moved as one changed path, never entering it", async () => {
-    const remote = makeRemote();
-    const sub = cloneUserCheckout(makeRemote());
-    const path = cloneUserCheckout(remote);
-    git(path, "-c", "protocol.file.allow=always", "submodule", "add", sub, "sub");
-    git(path, "commit", "-m", "submodule");
-    const recorded = git(join(path, "sub"), "rev-parse", "HEAD");
-    write(join(path, "sub"), "inside.txt", "in the submodule\n");
-    git(join(path, "sub"), "add", ".");
-    git(join(path, "sub"), "commit", "-m", "moved");
-    const moved = git(join(path, "sub"), "rev-parse", "HEAD");
-    write(join(path, "sub"), "dirty.txt", "never read\n");
-    const checkout = registerClone(path);
-
-    const changes = await run(readChanges(STORAGE_DIR, checkout, UNCOMMITTED));
-
-    expect(changes.files.map((file) => [file.path, file.change])).toEqual([["sub", "modified"]]);
-    const patch = (await run(readFileDiff(STORAGE_DIR, checkout, UNCOMMITTED, "sub"))).patch;
-    expect(patch).toContain(`-Subproject commit ${recorded}`);
-    expect(patch).toContain(`+Subproject commit ${moved}`);
+    // 4. Moved submodule.
+    {
+      const sub = cloneUserCheckout(makeRemote());
+      const path = cloneUserCheckout(makeRemote());
+      git(path, "-c", "protocol.file.allow=always", "submodule", "add", sub, "sub");
+      git(path, "commit", "-m", "submodule");
+      const recorded = git(join(path, "sub"), "rev-parse", "HEAD");
+      write(join(path, "sub"), "inside.txt", "in the submodule\n");
+      git(join(path, "sub"), "add", ".");
+      git(join(path, "sub"), "commit", "-m", "moved");
+      const moved = git(join(path, "sub"), "rev-parse", "HEAD");
+      write(join(path, "sub"), "dirty.txt", "never read\n");
+      const checkout = registerClone(path);
+      const changes = await run(readChanges(STORAGE_DIR, checkout, UNCOMMITTED));
+      expect(
+        changes.files.map((file) => [file.path, file.change]),
+        "submodule",
+      ).toEqual([["sub", "modified"]]);
+      const patch = (await run(readFileDiff(STORAGE_DIR, checkout, UNCOMMITTED, "sub"))).patch;
+      expect(patch).toContain(`-Subproject commit ${recorded}`);
+      expect(patch).toContain(`+Subproject commit ${moved}`);
+    }
   });
 });
 
@@ -1140,52 +1154,55 @@ describe("containment", () => {
     expect(JSON.stringify([changes, diffs])).not.toContain(SECRET);
   });
 
-  it("refuses a checkout whose .git points outside its registered storage", async () => {
-    const { path, checkout } = makeManagedWorktree();
-    const other = cloneUserCheckout(makeRemote());
-    writeFileSync(join(path, ".git"), `gitdir: ${join(other, ".git")}\n`);
-    expect(await failureOf(readChanges(STORAGE_DIR, checkout, null))).toMatch(
-      /^The checkout's Git storage is not the one this runner registered/,
-    );
-    expect(await failureOf(readChangeTotals(STORAGE_DIR, checkout))).toMatch(
-      /not the one this runner registered/,
-    );
-  });
+  it("refuses redirected .git or alternates, and lists tracked FIFOs as binary without opening them", async () => {
+    {
+      const { path, checkout } = makeManagedWorktree();
+      const other = cloneUserCheckout(makeRemote());
+      writeFileSync(join(path, ".git"), `gitdir: ${join(other, ".git")}\n`);
+      expect(await failureOf(readChanges(STORAGE_DIR, checkout, null)), "redirected .git").toMatch(
+        /^The checkout's Git storage is not the one this runner registered/,
+      );
+      expect(await failureOf(readChangeTotals(STORAGE_DIR, checkout))).toMatch(
+        /not the one this runner registered/,
+      );
+    }
 
-  it("refuses a repository whose objects borrow from outside its Git directory", async () => {
-    const path = cloneUserCheckout(makeRemote());
-    const other = cloneUserCheckout(makeRemote());
-    writeFileSync(
-      join(path, ".git", "objects", "info", "alternates"),
-      `${join(other, ".git", "objects")}\n`,
-    );
-    expect(await failureOf(readChanges(STORAGE_DIR, registerClone(path), null))).toMatch(
-      /^The checkout's Git storage is not the one this runner registered/,
-    );
-  });
+    {
+      const path = cloneUserCheckout(makeRemote());
+      const other = cloneUserCheckout(makeRemote());
+      writeFileSync(
+        join(path, ".git", "objects", "info", "alternates"),
+        `${join(other, ".git", "objects")}\n`,
+      );
+      expect(
+        await failureOf(readChanges(STORAGE_DIR, registerClone(path), null)),
+        "alternates",
+      ).toMatch(/^The checkout's Git storage is not the one this runner registered/);
+    }
 
-  it("lists a tracked file replaced by a FIFO as binary, without opening it", async () => {
-    // Git lists no untracked FIFO, so a FIFO reaches a diff only where a tracked file was.
-    const { path, checkout } = makeManagedWorktree();
-    rmSync(join(path, "README.md"));
-    Bun.spawnSync(["mkfifo", join(path, "README.md")]);
-    const changes = await run(readChanges(STORAGE_DIR, checkout, UNCOMMITTED));
-    expect(changes.files).toEqual([
-      {
-        path: "README.md",
-        previousPath: null,
-        change: "modified",
-        additions: 0,
-        deletions: 0,
-        binary: true,
-        // A special file's content is never read, so an edit to it cannot be seen.
-        revision: null,
-      },
-    ]);
-    expect(await run(readFileDiff(STORAGE_DIR, checkout, UNCOMMITTED, "README.md"))).toMatchObject({
-      patch: null,
-      patchOmitted: "binary",
-    });
+    {
+      const { path, checkout } = makeManagedWorktree();
+      rmSync(join(path, "README.md"));
+      Bun.spawnSync(["mkfifo", join(path, "README.md")]);
+      const changes = await run(readChanges(STORAGE_DIR, checkout, UNCOMMITTED));
+      expect(changes.files, "FIFO").toEqual([
+        {
+          path: "README.md",
+          previousPath: null,
+          change: "modified",
+          additions: 0,
+          deletions: 0,
+          binary: true,
+          revision: null,
+        },
+      ]);
+      expect(
+        await run(readFileDiff(STORAGE_DIR, checkout, UNCOMMITTED, "README.md")),
+      ).toMatchObject({
+        patch: null,
+        patchOmitted: "binary",
+      });
+    }
   });
 
   it("never answers with the secret while a file and a folder are swapped for outside links 500 times", async () => {

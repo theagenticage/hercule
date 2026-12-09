@@ -21,106 +21,118 @@ const WITH_SCHEMA = { hasOutputSchema: true, text: "" };
 const WITHOUT_SCHEMA = { hasOutputSchema: false, text: "All tests pass." };
 
 describe("buildAgentStepOutcome", () => {
-  it("completes with the structured value of a completed turn", () => {
-    const ending = buildTurnEnd("completed", {
-      structuredResult: { outcome: "ok", value: { verdict: "approve" } },
-    });
-    expect(buildAgentStepOutcome(ending, WITH_SCHEMA)).toEqual({
+  it("completes with structured output when a schema is set, or final text otherwise", () => {
+    expect(
+      buildAgentStepOutcome(
+        buildTurnEnd("completed", {
+          structuredResult: { outcome: "ok", value: { verdict: "approve" } },
+        }),
+        WITH_SCHEMA,
+      ),
+      "with schema",
+    ).toEqual({
       status: "completed",
       output: { verdict: "approve" },
     });
-  });
 
-  it("completes with the final message of a completed turn when the session has no schema", () => {
-    expect(buildAgentStepOutcome(buildTurnEnd("completed"), WITHOUT_SCHEMA)).toEqual({
+    expect(buildAgentStepOutcome(buildTurnEnd("completed"), WITHOUT_SCHEMA), "with text").toEqual({
       status: "completed",
       output: { text: "All tests pass.", exitStatus: "completed" },
     });
-  });
 
-  it("completes with empty text when a turn without a schema wrote no message", () => {
     expect(
       buildAgentStepOutcome(buildTurnEnd("completed"), { hasOutputSchema: false, text: "" }),
+      "empty text",
     ).toEqual({ status: "completed", output: { text: "", exitStatus: "completed" } });
   });
 
-  it("fails with schema_failure and the harness's reason when the result did not match", () => {
-    const ending = buildTurnEnd("completed", {
-      structuredResult: { outcome: "schema-failure", reason: "missing property verdict" },
-    });
-    expect(buildAgentStepOutcome(ending, WITH_SCHEMA)).toEqual({
+  it("reports schema_failure, turn failure/interruption, and caps message length", () => {
+    expect(
+      buildAgentStepOutcome(
+        buildTurnEnd("completed", {
+          structuredResult: { outcome: "schema-failure", reason: "missing property verdict" },
+        }),
+        WITH_SCHEMA,
+      ),
+      "completed schema failure",
+    ).toEqual({
       status: "failed",
       code: "schema_failure",
       message:
         "The turn gave no valid result for the step's output schema: missing property verdict",
     });
-  });
 
-  it("fails with schema_failure when a failed turn reports a schema failure, as Codex does", () => {
-    const ending = buildTurnEnd("failed", {
-      error: "turn failed",
-      structuredResult: { outcome: "schema-failure", reason: "schema is unsatisfiable" },
-    });
-    expect(buildAgentStepOutcome(ending, WITH_SCHEMA)).toMatchObject({
-      status: "failed",
-      code: "schema_failure",
-    });
-  });
+    expect(
+      buildAgentStepOutcome(
+        buildTurnEnd("failed", {
+          error: "turn failed",
+          structuredResult: { outcome: "schema-failure", reason: "schema is unsatisfiable" },
+        }),
+        WITH_SCHEMA,
+      ),
+      "failed turn schema failure",
+    ).toMatchObject({ status: "failed", code: "schema_failure" });
 
-  it("fails with schema_failure when a session with a schema completes a turn with no result", () => {
-    expect(buildAgentStepOutcome(buildTurnEnd("completed"), WITH_SCHEMA)).toEqual({
+    expect(
+      buildAgentStepOutcome(buildTurnEnd("completed"), WITH_SCHEMA),
+      "missing structured result",
+    ).toEqual({
       status: "failed",
       code: "schema_failure",
       message: "The step's turn completed without a result for the step's output schema.",
     });
-  });
 
-  it("fails with session_failed and the turn's error when the turn failed", () => {
-    const ending = buildTurnEnd("failed", { error: "rate limited" });
-    expect(buildAgentStepOutcome(ending, WITHOUT_SCHEMA)).toEqual({
+    expect(
+      buildAgentStepOutcome(buildTurnEnd("failed", { error: "rate limited" }), WITHOUT_SCHEMA),
+      "failed turn",
+    ).toEqual({
       status: "failed",
       code: "session_failed",
       message: "The step's turn failed: rate limited",
     });
-  });
 
-  it("fails with session_failed when the turn was interrupted", () => {
-    expect(buildAgentStepOutcome(buildTurnEnd("interrupted"), WITH_SCHEMA)).toEqual({
+    expect(buildAgentStepOutcome(buildTurnEnd("interrupted"), WITH_SCHEMA), "interrupted").toEqual({
       status: "failed",
       code: "session_failed",
       message: "The step's turn was interrupted before it finished.",
     });
+
+    const longOutcome = buildAgentStepOutcome(
+      buildTurnEnd("failed", { error: "x".repeat(MAX_MESSAGE_LENGTH) }),
+      WITHOUT_SCHEMA,
+    );
+    expect(longOutcome.status === "failed" && longOutcome.message.length, "truncated").toBe(
+      MAX_MESSAGE_LENGTH,
+    );
   });
 
-  it.each<[ExitReason, string]>([
-    ["stopped", "it was stopped"],
-    ["process_exit", "its harness process exited"],
-    ["idle_unload", "it was unloaded for being idle"],
-    ["runner_restart", "the runner shut down"],
-    ["crash", "it crashed"],
-    ["inactivity_timeout", "it reported nothing for longer than its inactivity timeout"],
-    ["absolute_timeout", "it ran past its absolute time limit"],
-    ["workspace_failed", "its workspace could not be made"],
-  ])("fails with session_failed naming why the session ended: %s", (reason, why) => {
-    expect(buildAgentStepOutcome(buildExit(reason), WITH_SCHEMA)).toEqual({
-      status: "failed",
-      code: "session_failed",
-      message: `The session ended before the step's turn finished, because ${why}.`,
-    });
-  });
+  it("maps every session exit reason to session_failed and appends any exit message", () => {
+    const cases: ReadonlyArray<readonly [ExitReason, string]> = [
+      ["stopped", "it was stopped"],
+      ["process_exit", "its harness process exited"],
+      ["idle_unload", "it was unloaded for being idle"],
+      ["runner_restart", "the runner shut down"],
+      ["crash", "it crashed"],
+      ["inactivity_timeout", "it reported nothing for longer than its inactivity timeout"],
+      ["absolute_timeout", "it ran past its absolute time limit"],
+      ["workspace_failed", "its workspace could not be made"],
+    ];
+    for (const [reason, why] of cases) {
+      expect(buildAgentStepOutcome(buildExit(reason), WITH_SCHEMA), reason).toEqual({
+        status: "failed",
+        code: "session_failed",
+        message: `The session ended before the step's turn finished, because ${why}.`,
+      });
+    }
 
-  it("adds the exit's own message after the reason", () => {
-    expect(buildAgentStepOutcome(buildExit("crash", "exit code 137"), WITH_SCHEMA)).toEqual({
+    expect(
+      buildAgentStepOutcome(buildExit("crash", "exit code 137"), WITH_SCHEMA),
+      "with message",
+    ).toEqual({
       status: "failed",
       code: "session_failed",
       message:
         "The session ended before the step's turn finished, because it crashed: exit code 137",
     });
-  });
-
-  it("cuts a long message to the protocol's limit", () => {
-    const ending = buildTurnEnd("failed", { error: "x".repeat(MAX_MESSAGE_LENGTH) });
-    const outcome = buildAgentStepOutcome(ending, WITHOUT_SCHEMA);
-    expect(outcome.status === "failed" && outcome.message.length).toBe(MAX_MESSAGE_LENGTH);
   });
 });

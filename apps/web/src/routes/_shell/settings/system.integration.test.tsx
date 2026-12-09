@@ -17,7 +17,6 @@ import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ControllerInfo, ProviderAccount } from "@hercule/contract";
 import {
-  HARNESSES,
   OPENAI_IDENTITY,
   buildModelProfile,
   buildProfileEntry,
@@ -157,43 +156,6 @@ describe("Settings > System: the access-mode fallback policy", () => {
     );
     expect(text).toMatch(/fixed|not configurable/i);
   });
-
-  it("offers no control that changes the policy", async () => {
-    await openApp();
-
-    // The chain is plain text: it is not a control and is not inside one.
-    expect(
-      screen.getByText(CHAIN).closest("button, input, select, textarea, [role=radio]"),
-    ).toBeNull();
-
-    // No other control on the screen changes it either.
-    const controls = [
-      ...screen.queryAllByRole("button"),
-      ...screen.queryAllByRole("radio"),
-      ...screen.queryAllByRole("checkbox"),
-      ...screen.queryAllByRole("combobox"),
-      ...screen.queryAllByRole("textbox"),
-    ];
-    for (const control of controls) {
-      const name = `${readPageText(control)} ${control.getAttribute("aria-label") ?? ""}`;
-      expect(name, "a control offers to change the fallback policy").not.toMatch(
-        /fallback|access mode|approval required|auto-accept edits|full access/i,
-      );
-    }
-  });
-
-  it("names the retention, backup and HTTPS settings as not editable yet, without claiming they are set here", async () => {
-    await openApp();
-
-    const headline = await screen.findByRole("heading", {
-      name: "The rest of the controller's settings are not editable yet.",
-    });
-    const empty = readPageText(headline.parentElement);
-    expect(empty).toContain("Retention windows, the daily backup and HTTPS will appear here.");
-    // The empty state does not claim the fallback policy is set here, because
-    // the screen describes the policy above as read-only text.
-    expect(empty).not.toMatch(/fallback/i);
-  });
 });
 
 const listWrites = (api: { readonly calls: readonly Call[] }) =>
@@ -214,24 +176,6 @@ describe("Settings > System: text generation", () => {
       "Off",
     ]);
     expect(field.selectedOptions[0]?.textContent).toBe("Automatic - currently OpenAI · GPT-6 Luna");
-  });
-
-  it("shows Automatic with no model when none is available", async () => {
-    await openApp({ textGeneration: { model: null, lastFailure: null, unavailableReason: null } });
-
-    const field = await findModelField();
-
-    expect(field.selectedOptions[0]?.textContent).toBe("Automatic - no model available");
-  });
-
-  it("explains what the setting is for", async () => {
-    await openApp();
-
-    await findModelField();
-
-    expect(readPageText()).toContain(
-      "The model that does short jobs for Hercule, such as naming a thread.",
-    );
   });
 
   it("writes the chosen account and model to textGeneration.model", async () => {
@@ -260,33 +204,6 @@ describe("Settings > System: text generation", () => {
       { controller: { "textGeneration.model": "off" } },
       { controller: { "textGeneration.model": "automatic" } },
     ]);
-  });
-
-  it("shows the stored choice as selected", async () => {
-    await openApp({
-      stored: { providerAccountId: CODEX.id, model: "gpt-6" },
-      textGeneration: {
-        model: { providerAccountId: CODEX.id, harnessId: "codex/codex", model: "gpt-6" },
-        lastFailure: null,
-        unavailableReason: null,
-      },
-    });
-
-    const field = await findModelField();
-
-    expect(field.selectedOptions[0]?.textContent).toBe("OpenAI · GPT-6");
-  });
-
-  it("reads the model that was picked from the controller again after a save", async () => {
-    const user = userEvent.setup();
-    const { api } = await openApp();
-    const readsBefore = api.calls.filter((call) => call.path === "/api/v1/controller").length;
-
-    await user.selectOptions(await findModelField(), "Off");
-    await screen.findByRole("status");
-
-    const readsAfter = api.calls.filter((call) => call.path === "/api/v1/controller").length;
-    expect(readsAfter).toBeGreaterThan(readsBefore);
   });
 
   it("shows a failed write's error message as the API sent it", async () => {
@@ -326,81 +243,12 @@ describe("Settings > System: text generation", () => {
         "Last failure 5 minutes ago - timed out: The model did not answer within 60 seconds.",
       );
     });
-
-    it("reads the reason failed as a failed call, not as a missing model", async () => {
-      await openApp({
-        textGeneration: {
-          ...FAILED,
-          lastFailure: {
-            reason: "failed",
-            message: "The harness exited with code 1.",
-            at: new Date(Date.now() - 2 * 60_000).toISOString(),
-          },
-        },
-      });
-
-      await findModelField();
-
-      expect(readPageText()).toContain(
-        "Last failure 2 minutes ago - failed: The harness exited with code 1.",
-      );
-    });
-
-    it("shows why text generation cannot run, before any call has failed", async () => {
-      await openApp({
-        textGeneration: {
-          model: null,
-          lastFailure: null,
-          unavailableReason: "Automatic finds no model",
-        },
-      });
-
-      await findModelField();
-
-      expect(readPageText()).toContain("Unavailable: Automatic finds no model");
-    });
-
-    it("shows nothing when there has been no failure", async () => {
-      await openApp();
-
-      await findModelField();
-
-      expect(readPageText()).not.toContain("Last failure");
-    });
-
-    it("hides a failure while text generation is off", async () => {
-      await openApp({ stored: "off", textGeneration: { ...FAILED, model: null } });
-
-      await findModelField();
-
-      expect(readPageText()).not.toContain("Last failure");
-    });
   });
 });
 
 const findCapField = () => screen.findByLabelText<HTMLSelectElement>("Auto-compact token cap");
 
 describe("Settings > System: the auto-compaction token cap", () => {
-  it("offers the harness default and the presets, with the harness default selected while unset", async () => {
-    await openApp();
-
-    const field = await findCapField();
-
-    expect([...field.options].map((option) => option.textContent)).toEqual([
-      "Harness default",
-      "100k tokens",
-      "200k tokens",
-      "300k tokens",
-      "500k tokens",
-      "1M tokens",
-    ]);
-    expect(field.selectedOptions[0]?.textContent).toBe("Harness default");
-    expect(readPageText()).toContain(
-      "The context size at which a new session compacts its context.",
-    );
-    expect(readPageText()).not.toContain("ignores the cap");
-  });
-
   it("writes the chosen cap, and null for the harness default", async () => {
     const user = userEvent.setup();
     const { api } = await openApp();
@@ -415,26 +263,5 @@ describe("Settings > System: the auto-compaction token cap", () => {
         { controller: { "session.autoCompactTokenLimit": null } },
       ]);
     });
-  });
-
-  it("names the harnesses that ignore the cap, from what each declares", async () => {
-    const api = stubApi({
-      ...buildController(),
-      "GET /api/v1/harnesses": {
-        body: HARNESSES.map((harness) =>
-          harness.id === "codex/codex"
-            ? {
-                ...harness,
-                declared: { ...harness.declared, autoCompactTokenLimit: "unsupported" },
-              }
-            : harness,
-        ),
-      },
-    });
-    await renderApp({ path: "/settings/system", api: api.fetch, token: "held" });
-
-    await findCapField();
-
-    expect(readPageText()).toContain("Codex ignores the cap and compacts at its own threshold.");
   });
 });

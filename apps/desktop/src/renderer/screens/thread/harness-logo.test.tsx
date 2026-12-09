@@ -10,31 +10,26 @@ import { HarnessLogo } from "./harness-logo";
 afterEach(cleanup);
 
 describe("HarnessLogo", () => {
-  it.each(["claude-code/claude-code", "codex/codex", "antigravity/antigravity"])(
-    "draws %s as an SVG mark",
-    (harnessId) => {
+  it("draws an accessible-hidden SVG mark for each shipped SVG harness and π for pi/pi", () => {
+    for (const harnessId of ["claude-code/claude-code", "codex/codex", "antigravity/antigravity"]) {
       const { container } = render(<HarnessLogo harnessId={harnessId} size={13} />);
-
       const svg = container.querySelector("svg");
-      expect(svg).not.toBeNull();
+      expect(svg, harnessId).not.toBeNull();
       expect(svg!.getAttribute("fill")).toBe("currentColor");
       expect(svg!.getAttribute("aria-hidden")).toBe("true");
-    },
-  );
+      cleanup();
+    }
 
-  it("draws pi as the character π, not as an SVG", () => {
     const { container } = render(<HarnessLogo harnessId="pi/pi" size={13} />);
-
     expect(container.querySelector("svg")).toBeNull();
     expect(container.textContent).toBe("π");
   });
 
-  it.each(["something-else/something-else", "claude-code", "codex", "pi"])(
-    "draws nothing for %s, which is not a qualified harness id it has a mark for",
-    (harnessId) => {
+  it("draws nothing for unknown or unqualified harness ids", () => {
+    for (const harnessId of ["something-else/something-else", "claude-code", "codex", "pi"]) {
       const { container } = render(<HarnessLogo harnessId={harnessId} size={13} />);
-
-      expect(container.innerHTML).toBe("");
-    },
-  );
+      expect(container.innerHTML, harnessId).toBe("");
+      cleanup();
+    }
+  });
 });

@@ -67,119 +67,100 @@ const buildRepo = (
 };
 
 describe("convertEditedFiles", () => {
-  it("resolves a relative path against the working directory", () => {
-    const { cwd, checkouts } = buildRepo(createRoot());
-    expect(listFiles(cwd, checkouts, ["src/a.ts"])).toEqual([
-      { resourceId: REPO, path: "src/a.ts" },
-    ]);
-  });
-
-  it("takes an absolute path as it is, and removes `.` and `..` parts", () => {
-    const { cwd, checkouts } = buildRepo(createRoot());
-    expect(listFiles(cwd, checkouts, [join(cwd, "src", ".", "x", "..", "a.ts")])).toEqual([
-      { resourceId: REPO, path: "src/a.ts" },
-    ]);
-  });
-
-  it("finds a file through the real path of a checkout reached by a symbolic link", () => {
-    const root = createRoot();
-    const { cwd } = buildRepo(root);
-    const link = join(root, "link");
-    symlinkSync(cwd, link);
-    // The checkout is registered under the link; the harness wrote the real path.
-    const checkouts = buildSessionCheckouts([checkoutAt(REPO, link)]);
-    expect(listFiles(link, checkouts, [join(cwd, "src", "a.ts")])).toEqual([
-      { resourceId: REPO, path: "src/a.ts" },
-    ]);
-    expect(listFiles(link, checkouts, ["src/a.ts"])).toEqual([
-      { resourceId: REPO, path: "src/a.ts" },
-    ]);
-  });
-
-  it("finds a file reached by a link that points into the checkout", () => {
+  it("resolves relative, normalized absolute, symlinked, and deleted paths and deduplicates in first-seen order", () => {
     const root = createRoot();
     const { cwd, checkouts } = buildRepo(root);
-    const link = join(root, "elsewhere");
-    symlinkSync(cwd, link);
-    expect(listFiles(cwd, checkouts, [join(link, "src", "a.ts")])).toEqual([
-      { resourceId: REPO, path: "src/a.ts" },
-    ]);
-  });
-
-  it("lets the longest checkout win when checkouts nest", () => {
-    const root = createRoot();
-    const { cwd } = buildRepo(root);
-    const inner = join(cwd, "src");
-    const checkouts = buildSessionCheckouts([checkoutAt(REPO, cwd), checkoutAt(INNER, inner)]);
-    expect(listFiles(cwd, checkouts, ["src/a.ts", "other.ts"])).toEqual([
-      { resourceId: INNER, path: "a.ts" },
-      { resourceId: REPO, path: "other.ts" },
-    ]);
-  });
-
-  it("finds a deleted file by the real path of its directory", () => {
-    const root = createRoot();
-    const { cwd } = buildRepo(root);
     const link = join(root, "link");
     symlinkSync(cwd, link);
-    const checkouts = buildSessionCheckouts([checkoutAt(REPO, cwd)]);
-    expect(listFiles(link, checkouts, ["src/gone.ts"])).toEqual([
+
+    expect(listFiles(cwd, checkouts, ["src/a.ts"]), "relative").toEqual([
+      { resourceId: REPO, path: "src/a.ts" },
+    ]);
+    expect(
+      listFiles(cwd, checkouts, [join(cwd, "src", ".", "x", "..", "a.ts")]),
+      "normalized",
+    ).toEqual([{ resourceId: REPO, path: "src/a.ts" }]);
+    expect(listFiles(cwd, checkouts, [join(link, "src", "a.ts")]), "via symlink").toEqual([
+      { resourceId: REPO, path: "src/a.ts" },
+    ]);
+    expect(listFiles(link, checkouts, ["src/gone.ts"]), "deleted file").toEqual([
       { resourceId: REPO, path: "src/gone.ts" },
     ]);
-  });
-
-  it("drops a path outside every checkout", () => {
-    const root = createRoot();
-    const { cwd, checkouts } = buildRepo(root);
-    expect(listFiles(cwd, checkouts, [join(root, "other", "a.ts"), "/etc/hosts"])).toEqual([]);
-  });
-
-  it("drops a path that escapes the checkout with `..`", () => {
-    const { cwd, checkouts } = buildRepo(createRoot());
-    expect(listFiles(cwd, checkouts, ["../outside.ts", "src/../../outside.ts"])).toEqual([]);
-  });
-
-  it("drops a sibling directory that only shares the checkout's name as a prefix", () => {
-    const root = createRoot();
-    const { cwd, checkouts } = buildRepo(root);
-    expect(listFiles(cwd, checkouts, [`${cwd}-other/a.ts`])).toEqual([]);
-  });
-
-  it("drops the checkout's root itself", () => {
-    const { cwd, checkouts } = buildRepo(createRoot());
-    expect(listFiles(cwd, checkouts, [".", cwd])).toEqual([]);
-  });
-
-  it("drops a path with a control character", () => {
-    const { cwd, checkouts } = buildRepo(createRoot());
-    expect(listFiles(cwd, checkouts, ["src/a\nb.ts", "src/a\u0000.ts"])).toEqual([]);
-  });
-
-  it("drops a path longer than 1024 characters inside the checkout, and keeps one of exactly 1024", () => {
-    const { cwd, checkouts } = buildRepo(createRoot());
-    const exact = "a".repeat(1024);
-    expect(listFiles(cwd, checkouts, [exact, "a".repeat(1025)])).toEqual([
-      { resourceId: REPO, path: exact },
+    expect(listFiles(cwd, checkouts, ["removed/dir/gone.ts"]), "deleted dir").toEqual([
+      { resourceId: REPO, path: "removed/dir/gone.ts" },
     ]);
-  });
-
-  it("reports each file once, in the order first seen", () => {
-    const { cwd, checkouts } = buildRepo(createRoot());
     expect(
       listFiles(cwd, checkouts, ["b.ts", "src/a.ts", join(cwd, "b.ts"), "./src/a.ts"]),
+      "dedup order",
     ).toEqual([
       { resourceId: REPO, path: "b.ts" },
       { resourceId: REPO, path: "src/a.ts" },
     ]);
+
+    const linkedCheckouts = buildSessionCheckouts([checkoutAt(REPO, link)]);
+    expect(
+      listFiles(link, linkedCheckouts, [join(cwd, "src", "a.ts")]),
+      "registered via link abs",
+    ).toEqual([{ resourceId: REPO, path: "src/a.ts" }]);
+    expect(listFiles(link, linkedCheckouts, ["src/a.ts"]), "registered via link rel").toEqual([
+      { resourceId: REPO, path: "src/a.ts" },
+    ]);
   });
 
-  it("reports nothing for a session with no checkouts", () => {
-    expect(listFiles("/scratch", [], ["a.ts"])).toEqual([]);
+  it("matches the longest nested checkout consistently across real and symlinked paths", () => {
+    const root = createRoot();
+    const { cwd } = buildRepo(root);
+    writeFileSync(join(cwd, "src", "index.ts"), "");
+    const inner = join(cwd, "src");
+
+    const plainCheckouts = buildSessionCheckouts([checkoutAt(REPO, cwd), checkoutAt(INNER, inner)]);
+    expect(listFiles(cwd, plainCheckouts, ["src/a.ts", "other.ts"]), "nested").toEqual([
+      { resourceId: INNER, path: "a.ts" },
+      { resourceId: REPO, path: "other.ts" },
+    ]);
+
+    const longLink = join(root, "a-long-link-name-that-is-longer-than-the-real-path");
+    symlinkSync(cwd, longLink);
+    const mixedCheckouts = buildSessionCheckouts([
+      checkoutAt(REPO, longLink),
+      checkoutAt(INNER, inner),
+    ]);
+    const expected = [{ resourceId: INNER, path: "index.ts" }];
+    expect(listFiles(longLink, mixedCheckouts, ["src/index.ts"]), "link rel").toEqual(expected);
+    expect(listFiles(longLink, mixedCheckouts, [join(cwd, "src", "index.ts")]), "real abs").toEqual(
+      expected,
+    );
+    expect(
+      listFiles(longLink, mixedCheckouts, [join(longLink, "src", "index.ts")]),
+      "link abs",
+    ).toEqual(expected);
   });
 
-  it("drops a path with a bidirectional override, a C1 control or a line separator", () => {
-    const { cwd, checkouts } = buildRepo(createRoot());
-    expect(listFiles(cwd, checkouts, ["a\u202eb.ts", "a\u0085b.ts", "a\u2028b.ts"])).toEqual([]);
+  it("drops outside, escaping, sibling-prefix, root, control/bidi, over-length, and checkout-less paths", () => {
+    const root = createRoot();
+    const { cwd, checkouts } = buildRepo(root);
+    const exact = "a".repeat(1024);
+
+    expect(
+      listFiles(cwd, checkouts, [
+        join(root, "other", "a.ts"),
+        "/etc/hosts",
+        "../outside.ts",
+        "src/../../outside.ts",
+        `${cwd}-other/a.ts`,
+        ".",
+        cwd,
+        "src/a\nb.ts",
+        "src/a\u0000.ts",
+        "a\u202eb.ts",
+        "a\u0085b.ts",
+        "a\u2028b.ts",
+        "a".repeat(1025),
+        exact,
+      ]),
+    ).toEqual([{ resourceId: REPO, path: exact }]);
+
+    expect(listFiles("/scratch", [], ["a.ts"]), "no checkouts").toEqual([]);
   });
 
   it("maps case variants of one file to one key on a case-insensitive filesystem", (context) => {
@@ -192,64 +173,33 @@ describe("convertEditedFiles", () => {
     ]);
   });
 
-  it("gives one file one key when an outer checkout is registered through a link and an inner one by its real path", () => {
-    const root = createRoot();
-    const { cwd } = buildRepo(root);
-    writeFileSync(join(cwd, "src", "index.ts"), "");
-    const longLink = join(root, "a-long-link-name-that-is-longer-than-the-real-path");
-    symlinkSync(cwd, longLink);
-    const checkouts = buildSessionCheckouts([
-      checkoutAt(REPO, longLink),
-      checkoutAt(INNER, join(cwd, "src")),
-    ]);
-    const expected = [{ resourceId: INNER, path: "index.ts" }];
-    expect(listFiles(longLink, checkouts, ["src/index.ts"])).toEqual(expected);
-    expect(listFiles(longLink, checkouts, [join(cwd, "src", "index.ts")])).toEqual(expected);
-    expect(listFiles(longLink, checkouts, [join(longLink, "src", "index.ts")])).toEqual(expected);
-  });
-
-  it("finds a deleted file in a directory that is gone too, by its nearest existing ancestor", () => {
+  it("enforces the 256-file cap and examination budget and reports unchecked counts", () => {
     const { cwd, checkouts } = buildRepo(createRoot());
-    expect(listFiles(cwd, checkouts, ["removed/dir/gone.ts"])).toEqual([
-      { resourceId: REPO, path: "removed/dir/gone.ts" },
-    ]);
-  });
 
-  it("stops at 256 files and counts the paths it did not look at", () => {
-    const { cwd, checkouts } = buildRepo(createRoot());
-    const paths = Array.from({ length: 300 }, (_, index) => `gen/${index}.ts`);
-    const converted = convertEditedFiles(cwd, checkouts, [...paths, ...paths]);
-    expect(converted.files).toHaveLength(256);
-    expect(converted.unchecked).toBe(44);
-  });
-
-  it("stops examining paths past the budget, so a flood of outside paths cannot hide into unbounded work", () => {
-    const { cwd, checkouts } = buildRepo(createRoot());
-    const outside = Array.from({ length: 2000 }, (_, index) => `/elsewhere/${index}.ts`);
-    const converted = convertEditedFiles(cwd, checkouts, [...outside, "a.ts"]);
-    expect(converted.files).toEqual([]);
-    expect(converted.unchecked).toBe(2001 - 256 * 4);
-  });
-
-  it("reports no unchecked paths when every path was looked at", () => {
-    const { cwd, checkouts } = buildRepo(createRoot());
-    expect(convertEditedFiles(cwd, checkouts, ["a.ts", "a.ts"])).toEqual({
+    expect(convertEditedFiles(cwd, checkouts, ["a.ts", "a.ts"]), "within budget").toEqual({
       files: [{ resourceId: REPO, path: "a.ts" }],
       unchecked: 0,
     });
+
+    const paths = Array.from({ length: 300 }, (_, index) => `gen/${index}.ts`);
+    const capped = convertEditedFiles(cwd, checkouts, [...paths, ...paths]);
+    expect(capped.files, "capped files").toHaveLength(256);
+    expect(capped.unchecked, "capped unchecked").toBe(44);
+
+    const outside = Array.from({ length: 2000 }, (_, index) => `/elsewhere/${index}.ts`);
+    const flooded = convertEditedFiles(cwd, checkouts, [...outside, "a.ts"]);
+    expect(flooded.files, "flooded files").toEqual([]);
+    expect(flooded.unchecked, "flooded unchecked").toBe(2001 - 256 * 4);
   });
 });
 
 describe("readDetailPaths", () => {
-  it("reads `path` and `paths`, ignoring what is not a string", () => {
+  it("extracts string path/paths and ignores non-string or malformed detail shapes", () => {
     expect(readDetailPaths({ path: "a.ts", paths: ["b.ts", 3, null, "c.ts"] })).toEqual([
       "a.ts",
       "b.ts",
       "c.ts",
     ]);
-  });
-
-  it("reads nothing from a detail of another shape", () => {
     expect(readDetailPaths(undefined)).toEqual([]);
     expect(readDetailPaths("a.ts")).toEqual([]);
     expect(readDetailPaths({ path: 1, paths: "b.ts" })).toEqual([]);

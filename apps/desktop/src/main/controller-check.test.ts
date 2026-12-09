@@ -94,214 +94,176 @@ describe("checkController", () => {
     );
   });
 
-  it.each<[string, HttpAnswer, ControllerCheckOutcome]>([
-    ["a set-up controller that accepts the app", setupRead(SET_UP), { _tag: "Ready" }],
-    ["a controller that is not set up", setupRead(NOT_SET_UP), { _tag: "SetupIncomplete" }],
-    [
-      "a controller that does not accept the app",
-      setupRead(SET_UP, {}),
-      { _tag: "OriginNotAllowed" },
-    ],
-    [
-      "a controller that accepts every origin, which counts because the page sends no credentials",
-      setupRead(SET_UP, { "access-control-allow-origin": "*" }),
-      { _tag: "Ready" },
-    ],
-    [
-      "a controller that accepts another origin",
-      setupRead(SET_UP, { "access-control-allow-origin": "https://hercule.example" }),
-      { _tag: "OriginNotAllowed" },
-    ],
-    [
-      "an answer that sends the allowed origin twice, as a proxy that adds its own does",
-      setupRead(SET_UP, { "access-control-allow-origin": ["app://hercule", "*"] }),
-      { _tag: "OriginNotAllowed" },
-    ],
-    [
-      "a controller that neither accepts the app nor is set up",
-      setupRead(NOT_SET_UP, {}),
-      { _tag: "OriginNotAllowed" },
-    ],
-    [
-      "an error status, even with the app accepted",
-      buildHttpAnswer(500, ALLOWS_APP, SET_UP),
-      { _tag: "NotController" },
-    ],
-    [
-      "a status outside 200-599, which a standard Response refuses",
-      buildHttpAnswer(999, ALLOWS_APP, SET_UP),
-      { _tag: "NotController" },
-    ],
-    [
-      "a redirect of the same path to another origin",
-      buildHttpAnswer(301, { location: "https://hercule.example.com/api/v1/setup" }),
-      { _tag: "Redirected", targetOrigin: "https://hercule.example.com" },
-    ],
-    [
-      "a redirect with a location relative to the scheme",
-      buildHttpAnswer(308, { location: "//hercule.example.com:8443/api/v1/setup" }),
-      { _tag: "Redirected", targetOrigin: "http://hercule.example.com:8443" },
-    ],
-    [
-      "a redirect to another path, such as a login page",
-      buildHttpAnswer(302, { location: "https://sso.example.com/login?next=/api/v1/setup" }),
-      { _tag: "NotController" },
-    ],
-    [
-      "a redirect that adds a query",
-      buildHttpAnswer(307, { location: "https://hercule.example.com/api/v1/setup?from=http" }),
-      { _tag: "NotController" },
-    ],
-    [
-      "a redirect to the same URL",
-      buildHttpAnswer(301, { location: "/api/v1/setup" }),
-      { _tag: "NotController" },
-    ],
-    ["a redirect without a location", buildHttpAnswer(302), { _tag: "NotController" }],
-    ["a body that is not JSON", setupRead("<html></html>"), { _tag: "NotController" }],
-    [
-      "JSON that is not a setup state, even without the app accepted",
-      setupRead(JSON.stringify({ complete: "yes" }), {}),
-      { _tag: "NotController" },
-    ],
-    ["a body of exactly 64 kB", setupRead(paddedSetUp(64 * 1024)), { _tag: "Ready" }],
-    [
-      "a body over 64 kB, even when it is a setup state",
-      setupRead(paddedSetUp(64 * 1024 + 1)),
-      { _tag: "NotController" },
-    ],
-  ])("returns the outcome for %s", async (_case, answer, outcome) => {
-    answers.GET = answer;
-    expect(await Effect.runPromise(checkController(origin, nodeFetchWithoutRedirects))).toEqual(
-      outcome,
-    );
-  });
+  it("classifies GET /api/v1/setup outcomes (Ready, SetupIncomplete, OriginNotAllowed, Redirected, NotController, 64kB limit)", async () => {
+    const cases: ReadonlyArray<readonly [string, HttpAnswer, ControllerCheckOutcome]> = [
+      ["set up", setupRead(SET_UP), { _tag: "Ready" }],
+      [
+        "wildcard ACAO",
+        setupRead(SET_UP, { "access-control-allow-origin": "*" }),
+        { _tag: "Ready" },
+      ],
+      ["not set up", setupRead(NOT_SET_UP), { _tag: "SetupIncomplete" }],
+      ["missing ACAO", setupRead(SET_UP, {}), { _tag: "OriginNotAllowed" }],
+      [
+        "wrong ACAO",
+        setupRead(SET_UP, { "access-control-allow-origin": "https://hercule.example" }),
+        { _tag: "OriginNotAllowed" },
+      ],
+      [
+        "duplicate ACAO",
+        setupRead(SET_UP, { "access-control-allow-origin": ["app://hercule", "*"] }),
+        { _tag: "OriginNotAllowed" },
+      ],
+      ["500", buildHttpAnswer(500, ALLOWS_APP, SET_UP), { _tag: "NotController" }],
+      ["999", buildHttpAnswer(999, ALLOWS_APP, SET_UP), { _tag: "NotController" }],
+      [
+        "301 same path",
+        buildHttpAnswer(301, { location: "https://hercule.example.com/api/v1/setup" }),
+        { _tag: "Redirected", targetOrigin: "https://hercule.example.com" },
+      ],
+      [
+        "308 scheme-relative",
+        buildHttpAnswer(308, { location: "//hercule.example.com:8443/api/v1/setup" }),
+        { _tag: "Redirected", targetOrigin: "http://hercule.example.com:8443" },
+      ],
+      [
+        "302 login",
+        buildHttpAnswer(302, { location: "https://sso.example.com/login?next=/api/v1/setup" }),
+        { _tag: "NotController" },
+      ],
+      [
+        "307 with query",
+        buildHttpAnswer(307, { location: "https://hercule.example.com/api/v1/setup?from=http" }),
+        { _tag: "NotController" },
+      ],
+      ["301 self", buildHttpAnswer(301, { location: "/api/v1/setup" }), { _tag: "NotController" }],
+      ["302 no location", buildHttpAnswer(302), { _tag: "NotController" }],
+      ["html", setupRead("<html></html>"), { _tag: "NotController" }],
+      ["bad schema", setupRead(JSON.stringify({ complete: "yes" }), {}), { _tag: "NotController" }],
+      ["64kB", setupRead(paddedSetUp(64 * 1024)), { _tag: "Ready" }],
+      ["64kB+1", setupRead(paddedSetUp(64 * 1024 + 1)), { _tag: "NotController" }],
+    ];
+    for (const [label, answer, outcome] of cases) {
+      answers.GET = answer;
+      expect(
+        await Effect.runPromise(checkController(origin, nodeFetchWithoutRedirects)),
+        label,
+      ).toEqual(outcome);
+    }
 
-  it("follows no redirect and sends no preflight after one", async () => {
-    // A redirect to the same URL: followed, it would reach this server again.
+    requests = [];
     answers.GET = buildHttpAnswer(301, { location: "/api/v1/setup" });
     await Effect.runPromise(checkController(origin, nodeFetchWithoutRedirects));
     expect(requests.map(({ method, url }) => [method, url])).toEqual([["GET", "/api/v1/setup"]]);
   });
 
-  it.each<[string, HttpAnswer, ControllerCheckOutcome]>([
-    [
-      "allows any method and names the headers in capitals",
-      buildHttpAnswer(204, {
-        ...ALLOWS_APP,
-        "access-control-allow-methods": "*",
-        "access-control-allow-headers": "Authorization, *",
-      }),
-      { _tag: "Ready" },
-    ],
-    ["is refused with 404", buildHttpAnswer(404), REFUSED_FOR_EVERY_METHOD],
-    [
-      "is refused with 405, the headers allowed",
-      buildHttpAnswer(405, PREFLIGHT_HEADERS),
-      REFUSED_FOR_EVERY_METHOD,
-    ],
-    [
-      "is redirected",
-      buildHttpAnswer(301, {
-        ...PREFLIGHT_HEADERS,
-        location: "https://hercule.example.com/api/v1/setup",
-      }),
-      REFUSED_FOR_EVERY_METHOD,
-    ],
-    [
-      "allows every origin with *, which counts because the page sends no credentials",
-      buildHttpAnswer(204, { ...PREFLIGHT_HEADERS, "access-control-allow-origin": "*" }),
-      { _tag: "Ready" },
-    ],
-    [
-      "does not list GET and POST, which CORS always allows",
-      buildHttpAnswer(204, {
-        ...PREFLIGHT_HEADERS,
-        "access-control-allow-methods": "DELETE, PATCH, PUT",
-      }),
-      { _tag: "Ready" },
-    ],
-    [
-      "allows the method each preflight asks for, as a server that repeats it does",
-      (response, request) =>
+  it("classifies CORS preflight outcomes (wildcards, simple methods, reflection, missing/lowercase methods, bad headers/origin, reset)", async () => {
+    const cases: ReadonlyArray<readonly [string, HttpAnswer, ControllerCheckOutcome]> = [
+      [
+        "wildcard methods/headers",
+        buildHttpAnswer(204, {
+          ...ALLOWS_APP,
+          "access-control-allow-methods": "*",
+          "access-control-allow-headers": "Authorization, *",
+        }),
+        { _tag: "Ready" },
+      ],
+      [
+        "wildcard ACAO",
+        buildHttpAnswer(204, { ...PREFLIGHT_HEADERS, "access-control-allow-origin": "*" }),
+        { _tag: "Ready" },
+      ],
+      [
+        "omits GET/POST",
         buildHttpAnswer(204, {
           ...PREFLIGHT_HEADERS,
-          "access-control-allow-methods": request.headers["access-control-request-method"] ?? "",
-        })(response, request),
-      { _tag: "Ready" },
-    ],
-    [
-      "allows only GET and POST",
-      buildHttpAnswer(204, { ...PREFLIGHT_HEADERS, "access-control-allow-methods": "GET, POST" }),
-      { _tag: "PreflightRefused", methods: ["DELETE", "PATCH", "PUT"] },
-    ],
-    [
-      "has no access-control-allow-methods header",
-      buildHttpAnswer(204, {
-        ...ALLOWS_APP,
-        "access-control-allow-headers": "authorization, content-type",
-      }),
-      { _tag: "PreflightRefused", methods: ["DELETE", "PATCH", "PUT"] },
-    ],
-    [
-      "allows patch in lowercase, which Chromium does not read as PATCH",
-      buildHttpAnswer(204, {
-        ...PREFLIGHT_HEADERS,
-        "access-control-allow-methods": "DELETE, GET, patch, POST, PUT",
-      }),
-      { _tag: "PreflightRefused", methods: ["PATCH"] },
-    ],
-    [
-      "allows another origin",
-      buildHttpAnswer(204, {
-        ...PREFLIGHT_HEADERS,
-        "access-control-allow-origin": "https://hercule.example",
-      }),
-      REFUSED_FOR_EVERY_METHOD,
-    ],
-    [
-      "sends the allowed origin twice",
-      buildHttpAnswer(204, {
-        ...PREFLIGHT_HEADERS,
-        "access-control-allow-origin": ["app://hercule", "*"],
-      }),
-      REFUSED_FOR_EVERY_METHOD,
-    ],
-    [
-      "does not name the authorization header, which * does not cover",
-      buildHttpAnswer(204, { ...PREFLIGHT_HEADERS, "access-control-allow-headers": "*" }),
-      REFUSED_FOR_EVERY_METHOD,
-    ],
-    [
-      "does not allow the content-type header",
-      buildHttpAnswer(204, {
-        ...PREFLIGHT_HEADERS,
-        "access-control-allow-headers": "authorization",
-      }),
-      REFUSED_FOR_EVERY_METHOD,
-    ],
-    [
-      "closes the connection without an answer",
-      (response) => response.socket?.destroy(),
-      REFUSED_FOR_EVERY_METHOD,
-    ],
-  ])("returns the outcome when the preflight %s", async (_case, answer, outcome) => {
-    answers.OPTIONS = answer;
-    expect(await Effect.runPromise(checkController(origin, nodeFetchWithoutRedirects))).toEqual(
-      outcome,
-    );
+          "access-control-allow-methods": "DELETE, PATCH, PUT",
+        }),
+        { _tag: "Ready" },
+      ],
+      [
+        "reflects requested method",
+        (response, request) =>
+          buildHttpAnswer(204, {
+            ...PREFLIGHT_HEADERS,
+            "access-control-allow-methods": request.headers["access-control-request-method"] ?? "",
+          })(response, request),
+        { _tag: "Ready" },
+      ],
+      ["404", buildHttpAnswer(404), REFUSED_FOR_EVERY_METHOD],
+      ["405", buildHttpAnswer(405, PREFLIGHT_HEADERS), REFUSED_FOR_EVERY_METHOD],
+      [
+        "301",
+        buildHttpAnswer(301, {
+          ...PREFLIGHT_HEADERS,
+          location: "https://hercule.example.com/api/v1/setup",
+        }),
+        REFUSED_FOR_EVERY_METHOD,
+      ],
+      [
+        "only GET/POST",
+        buildHttpAnswer(204, { ...PREFLIGHT_HEADERS, "access-control-allow-methods": "GET, POST" }),
+        { _tag: "PreflightRefused", methods: ["DELETE", "PATCH", "PUT"] },
+      ],
+      [
+        "no allow-methods",
+        buildHttpAnswer(204, {
+          ...ALLOWS_APP,
+          "access-control-allow-headers": "authorization, content-type",
+        }),
+        { _tag: "PreflightRefused", methods: ["DELETE", "PATCH", "PUT"] },
+      ],
+      [
+        "lowercase patch",
+        buildHttpAnswer(204, {
+          ...PREFLIGHT_HEADERS,
+          "access-control-allow-methods": "DELETE, GET, patch, POST, PUT",
+        }),
+        { _tag: "PreflightRefused", methods: ["PATCH"] },
+      ],
+      [
+        "wrong origin",
+        buildHttpAnswer(204, {
+          ...PREFLIGHT_HEADERS,
+          "access-control-allow-origin": "https://hercule.example",
+        }),
+        REFUSED_FOR_EVERY_METHOD,
+      ],
+      [
+        "duplicate origin",
+        buildHttpAnswer(204, {
+          ...PREFLIGHT_HEADERS,
+          "access-control-allow-origin": ["app://hercule", "*"],
+        }),
+        REFUSED_FOR_EVERY_METHOD,
+      ],
+      [
+        "wildcard headers without authorization",
+        buildHttpAnswer(204, { ...PREFLIGHT_HEADERS, "access-control-allow-headers": "*" }),
+        REFUSED_FOR_EVERY_METHOD,
+      ],
+      [
+        "missing content-type",
+        buildHttpAnswer(204, {
+          ...PREFLIGHT_HEADERS,
+          "access-control-allow-headers": "authorization",
+        }),
+        REFUSED_FOR_EVERY_METHOD,
+      ],
+      ["reset", (response) => response.socket?.destroy(), REFUSED_FOR_EVERY_METHOD],
+    ];
+    for (const [label, answer, outcome] of cases) {
+      answers.OPTIONS = answer;
+      expect(
+        await Effect.runPromise(checkController(origin, nodeFetchWithoutRedirects)),
+        label,
+      ).toEqual(outcome);
+    }
   });
 
-  it("returns Unreachable when nothing listens at the origin", async () => {
-    await server.close();
-    expect(await Effect.runPromise(checkController(origin, nodeFetchWithoutRedirects))).toEqual({
-      _tag: "Unreachable",
-    });
-  });
-
-  it.each(["GET", "OPTIONS"] as const)(
-    "returns Unreachable when the %s request is not answered within 5 seconds of the start",
-    async (method) => {
+  it("returns Unreachable when nothing listens or when GET/OPTIONS stalls past 5s", async () => {
+    for (const method of ["GET", "OPTIONS"] as const) {
+      answers = { GET: setupRead(SET_UP), OPTIONS: PREFLIGHT };
       let receiveRequest: () => void = () => {};
       const received = new Promise<void>((resolve) => (receiveRequest = resolve));
       answers[method] = () => receiveRequest();
@@ -315,7 +277,12 @@ describe("checkController", () => {
           return yield* Fiber.join(fiber);
         }).pipe(Effect.provide(TestClock.layer())),
       );
-      expect(outcome).toEqual({ _tag: "Unreachable" });
-    },
-  );
+      expect(outcome, method).toEqual({ _tag: "Unreachable" });
+    }
+
+    await server.close();
+    expect(await Effect.runPromise(checkController(origin, nodeFetchWithoutRedirects))).toEqual({
+      _tag: "Unreachable",
+    });
+  });
 });

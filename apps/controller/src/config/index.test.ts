@@ -58,9 +58,8 @@ const loadAndReadFailure = async (
 };
 
 describe("the config layer", () => {
-  it("uses the default for every key and writes the config file it would have read", async () => {
+  it("writes defaults, creates idempotent home layout, applies flag > env > file > default precedence, and accepts valid bind hosts and flags", async () => {
     const { config, home: paths } = await loadOrFail();
-
     expect(config).toEqual({
       dataDir: "data",
       bindHost: "127.0.0.1",
@@ -68,8 +67,6 @@ describe("the config layer", () => {
       logLevel: "info",
       otlpEndpoint: undefined,
     });
-    // Relative, so the file holds no absolute path and a home that moves keeps
-    // working (spec 04, Relocatable Data Root).
     expect(readFileSync(paths.configFile, "utf8")).toBe(
       [
         'data.dir = "data"',
@@ -80,13 +77,9 @@ describe("the config layer", () => {
       ].join("\n"),
     );
     expect(paths.dataDir).toBe(join(home, "data"));
-  });
 
-  it("creates the home layout, and creating it again changes nothing", async () => {
-    const first = await loadOrFail();
-    const marker = join(first.home.logsDir, "keep-me");
+    const marker = join(paths.logsDir, "keep-me");
     writeFileSync(marker, "");
-
     const second = await loadOrFail();
     for (const directory of [
       second.home.dataDir,
@@ -98,40 +91,39 @@ describe("the config layer", () => {
       expect(existsSync(directory)).toBe(true);
     }
     expect(existsSync(marker)).toBe(true);
-  });
 
-  it("prefers a flag over an env var over the file over the default", async () => {
+    // Precedence: flag > env > file > default, last -c wins, --home=<dir>, --force-unseal
     writeFileSync(join(home, "config.toml"), '[bind]\nhost = "10.0.0.1"\nport = 5000\n');
+    expect((await loadOrFail()).config).toMatchObject({ bindHost: "10.0.0.1", bindPort: 5000 });
+    expect(
+      (await loadOrFail([], { HERCULE_BIND_HOST: "10.0.0.2", HERCULE_BIND_PORT: "5001" })).config,
+    ).toMatchObject({ bindHost: "10.0.0.2", bindPort: 5001 });
+    expect(
+      (
+        await loadOrFail(["-c", "bind.host=10.0.0.3", "-c", "bind.port=5002"], {
+          HERCULE_BIND_HOST: "10.0.0.2",
+          HERCULE_BIND_PORT: "5001",
+        })
+      ).config,
+    ).toMatchObject({ bindHost: "10.0.0.3", bindPort: 5002 });
+    expect(
+      (await loadOrFail(["-c", "bind.port=5000", "-c", "bind.port=5001"])).config.bindPort,
+    ).toBe(5001);
 
-    const fromFile = await loadOrFail();
-    expect(fromFile.config.bindHost).toBe("10.0.0.1");
-    expect(fromFile.config.bindPort).toBe(5000);
-
-    const fromEnv = await loadOrFail([], {
-      HERCULE_BIND_HOST: "10.0.0.2",
-      HERCULE_BIND_PORT: "5001",
-    });
-    expect(fromEnv.config.bindHost).toBe("10.0.0.2");
-    expect(fromEnv.config.bindPort).toBe(5001);
-
-    const fromFlag = await loadOrFail(["-c", "bind.host=10.0.0.3", "-c", "bind.port=5002"], {
-      HERCULE_BIND_HOST: "10.0.0.2",
-      HERCULE_BIND_PORT: "5001",
-    });
-    expect(fromFlag.config.bindHost).toBe("10.0.0.3");
-    expect(fromFlag.config.bindPort).toBe(5002);
-  });
-
-  it("lets the last -c for a key win", async () => {
-    const { config } = await loadOrFail(["-c", "bind.port=5000", "-c", "bind.port=5001"]);
-    expect(config.bindPort).toBe(5001);
-  });
-
-  it("accepts --home=<dir> as well as --home <dir>", async () => {
-    const result = await Effect.runPromise(
+    const eqHome = await Effect.runPromise(
       HerculeHome.pipe(Effect.provide(layer([`--home=${home}`], {})), Effect.result),
     );
-    expect(Result.isSuccess(result) && result.success.home).toBe(home);
+    expect(Result.isSuccess(eqHome) && eqHome.success.home).toBe(home);
+    expect(Result.isSuccess(await load(["--force-unseal"]))).toBe(true);
+
+    for (const host of ["127.0.0.1", "0.0.0.0", "::", "::1", "localhost", "hercule.local"]) {
+      const cfg = await Effect.runPromise(
+        BootstrapConfig.pipe(
+          Effect.provide(layer(["--home", home, "-c", `bind.host=${host}`], {})),
+        ),
+      );
+      expect(cfg.bindHost).toBe(host);
+    }
   });
 
   it("puts the Data Root where data.dir says, and creates nothing else", async () => {
@@ -143,110 +135,76 @@ describe("the config layer", () => {
     expect(existsSync(join(home, "data"))).toBe(false);
   });
 
-  it("reports a malformed config file with its path and the parser's error", async () => {
-    writeFileSync(join(home, "config.toml"), "bind.host = ?\n");
-
-    const error = await loadAndReadFailure();
-    expect(error._tag).toBe("ConfigFileError");
-    expect(error.message.startsWith(`${join(home, "config.toml")} `)).toBe(true);
-    expect(error.message).toContain("Expected a value");
-  });
-
-  it("reports a key the bootstrap config does not hold", async () => {
-    writeFileSync(join(home, "config.toml"), 'bind.hots = "127.0.0.1"\n');
-
-    const fromFile = await loadAndReadFailure();
-    expect(fromFile._tag).toBe("ConfigFileError");
-    expect(fromFile.message).toContain("bind.hots");
-
-    rmSync(join(home, "config.toml"));
-    const fromFlag = await loadAndReadFailure(["-c", "retention.events=30d"]);
-    expect(fromFlag._tag).toBe("ConfigValueError");
-    expect(fromFlag.message).toContain("retention.events");
-  });
-
-  it("reports the source and the value of an invalid setting", async () => {
-    const error = await loadAndReadFailure(["-c", "bind.port=nope"]);
-    expect(error._tag).toBe("ConfigValueError");
-    expect(error.message).toContain("-c bind.port");
-    expect(error.message).toContain('"nope"');
-
-    const fromEnv = await loadAndReadFailure([], { HERCULE_LOG_LEVEL: "chatty" });
-    expect(fromEnv.message).toContain("HERCULE_LOG_LEVEL");
-    expect(fromEnv.message).toContain('"chatty"');
-
-    writeFileSync(join(home, "config.toml"), "bind.port = 0\n");
-    const fromFile = await loadAndReadFailure();
-    expect(fromFile.message).toContain(join(home, "config.toml"));
-    rmSync(join(home, "config.toml"));
-
-    expect((await loadAndReadFailure(["-c", "bind.port=nope"]))._tag).toBe("ConfigValueError");
-    expect((await loadAndReadFailure(["-c", "bind.port=0"]))._tag).toBe("ConfigValueError");
-    expect((await loadAndReadFailure(["-c", "bind.port=4937.5"]))._tag).toBe("ConfigValueError");
-    expect((await loadAndReadFailure(["-c", "log.level=chatty"]))._tag).toBe("ConfigValueError");
-    expect((await loadAndReadFailure(["-c", "data.dir="]))._tag).toBe("ConfigValueError");
-  });
-
-  it("rejects a bind host that is not only a host", async () => {
-    // `new URL` would parse this as the host `foo` with `/bar` on the end, and
-    // the setup URL would be one nobody can open.
-    const error = await loadAndReadFailure(["-c", "bind.host=foo/bar"]);
-    expect(error._tag).toBe("ConfigValueError");
-    expect(error.message).toContain("bind.host");
-    expect(error.message).toContain('"foo/bar"');
-
-    expect((await loadAndReadFailure(["-c", "bind.host=user@host"]))._tag).toBe("ConfigValueError");
-    expect((await loadAndReadFailure(["-c", "bind.host=127.0.0.1:8080"]))._tag).toBe(
-      "ConfigValueError",
-    );
-    expect((await loadAndReadFailure(["-c", "bind.host=http://127.0.0.1"]))._tag).toBe(
-      "ConfigValueError",
-    );
-  });
-
-  it("accepts the hosts hercule can actually bind", async () => {
-    for (const host of ["127.0.0.1", "0.0.0.0", "::", "::1", "localhost", "hercule.local"]) {
-      const config = await Effect.runPromise(
-        BootstrapConfig.pipe(
-          Effect.provide(layer(["--home", home, "-c", `bind.host=${host}`], {})),
-        ),
-      );
-      expect(config.bindHost).toBe(host);
-    }
-  });
-
-  it("accepts --force-unseal, the disaster-recovery flag after a promotion", async () => {
-    const result = await load(["--force-unseal"]);
-    expect(Result.isSuccess(result)).toBe(true);
-  });
-
-  it("rejects an argument hercule serve does not have", async () => {
-    const result = await Effect.runPromise(
+  it("reports malformed files, unknown keys, invalid values, bad bind hosts, and bad CLI options without touching live home", async () => {
+    // Unknown option creates nothing
+    const unknownOpt = await Effect.runPromise(
       HerculeHome.pipe(Effect.provide(layer(["--home", home, "--version"], {})), Effect.result),
     );
-    expect(Result.isFailure(result) && result.failure._tag).toBe("InvalidOptionError");
-    expect(Result.isFailure(result) && result.failure.message).toContain("usage: hercule serve");
+    expect(Result.isFailure(unknownOpt) && unknownOpt.failure._tag).toBe("InvalidOptionError");
+    expect(Result.isFailure(unknownOpt) && unknownOpt.failure.message).toContain(
+      "usage: hercule serve",
+    );
     expect(existsSync(join(home, "config.toml"))).toBe(false);
-  });
 
-  it("refuses inside a session when no Home is named, and creates nothing", async () => {
-    // Checked first: if the fake home directory had not reached the home
-    // functions, a broken refusal would write into the developer's live Home.
+    // Refuses inside session when no Home is named
     expect(resolveHomePath(undefined, {})).toBe(join(home, ".hercule"));
-
-    const result = await Effect.runPromise(
+    const inSession = await Effect.runPromise(
       HerculeHome.pipe(Effect.provide(layer([], { HERCULE_SESSION: "1" })), Effect.result),
     );
-
-    expect(Result.isFailure(result) && result.failure._tag).toBe("InvalidOptionError");
-    expect(Result.isFailure(result) && result.failure.message).toContain(join(home, ".hercule"));
+    expect(Result.isFailure(inSession) && inSession.failure._tag).toBe("InvalidOptionError");
+    expect(Result.isFailure(inSession) && inSession.failure.message).toContain(
+      join(home, ".hercule"),
+    );
     expect(existsSync(join(home, ".hercule"))).toBe(false);
-  });
 
-  it("reports a malformed global option", async () => {
-    const result = await Effect.runPromise(
+    // Malformed global option
+    const badOpt = await Effect.runPromise(
       HerculeHome.pipe(Effect.provide(layer(["--home", home, "-c", "oops"], {})), Effect.result),
     );
-    expect(Result.isFailure(result) && result.failure._tag).toBe("InvalidOptionError");
+    expect(Result.isFailure(badOpt) && badOpt.failure._tag).toBe("InvalidOptionError");
+
+    // Malformed config file
+    writeFileSync(join(home, "config.toml"), "bind.host = ?\n");
+    const parseErr = await loadAndReadFailure();
+    expect(parseErr._tag).toBe("ConfigFileError");
+    expect(parseErr.message.startsWith(`${join(home, "config.toml")} `)).toBe(true);
+    expect(parseErr.message).toContain("Expected a value");
+
+    // Unknown key in file and flag
+    writeFileSync(join(home, "config.toml"), 'bind.hots = "127.0.0.1"\n');
+    const unknownInFile = await loadAndReadFailure();
+    expect(unknownInFile._tag).toBe("ConfigFileError");
+    expect(unknownInFile.message).toContain("bind.hots");
+    rmSync(join(home, "config.toml"));
+    const unknownInFlag = await loadAndReadFailure(["-c", "retention.events=30d"]);
+    expect(unknownInFlag._tag).toBe("ConfigValueError");
+    expect(unknownInFlag.message).toContain("retention.events");
+
+    // Invalid values from flag, env, and file
+    const badPort = await loadAndReadFailure(["-c", "bind.port=nope"]);
+    expect(badPort._tag).toBe("ConfigValueError");
+    expect(badPort.message).toContain("-c bind.port");
+    expect(badPort.message).toContain('"nope"');
+
+    const badEnv = await loadAndReadFailure([], { HERCULE_LOG_LEVEL: "chatty" });
+    expect(badEnv.message).toContain("HERCULE_LOG_LEVEL");
+    expect(badEnv.message).toContain('"chatty"');
+
+    writeFileSync(join(home, "config.toml"), "bind.port = 0\n");
+    expect((await loadAndReadFailure()).message).toContain(join(home, "config.toml"));
+    rmSync(join(home, "config.toml"));
+
+    for (const pair of [
+      "bind.port=0",
+      "bind.port=4937.5",
+      "log.level=chatty",
+      "data.dir=",
+      "bind.host=foo/bar",
+      "bind.host=user@host",
+      "bind.host=127.0.0.1:8080",
+      "bind.host=http://127.0.0.1",
+    ]) {
+      expect((await loadAndReadFailure(["-c", pair]))._tag, pair).toBe("ConfigValueError");
+    }
   });
 });

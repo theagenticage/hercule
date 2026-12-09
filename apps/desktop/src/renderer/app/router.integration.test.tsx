@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import { buildInboxCounts, buildInboxOutline } from "@hercule/client-core/inbox/testing";
 import { buildBoard, buildCard } from "@hercule/client-core/work/testing";
 import openingSheetCss from "../screens/desk/opening-sheet.css?raw";
@@ -126,69 +126,61 @@ const HOW_TO_FIX =
   "These controls float over the screen but are not `-webkit-app-region: no-drag`. In the window's top 52px, a click on one drags the window. Add a no-drag rule for them in their stylesheet.";
 
 describe("where the app starts", () => {
-  it("shows the first run when no controller is saved", async () => {
-    const { router } = await renderApp(createFakeBridge());
-    expect(router.state.location.pathname).toBe("/first-run");
+  it("routes to /first-run when no controller, setup is incomplete, or first-run is in progress", async () => {
+    expect((await renderApp(createFakeBridge())).router.state.location.pathname).toBe("/first-run");
+    cleanup();
+
+    stubApi({ "GET /api/v1/setup": { body: { complete: false } } });
+    expect(
+      (await renderApp(createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }))).router
+        .state.location.pathname,
+    ).toBe("/first-run");
+    cleanup();
+
+    stubApi(buildSidebarHandlers(SIDEBAR_FIXTURE));
+    expect(
+      (
+        await renderApp(
+          createFakeBridge({
+            controllerUrl: CONTROLLER_URL,
+            token: "bearer",
+            firstRun: { putOff: ["github"] },
+          }),
+        )
+      ).router.state.location.pathname,
+    ).toBe("/first-run");
   });
 
-  it("shows the sign-in screen when a controller is saved but no token", async () => {
+  it("routes to /login without token, / with token (redirecting off /login), and /connect when unreachable", async () => {
     stubApi();
-    const { router } = await renderApp(createFakeBridge({ controllerUrl: CONTROLLER_URL }));
-    expect(router.state.location.pathname).toBe("/login");
+    expect(
+      (await renderApp(createFakeBridge({ controllerUrl: CONTROLLER_URL }))).router.state.location
+        .pathname,
+    ).toBe("/login");
     expect(screen.getByRole("textbox", { name: "Username" })).toBeTruthy();
-  });
+    cleanup();
 
-  it("shows the shell when a controller and a token are saved", async () => {
     stubApi();
     const { router } = await renderApp(
       createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }),
     );
     expect(router.state.location.pathname).toBe("/");
     expect(screen.getAllByRole("main")).toHaveLength(1);
-  });
-
-  it("goes back to the connect screen when the saved controller cannot be reached", async () => {
-    stubApi({ "GET /api/v1/setup": refuseConnection });
-    const { router } = await renderApp(
-      createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }),
-    );
-    expect(router.state.location.pathname).toBe("/connect");
-    expect(screen.getByRole("alert").textContent).toBe(
-      `Could not reach ${CONTROLLER_URL}. Check that the controller is running.`,
-    );
-    // The field holds the saved address, so the user can correct it.
-    expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe(CONTROLLER_URL);
-  });
-
-  it("goes to the first run when the saved controller is not set up", async () => {
-    stubApi({ "GET /api/v1/setup": { body: { complete: false } } });
-    const { router } = await renderApp(
-      createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }),
-    );
-    expect(router.state.location.pathname).toBe("/first-run");
-  });
-
-  it("goes back to the first run while one is in progress", async () => {
-    stubApi(buildSidebarHandlers(SIDEBAR_FIXTURE));
-    const { router } = await renderApp(
-      createFakeBridge({
-        controllerUrl: CONTROLLER_URL,
-        token: "bearer",
-        firstRun: { putOff: ["github"] },
-      }),
-    );
-    expect(router.state.location.pathname).toBe("/first-run");
-  });
-
-  it("takes a signed-in user off the sign-in screen", async () => {
-    stubApi();
-    const { router } = await renderApp(
-      createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }),
-    );
     await act(() => router.navigate({ to: "/login" }));
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/");
     });
+    cleanup();
+
+    stubApi({ "GET /api/v1/setup": refuseConnection });
+    const unreachable = await renderApp(
+      createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }),
+    );
+    expect(unreachable.router.state.location.pathname).toBe("/connect");
+    expect(screen.getByRole("alert").textContent).toBe(
+      `Could not reach ${CONTROLLER_URL}. Check that the controller is running.`,
+    );
+    expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe(CONTROLLER_URL);
   });
 });
 
@@ -197,29 +189,21 @@ describe("a saved controller that does not answer at launch", () => {
     vi.useRealTimers();
   });
 
-  /**
-   * Starts the app with a saved controller whose setup read never answers,
-   * on fake timers, so a test can move the clock past the router's pending
-   * delay and the request's time limit.
-   */
   const startWithHungController = async () => {
     vi.useFakeTimers();
     stubApi({ "GET /api/v1/setup": neverAnswer });
     return startApp(createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }));
   };
 
-  it("shows nothing for the first second, then the connecting screen", async () => {
-    await startWithHungController();
+  it("shows connecting after 1s and falls back to /connect after 5s", async () => {
+    const { router } = await startWithHungController();
     await act(() => vi.advanceTimersByTimeAsync(900));
     expect(screen.queryByText(`Connecting to ${CONTROLLER_URL}…`)).toBeNull();
     await act(() => vi.advanceTimersByTimeAsync(200));
     expect(screen.getByText(`Connecting to ${CONTROLLER_URL}…`)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Change" })).toBeTruthy();
-  });
 
-  it("gives up after 5 seconds and shows the connect screen", async () => {
-    const { router } = await startWithHungController();
-    await act(() => vi.advanceTimersByTimeAsync(4900));
+    await act(() => vi.advanceTimersByTimeAsync(3800));
     expect(router.state.location.pathname).toBe("/");
     await act(() => vi.advanceTimersByTimeAsync(200));
     expect(router.state.location.pathname).toBe("/connect");
@@ -228,7 +212,7 @@ describe("a saved controller that does not answer at launch", () => {
     );
   });
 
-  it("leads to the connect screen on Change, and stays there", async () => {
+  it("leads to /connect on Change and stays there when the abandoned setup read times out", async () => {
     const { router } = await startWithHungController();
     await act(() => vi.advanceTimersByTimeAsync(1100));
     act(() => {
@@ -236,7 +220,6 @@ describe("a saved controller that does not answer at launch", () => {
     });
     await act(() => vi.advanceTimersByTimeAsync(0));
     expect(router.state.location.pathname).toBe("/connect");
-    // The abandoned setup read gives up later. It must not move the user.
     await act(() => vi.advanceTimersByTimeAsync(5000));
     expect(router.state.location.pathname).toBe("/connect");
     expect(router.state.location.search).toEqual({});
@@ -245,59 +228,36 @@ describe("a saved controller that does not answer at launch", () => {
 });
 
 describe("the drag regions", () => {
-  it("renders one drag strip in the shell, first, across the top of the window, taking no clicks", async () => {
+  it("renders one exclusive drag strip in the shell and drag regions on connect/first-run screens", async () => {
     stubApi();
     await renderApp(createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }));
-    // First, so that the `no-drag` controls in the band come later in the
-    // document and take precedence over the strip.
     expect(document.querySelectorAll(".drag-strip")).toHaveLength(1);
     expect(document.querySelector(".app > .drag-strip:first-child")).not.toBeNull();
     expectDeclaration(shellCss, "drag-strip", "-webkit-app-region", "drag");
-    // Not `fixed`: see the comment on `.drag-strip` in shell.css.
     expectDeclaration(shellCss, "drag-strip", "position", "absolute");
     expectDeclaration(shellCss, "drag-strip", "height", "52px");
     expectDeclaration(shellCss, "drag-strip", "pointer-events", "none");
-  });
-
-  it("makes the strip the only element in the shell that a stylesheet marks as a drag region", async () => {
-    // One element owns the band, so no gap can open between two strips.
-    stubApi();
-    await renderApp(createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }));
     const dragElements = findDragSelectors(APP_STYLESHEETS).flatMap((selector) =>
       Array.from(document.querySelectorAll(selector)),
     );
     expect(dragElements).toEqual([document.querySelector(".drag-strip")]);
-  });
+    cleanup();
 
-  it("lets the whole window drag on the connect screen, except the column", async () => {
     await renderApp(createFakeBridge(), { path: "/connect" });
     expect(document.querySelector(".centered-screen > .centered-column")).not.toBeNull();
     expectDeclaration(centeredScreenCss, "centered-screen", "-webkit-app-region", "drag");
     expectDeclaration(centeredScreenCss, "centered-column", "-webkit-app-region", "no-drag");
-  });
+    cleanup();
 
-  it("lets the room drag on the first run, but not the card or the ladder", async () => {
     await renderApp(createFakeBridge());
     expect(document.querySelector(".fr > .fr-panel")).not.toBeNull();
     expectDeclaration(firstRunCss, "fr", "-webkit-app-region", "drag");
-    // The card and the ladder share one rule, which `expectDeclaration` cannot read.
     expect(firstRunCss).toMatch(
       /\.fr-panel,\s*\.fr-ladder\s*\{[^}]*-webkit-app-region:\s*no-drag;/,
     );
   });
 });
 
-/*
- * The shell's drag strip lies over the top 52px of the window, and a click on
- * a control in it drags the window unless the control, or an element around
- * it, is `-webkit-app-region: no-drag`. Playwright on Linux sends clicks
- * straight into the page, so the end-to-end tests never see the region, and
- * jsdom has no layout to say which controls are in the strip. So these tests
- * apply a stricter rule that needs no layout: on a screen with a floating
- * frame (a toolbar, a sheet, a bar), every control outside the screen's own
- * scrolling page is `no-drag`. The next screen that floats a row of controls
- * over its page has to opt out, wherever it puts the row.
- */
 describe("the controls that float over a screen", () => {
   beforeEach(() => {
     stubIntersectionObserver();
@@ -307,7 +267,7 @@ describe("the controls that float over a screen", () => {
     localStorage.clear();
   });
 
-  it("are no part of the drag strip on Work", async () => {
+  it("excludes floating controls on Work, Inbox, and opened sheets from the drag strip", async () => {
     stubApi({
       ...buildSidebarHandlers(SIDEBAR_FIXTURE),
       "GET /api/v1/tasks/board": {
@@ -326,14 +286,11 @@ describe("the controls that float over a screen", () => {
     await screen.findByRole("button", { name: /^Cache delivery slot lookups/ });
     expect(document.querySelector(".work-desk .desk-toolbar")).not.toBeNull();
     expect(findDraggableControls(".work-desk", ".board-scroll"), HOW_TO_FIX).toEqual([]);
-  });
+    cleanup();
 
-  it("are no part of the drag strip in the Inbox", async () => {
     stubApi({
       ...buildSidebarHandlers(SIDEBAR_FIXTURE),
-      "GET /api/v1/external-entities/inbox/count": {
-        body: buildInboxCounts(),
-      },
+      "GET /api/v1/external-entities/inbox/count": { body: buildInboxCounts() },
       "GET /api/v1/external-entities/inbox/outline": { body: buildInboxOutline() },
     });
     await renderApp(createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }), {
@@ -345,10 +302,7 @@ describe("the controls that float over a screen", () => {
       findDraggableControls(".ib", ".ib-rail, .ib-list, .ib-edge, .ib-pane"),
       HOW_TO_FIX,
     ).toEqual([]);
-  });
 
-  it("are no part of the drag strip in an opened sheet, which can reach the top of the window", () => {
-    // The Inbox holds its open card 12px from the top, and a tall sheet fills the window.
     expect(findNoDragSelectors([openingSheetCss])).toContain(".opening-sheet");
   });
 });

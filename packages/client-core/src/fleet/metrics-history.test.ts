@@ -106,182 +106,151 @@ const buildFakeClient = (stored: readonly RunnerMetricsPoint[], pageSize = Infin
 describe("readRunnerMetricsHistory", () => {
   const now = T0 + 12 * MINUTE_MS;
 
-  it("replaces the point that was still filling and appends the new ones", async () => {
-    const held = buildHistory([buildPoint(ATLAS, 0), buildPoint(ATLAS, 5, 100)]);
-    const { client, requests } = buildFakeClient([
+  it("merges updated/new points, preserves runner/time sort, reads from newest start, and adds new runners", async () => {
+    const heldSingle = buildHistory([buildPoint(ATLAS, 0), buildPoint(ATLAS, 5, 100)]);
+    const single = buildFakeClient([
       buildPoint(ATLAS, 0),
       buildPoint(ATLAS, 5, 90),
       buildPoint(ATLAS, 10, 80),
     ]);
-
-    const read = await readRunnerMetricsHistory(client, EVERY_RUNNER_SCOPE, held, now);
-
-    expect(requests.map((request) => request.since)).toEqual([
+    const readSingle = await readRunnerMetricsHistory(
+      single.client,
+      EVERY_RUNNER_SCOPE,
+      heldSingle,
+      now,
+    );
+    expect(single.requests.map((request) => request.since)).toEqual([
       new Date(T0 + 5 * MINUTE_MS).toISOString(),
     ]);
-    expect(describePoints(read)).toEqual(["a@0:100", "a@5:90", "a@10:80"]);
-    expect(read.readAt).toBe(now);
-  });
+    expect(describePoints(readSingle)).toEqual(["a@0:100", "a@5:90", "a@10:80"]);
+    expect(readSingle.readAt).toBe(now);
 
-  it("keeps the sort by runner, then oldest first, with several runners", async () => {
-    const held = buildHistory([
+    const heldMulti = buildHistory([
       buildPoint(ATLAS, 0),
       buildPoint(ATLAS, 5, 100),
       buildPoint(BOREAS, 0),
       buildPoint(BOREAS, 5, 100),
     ]);
-    const { client } = buildFakeClient([
+    const multi = buildFakeClient([
       buildPoint(ATLAS, 5, 90),
       buildPoint(ATLAS, 10, 80),
       buildPoint(BOREAS, 5, 90),
       buildPoint(BOREAS, 10, 80),
     ]);
+    expect(
+      describePoints(
+        await readRunnerMetricsHistory(multi.client, EVERY_RUNNER_SCOPE, heldMulti, now),
+      ),
+    ).toEqual(["a@0:100", "a@5:90", "a@10:80", "b@0:100", "b@5:90", "b@10:80"]);
 
-    const read = await readRunnerMetricsHistory(client, EVERY_RUNNER_SCOPE, held, now);
-
-    expect(describePoints(read)).toEqual([
-      "a@0:100",
-      "a@5:90",
-      "a@10:80",
-      "b@0:100",
-      "b@5:90",
-      "b@10:80",
-    ]);
-  });
-
-  it("reads from the newest start across all runners", async () => {
-    const held = buildHistory([
+    const newestHeld = buildHistory([
       buildPoint(ATLAS, 0),
       buildPoint(ATLAS, 10),
       buildPoint(BOREAS, 0),
       buildPoint(BOREAS, 5),
     ]);
-    const { client, requests } = buildFakeClient([]);
+    const newest = buildFakeClient([]);
+    await readRunnerMetricsHistory(newest.client, EVERY_RUNNER_SCOPE, newestHeld, now);
+    expect(newest.requests[0]!.since).toBe(new Date(T0 + 10 * MINUTE_MS).toISOString());
 
-    await readRunnerMetricsHistory(client, EVERY_RUNNER_SCOPE, held, now);
-
-    expect(requests[0]!.since).toBe(new Date(T0 + 10 * MINUTE_MS).toISOString());
+    const addedRunner = buildFakeClient([buildPoint(ATLAS, 5), buildPoint(BOREAS, 5, 90)]);
+    expect(
+      describePoints(
+        await readRunnerMetricsHistory(
+          addedRunner.client,
+          EVERY_RUNNER_SCOPE,
+          buildHistory([buildPoint(BOREAS, 0), buildPoint(BOREAS, 5)]),
+          T0 + 6 * MINUTE_MS,
+        ),
+      ),
+    ).toEqual(["a@5:100", "b@0:100", "b@5:90"]);
   });
 
-  it("adds the points of a runner that had none yet", async () => {
-    const held = buildHistory([buildPoint(BOREAS, 0), buildPoint(BOREAS, 5)]);
-    const { client } = buildFakeClient([buildPoint(ATLAS, 5), buildPoint(BOREAS, 5, 90)]);
-
-    const read = await readRunnerMetricsHistory(
-      client,
-      EVERY_RUNNER_SCOPE,
-      held,
-      T0 + 6 * MINUTE_MS,
-    );
-
-    expect(describePoints(read)).toEqual(["a@5:100", "b@0:100", "b@5:90"]);
-  });
-
-  it("drops points older than the range", async () => {
-    const held = buildHistory([buildPoint(ATLAS, 0), buildPoint(ATLAS, 5)]);
-    const { client } = buildFakeClient([buildPoint(ATLAS, 5), buildPoint(ATLAS, 10)]);
+  it("drops out-of-range points, preserves held reference on empty no-op, and builds from empty with pagination", async () => {
     const tenMinutes = { ...EVERY_RUNNER_SCOPE, rangeMs: 10 * MINUTE_MS };
-
-    // The range ends at 09:12 and reaches 10 minutes back, so 09:00 is out and 09:05 stays.
-    const read = await readRunnerMetricsHistory(client, tenMinutes, held, now);
-
-    expect(describePoints(read)).toEqual(["a@5:100", "a@10:100"]);
-  });
-
-  it("returns a new history when an empty read still drops a point", async () => {
     const held = buildHistory([buildPoint(ATLAS, 0), buildPoint(ATLAS, 5)]);
-    const { client } = buildFakeClient([]);
-    const tenMinutes = { ...EVERY_RUNNER_SCOPE, rangeMs: 10 * MINUTE_MS };
 
-    const read = await readRunnerMetricsHistory(client, tenMinutes, held, now);
+    expect(
+      describePoints(
+        await readRunnerMetricsHistory(
+          buildFakeClient([buildPoint(ATLAS, 5), buildPoint(ATLAS, 10)]).client,
+          tenMinutes,
+          held,
+          now,
+        ),
+      ),
+    ).toEqual(["a@5:100", "a@10:100"]);
 
-    expect(describePoints(read)).toEqual(["a@5:100"]);
-  });
+    expect(
+      describePoints(
+        await readRunnerMetricsHistory(buildFakeClient([]).client, tenMinutes, held, now),
+      ),
+    ).toEqual(["a@5:100"]);
 
-  it("returns the held history itself when the read is empty and nothing falls out", async () => {
-    // The newest held point is older than the start of the range, so the
-    // read asks for nothing the history holds, and finds nothing.
-    const held = buildHistory([buildPoint(ATLAS, -5)]);
-    const { client } = buildFakeClient([]);
+    const unchangedHeld = buildHistory([buildPoint(ATLAS, -5)]);
     const twentyMinutes = { ...EVERY_RUNNER_SCOPE, rangeMs: 20 * MINUTE_MS };
+    expect(
+      await readRunnerMetricsHistory(buildFakeClient([]).client, twentyMinutes, unchangedHeld, now),
+    ).toBe(unchangedHeld);
 
-    const read = await readRunnerMetricsHistory(client, twentyMinutes, held, now);
+    expect(
+      describePoints(
+        await readRunnerMetricsHistory(
+          buildFakeClient([buildPoint(ATLAS, 0), buildPoint(ATLAS, 5)]).client,
+          EVERY_RUNNER_SCOPE,
+          EMPTY_RUNNER_METRICS_HISTORY,
+          T0 + HOUR_MS,
+        ),
+      ),
+    ).toEqual(["a@0:100", "a@5:100"]);
 
-    expect(read).toBe(held);
-  });
-
-  it("builds a first history from an empty one", async () => {
-    const { client } = buildFakeClient([buildPoint(ATLAS, 0), buildPoint(ATLAS, 5)]);
-
-    const read = await readRunnerMetricsHistory(
-      client,
-      EVERY_RUNNER_SCOPE,
-      EMPTY_RUNNER_METRICS_HISTORY,
-      T0 + HOUR_MS,
-    );
-
-    expect(describePoints(read)).toEqual(["a@0:100", "a@5:100"]);
-  });
-
-  it("gives every page of a read the same end, the time of the read", async () => {
     const stored = Array.from({ length: 5 }, (_, index) => buildPoint(ATLAS, index * 5));
-    const { client, requests } = buildFakeClient(stored, 2);
-
-    const read = await readRunnerMetricsHistory(
-      client,
+    const paged = buildFakeClient(stored, 2);
+    const pagedRead = await readRunnerMetricsHistory(
+      paged.client,
       EVERY_RUNNER_SCOPE,
       EMPTY_RUNNER_METRICS_HISTORY,
       T0 + 30 * MINUTE_MS,
     );
-
-    expect(requests).toHaveLength(3);
-    expect(new Set(requests.map((request) => request.until))).toEqual(
+    expect(paged.requests).toHaveLength(3);
+    expect(new Set(paged.requests.map((request) => request.until))).toEqual(
       new Set([new Date(T0 + 30 * MINUTE_MS).toISOString()]),
     );
-    expect(read.points).toHaveLength(5);
+    expect(pagedRead.points).toHaveLength(5);
   });
 
-  describe("the start of a first read", () => {
+  it("computes first-read window boundaries, resets stale history, and scopes machine vs fleet queries", async () => {
     const readFirst = async (scope: RunnerMetricsScope, at: number): Promise<Request> => {
       const { client, requests } = buildFakeClient([]);
       await readRunnerMetricsHistory(client, scope, EMPTY_RUNNER_METRICS_HISTORY, at);
       return requests[0]!;
     };
 
-    it("is two points after the range's start, on a point boundary", async () => {
-      const at = T0 + 2 * MINUTE_MS;
-      expect((await readFirst(buildMachineFiveMinuteScope(ATLAS), at)).since).toBe(
-        new Date(T0 - DAY_MS + 10 * MINUTE_MS).toISOString(),
-      );
-      expect((await readFirst(FLEET_HOUR_METRICS_SCOPE, at)).since).toBe(
-        new Date(T0 - 7 * DAY_MS + 2 * HOUR_MS).toISOString(),
-      );
-    });
+    const at = T0 + 2 * MINUTE_MS;
+    expect((await readFirst(buildMachineFiveMinuteScope(ATLAS), at)).since).toBe(
+      new Date(T0 - DAY_MS + 10 * MINUTE_MS).toISOString(),
+    );
+    expect((await readFirst(FLEET_HOUR_METRICS_SCOPE, at)).since).toBe(
+      new Date(T0 - 7 * DAY_MS + 2 * HOUR_MS).toISOString(),
+    );
 
-    it("keeps the margin under the controller's range limit", async () => {
-      for (const offset of [0, 1, MINUTE_MS, 4 * MINUTE_MS + 59_999]) {
-        const at = T0 + offset;
-        const request = await readFirst(buildMachineFiveMinuteScope(ATLAS), at);
-        // The controller measures the span from `since` to `until`.
-        expect(Date.parse(request.until) - Date.parse(request.since)).toBeLessThan(DAY_MS);
-      }
-    });
+    for (const offset of [0, 1, MINUTE_MS, 4 * MINUTE_MS + 59_999]) {
+      const request = await readFirst(buildMachineFiveMinuteScope(ATLAS), T0 + offset);
+      expect(Date.parse(request.until) - Date.parse(request.since)).toBeLessThan(DAY_MS);
+    }
 
-    it("is the start of the range again when the newest held point is older than the range", async () => {
-      const held = buildHistory([buildPoint(ATLAS, 0)]);
-      const at = T0 + 30 * HOUR_MS;
-      const { client, requests } = buildFakeClient([]);
+    const staleAt = T0 + 30 * HOUR_MS;
+    const stale = buildFakeClient([]);
+    await readRunnerMetricsHistory(
+      stale.client,
+      EVERY_RUNNER_SCOPE,
+      buildHistory([buildPoint(ATLAS, 0)]),
+      staleAt,
+    );
+    expect(stale.requests[0]!.since).toBe((await readFirst(EVERY_RUNNER_SCOPE, staleAt)).since);
 
-      await readRunnerMetricsHistory(client, EVERY_RUNNER_SCOPE, held, at);
-
-      expect(requests[0]!.since).toBe((await readFirst(EVERY_RUNNER_SCOPE, at)).since);
-    });
-  });
-
-  it("names the runner of a machine's scope, and no runner for the Fleet page's", async () => {
     const machine = buildFakeClient([]);
     const fleet = buildFakeClient([]);
-
     await readRunnerMetricsHistory(
       machine.client,
       buildMachineFiveMinuteScope(ATLAS),
@@ -294,7 +263,6 @@ describe("readRunnerMetricsHistory", () => {
       EMPTY_RUNNER_METRICS_HISTORY,
       now,
     );
-
     expect(machine.requests[0]).toMatchObject({
       runnerId: ATLAS,
       resolution: "fiveMinutes",

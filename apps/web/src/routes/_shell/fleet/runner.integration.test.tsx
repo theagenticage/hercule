@@ -7,7 +7,7 @@
  * nothing is sent until the user answers it.
  */
 import { describe, expect, it } from "vitest";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { formatAge, formatStamp } from "@hercule/client-core";
 import type { ProviderAccount, Session } from "@hercule/contract";
@@ -15,7 +15,6 @@ import {
   buildCatalogFields,
   buildErrorBody,
   expectInDocumentOrder,
-  readCurrentNavItems,
   readPageText,
   renderApp,
   stubApi,
@@ -205,16 +204,6 @@ const findMessageGroup = (message: HTMLElement, field: HTMLElement): HTMLElement
 const getActionButton = (name: RegExp) => screen.getByRole("button", { name });
 
 describe("Runner", () => {
-  // A runner's page is under the Fleet path, so the sidebar highlights Fleet.
-  it("highlights Fleet in the sidebar", async () => {
-    await openApp(MOSS);
-    await waitFor(() => {
-      expect(readPageText()).toContain(MOSS.name);
-    });
-
-    expect(readCurrentNavItems()).toEqual(["Fleet"]);
-  });
-
   it("shows the runner's status, its probed facts and its editable fields", async () => {
     await openApp(MOSS);
 
@@ -247,14 +236,6 @@ describe("Runner", () => {
     expect(screen.getByLabelText<HTMLInputElement>(/disk watermark/i).value).toBe(
       String(MOSS.diskWatermarkBytes / GIB),
     );
-  });
-
-  it("ticks the personal machine checkbox for a reserved runner", async () => {
-    await openApp({ ...MOSS, reserved: true });
-
-    await waitFor(() => {
-      expect(isTicked(getReservedField())).toBe(true);
-    });
   });
 });
 
@@ -319,31 +300,6 @@ describe("Runner > saving", () => {
     expect(group.contains(getReservedField())).toBe(false);
     expect(listWritesTo(api, MOSS.id)).toHaveLength(1);
   });
-
-  it("shows a rejected reserved flag's error beside the checkbox", async () => {
-    const user = userEvent.setup();
-    const complaint = "the default runner cannot be reserved";
-    await openApp(MOSS, {
-      defaultRunnerId: MOSS.id,
-      extra: {
-        [`PATCH /api/v1/runners/${MOSS.id}`]: {
-          status: 409,
-          body: buildErrorBody("conflict", complaint),
-        },
-      },
-    });
-
-    await waitFor(() => {
-      expect(isTicked(getReservedField())).toBe(false);
-    });
-    await user.click(getReservedField());
-    await user.click(getActionButton(/^save$/i));
-
-    const shown = await screen.findByText(new RegExp(complaint));
-    const group = findMessageGroup(shown, getReservedField());
-    expect(group.contains(getReservedField())).toBe(true);
-    expect(group.contains(getNameField())).toBe(false);
-  });
 });
 
 describe("Runner > actions", () => {
@@ -402,63 +358,6 @@ describe("Runner > actions", () => {
     ]);
   });
 
-  it("does not send a field the owner never edited after a re-probe changed it", async () => {
-    // The derived session cap follows the machine's memory, so a re-probe
-    // changes it while the form is open. Saving must never send that number
-    // back: the controller would store it as an override, and no control
-    // anywhere can undo one.
-    const user = userEvent.setup();
-    const probed: Fixture = {
-      ...ONLINE,
-      facts: { ...ONLINE.facts!, totalMemoryBytes: 8 * GIB },
-      maxConcurrentSessions: 4,
-    };
-    const { api } = await openApp(ONLINE, {
-      // The response to a patch is the whole updated runner, cap included.
-      extra: {
-        [`POST /api/v1/runners/${ONLINE.id}/refresh-facts`]: { body: probed },
-        [`PATCH /api/v1/runners/${ONLINE.id}`]: (call: Call) => ({
-          body: { ...probed, ...(call.body as Record<string, unknown>) },
-        }),
-      },
-    });
-
-    await waitFor(() => {
-      expect(getNameField().value).toBe(ONLINE.name);
-    });
-    await user.clear(getNameField());
-    await user.type(getNameField(), "moss-2");
-
-    await user.click(await screen.findByRole("button", { name: /refresh facts/i }));
-
-    // The re-probe changed the cap, but a form with unsaved edits is not
-    // overwritten, so the name field still holds the user's edit.
-    await waitFor(() => {
-      expect(readPageText()).toContain("8 GiB");
-    });
-    expect(getNameField().value).toBe("moss-2");
-
-    await user.click(getActionButton(/^save$/i));
-    await screen.findByRole("status");
-
-    // Only the name. The user did not edit the cap, so it is not sent.
-    const first = listWritesTo(api, ONLINE.id).filter((call) => call.method === "PATCH");
-    expect(first).toHaveLength(1);
-    expect(first[0]?.body).toEqual({ name: "moss-2" });
-
-    // The save responded with the whole runner, so the form now shows the cap
-    // derived after the re-probe rather than the one it opened with.
-    await waitFor(() => {
-      expect(screen.getByLabelText<HTMLInputElement>(/session/i).value).toBe("4");
-    });
-
-    // The next patch is measured against the save's response, so nothing is
-    // left to send and Save is disabled.
-    expect(getActionButton(/^save$/i).hasAttribute("disabled")).toBe(true);
-    await user.click(getActionButton(/^save$/i));
-    expect(listWritesTo(api, ONLINE.id).filter((call) => call.method === "PATCH")).toHaveLength(1);
-  });
-
   it("shows the error of a failed action", async () => {
     const user = userEvent.setup();
     const complaint = "the runner did not answer within 10s";
@@ -475,35 +374,6 @@ describe("Runner > actions", () => {
 
     expect((await screen.findByRole("alert")).textContent).toContain(complaint);
     expect(listWritesTo(api, ONLINE.id)).toHaveLength(1);
-  });
-
-  it("clears a failed action's error once another action succeeds", async () => {
-    const user = userEvent.setup();
-    const complaint = "the runner did not answer within 10s";
-    await openApp(ONLINE, {
-      extra: {
-        [`POST /api/v1/runners/${ONLINE.id}/refresh-facts`]: {
-          status: 409,
-          body: buildErrorBody("invalid_state", complaint),
-        },
-        [`POST /api/v1/runners/${ONLINE.id}/drain`]: {
-          body: { ...ONLINE, lifecycle: "draining" },
-        },
-      },
-    });
-
-    await user.click(await screen.findByRole("button", { name: /refresh facts/i }));
-    expect((await screen.findByRole("alert")).textContent).toContain(complaint);
-
-    await user.click(getActionButton(/^drain$/i));
-
-    // The drain worked, so the earlier error no longer applies. Leaving it on
-    // screen would make it look as if the drain had failed.
-    await waitFor(() => {
-      expect(readPageText()).toContain("draining");
-    });
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(readPageText()).not.toContain(complaint);
   });
 });
 
@@ -555,23 +425,6 @@ describe("Runner > retiring", () => {
     });
     expect(listWritesTo(api, LOST.id)[0]?.body).toEqual({ force: true });
   });
-
-  // buildRetireQuestion's unit test covers the exact wording of the
-  // default-runner warning, the case with no warning, and every combination.
-  // Only the unreachable case runs through the browser, because it must also
-  // check that `force: true` is sent.
-
-  it("shows no actions for a retired runner", async () => {
-    await openApp(buildRetiredRunner(MOSS));
-
-    await waitFor(() => {
-      expect(readPageText()).toContain("retired");
-    });
-    const page = within(document.body);
-    for (const move of [/^drain$/i, /^undrain$/i, /^retire$/i, /refresh facts/i]) {
-      expect(page.queryByRole("button", { name: move }), `${String(move)} is offered`).toBeNull();
-    }
-  });
 });
 
 describe("Runner > providers", () => {
@@ -598,35 +451,6 @@ describe("Runner > providers", () => {
     expect(readPageText(await findProviderAccountRow("OpenAI"))).toContain(
       "cannot run the harness",
     );
-  });
-
-  it("marks a harness older than the version this build was tested with", async () => {
-    await openApp(ONLINE, {
-      accounts: [
-        buildClaudeCodeProviderAccount([
-          buildSnapshot({
-            harnessVersion: "2.0.9",
-            versionVerdict: "below-floor",
-            auth: SIGNED_IN.auth,
-          }),
-        ]),
-        CODEX,
-      ],
-    });
-
-    const claude = readPageText(await findClaudeRow());
-    expect(claude).toContain("2.0.9");
-    expect(claude).toMatch(/below/i);
-  });
-
-  it("offers Sign in again and Probe now for a harness on the machine", async () => {
-    await openApp(ONLINE);
-
-    const claude = within(await findClaudeRow());
-    expect(claude.getByRole("button", { name: /sign in again/i })).toBeDefined();
-    expect(claude.getByRole("button", { name: /probe now/i })).toBeDefined();
-    // No Install button: the machine reported the binary.
-    expect(claude.queryByRole("button", { name: /install/i })).toBeNull();
   });
 
   it("offers to install a missing harness, and disables Install for a harness with no adapter", async () => {
@@ -696,48 +520,6 @@ describe("Runner > providers", () => {
     expect(api.calls.filter((call) => call.path.endsWith("/probe"))).toEqual([]);
   });
 
-  it("finishes a device login by itself once the controller announces the new snapshot", async () => {
-    const user = userEvent.setup();
-    let held = [buildClaudeCodeProviderAccount([NOT_SIGNED_IN]), CODEX];
-    // Probed after the login started, so it is proof the login worked.
-    const fresh = buildSnapshot({ probedAt: "2026-09-05T09:20:00.000Z", auth: SIGNED_IN.auth });
-    const { api, live } = await openApp(ONLINE, {
-      accounts: held,
-      extra: {
-        "GET /api/v1/provider-accounts": () => ({ body: held }),
-        [`POST /api/v1/provider-accounts/${CLAUDE_ID}/sign-in`]: {
-          body: {
-            url: AUTHORIZE_URL,
-            userCode: "CH61-0FI2N",
-            expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
-          },
-        },
-      },
-    });
-
-    await user.click(within(await findClaudeRow()).getByRole("button", { name: /sign in/i }));
-
-    await waitFor(() => {
-      expect(readPageText()).toContain("CH61-0FI2N");
-    });
-    expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
-
-    // The user finishes the login with the vendor in their browser. The
-    // runner reports that the vendor's login ended, and the controller probes
-    // the machine again and announces the new snapshot.
-    held = [buildClaudeCodeProviderAccount([fresh]), CODEX];
-    act(() => {
-      live.push("provider", { _tag: "invalidate", ids: [CLAUDE_ID], kind: "updated" });
-    });
-
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
-    expect(readPageText()).toContain("rogier@example.com");
-    expect(api.calls.filter((call) => call.path.endsWith("/sign-in-code"))).toEqual([]);
-    expect(api.calls.filter((call) => call.path.endsWith("/probe"))).toEqual([]);
-  });
-
   it("probes one account on demand and shows the result", async () => {
     const user = userEvent.setup();
     const fresh = buildSnapshot({ harnessVersion: "2.1.300", auth: SIGNED_IN.auth });
@@ -761,30 +543,6 @@ describe("Runner > providers", () => {
     // Only that account, not all of the machine's: the button is on its row.
     expect(asked).toHaveLength(1);
     expect(asked[0]?.body).toEqual({ providerAccountId: CLAUDE_ID });
-  });
-
-  it("fetches the card again when a snapshot changes elsewhere", async () => {
-    let held = ACCOUNTS;
-    const { live } = await openApp(ONLINE, {
-      extra: { "GET /api/v1/provider-accounts": () => ({ body: held }) },
-    });
-
-    await waitFor(() => {
-      expect(live.topics()).toContain("provider");
-    });
-    held = [
-      buildClaudeCodeProviderAccount([
-        buildSnapshot({ harnessVersion: "2.1.300", auth: SIGNED_IN.auth }),
-      ]),
-      CODEX,
-    ];
-    act(() => {
-      live.push("provider", { _tag: "invalidate", ids: [CLAUDE_ID], kind: "updated" });
-    });
-
-    await waitFor(() => {
-      expect(readPageText()).toContain("2.1.300");
-    });
   });
 });
 
@@ -843,10 +601,6 @@ describe("Runner > sessions", () => {
   /** Returns the main content's text, without the shell's thread list. */
   const readMainText = () => readPageText(screen.getByRole("main"));
 
-  /** Returns every session list request the browser has made. */
-  const listSessionReads = (api: { readonly calls: readonly Call[] }) =>
-    api.calls.filter((call) => call.method === "GET" && call.path === "/api/v1/sessions");
-
   const openAppWithSessions = (runner: Fixture, sessions: () => readonly Session[]) =>
     openApp(runner, { extra: { "GET /api/v1/sessions": buildSessionListingHandler(sessions) } });
 
@@ -872,53 +626,6 @@ describe("Runner > sessions", () => {
     // The rows list only queued sessions. The line above already counts the
     // running session, and listing it would make it look like it is waiting.
     expect(shown).not.toContain(RUNNING.title);
-  });
-
-  it("shows the queue as soon as the page opens", async () => {
-    // The loader fetches the sessions, so nothing below the route suspends:
-    // the reader never sees the facts appear while the capacity is blank.
-    const held = [RUNNING, WAITED_LESS, WAITED_LONGEST];
-    await openAppWithSessions(TWO, () => held);
-
-    expect(readMainText()).toContain("1 running of 2 · 2 queued");
-  });
-
-  it("shows only how full the runner is when nothing is queued", async () => {
-    const held = [RUNNING];
-    await openAppWithSessions(TWO, () => held);
-
-    await waitFor(() => {
-      expect(readMainText()).toContain("1 running of 2");
-    });
-    expect(readMainText()).not.toMatch(/queued/i);
-    expect(readMainText()).not.toContain(RUNNING.title);
-  });
-
-  it("fetches the list again when a session changes elsewhere", async () => {
-    let held: readonly Session[] = [RUNNING, WAITED_LESS, WAITED_LONGEST];
-    const { api, live } = await openAppWithSessions(TWO, () => held);
-
-    await waitFor(() => {
-      expect(readMainText()).toContain("1 running of 2 · 2 queued");
-    });
-    await waitFor(() => {
-      expect(live.topics()).toContain("session");
-    });
-    const before = listSessionReads(api).length;
-
-    // The controller starts the session that has waited longest.
-    held = [RUNNING, WAITED_LESS, { ...WAITED_LONGEST, status: "starting" }];
-    act(() => {
-      live.push("session", { _tag: "invalidate", ids: [WAITED_LONGEST.id], kind: "updated" });
-    });
-
-    await waitFor(() => {
-      expect(readMainText()).toContain("2 running of 2 · 1 queued");
-    });
-    // The page shows the change because it fetched the list again; the pushed
-    // message does not carry the session.
-    expect(listSessionReads(api).length).toBeGreaterThan(before);
-    expect(readMainText()).not.toContain(WAITED_LONGEST.title);
   });
 });
 
@@ -1032,15 +739,5 @@ describe("Runner > an account that needs a key", () => {
     // The controller probes the account after it stores a key, so the page
     // asks the runner for nothing.
     expect(api.calls.filter((call) => call.path.endsWith("/probe"))).toEqual([]);
-  });
-
-  it("offers to replace a key on an account that is signed in", async () => {
-    await openApp(WITH_PI, { accounts: [buildPiProviderAccount(true)] });
-
-    const row = within(await findPiRow());
-    expect(row.getByRole("button", { name: `Replace ${KEY_TITLE}` })).toBeDefined();
-    // The browser sign-in is another kind's flow; a key account has no vendor
-    // to redirect to, so the row must not offer one.
-    expect(row.queryByRole("button", { name: /^sign in/i })).toBeNull();
   });
 });

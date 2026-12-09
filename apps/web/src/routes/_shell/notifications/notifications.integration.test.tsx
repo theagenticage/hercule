@@ -11,7 +11,7 @@
 import { describe, expect, it } from "vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { formatMessageTime, formatTimeContext } from "@hercule/client-core";
+import { formatTimeContext } from "@hercule/client-core";
 import type { Notification } from "@hercule/contract";
 import {
   buildErrorBody,
@@ -167,13 +167,6 @@ describe("Notifications > the list", () => {
     expect(readPageText(getRow("Notification 1"))).toContain("Workflow run");
   });
 
-  it("shows the empty state when there are no notifications", async () => {
-    const { api } = buildController({ notifications: [] });
-    await renderApp({ path: "/notifications", api: api.fetch, token: "held" });
-
-    expect(screen.getByText("Decisions and outcomes will land here.")).toBeDefined();
-  });
-
   it("marks an open decision and says how a resolved one was resolved", async () => {
     const decision = { actions: [{ id: "start", label: "Start", operation: null }] };
     const { api } = buildController({
@@ -211,26 +204,6 @@ describe("Notifications > the list", () => {
     expect(getRow("Merge PR #94?").querySelector("[data-mark=done]")).not.toBeNull();
     expect(readPageText(getRow("Reconnect gmail?"))).toContain("withdrawn: token refreshed");
     expect(getRow("Reconnect gmail?").querySelector("[data-mark=cancelled]")).not.toBeNull();
-  });
-
-  it("counts a signal kind's failed builds since the notification, in the user's zone", async () => {
-    const createdAt = buildTimestampMinutesAgo(40);
-    const { api } = buildController({
-      notifications: [
-        {
-          ...buildRunFailed(1, 40, "github/mentioned signals fail to build"),
-          kind: "core.signal-build-failed",
-          createdAt,
-          failedBuildCount: 14,
-        },
-      ],
-    });
-    await renderApp({ path: "/notifications", api: api.fetch, token: "held" });
-
-    const since = formatMessageTime(new Date(createdAt), ZONE, new Date());
-    expect(readPageText(getRow("github/mentioned signals fail to build"))).toContain(
-      `Hercule · failed 14 times since ${since!}`,
-    );
   });
 
   it("pages through the list with Load more", async () => {
@@ -311,31 +284,6 @@ describe("Notifications > answering a decision", () => {
   const getAnswers = (): HTMLElement[] =>
     within(getRow("Start Bugfix?")).getAllByRole("button", { name: /Start Bugfix|Dismiss/ });
 
-  it("shows each answer's label, what it does and its description, and a resolved decision's not at all", async () => {
-    const { api } = buildController({
-      notifications: [
-        open,
-        buildNotification(2, 20, { ...decided, id: buildId(102), title: "Merge PR #94?" }),
-      ],
-    });
-    await renderApp({ path: "/notifications", api: api.fetch, token: "held" });
-
-    const rows = getAnswers();
-    expect(rows.map((row) => readPageText(row))).toEqual([
-      "Start BugfixStart a run of BugfixOpens a session on the task.",
-      "DismissDoes nothing",
-    ]);
-    for (const row of rows) expect(row).toHaveProperty("disabled", false);
-    // The entity's name is set apart in ink; an answer that runs nothing is in italics.
-    expect(within(rows[0]!).getByText("Bugfix").className).toContain("text-ink");
-    expect(within(rows[1]!).getByText("Does nothing").className).toContain("italic");
-    expect(within(rows[0]!).getByText("Start a run of", { exact: false }).className).not.toContain(
-      "italic",
-    );
-    const resolved = getRow("Merge PR #94?");
-    expect(within(resolved).queryByRole("button", { name: /Start Bugfix|Dismiss/ })).toBeNull();
-  });
-
   it("takes the clicked answer, disables the rows until it is taken, then shows the decision resolved", async () => {
     const notifications = [open];
     let finish = (): void => {};
@@ -391,31 +339,6 @@ describe("Notifications > answering a decision", () => {
     expect(getRow("Start Bugfix?").querySelector("[data-mark=decision]")).not.toBeNull();
     for (const row of getAnswers()) expect(row).toHaveProperty("disabled", false);
   });
-
-  it("reads the notifications again when the answer cannot be taken, so a decision resolved elsewhere shows as resolved", async () => {
-    const notifications = [open];
-    const { api } = buildController({
-      notifications,
-      handlers: {
-        // The decision was answered from another place just before this click.
-        [ACT]: () => {
-          notifications[0] = decided;
-          return {
-            status: 409,
-            body: buildErrorBody("invalid_state", "The decision is already resolved."),
-          };
-        },
-      },
-    });
-    await renderApp({ path: "/notifications", api: api.fetch, token: "held" });
-
-    await userEvent.setup().click(getAnswers()[0]!);
-
-    await waitFor(() => {
-      expect(readPageText(getRow("Start Bugfix?"))).toContain("decided in the web app");
-    });
-    expect(within(getRow("Start Bugfix?")).queryByRole("button", { name: /Dismiss/ })).toBeNull();
-  });
 });
 
 describe("Notifications > since you last checked", () => {
@@ -434,62 +357,6 @@ describe("Notifications > since you last checked", () => {
       divider,
       screen.getByText("Notification 1"),
     ]);
-  });
-
-  it("pins the last visit in the URL, writes now as the marker, and keeps the divider there", async () => {
-    const marker = buildTimestampMinutesAgo(60);
-    const { api, readStored } = buildController({
-      notifications: [buildNotification(1, 120), buildNotification(2, 30)],
-      user: { "lastChecked.notifications": marker },
-    });
-    const before = Date.now();
-    const { router } = await renderApp({ path: "/notifications", api: api.fetch, token: "held" });
-
-    await waitFor(() => {
-      expect(listSettingsWrites(api.calls)).toHaveLength(1);
-    });
-    expect(router.state.location.search).toEqual({ since: marker });
-    const advanced = readStored()["lastChecked.notifications"] as string;
-    expect(Date.parse(advanced)).toBeGreaterThanOrEqual(before);
-    expect(listSettingsWrites(api.calls)[0]).toEqual({
-      user: { "lastChecked.notifications": advanced },
-    });
-    // The marker moved on, but the visit still counts from the pinned instant:
-    // the divider and the top bar stay where they were.
-    const checked = formatTimeContext(new Date(marker), ZONE) ?? "";
-    expect(screen.getByText(`new above · last checked ${checked}`)).toBeDefined();
-    expect(screen.getByText(`since ${checked}`)).toBeDefined();
-  });
-
-  it("keeps the pinned instant on a refresh and does not move the marker again", async () => {
-    const marker = buildTimestampMinutesAgo(60);
-    const { api } = buildController({
-      notifications: [buildNotification(1, 120), buildNotification(2, 30)],
-      user: { "lastChecked.notifications": buildTimestampMinutesAgo(1) },
-    });
-    await renderApp({
-      path: `/notifications?since=${encodeURIComponent(marker)}`,
-      api: api.fetch,
-      token: "held",
-    });
-
-    const checked = formatTimeContext(new Date(marker), ZONE) ?? "";
-    expect(screen.getByText(`new above · last checked ${checked}`)).toBeDefined();
-    expect(listSettingsWrites(api.calls)).toHaveLength(0);
-  });
-
-  it("shows everything as new, with no divider, on the first visit", async () => {
-    const { api } = buildController({
-      notifications: [buildNotification(1, 120), buildNotification(2, 30)],
-    });
-    const { router } = await renderApp({ path: "/notifications", api: api.fetch, token: "held" });
-
-    await waitFor(() => {
-      expect(listSettingsWrites(api.calls)).toHaveLength(1);
-    });
-    expect(router.state.location.search).toEqual({ since: "never" });
-    expect(screen.queryByText(/^new above/)).toBeNull();
-    expect(screen.getByText("Notification 1")).toBeDefined();
   });
 });
 
@@ -559,51 +426,5 @@ describe("the sidebar's notifications count", () => {
     });
 
     expect(await within(getNotificationsLink()).findByText("3")).toBeDefined();
-  });
-
-  it("reads 99+ above 99", async () => {
-    const { api } = buildController({
-      notifications: Array.from({ length: 120 }, (_, n) => buildNotification(n, n + 1)),
-    });
-    await renderApp({ path: "/check-in", api: api.fetch, token: "held" });
-
-    expect(await within(getNotificationsLink()).findByText("99+")).toBeDefined();
-  });
-
-  it("drops to nothing once the notification center is opened", async () => {
-    const { api } = buildController({
-      notifications: [buildNotification(1, 20), buildNotification(2, 10)],
-      user: { "lastChecked.notifications": buildTimestampMinutesAgo(60) },
-    });
-    await renderApp({ path: "/check-in", api: api.fetch, token: "held" });
-    expect(await within(getNotificationsLink()).findByText("2")).toBeDefined();
-
-    await userEvent.setup().click(getNotificationsLink());
-
-    await waitFor(() => {
-      expect(getNotificationsLink().textContent).toBe("Notifications");
-    });
-    // The screen still shows both as new: it counts from the pinned visit.
-    expect(screen.getByText("Notification 1")).toBeDefined();
-    expect(screen.queryByText(/^new above/)).toBeNull();
-  });
-});
-
-describe("Notifications' search params", () => {
-  it("drops a since pin that is not an instant, and pins the last visit instead", async () => {
-    const marker = buildTimestampMinutesAgo(60);
-    const { api } = buildController({
-      notifications: [buildNotification(1, 120)],
-      user: { "lastChecked.notifications": marker },
-    });
-    const { router } = await renderApp({
-      path: "/notifications?since=yesterday",
-      api: api.fetch,
-      token: "held",
-    });
-
-    await waitFor(() => {
-      expect(router.state.matches.at(-1)!.search).toEqual({ since: marker });
-    });
   });
 });

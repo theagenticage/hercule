@@ -79,48 +79,35 @@ describe("computeSkillRevisionHash", () => {
 });
 
 describe("compareSkillPaths", () => {
-  it("puts an upper-case path before a lower-case one, as their bytes do", () => {
+  it("orders paths by UTF-8 bytes, placing uppercase before lowercase, BMP before emoji, and prefixes before longer paths", () => {
     expect(["scripts/hi.sh", "SKILL.md"].sort(compareSkillPaths)).toEqual([
       "SKILL.md",
       "scripts/hi.sh",
     ]);
-  });
-
-  it("orders characters outside the Basic Multilingual Plane by their UTF-8 bytes", () => {
-    // UTF-16 puts the emoji (surrogates from 0xD83D) before U+FF01; UTF-8 puts it after.
     expect(["\u{1F600}.md", "！.md", "é.md", "z.md"].sort(compareSkillPaths)).toEqual([
       "z.md",
       "é.md",
       "！.md",
       "\u{1F600}.md",
     ]);
-  });
-
-  it("puts a path before a longer path it starts", () => {
     expect(compareSkillPaths("a", "a/b")).toBeLessThan(0);
     expect(compareSkillPaths("a/b", "a/b")).toBe(0);
   });
 });
 
 describe("splitUstarPath", () => {
-  it("keeps a path of 100 bytes whole in the name field", () => {
+  it("fits 100-byte paths in name, splits longer paths at slashes preserving BOM, and refuses unsplittable paths", () => {
     expect(splitUstarPath(segment(100))).toEqual({ prefix: "", name: segment(100) });
-  });
-
-  it("splits a longer path at the last slash the prefix field can hold", () => {
     const path = `${segment(60)}/${segment(60)}/${segment(60)}`;
     expect(splitUstarPath(path)).toEqual({
       prefix: `${segment(60)}/${segment(60)}`,
       name: segment(60),
     });
-  });
-
-  it("keeps a leading U+FEFF in the prefix", () => {
-    const path = `\uFEFF${segment(60)}/${segment(60)}`;
-    expect(splitUstarPath(path)).toEqual({ prefix: `\uFEFF${segment(60)}`, name: segment(60) });
-  });
-
-  it("refuses a path that no split fits", () => {
+    const bomPath = `\uFEFF${segment(60)}/${segment(60)}`;
+    expect(splitUstarPath(bomPath)).toEqual({
+      prefix: `\uFEFF${segment(60)}`,
+      name: segment(60),
+    });
     expect(splitUstarPath(segment(101))).toBeNull();
     expect(splitUstarPath(`${segment(156)}/${segment(10)}`)).toBeNull();
     expect(splitUstarPath(`${segment(10)}/${segment(101)}`)).toBeNull();
@@ -173,20 +160,23 @@ describe("buildSkillArchive and readSkillArchive", () => {
 });
 
 describe("computeSkillArchiveByteLength", () => {
-  it.each([
-    { shape: "no files", sizes: [] },
-    { shape: "one empty file", sizes: [0] },
-    { shape: "a file one byte short of a block", sizes: [511] },
-    { shape: "a file of exactly one block", sizes: [512] },
-    { shape: "a file one byte past a block", sizes: [513] },
-    { shape: "several files in nested folders", sizes: [0, 1, 1500, 4096, 70_000] },
-  ])("equals the length of the archive built from $shape", ({ sizes }) => {
-    const files = sizes.map((size, index): SkillFile => ({
-      path: `folder-${String(index % 2)}/file-${String(index)}`,
-      mode: index % 2 === 0 ? "644" : "755",
-      content: new Uint8Array(size),
-    }));
-    expect(computeSkillArchiveByteLength(sizes)).toBe(build(files).byteLength);
+  it("equals the built archive length across empty, block-boundary, and nested file shapes", () => {
+    const shapes = [
+      { shape: "no files", sizes: [] },
+      { shape: "one empty file", sizes: [0] },
+      { shape: "a file one byte short of a block", sizes: [511] },
+      { shape: "a file of exactly one block", sizes: [512] },
+      { shape: "a file one byte past a block", sizes: [513] },
+      { shape: "several files in nested folders", sizes: [0, 1, 1500, 4096, 70_000] },
+    ];
+    for (const { shape, sizes } of shapes) {
+      const files = sizes.map((size, index): SkillFile => ({
+        path: `folder-${String(index % 2)}/file-${String(index)}`,
+        mode: index % 2 === 0 ? "644" : "755",
+        content: new Uint8Array(size),
+      }));
+      expect(computeSkillArchiveByteLength(sizes), shape).toBe(build(files).byteLength);
+    }
   });
 });
 
@@ -205,26 +195,18 @@ describe("readSkillArchive", () => {
     expect(entries.map((entry) => entry.path)).toEqual([path]);
   });
 
-  it("refuses a header with a wrong checksum", () => {
-    const archive = build(demoFiles);
-    archive[0] = archive[0]! + 1;
-    const error = readFailure(archive);
-    expect(error).toBeInstanceOf(SkillArchiveUnreadable);
-    expect(error.message).toContain("wrong checksum");
-  });
+  it("refuses bad checksums, truncated archives, non-ustar bytes, and trailing data after end marker", () => {
+    const badChecksum = build(demoFiles);
+    badChecksum[0] = badChecksum[0]! + 1;
+    const checksumErr = readFailure(badChecksum);
+    expect(checksumErr).toBeInstanceOf(SkillArchiveUnreadable);
+    expect(checksumErr.message).toContain("wrong checksum");
 
-  it("refuses an archive cut off in a header or in a file's content", () => {
     const archive = build(demoFiles);
     expect(readFailure(archive.subarray(0, 700)).message).toContain("cut off");
     expect(readFailure(archive.subarray(0, 300)).message).toContain("cut off");
-  });
-
-  it("refuses bytes that are not a ustar archive", () => {
     expect(readFailure(new Uint8Array(512).fill(1)).message).toContain("not a ustar");
-  });
 
-  it("refuses data after the end marker", () => {
-    const archive = build(demoFiles);
     const padded = new Uint8Array(archive.length + 512);
     padded.set(archive);
     padded[padded.length - 1] = 1;
@@ -243,21 +225,17 @@ describe("parseUstarHeader", () => {
     return header;
   };
 
-  it("reads a POSIX header's fields, with its path as bytes", () => {
-    const header = parseUstarHeader(build(demoFiles).subarray(0, 512));
-    expect(header).toMatchObject({ format: "posix", typeflag: "0", kind: "file", mode: 0o644 });
-    expect(typeof header !== "string" && new TextDecoder().decode(header.path)).toBe("SKILL.md");
-  });
+  it("reads POSIX and GNU headers, and classifies non-ustar or bad-checksum blocks", () => {
+    const posix = parseUstarHeader(build(demoFiles).subarray(0, 512));
+    expect(posix).toMatchObject({ format: "posix", typeflag: "0", kind: "file", mode: 0o644 });
+    expect(typeof posix !== "string" && new TextDecoder().decode(posix.path)).toBe("SKILL.md");
 
-  it("reads a GNU header, which a skill archive refuses", () => {
-    const header = buildGnuHeader();
-    expect(parseUstarHeader(header)).toMatchObject({ format: "gnu", kind: "file" });
+    const gnu = buildGnuHeader();
+    expect(parseUstarHeader(gnu)).toMatchObject({ format: "gnu", kind: "file" });
     const archive = new Uint8Array(2048);
-    archive.set(header);
+    archive.set(gnu);
     expect(readFailure(archive).message).toContain("not a ustar");
-  });
 
-  it("names the problem with a block that is no header", () => {
     expect(parseUstarHeader(new Uint8Array(512).fill(1))).toBe("notUstar");
     const damaged = build(demoFiles).slice(0, 512);
     damaged[0] = damaged[0]! + 1;
@@ -370,43 +348,33 @@ describe("verifySkillRevisionArchive", () => {
     ]);
   });
 
-  it("refuses files that do not match the revision's hash", async () => {
+  it("refuses hash mismatch, non-regular entries, bad modes, disallowed paths, and non-tar bytes", async () => {
     const archive = await Effect.runPromise(buildSkillArchive(demoFiles));
-
     expect(await readRefusal(archive, "0".repeat(64))).toBe(
       "the archive's files do not match the revision's hash",
     );
-  });
 
-  it("refuses an entry that is not a regular file", async () => {
-    const bytes = Uint8Array.from(await Effect.runPromise(buildSkillArchive(demoFiles)));
-    bytes[156] = "2".charCodeAt(0);
-
-    expect(await readRefusal(fixHeaderChecksum(bytes), "0".repeat(64))).toBe(
+    const symlinkBytes = Uint8Array.from(archive);
+    symlinkBytes[156] = "2".charCodeAt(0);
+    expect(await readRefusal(fixHeaderChecksum(symlinkBytes), "0".repeat(64))).toBe(
       "`SKILL.md` is a symbolic link, and a skill holds only regular files",
     );
-  });
 
-  it("refuses a file whose mode is neither 644 nor 755", async () => {
-    const bytes = Uint8Array.from(await Effect.runPromise(buildSkillArchive(demoFiles)));
-    bytes.set(text("0000600\0"), 100);
-
-    expect(await readRefusal(fixHeaderChecksum(bytes), "0".repeat(64))).toBe(
+    const badModeBytes = Uint8Array.from(archive);
+    badModeBytes.set(text("0000600\0"), 100);
+    expect(await readRefusal(fixHeaderChecksum(badModeBytes), "0".repeat(64))).toBe(
       "`SKILL.md` has mode 600, and a skill's files have mode 644 or 755",
     );
-  });
 
-  it("refuses a path that breaks the path rules, even when the hash matches", async () => {
-    const files: ReadonlyArray<SkillFile> = [{ path: "../x", mode: "644", content: text("out") }];
-    const hash = await Effect.runPromise(computeSkillRevisionHash(files));
-    const archive = await Effect.runPromise(buildSkillArchive(files));
-
-    expect(await readRefusal(archive, hash)).toBe(
+    const badPathFiles: ReadonlyArray<SkillFile> = [
+      { path: "../x", mode: "644", content: text("out") },
+    ];
+    const badPathHash = await Effect.runPromise(computeSkillRevisionHash(badPathFiles));
+    const badPathArchive = await Effect.runPromise(buildSkillArchive(badPathFiles));
+    expect(await readRefusal(badPathArchive, badPathHash)).toBe(
       "`../x` is not a path inside the skill. Paths must stay inside the skill's folder.",
     );
-  });
 
-  it("refuses bytes that are not a skill archive", async () => {
     expect(await readRefusal(text("not a tar archive"), "0".repeat(64))).toMatch(
       /^The skill archive is cut off/,
     );

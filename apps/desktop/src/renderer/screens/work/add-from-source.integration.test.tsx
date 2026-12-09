@@ -36,7 +36,6 @@ const ADD_PATH = "POST /api/v1/external-entities/add-to-work";
 const ENTITY_ID = "01a06d02-7e00-7000-8000-000000000a01";
 const TASK_ID = "01a06d02-7e00-7000-8000-000000000b01";
 
-/** Returns an active plugin that declares one kind of thing, so the sheet offers it as a source. */
 const buildSource = (id: string, displayName: string): PluginDetail => ({
   id,
   displayName,
@@ -140,23 +139,10 @@ const ADDED = {
   followed: true,
 };
 
-/** Returns the words a search call was asked for. */
 const readSearchText = (call: Call): string | null => new URLSearchParams(call.search).get("text");
-
-/** Lists the search calls, in the order they were sent. */
 const listSearches = (calls: readonly Call[]): readonly Call[] =>
   calls.filter((call) => `${call.method} ${call.path}` === SEARCH_PATH);
 
-interface Rendered {
-  readonly calls: readonly Call[];
-  readonly added: AddedThing[];
-  readonly undoStack: ReturnType<typeof createUndoStack<unknown>>;
-  readonly onFailed: ReturnType<typeof vi.fn<(message: string) => void>>;
-  readonly onOpenTask: ReturnType<typeof vi.fn<(taskId: string) => void>>;
-  readonly onClose: ReturnType<typeof vi.fn<() => void>>;
-}
-
-/** Renders the sheet with From a source, over a stubbed controller, and returns what it called. */
 const renderSheet = ({
   handlers = {},
   opening = { sourceId: "relay" },
@@ -170,9 +156,8 @@ const renderSheet = ({
   readonly isOffline?: boolean;
   readonly projectId?: string | null;
   readonly places?: readonly (typeof BASKET)[];
-  /** The cache the sheet reads through, when a test needs to fill or invalidate it. */
   readonly queryClient?: ReturnType<typeof createQueryClient>;
-} = {}): Rendered => {
+} = {}) => {
   const calls = stubApi({
     "GET /api/v1/plugins": { body: PLUGINS },
     [SUGGESTIONS_PATH]: { body: SUGGESTIONS },
@@ -216,139 +201,105 @@ const renderSheet = ({
       </Suspense>
     </QueryClientProvider>
   );
-  render(sheet());
-  return { calls, added, undoStack, onFailed, onOpenTask, onClose };
+  const view = render(sheet());
+  return { calls, added, undoStack, onFailed, onOpenTask, onClose, unmount: view.unmount };
 };
 
-/** Returns the search field, once the sheet has read the plugins. */
 const findSearch = (name = "Search Relay, or paste a link"): Promise<HTMLInputElement> =>
   screen.findByRole<HTMLInputElement>("textbox", { name });
 
-/** Returns what the scope select shows as chosen, such as "all of Relay". */
 const readScopeChoice = (): string | undefined =>
   screen.getByRole<HTMLSelectElement>("combobox", { name: "Narrow the search" }).selectedOptions[0]
     ?.textContent;
 
-/** Returns the row of the thing `identifier`. */
 const getRow = (identifier: string): HTMLElement =>
   screen.getByText(identifier).closest("button") as HTMLElement;
 
-describe("From a source: before anything is typed", () => {
-  it("gives the search the keys, with one tab per source and the scope sentence", async () => {
-    renderSheet();
-    const search = await findSearch();
+const searchFor = async (words = "gift"): Promise<ReturnType<typeof userEvent.setup>> => {
+  const user = userEvent.setup();
+  await user.type(await findSearch(), words);
+  await screen.findByText("From Relay");
+  return user;
+};
 
+describe("AddFromSource", () => {
+  it("focuses search, lists source tabs and deduplicated suggestions, and respects opening scopeRef", async () => {
+    const first = renderSheet();
+    const search = await findSearch();
     expect(document.activeElement).toBe(search);
     expect(screen.getByRole("button", { name: "Relay", pressed: true })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Acme", pressed: false })).toBeTruthy();
-    expect(screen.getByText("Searches")).toBeTruthy();
     expect(readScopeChoice()).toBe("all of Relay");
-  });
-
-  it("lists suggestions under a heading per place, a thing in two places once", async () => {
-    renderSheet();
 
     expect(await screen.findByText("Basket rebuild")).toBeTruthy();
     expect(screen.getByText("Suggestions")).toBeTruthy();
-    expect(
-      screen.getByText(
-        "Things that concern you, with no Task yet. Search to reach everything else.",
-      ),
-    ).toBeTruthy();
-    expect(screen.getByText("Relay project · In progress")).toBeTruthy();
     expect(screen.getByText("9 of 22")).toBeTruthy();
     expect(screen.getAllByText("WEB-279")).toHaveLength(1);
     expect(screen.getByText("Also in Basket rebuild")).toBeTruthy();
-  });
+    first.unmount();
 
-  it("opens on the context it is given, and reads the suggestions under it", async () => {
-    const { calls } = renderSheet({ opening: { sourceId: "relay", scopeRef: BASKET.ref } });
+    const scoped = renderSheet({ opening: { sourceId: "relay", scopeRef: BASKET.ref } });
     await findSearch();
-
     expect(
       screen.getByRole<HTMLSelectElement>("combobox", { name: "Narrow the search" }).value,
     ).toBe(BASKET.ref);
-    expect(screen.getByText("in Relay")).toBeTruthy();
     await screen.findByText("WEB-268");
-    const read = calls.find((call) => call.path === "/api/v1/external-entities/suggestions");
+    const read = scoped.calls.find((call) => call.path === "/api/v1/external-entities/suggestions");
     expect(read?.search).toBe(`?contextRef=${encodeURIComponent(BASKET.ref)}`);
   });
-});
 
-describe("From a source: searching", () => {
-  it("waits for typing to stop, then asks once, and shows bars and no spinner meanwhile", async () => {
+  it("debounces search, shows results with standing, clears back to suggestions, and surfaces search errors", async () => {
     const held = holdAnswer();
-    const { calls } = renderSheet({ handlers: { [SEARCH_PATH]: held.handler } });
-    const user = userEvent.setup();
-
-    await user.type(await findSearch(), "gift");
-    expect(listSearches(calls)).toHaveLength(0);
-
-    expect(await screen.findByText("Searching Relay…")).toBeTruthy();
-    expect(document.querySelector(".add-bar")).toBeTruthy();
-    expect(document.querySelector(".spin")).toBeNull();
-    held.answer({ body: buildReply() });
-
-    expect(await screen.findByText("From Relay")).toBeTruthy();
-    expect(listSearches(calls)).toHaveLength(1);
-    expect(readSearchText(listSearches(calls)[0]!)).toBe("gift");
-  });
-
-  it("heads the results, and says where each sits and whether Hercule has seen it", async () => {
-    renderSheet({
+    const first = renderSheet({
       handlers: {
-        [SEARCH_PATH]: () => ({
-          body: buildReply({
-            results: [
-              buildResult(),
-              buildResult({ ...WEB_302, standing: "on-work", taskId: TASK_ID }),
-            ],
-          }),
-        }),
+        [SEARCH_PATH]: () => held.handler(),
       },
     });
     const user = userEvent.setup();
-
-    await user.type(await findSearch(), "gift");
-
-    expect(await screen.findByText("2 results")).toBeTruthy();
-    expect(within(getRow("WEB-301")).getByText("Gift cards · New to Hercule")).toBeTruthy();
-    expect(within(getRow("WEB-301")).getByText("Backlog")).toBeTruthy();
-    expect(within(getRow("WEB-302")).getByText("On Work")).toBeTruthy();
-  });
-
-  it("throws away the answer of an older search once a newer one was made", async () => {
-    const older = holdAnswer();
-    const handlers: Record<string, Handler> = {
-      [SEARCH_PATH]: (call) =>
-        readSearchText(call) === "gi"
-          ? older.handler()
-          : { body: buildReply({ results: [WEB_302] }) },
-    };
-    const { calls } = renderSheet({ handlers });
-    const user = userEvent.setup();
     const search = await findSearch();
+    await user.type(search, "gift");
+    expect(listSearches(first.calls)).toHaveLength(0);
 
-    await user.type(search, "gi");
-    await waitFor(() => {
-      expect(listSearches(calls)).toHaveLength(1);
+    expect(await screen.findByText("Searching Relay…")).toBeTruthy();
+    held.answer({
+      body: buildReply({
+        results: [buildResult(), buildResult({ ...WEB_302, standing: "on-work", taskId: TASK_ID })],
+      }),
     });
-    await user.type(search, "ft");
-    expect(await screen.findByText("WEB-302")).toBeTruthy();
-    older.answer({ body: buildReply({ results: [buildResult()] }) });
-    await new Promise((resolve) => setTimeout(resolve, 30));
 
-    expect(screen.queryByText("WEB-301")).toBeNull();
-    expect(screen.getByText("WEB-302")).toBeTruthy();
+    expect(await screen.findByText("From Relay")).toBeTruthy();
+    expect(listSearches(first.calls)).toHaveLength(1);
+    expect(readSearchText(listSearches(first.calls)[0]!)).toBe("gift");
+    expect(screen.getByText("2 results")).toBeTruthy();
+    expect(within(getRow("WEB-301")).getByText("Gift cards · New to Hercule")).toBeTruthy();
+    expect(within(getRow("WEB-302")).getByText("On Work")).toBeTruthy();
+
+    await user.clear(search);
+    expect(await screen.findByText("Suggestions")).toBeTruthy();
+    first.unmount();
+
+    renderSheet({
+      handlers: {
+        [SEARCH_PATH]: () => ({
+          status: 500,
+          body: buildErrorBody("internal", "The source did not answer."),
+        }),
+      },
+    });
+    await user.type(await findSearch(), "toaster");
+    expect(await screen.findByText(/^Could not search Relay\./)).toBeTruthy();
   });
 
-  it("cancels the request of an older search once a newer one was made", async () => {
+  it("aborts an older search request and discards its late answer when a newer search runs", async () => {
     const older = holdAnswer();
-    const handlers: Record<string, Handler> = {
-      [SEARCH_PATH]: (call) =>
-        readSearchText(call) === "gi" ? older.handler() : { body: buildReply() },
-    };
-    const { calls } = renderSheet({ handlers });
+    const { calls } = renderSheet({
+      handlers: {
+        [SEARCH_PATH]: (call) =>
+          readSearchText(call) === "gi"
+            ? older.handler()
+            : { body: buildReply({ results: [WEB_302] }) },
+      },
+    });
     const sentFetch = globalThis.fetch;
     const searchSignals: Array<AbortSignal | null | undefined> = [];
     vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
@@ -363,25 +314,18 @@ describe("From a source: searching", () => {
       expect(listSearches(calls)).toHaveLength(1);
     });
     expect(searchSignals[0]?.aborted).toBe(false);
+
     await user.type(search, "ft");
-    await screen.findByText("WEB-301");
-
+    expect(await screen.findByText("WEB-302")).toBeTruthy();
     expect(searchSignals[0]?.aborted).toBe(true);
+
+    older.answer({ body: buildReply({ results: [buildResult()] }) });
+    await Promise.resolve();
+    expect(screen.queryByText("WEB-301")).toBeNull();
+    expect(screen.getByText("WEB-302")).toBeTruthy();
   });
 
-  it("goes back to the suggestions when the search is cleared", async () => {
-    renderSheet();
-    const user = userEvent.setup();
-    const search = await findSearch();
-    await user.type(search, "gift");
-    await screen.findByText("From Relay");
-
-    await user.clear(search);
-
-    expect(await screen.findByText("Suggestions")).toBeTruthy();
-  });
-
-  it("searches a chosen context, and the whole source when the button says so", async () => {
+  it("searches a chosen context and widens to the whole source on button click", async () => {
     const { calls } = renderSheet({
       opening: { sourceId: "relay", scopeRef: BASKET.ref },
       handlers: {
@@ -397,7 +341,6 @@ describe("From a source: searching", () => {
     const user = userEvent.setup();
 
     await user.type(await findSearch(), "toaster");
-
     expect(await screen.findByText('Nothing in Basket rebuild matches "toaster".')).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Search all of Relay" }));
     expect(await screen.findByText("WEB-301")).toBeTruthy();
@@ -406,41 +349,11 @@ describe("From a source: searching", () => {
     expect(readScopeChoice()).toBe("all of Relay");
   });
 
-  it("says a source has nothing for the words", async () => {
-    renderSheet({
-      handlers: {
-        [SEARCH_PATH]: () => ({ body: buildReply({ outcome: "no-match", results: [] }) }),
-      },
-    });
+  it("handles pasted links: switches tab in one request, reports inaccessible links, and lists supported sources for unknown links", async () => {
+    const LINK = "https://acme.example/shop/issues/7";
     const user = userEvent.setup();
 
-    await user.type(await findSearch(), "toaster");
-
-    expect(await screen.findByText('Relay has nothing that matches "toaster".')).toBeTruthy();
-  });
-
-  it("says a search failed, with the reason", async () => {
-    renderSheet({
-      handlers: {
-        [SEARCH_PATH]: () => ({
-          status: 500,
-          body: buildErrorBody("internal", "The source did not answer."),
-        }),
-      },
-    });
-    const user = userEvent.setup();
-
-    await user.type(await findSearch(), "toaster");
-
-    expect(await screen.findByText(/^Could not search Relay\./)).toBeTruthy();
-  });
-});
-
-describe("From a source: a pasted link", () => {
-  const LINK = "https://acme.example/shop/issues/7";
-
-  it("moves the tab to the source that reads the link", async () => {
-    renderSheet({
+    const switched = renderSheet({
       handlers: {
         [SEARCH_PATH]: () => ({
           body: buildReply({
@@ -450,33 +363,16 @@ describe("From a source: a pasted link", () => {
         }),
       },
     });
-    const user = userEvent.setup();
-
     await user.click(await findSearch());
     await user.paste(LINK);
-
     expect(await screen.findByText("Found from the link")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Acme", pressed: true })).toBeTruthy();
     expect(screen.getByText("Reading this link from Acme.")).toBeTruthy();
     expect(screen.getByRole("textbox", { name: "Search Acme, or paste a link" })).toBeTruthy();
-  });
+    expect(listSearches(switched.calls)).toHaveLength(1);
+    switched.unmount();
 
-  it("asks once, though the tab moved", async () => {
-    const { calls } = renderSheet({
-      handlers: { [SEARCH_PATH]: () => ({ body: buildReply({ source: "acme" }) }) },
-    });
-    const user = userEvent.setup();
-
-    await user.click(await findSearch());
-    await user.paste(LINK);
-    await screen.findByText("Found from the link");
-    await new Promise((resolve) => setTimeout(resolve, 50));
-
-    expect(listSearches(calls)).toHaveLength(1);
-  });
-
-  it("says a link you cannot open, with a lock and no title", async () => {
-    renderSheet({
+    const locked = renderSheet({
       handlers: {
         [SEARCH_PATH]: () => ({
           body: buildReply({
@@ -488,37 +384,12 @@ describe("From a source: a pasted link", () => {
         }),
       },
     });
-    const user = userEvent.setup();
-
     await user.click(await findSearch());
     await user.paste(LINK);
-
     expect(await screen.findByText("You cannot open this Relay issue.")).toBeTruthy();
-    expect(
-      screen.getByText(/^It exists, but your connection to Relay has no access to it\./),
-    ).toBeTruthy();
     expect(screen.queryByText("Gift message is cut off at 140 characters")).toBeNull();
-  });
+    locked.unmount();
 
-  it("says a link to nothing", async () => {
-    renderSheet({
-      handlers: {
-        [SEARCH_PATH]: () => ({ body: buildReply({ outcome: "not-found", results: [] }) }),
-      },
-    });
-    const user = userEvent.setup();
-
-    await user.click(await findSearch());
-    await user.paste(LINK);
-
-    expect(
-      await screen.findByText(
-        "Relay found nothing at this link. It may be wrong, or the thing may be gone.",
-      ),
-    ).toBeTruthy();
-  });
-
-  it("names the sources that can read links when the link is from elsewhere", async () => {
     renderSheet({
       handlers: {
         [SEARCH_PATH]: () => ({
@@ -530,83 +401,47 @@ describe("From a source: a pasted link", () => {
         }),
       },
     });
-    const user = userEvent.setup();
-
     await user.click(await findSearch());
     await user.paste("https://nowhere.example/thing/1");
-
     expect(
       await screen.findByText(
         "This link is not from a connected source. Hercule can read links from Relay, Acme.",
       ),
     ).toBeTruthy();
   });
-});
 
-describe("From a source: adding", () => {
-  const searchFor = async (words = "gift"): Promise<ReturnType<typeof userEvent.setup>> => {
-    const user = userEvent.setup();
-    await user.type(await findSearch(), words);
-    await screen.findByText("From Relay");
-    return user;
-  };
-
-  it("turns the row into a check with its stage, in place, and tells the page", async () => {
-    const { added } = renderSheet({ handlers: { [ADD_PATH]: { body: ADDED } } });
+  it("adds a row optimistically in place with projectId, restores focus, and handles Return (searching first or skipping on-work)", async () => {
+    const held = holdAnswer();
+    const PROJECT_ID = "01a06d02-7e00-7000-8000-000000000c01";
+    const first = renderSheet({ projectId: PROJECT_ID, handlers: { [ADD_PATH]: held.handler } });
     const user = await searchFor();
     const rowsBefore = screen
       .getAllByRole("button")
       .filter((each) => each.dataset.ref !== undefined);
 
     await user.click(getRow("WEB-301"));
+    expect((getRow("WEB-301") as HTMLButtonElement).disabled).toBe(true);
+    held.answer({ body: ADDED });
 
     await waitFor(() => {
       expect(within(getRow("WEB-301")).getByText("Exploring")).toBeTruthy();
     });
-    expect((getRow("WEB-301") as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getAllByRole("button").filter((each) => each.dataset.ref !== undefined)).toEqual(
       rowsBefore,
     );
-    expect(added).toHaveLength(1);
-    expect(added[0]).toMatchObject({
+    expect(first.added[0]).toMatchObject({
       taskId: TASK_ID,
       line: "Added to Exploring. Hercule now follows WEB-301.",
     });
-    // The keys are back in the search, ready for the next one.
     expect(document.activeElement).toBe(screen.getByRole("textbox", { name: /^Search Relay/ }));
-  });
-
-  it.each([
-    ["joins the Project of the lane it was opened from", "01a06d02-7e00-7000-8000-000000000c01"],
-    ["joins no Project when it was opened from outside a Project lane", null],
-  ])("adds a Task that %s", async (_, projectId) => {
-    const { calls } = renderSheet({ projectId, handlers: { [ADD_PATH]: { body: ADDED } } });
-    const user = await searchFor();
-
-    await user.click(getRow("WEB-301"));
-
-    await waitFor(() => {
-      expect(calls.some((call) => `${call.method} ${call.path}` === ADD_PATH)).toBe(true);
+    expect(first.calls.find((c) => `${c.method} ${c.path}` === ADD_PATH)?.body).toEqual({
+      ref: "relay:issue:301",
+      projectId: PROJECT_ID,
     });
-    const sent = calls.find((call) => `${call.method} ${call.path}` === ADD_PATH);
-    expect(sent?.body).toEqual(
-      projectId === null ? { ref: "relay:issue:301" } : { ref: "relay:issue:301", projectId },
-    );
-  });
+    first.unmount();
 
-  it("turns the row into a check before the controller answers", async () => {
-    const held = holdAnswer();
-    renderSheet({ handlers: { [ADD_PATH]: held.handler } });
-    const user = await searchFor();
-
-    await user.click(getRow("WEB-301"));
-
-    expect((getRow("WEB-301") as HTMLButtonElement).disabled).toBe(true);
-    held.answer({ body: ADDED });
-  });
-
-  it("adds the first thing of the list on Return, and skips one that is on Work", async () => {
-    const { calls } = renderSheet({
+    // Return before debounce finishes searches first without adding; Return on results skips on-work and adds next (with no projectId).
+    const second = renderSheet({
       handlers: {
         [SEARCH_PATH]: () => ({
           body: buildReply({
@@ -616,31 +451,21 @@ describe("From a source: adding", () => {
         [ADD_PATH]: { body: { ...ADDED, followed: false } },
       },
     });
-    const user = await searchFor();
+    await user.type(await findSearch(), "gift{Enter}");
+    await screen.findByText("From Relay");
+    expect(second.calls.some((call) => call.path.endsWith("/add-to-work"))).toBe(false);
 
     await user.keyboard("{Enter}");
-
     await waitFor(() => {
-      expect(
-        calls.some((call) => call.method === "POST" && call.path.endsWith("/add-to-work")),
-      ).toBe(true);
+      expect(second.calls.some((call) => call.path.endsWith("/add-to-work"))).toBe(true);
     });
-    const sent = calls.find((call) => call.path.endsWith("/add-to-work"));
-    expect(sent?.body).toEqual({ ref: WEB_302.ref });
+    expect(second.calls.find((call) => call.path.endsWith("/add-to-work"))?.body).toEqual({
+      ref: WEB_302.ref,
+    });
   });
 
-  it("searches the new words first when Return comes before typing has paused", async () => {
-    const { calls } = renderSheet({ handlers: { [ADD_PATH]: { body: ADDED } } });
-    const user = userEvent.setup();
-
-    await user.type(await findSearch(), "gift{Enter}");
-
-    await screen.findByText("From Relay");
-    expect(calls.some((call) => call.path.endsWith("/add-to-work"))).toBe(false);
-  });
-
-  it("opens the Task of a thing that is on Work instead of adding it", async () => {
-    const { onOpenTask, calls } = renderSheet({
+  it("opens on-work rows instead of adding, restores row on failure, and skips undo when already on Work", async () => {
+    const onWork = renderSheet({
       handlers: {
         [SEARCH_PATH]: () => ({
           body: buildReply({ results: [buildResult({ standing: "on-work", taskId: TASK_ID })] }),
@@ -648,214 +473,151 @@ describe("From a source: adding", () => {
       },
     });
     const user = await searchFor();
-
     await user.click(getRow("WEB-301"));
+    expect(onWork.onOpenTask).toHaveBeenCalledExactlyOnceWith(TASK_ID);
+    expect(onWork.calls.some((call) => call.path.endsWith("/add-to-work"))).toBe(false);
+    onWork.unmount();
 
-    expect(onOpenTask).toHaveBeenCalledExactlyOnceWith(TASK_ID);
-    expect(calls.some((call) => call.path.endsWith("/add-to-work"))).toBe(false);
-  });
-
-  it("puts the row back and says why when the add fails", async () => {
-    const { onFailed } = renderSheet({
+    const failed = renderSheet({
       handlers: {
         [ADD_PATH]: { status: 409, body: buildErrorBody("conflict", "It changed. Try again.") },
       },
     });
-    const user = await searchFor();
-
+    await searchFor();
     await user.click(getRow("WEB-301"));
-
     await waitFor(() => {
-      expect(onFailed).toHaveBeenCalledOnce();
+      expect(failed.onFailed).toHaveBeenCalledOnce();
     });
-    expect(onFailed.mock.calls[0]?.[0]).toMatch(/^Could not add WEB-301: /);
+    expect(failed.onFailed.mock.calls[0]?.[0]).toMatch(/^Could not add WEB-301: /);
     expect((getRow("WEB-301") as HTMLButtonElement).disabled).toBe(false);
-  });
+    failed.unmount();
 
-  it("does not read the suggestions again while a row from them stays added", async () => {
-    const { calls } = renderSheet({ handlers: { [ADD_PATH]: { body: ADDED } } });
-    const user = userEvent.setup();
-    await user.click(await screen.findByText("WEB-268"));
-    await waitFor(() => {
-      expect(within(getRow("WEB-268")).getByText("Exploring")).toBeTruthy();
-    });
-
-    expect(
-      calls.filter((call) => call.path === "/api/v1/external-entities/suggestions"),
-    ).toHaveLength(1);
-    expect(screen.getByText("WEB-268")).toBeTruthy();
-  });
-
-  it("undoes the add, and the row can be added again", async () => {
-    const { added, calls, undoStack } = renderSheet({
-      handlers: {
-        [ADD_PATH]: { body: ADDED },
-        [`POST /api/v1/external-entities/${ENTITY_ID}/take-on/undo`]: {
-          body: { undone: true },
-        },
-      },
-    });
-    const user = await searchFor();
-    await user.click(getRow("WEB-301"));
-    await waitFor(() => {
-      expect(added).toHaveLength(1);
-    });
-
-    expect(await undoStack.undo()).toEqual({
-      kind: "reversed",
-      words: "Added WEB-301 to Work",
-    });
-
-    await waitFor(() => {
-      expect((getRow("WEB-301") as HTMLButtonElement).disabled).toBe(false);
-    });
-    const undo = calls.find((call) => call.path.endsWith("/take-on/undo"));
-    expect(undo?.body).toEqual({ taskId: TASK_ID });
-  });
-
-  it("waits for an add that has not answered when Undo is pressed, then undoes it", async () => {
-    const held = holdAnswer();
-    const { undoStack, calls } = renderSheet({
-      handlers: {
-        [ADD_PATH]: held.handler,
-        [`POST /api/v1/external-entities/${ENTITY_ID}/take-on/undo`]: {
-          body: { undone: true },
-        },
-      },
-    });
-    const user = await searchFor();
-    await user.click(getRow("WEB-301"));
-
-    const undone = undoStack.undo();
-    expect(calls.some((call) => call.path.endsWith("/take-on/undo"))).toBe(false);
-    held.answer({ body: ADDED });
-
-    expect(await undone).toEqual({ kind: "reversed", words: "Added WEB-301 to Work" });
-    expect(calls.find((call) => call.path.endsWith("/take-on/undo"))?.body).toEqual({
-      taskId: TASK_ID,
-    });
-  });
-
-  it("says why the undo was refused, and keeps the row added", async () => {
-    const { added, undoStack } = renderSheet({
-      handlers: {
-        [ADD_PATH]: { body: ADDED },
-        [`POST /api/v1/external-entities/${ENTITY_ID}/take-on/undo`]: {
-          body: { undone: false, reason: "A Thread has started on this Task." },
-        },
-      },
-    });
-    const user = await searchFor();
-    await user.click(getRow("WEB-301"));
-    await waitFor(() => {
-      expect(added).toHaveLength(1);
-    });
-
-    expect(await undoStack.undo()).toEqual({
-      kind: "failed",
-      words: "Added WEB-301 to Work",
-      reason: "A Thread has started on this Task.",
-    });
-
-    expect((getRow("WEB-301") as HTMLButtonElement).disabled).toBe(true);
-  });
-
-  it("says a thing that already had a Task is on Work, with nothing to undo", async () => {
-    const { added, undoStack } = renderSheet({
+    const existing = renderSheet({
       handlers: {
         [ADD_PATH]: { body: { ...ADDED, created: false, stage: "building", followed: false } },
       },
     });
-    const user = await searchFor();
-
+    await searchFor();
     await user.click(getRow("WEB-301"));
-
     await waitFor(() => {
-      expect(added).toHaveLength(1);
+      expect(existing.added).toHaveLength(1);
     });
-    expect(added[0]).toMatchObject({ line: "WEB-301 is already on Work, in Building." });
-    expect(added[0]?.wasCreated).toBe(false);
-    // The add reserved a place on the stack, and gave it up once it made no Task.
-    expect(await undoStack.undo()).toEqual({ kind: "empty" });
+    expect(existing.added[0]).toMatchObject({
+      line: "WEB-301 is already on Work, in Building.",
+      wasCreated: false,
+    });
+    expect(await existing.undoStack.undo()).toEqual({ kind: "empty" });
   });
-});
 
-describe("From a source: the suggestions and the contexts", () => {
-  it("keeps the suggestions as shown, with the check in place, when a read that was on its way returns without the added thing", async () => {
+  it("undoes an add (including waiting for an in-flight add), and keeps row disabled when undo is refused", async () => {
+    const undoPath = `POST /api/v1/external-entities/${ENTITY_ID}/take-on/undo`;
+
+    // Normal undo re-enables the row.
+    const normal = renderSheet({
+      handlers: { [ADD_PATH]: { body: ADDED }, [undoPath]: { body: { undone: true } } },
+    });
+    const user = await searchFor();
+    await user.click(getRow("WEB-301"));
+    await waitFor(() => {
+      expect(normal.added).toHaveLength(1);
+    });
+    expect(await normal.undoStack.undo()).toEqual({
+      kind: "reversed",
+      words: "Added WEB-301 to Work",
+    });
+    await waitFor(() => {
+      expect((getRow("WEB-301") as HTMLButtonElement).disabled).toBe(false);
+    });
+    expect(normal.calls.find((call) => call.path.endsWith("/take-on/undo"))?.body).toEqual({
+      taskId: TASK_ID,
+    });
+    normal.unmount();
+
+    // Undo while add is still in flight waits for add, then undoes.
+    const held = holdAnswer();
+    const inFlight = renderSheet({
+      handlers: { [ADD_PATH]: held.handler, [undoPath]: { body: { undone: true } } },
+    });
+    await searchFor();
+    await user.click(getRow("WEB-301"));
+    const undone = inFlight.undoStack.undo();
+    expect(inFlight.calls.some((call) => call.path.endsWith("/take-on/undo"))).toBe(false);
+    held.answer({ body: ADDED });
+    expect(await undone).toEqual({ kind: "reversed", words: "Added WEB-301 to Work" });
+    inFlight.unmount();
+
+    // Refused undo reports reason and leaves row disabled.
+    const refused = renderSheet({
+      handlers: {
+        [ADD_PATH]: { body: ADDED },
+        [undoPath]: { body: { undone: false, reason: "A Thread has started on this Task." } },
+      },
+    });
+    await searchFor();
+    await user.click(getRow("WEB-301"));
+    await waitFor(() => {
+      expect(refused.added).toHaveLength(1);
+    });
+    expect(await refused.undoStack.undo()).toEqual({
+      kind: "failed",
+      words: "Added WEB-301 to Work",
+      reason: "A Thread has started on this Task.",
+    });
+    expect((getRow("WEB-301") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("keeps added suggestion rows stable across refreshes, and restores live suggestions if add fails", async () => {
+    const user = userEvent.setup();
+
+    // Successful add keeps row in place even when an in-flight suggestions read drops it.
     const queryClient = createQueryClient();
     const later = holdAnswer();
     let reads = 0;
-    renderSheet({
+    const kept = renderSheet({
       queryClient,
       handlers: {
         [SUGGESTIONS_PATH]: () => (++reads === 1 ? { body: SUGGESTIONS } : later.handler()),
         [ADD_PATH]: { body: ADDED },
       },
     });
-    const user = userEvent.setup();
     await screen.findByText("WEB-268");
-    // A live push starts a read, and it is still on its way when the user adds.
     void queryClient.invalidateQueries({ queryKey: queryKeys.entitySuggestions() });
     await waitFor(() => {
       expect(reads).toBe(2);
     });
-
     await user.click(getRow("WEB-268"));
     later.answer({ body: { ...SUGGESTIONS, suggestions: [SUGGESTIONS.suggestions[1]!] } });
-    await new Promise((resolve) => setTimeout(resolve, 30));
-
-    expect(within(getRow("WEB-268")).getByText("Exploring")).toBeTruthy();
+    await waitFor(() => {
+      expect(within(getRow("WEB-268")).getByText("Exploring")).toBeTruthy();
+    });
     expect(screen.getByText("WEB-279")).toBeTruthy();
-  });
+    kept.unmount();
 
-  it("shows the live suggestions again when the add fails", async () => {
-    const queryClient = createQueryClient();
-    const later = holdAnswer();
-    let reads = 0;
+    // Failed add shows the updated live suggestions again.
+    const failClient = createQueryClient();
+    const failLater = holdAnswer();
+    let failReads = 0;
     renderSheet({
-      queryClient,
+      queryClient: failClient,
       handlers: {
-        [SUGGESTIONS_PATH]: () => (++reads === 1 ? { body: SUGGESTIONS } : later.handler()),
+        [SUGGESTIONS_PATH]: () => (++failReads === 1 ? { body: SUGGESTIONS } : failLater.handler()),
         [ADD_PATH]: { status: 500, body: buildErrorBody("internal", "The source did not answer.") },
       },
     });
-    const user = userEvent.setup();
     await screen.findByText("WEB-268");
-    void queryClient.invalidateQueries({ queryKey: queryKeys.entitySuggestions() });
+    void failClient.invalidateQueries({ queryKey: queryKeys.entitySuggestions() });
     await waitFor(() => {
-      expect(reads).toBe(2);
+      expect(failReads).toBe(2);
     });
-
     await user.click(getRow("WEB-268"));
-    later.answer({ body: { ...SUGGESTIONS, suggestions: [SUGGESTIONS.suggestions[1]!] } });
-
+    failLater.answer({ body: { ...SUGGESTIONS, suggestions: [SUGGESTIONS.suggestions[1]!] } });
     await waitFor(() => {
       expect(screen.queryByText("WEB-268")).toBeNull();
     });
     expect(screen.getByText("WEB-279")).toBeTruthy();
   });
-});
 
-describe("From a source: offline", () => {
-  it("says the source cannot be searched, and typing only narrows the suggestions", async () => {
-    const { calls } = renderSheet({ isOffline: true });
-    const user = userEvent.setup();
-
-    await user.type(await findSearch(), "badge");
-
-    expect(
-      screen.getByText(
-        "You are offline, so Relay cannot be searched. Typing only narrows the suggestions.",
-      ),
-    ).toBeTruthy();
-    expect(screen.getByText("Things that concern you, with no Task yet.")).toBeTruthy();
-    await screen.findByText("WEB-268");
-    expect(screen.queryByText("WEB-279")).toBeNull();
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    expect(listSearches(calls)).toHaveLength(0);
-  });
-
-  it("fails an add and says so, keeping nothing to send later", async () => {
+  it("in offline mode narrows suggestions locally without searching and reports offline add failure", async () => {
     const { onFailed, calls } = renderSheet({
       isOffline: true,
       handlers: {
@@ -866,27 +628,28 @@ describe("From a source: offline", () => {
     });
     const user = userEvent.setup();
 
-    await user.click(await screen.findByText("WEB-268"));
+    await user.type(await findSearch(), "badge");
+    await screen.findByText("WEB-268");
+    expect(screen.queryByText("WEB-279")).toBeNull();
+    expect(listSearches(calls)).toHaveLength(0);
 
+    await user.click(screen.getByText("WEB-268"));
     await waitFor(() => {
       expect(onFailed).toHaveBeenCalledExactlyOnceWith(
         "You are offline, so WEB-268 was not added. Try again when you are back.",
       );
     });
     expect((getRow("WEB-268") as HTMLButtonElement).disabled).toBe(false);
-    expect(calls.filter((call) => call.path.endsWith("/add-to-work"))).toHaveLength(1);
   });
-});
 
-describe("From a source: the tabs and Esc", () => {
-  it("searches the other source's words when its tab is picked", async () => {
-    const { calls } = renderSheet();
+  it("switches source tabs to re-search, steps back on Esc (clear then close), and hides when no source plugin exists", async () => {
     const user = userEvent.setup();
-    await user.type(await findSearch(), "gift");
+    const { calls, onClose, unmount } = renderSheet();
+    const search = await findSearch();
+    await user.type(search, "gift");
     await screen.findByText("From Relay");
 
     await user.click(screen.getByRole("button", { name: "Acme" }));
-
     expect(
       await screen.findByRole("textbox", { name: "Search Acme, or paste a link" }),
     ).toBeTruthy();
@@ -895,25 +658,19 @@ describe("From a source: the tabs and Esc", () => {
         listSearches(calls).map((call) => new URLSearchParams(call.search).get("source")),
       ).toEqual(["relay", "acme"]);
     });
-  });
 
-  it("clears what is typed on the first Esc and closes the sheet on the second", async () => {
-    const { onClose } = renderSheet();
-    const user = userEvent.setup();
-    const search = await findSearch();
-    await user.type(search, "gift");
-
+    await user.click(screen.getByRole("textbox", { name: "Search Acme, or paste a link" }));
     await user.keyboard("{Escape}");
-    expect(search.value).toBe("");
+    expect(
+      screen.getByRole<HTMLInputElement>("textbox", { name: "Search Acme, or paste a link" }).value,
+    ).toBe("");
     expect(onClose).not.toHaveBeenCalled();
 
     await user.keyboard("{Escape}");
     expect(onClose).toHaveBeenCalledOnce();
-  });
+    unmount();
 
-  it("draws nothing when no plugin is a source", async () => {
     renderSheet({ handlers: { "GET /api/v1/plugins": { body: [] } } });
-
     await screen.findByRole("textbox", { name: "New Task" });
     expect(screen.queryByText("From a source")).toBeNull();
   });

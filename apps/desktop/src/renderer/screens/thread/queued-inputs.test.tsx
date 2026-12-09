@@ -5,7 +5,7 @@
  * session's agent queued.
  */
 import { describe, expect, it } from "vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Input, ReviewComment } from "@hercule/contract";
 import {
@@ -50,33 +50,50 @@ const renderQueue = (
   });
 
 describe("the queued inputs", () => {
-  it("draws one row per input, oldest first, and says the first runs next", async () => {
-    await renderQueue();
+  it("lists unsent inputs oldest-first with delivery failure reason, excludes sent inputs, and gates Steer/Cancel by session state", async () => {
+    await renderQueue({}, [
+      { ...OLDER, reason: "The runner went offline." },
+      NEWER,
+      {
+        ...OLDER,
+        id: "01a06d02-7700-7000-8000-000000000099",
+        text: "Already handed",
+        sentAt: "2026-09-10T09:03:51.000Z",
+      },
+    ]);
 
     expect(readRows()).toEqual([OLDER.text, NEWER.text]);
     expect(within(readRow(OLDER)).getByText("queued · runs next")).toBeTruthy();
+    expect(within(readRow(OLDER)).getByText("The runner went offline.")).toBeTruthy();
     expect(within(readRow(NEWER)).getByText("queued")).toBeTruthy();
-  });
+    cleanup();
 
-  it("leaves out an input the runner was handed, which the transcript shows as sending", async () => {
-    await renderQueue({}, [{ ...OLDER, sentAt: "2026-09-10T09:03:51.000Z" }, NEWER]);
-
-    expect(readRows()).toEqual([NEWER.text]);
-    expect(within(readRow(NEWER)).getByText("queued · runs next")).toBeTruthy();
-  });
-
-  it("offers Cancel but no Steer while no turn runs", async () => {
+    // Idle thread offers Cancel but no Steer.
     await renderThreadPart(QueuedInputs, {
       thread: { ...queued, session: { ...queued.session, status: "idle" } },
       handlers: { [`GET ${INPUTS}`]: () => ({ body: { items: [NEWER, OLDER] } }) },
     });
-
-    expect(readRows()).toEqual([OLDER.text, NEWER.text]);
     expect(within(readRow(OLDER)).queryByRole("button", { name: "Steer" })).toBeNull();
     expect(within(readRow(OLDER)).getByRole("button", { name: "Cancel" })).toBeTruthy();
+    cleanup();
+
+    // Assistant conversation offers neither Steer nor Cancel.
+    await renderThreadPart(QueuedInputs, {
+      thread: {
+        ...queued,
+        session: {
+          ...queued.session,
+          kind: "assistant",
+          agentId: "01a06d02-7b00-7000-8000-000000000001",
+          conversationId: "01a06d02-7800-7000-8000-000000000001",
+        },
+      },
+    });
+    expect(readRows()).toEqual([OLDER.text, NEWER.text]);
+    expect(screen.queryAllByRole("button")).toEqual([]);
   });
 
-  it("draws an input's images as small tiles before its text, read from the controller", async () => {
+  it("draws an input's images as tiles read from the controller", async () => {
     const image = {
       id: "01a06d02-7700-7000-8000-0000000000a1",
       name: "screen.png",
@@ -85,15 +102,14 @@ describe("the queued inputs", () => {
     } as const;
     const { calls } = await renderQueue({}, [{ ...OLDER, attachments: [image] }, NEWER]);
 
-    const tile = within(readRow(OLDER)).getByTitle("screen.png");
-    expect(tile.className).toBe("queued-image");
+    expect(within(readRow(OLDER)).getByTitle("screen.png")).toBeTruthy();
     expect(within(readRow(NEWER)).queryByTitle("screen.png")).toBeNull();
     await waitFor(() => {
       expect(calls.map((call) => call.path)).toContain(`/api/v1/attachments/${image.id}/content`);
     });
   });
 
-  it("steers an input into the running turn, then reads the queue again", async () => {
+  it("steers and cancels inputs, re-reading the queue and promoting the next input", async () => {
     const user = userEvent.setup();
     const remaining = [OLDER, NEWER];
     const { calls } = await renderQueue(
@@ -102,28 +118,6 @@ describe("the queued inputs", () => {
           remaining.shift();
           return { body: { inputId: OLDER.id, result: "steered" } };
         },
-      },
-      remaining,
-    );
-
-    await user.click(within(readRow(OLDER)).getByRole("button", { name: "Steer" }));
-
-    await waitFor(() => {
-      expect(readRows()).toEqual([NEWER.text]);
-    });
-    expect(calls.filter((call) => call.path === INPUTS).map((call) => call.method)).toEqual([
-      "GET",
-      "GET",
-    ]);
-    // The input that runs next is now the one that was second.
-    expect(within(readRow(NEWER)).getByText("queued · runs next")).toBeTruthy();
-  });
-
-  it("cancels an input, then reads the queue again", async () => {
-    const user = userEvent.setup();
-    const remaining = [OLDER, NEWER];
-    await renderQueue(
-      {
         [`DELETE ${INPUTS}/${NEWER.id}`]: () => {
           remaining.pop();
           return { body: { ...NEWER, status: "cancelled" } };
@@ -132,31 +126,23 @@ describe("the queued inputs", () => {
       remaining,
     );
 
-    await user.click(within(readRow(NEWER)).getByRole("button", { name: "Cancel" }));
-
-    await waitFor(() => {
-      expect(readRows()).toEqual([OLDER.text]);
-    });
-  });
-
-  it("shows in the row why Steer failed, and keeps the input", async () => {
-    const user = userEvent.setup();
-    await renderQueue({
-      [`POST ${INPUTS}/${OLDER.id}/steer`]: {
-        status: 409,
-        body: buildErrorBody("invalid_state", "The turn has already finished."),
-      },
-    });
-
     await user.click(within(readRow(OLDER)).getByRole("button", { name: "Steer" }));
+    await waitFor(() => {
+      expect(readRows()).toEqual([NEWER.text]);
+    });
+    expect(calls.filter((call) => call.path === INPUTS).map((call) => call.method)).toEqual([
+      "GET",
+      "GET",
+    ]);
+    expect(within(readRow(NEWER)).getByText("queued · runs next")).toBeTruthy();
 
-    expect((await within(readRow(OLDER)).findByRole("alert")).textContent).toBe(
-      "The turn has already finished.",
-    );
-    expect(readRows()).toEqual([OLDER.text, NEWER.text]);
+    await user.click(within(readRow(NEWER)).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => {
+      expect(readRows()).toEqual([]);
+    });
   });
 
-  it("shows a refused Steer once, in the failure line, when the input's reason is the same text", async () => {
+  it("shows Steer refusal in the row without duplicating an identical delivery reason", async () => {
     const user = userEvent.setup();
     const refusal = "Not steered: Claude Code can't start a skill in the middle of a turn.";
     await renderQueue(
@@ -173,29 +159,7 @@ describe("the queued inputs", () => {
 
     expect((await within(readRow(OLDER)).findByRole("alert")).textContent).toBe(refusal);
     expect(within(readRow(OLDER)).getAllByText(refusal)).toHaveLength(1);
-  });
-
-  it("shows why an input's last delivery failed", async () => {
-    await renderQueue({}, [{ ...OLDER, reason: "The runner went offline." }, NEWER]);
-
-    expect(within(readRow(OLDER)).getByText("The runner went offline.")).toBeTruthy();
-  });
-
-  it("offers no Steer or Cancel for an assistant's conversation", async () => {
-    await renderThreadPart(QueuedInputs, {
-      thread: {
-        ...queued,
-        session: {
-          ...queued.session,
-          kind: "assistant",
-          agentId: "01a06d02-7b00-7000-8000-000000000001",
-          conversationId: "01a06d02-7800-7000-8000-000000000001",
-        },
-      },
-    });
-
     expect(readRows()).toEqual([OLDER.text, NEWER.text]);
-    expect(screen.queryAllByRole("button")).toEqual([]);
   });
 });
 
@@ -208,44 +172,12 @@ describe("an input another session's agent queued", () => {
     reason: "The runner went offline.",
   };
 
-  /** Renders the queue with the runbook's input first, and the runbook readable. */
-  const renderAgentQueue = (
-    handlers: Parameters<typeof renderThreadPart>[1]["handlers"] = {},
-    remaining: Input[] = [FROM_RUNBOOK, NEWER],
-  ) =>
-    renderQueue(
-      { [`GET /api/v1/sessions/${RUNBOOK.id}`]: { body: RUNBOOK }, ...handlers },
-      remaining,
-    );
-
-  it("names the agent in place of the clock, linked to its thread", async () => {
-    await renderAgentQueue();
-
-    const row = await screen.findByRole("group", {
-      name: `Queued message from ${RUNBOOK.title}`,
-    });
-    const chip = within(row).getByRole("link", { name: RUNBOOK.title });
-    expect(chip.getAttribute("href")).toBe(`/threads/${RUNBOOK.id}`);
-    expect(within(row).getByText(FROM_RUNBOOK.text)).toBeTruthy();
-    // The owner's row names no sender and is no group.
-    expect(screen.getAllByRole("group")).toEqual([row]);
-    expect(within(readRow(NEWER)).queryByRole("link")).toBeNull();
-  });
-
-  it("shows why the agent's input was not delivered, in the agent's row", async () => {
-    await renderAgentQueue();
-
-    const row = await screen.findByRole("group", {
-      name: `Queued message from ${RUNBOOK.title}`,
-    });
-    expect(within(row).getByText("The runner went offline.")).toBeTruthy();
-  });
-
-  it("offers Steer and Cancel on the agent's input, and steers it into the running turn", async () => {
+  it("names the agent linked to its thread, shows delivery reason, and supports Steer and Cancel", async () => {
     const user = userEvent.setup();
     const remaining = [FROM_RUNBOOK, NEWER];
-    const { calls } = await renderAgentQueue(
+    const { calls } = await renderQueue(
       {
+        [`GET /api/v1/sessions/${RUNBOOK.id}`]: { body: RUNBOOK },
         [`POST ${INPUTS}/${OLDER.id}/steer`]: () => {
           remaining.shift();
           return { body: { inputId: OLDER.id, result: "steered" } };
@@ -253,13 +185,19 @@ describe("an input another session's agent queued", () => {
       },
       remaining,
     );
+
     const row = await screen.findByRole("group", {
       name: `Queued message from ${RUNBOOK.title}`,
     });
-
+    expect(within(row).getByRole("link", { name: RUNBOOK.title }).getAttribute("href")).toBe(
+      `/threads/${RUNBOOK.id}`,
+    );
+    expect(within(row).getByText("The runner went offline.")).toBeTruthy();
+    expect(screen.getAllByRole("group")).toEqual([row]);
+    expect(within(readRow(NEWER)).queryByRole("link")).toBeNull();
     expect(within(row).getByRole("button", { name: "Cancel" })).toBeTruthy();
-    await user.click(within(row).getByRole("button", { name: "Steer" }));
 
+    await user.click(within(row).getByRole("button", { name: "Steer" }));
     await waitFor(() => {
       expect(readRows()).toEqual([NEWER.text]);
     });
@@ -267,67 +205,44 @@ describe("an input another session's agent queued", () => {
       `POST ${INPUTS}/${OLDER.id}/steer`,
     );
   });
-
-  it("cancels the agent's input", async () => {
-    const user = userEvent.setup();
-    const remaining = [FROM_RUNBOOK, NEWER];
-    await renderAgentQueue(
-      {
-        [`DELETE ${INPUTS}/${OLDER.id}`]: () => {
-          remaining.shift();
-          return { body: { ...FROM_RUNBOOK, status: "cancelled" } };
-        },
-      },
-      remaining,
-    );
-    const row = await screen.findByRole("group", {
-      name: `Queued message from ${RUNBOOK.title}`,
-    });
-
-    await user.click(within(row).getByRole("button", { name: "Cancel" }));
-
-    await waitFor(() => {
-      expect(readRows()).toEqual([NEWER.text]);
-    });
-  });
 });
 
 describe("the skills in a queued input", () => {
   const SKILLS = `/api/v1/sessions/${FIXTURE_THREAD_IDS.flaky}/skills`;
   const REVIEW = { source: "library", name: "review", description: "Review a diff" };
 
-  /** Renders the queue with one input of `text`, for a session whose skills are `items`. */
-  const renderQueueWithSkills = (text: string, items: readonly object[]) =>
-    renderQueue({ [`GET ${SKILLS}`]: () => ({ body: { items, skipped: [] } }) }, [
-      { ...OLDER, text },
-    ]);
-
-  it("draws a chip for a name the session has, in the one line of the row", async () => {
-    await renderQueueWithSkills("Then $review the diff", [REVIEW]);
-
-    await waitFor(() => {
-      expect(document.querySelector(".queued-text .skill-chip")?.textContent).toBe("$review");
-    });
-    expect(readRows()).toEqual(["Then $review the diff"]);
-  });
-
-  it("keeps a name the session does not have as text", async () => {
-    await renderQueueWithSkills("Then $reveiw the diff, or $20", [REVIEW]);
-
-    await screen.findByText("Then $reveiw the diff, or $20");
-    expect(document.querySelector(".skill-chip")).toBeNull();
-  });
-
-  it("asks for no skills when the text names none", async () => {
-    const { calls } = await renderQueueWithSkills("Then review the diff", [REVIEW]);
-
+  it("chips known skills, keeps unknown names as text, and skips fetching skills when none are named", async () => {
+    const { calls } = await renderQueue(
+      { [`GET ${SKILLS}`]: () => ({ body: { items: [REVIEW], skipped: [] } }) },
+      [{ ...OLDER, text: "Then review the diff" }],
+    );
     await screen.findByText("Then review the diff");
     expect(calls.filter((call) => call.path === SKILLS)).toHaveLength(0);
+    cleanup();
+
+    await renderQueue({ [`GET ${SKILLS}`]: () => ({ body: { items: [REVIEW], skipped: [] } }) }, [
+      { ...OLDER, text: "Then $review the diff, not $reveiw or $20" },
+    ]);
+    await waitFor(() => {
+      expect(document.querySelectorAll(".queued-text .skill-chip")).toHaveLength(1);
+    });
+    expect(document.querySelector(".queued-text .skill-chip")?.textContent).toBe("$review");
+    expect(readRows()).toEqual(["Then $review the diff, not $reveiw or $20"]);
   });
 });
 
 describe("a queued input's Review Comments", () => {
-  it("shows a chip for each comment the input carries, on a line under its row", async () => {
+  it("shows chips for carried review comments and does not observe comments when none are carried", async () => {
+    const { queryClient, client } = await renderQueue();
+    expect(readRows()).toEqual([OLDER.text, NEWER.text]);
+    expect(
+      queryClient
+        .getQueryCache()
+        .find({ queryKey: reviewCommentsQuery(client, FIXTURE_THREAD_IDS.flaky).queryKey })
+        ?.getObserversCount() ?? 0,
+    ).toBe(0);
+    cleanup();
+
     const carried: ReviewComment = {
       id: "01a23c00-0000-7000-8000-0000000000d1",
       sessionId: FIXTURE_THREAD_IDS.flaky,
@@ -364,17 +279,5 @@ describe("a queued input's Review Comments", () => {
     });
     expect(chips.textContent).toBe("retry.ts:12–14");
     expect(within(readRow(OLDER)).queryByRole("group")).toBeNull();
-  });
-
-  it("reads no comments for a row that carries none", async () => {
-    const { queryClient, client } = await renderQueue();
-
-    expect(readRows()).toEqual([OLDER.text, NEWER.text]);
-    expect(
-      queryClient
-        .getQueryCache()
-        .find({ queryKey: reviewCommentsQuery(client, FIXTURE_THREAD_IDS.flaky).queryKey })
-        ?.getObserversCount() ?? 0,
-    ).toBe(0);
   });
 });

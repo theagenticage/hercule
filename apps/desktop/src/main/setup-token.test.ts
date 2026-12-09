@@ -50,26 +50,25 @@ const read = () =>
   );
 
 describe("readSetupToken", () => {
-  it("returns the token the user pasted first", async () => {
+  it("prefers pasted token, falls back to binary setup-url, and returns PasteNeeded on mismatch/errors", async () => {
     pastedToken = "pasted";
     setupUrl = Effect.succeed(`${ORIGIN}/setup?token=printed`);
     expect(await read()).toEqual({ _tag: "Token", token: "pasted" });
-  });
 
-  it("returns the token `hercule setup-url` prints for the saved controller", async () => {
-    setupUrl = Effect.succeed(`${ORIGIN}/setup?token=printed`);
+    pastedToken = null;
     expect(await read()).toEqual({ _tag: "Token", token: "printed" });
-  });
 
-  it.each([
-    ["names another controller", Effect.succeed("http://127.0.0.1:5000/setup?token=printed")],
-    ["prints no setup URL", Effect.succeed(null)],
-    ["prints something else", Effect.succeed("not a URL")],
-    ["is not installed", Effect.fail(new BinaryNotFound({ message: "none" }))],
-    ["fails", Effect.fail(new BinaryCommandFailed({ line: "broken" }))],
-  ])("returns PasteNeeded when the binary %s", async (_case, answer) => {
-    setupUrl = answer;
-    expect(await read()).toEqual({ _tag: "PasteNeeded" });
+    const pasteNeededCases = [
+      Effect.succeed("http://127.0.0.1:5000/setup?token=printed"),
+      Effect.succeed(null),
+      Effect.succeed("not a URL"),
+      Effect.fail(new BinaryNotFound({ message: "none" })),
+      Effect.fail(new BinaryCommandFailed({ line: "broken" })),
+    ];
+    for (const answer of pasteNeededCases) {
+      setupUrl = answer;
+      expect(await read()).toEqual({ _tag: "PasteNeeded" });
+    }
   });
 
   it("is refused when no controller URL is saved", async () => {

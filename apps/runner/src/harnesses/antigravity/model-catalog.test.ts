@@ -132,8 +132,8 @@ describe("buildModelCatalog", () => {
     ]);
   });
 
-  it("declares images only for the models measured to read them", () => {
-    const settings = makeSettings(
+  it("assigns imageInput, makers, defaults, effort sorting/matching/labels, and flattens grouped options", () => {
+    const imgSettings = makeSettings(
       [
         ["gemini-4-neon", "Gemini 4 Neon"],
         ["claude-opus-5-5", "Claude Opus 5.5"],
@@ -142,17 +142,16 @@ describe("buildModelCatalog", () => {
       ],
       [],
     );
-
-    expect(buildModelCatalog(settings).map(({ slug, imageInput }) => [slug, imageInput])).toEqual([
+    expect(
+      buildModelCatalog(imgSettings).map(({ slug, imageInput }) => [slug, imageInput]),
+    ).toEqual([
       ["gemini-4-neon", { maxBytes: null }],
       ["claude-opus-5-5", { maxBytes: null }],
       ["gemini-9-new", null],
       ["gpt-oss-120b-medium", null],
     ]);
-  });
 
-  it("gives a level to the model with the longest matching value", () => {
-    const settings = makeSettings(
+    const prefixSettings = makeSettings(
       [
         ["gemini-4", "Gemini 4"],
         ["gemini-4-hydrogen", "Gemini 4 Hydrogen"],
@@ -162,139 +161,118 @@ describe("buildModelCatalog", () => {
         ["gemini-4-low", "Gemini 4 (Low)"],
       ],
     );
+    expect(readEffortChoices(prefixSettings, "gemini-4-hydrogen")).toEqual(["high"]);
+    expect(readEffortChoices(prefixSettings, "gemini-4")).toEqual(["low"]);
 
-    expect(readEffortChoices(settings, "gemini-4-hydrogen")).toEqual(["high"]);
-    expect(readEffortChoices(settings, "gemini-4")).toEqual(["low"]);
-  });
+    expect(
+      buildModelCatalog(
+        makeSettings(
+          [["gemini-x", "Gemini X"]],
+          [
+            ["gemini-x-low", "Gemini X (Low)"],
+            ["gemini-x-medium", "Gemini X (Medium)"],
+          ],
+          "medium",
+        ),
+      )[0]?.options[0]?.default,
+    ).toBe("medium");
 
-  it("starts at the account's current level when the model lists it", () => {
-    const settings = makeSettings(
-      [["gemini-x", "Gemini X"]],
-      [
-        ["gemini-x-low", "Gemini X (Low)"],
-        ["gemini-x-medium", "Gemini X (Medium)"],
-      ],
-      "medium",
-    );
+    const fallbackDefault = buildModelCatalog(
+      makeSettings(
+        [["gemini-x", "Gemini X"]],
+        [
+          ["gemini-x-medium", "Gemini X (Medium)"],
+          ["gemini-x-low", "Gemini X (Low)"],
+        ],
+        "xhigh",
+      ),
+    )[0]?.options[0];
+    expect(fallbackDefault?.default).toBe("medium");
+    expect(fallbackDefault?.choices?.map((c) => c.value)).toEqual(["low", "medium"]);
 
-    expect(buildModelCatalog(settings)[0]?.options[0]?.default).toBe("medium");
-  });
+    expect(
+      readEffortChoices(
+        makeSettings(
+          [["gemini-x", "Gemini X"]],
+          [
+            ["gemini-x-turbo", "Gemini X (Turbo)"],
+            ["gemini-x-max", "Gemini X (Max)"],
+            ["gemini-x-high", "Gemini X (High)"],
+            ["gemini-x-ultra", "Gemini X (Ultra)"],
+            ["gemini-x-minimal", "Gemini X (Minimal)"],
+            ["gemini-x-xhigh", "Gemini X (XHigh)"],
+            ["gemini-x-low", "Gemini X (Low)"],
+            ["gemini-x-medium", "Gemini X (Medium)"],
+          ],
+        ),
+        "gemini-x",
+      ),
+    ).toEqual(["minimal", "low", "medium", "high", "xhigh", "max", "turbo", "ultra"]);
 
-  it("starts at the first listed level when the model does not list the current one", () => {
-    const settings = makeSettings(
-      [["gemini-x", "Gemini X"]],
-      [
-        ["gemini-x-medium", "Gemini X (Medium)"],
-        ["gemini-x-low", "Gemini X (Low)"],
-      ],
-      "xhigh",
-    );
-
-    const option = buildModelCatalog(settings)[0]?.options[0];
-    expect(option?.default).toBe("medium");
-    // The default is picked before the levels are sorted.
-    expect(option?.choices?.map((choice) => choice.value)).toEqual(["low", "medium"]);
-  });
-
-  it("lists levels lowest first, and unknown levels last in the order agy gave", () => {
-    const settings = makeSettings(
-      [["gemini-x", "Gemini X"]],
-      [
-        ["gemini-x-turbo", "Gemini X (Turbo)"],
-        ["gemini-x-max", "Gemini X (Max)"],
-        ["gemini-x-high", "Gemini X (High)"],
-        ["gemini-x-ultra", "Gemini X (Ultra)"],
-        ["gemini-x-minimal", "Gemini X (Minimal)"],
-        ["gemini-x-xhigh", "Gemini X (XHigh)"],
-        ["gemini-x-low", "Gemini X (Low)"],
-        ["gemini-x-medium", "Gemini X (Medium)"],
-      ],
-    );
-
-    expect(readEffortChoices(settings, "gemini-x")).toEqual([
-      "minimal",
-      "low",
-      "medium",
-      "high",
-      "xhigh",
-      "max",
-      "turbo",
-      "ultra",
-    ]);
-  });
-
-  it("labels a level with the level itself when the name has no parentheses", () => {
-    const settings = makeSettings(
-      [["gemini-x", "Gemini X"]],
-      [
-        ["gemini-x-low", "Gemini X low"],
-        ["gemini-x-high", "Gemini X ()"],
-      ],
-    );
-
-    expect(buildModelCatalog(settings)[0]?.options[0]?.choices).toEqual([
+    expect(
+      buildModelCatalog(
+        makeSettings(
+          [["gemini-x", "Gemini X"]],
+          [
+            ["gemini-x-low", "Gemini X low"],
+            ["gemini-x-high", "Gemini X ()"],
+          ],
+        ),
+      )[0]?.options[0]?.choices,
+    ).toEqual([
       { value: "low", label: "low" },
       { value: "high", label: "high" },
     ]);
-  });
 
-  it("gives no maker to a model whose id names none", () => {
-    const [model] = buildModelCatalog(makeSettings([["llama-70b", "Llama 70B"]], []));
+    const [llama] = buildModelCatalog(makeSettings([["llama-70b", "Llama 70B"]], []));
+    expect(llama).toBeDefined();
+    expect(llama).not.toHaveProperty("maker");
 
-    expect(model).toBeDefined();
-    expect(model).not.toHaveProperty("maker");
-  });
-
-  it("marks only the account's current model as the default", () => {
-    const catalog = buildModelCatalog(
-      makeSettings(
-        [
-          ["gemini-a", "A"],
-          ["gemini-b", "B"],
-        ],
-        [],
-        "high",
-        "gemini-b",
-      ),
-    );
-
-    expect(catalog.map((model) => model.isDefault)).toEqual([undefined, true]);
-  });
-
-  it("flattens a model option that groups its choices, and leaves out an empty value or name", () => {
-    const catalog = buildModelCatalog({
-      configOptions: [
-        {
-          id: "model",
-          name: "Model",
-          type: "select",
-          currentValue: "gemini-b",
-          options: [
-            { name: "One", options: [{ value: "gemini-a", name: "A" }] },
-            {
-              name: "Two",
-              options: [
-                { value: "gemini-b", name: "B" },
-                { value: "", name: "No value" },
-                { value: "gemini-c", name: "" },
-              ],
-            },
+    expect(
+      buildModelCatalog(
+        makeSettings(
+          [
+            ["gemini-a", "A"],
+            ["gemini-b", "B"],
           ],
-        },
-      ],
-    });
+          [],
+          "high",
+          "gemini-b",
+        ),
+      ).map((m) => m.isDefault),
+    ).toEqual([undefined, true]);
 
-    expect(catalog.map((model) => model.slug)).toEqual(["gemini-a", "gemini-b"]);
-  });
+    expect(
+      buildModelCatalog({
+        configOptions: [
+          {
+            id: "model",
+            name: "Model",
+            type: "select",
+            currentValue: "gemini-b",
+            options: [
+              { name: "One", options: [{ value: "gemini-a", name: "A" }] },
+              {
+                name: "Two",
+                options: [
+                  { value: "gemini-b", name: "B" },
+                  { value: "", name: "No value" },
+                  { value: "gemini-c", name: "" },
+                ],
+              },
+            ],
+          },
+        ],
+      }).map((m) => m.slug),
+    ).toEqual(["gemini-a", "gemini-b"]);
 
-  it("returns no models without a model option or without a list of model ids", () => {
     expect(buildModelCatalog({ configOptions: [] })).toEqual([]);
     expect(buildModelCatalog(makeSettings([], [["gemini-x-low", "Gemini X (Low)"]]))).toEqual([]);
-
-    const [model] = buildModelCatalog({
-      configOptions: makeSettings([["gemini-x", "X"]], []).configOptions,
-    });
-    expect(model?.options).toEqual([]);
+    expect(
+      buildModelCatalog({
+        configOptions: makeSettings([["gemini-x", "X"]], []).configOptions,
+      })[0]?.options,
+    ).toEqual([]);
   });
 
   it("gives the maker that Google's default selection asks for", async () => {

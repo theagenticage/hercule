@@ -69,124 +69,84 @@ const buildFallingPoints = (
   );
 
 describe("forecastDiskLimit", () => {
-  it("fits a line through a steady fill and counts the days until the limit", () => {
-    // 3 days of 10 GB a day, ending at 370 GB: 270 GB above the limit, so 27 days.
-    const points = buildFallingPoints(72, 400 * GB, 10 * GB);
-
-    const forecast = forecastDiskLimit(points, RUNNER, NOW);
-
-    expect(forecast?.days).toBe(27);
-  });
-
-  it("rounds the days to the nearest whole day", () => {
+  it("fits a steady fill within the last 7 days, rounding to whole days with a minimum of 1", () => {
+    expect(forecastDiskLimit(buildFallingPoints(72, 400 * GB, 10 * GB), RUNNER, NOW)?.days).toBe(
+      27,
+    );
     expect(forecastDiskLimit(buildFallingPoints(72, 406 * GB, 10 * GB), RUNNER, NOW)?.days).toBe(
       28,
     );
     expect(forecastDiskLimit(buildFallingPoints(72, 404 * GB, 10 * GB), RUNNER, NOW)?.days).toBe(
       27,
     );
-  });
+    expect(forecastDiskLimit(buildFallingPoints(72, 131 * GB, 10 * GB), RUNNER, NOW)?.days).toBe(1);
 
-  it("says at least 1 day when the line reaches the limit within hours", () => {
-    const points = buildFallingPoints(72, 131 * GB, 10 * GB);
-
-    expect(forecastDiskLimit(points, RUNNER, NOW)?.days).toBe(1);
-  });
-
-  it("reads only the 7 days before now", () => {
-    // Older points sit at 900 GB, so a line through them too would reach the limit much later.
     const older = buildFallingPoints(240, 900 * GB, 0).filter(
       (point) => Date.parse(point.at) < NOW - 7 * DAY_MS,
     );
-    const points = [...older, ...buildFallingPoints(72, 400 * GB, 10 * GB)];
-
-    expect(forecastDiskLimit(points, RUNNER, NOW)?.days).toBe(27);
+    expect(
+      forecastDiskLimit([...older, ...buildFallingPoints(72, 400 * GB, 10 * GB)], RUNNER, NOW)
+        ?.days,
+    ).toBe(27);
   });
 
-  describe("needs 2 days of points", () => {
-    it("gives nothing for 47 hours", () => {
-      expect(forecastDiskLimit(buildFallingPoints(47, 400 * GB, 10 * GB), RUNNER, NOW)).toBeNull();
-    });
+  it("requires at least 48 hours of span and resets after a jump in free space", () => {
+    expect(forecastDiskLimit([], RUNNER, NOW)).toBeNull();
+    expect(forecastDiskLimit([buildPoint(NOW, 380 * GB)], RUNNER, NOW)).toBeNull();
+    expect(forecastDiskLimit(buildFallingPoints(47, 400 * GB, 10 * GB), RUNNER, NOW)).toBeNull();
+    expect(
+      forecastDiskLimit(buildFallingPoints(48, 400 * GB, 10 * GB), RUNNER, NOW),
+    ).not.toBeNull();
+    expect(
+      forecastDiskLimit(
+        [buildPoint(NOW - 48 * HOUR_MS, 400 * GB), buildPoint(NOW, 380 * GB)],
+        RUNNER,
+        NOW,
+      )?.days,
+    ).toBe(28);
 
-    it("gives a forecast for 48 hours", () => {
-      expect(
-        forecastDiskLimit(buildFallingPoints(48, 400 * GB, 10 * GB), RUNNER, NOW),
-      ).not.toBeNull();
-    });
+    const beforeJump = buildFallingPoints(7 * 24, 500 * GB, 10 * GB).filter(
+      (point) => Date.parse(point.at) < NOW - 48 * HOUR_MS,
+    );
+    const afterJump = buildFallingPoints(48, 600 * GB, 20 * GB);
+    expect(forecastDiskLimit([...beforeJump, ...afterJump], RUNNER, NOW)?.days).toBe(23);
 
-    it("gives a forecast for two lone points 48 hours apart, with nothing between", () => {
-      const points = [buildPoint(NOW - 48 * HOUR_MS, 400 * GB), buildPoint(NOW, 380 * GB)];
+    const beforeShort = buildFallingPoints(7 * 24, 500 * GB, 10 * GB).filter(
+      (point) => Date.parse(point.at) < NOW - 24 * HOUR_MS,
+    );
+    expect(
+      forecastDiskLimit(
+        [...beforeShort, ...buildFallingPoints(24, 600 * GB, 20 * GB)],
+        RUNNER,
+        NOW,
+      ),
+    ).toBeNull();
 
-      // 10 GB a day, 280 GB above the limit.
-      expect(forecastDiskLimit(points, RUNNER, NOW)?.days).toBe(28);
-    });
-
-    it("gives nothing without points, or with a single point", () => {
-      expect(forecastDiskLimit([], RUNNER, NOW)).toBeNull();
-      expect(forecastDiskLimit([buildPoint(NOW, 380 * GB)], RUNNER, NOW)).toBeNull();
-    });
+    expect(
+      forecastDiskLimit([buildPoint(NOW - 100 * HOUR_MS, 200 * GB), ...afterJump], RUNNER, NOW)
+        ?.days,
+    ).toBe(23);
   });
 
-  describe("after a jump in free space", () => {
-    it("uses only the points after the jump", () => {
-      // 5 days at 10 GB a day, a cleanup of 300 GB, then 2 days at 20 GB a day from 600 GB.
-      const before = buildFallingPoints(7 * 24, 500 * GB, 10 * GB).filter(
-        (point) => Date.parse(point.at) < NOW - 48 * HOUR_MS,
-      );
-      const after = buildFallingPoints(48, 600 * GB, 20 * GB);
-
-      // The line through the 2 days after ends at 560 GB: 460 GB above the limit, at 20 GB a day.
-      expect(forecastDiskLimit([...before, ...after], RUNNER, NOW)?.days).toBe(23);
-    });
-
-    it("gives nothing until 2 days have passed after the jump", () => {
-      const before = buildFallingPoints(7 * 24, 500 * GB, 10 * GB).filter(
-        (point) => Date.parse(point.at) < NOW - 24 * HOUR_MS,
-      );
-      const after = buildFallingPoints(24, 600 * GB, 20 * GB);
-
-      expect(forecastDiskLimit([...before, ...after], RUNNER, NOW)).toBeNull();
-    });
-
-    it("sees a jump across a gap in the points", () => {
-      const before = [buildPoint(NOW - 100 * HOUR_MS, 200 * GB)];
-      const after = buildFallingPoints(48, 600 * GB, 20 * GB);
-
-      expect(forecastDiskLimit([...before, ...after], RUNNER, NOW)?.days).toBe(23);
-    });
-  });
-
-  it("gives nothing for a line that reaches the limit in more than 60 days", () => {
-    // 3 GB a day from 400 GB: 300 GB above the limit is 100 days.
+  it("enforces the 60-day horizon and returns null when rising, flat, already below limit, or missing disk total", () => {
     expect(forecastDiskLimit(buildFallingPoints(72, 400 * GB, 3 * GB), RUNNER, NOW)).toBeNull();
-  });
-
-  it("gives a forecast for a line that reaches the limit in 60 days, and none for 61", () => {
-    // 270 GB above the limit at 4.5 GB a day is 60 days; at 4.4 GB a day it is 61.4, which rounds to 61.
     expect(forecastDiskLimit(buildFallingPoints(72, 383.5 * GB, 4.5 * GB), RUNNER, NOW)?.days).toBe(
       60,
     );
     expect(forecastDiskLimit(buildFallingPoints(72, 383.2 * GB, 4.4 * GB), RUNNER, NOW)).toBeNull();
-  });
-
-  it("gives nothing while the free space rises or stays the same", () => {
     expect(forecastDiskLimit(buildFallingPoints(72, 300 * GB, -5 * GB), RUNNER, NOW)).toBeNull();
     expect(forecastDiskLimit(buildFallingPoints(72, 300 * GB, 0), RUNNER, NOW)).toBeNull();
-  });
-
-  it("gives nothing when the newest point is already below the limit", () => {
-    // Falls from 150 GB to 90 GB, under the 100 GB limit: the machine needs the user already.
     expect(forecastDiskLimit(buildFallingPoints(72, 150 * GB, 20 * GB), RUNNER, NOW)).toBeNull();
+    expect(
+      forecastDiskLimit(
+        buildFallingPoints(72, 400 * GB, 10 * GB),
+        buildRunner({ facts: FACTS_WITHOUT_DISK_TOTAL }),
+        NOW,
+      ),
+    ).toBeNull();
   });
 
-  it("gives nothing for a runner that does not report its disk's total size", () => {
-    const runner = buildRunner({ facts: FACTS_WITHOUT_DISK_TOTAL });
-
-    expect(forecastDiskLimit(buildFallingPoints(72, 400 * GB, 10 * GB), runner, NOW)).toBeNull();
-  });
-
-  describe("when noisy data puts the fitted line at or below the limit at the newest point", () => {
-    /** Free space 24 hours apart on a disk of 10,000 bytes. The newest point is above a limit of 350 or 400. */
+  it("handles noisy data where the fitted line is at, below, or just above the limit at the newest point", () => {
     const noisy = [1500, 300, 600].map((freeBytes, day) =>
       buildPoint(NOW - (2 - day) * DAY_MS, freeBytes),
     );
@@ -196,17 +156,8 @@ describe("forecastDiskLimit", () => {
         diskWatermarkBytes,
       });
 
-    it("gives nothing when the line is exactly at the limit", () => {
-      // The fitted line falls 450 a day and is at 350 on the newest day.
-      expect(forecastDiskLimit(noisy, buildSmallDiskRunner(350), NOW)).toBeNull();
-    });
-
-    it("gives nothing when the line is under the limit", () => {
-      expect(forecastDiskLimit(noisy, buildSmallDiskRunner(400), NOW)).toBeNull();
-    });
-
-    it("still gives a forecast when the line is just above the limit", () => {
-      expect(forecastDiskLimit(noisy, buildSmallDiskRunner(300), NOW)?.days).toBe(1);
-    });
+    expect(forecastDiskLimit(noisy, buildSmallDiskRunner(350), NOW)).toBeNull();
+    expect(forecastDiskLimit(noisy, buildSmallDiskRunner(400), NOW)).toBeNull();
+    expect(forecastDiskLimit(noisy, buildSmallDiskRunner(300), NOW)?.days).toBe(1);
   });
 });

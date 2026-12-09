@@ -85,34 +85,28 @@ const insertRunner = (
   }).pipe(Effect.orDie);
 
 describe("a caller with no actor", () => {
-  it("is forbidden from query and read without infra.read, before anything is looked up", async () => {
-    const errors = await Promise.all([
-      runError(Effect.flatMap(RunnerService, (runners) => runners.query({}))),
-      runError(Effect.flatMap(RunnerService, (runners) => runners.read(UNKNOWN_ID))),
-    ]);
-    for (const error of errors) {
-      expect(error).toMatchObject({
-        error: { code: "forbidden", details: { grant: "infra.read" } },
+  it("is forbidden from runner operations without the required grant before looking up or writing", async () => {
+    for (const [op, grant, call] of [
+      ["query", "infra.read", (runners: RunnerService["Service"]) => runners.query({})],
+      ["read", "infra.read", (runners: RunnerService["Service"]) => runners.read(UNKNOWN_ID)],
+      [
+        "update",
+        "infra.write",
+        (runners: RunnerService["Service"]) => runners.update({ id: UNKNOWN_ID, name: "iris" }),
+      ],
+      [
+        "createJoinToken",
+        "infra.write",
+        (runners: RunnerService["Service"]) => runners.createJoinToken(),
+      ],
+    ] as const) {
+      const error = await runError(
+        Effect.flatMap(RunnerService, (runners): Effect.Effect<unknown, unknown> => call(runners)),
+      );
+      expect(error, op).toMatchObject({
+        error: { code: "forbidden", details: { grant } },
       });
     }
-  });
-
-  it("is forbidden from update without infra.write, before anything is looked up", async () => {
-    const error = await runError(
-      Effect.flatMap(RunnerService, (runners) => runners.update({ id: UNKNOWN_ID, name: "iris" })),
-    );
-    expect(error).toMatchObject({
-      error: { code: "forbidden", details: { grant: "infra.write" } },
-    });
-  });
-
-  it("is forbidden from createJoinToken without infra.write, before a token is created", async () => {
-    const error = await runError(
-      Effect.flatMap(RunnerService, (runners) => runners.createJoinToken()),
-    );
-    expect(error).toMatchObject({
-      error: { code: "forbidden", details: { grant: "infra.write" } },
-    });
     const rows = await Effect.runPromise(
       Effect.flatMap(
         SqlClient.SqlClient,
@@ -124,15 +118,16 @@ describe("a caller with no actor", () => {
 });
 
 describe("the errors the service returns on its own", () => {
-  it("rejects each lifecycle change from a lifecycle it does not start from", async () => {
-    const { errors, after, trail } = await runAsUser(
+  it("enforces lifecycle transitions, case-sensitive name uniqueness, and reserving the default runner", async () => {
+    const result = await runAsUser(
       Effect.gen(function* () {
         const runners = yield* RunnerService;
-        const active = yield* insertRunner("iris", "active");
+        const settings = yield* Settings;
+        const active = yield* insertRunner("iris", "active", ["gpu"]);
         const draining = yield* insertRunner("atlas", "draining");
         const retired = yield* insertRunner("vega", "retired");
 
-        const errors = yield* Effect.forEach(
+        const lifecycleErrors = yield* Effect.forEach(
           [
             runners.drain(draining.id),
             runners.drain(retired.id),
@@ -142,69 +137,54 @@ describe("the errors the service returns on its own", () => {
           ],
           Effect.flip,
         );
-        return {
-          errors,
-          after: yield* Effect.forEach([active, draining, retired], (runner) =>
-            Effect.map(runners.read(runner.id), (row) => row.lifecycle),
-          ),
-          trail: yield* Effect.forEach(
-            ["runner.drained", "runner.undrained", "runner.retired"] as const,
-            (kind) => readEventsOfKind(kind),
-          ),
-        };
-      }),
-    );
+        const lifecyclesAfter = yield* Effect.forEach([active, draining, retired], (runner) =>
+          Effect.map(runners.read(runner.id), (row) => row.lifecycle),
+        );
+        const trail = yield* Effect.forEach(
+          ["runner.drained", "runner.undrained", "runner.retired"] as const,
+          (kind) => readEventsOfKind(kind),
+        );
 
-    for (const error of errors) expect(error).toMatchObject({ error: { code: "invalid_state" } });
-    expect(after, "nothing moved").toEqual(["active", "draining", "retired"]);
-    expect(trail.flat(), "nothing was written down").toEqual([]);
-  });
+        const taken = yield* Effect.flip(runners.update({ id: active.id, name: "atlas" }));
+        const refused = yield* runners.read(active.id);
+        const cased = yield* runners.update({ id: active.id, name: "Atlas" });
+        const free = yield* runners.update({ id: active.id, name: "orion" });
 
-  it("rejects a name another runner has, accepts a free one, and treats a different case as a different name", async () => {
-    const { taken, refused, cased, free } = await runAsUser(
-      Effect.gen(function* () {
-        const runners = yield* RunnerService;
-        const iris = yield* insertRunner("iris", "active", ["gpu"]);
-        yield* insertRunner("atlas");
-        const taken = yield* Effect.flip(runners.update({ id: iris.id, name: "atlas" }));
-        return {
-          taken,
-          refused: yield* runners.read(iris.id),
-          // Names are case-sensitive: the fleet stores what the user typed.
-          cased: yield* runners.update({ id: iris.id, name: "Atlas" }),
-          free: yield* runners.update({ id: iris.id, name: "vega" }),
-        };
-      }),
-    );
-
-    expect(taken).toMatchObject({ error: { code: "conflict" } });
-    expect(refused, "the refused rename changed nothing").toMatchObject({
-      name: "iris",
-      labels: ["gpu"],
-    });
-    expect([cased.name, free.name]).toEqual(["Atlas", "vega"]);
-  });
-
-  it("rejects reserving the fleet's default runner, and leaves it unchanged", async () => {
-    const { error, after } = await runAsUser(
-      Effect.gen(function* () {
-        const runners = yield* RunnerService;
-        const chosen = yield* insertRunner("iris");
-        const settings = yield* Settings;
         const at = yield* nowIso;
         yield* withTransaction(
           yield* SqlClient.SqlClient,
-          settings.setDefaultRunnerId(chosen.id, at),
+          settings.setDefaultRunnerId(active.id, at),
         );
+        const reserveError = yield* Effect.flip(runners.update({ id: active.id, reserved: true }));
+        const afterReserve = yield* runners.read(active.id);
+
         return {
-          error: yield* Effect.flip(runners.update({ id: chosen.id, reserved: true })),
-          after: yield* runners.read(chosen.id),
+          lifecycleErrors,
+          lifecyclesAfter,
+          trail,
+          taken,
+          refused,
+          cased,
+          free,
+          reserveError,
+          afterReserve,
         };
       }),
     );
 
-    expect(error).toMatchObject({ error: { code: "conflict" } });
-    expect(after.reserved).toBe(false);
+    for (const error of result.lifecycleErrors) {
+      expect(error).toMatchObject({ error: { code: "invalid_state" } });
+    }
+    expect(result.lifecyclesAfter, "nothing moved").toEqual(["active", "draining", "retired"]);
+    expect(result.trail.flat(), "nothing was written down").toEqual([]);
+    expect(result.taken).toMatchObject({ error: { code: "conflict" } });
+    expect(result.refused, "the refused rename changed nothing").toMatchObject({
+      name: "iris",
+      labels: ["gpu"],
+    });
+    expect([result.cased.name, result.free.name]).toEqual(["Atlas", "orion"]);
+    expect(result.reserveError).toMatchObject({ error: { code: "conflict" } });
+    expect(result.afterReserve.reserved).toBe(false);
   });
 });
 

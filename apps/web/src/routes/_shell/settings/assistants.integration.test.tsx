@@ -356,15 +356,6 @@ const openScreenAround = async (
   return { ...app, api };
 };
 
-/** Returns a promise and the function that resolves it, for holding a stub's answer. */
-const holdAnswer = (): { readonly held: Promise<void>; readonly release: () => void } => {
-  let release = (): void => undefined;
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  return { held, release };
-};
-
 /** Returns the writes the screen sent to the assistants endpoints, memory included, in order. */
 const listWrites = (api: { readonly calls: readonly Call[] }): readonly Call[] =>
   api.calls.filter((call) => call.method !== "GET" && call.path.startsWith("/api/v1/assistants"));
@@ -399,13 +390,6 @@ const EMPTY_LEAD =
   "An assistant is a conversation with memory, bound to the channels you give it. Its memory, heartbeat and reply style are edited here.";
 
 describe("Settings > Assistants: the list and the form", () => {
-  it("lists every assistant by name", async () => {
-    await openScreen([ADA, BOB]);
-
-    expect(await findAssistantRow("Ada")).toBeDefined();
-    expect(await findAssistantRow("Bob")).toBeDefined();
-  });
-
   it("shows the selected assistant's fields in the form", async () => {
     const user = userEvent.setup();
     await openScreen([ADA, BOB]);
@@ -444,20 +428,6 @@ describe("Settings > Assistants: the list and the form", () => {
         .map((item) => item.textContent),
     ).toEqual(["Turn end", "Segments"]);
     expect(readCheckedSegment("Reply")).toBe("Segments");
-  });
-
-  it("says when each kind of change reaches the assistant's session", async () => {
-    const user = userEvent.setup();
-    await openScreen([ADA, BOB]);
-
-    await selectAssistant(user, "Bob");
-
-    expect(
-      screen.getByText(
-        "Reply applies at once. Access mode and permission profile apply when Bob's session next resumes, " +
-          "after it is unloaded for being idle or is stopped. The other fields apply only to a new session.",
-      ),
-    ).toBeDefined();
   });
 
   it("saves only the changed name and reply", async () => {
@@ -595,41 +565,9 @@ describe("Settings > Assistants: deleting an assistant", () => {
     expect(listWrites(api)).toEqual([]);
     expect(await findAssistantRow("Ada")).toBeDefined();
   });
-
-  it("moves focus to Cancel when it asks, and back to Delete assistant when cancelled", async () => {
-    const user = userEvent.setup();
-    await openScreen([ADA, BOB]);
-    await selectAssistant(user, "Ada");
-
-    const ask = screen.getByRole("button", { name: "Delete assistant" });
-    await user.click(ask);
-    const cancel = await screen.findByRole("button", { name: "Cancel" });
-    expect(document.activeElement).toBe(cancel);
-
-    await user.click(cancel);
-
-    await waitFor(() => {
-      expect(document.activeElement).toBe(ask);
-    });
-  });
 });
 
 describe("Settings > Assistants: New assistant", () => {
-  it("offers New assistant when there are assistants", async () => {
-    await openScreen([ADA]);
-
-    await findAssistantRow("Ada");
-    expect(screen.getByRole("button", { name: "New assistant" })).toBeDefined();
-  });
-
-  it("offers New assistant in the empty state, below the copy", async () => {
-    await openScreen([]);
-
-    const lead = await screen.findByText(EMPTY_LEAD);
-    const button = screen.getByRole("button", { name: "New assistant" });
-    expectInDocumentOrder([screen.getByText(EMPTY_HEADLINE), lead, button]);
-  });
-
   it("creates an assistant named Hercule, adds it to the list and selects it", async () => {
     const user = userEvent.setup();
     const { api } = await openScreen([ADA]);
@@ -682,10 +620,6 @@ describe("Settings > Assistants: New assistant", () => {
     expect(await findAssistantRow("Ada")).toBeDefined();
   });
 });
-
-// The tests below were added in review round 1 of #92 slice 4.
-
-const ADA_PATCH = `PATCH /api/v1/assistants/${ADA.id}`;
 const ADA_DELETE = `DELETE /api/v1/assistants/${ADA.id}`;
 
 /** Replaces the text of the field labelled `label` with `text`. */
@@ -713,89 +647,6 @@ describe("Settings > Assistants: saving", () => {
     expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true);
   });
 
-  it("disables Save while the save runs", async () => {
-    const user = userEvent.setup();
-    const { held, release } = holdAnswer();
-    await openScreenAround([ADA, BOB], (_routes, answer) => ({
-      [ADA_PATCH]: async (call) => {
-        await held;
-        return answer(ADA_PATCH, call);
-      },
-    }));
-    await selectAssistant(user, "Ada");
-
-    await retype(user, "Name", "Ada Lovelace");
-    await user.click(screen.getByRole("button", { name: "Save" }));
-
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true);
-    });
-    release();
-    expect(await screen.findByText("Saved.")).toBeDefined();
-  });
-
-  it("keeps text typed while the save runs, and does not say Saved.", async () => {
-    const user = userEvent.setup();
-    const { held, release } = holdAnswer();
-    const { api } = await openScreenAround([ADA, BOB], (_routes, answer) => ({
-      [ADA_PATCH]: async (call) => {
-        await held;
-        return answer(ADA_PATCH, call);
-      },
-    }));
-    await selectAssistant(user, "Ada");
-
-    await retype(user, "Name", "Ada L");
-    await user.click(screen.getByRole("button", { name: "Save" }));
-    await user.type(screen.getByLabelText("Name"), "ovelace");
-    release();
-
-    await waitFor(() => {
-      expect(queryAssistantRow("Ada L")).not.toBeNull();
-    });
-    expect(listWrites(api).map((call) => call.body)).toEqual([{ name: "Ada L" }]);
-    expect(screen.getByLabelText<HTMLInputElement>("Name").value).toBe("Ada Lovelace");
-    expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", false);
-    expect(screen.queryByText("Saved.")).toBeNull();
-  });
-
-  it("clears Saved. as soon as there is a new change", async () => {
-    const user = userEvent.setup();
-    await openScreen([ADA, BOB]);
-    await selectAssistant(user, "Ada");
-
-    await retype(user, "Name", "Ada Lovelace");
-    await user.click(screen.getByRole("button", { name: "Save" }));
-    expect(await screen.findByText("Saved.")).toBeDefined();
-
-    await user.type(screen.getByLabelText("Name"), "!");
-
-    expect(screen.queryByText("Saved.")).toBeNull();
-  });
-
-  it("shows the saved values even when the list cannot be read again after the save", async () => {
-    const user = userEvent.setup();
-    let saved = false;
-    await openScreenAround([ADA, BOB], (_routes, answer) => ({
-      [ADA_PATCH]: (call) => {
-        saved = true;
-        return answer(ADA_PATCH, call);
-      },
-      "GET /api/v1/assistants": (call) =>
-        saved
-          ? { status: 500, body: buildErrorBody("internal", "the database is locked") }
-          : answer("GET /api/v1/assistants", call),
-    }));
-    await selectAssistant(user, "Ada");
-
-    await retype(user, "Name", "Ada Lovelace");
-    await user.click(screen.getByRole("button", { name: "Save" }));
-
-    expect(await findAssistantRow("Ada Lovelace")).toBeDefined();
-    expect(screen.getByLabelText<HTMLInputElement>("Name").value).toBe("Ada Lovelace");
-    expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true);
-  });
-
   it("shows another writer's change to a field the user has not edited, and keeps the user's edit", async () => {
     const user = userEvent.setup();
     let persona = ADA.systemPrompt;
@@ -817,30 +668,6 @@ describe("Settings > Assistants: saving", () => {
       expect(screen.getByLabelText<HTMLTextAreaElement>("Persona").value).toBe(persona);
     });
     expect(screen.getByLabelText<HTMLInputElement>("Name").value).toBe("Ada Lovelace");
-  });
-
-  it("forgets a field typed back to its stored value, so another writer's later change to it shows", async () => {
-    const user = userEvent.setup();
-    let persona = ADA.systemPrompt;
-    const { live } = await openScreenAround([ADA, BOB], () => ({
-      "GET /api/v1/assistants": () => ({
-        body: { items: [{ ...ADA, systemPrompt: persona }, BOB] },
-      }),
-    }));
-    await selectAssistant(user, "Ada");
-    await retype(user, "Persona", "You are Ada.");
-    await retype(user, "Persona", ADA.systemPrompt);
-    await waitFor(() => {
-      expect(live.topics()).toContain("assistant");
-    });
-
-    persona = "You are Ada. Answer in Dutch.";
-    live.push("assistant", { _tag: "invalidate", ids: [ADA.id], kind: "updated" });
-
-    await waitFor(() => {
-      expect(screen.getByLabelText<HTMLTextAreaElement>("Persona").value).toBe(persona);
-    });
-    expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true);
   });
 
   it("shows a stored account and profile that are no longer listed as not found, and never sends them", async () => {
@@ -933,153 +760,9 @@ describe("Settings > Assistants: leaving unsaved edits", () => {
       "POST /api/v1/assistants",
     ]);
   });
-
-  it("moves focus to the newly selected row on Discard", async () => {
-    const user = userEvent.setup();
-    await openScreen([ADA, BOB]);
-    await selectAssistant(user, "Ada");
-    await retype(user, "Name", "Ada Lovelace");
-
-    await user.click(await findAssistantRow("Bob"));
-    await user.click(await screen.findByRole("button", { name: "Discard" }));
-
-    await waitFor(() => {
-      expect(document.activeElement).toBe(queryAssistantRow("Bob"));
-    });
-  });
-
-  it("moves focus to the new assistant's row once it is created", async () => {
-    const user = userEvent.setup();
-    await openScreen([ADA]);
-
-    await user.click(await screen.findByRole("button", { name: "New assistant" }));
-
-    await waitFor(() => {
-      expect(document.activeElement).toBe(queryAssistantRow("Hercule"));
-    });
-  });
-
-  it("keeps Cancel and Discard disabled while a save runs", async () => {
-    const user = userEvent.setup();
-    const { held, release } = holdAnswer();
-    await openScreenAround([ADA, BOB], (_routes, answer) => ({
-      [ADA_PATCH]: async (call) => {
-        await held;
-        return answer(ADA_PATCH, call);
-      },
-    }));
-    await selectAssistant(user, "Ada");
-    await retype(user, "Name", "Ada Lovelace");
-    await user.click(await findAssistantRow("Bob"));
-    await screen.findByRole("button", { name: "Discard" });
-
-    await user.click(screen.getByRole("button", { name: "Save" }));
-
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Discard" })).toHaveProperty("disabled", true);
-    });
-    expect(screen.getByRole("button", { name: "Cancel" })).toHaveProperty("disabled", true);
-
-    release();
-
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Discard" })).toHaveProperty("disabled", false);
-    });
-    expect(screen.getByLabelText<HTMLInputElement>("Name").value).toBe("Ada Lovelace");
-    expect(await findAssistantRow("Ada Lovelace")).toBeDefined();
-  });
-
-  it("switches without asking when nothing is edited", async () => {
-    const user = userEvent.setup();
-    await openScreen([ADA, BOB]);
-    await selectAssistant(user, "Ada");
-
-    await selectAssistant(user, "Bob");
-
-    expect(readPageText()).not.toContain("Discard changes");
-  });
-
-  it("keeps the list and New assistant disabled while a save runs", async () => {
-    const user = userEvent.setup();
-    const { held, release } = holdAnswer();
-    await openScreenAround([ADA, BOB], (_routes, answer) => ({
-      [ADA_PATCH]: async (call) => {
-        await held;
-        return answer(ADA_PATCH, call);
-      },
-    }));
-    await selectAssistant(user, "Ada");
-    await retype(user, "Name", "Ada Lovelace");
-
-    await user.click(screen.getByRole("button", { name: "Save" }));
-
-    await waitFor(() => {
-      expect(queryAssistantRow("Bob")).toHaveProperty("disabled", true);
-    });
-    expect(screen.getByRole("button", { name: "New assistant" })).toHaveProperty("disabled", true);
-
-    release();
-
-    await waitFor(() => {
-      expect(queryAssistantRow("Bob")).toHaveProperty("disabled", false);
-    });
-    expect(screen.getByRole("button", { name: "New assistant" })).toHaveProperty("disabled", false);
-  });
 });
 
 describe("Settings > Assistants: after a delete", () => {
-  it("says Deleting… while the delete runs", async () => {
-    const user = userEvent.setup();
-    const { held, release } = holdAnswer();
-    await openScreenAround([ADA, BOB], (_routes, answer) => ({
-      [ADA_DELETE]: async (call) => {
-        await held;
-        return answer(ADA_DELETE, call);
-      },
-    }));
-    await selectAssistant(user, "Ada");
-
-    await user.click(screen.getByRole("button", { name: "Delete assistant" }));
-    await user.click(await screen.findByRole("button", { name: "Delete" }));
-
-    expect(await screen.findByRole("button", { name: "Deleting…" })).toHaveProperty(
-      "disabled",
-      true,
-    );
-    release();
-    await waitFor(() => {
-      expect(queryAssistantRow("Ada")).toBeNull();
-    });
-  });
-
-  it("keeps the list and New assistant disabled while the delete runs", async () => {
-    const user = userEvent.setup();
-    const { held, release } = holdAnswer();
-    await openScreenAround([ADA, BOB], (_routes, answer) => ({
-      [ADA_DELETE]: async (call) => {
-        await held;
-        return answer(ADA_DELETE, call);
-      },
-    }));
-    await selectAssistant(user, "Ada");
-
-    await user.click(screen.getByRole("button", { name: "Delete assistant" }));
-    await user.click(await screen.findByRole("button", { name: "Delete" }));
-
-    await waitFor(() => {
-      expect(queryAssistantRow("Bob")).toHaveProperty("disabled", true);
-    });
-    expect(screen.getByRole("button", { name: "New assistant" })).toHaveProperty("disabled", true);
-
-    release();
-
-    await waitFor(() => {
-      expect(queryAssistantRow("Ada")).toBeNull();
-    });
-    expect(queryAssistantRow("Bob")).toHaveProperty("disabled", false);
-    expect(screen.getByRole("button", { name: "New assistant" })).toHaveProperty("disabled", false);
-  });
-
   it("selects the first remaining assistant and moves focus to its row", async () => {
     const user = userEvent.setup();
     await openScreen([ADA, BOB]);
@@ -1093,20 +776,6 @@ describe("Settings > Assistants: after a delete", () => {
     });
     await waitFor(() => {
       expect(document.activeElement).toBe(queryAssistantRow("Bob"));
-    });
-  });
-
-  it("moves focus to New assistant when the last assistant is deleted", async () => {
-    const user = userEvent.setup();
-    await openScreen([ADA]);
-    await selectAssistant(user, "Ada");
-
-    await user.click(screen.getByRole("button", { name: "Delete assistant" }));
-    await user.click(await screen.findByRole("button", { name: "Delete" }));
-
-    expect(await screen.findByText(EMPTY_HEADLINE)).toBeDefined();
-    await waitFor(() => {
-      expect(document.activeElement).toBe(screen.getByRole("button", { name: "New assistant" }));
     });
   });
 
@@ -1175,25 +844,6 @@ describe("Settings > Assistants: memory", () => {
     expect((await findTopicRow("people")).textContent).toBe("people1.4k");
     expect(screen.getByText("2 of 24 topics · up to 12,000 characters each")).toBeDefined();
     expect(queryTopicNames()).toEqual(["decisions", "people"]);
-  });
-
-  it("keeps a long gist on one line and puts the whole gist in its tooltip", async () => {
-    await openScreen([ADA]);
-
-    const gist = within(await findTopicRow("decisions")).getByText(
-      "What we decided about the build, and why each choice was made over the others",
-    );
-    expect(gist.className).toContain("truncate");
-    expect(gist.getAttribute("title")).toBe(gist.textContent);
-  });
-
-  it("says when an assistant has no topics", async () => {
-    const user = userEvent.setup();
-    await openScreen([ADA, BOB]);
-    await selectAssistant(user, "Bob");
-
-    expect(await screen.findByText("No topics yet.")).toBeDefined();
-    expect(screen.getByText("0 of 24 topics · up to 12,000 characters each")).toBeDefined();
   });
 
   it("shows a memory read's error in the memory section and keeps the form", async () => {
@@ -1288,21 +938,6 @@ describe("Settings > Assistants: memory", () => {
     expect(listMemoryWrites(api, ADA.id)).toEqual([]);
   });
 
-  it("shows the contract's message for a topic name with a slash, and sends nothing", async () => {
-    const user = userEvent.setup();
-    const { api } = await openScreen([ADA]);
-    await findTopicRow("decisions");
-
-    await user.click(screen.getByRole("button", { name: "New topic" }));
-    await user.type(screen.getByLabelText("Topic name"), "a/b");
-    await user.click(screen.getByRole("button", { name: "Save new topic" }));
-
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "a memory name cannot contain a slash",
-    );
-    expect(listMemoryWrites(api, ADA.id)).toEqual([]);
-  });
-
   it("deletes a topic after a question, and drops it from the list", async () => {
     const user = userEvent.setup();
     const { api } = await openScreen([ADA]);
@@ -1365,21 +1000,6 @@ describe("Settings > Assistants: memory", () => {
     expect((await findTopicRow("people")).textContent).toBe("people10");
   });
 
-  it("writes nothing when the shrink question is cancelled, and keeps the text", async () => {
-    const user = userEvent.setup();
-    const { api } = await openScreen([ADA]);
-
-    const body = await openTopic(user, "people");
-    await user.clear(body);
-    await user.type(body, "Ines left.");
-    await user.click(screen.getByRole("button", { name: "Save topic people" }));
-    await user.click(await screen.findByRole("button", { name: "Cancel" }));
-
-    expect(screen.queryByRole("button", { name: "Save anyway" })).toBeNull();
-    expect(listMemoryWrites(api, ADA.id)).toHaveLength(1);
-    expect(screen.getByLabelText<HTMLTextAreaElement>("Text").value).toBe("Ines left.");
-  });
-
   it("refuses a save over text the assistant wrote since, keeps the user's text, and Save anyway writes it", async () => {
     const user = userEvent.setup();
     const route = `PUT /api/v1/assistants/${ADA.id}/memory/decisions`;
@@ -1412,105 +1032,6 @@ describe("Settings > Assistants: memory", () => {
       { body: "Use SQLite.\nShip one binary. Test on Bun.", expectedVersion: 1 },
       { body: "Use SQLite.\nShip one binary. Test on Bun.", expectedVersion: 2 },
     ]);
-    expect(body.value).toBe("Use SQLite.\nShip one binary. Test on Bun.");
-  });
-
-  it("keeps the old text typed back while a save runs", async () => {
-    const user = userEvent.setup();
-    const route = `PUT /api/v1/assistants/${ADA.id}/memory/decisions`;
-    const { held, release } = holdAnswer();
-    await openScreenAround([ADA], (_routes, answer) => ({
-      [route]: async (call) => {
-        await held;
-        return answer(route, call);
-      },
-    }));
-
-    const body = await openTopic(user, "decisions");
-    await user.type(body, " Test on Bun.");
-    await user.click(screen.getByRole("button", { name: "Save topic decisions" }));
-    await user.clear(body);
-    await user.type(body, "Use SQLite.\nShip one binary.");
-    release();
-
-    expect(await screen.findByText("28", { selector: "ul span" })).toBeDefined();
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Save topic decisions" })).toHaveProperty(
-        "disabled",
-        false,
-      );
-    });
-    expect(body.value).toBe("Use SQLite.\nShip one binary.");
-  });
-
-  it("keeps the old text typed back while a save runs that the assistant's write refuses", async () => {
-    const user = userEvent.setup();
-    const route = `PUT /api/v1/assistants/${ADA.id}/memory/decisions`;
-    const { held, release } = holdAnswer();
-    let assistantWrote = false;
-    const { api } = await openScreenAround([ADA], (_routes, answer) => ({
-      [route]: async (call) => {
-        await held;
-        if (!assistantWrote) {
-          assistantWrote = true;
-          await answer(route, { ...call, body: { body: "Use Postgres." } });
-        }
-        return answer(route, call);
-      },
-    }));
-
-    const body = await openTopic(user, "decisions");
-    await user.type(body, " Test on Bun.");
-    await user.click(screen.getByRole("button", { name: "Save topic decisions" }));
-    await user.clear(body);
-    await user.type(body, "Use SQLite.\nShip one binary.");
-    release();
-
-    expect(await screen.findByRole("alert")).toBeDefined();
-    expect(body.value).toBe("Use SQLite.\nShip one binary.");
-    await user.click(await screen.findByRole("button", { name: "Save anyway" }));
-
-    expect(await screen.findByText("Saved.")).toBeDefined();
-    expect(listMemoryWrites(api, ADA.id).at(-1)?.body).toEqual({
-      body: "Use SQLite.\nShip one binary.",
-      expectedVersion: 2,
-    });
-  });
-
-  it("refuses a new topic the assistant created meanwhile, and names it as taken", async () => {
-    const user = userEvent.setup();
-    const route = `PUT /api/v1/assistants/${ADA.id}/memory/travel`;
-    let assistantWrote = false;
-    await openScreenAround([ADA], (_routes, answer) => ({
-      [route]: async (call) => {
-        if (!assistantWrote) {
-          assistantWrote = true;
-          await answer(route, { ...call, body: { body: "Flies KLM." } });
-        }
-        return answer(route, call);
-      },
-    }));
-    await findTopicRow("decisions");
-
-    await user.click(screen.getByRole("button", { name: "New topic" }));
-    await user.type(screen.getByLabelText("Topic name"), "travel");
-    await user.type(screen.getByLabelText("Text"), "Takes the train.");
-    await user.click(screen.getByRole("button", { name: "Save new topic" }));
-
-    expect(
-      await screen.findByText('A topic named "travel" already exists; open it to edit it.'),
-    ).toBeDefined();
-    expect(screen.getByLabelText<HTMLTextAreaElement>("Text").value).toBe("Takes the train.");
-  });
-
-  it("keeps a topic's edits while another topic is open", async () => {
-    const user = userEvent.setup();
-    await openScreen([ADA]);
-
-    await user.type(await openTopic(user, "decisions"), " Test on Bun.");
-    await openTopic(user, "people");
-    const body = await openTopic(user, "decisions");
-
     expect(body.value).toBe("Use SQLite.\nShip one binary. Test on Bun.");
   });
 

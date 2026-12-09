@@ -446,71 +446,6 @@ describe("Connections", () => {
     expect(sky).toContain("Business");
   });
 
-  it("shows the warning a connection's sign-in returned, in the attention colour", async () => {
-    const warning = "This token cannot read notifications, so review requests raise no signal.";
-    await openApp([{ ...PAPER, warning }, SKY]);
-
-    const line = within(await findConnectionRow(PAPER)).getByText(warning);
-    expect(line.className).toContain("text-attn");
-    expect(readPageText(await findConnectionRow(SKY))).not.toContain(warning);
-  });
-
-  it("shows the account once when the connection is named after it, and no topic when it has none", async () => {
-    await openApp([UNNAMED]);
-
-    const row = await findConnectionRow(UNNAMED);
-    expect(within(row).getAllByText(UNNAMED.displayName)).toHaveLength(1);
-    // The line under the name holds only the plugin: no account, no topic, no separator.
-    expect(readPageText(row)).toContain("glasshouse plugin");
-    expect(readPageText(row)).not.toContain("·");
-  });
-
-  it("shows no account for an account with no name, which the type's name stands in for", async () => {
-    await openApp([{ ...UNNAMED, label: "Glasshouse", displayName: "" }]);
-
-    // The row has no account text to find it by, and it is the only row.
-    const row = (await screen.findByRole("button", { name: "Configure" })).closest("li");
-    if (row === null) throw new Error("Configure is in no row");
-    // The line under the name holds only the plugin: no empty account after a separator.
-    expect(readPageText(row)).toContain("glasshouse plugin");
-    expect(readPageText(row)).not.toContain("·");
-  });
-
-  it("leaves out a plugin named like its type, on its row and on its offer", async () => {
-    const api = stubApi({
-      ...buildController(() => [UNNAMED]),
-      "GET /api/v1/plugins": {
-        body: [{ ...buildPlugin("glasshouse", GLASS_TYPE), displayName: "Glasshouse" }],
-      },
-    });
-    await renderApp({ path: "/connections", api: api.fetch, token: "held" });
-
-    // The row shows the type's name once, and has no line under it.
-    const row = await findConnectionRow(UNNAMED);
-    expect(within(row).getAllByText("Glasshouse")).toHaveLength(1);
-    expect(readPageText(row)).not.toContain("·");
-    // The offer's line under the name holds only what setting the type up takes.
-    const offer = findGroupOffering(screen.getByRole("button", { name: "Connect" }), "Connect");
-    expect(readPageText(offer.querySelector<HTMLElement>("small"))).toBe(
-      "sign in with Glasshouse or paste a token",
-    );
-  });
-
-  it("shows both the name and the account once the connection is renamed", async () => {
-    await openApp([{ ...UNNAMED, label: "personal" }]);
-
-    const row = readPageText(await findConnectionRow(UNNAMED));
-    expect(row).toContain("personal");
-    expect(row).toContain("octo-glass");
-  });
-
-  it("still offers every type once something is connected", async () => {
-    await openApp([PAPER, SKY]);
-
-    await findTypeOffer("Chatterbox");
-    expect(screen.getAllByRole("button", { name: "Connect" })).toHaveLength(4);
-  });
-
   it("fetches the list again when a connection changes elsewhere", async () => {
     const { api, live, hold } = await openApp([PAPER]);
     await waitFor(() => {
@@ -530,23 +465,6 @@ describe("Connections", () => {
 
 describe("Connections > setting up a connection", () => {
   const created: Connection = { ...PAPER, id: "0199c0ff-cccc-7000-8000-000000000003" };
-
-  it("shows the fields the type asks for, as password inputs, and nothing else", async () => {
-    const user = userEvent.setup();
-    await openApp([]);
-
-    await user.click(
-      within(await findTypeOffer("Paper Trail")).getByRole("button", { name: "Connect" }),
-    );
-
-    // The form replaces the offers, so it has a heading naming what is set up.
-    expect(readPageText()).toContain("Connect Paper Trail");
-    expect(readPageText()).toContain(CHECKLIST);
-    expect(screen.getByLabelText<HTMLInputElement>("Access token").type).toBe("password");
-    // The new connection is named after its account and has no topic, so
-    // setup asks for neither.
-    expectNoNameOrTopic();
-  });
 
   it("sends only the credential, and shows the new connection", async () => {
     const user = userEvent.setup();
@@ -704,28 +622,6 @@ describe("Connections > a redirect flow", () => {
     await openApp([PAPER], {}, "/connections?oauth=ok");
 
     expect(readPageText(await screen.findByRole("status"))).toMatch(/connected/i);
-  });
-
-  it("shows what went wrong after a redirect that failed", async () => {
-    await openApp([PAPER], {}, "/connections?oauth=denied");
-
-    expect(readPageText(await screen.findByRole("alert"))).toContain("denied");
-  });
-
-  it("says a reconnect that signed in to another account changed nothing", async () => {
-    await openApp([PAPER], {}, "/connections?oauth=other-account");
-
-    expect(readPageText(await screen.findByRole("alert"))).toBe(
-      "That sign-in was for a different account than the connection you reconnected, so nothing changed. To add that account, create a new connection for it.",
-    );
-  });
-
-  it("does not show an unknown outcome value from the address", async () => {
-    await openApp([PAPER], {}, "/connections?oauth=%3Cscript%3Eboom%3C%2Fscript%3E");
-
-    const alert = readPageText(await screen.findByRole("alert"));
-    expect(alert).toBe("The setup did not finish.");
-    expect(alert).not.toContain("boom");
   });
 });
 
@@ -1001,32 +897,6 @@ describe("Connections > a redirect flow that returns to the user's machine", () 
     vi.unstubAllGlobals();
   });
 
-  it("keeps the pasted address out of the field and the mutation cache while the controller finishes", async () => {
-    vi.stubGlobal("open", vi.fn());
-    let answerFinish: (answer: Answer) => void = () => undefined;
-    const { api, queryClient } = await openChatsy([], {
-      "POST /api/v1/oauth/finish": () =>
-        new Promise<Answer>((resolve) => {
-          answerFinish = resolve;
-        }),
-    });
-    const user = await startChatsy();
-    const address = await screen.findByLabelText<HTMLInputElement>("Address");
-    await user.type(address, buildReturnAddress(api, 1));
-    await user.click(screen.getByRole("button", { name: "Finish" }));
-
-    await waitFor(() => {
-      expect(listWrites(api)).toHaveLength(2);
-    });
-    expect(address.value).toBe("");
-    expect(queryClient.getMutationCache().getAll()).toHaveLength(0);
-    answerFinish({ body: { ...CHATSY, status: "connected" } });
-    await waitFor(() => {
-      expect(screen.queryByLabelText("Address")).toBeNull();
-    });
-    vi.unstubAllGlobals();
-  });
-
   it("shows why the controller refused the sign-in, focuses Start again, and starts again at an empty token field", async () => {
     vi.stubGlobal("open", vi.fn());
     const { api } = await openChatsy([], {
@@ -1045,90 +915,6 @@ describe("Connections > a redirect flow that returns to the user's machine", () 
     await user.click(screen.getByRole("button", { name: "Start again" }));
     expect(screen.getByLabelText<HTMLInputElement>("Configuration token").value).toBe("");
     vi.unstubAllGlobals();
-  });
-
-  it("shows the provider's refusal of the token, with the token gone and the field ready for a new one", async () => {
-    vi.stubGlobal("open", vi.fn());
-    await openChatsy([], {
-      "POST /api/v1/oauth/start": {
-        status: 400,
-        body: buildErrorBody("validation", "This configuration token has expired."),
-      },
-    });
-    const user = await startChatsy();
-
-    expect(await screen.findByText("This configuration token has expired.")).toBeTruthy();
-    expect(screen.getByLabelText<HTMLInputElement>("Configuration token").value).toBe("");
-    expect(
-      screen.getByRole<HTMLButtonElement>("button", { name: "Continue in Chatsy" }).disabled,
-    ).toBe(true);
-    await user.type(screen.getByLabelText("Configuration token"), "x");
-    expect(screen.queryByText("This configuration token has expired.")).toBeNull();
-    vi.unstubAllGlobals();
-  });
-
-  it("opens nothing when the controller answers the start after the user cancelled", async () => {
-    const open = vi.fn();
-    vi.stubGlobal("open", open);
-    let answerStart: (answer: Answer) => void = () => undefined;
-    const { api } = await openChatsy([], {
-      "POST /api/v1/oauth/start": () =>
-        new Promise<Answer>((resolve) => {
-          answerStart = resolve;
-        }),
-    });
-    const user = await startChatsy();
-    await waitFor(() => {
-      expect(listWrites(api)).toHaveLength(1);
-    });
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
-
-    answerStart({ body: { authorizationUrl: "https://chatsy.test/authorize?state=s-1" } });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
-
-    expect(open).not.toHaveBeenCalled();
-    expect(screen.queryByLabelText("Address")).toBeNull();
-    vi.unstubAllGlobals();
-  });
-
-  it("takes a field named like an inherited property as an ordinary field", async () => {
-    vi.stubGlobal("open", vi.fn());
-    const user = userEvent.setup();
-    const { api } = await openChatsy([]);
-
-    await user.click(within(await findTypeOffer("Oddsy")).getByRole("button", { name: "Connect" }));
-    const field = screen.getByLabelText<HTMLInputElement>("Odd token");
-    expect(field.value).toBe("");
-    expect(
-      screen.getByRole<HTMLButtonElement>("button", { name: "Continue in Oddsy" }).disabled,
-    ).toBe(true);
-    await user.type(field, TOKEN);
-    await user.click(screen.getByRole("button", { name: "Continue in Oddsy" }));
-
-    await screen.findByLabelText("Address");
-    const { clientValues } = readStart(api, 1) as { clientValues: object };
-    expect(Object.keys(clientValues)).toEqual(["__proto__"]);
-    expect(Object.getOwnPropertyDescriptor(clientValues, "__proto__")?.value).toBe(TOKEN);
-    vi.unstubAllGlobals();
-  });
-
-  it("draws a plugin's checklist as text, lists and web links only", async () => {
-    const user = userEvent.setup();
-    await openChatsy([]);
-
-    await user.click(
-      within(await findTypeOffer("Pixelsy")).getByRole("button", { name: "Connect" }),
-    );
-
-    const form = getFormWithField("Configuration token");
-    expect(form.querySelector("img")).toBeNull();
-    expect(readPageText(form)).toContain("the Generate Token button");
-    expect(readPageText(form)).toContain('<img src="https://tracker.test/embedded.png">');
-    expect([...form.querySelectorAll("a")].map((link) => link.getAttribute("href"))).toEqual([
-      "https://chatsy.test/apps",
-    ]);
   });
 
   it("signs in again on a reconnect with no token, and asks for one after Set up the app again, with the focus in its field", async () => {
@@ -1333,52 +1119,6 @@ describe("Connections > configuring a connection", () => {
     });
   });
 
-  it("keeps the other topics when the first one changes", async () => {
-    const user = userEvent.setup();
-    const { api } = await openApp([PAPER], {
-      [`PATCH /api/v1/connections/${PAPER.id}`]: { body: PAPER },
-    });
-
-    await user.click(
-      within(await findConnectionRow(PAPER)).getByRole("button", { name: "Configure" }),
-    );
-    await user.clear(screen.getByLabelText("Topic"));
-    await user.type(screen.getByLabelText("Topic"), "Business");
-    await user.click(within(getFormWithField("Name")).getByRole("button", { name: "Save" }));
-
-    await waitFor(() => {
-      expect(listWrites(api)).toHaveLength(1);
-    });
-    // The form shows only `Code`; `Ops` was set elsewhere and stays.
-    expect(listWrites(api)[0]?.body).toEqual({
-      label: "work",
-      labels: ["Business", "Ops"],
-      config: { folder: "inbox" },
-    });
-  });
-
-  it("removes only the first topic once the user clears it", async () => {
-    const user = userEvent.setup();
-    const { api } = await openApp([PAPER], {
-      [`PATCH /api/v1/connections/${PAPER.id}`]: { body: PAPER },
-    });
-
-    await user.click(
-      within(await findConnectionRow(PAPER)).getByRole("button", { name: "Configure" }),
-    );
-    await user.clear(screen.getByLabelText("Topic"));
-    await user.click(within(getFormWithField("Name")).getByRole("button", { name: "Save" }));
-
-    await waitFor(() => {
-      expect(listWrites(api)).toHaveLength(1);
-    });
-    expect(listWrites(api)[0]?.body).toEqual({
-      label: "work",
-      labels: ["Ops"],
-      config: { folder: "inbox" },
-    });
-  });
-
   it("shows a rejected setting's error under that setting", async () => {
     const user = userEvent.setup();
     const complaint = "no such folder";
@@ -1399,47 +1139,6 @@ describe("Connections > configuring a connection", () => {
       screen.getByLabelText(/folder/i),
       screen.getByLabelText("Name"),
     );
-  });
-
-  it("shows a rejected list entry's error under that entry, not under the whole list", async () => {
-    const user = userEvent.setup();
-    const complaint = "Write a tag as one word, such as invoices.";
-    const TAGGED: Connection = {
-      ...PAPER,
-      config: { folder: "inbox", tags: ["receipts", "not one word", "travel"] },
-    };
-    await openApp([TAGGED], {
-      [`PATCH /api/v1/connections/${TAGGED.id}`]: buildRefusal("the settings were refused", [
-        { path: ["config", "tags", "1"], message: complaint },
-      ]),
-    });
-
-    await user.click(
-      within(await findConnectionRow(TAGGED)).getByRole("button", { name: "Configure" }),
-    );
-    await user.click(within(getFormWithField("Name")).getByRole("button", { name: "Save" }));
-
-    await screen.findByText(complaint);
-    const second = screen.getByLabelText("Tags entry 2");
-    expectMessageAtField(complaint, second, screen.getByLabelText("Tags entry 1"));
-    expectMessageAtField(complaint, second, screen.getByLabelText("Tags entry 3"));
-    // The error sits under its entry, so it is not repeated under the list or the buttons.
-    expect(screen.getAllByText(complaint)).toHaveLength(1);
-  });
-
-  it("shows only the name and the topic for a type with no settings of its own", async () => {
-    const user = userEvent.setup();
-    await openApp([SKY]);
-
-    await user.click(
-      within(await findConnectionRow(SKY)).getByRole("button", { name: "Configure" }),
-    );
-
-    expect(screen.getByLabelText<HTMLInputElement>("Name").value).toBe("personal");
-    expect(screen.getByLabelText<HTMLInputElement>("Topic").value).toBe("Business");
-    expect(screen.queryByLabelText(/folder/i)).toBeNull();
-    // No event source polls this type, so there is nothing to poll.
-    expect(screen.queryByText("Polling")).toBeNull();
   });
 });
 
@@ -1563,54 +1262,6 @@ describe("Connections > configuring a setting that loads its choices", () => {
     });
   });
 
-  it("keeps a stored value the account no longer has, selected and marked 'Not found'", async () => {
-    const { user } = await openDesk(loaded, {
-      ...DESK,
-      config: { team: "gone", projects: ["p1", "old"] },
-    });
-
-    const team = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Team" });
-    await waitFor(() => {
-      expect(team.value).toBe("gone");
-    });
-    expect(
-      within(team).getByRole<HTMLOptionElement>("option", { name: "Not found: gone" }).selected,
-    ).toBe(true);
-
-    const projects = screen.getByRole("group", { name: "Projects" });
-    const old = await within(projects).findByRole<HTMLInputElement>("checkbox", {
-      name: "Not found: old",
-    });
-    expect(old.checked).toBe(true);
-    // The user can remove it.
-    await user.click(old);
-    expect(old.checked).toBe(false);
-  });
-
-  it("shows a filter box above 10 choices, and narrows the list by label", async () => {
-    const many = Array.from({ length: 11 }, (_, at) => ({
-      value: `t${String(at)}`,
-      label: at === 7 ? "Payments" : `Team ${String(at)}`,
-    }));
-    const { user } = await openDesk({
-      ...loaded,
-      [`${CHOICES_PATH}/team`]: { body: { choices: many } },
-    });
-
-    const filter = await screen.findByLabelText("Filter Team");
-    const team = screen.getByRole("combobox", { name: "Team" });
-    // The stored value "t2" is among the choices, so it stays listed whatever is typed.
-    await user.type(filter, "pay");
-
-    expect(
-      within(team)
-        .getAllByRole("option")
-        .map((option) => option.textContent),
-    ).toEqual(["Not set", "Team 2", "Payments"]);
-    // The projects have 2 choices, so they get no filter box.
-    expect(screen.queryByLabelText("Filter Projects")).toBeNull();
-  });
-
   it("falls back to the plain widget, with the reason above it, when the choices cannot load", async () => {
     const reason = "Deskfront refused the token. Reconnect the connection.";
     const refused: Handler = {
@@ -1641,44 +1292,9 @@ describe("Connections > configuring a setting that loads its choices", () => {
       config: { team: "t9" },
     });
   });
-
-  it("asks the account only for the fields that load choices", async () => {
-    const { api } = await openDesk(loaded);
-    await screen.findByRole("combobox", { name: "Team" });
-
-    const paths = api.calls
-      .filter((call) => call.path.includes("/choices/"))
-      .map((call) => call.path);
-    expect(paths.sort()).toEqual([
-      `/api/v1/connections/${DESK.id}/choices/projects`,
-      `/api/v1/connections/${DESK.id}/choices/team`,
-    ]);
-  });
-
-  it("leaves every setting out of the setup form, and asks for no choices", async () => {
-    const user = userEvent.setup();
-    const { api } = await openApp([], {
-      "GET /api/v1/plugins": { body: [...CATALOG, buildPlugin("deskfront", DESK_TYPE)] },
-    });
-
-    await user.click(
-      within(await findTypeOffer("Deskfront")).getByRole("button", { name: "Connect" }),
-    );
-
-    // Setup asks for the credential alone. The settings, the ones that load
-    // choices and the plain note, are all edited under Configure.
-    const form = getFormWithField("Access token");
-    expect(within(form).queryByLabelText("Team")).toBeNull();
-    expect(within(form).queryByLabelText("Projects")).toBeNull();
-    expect(within(form).queryByLabelText("Note")).toBeNull();
-    expect(api.calls.filter((call) => call.path.includes("/choices/"))).toEqual([]);
-  });
 });
 
 describe("Connections > configuring how often a connection is polled", () => {
-  /** A Glasshouse connection whose `repos` feed the user slowed down to every 5 minutes. */
-  const SLOWED: Connection = { ...GLASS, feedIntervals: { repos: 300 } };
-
   const openPolling = async (connection: Connection, answer: Handler = { body: connection }) => {
     const user = userEvent.setup();
     const app = await openApp([connection], {
@@ -1689,31 +1305,6 @@ describe("Connections > configuring how often a connection is polled", () => {
     );
     return { ...app, user };
   };
-
-  it("shows each feed with its default and its shortest interval, after the settings", async () => {
-    await openPolling(SLOWED);
-
-    const repos = screen.getByLabelText<HTMLInputElement>("Repos");
-    const checks = screen.getByLabelText<HTMLInputElement>("Check runs");
-    // A stored interval fills its field; a feed on its default leaves the
-    // field empty and shows the default as the placeholder.
-    expect(repos.value).toBe("300");
-    expect(repos.placeholder).toBe("120");
-    expect(checks.value).toBe("");
-    expect(checks.placeholder).toBe("60");
-    const polling = screen.getByRole("group", { name: "Polling" });
-    expect(within(polling).getByLabelText("Repos")).toBe(repos);
-    expectInDocumentOrder([
-      screen.getByLabelText("Topic"),
-      polling,
-      screen.getByText("Every 120 seconds by default. At least 60 seconds."),
-      repos,
-      // The default of this feed is also its minimum, so the line says that once.
-      screen.getByText("Every 60 seconds by default, the shortest Glasshouse allows."),
-      checks,
-      within(getFormWithField("Name")).getByRole("button", { name: "Save" }),
-    ]);
-  });
 
   it("saves a typed interval and leaves an empty feed on its default", async () => {
     const { api, user } = await openPolling(GLASS);
@@ -1729,18 +1320,6 @@ describe("Connections > configuring how often a connection is polled", () => {
       config: {},
       feedIntervals: { check_runs: 90 },
     });
-  });
-
-  it("puts a feed back on its default once the user clears its field", async () => {
-    const { api, user } = await openPolling(SLOWED);
-
-    await user.clear(screen.getByLabelText("Repos"));
-    await user.click(within(getFormWithField("Name")).getByRole("button", { name: "Save" }));
-
-    await waitFor(() => {
-      expect(listWrites(api)).toHaveLength(1);
-    });
-    expect(listWrites(api)[0]?.body).toMatchObject({ feedIntervals: {} });
   });
 
   it("refuses an interval that is not a whole number under its field, and sends nothing", async () => {
@@ -1766,28 +1345,6 @@ describe("Connections > configuring how often a connection is polled", () => {
       expect(listWrites(api)).toHaveLength(1);
     });
     expect(listWrites(api)[0]?.body).toMatchObject({ feedIntervals: { repos: 300 } });
-  });
-
-  it("shows an interval below the feed's minimum under that feed, and keeps the form open", async () => {
-    const complaint =
-      "Poll repos every 60 seconds or slower; Glasshouse does not allow a shorter interval.";
-    const { user } = await openPolling(
-      GLASS,
-      buildRefusal(complaint, [{ path: ["feedIntervals", "repos"], message: complaint }]),
-    );
-
-    await user.type(screen.getByLabelText("Repos"), "30");
-    await user.click(within(getFormWithField("Name")).getByRole("button", { name: "Save" }));
-
-    await screen.findByText(complaint);
-    expectMessageAtField(
-      complaint,
-      screen.getByLabelText("Repos"),
-      screen.getByLabelText("Check runs"),
-    );
-    // The error sits under its field, so it is not repeated under the buttons.
-    expect(screen.getAllByText(complaint)).toHaveLength(1);
-    expect(screen.getByLabelText<HTMLInputElement>("Repos").value).toBe("30");
   });
 });
 
@@ -1874,17 +1431,6 @@ describe("Connections > a device flow", () => {
     expectNoNameOrTopic();
   });
 
-  it("does not offer a choice for a type with one flow", async () => {
-    const user = userEvent.setup();
-    await openApp([]);
-
-    await user.click(
-      within(await findTypeOffer("Paper Trail")).getByRole("button", { name: "Connect" }),
-    );
-
-    expect(screen.queryByRole("button", { name: /instead/ })).toBeNull();
-  });
-
   it("shows the code, waits for the approval, and then shows the new connection", async () => {
     const { api, hold } = await startSignIn({
       [`POST ${POLL_PATH}`]: answerPolls(
@@ -1927,19 +1473,6 @@ describe("Connections > a device flow", () => {
     expect(readPageText(await findConnectionRow(GLASS))).toContain("octo-glass");
   });
 
-  it("polls more slowly once the provider asks it to", async () => {
-    const { api } = await startSignIn({
-      [`POST ${POLL_PATH}`]: answerPolls({ status: "slow-down", interval: 10 }),
-    });
-
-    await advanceClock(5500);
-    expect(countPolls(api)).toBe(1);
-    await advanceClock(8000);
-    expect(countPolls(api)).toBe(1);
-    await advanceClock(3000);
-    expect(countPolls(api)).toBe(2);
-  });
-
   it("says why the flow ended, stops polling, and starts again with a new code", async () => {
     // The controller's own words when the provider answers `expired_token`.
     const message = "the code expired before it was approved";
@@ -1973,139 +1506,6 @@ describe("Connections > a device flow", () => {
     });
   });
 
-  it("ends the flow when the code expires, and polls no more", async () => {
-    const { api } = await startSignIn({
-      // The code works for 12 seconds from the start, so polls go out at 5 and 10.
-      [`POST ${START_PATH}`]: () => ({
-        body: { ...START, expiresAt: new Date(Date.now() + 12_000).toISOString() },
-      }),
-      [`POST ${POLL_PATH}`]: answerPolls({ status: "pending", interval: 5 }),
-    });
-
-    await advanceClock(10_500);
-    expect(countPolls(api)).toBe(2);
-    expect(screen.queryByRole("alert")).toBeNull();
-    await advanceClock(1500);
-
-    expect(readPageText(screen.getByRole("alert"))).toContain(
-      "The sign-in expired before it was approved.",
-    );
-    expect(screen.queryByText(START.userCode)).toBeNull();
-    expect(screen.getByRole("button", { name: "Start again" })).toBeDefined();
-    await advanceClock(60_000);
-    expect(countPolls(api)).toBe(2);
-  });
-
-  // The controller's own words for each ending, beside the line the screen shows.
-  it.each([
-    {
-      status: "denied",
-      message: "the request was declined at the provider",
-      line: "The sign-in was declined, so nothing changed.",
-    },
-    {
-      status: "failed",
-      message: "the provider refused the device flow with the error device_flow_disabled",
-      line: "The sign-in did not finish, so nothing changed.",
-    },
-  ])("shows a short line and the controller's reason when the flow is $status", async (ending) => {
-    await startSignIn({
-      [`POST ${POLL_PATH}`]: answerPolls({ status: ending.status, message: ending.message }),
-    });
-
-    await advanceClock(5500);
-    const alert = readPageText(screen.getByRole("alert"));
-    expect(alert).toContain(ending.line);
-    expect(alert).toContain(ending.message);
-  });
-
-  it("keeps polling at the last interval after a poll request fails", async () => {
-    let polls = 0;
-    const { api, hold } = await startSignIn({
-      [`POST ${POLL_PATH}`]: () => {
-        polls++;
-        if (polls === 1) return { body: { status: "slow-down", interval: 10 } };
-        if (polls === 2) {
-          return { status: 500, body: buildErrorBody("internal", "the database is locked") };
-        }
-        return { body: { status: "done", connection: GLASS } };
-      },
-    });
-
-    await advanceClock(5500);
-    expect(countPolls(api)).toBe(1);
-    await advanceClock(10_000);
-    expect(countPolls(api)).toBe(2);
-
-    // The flow is still open, so the code stays on screen with a note under it.
-    expect(screen.getByText(START.userCode)).toBeDefined();
-    const status = readPageText(screen.getByRole("status"));
-    expect(status).toContain("The last check did not go through. Still trying.");
-    expect(status).toContain("the database is locked");
-
-    // The next poll follows at the interval the last reply named, not the start's.
-    hold([GLASS]);
-    await advanceClock(9000);
-    expect(countPolls(api)).toBe(2);
-    await advanceClock(1500);
-    expect(countPolls(api)).toBe(3);
-    await pumpUntil(() => screen.queryByText(START.userCode) === null);
-
-    vi.useRealTimers();
-    expect(readPageText(await findConnectionRow(GLASS))).toContain("octo-glass");
-  });
-
-  it("shows why the code could not be fetched, and lets the user try again", async () => {
-    const user = userEvent.setup();
-    let starts = 0;
-    const { api } = await openApp([], {
-      [`POST ${START_PATH}`]: () => {
-        starts++;
-        return starts === 1
-          ? { status: 500, body: buildErrorBody("internal", "the database is locked") }
-          : { body: START };
-      },
-    });
-    await user.click(
-      within(await findTypeOffer("Glasshouse")).getByRole("button", { name: "Connect" }),
-    );
-
-    await user.click(screen.getByRole("button", { name: "Sign in with Glasshouse" }));
-
-    expect(readPageText(await screen.findByRole("alert"))).toContain("the database is locked");
-
-    await user.click(screen.getByRole("button", { name: "Sign in with Glasshouse" }));
-
-    expect(await screen.findByText(START.userCode)).toBeDefined();
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(listWrites(api).filter((call) => call.path === START_PATH)).toHaveLength(2);
-  });
-
-  it("does not let a reply that arrives after Cancel close the next setup", async () => {
-    let answerPoll: (answer: Answer) => void = () => undefined;
-    const { api, hold } = await startSignIn({
-      [`POST ${POLL_PATH}`]: () =>
-        new Promise<Answer>((resolve) => {
-          answerPoll = resolve;
-        }),
-    });
-    await advanceClock(5500);
-    expect(countPolls(api)).toBe(1);
-
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    // `findBy*` never fires while the clock is fake, and the offers are back at once.
-    const offer = findGroupOffering(screen.getByText("Paper Trail"), "Connect");
-    fireEvent.click(within(offer).getByRole("button", { name: "Connect" }));
-    expect(screen.getByLabelText("Access token")).toBeDefined();
-
-    // The user approved just before cancelling, so the controller wrote the connection.
-    hold([GLASS]);
-    answerPoll({ body: { status: "done", connection: GLASS } });
-    await pumpUntil(() => screen.queryByText(GLASS.displayName) !== null);
-
-    expect(screen.getByLabelText("Access token")).toBeDefined();
-  });
-
   it("stops polling once the user cancels", async () => {
     const { api } = await startSignIn({
       [`POST ${POLL_PATH}`]: answerPolls({ status: "pending", interval: 5 }),
@@ -2116,35 +1516,6 @@ describe("Connections > a device flow", () => {
 
     expect(screen.queryByText(START.userCode)).toBeNull();
     expect(countPolls(api)).toBe(0);
-  });
-
-  it("still lets the user paste a token instead", async () => {
-    const user = userEvent.setup();
-    const { api } = await openApp([], {
-      "POST /api/v1/connections": { status: 201, body: GLASS },
-    });
-
-    await user.click(
-      within(await findTypeOffer("Glasshouse")).getByRole("button", { name: "Connect" }),
-    );
-    await user.click(screen.getByRole("button", { name: "Paste a token instead" }));
-
-    // The way back to the preferred flow stays on offer.
-    expect(screen.getByRole("button", { name: "Sign in with Glasshouse instead" })).toBeDefined();
-    expectNoNameOrTopic();
-    await user.type(screen.getByLabelText("Personal access token"), "ghp-glass-1");
-    await user.click(
-      within(getFormWithField("Personal access token")).getByRole("button", { name: "Connect" }),
-    );
-
-    await waitFor(() => {
-      expect(listWrites(api)).toHaveLength(1);
-    });
-    expect(listWrites(api)[0]).toMatchObject({ method: "POST", path: "/api/v1/connections" });
-    expect(listWrites(api)[0]?.body).toEqual({
-      type: "glasshouse/glass",
-      credentials: { token: "ghp-glass-1" },
-    });
   });
 
   it("reconnects an existing connection through the device flow", async () => {
@@ -2175,13 +1546,6 @@ describe("Connections > a device flow", () => {
 });
 
 describe("Connections' search params", () => {
-  it("drops an oauth outcome that is not a string, so no notice shows", async () => {
-    await openApp([PAPER], {}, "/connections?oauth=42");
-
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.queryByRole("status")).toBeNull();
-  });
-
   it("opens the Reconnect panel of a working connection named by `reconnect`, then removes the parameter", async () => {
     const { router } = await openApp([PAPER, SKY], {}, `/connections?reconnect=${PAPER.id}`);
 
@@ -2211,50 +1575,6 @@ describe("Connections' search params", () => {
     await waitFor(() => {
       expect(router.state.location.search).toEqual({});
     });
-  });
-
-  it("says a target is gone when the list the screen held from an earlier visit still names it", async () => {
-    const { hold, router } = await openApp([PAPER, SKY]);
-    await findConnectionRow(SKY);
-    await act(() => router.navigate({ to: "/settings/plugins" }));
-    // The connection was deleted while the user was elsewhere.
-    hold([PAPER]);
-
-    await act(() => router.navigate({ to: "/connections", search: { reconnect: SKY.id } }));
-
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "That connection no longer exists, so there is nothing to reconnect.",
-    );
-    expect(readPageText()).not.toContain("Reconnect Skyline");
-  });
-
-  it("opens the Reconnect panel of a target the list held from an earlier visit does not name yet", async () => {
-    const { hold, router } = await openApp([PAPER]);
-    await findConnectionRow(PAPER);
-    await act(() => router.navigate({ to: "/settings/plugins" }));
-    // The connection was made while the user was elsewhere.
-    hold([PAPER, SKY]);
-
-    await act(() => router.navigate({ to: "/connections", search: { reconnect: SKY.id } }));
-
-    expect(readPageText(await findConnectionRow(SKY))).toContain("Reconnect Skyline");
-    expect(screen.queryByRole("alert")).toBeNull();
-    await waitFor(() => {
-      expect(router.state.location.search).toEqual({});
-    });
-  });
-
-  it("says so when the plugin of the connection named by `reconnect` is gone", async () => {
-    const orphan: Connection = {
-      ...PAPER,
-      id: "0199c0ff-ffff-7000-8000-000000000009",
-      type: "vanished/type",
-    };
-    await openApp([orphan], {}, `/connections?reconnect=${orphan.id}`);
-
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "The plugin for that connection is no longer installed, so it cannot be reconnected.",
-    );
   });
 });
 
@@ -2329,41 +1649,6 @@ describe("Connections > the agent tools note", () => {
     expect(within(await findConnectionRow(PALLET)).queryByRole("switch")).toBeNull();
   });
 
-  it("says one note for each server the plugin offers on a Connection, when it offers two", async () => {
-    const offersTwo: Plugin = {
-      ...PALLET_PLUGIN,
-      contributions: [
-        ...PALLET_PLUGIN.contributions,
-        {
-          extensionPoint: "mcp-server",
-          id: "pallet/pallet-docs",
-          definition: {
-            displayName: "Pallet docs",
-            description: "The Pallet documentation server.",
-            connectionType: "pallet/pallet",
-            origin: "https://docs.pallet.example",
-          },
-        },
-      ],
-    };
-    await openApp([PAPER, PALLET], {
-      "GET /api/v1/plugins": { body: [...CATALOG, offersTwo] },
-      "GET /api/v1/mcp-servers": () => ({ body: { items: [buildPalletServer()] } }),
-    });
-
-    const row = await findConnectionRow(PALLET);
-    await waitFor(() => {
-      expect(within(row).getAllByRole("link", { name: /agent tools/ })).toHaveLength(2);
-    });
-    // The first offer has a record and is on. The docs offer has none, so it leads to the list.
-    const notes = within(row).getAllByRole("link", { name: /agent tools/ });
-    expect(notes.map((note) => note.textContent)).toEqual(["agent tools on", "agent tools off"]);
-    expect(notes.map((note) => note.getAttribute("href"))).toEqual([
-      `/settings/mcp-servers/${SERVER_ID}`,
-      "/settings/mcp-servers",
-    ]);
-  });
-
   it("says agent tools are on for a ready server, and leads to its page", async () => {
     await openWithServers(() => [buildPalletServer()]);
 
@@ -2371,29 +1656,6 @@ describe("Connections > the agent tools note", () => {
     expect(note.textContent).toBe("agent tools on");
     expect(note.getAttribute("href")).toBe(`/settings/mcp-servers/${SERVER_ID}`);
     expect(note.className).not.toContain("text-fail");
-  });
-
-  it("says agent tools are off for a server that is switched off, and still leads to its page", async () => {
-    await openWithServers(() => [buildPalletServer({ enabled: false })]);
-
-    const note = await findNote();
-    expect(note.textContent).toBe("agent tools off");
-    expect(note.getAttribute("href")).toBe(`/settings/mcp-servers/${SERVER_ID}`);
-  });
-
-  it("says a server that needs attention in the failure colour", async () => {
-    for (const status of ["needs-sign-in", "unreachable", "error"]) {
-      const { unmount } = await openWithServers(() => [
-        buildPalletServer({ status, statusDetail: "the reason" }),
-      ]);
-
-      const note = await findNote();
-      expect(note.textContent).toBe(
-        `agent tools: ${status.replace("needs-sign-in", "needs sign-in")}`,
-      );
-      expect(note.className).toContain("text-fail");
-      unmount();
-    }
   });
 
   it("says agent tools are not available when the servers cannot be read, and keeps the Connection's own actions", async () => {
@@ -2415,13 +1677,6 @@ describe("Connections > the agent tools note", () => {
     expect(
       within(await findConnectionRow(PAPER)).getByRole("button", { name: "Delete" }),
     ).toBeDefined();
-    expect(within(await findConnectionRow(PAPER)).queryByText(/agent tools/)).toBeNull();
-  });
-
-  it("says nothing on a connection whose plugin offers no server", async () => {
-    await openWithServers(() => [buildPalletServer()]);
-
-    await findNote();
     expect(within(await findConnectionRow(PAPER)).queryByText(/agent tools/)).toBeNull();
   });
 

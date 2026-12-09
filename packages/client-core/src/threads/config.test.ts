@@ -53,43 +53,36 @@ const SESSION: Session = {
   mcpServers: [],
 };
 
-describe("readThreadConfig", () => {
-  it("returns a draft's own config", () => {
+describe("config", () => {
+  it("reads draft config directly and derives active thread config from session state", () => {
     expect(readThreadConfig({ kind: "draft", config: BASE })).toBe(BASE);
-  });
-
-  it("reads an active thread from the session, using the access mode it runs with, not the one requested", () => {
     expect(readThreadConfig({ kind: "active", session: SESSION })).toEqual({
       ...BASE,
       projectId: null,
-      // A session is in an existing workspace or in none, never in one still
-      // to be created.
       workspace: { kind: "existing", workspaceId: "w-1" },
     });
-  });
-
-  it("treats a thread with no workspace as working without a checkout", () => {
     expect(
       readThreadConfig({ kind: "active", session: { ...SESSION, workspaceId: null } }),
     ).toMatchObject({ workspace: { kind: "none" } });
   });
-});
 
-describe("holdsMessageContent", () => {
-  const IMAGE: ShelfItem = {
-    key: "one",
-    name: "one.png",
-    sizeBytes: 1,
-    file: Object.assign(new Blob(["x"]), { name: "one.png" }),
-    status: "uploading",
-  };
+  it("checks whether a message draft holds non-blank text or attachments", () => {
+    const IMAGE: ShelfItem = {
+      key: "one",
+      name: "one.png",
+      sizeBytes: 1,
+      file: Object.assign(new Blob(["x"]), { name: "one.png" }),
+      status: "uploading",
+    };
 
-  it.each<[string, string, readonly ShelfItem[], boolean]>([
-    ["no text and no image", "", [], false],
-    ["blank text", "  \n", [], false],
-    ["text", "Also the tests", [], true],
-    ["an image with no text", "", [IMAGE], true],
-  ])("returns whether a draft with %s holds something to send", (_, text, attachments, holds) => {
-    expect(holdsMessageContent({ text, attachments })).toBe(holds);
+    const cases: readonly (readonly [string, string, readonly ShelfItem[], boolean])[] = [
+      ["no text and no image", "", [], false],
+      ["blank text", "  \n", [], false],
+      ["text", "Also the tests", [], true],
+      ["an image with no text", "", [IMAGE], true],
+    ];
+    for (const [label, text, attachments, holds] of cases) {
+      expect(holdsMessageContent({ text, attachments }), label).toBe(holds);
+    }
   });
 });

@@ -212,14 +212,14 @@ describe("upgrading a legacy array registry", () => {
   });
 });
 
-it.each([
-  { replayed: false, startingRevision: { kind: "current" as const } },
-  { replayed: false, startingRevision: { kind: "local" as const, branch: "unpublished-main" } },
-  { replayed: true, startingRevision: { kind: "current" as const } },
-  { replayed: true, startingRevision: { kind: "local" as const, branch: "unpublished-main" } },
-])(
-  "honors an explicit legacy main binding from %j without remote access or conversion",
-  async ({ replayed, startingRevision }) => {
+it("honors an explicit legacy main binding across inspected/replayed and current/local revisions without remote access", async () => {
+  for (const { replayed, startingRevision } of [
+    { replayed: false, startingRevision: { kind: "current" as const } },
+    { replayed: false, startingRevision: { kind: "local" as const, branch: "unpublished-main" } },
+    { replayed: true, startingRevision: { kind: "current" as const } },
+    { replayed: true, startingRevision: { kind: "local" as const, branch: "unpublished-main" } },
+  ]) {
+    const label = `replayed=${String(replayed)}/${startingRevision.kind}`;
     const fixture = createLegacyInstallation();
     const trace = join(fixture.storageDir, "bound-git-trace");
     const marker = join(fixture.mainRoot, "setup-repeated");
@@ -244,11 +244,13 @@ it.each([
           }),
         ),
       );
-      expect(report.status, report.message).toBe("ready");
+      expect(report.status, `${label}: ${report.message}`).toBe("ready");
     } else {
-      expect((await Effect.runPromise(manager.inspect(fixture.mainId))).status).toBe("ready");
+      expect((await Effect.runPromise(manager.inspect(fixture.mainId))).status, label).toBe(
+        "ready",
+      );
     }
-    expect(existsSync(marker)).toBe(false);
+    expect(existsSync(marker), label).toBe(false);
     const oldBefore = snapshotContents(fixture.ephemeralRoot);
     renameSync(fixture.remote.path, `${fixture.remote.path}.offline`);
     const frame = buildProvisionFrame({
@@ -264,8 +266,8 @@ it.each([
       ],
     });
     const report = await Effect.runPromise(manager.provision(frame));
-    expect(report.status, report.message).toBe("ready");
-    expect(report.checkouts?.[0]).toMatchObject({
+    expect(report.status, `${label}: ${report.message}`).toBe("ready");
+    expect(report.checkouts?.[0], label).toMatchObject({
       baseCommit: fixture.mainHead,
       headCommit: fixture.mainHead,
       startingRevision,
@@ -283,12 +285,14 @@ it.each([
     );
     expect(existsSync(marker)).toBe(false);
     expect(readFileSync(trace, "utf8")).not.toMatch(/built-in: git (?:fetch|clone)/);
-  },
-);
+  }
+});
 
-it.each([{ kind: "current" as const }, { kind: "local" as const, branch: "unpublished-main" }])(
-  "refuses a legacy pending %j instruction before creating work or running setup when the selected remote changed",
-  async (startingRevision) => {
+it("refuses a legacy pending current or local instruction before creating work or running setup when the selected remote changed", async () => {
+  for (const startingRevision of [
+    { kind: "current" as const },
+    { kind: "local" as const, branch: "unpublished-main" },
+  ]) {
     const fixture = createLegacyInstallation();
     const manager = makeTestWorkspaces({ storageDir: fixture.storageDir });
     const replay = await Effect.runPromise(
@@ -329,14 +333,14 @@ it.each([{ kind: "current" as const }, { kind: "local" as const, branch: "unpubl
       ],
     });
     const report = await Effect.runPromise(manager.provision(frame));
-    expect(report.status).toBe("failed");
-    expect(report.message).toMatch(/remote|repository|selected|restore/i);
+    expect(report.status, startingRevision.kind).toBe("failed");
+    expect(report.message, startingRevision.kind).toMatch(/remote|repository|selected|restore/i);
     expect(existsSync(counter)).toBe(false);
     expect(existsSync(join(fixture.storageDir, "workspaces", frame.workspaceId))).toBe(false);
     expect(snapshotContents(fixture.mainRoot)).toBe(before);
     expect(runGitOrThrow(fixture.mainRoot, "branch", "--list", "must-not-be-created")).toBe("");
-  },
-);
+  }
+});
 
 it("keeps the historical bare cache as the source when the legacy array has only cache-derived workspaces", async () => {
   const fixture = createLegacyInstallation();

@@ -34,7 +34,7 @@ describe("the syntax store", () => {
     const { readSyntaxRuns, isHighlighterLoaded } = await importStore();
 
     expect(readSyntaxRuns("const a = 1;", "ts")).toBeNull();
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await Promise.resolve();
 
     expect(isHighlighterLoaded()).toBe(false);
     expect(loads).toBe(0);

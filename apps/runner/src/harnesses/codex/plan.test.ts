@@ -2,32 +2,34 @@ import { describe, expect, it } from "vitest";
 import { describePlanType, isUnnamedPlanType } from "./plan";
 
 describe("describePlanType", () => {
-  it.each([
-    ["free", "Free"],
-    ["pro", "Pro 200"],
-    ["prolite", "Pro 100"],
-    ["promax", "Pro 500"],
-    ["team", "Business"],
-    ["business", "Enterprise"],
-    ["self_serve_business_prolite", "Business Premium"],
-    ["enterprise_cbp_automation", "Enterprise (Automation)"],
-    ["sci_plus", "Academic Researchers Plus"],
-  ])("names %s as %s, the way Codex's /status does", (id, label) => {
-    expect(describePlanType(id)).toBe(label);
-  });
+  it("names known Codex plans like /status and returns undefined for unknown, unseen, or Object prototype keys", () => {
+    const known: ReadonlyArray<readonly [string, string]> = [
+      ["free", "Free"],
+      ["pro", "Pro 200"],
+      ["prolite", "Pro 100"],
+      ["promax", "Pro 500"],
+      ["team", "Business"],
+      ["business", "Enterprise"],
+      ["self_serve_business_prolite", "Business Premium"],
+      ["enterprise_cbp_automation", "Enterprise (Automation)"],
+      ["sci_plus", "Academic Researchers Plus"],
+    ];
+    for (const [id, label] of known) {
+      expect(describePlanType(id), id).toBe(label);
+    }
 
-  it("gives no name to `unknown`, nor to an id it has never seen", () => {
-    expect(describePlanType("unknown")).toBeUndefined();
-    expect(describePlanType("future_plan")).toBeUndefined();
-    expect(describePlanType("")).toBeUndefined();
+    for (const id of [
+      "unknown",
+      "future_plan",
+      "",
+      "toString",
+      "__proto__",
+      "constructor",
+      "hasOwnProperty",
+    ]) {
+      expect(describePlanType(id), id).toBeUndefined();
+    }
   });
-
-  it.each(["toString", "__proto__", "constructor", "hasOwnProperty"])(
-    "gives no name to %s, which only exists on every object",
-    (id) => {
-      expect(describePlanType(id)).toBeUndefined();
-    },
-  );
 });
 
 describe("isUnnamedPlanType", () => {

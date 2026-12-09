@@ -129,52 +129,54 @@ describe("the place of a Task in its cell", () => {
     expect(result.noProject).toEqual(["elsewhere"]);
   });
 
-  it.each([
-    [
-      "a stage change",
-      (project: string) => ({
-        patch: { stage: "in-review" } as const,
-        destination: { projectId: project, stage: "in-review" } as const,
-      }),
-    ],
-    [
-      "a legacy status change",
-      (project: string) => ({
-        patch: { status: "in-progress" } as const,
-        destination: { projectId: project, stage: "building" } as const,
-      }),
-    ],
-    [
-      "a project change",
-      (_project: string, target: string) => ({
-        patch: { projectId: target } as const,
-        destination: { projectId: target, stage: "planned" } as const,
-      }),
-    ],
-  ])("puts a Task last in its new cell after %s, and moves no other Task", async (_name, plan) => {
-    const result = await run(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        const project = yield* insertProject("Northwind Storefront");
-        const target = yield* insertProject("Northwind Support");
-        const { patch, destination } = plan(project, target);
-        const mover = yield* createInCell("mover", "planned", project);
-        yield* createInCell("stays", "planned", project);
-        yield* createInCell("already there 1", destination.stage, destination.projectId);
-        yield* createInCell("already there 2", destination.stage, destination.projectId);
-        yield* tasks.update({ taskId: mover.id, ...patch });
-        return {
-          origin: yield* readCellTitles(project, "planned"),
-          destination: yield* readCellTitles(destination.projectId, destination.stage),
-        };
-      }),
-    );
-    expect(result.origin).toEqual(["stays"]);
-    expect(result.destination).toEqual(["already there 1", "already there 2", "mover"]);
-  });
+  it("puts a Task last in its new cell after stage, legacy status, or project change, and keeps place on other edits", async () => {
+    const plans = [
+      [
+        "a stage change",
+        (project: string) => ({
+          patch: { stage: "in-review" } as const,
+          destination: { projectId: project, stage: "in-review" } as const,
+        }),
+      ],
+      [
+        "a legacy status change",
+        (project: string) => ({
+          patch: { status: "in-progress" } as const,
+          destination: { projectId: project, stage: "building" } as const,
+        }),
+      ],
+      [
+        "a project change",
+        (_project: string, target: string) => ({
+          patch: { projectId: target } as const,
+          destination: { projectId: target, stage: "planned" } as const,
+        }),
+      ],
+    ] as const;
 
-  it("keeps the place of a Task whose update changes neither its stage nor its project", async () => {
-    const before = await run(
+    for (const [name, plan] of plans) {
+      const result = await run(
+        Effect.gen(function* () {
+          const tasks = yield* TaskService;
+          const project = yield* insertProject("Northwind Storefront");
+          const target = yield* insertProject("Northwind Support");
+          const { patch, destination } = plan(project, target);
+          const mover = yield* createInCell("mover", "planned", project);
+          yield* createInCell("stays", "planned", project);
+          yield* createInCell("already there 1", destination.stage, destination.projectId);
+          yield* createInCell("already there 2", destination.stage, destination.projectId);
+          yield* tasks.update({ taskId: mover.id, ...patch });
+          return {
+            origin: yield* readCellTitles(project, "planned"),
+            destination: yield* readCellTitles(destination.projectId, destination.stage),
+          };
+        }),
+      );
+      expect(result.origin, name).toEqual(["stays"]);
+      expect(result.destination, name).toEqual(["already there 1", "already there 2", "mover"]);
+    }
+
+    const unchanged = await run(
       Effect.gen(function* () {
         const repository = yield* taskRepository;
         const tasks = yield* TaskService;
@@ -186,7 +188,7 @@ describe("the place of a Task in its cell", () => {
         return { ranks, after };
       }),
     );
-    expect(before.after).toEqual(before.ranks);
+    expect(unchanged.after).toEqual(unchanged.ranks);
   });
 
   it("spreads a cell again, keeping its order, when the last rank is too long to go after", async () => {
@@ -301,130 +303,91 @@ describe("the failure a Task shows", () => {
     expect(result.second._tag).toBe("None");
   });
 
-  it("announces a plain task push when a failure starts, when a run start ends it, and when a restore brings it back", async () => {
+  it("announces plain pushes for failure/clear/restore, announces nothing on plain start, and bumps revision", async () => {
     const published: Array<Change> = [];
-    const taskId = await runCollectingChanges(
+    const result = await runCollectingChanges(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
         const task = yield* createInCell("Refund button", "building");
+        const plainTask = yield* createInCell("Plain", "planned");
+        const plainBefore = yield* readState(plainTask.id);
         published.length = 0;
-        yield* tasks.recordRunFailure({ taskId: task.id, runId: RUN_A });
-        yield* tasks.recordRunStart({ taskId: task.id, runId: RUN_B });
-        yield* tasks.restoreRecoveredFailure({ runId: RUN_B });
-        return task.id;
-      }),
-      published,
-    );
-
-    // Not derived: only a plain push makes a client read the sidebar's failure dot.
-    const plain = { _tag: "record", topic: "task", id: taskId, kind: "updated" };
-    expect(published.filter((change) => change._tag === "record")).toEqual([plain, plain, plain]);
-  });
-
-  it("announces nothing for a run start on a Task that shows no failure", async () => {
-    const published: Array<Change> = [];
-    await runCollectingChanges(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        const task = yield* createInCell("Plain", "planned");
-        published.length = 0;
-        yield* tasks.recordRunStart({ taskId: task.id, runId: RUN_B });
-      }),
-      published,
-    );
-
-    expect(published.filter((change) => change._tag === "record")).toEqual([]);
-  });
-
-  it("raises the revision for a start on a Task that shows no failure, and does nothing for a Task not written yet", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        const task = yield* createInCell("Plain", "planned");
-        const before = yield* readState(task.id);
-        yield* tasks.recordRunStart({ taskId: task.id, runId: RUN_B });
+        yield* tasks.recordRunStart({ taskId: plainTask.id, runId: RUN_B });
         yield* tasks.recordRunStart({
           taskId: "0199e0e7-0a01-7000-8000-0000000000ff",
           runId: RUN_C,
         });
-        return { before, after: yield* readState(task.id) };
-      }),
-    );
-    expect(result.after!.failureRevision).toBe(result.before!.failureRevision + 1);
-  });
+        const plainAfter = yield* readState(plainTask.id);
+        const afterPlainStart = published.filter((change) => change._tag === "record");
+        const noSuchStart = yield* tasks.restoreRecoveredFailure({ runId: RUN_B });
 
-  it("is brought back by the restore of the start that ended it, once", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        const task = yield* createFailedTask;
+        yield* tasks.recordRunFailure({ taskId: task.id, runId: RUN_A });
         yield* tasks.recordRunStart({ taskId: task.id, runId: RUN_B });
         const restored = yield* tasks.restoreRecoveredFailure({ runId: RUN_B });
-        const state = yield* readState(task.id);
+        const stateAfterRestore = yield* readState(task.id);
         const again = yield* tasks.restoreRecoveredFailure({ runId: RUN_B });
         return {
-          task,
+          taskId: task.id,
+          plainBefore,
+          plainAfter,
+          afterPlainStart,
+          noSuchStart,
           restored,
-          state,
+          stateAfterRestore,
           again,
           entries: yield* readEventsOfKind("task.failureRestored"),
         };
       }),
+      published,
     );
-    expect(result.restored).toEqual({ restored: true, taskId: result.task.id });
-    expect(result.state?.failedRunId).toBe(RUN_A);
+
+    expect(result.afterPlainStart).toEqual([]);
+    expect(result.plainAfter!.failureRevision).toBe(result.plainBefore!.failureRevision + 1);
+    expect(result.noSuchStart).toEqual({ restored: false, reason: "no-such-start" });
+    const plain = { _tag: "record", topic: "task", id: result.taskId, kind: "updated" };
+    expect(published.filter((change) => change._tag === "record")).toEqual([plain, plain, plain]);
+    expect(result.restored).toEqual({ restored: true, taskId: result.taskId });
+    expect(result.stateAfterRestore?.failedRunId).toBe(RUN_A);
     expect(result.again).toEqual({ restored: false, reason: "already-restored" });
-    // One entry, for the restore that happened, stamped with who undid.
     expect(result.entries.map((entry) => [entry.actor, entry.payload])).toEqual([
-      ["user", { taskId: result.task.id, runId: RUN_B }],
+      ["user", { taskId: result.taskId, runId: RUN_B }],
     ]);
   });
 
-  it("is not restored for a run start that ended no failure", async () => {
-    const restoration = await run(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        const task = yield* createInCell("Plain", "planned");
-        yield* tasks.recordRunStart({ taskId: task.id, runId: RUN_B });
-        return yield* tasks.restoreRecoveredFailure({ runId: RUN_B });
-      }),
-    );
-    expect(restoration).toEqual({ restored: false, reason: "no-such-start" });
-  });
+  it("refuses to restore after newer handling, Done, Drop, or delete, leaving state unchanged", async () => {
+    const cases = [
+      [
+        "a newer failure",
+        "handled-since",
+        (taskId: string) =>
+          Effect.flatMap(TaskService, (tasks) => tasks.recordRunFailure({ taskId, runId: RUN_C })),
+      ],
+      [
+        "a newer run start",
+        "handled-since",
+        (taskId: string) =>
+          Effect.flatMap(TaskService, (tasks) => tasks.recordRunStart({ taskId, runId: RUN_C })),
+      ],
+      [
+        "Done",
+        "task-finished",
+        (taskId: string) =>
+          Effect.flatMap(TaskService, (tasks) => tasks.update({ taskId, stage: "done" })),
+      ],
+      [
+        "Drop",
+        "task-finished",
+        (taskId: string) =>
+          Effect.flatMap(TaskService, (tasks) => tasks.update({ taskId, stage: "dropped" })),
+      ],
+      [
+        "a delete",
+        "task-deleted",
+        (taskId: string) => Effect.flatMap(TaskService, (tasks) => tasks.delete(taskId)),
+      ],
+    ] as const;
 
-  it.each([
-    [
-      "a newer failure",
-      "handled-since",
-      (taskId: string) =>
-        Effect.flatMap(TaskService, (tasks) => tasks.recordRunFailure({ taskId, runId: RUN_C })),
-    ],
-    [
-      "a newer run start",
-      "handled-since",
-      (taskId: string) =>
-        Effect.flatMap(TaskService, (tasks) => tasks.recordRunStart({ taskId, runId: RUN_C })),
-    ],
-    [
-      "Done",
-      "task-finished",
-      (taskId: string) =>
-        Effect.flatMap(TaskService, (tasks) => tasks.update({ taskId, stage: "done" })),
-    ],
-    [
-      "Drop",
-      "task-finished",
-      (taskId: string) =>
-        Effect.flatMap(TaskService, (tasks) => tasks.update({ taskId, stage: "dropped" })),
-    ],
-    [
-      "a delete",
-      "task-deleted",
-      (taskId: string) => Effect.flatMap(TaskService, (tasks) => tasks.delete(taskId)),
-    ],
-  ] as const)(
-    "is not brought back after %s, and nothing is overwritten",
-    async (_name, reason, interfere) => {
+    for (const [name, reason, interfere] of cases) {
       const result = await run(
         Effect.gen(function* () {
           const tasks = yield* TaskService;
@@ -436,36 +399,35 @@ describe("the failure a Task shows", () => {
           return { before, restoration, after: yield* readState(task.id) };
         }),
       );
-      expect(result.restoration).toEqual({ restored: false, reason });
-      expect(result.after).toEqual(result.before);
-    },
-  );
+      expect(result.restoration, name).toEqual({ restored: false, reason });
+      expect(result.after, name).toEqual(result.before);
+    }
+  });
 
-  it.each([
-    ["the user", USER, undefined, 1],
-    [
-      "a session",
-      {
-        _tag: "session",
-        sessionId: "0199e0e7-0002-7000-8000-000000000000",
-        profileId: "0199e0e7-0003-7000-8000-000000000000",
-        grants: [],
-        profileGrants: [],
-        assistantId: null,
-        agentId: null,
-      } satisfies Actor,
-      RUN_A,
-      0,
-    ],
-  ] as const)(
-    "is ended by a Thread that %s starts on the Task by name, or left as it is",
-    async (_who, actor, failedRunIdAfter, revisionRise) => {
+  it("clears failure when user starts a Thread on the Task (not when a session does) and keeps it through Done/reopen", async () => {
+    const actors = [
+      ["the user", USER, undefined, 1],
+      [
+        "a session",
+        {
+          _tag: "session",
+          sessionId: "0199e0e7-0002-7000-8000-000000000000",
+          profileId: "0199e0e7-0003-7000-8000-000000000000",
+          grants: [],
+          profileGrants: [],
+          assistantId: null,
+          agentId: null,
+        } satisfies Actor,
+        RUN_A,
+        0,
+      ],
+    ] as const;
+    for (const [who, actor, failedRunIdAfter, revisionRise] of actors) {
       const result = await run(
         Effect.gen(function* () {
           const tasks = yield* TaskService;
           const task = yield* createFailedTask;
           const before = yield* readState(task.id);
-          // The Task is made by the user; only the Thread is started by the actor under test.
           yield* tasks
             .joinSession({
               sessionId: Bun.randomUUIDv7(),
@@ -480,12 +442,12 @@ describe("the failure a Task shows", () => {
           return { before, after: yield* readState(task.id) };
         }),
       );
-      expect(result.after?.failedRunId).toBe(failedRunIdAfter);
-      expect(result.after!.failureRevision).toBe(result.before!.failureRevision + revisionRise);
-    },
-  );
+      expect(result.after?.failedRunId, who).toBe(failedRunIdAfter);
+      expect(result.after!.failureRevision, who).toBe(
+        result.before!.failureRevision + revisionRise,
+      );
+    }
 
-  it("stays stored through Done, so an Undo of Done shows the card failed again", async () => {
     const states = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;

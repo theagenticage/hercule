@@ -144,212 +144,10 @@ const listTeamChoices = (id: string) =>
   );
 
 describe("connection.listChoices", () => {
-  it("calls the plugin with the credentials and stored config, and returns the choices", async () => {
+  it("passes credentials and config to the plugin, filters empty/duplicate values, and enforces the 1,000-choice cap", async () => {
     pluginIsActive = true;
     const calls: Array<Call> = [];
     const type = buildType(calls, () =>
-      Effect.succeed([
-        { value: "backend", label: "Backend" },
-        { value: "web", label: "Web" },
-      ]),
-    );
-
-    const answer = await runWithConnection(type, (id) =>
-      Effect.flatMap(ConnectionService, (connections) =>
-        connections.listChoices({ id, field: "team" }),
-      ),
-    );
-
-    expect(answer).toEqual({
-      choices: [
-        { value: "backend", label: "Backend" },
-        { value: "web", label: "Web" },
-      ],
-    });
-    expect(calls).toEqual([
-      { field: "team", credentials: { token: "secret-token" }, config: { team: "backend" } },
-    ]);
-  });
-
-  it("refuses a caller without the connection.manage grant", async () => {
-    pluginIsActive = true;
-    const failure = await Effect.runPromise(
-      Effect.flatMap(ConnectionService, (connections) =>
-        Effect.flip(connections.listChoices({ id: "no-such-id", field: "team" })),
-      ).pipe(Effect.provide(buildStack())),
-    );
-
-    expect(failure).toMatchObject({
-      error: { code: "forbidden", details: { grant: "connection.manage" } },
-    });
-  });
-
-  it("answers not found for a connection that does not exist", async () => {
-    pluginIsActive = true;
-    const type = buildType([], () => Effect.succeed([]));
-
-    const failure = await runWithConnection(type, () =>
-      readFailure(
-        Effect.flatMap(ConnectionService, (connections) =>
-          connections.listChoices({ id: "0199e0e7-0002-7000-8000-000000000000", field: "team" }),
-        ),
-      ),
-    );
-
-    expect(failure).toMatchObject({ error: { code: "not_found" } });
-  });
-
-  it.each([
-    ["a field without the choices mark", "note"],
-    ["a field the config schema does not have", "nothing"],
-  ])("refuses %s with validation, and never calls the plugin", async (_label, field) => {
-    pluginIsActive = true;
-    const calls: Array<Call> = [];
-    const type = buildType(calls, () => Effect.succeed([]));
-
-    const failure = await runWithConnection(type, (id) =>
-      readFailure(
-        Effect.flatMap(ConnectionService, (connections) => connections.listChoices({ id, field })),
-      ),
-    );
-
-    expect(failure).toMatchObject({ error: { code: "validation" } });
-    expect(calls).toEqual([]);
-  });
-
-  it("refuses with invalid_state when the plugin is not running, and says it may have failed to start", async () => {
-    pluginIsActive = false;
-    const calls: Array<Call> = [];
-    const type = buildType(calls, () => Effect.succeed([]));
-
-    const failure = await runWithConnection(type, (id) =>
-      readFailure(
-        Effect.flatMap(ConnectionService, (connections) =>
-          connections.listChoices({ id, field: "team" }),
-        ),
-      ),
-    );
-
-    expect(failure).toMatchObject({ error: { code: "invalid_state" } });
-    expect(readMessage(failure)).toContain("not running (disabled, or failed to start)");
-    expect(readMessage(failure)).toContain("Settings");
-    expect(calls).toEqual([]);
-  });
-
-  it("refuses with invalid_state when the credentials cannot be read", async () => {
-    pluginIsActive = true;
-    const calls: Array<Call> = [];
-    const type = buildType(calls, () => Effect.succeed([]));
-
-    const failure = await runWithConnection(type, (id) =>
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        const secrets = yield* Secrets;
-        yield* withTransaction(sql, secrets.delete({ kind: "connection", id }, "token"));
-        const connections = yield* ConnectionService;
-        return yield* Effect.flip(connections.listChoices({ id, field: "team" }));
-      }),
-    );
-
-    expect(failure).toMatchObject({ error: { code: "invalid_state" } });
-    expect(readMessage(failure)).toContain("holds no credentials");
-    expect(calls).toEqual([]);
-  });
-
-  it("refuses with invalid_state, carrying the plugin's message, when the plugin fails", async () => {
-    pluginIsActive = true;
-    const type = buildType([], () =>
-      Effect.fail(
-        new PluginError({ message: "Sentry refused the token; reconnect the Connection" }),
-      ),
-    );
-
-    const failure = await runWithConnection(type, (id) =>
-      readFailure(
-        Effect.flatMap(ConnectionService, (connections) =>
-          connections.listChoices({ id, field: "team" }),
-        ),
-      ),
-    );
-
-    expect(failure).toMatchObject({
-      error: {
-        code: "invalid_state",
-        message: "Sentry refused the token; reconnect the Connection",
-      },
-    });
-  });
-
-  it("accepts exactly 1,000 choices and refuses 1,001 with invalid_state", async () => {
-    pluginIsActive = true;
-    const build = (count: number) =>
-      buildType([], () =>
-        Effect.succeed(
-          Array.from({ length: count }, (_, index) => ({
-            value: String(index),
-            label: `Team ${String(index)}`,
-          })),
-        ),
-      );
-    const call = (id: string) =>
-      Effect.flatMap(ConnectionService, (connections) =>
-        connections.listChoices({ id, field: "team" }),
-      );
-
-    const accepted = await runWithConnection(build(1000), call);
-    const refused = await runWithConnection(build(1001), (id) => readFailure(call(id)));
-
-    expect(accepted.choices).toHaveLength(1000);
-    expect(refused).toMatchObject({ error: { code: "invalid_state" } });
-    expect(readMessage(refused)).toContain("1001");
-  });
-
-  it("refuses with invalid_state, carrying the defect's message, when the plugin dies", async () => {
-    pluginIsActive = true;
-    const type = buildType([], () => Effect.die(new Error("cannot read property of undefined")));
-
-    const failure = await runWithConnection(type, (id) => readFailure(listTeamChoices(id)));
-
-    expect(failure).toMatchObject({
-      error: { code: "invalid_state", message: "cannot read property of undefined" },
-    });
-  });
-
-  it("refuses with invalid_state when the plugin throws before it returns an effect", async () => {
-    pluginIsActive = true;
-    const type = buildType([], () => Effect.succeed([]));
-    const throwing: RegisteredConnectionType = {
-      ...type,
-      contribution: {
-        ...type.contribution,
-        listChoices: () => {
-          throw new Error("listChoices is not implemented");
-        },
-      },
-    };
-
-    const failure = await runWithConnection(throwing, (id) => readFailure(listTeamChoices(id)));
-
-    expect(failure).toMatchObject({
-      error: { code: "invalid_state", message: "listChoices is not implemented" },
-    });
-  });
-
-  it("refuses with invalid_state when the plugin returns choices of the wrong shape", async () => {
-    pluginIsActive = true;
-    const type = buildType([], () =>
-      Effect.succeed([{ value: 7, label: "Backend" }] as unknown as ReadonlyArray<ConfigChoice>),
-    );
-
-    const failure = await runWithConnection(type, (id) => readFailure(listTeamChoices(id)));
-
-    expect(failure).toMatchObject({ error: { code: "invalid_state" } });
-    expect(readMessage(failure)).toContain("wrong shape");
-  });
-
-  it("drops a choice with an empty value and a repeated value, keeping the first of each value", async () => {
-    pluginIsActive = true;
-    const type = buildType([], () =>
       Effect.succeed([
         { value: "", label: "Nobody" },
         { value: "backend", label: "Backend" },
@@ -359,10 +157,129 @@ describe("connection.listChoices", () => {
     );
 
     const answer = await runWithConnection(type, listTeamChoices);
-
-    expect(answer.choices).toEqual([
-      { value: "backend", label: "Backend" },
-      { value: "web", label: "Web" },
+    expect(answer).toEqual({
+      choices: [
+        { value: "backend", label: "Backend" },
+        { value: "web", label: "Web" },
+      ],
+    });
+    expect(calls).toEqual([
+      { field: "team", credentials: { token: "secret-token" }, config: { team: "backend" } },
     ]);
+
+    const buildCount = (count: number) =>
+      buildType([], () =>
+        Effect.succeed(
+          Array.from({ length: count }, (_, index) => ({
+            value: String(index),
+            label: `Team ${String(index)}`,
+          })),
+        ),
+      );
+    expect((await runWithConnection(buildCount(1000), listTeamChoices)).choices).toHaveLength(1000);
+    const overCap = await runWithConnection(buildCount(1001), (id) =>
+      readFailure(listTeamChoices(id)),
+    );
+    expect(overCap).toMatchObject({ error: { code: "invalid_state" } });
+    expect(readMessage(overCap)).toContain("1001");
+  });
+
+  it("refuses unknown connections, unmarked/unknown fields, inactive plugins, and missing credentials without calling the plugin", async () => {
+    pluginIsActive = true;
+    const calls: Array<Call> = [];
+    const type = buildType(calls, () => Effect.succeed([]));
+
+    const notFound = await runWithConnection(type, () =>
+      readFailure(
+        Effect.flatMap(ConnectionService, (connections) =>
+          connections.listChoices({ id: "0199e0e7-0002-7000-8000-000000000000", field: "team" }),
+        ),
+      ),
+    );
+    expect(notFound).toMatchObject({ error: { code: "not_found" } });
+
+    for (const [label, field] of [
+      ["a field without the choices mark", "note"],
+      ["a field the config schema does not have", "nothing"],
+    ] as const) {
+      const failure = await runWithConnection(type, (id) =>
+        readFailure(
+          Effect.flatMap(ConnectionService, (connections) =>
+            connections.listChoices({ id, field }),
+          ),
+        ),
+      );
+      expect(failure, label).toMatchObject({ error: { code: "validation" } });
+    }
+
+    pluginIsActive = false;
+    const inactive = await runWithConnection(type, (id) => readFailure(listTeamChoices(id)));
+    expect(inactive).toMatchObject({ error: { code: "invalid_state" } });
+    expect(readMessage(inactive)).toContain("not running (disabled, or failed to start)");
+    expect(readMessage(inactive)).toContain("Settings");
+
+    pluginIsActive = true;
+    const noCreds = await runWithConnection(type, (id) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const secrets = yield* Secrets;
+        yield* withTransaction(sql, secrets.delete({ kind: "connection", id }, "token"));
+        return yield* readFailure(listTeamChoices(id));
+      }),
+    );
+    expect(noCreds).toMatchObject({ error: { code: "invalid_state" } });
+    expect(readMessage(noCreds)).toContain("holds no credentials");
+    expect(calls).toEqual([]);
+  });
+
+  it("maps plugin errors, defects, throws, and malformed choice shapes to invalid_state", async () => {
+    pluginIsActive = true;
+    const pluginErr = await runWithConnection(
+      buildType([], () =>
+        Effect.fail(
+          new PluginError({ message: "Sentry refused the token; reconnect the Connection" }),
+        ),
+      ),
+      (id) => readFailure(listTeamChoices(id)),
+    );
+    expect(pluginErr).toMatchObject({
+      error: {
+        code: "invalid_state",
+        message: "Sentry refused the token; reconnect the Connection",
+      },
+    });
+
+    const defect = await runWithConnection(
+      buildType([], () => Effect.die(new Error("cannot read property of undefined"))),
+      (id) => readFailure(listTeamChoices(id)),
+    );
+    expect(defect).toMatchObject({
+      error: { code: "invalid_state", message: "cannot read property of undefined" },
+    });
+
+    const base = buildType([], () => Effect.succeed([]));
+    const throwing: RegisteredConnectionType = {
+      ...base,
+      contribution: {
+        ...base.contribution,
+        listChoices: () => {
+          throw new Error("listChoices is not implemented");
+        },
+      },
+    };
+    expect(
+      await runWithConnection(throwing, (id) => readFailure(listTeamChoices(id))),
+    ).toMatchObject({
+      error: { code: "invalid_state", message: "listChoices is not implemented" },
+    });
+
+    const badShape = await runWithConnection(
+      buildType([], () =>
+        Effect.succeed([{ value: 7, label: "Backend" }] as unknown as ReadonlyArray<ConfigChoice>),
+      ),
+      (id) => readFailure(listTeamChoices(id)),
+    );
+    expect(badShape).toMatchObject({ error: { code: "invalid_state" } });
+    expect(readMessage(badShape)).toContain("wrong shape");
   });
 });

@@ -96,24 +96,16 @@ describe("readLoginShellPath", () => {
   });
 });
 
-describe("findBetweenMarkers", () => {
-  it.each([
-    ["hello M/usr/binM bye", "/usr/bin"],
-    ["MM", ""],
-    ["no marker", null],
-    ["one M only", null],
-  ])("returns, for the output %j, %j", (output, found) =>
-    expect(findBetweenMarkers(output, "M")).toBe(found),
-  );
-});
+describe("findBetweenMarkers and findPathVariable", () => {
+  it("extracts text between markers and PATH from NUL-delimited env output", () => {
+    expect(findBetweenMarkers("hello M/usr/binM bye", "M")).toBe("/usr/bin");
+    expect(findBetweenMarkers("MM", "M")).toBe("");
+    expect(findBetweenMarkers("no marker", "M")).toBeNull();
+    expect(findBetweenMarkers("one M only", "M")).toBeNull();
 
-describe("findPathVariable", () => {
-  it.each([
-    ["HOME=/Users/ada\0PATH=/usr/bin:/bin\0", "/usr/bin:/bin"],
-    ["NOTE=a\nPATH=/not/this\0PATH=/usr/bin\0", "/usr/bin"],
-    ["XPATH=/usr/bin\0", null],
-    ["", null],
-  ])("returns the PATH in %j as %j", (environment, path) =>
-    expect(findPathVariable(environment)).toBe(path),
-  );
+    expect(findPathVariable("HOME=/Users/ada\0PATH=/usr/bin:/bin\0")).toBe("/usr/bin:/bin");
+    expect(findPathVariable("NOTE=a\nPATH=/not/this\0PATH=/usr/bin\0")).toBe("/usr/bin");
+    expect(findPathVariable("XPATH=/usr/bin\0")).toBeNull();
+    expect(findPathVariable("")).toBeNull();
+  });
 });

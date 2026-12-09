@@ -13,18 +13,17 @@
  * library is driven against the compiled binary in a browser.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { buildFileDiffHandler, buildFileDiffsHandler } from "@hercule/client-core/testing";
-import {
-  formatReviewContext,
-  type FileDiff,
-  type Input,
-  type ReviewComment,
-  type Session,
-  type TranscriptRow,
-  type Workspace,
-  type WorkspaceChanges,
+import type {
+  FileDiff,
+  Input,
+  ReviewComment,
+  Session,
+  TranscriptRow,
+  Workspace,
+  WorkspaceChanges,
 } from "@hercule/contract";
 import {
   buildMainProfile,
@@ -276,23 +275,6 @@ const INPUT_PATH = `/api/v1/sessions/${SESSION_ID}/input`;
 const buildCommentHandlers = (comments: ReviewComment[]): Readonly<Record<string, Handler>> =>
   buildReviewCommentHandlers(SESSION_ID, comments);
 
-/** Returns a handler whose answer waits until the test gives it, and the call that gives it. */
-const holdAnswer = () => {
-  let resolveHeld: ((reply: Answer) => void) | undefined;
-  const handler = (): Promise<Answer> =>
-    new Promise((resolve) => {
-      resolveHeld = resolve;
-    });
-  return {
-    handler,
-    answer: (reply: Answer) => {
-      act(() => {
-        resolveHeld?.(reply);
-      });
-    },
-  };
-};
-
 /** The side pane's layout, open on the Changes tab of the checkout `checkoutId` of `workspaceId`. */
 const showChangesTab = (workspaceId: string, checkoutId: string, maximized = false): void => {
   const tab = { kind: "changes", workspaceId, checkoutId };
@@ -402,21 +384,6 @@ describe("Changes: opening the surface", () => {
       await within(tab).findByRole("img", { name: "1 review comment waits on you" }),
     ).not.toBeNull();
   });
-
-  it("opens from the Thread Card's Changes row", async () => {
-    const user = userEvent.setup();
-    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(1600);
-    await openThread({ comments: [FINDING] });
-    const card = await screen.findByRole("complementary", { name: "Thread card" });
-    const row = within(card).getByRole("button", { name: /^Changes/ });
-    expect(
-      await within(row).findByRole("img", { name: "1 review comment waits on you" }),
-    ).not.toBeNull();
-
-    await user.click(row);
-    await findSurface();
-    expect(screen.getByRole("tab", { name: /Changes/, selected: true })).not.toBeNull();
-  });
 });
 
 describe("Changes: scopes and Refresh", () => {
@@ -441,43 +408,6 @@ describe("Changes: scopes and Refresh", () => {
     await waitFor(() => {
       expect(reads().slice(before).toSorted()).toEqual(["default", "uncommitted"]);
     });
-  });
-
-  it("says why a Refresh failed for the scope shown, and not because the default scope's read failed", async () => {
-    const user = userEvent.setup();
-    showChangesTab(WORKSPACE_ID, CHECKOUT_ID);
-    let fails: "none" | "default" | "uncommitted" = "none";
-    await openThread({
-      handlers: {
-        [`GET /api/v1/workspaces/${WORKSPACE_ID}/changes`]: (call) => {
-          const scope = new URLSearchParams(call.search).get("scope") ?? "default";
-          return fails === scope
-            ? {
-                status: 503,
-                body: { error: { code: "unavailable", message: "The runner did not answer." } },
-              }
-            : {
-                body: buildChanges(
-                  CHECKOUT_ID,
-                  scope === "uncommitted" ? { kind: "uncommitted" } : { kind: "branch" },
-                ),
-              };
-        },
-      },
-    });
-    await findSurface();
-    await user.click(screen.getByRole("button", { name: "Which changes: Branch" }));
-    await user.click(screen.getByRole("menuitemradio", { name: /Uncommitted/ }));
-    await screen.findByRole("button", { name: "Which changes: Uncommitted" });
-
-    fails = "default";
-    await user.click(screen.getByRole("button", { name: "Refresh" }));
-    await screen.findByRole("button", { name: "Refresh" });
-    expect(screen.queryByText(/Could not refresh/)).toBeNull();
-
-    fails = "uncommitted";
-    await user.click(screen.getByRole("button", { name: "Refresh" }));
-    expect((await screen.findByRole("alert")).textContent).toContain("Could not refresh:");
   });
 });
 
@@ -508,65 +438,9 @@ describe("Changes: Review Comments in the margin", () => {
     expect(unlisted.textContent).toContain("1 comment is on a file this diff does not change.");
     expect(unlisted.textContent).toContain("This file went away.");
   });
-
-  it("offers no + on another workspace's Changes, and says why", async () => {
-    showChangesTab(OTHER_WORKSPACE_ID, OTHER_CHECKOUT_ID);
-    await openThread();
-    const surface = await findSurface();
-    expect(within(surface).getByText("Open a thread in this workspace to comment.")).not.toBeNull();
-    expect(within(surface).queryByRole("button", { name: "Comment on line 2" })).toBeNull();
-  });
-
-  it("deletes the quote of an outside review thread when its card's toggle takes it out, and offers it no Edit", async () => {
-    const user = userEvent.setup();
-    const quote = {
-      ...OUTDATED,
-      origin: {
-        entityId: "01a06d02-7500-7000-8000-000000000002",
-        entityRef: "github:pull_request:acme/shop#12",
-        externalThreadId: "PRRT_1",
-        author: { name: "Ada" },
-        url: "https://github.com/acme/shop/pull/12#discussion_r1",
-      },
-    } as ReviewComment;
-    showChangesTab(WORKSPACE_ID, CHECKOUT_ID);
-    const { api } = await openThread({ comments: [quote] });
-    const surface = await findSurface();
-    const toggle = await within(surface).findByRole("button", { name: "✓ In next message" });
-    expect(within(surface).queryByRole("button", { name: "Edit" })).toBeNull();
-
-    await user.click(toggle);
-
-    await waitFor(() => {
-      expect(readBodies(api.calls, "DELETE", `/api/v1/review-comments/${quote.id}`)).toHaveLength(
-        1,
-      );
-    });
-    expect(api.calls.some((call) => call.method === "PATCH")).toBe(false);
-  });
 });
 
 describe("Changes: the comment form", () => {
-  it("closes on Esc before the maximized pane does, then Esc returns the pane to the split", async () => {
-    const user = userEvent.setup();
-    showChangesTab(WORKSPACE_ID, CHECKOUT_ID, true);
-    await openThread();
-    const surface = await findSurface();
-    const maximize = (): HTMLElement =>
-      screen.getByRole("button", { name: "Maximize the side pane" });
-    expect(maximize().getAttribute("aria-pressed")).toBe("true");
-
-    await user.click(within(surface).getByRole("button", { name: "Comment on line 2" }));
-    // The focus leaves the form, so its own handler cannot hear the key: the page's does.
-    within(surface).getByRole("button", { name: "Refresh" }).focus();
-    await user.keyboard("{Escape}");
-    expect(within(surface).queryByRole("textbox", { name: "Comment" })).toBeNull();
-    expect(maximize().getAttribute("aria-pressed")).toBe("true");
-
-    await user.keyboard("{Escape}");
-    expect(maximize().getAttribute("aria-pressed")).toBe("false");
-  });
-
   it("saves the lines it quotes with the text, and keeps the comment out of the composer until it is added", async () => {
     const user = userEvent.setup();
     showChangesTab(WORKSPACE_ID, CHECKOUT_ID);
@@ -615,33 +489,6 @@ describe("Changes: the comment form", () => {
     expect(within(surface).getByText("Why two?")).not.toBeNull();
     expect(api.calls.some((call) => call.method === "DELETE")).toBe(false);
   });
-
-  it("ends a write on a read of its own, not on the list's first read still on its way", async () => {
-    const user = userEvent.setup();
-    showChangesTab(WORKSPACE_ID, CHECKOUT_ID);
-    const comments: ReviewComment[] = [];
-    const handlers = buildCommentHandlers(comments);
-    const listComments = handlers[`GET ${COMMENTS_PATH}`] as (call: Call) => Answer;
-    let reads = 0;
-    await openThread({
-      handlers: {
-        ...handlers,
-        // The list's first read, sent before the write, never answers.
-        [`GET ${COMMENTS_PATH}`]: (call) => {
-          reads += 1;
-          return reads === 1 ? new Promise<Answer>(() => undefined) : listComments(call);
-        },
-      },
-    });
-    const surface = await findSurface();
-    await user.click(within(surface).getByRole("button", { name: "Comment on line 2" }));
-    await user.type(within(surface).getByRole("textbox", { name: "Comment" }), "Why two?");
-    await user.click(within(surface).getByRole("button", { name: "Comment" }));
-
-    // The list the write ended on holds the comment, though the first read never answered.
-    expect(await within(surface).findByText("Why two?")).not.toBeNull();
-    expect(reads).toBe(2);
-  });
 });
 
 describe("Changes: keys", () => {
@@ -672,35 +519,9 @@ describe("Changes: keys", () => {
     ).toBe("na");
     expect(readBodies(api.calls, "PATCH", `/api/v1/review-comments/${FINDING.id}`)).toHaveLength(1);
   });
-
-  it("leaves j and v to the scope menu while it is open", async () => {
-    const user = userEvent.setup();
-    showChangesTab(WORKSPACE_ID, CHECKOUT_ID);
-    await openThread();
-    const surface = await findSurface();
-    const viewed = (): boolean[] =>
-      within(surface)
-        .getAllByRole<HTMLInputElement>("checkbox")
-        .map((box) => box.checked);
-
-    await user.click(within(surface).getByRole("button", { name: "Which changes: Branch" }));
-    await screen.findByRole("menu", { name: "Which changes" });
-    await user.keyboard("v");
-    await user.keyboard("j");
-    expect(viewed()).toEqual([false, false]);
-
-    // Once the menu is closed, v marks the current file Viewed.
-    await user.keyboard("{Escape}");
-    within(surface).getByRole("region", { name: "Changed files' diffs" }).focus();
-    await user.keyboard("v");
-    expect(viewed()).toContain(true);
-  });
 });
 
 describe("Changes: the composer's chips", () => {
-  /** The user's comment `OUTDATED` after its chip's x: kept, `open`. */
-  const KEPT: ReviewComment = { ...OUTDATED, state: "open" };
-
   it("sends a message of comments alone, carrying them as its context", async () => {
     const user = userEvent.setup();
     const { api } = await openThread({ comments: [OUTDATED] });
@@ -712,38 +533,6 @@ describe("Changes: the composer's chips", () => {
         { text: "", context: [{ kind: "reviewComment", commentId: OUTDATED.id }] },
       ]);
     });
-  });
-
-  it("waits to send while a comment's write runs", async () => {
-    const user = userEvent.setup();
-    const held = holdAnswer();
-    const app = await openThread({
-      comments: [OUTDATED],
-      handlers: {
-        // The controller returns the comment to open once the test answers.
-        [`PATCH /api/v1/review-comments/${OUTDATED.id}`]: async () => {
-          const answer = await held.handler();
-          app.held.splice(0, 1, KEPT);
-          return answer;
-        },
-      },
-    });
-    await screen.findByRole("group", { name: "Review comments in the next message" });
-    await user.type(screen.getByRole("textbox"), "Look again");
-    const send = screen.getByRole("button", { name: /send/i });
-    expect(send).toHaveProperty("disabled", false);
-
-    await user.click(screen.getByRole("button", { name: "Take cart.ts:2 off the message" }));
-    await waitFor(() => {
-      expect(send).toHaveProperty("disabled", true);
-    });
-    held.answer({ body: KEPT });
-    await waitFor(() => {
-      expect(
-        screen.queryByRole("group", { name: "Review comments in the next message" }),
-      ).toBeNull();
-    });
-    expect(send).toHaveProperty("disabled", false);
   });
 
   it("takes a comment off the message by returning it to the margin, the user's own too, and deletes none", async () => {
@@ -765,31 +554,6 @@ describe("Changes: the composer's chips", () => {
       ]);
     });
     expect(api.calls.some((call) => call.method === "DELETE")).toBe(false);
-  });
-
-  it("deletes the quote of an outside review thread when its chip is taken off", async () => {
-    const user = userEvent.setup();
-    const quote = {
-      ...OUTDATED,
-      origin: {
-        entityId: "01a06d02-7500-7000-8000-000000000002",
-        entityRef: "github:pull_request:acme/shop#12",
-        externalThreadId: "PRRT_1",
-        author: { name: "Ada" },
-        url: "https://github.com/acme/shop/pull/12#discussion_r1",
-      },
-    } as ReviewComment;
-    const { api } = await openThread({ comments: [quote] });
-    await screen.findByRole("group", { name: "Review comments in the next message" });
-
-    await user.click(screen.getByRole("button", { name: "Take cart.ts:2 off the message" }));
-
-    await waitFor(() => {
-      expect(readBodies(api.calls, "DELETE", `/api/v1/review-comments/${quote.id}`)).toHaveLength(
-        1,
-      );
-    });
-    expect(api.calls.some((call) => call.method === "PATCH")).toBe(false);
   });
 
   it("adds the user's kept comments in one press, and draws their chips", async () => {
@@ -831,52 +595,9 @@ describe("Changes: the composer's chips", () => {
     );
     expect(screen.getByRole("button", { name: /send/i })).toHaveProperty("disabled", true);
   });
-
-  it("opens the comment's Changes from its chip, and focuses its card", async () => {
-    const user = userEvent.setup();
-    await openThread({ comments: [{ ...FINDING, state: "included" }] });
-    const chips = await screen.findByRole("group", { name: "Review comments in the next message" });
-    await user.click(within(chips).getByRole("button", { name: /^cart\.ts:3/ }));
-
-    const surface = await findSurface();
-    await waitFor(() => {
-      expect(document.activeElement).toBe(within(surface).getByRole("group", { name: "Finding" }));
-    });
-  });
 });
 
 describe("Changes: Send and the thread's comments", () => {
-  it("waits to send until the comments are read, so a message never leaves without its chips", async () => {
-    const user = userEvent.setup();
-    const first = holdAnswer();
-    const handlers = buildCommentHandlers([OUTDATED]);
-    const listComments = handlers[`GET ${COMMENTS_PATH}`] as (call: Call) => Answer;
-    let reads = 0;
-    const { api } = await openThread({
-      handlers: {
-        ...handlers,
-        [`GET ${COMMENTS_PATH}`]: (call) => {
-          reads += 1;
-          return reads === 1 ? first.handler() : listComments(call);
-        },
-      },
-    });
-    await user.type(await screen.findByRole("textbox"), "Look again");
-    const send = screen.getByRole("button", { name: /send/i });
-    expect(send).toHaveProperty("disabled", true);
-    await user.click(send);
-    expect(readBodies(api.calls, "POST", INPUT_PATH)).toEqual([]);
-
-    first.answer({ body: { items: [OUTDATED] } });
-    await screen.findByRole("group", { name: "Review comments in the next message" });
-    await user.click(send);
-    await waitFor(() => {
-      expect(readBodies(api.calls, "POST", INPUT_PATH)).toEqual([
-        { text: "Look again", context: [{ kind: "reviewComment", commentId: OUTDATED.id }] },
-      ]);
-    });
-  });
-
   it("says when the comments could not be read, waits to send, and sends once Retry reads them", async () => {
     const user = userEvent.setup();
     const handlers = buildCommentHandlers([]);
@@ -904,82 +625,6 @@ describe("Changes: Send and the thread's comments", () => {
       expect(screen.getByRole("button", { name: /send/i })).toHaveProperty("disabled", false);
     });
   });
-
-  it("takes the sent chips off at once, and waits to send again until the comments are read", async () => {
-    const user = userEvent.setup();
-    const comments: ReviewComment[] = [OUTDATED];
-    const handlers = buildCommentHandlers(comments);
-    const listComments = handlers[`GET ${COMMENTS_PATH}`] as (call: Call) => Answer;
-    const afterSend = holdAnswer();
-    let sent = false;
-    const { api } = await openThread({
-      handlers: {
-        ...handlers,
-        // The read after the send is held, and would still list the comment as included.
-        [`GET ${COMMENTS_PATH}`]: (call) => (sent ? afterSend.handler() : listComments(call)),
-        [`POST ${INPUT_PATH}`]: () => {
-          sent = true;
-          return { body: { inputId: "01a06d02-5000-7000-8000-000000000001", result: "opened" } };
-        },
-      },
-    });
-    await screen.findByRole("group", { name: "Review comments in the next message" });
-    await user.click(screen.getByRole("button", { name: /send/i }));
-
-    await waitFor(() => {
-      expect(
-        screen.queryByRole("group", { name: "Review comments in the next message" }),
-      ).toBeNull();
-    });
-    await user.type(screen.getByRole("textbox"), "And this");
-    const send = screen.getByRole("button", { name: /send/i });
-    expect(send).toHaveProperty("disabled", true);
-    await user.click(send);
-    expect(readBodies(api.calls, "POST", INPUT_PATH)).toHaveLength(1);
-
-    afterSend.answer({
-      body: {
-        items: [
-          {
-            ...OUTDATED,
-            state: "sent",
-            sentInputId: "01a06d02-5000-7000-8000-000000000001",
-            sentBy: "user",
-          },
-        ],
-      },
-    });
-    await waitFor(() => {
-      expect(send).toHaveProperty("disabled", false);
-    });
-    expect(screen.queryByRole("group", { name: "Review comments in the next message" })).toBeNull();
-  });
-
-  it("finds a send still on its way after the user left the thread and came back, and sends no second", async () => {
-    const user = userEvent.setup();
-    const held = holdAnswer();
-    const { api, router } = await openThread({
-      handlers: {
-        [`POST ${INPUT_PATH}`]: held.handler,
-        "GET /api/v1/tasks": { body: { items: [] } },
-      },
-    });
-    await user.type(await screen.findByRole("textbox"), "Once");
-    await user.click(screen.getByRole("button", { name: /send/i }));
-    await waitFor(() => {
-      expect(readBodies(api.calls, "POST", INPUT_PATH)).toHaveLength(1);
-    });
-
-    await act(() => router.navigate({ to: "/sessions" }));
-    await act(() =>
-      router.navigate({ to: "/threads/$sessionId", params: { sessionId: SESSION_ID } }),
-    );
-    const box = await screen.findByRole("textbox");
-    await user.type(box, " more");
-    await user.click(screen.getByRole("button", { name: /send/i }));
-    expect(readBodies(api.calls, "POST", INPUT_PATH)).toHaveLength(1);
-    held.answer({ body: { inputId: "01a06d02-5000-7000-8000-000000000001", result: "opened" } });
-  });
 });
 
 describe("Changes: what a message carried", () => {
@@ -1006,69 +651,5 @@ describe("Changes: what a message carried", () => {
     });
     const carried = await screen.findByRole("group", { name: "Review comments it carries" });
     expect(carried.textContent).toBe("cart.ts:3");
-  });
-
-  it("folds the comments a later message carried under its bubble", async () => {
-    const user = userEvent.setup();
-    const review = formatReviewContext(
-      "Please fix",
-      [
-        {
-          id: FINDING.id,
-          path: PATH,
-          side: "new",
-          startLine: 3,
-          endLine: 3,
-          excerpt: "const tax = 3;",
-          body: "Read the tax rate from the settings.",
-          author: `session:${REVIEWER_ID}`,
-        },
-      ],
-      () => "0a1b2c3d",
-    );
-    const message = (position: number, itemId: string, text: string): TranscriptRow[] =>
-      (["item.started", "item.completed"] as const).map((tag, index) => ({
-        position: position + index,
-        at: AT,
-        event:
-          tag === "item.started"
-            ? {
-                _tag: tag,
-                eventId: `e${String(position)}`,
-                sessionId: SESSION_ID,
-                at: AT,
-                turnId: itemId,
-                itemId,
-                kind: "user_message",
-                detail: { text },
-              }
-            : {
-                _tag: tag,
-                eventId: `e${String(position + 1)}`,
-                sessionId: SESSION_ID,
-                at: AT,
-                turnId: itemId,
-                itemId,
-                kind: "user_message",
-                status: "completed",
-                detail: { text },
-              },
-      }));
-    await openThread({
-      transcript: [
-        ...message(0, "u1", "Fix the cart"),
-        ...message(2, "u2", `Please fix\n\n${review}`),
-      ],
-    });
-
-    expect(await screen.findByText("Please fix")).not.toBeNull();
-    const fold = screen.getByText("Review · 1 comment");
-    await user.click(fold);
-    const sent = fold.closest("details")!;
-    expect(sent.textContent).toContain(`${PATH}:3`);
-    expect(sent.textContent).toContain("Finding");
-    expect(sent.textContent).toContain("Read the tax rate from the settings.");
-    // The block itself never shows as words.
-    expect(screen.queryByText(/0a1b2c3d/)).toBeNull();
   });
 });

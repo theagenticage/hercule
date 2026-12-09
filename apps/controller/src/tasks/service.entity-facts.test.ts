@@ -55,54 +55,59 @@ describe("counting a Task's linked work", () => {
       }),
     );
 
-  it.each<[string, ReadonlyArray<ArrangedRecord>, Declared, [number, number]]>([
-    ["a ref with no record and no declared kind is neither", [], "removed", [0, 0]],
-    ["a ref of a declared work kind with no record is open", [], "declared", [1, 0]],
-    [
-      "a partial record of a declared work kind is open",
-      [{ ref: pr(1), completeness: "partial", lifecycle: "completed" }],
-      "declared",
-      [1, 0],
-    ],
-    [
-      "a work record that was never read is open",
-      [{ ref: pr(1), lifecycle: null, access: "none" }],
-      "declared",
-      [1, 0],
-    ],
-    [
-      "a record nobody can read now is open",
-      [{ ref: pr(1), lifecycle: "open", access: "inaccessible" }],
-      "declared",
-      [1, 0],
-    ],
-    [
-      "completed work nobody can read now is open",
-      [{ ref: pr(1), lifecycle: "completed", access: "inaccessible" }],
-      "declared",
-      [1, 0],
-    ],
-    ["completed work is completed", [{ ref: pr(1), lifecycle: "completed" }], "declared", [0, 1]],
-    ["abandoned work is neither", [{ ref: pr(1), lifecycle: "abandoned" }], "declared", [0, 0]],
-    [
-      "a stored work record whose kind left the catalog stays counted",
-      [{ ref: pr(1), lifecycle: "completed" }],
-      "removed",
-      [0, 1],
-    ],
-    [
-      "a stored work record whose kind left the catalog and cannot be read is open",
-      [{ ref: pr(1), lifecycle: "completed", access: "inaccessible" }],
-      "removed",
-      [1, 0],
-    ],
-  ])("%s", async (_name, records, catalog, [openLinks, completedLinks]) => {
-    const counts = await countFor(records, [pr(1)], catalog);
-    expect(counts).toEqual({ openLinks, completedLinks });
-  });
+  it("counts open, completed, abandoned, inaccessible, catalog-removed, disabled-plugin, and context links", async () => {
+    const cases: ReadonlyArray<
+      readonly [string, ReadonlyArray<ArrangedRecord>, Declared, readonly [number, number]]
+    > = [
+      ["a ref with no record and no declared kind is neither", [], "removed", [0, 0]],
+      ["a ref of a declared work kind with no record is open", [], "declared", [1, 0]],
+      [
+        "a partial record of a declared work kind is open",
+        [{ ref: pr(1), completeness: "partial", lifecycle: "completed" }],
+        "declared",
+        [1, 0],
+      ],
+      [
+        "a work record that was never read is open",
+        [{ ref: pr(1), lifecycle: null, access: "none" }],
+        "declared",
+        [1, 0],
+      ],
+      [
+        "a record nobody can read now is open",
+        [{ ref: pr(1), lifecycle: "open", access: "inaccessible" }],
+        "declared",
+        [1, 0],
+      ],
+      [
+        "completed work nobody can read now is open",
+        [{ ref: pr(1), lifecycle: "completed", access: "inaccessible" }],
+        "declared",
+        [1, 0],
+      ],
+      ["completed work is completed", [{ ref: pr(1), lifecycle: "completed" }], "declared", [0, 1]],
+      ["abandoned work is neither", [{ ref: pr(1), lifecycle: "abandoned" }], "declared", [0, 0]],
+      [
+        "a stored work record whose kind left the catalog stays counted",
+        [{ ref: pr(1), lifecycle: "completed" }],
+        "removed",
+        [0, 1],
+      ],
+      [
+        "a stored work record whose kind left the catalog and cannot be read is open",
+        [{ ref: pr(1), lifecycle: "completed", access: "inaccessible" }],
+        "removed",
+        [1, 0],
+      ],
+    ];
+    for (const [name, records, catalog, [openLinks, completedLinks]] of cases) {
+      expect(await countFor(records, [pr(1)], catalog), name).toEqual({
+        openLinks,
+        completedLinks,
+      });
+    }
 
-  it("counts a thing nobody has read from a disabled plugin as open: its declared kind still holds", async () => {
-    const counts = await run(
+    const fromDisabledPlugin = await run(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* arrangeConnection;
@@ -113,21 +118,25 @@ describe("counting a Task's linked work", () => {
         return yield* tasks.countLinkedWork(task.id);
       }),
     );
-    expect(counts).toEqual({ openLinks: 1, completedLinks: 0 });
-  });
+    expect(fromDisabledPlugin, "disabled plugin declared kind").toEqual({
+      openLinks: 1,
+      completedLinks: 0,
+    });
 
-  it("counts a context record as neither", async () => {
-    const counts = await countFor(
+    const withContext = await countFor(
       [{ ref: REPOSITORY, kind: REPOSITORY_KIND, lifecycle: null }],
       [REPOSITORY, pr(1)],
       "declared",
     );
-    expect(counts).toEqual({ openLinks: 1, completedLinks: 0 });
+    expect(withContext, "context record counts as neither").toEqual({
+      openLinks: 1,
+      completedLinks: 0,
+    });
   });
 });
 
 describe("the facts an entity write makes", () => {
-  it("writes one fact and one event for each live Task that links a thing whose lifecycle changed", async () => {
+  it("writes facts and events on lifecycle change, first sight of linked ref, and counts all links", async () => {
     const { facts, events, first, second } = await run(
       Effect.gen(function* () {
         yield* arrangeConnection;
@@ -161,42 +170,8 @@ describe("the facts an entity write makes", () => {
       })),
     );
     expect(events.every((event) => event.actor === "system")).toBe(true);
-  });
 
-  it("writes nothing for a change of title, status or owner, or for a poll that changed nothing", async () => {
-    const facts = await run(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* arrangeConnection;
-        yield* arrange({ ref: pr(1), lifecycle: "open" });
-        yield* createTaskLinking("Linked", pr(1));
-        const before = (yield* readFacts).length;
-        yield* writeEntities(
-          [pr(1)],
-          sql`UPDATE external_entities
-              SET title = 'Another title', status_key = 'draft', owner = 'someone-else'
-              WHERE ref = ${pr(1)}`,
-        );
-        yield* writeEntities([pr(1)], Effect.void);
-        return { before, after: (yield* readFacts).length };
-      }),
-    );
-    expect(facts.after).toBe(facts.before);
-  });
-
-  it("writes nothing for a first sight of a thing no Task links", async () => {
-    const facts = await run(
-      Effect.gen(function* () {
-        yield* arrangeConnection;
-        yield* writeEntities([pr(1)], arrange({ ref: pr(1), lifecycle: "open" }));
-        return yield* readFacts;
-      }),
-    );
-    expect(facts).toEqual([]);
-  });
-
-  it("writes a fact with no previous lifecycle when a linked ref is observed for the first time", async () => {
-    const { facts, task } = await run(
+    const firstSight = await run(
       Effect.gen(function* () {
         yield* arrangeConnection;
         const task = yield* createTaskLinking("Linked early", pr(1));
@@ -204,34 +179,16 @@ describe("the facts an entity write makes", () => {
         return { facts: yield* readFacts, task };
       }),
     );
-    expect(facts).toEqual([
+    expect(firstSight.facts).toEqual([
       expect.objectContaining({
-        taskId: task.id,
+        taskId: firstSight.task.id,
         ref: pr(1),
         lifecycle: "open",
         previousLifecycle: null,
       }),
     ]);
-  });
 
-  it("writes nothing for a Task that is done", async () => {
-    const facts = await run(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        yield* arrangeConnection;
-        yield* arrange({ ref: pr(1), lifecycle: "open" });
-        const task = yield* createTaskLinking("Finished", pr(1));
-        yield* tasks.update({ taskId: task.id, stage: "done" });
-        const before = (yield* readFacts).length;
-        yield* writeEntities([pr(1)], setLifecycle(pr(1), "completed"));
-        return { before, after: (yield* readFacts).length };
-      }),
-    );
-    expect(facts.after).toBe(facts.before);
-  });
-
-  it("counts every link of the Task, whatever the kind or lifecycle", async () => {
-    const events = await run(
+    const countedEvents = await run(
       Effect.gen(function* () {
         yield* arrangeConnection;
         yield* declareKinds;
@@ -249,12 +206,60 @@ describe("the facts an entity write makes", () => {
         );
       }),
     );
-    expect(events).toHaveLength(1);
-    expect(events[0]!.payload).toMatchObject({ ref: pr(1), openLinks: 1, completedLinks: 2 });
+    expect(countedEvents).toHaveLength(1);
+    expect(countedEvents[0]!.payload).toMatchObject({
+      ref: pr(1),
+      openLinks: 1,
+      completedLinks: 2,
+    });
   });
 
-  it("writes one fact when the lifecycle and the access of a thing change together", async () => {
-    const facts = await run(
+  it("writes nothing for non-lifecycle changes, unlinked refs, done Tasks, or unchanged sibling links", async () => {
+    const result = await run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const tasks = yield* TaskService;
+        yield* arrangeConnection;
+        yield* writeEntities([pr(9)], arrange({ ref: pr(9), lifecycle: "open" }));
+        const afterUnlinked = (yield* readFacts).length;
+
+        yield* arrange({ ref: pr(1), lifecycle: "open" }, { ref: pr(2), lifecycle: "completed" });
+        yield* createTaskLinking("Linked", pr(1));
+        const done = yield* createTaskLinking("Finished", pr(1));
+        yield* tasks.update({ taskId: done.id, stage: "done" });
+        const beforeNoOps = (yield* readFacts).length;
+        yield* writeEntities(
+          [pr(1)],
+          sql`UPDATE external_entities
+              SET title = 'Another title', status_key = 'draft', owner = 'someone-else'
+              WHERE ref = ${pr(1)}`,
+        );
+        yield* writeEntities([pr(1)], Effect.void);
+        const afterNoOps = (yield* readFacts).length;
+
+        const two = yield* createTaskLinking("Two", pr(2), pr(3));
+        yield* writeEntities([pr(3)], arrange({ ref: pr(3), lifecycle: "open" }));
+        const beforeSibling = (yield* readFacts).length;
+        yield* writeEntities([pr(2), pr(3)], setLifecycle(pr(3), "completed"));
+        const siblingFacts = (yield* readFacts).slice(beforeSibling);
+
+        const beforeDone = (yield* readFacts).length;
+        yield* writeEntities([pr(1)], setLifecycle(pr(1), "completed"));
+        const doneTaskFacts = (yield* readFacts)
+          .slice(beforeDone)
+          .filter((fact) => fact.taskId === done.id);
+
+        return { afterUnlinked, beforeNoOps, afterNoOps, two, siblingFacts, doneTaskFacts };
+      }),
+    );
+    expect(result.afterUnlinked).toBe(0);
+    expect(result.afterNoOps).toBe(result.beforeNoOps);
+    expect(result.siblingFacts.map((fact) => fact.ref)).toEqual([pr(3)]);
+    expect(result.doneTaskFacts).toEqual([]);
+  });
+
+  it("handles access transitions: deduplicates lifecycle+access, emits when completed regains access, and skips open losing access", async () => {
+    const combined = await run(
       Effect.gen(function* () {
         yield* arrangeConnection;
         yield* arrange({ ref: pr(1), lifecycle: "open" });
@@ -267,27 +272,11 @@ describe("the facts an entity write makes", () => {
         return (yield* readFacts).slice(before);
       }),
     );
-    expect(facts).toEqual([
+    expect(combined).toEqual([
       expect.objectContaining({ ref: pr(1), lifecycle: "completed", previousLifecycle: "open" }),
     ]);
-  });
 
-  it("never makes a fact for a thing whose own state did not change, even when another link moved the counts", async () => {
-    const facts = await run(
-      Effect.gen(function* () {
-        yield* arrangeConnection;
-        yield* arrange({ ref: pr(1), lifecycle: "completed" }, { ref: pr(2), lifecycle: "open" });
-        yield* createTaskLinking("Two", pr(1), pr(2));
-        const before = (yield* readFacts).length;
-        yield* writeEntities([pr(1), pr(2)], setLifecycle(pr(2), "completed"));
-        return (yield* readFacts).slice(before);
-      }),
-    );
-    expect(facts.map((fact) => fact.ref)).toEqual([pr(2)]);
-  });
-
-  it("writes a fact when a completed link that could not be read reads again with the same lifecycle", async () => {
-    const { facts, events } = await run(
+    const regained = await run(
       Effect.gen(function* () {
         yield* arrangeConnection;
         yield* arrange({ ref: pr(1), lifecycle: "completed", access: "inaccessible" });
@@ -300,88 +289,68 @@ describe("the facts an entity write makes", () => {
         };
       }),
     );
-    expect(facts).toEqual([
+    expect(regained.facts).toEqual([
       expect.objectContaining({ lifecycle: "completed", previousLifecycle: "completed" }),
     ]);
-    expect(events.at(-1)!.payload).toMatchObject({ openLinks: 0, completedLinks: 1 });
-  });
+    expect(regained.events.at(-1)!.payload).toMatchObject({ openLinks: 0, completedLinks: 1 });
 
-  it("writes nothing when a thing loses its readability and no count moves", async () => {
-    const facts = await run(
+    const openLostAccess = await run(
       Effect.gen(function* () {
         yield* arrangeConnection;
         yield* arrange({ ref: pr(1), lifecycle: "open" });
         yield* createTaskLinking("Open", pr(1));
         const before = (yield* readFacts).length;
-        // Open work counts as open whether or not it can be read.
         yield* writeEntities([pr(1)], setAccess(pr(1), "inaccessible"));
         return (yield* readFacts).length - before;
       }),
     );
-    expect(facts).toBe(0);
+    expect(openLostAccess).toBe(0);
   });
 });
 
 describe("the facts a new link makes", () => {
-  it("writes a fact with no previous lifecycle for a link to a thing that has a lifecycle, and none for one that has not", async () => {
-    const facts = await run(
+  it("writes a fact on new link via create or update, skips unrecorded or duplicate refs, and skips Tasks born finished", async () => {
+    const { facts, events, bornId } = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
         yield* arrangeConnection;
-        yield* arrange({ ref: pr(1), lifecycle: "open" });
-        const task = yield* createTaskLinking("Blank");
+        yield* arrange({ ref: pr(1), lifecycle: "open" }, { ref: pr(3), lifecycle: "completed" });
+        const blank = yield* createTaskLinking("Blank");
         yield* TestClock.adjust(A_MINUTE);
-        yield* tasks.update({ taskId: task.id, provenance: [{ ref: pr(1) }, { ref: pr(2) }] });
+        yield* tasks.update({ taskId: blank.id, provenance: [{ ref: pr(1) }, { ref: pr(2) }] });
         // Linking the same ref again is not a new link.
         yield* TestClock.adjust(A_MINUTE);
-        yield* tasks.update({ taskId: task.id, provenance: [{ ref: pr(1) }] });
-        return yield* readFacts;
-      }),
-    );
-    expect(facts).toEqual([
-      expect.objectContaining({ ref: pr(1), lifecycle: "open", previousLifecycle: null }),
-    ]);
-  });
-
-  it("writes a fact for a ref a new Task is created with", async () => {
-    const { facts, events } = await run(
-      Effect.gen(function* () {
-        yield* arrangeConnection;
-        yield* arrange({ ref: pr(1), lifecycle: "completed" });
-        const task = yield* createTaskLinking("Born linked", pr(1));
-        return {
-          facts: yield* readFacts,
-          events: yield* readEventsOfKind("task.entityChanged"),
-          task,
-        };
-      }),
-    );
-    expect(facts).toHaveLength(1);
-    expect(events[0]!.payload).toMatchObject({
-      ref: pr(1),
-      lifecycle: "completed",
-      previousLifecycle: null,
-      openLinks: 0,
-      completedLinks: 1,
-    });
-  });
-
-  it("writes no fact for a Task that is born finished", async () => {
-    const facts = await run(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        yield* arrangeConnection;
-        yield* arrange({ ref: pr(1), lifecycle: "open" });
+        yield* tasks.update({ taskId: blank.id, provenance: [{ ref: pr(1) }] });
+        const born = yield* createTaskLinking("Born linked", pr(3));
         yield* tasks.create({
           title: "Done already",
           description: "",
           stage: "done",
           provenance: [{ ref: pr(1) }],
         });
-        return yield* readFacts;
+        return {
+          facts: yield* readFacts,
+          events: yield* readEventsOfKind("task.entityChanged"),
+          bornId: born.id,
+        };
       }),
     );
-    expect(facts).toEqual([]);
+    expect(facts).toEqual([
+      expect.objectContaining({ ref: pr(1), lifecycle: "open", previousLifecycle: null }),
+      expect.objectContaining({
+        taskId: bornId,
+        ref: pr(3),
+        lifecycle: "completed",
+        previousLifecycle: null,
+      }),
+    ]);
+    expect(events[1]!.payload).toMatchObject({
+      ref: pr(3),
+      lifecycle: "completed",
+      previousLifecycle: null,
+      openLinks: 0,
+      completedLinks: 1,
+    });
   });
 });
 

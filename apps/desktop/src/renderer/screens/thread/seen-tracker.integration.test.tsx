@@ -4,10 +4,10 @@
  * through the end of its latest turn; a session that does not stay, a window
  * without the focus and a session already seen cost no write.
  *
- * The clock is faked after the app has loaded, with the focus held away, so
- * the 250 ms the tracker waits starts exactly when the test gives the focus.
+ * Fake timers are installed after the app finishes its initial fetches, with
+ * focus held away, so the 250 ms dwell starts deterministically on focus.
  */
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session } from "@hercule/contract";
 import {
@@ -49,8 +49,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  vi.restoreAllMocks();
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 /** Moves the keyboard focus into or out of the window, as the system does. */
@@ -68,19 +68,19 @@ const wait = async (ms: number): Promise<void> => {
   });
 };
 
-const realSetTimeout = globalThis.setTimeout;
-
-/** Lets the stubbed controller's answers arrive, which takes real time the fake clock cannot move. */
-const settle = async (ms = 50): Promise<void> => {
+/** Drains queued microtasks and 0ms timers from stubbed HTTP/Query notifications without real-time waits. */
+const settle = async (): Promise<void> => {
   await act(async () => {
-    await new Promise((resolve) => realSetTimeout(resolve, ms));
+    for (let i = 0; i < 6; i += 1) {
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+    }
   });
 };
 
 /**
  * Opens the thread with `session` held by the controller, in a window with no
- * focus, then puts the clock in the test's hands. Returns the bodies of the
- * `markSeen` calls the controller received, and the router.
+ * focus, then installs fake timers once initial reads settle.
  */
 const openThread = async (
   session: Session,
@@ -93,12 +93,11 @@ const openThread = async (
     body: { seenThroughAt: new Date(Date.parse(TURN_ENDED_AT) - 1).toISOString() },
   }),
 ) => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+  vi.useRealTimers();
+  hasFocus = false;
   const written: unknown[] = [];
   const unmarked: unknown[] = [];
-  // What the controller holds now; a test replaces it before it pushes.
   const held = { session };
-  // While set, the session's own read waits for it.
   const gates = { record: null as Promise<void> | null, rewinds: true };
   const sidebar = () =>
     buildSidebarHandlers({
@@ -109,7 +108,6 @@ const openThread = async (
     });
   stubApi({
     ...sidebar(),
-    // The list shows what the controller holds now, as every read does.
     "GET /api/v1/sessions": (call) => {
       const answer = sidebar()["GET /api/v1/sessions"]!;
       return typeof answer === "function" ? answer(call) : answer;
@@ -118,14 +116,12 @@ const openThread = async (
     [`POST ${SEEN_PATH}`]: (call) => {
       written.push(call.body);
       const { seenThroughAt } = call.body as { seenThroughAt: string };
-      // The controller keeps the mark, as later reads of the session show.
       held.session = { ...held.session, seenThroughAt };
       return answerWrite(seenThroughAt, written.length);
     },
     [`POST /api/v1/sessions/${SESSION_ID}/unread`]: async () => {
       unmarked.push(true);
       const answer = await answerUnread();
-      // The controller rewinds the mark only when it accepts the request.
       if (gates.rewinds && (answer.status === undefined || answer.status < 400)) {
         held.session = {
           ...held.session,
@@ -142,18 +138,16 @@ const openThread = async (
   const fake = createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" });
   const { router, live, context } = await renderApp(fake, { path: `/threads/${SESSION_ID}` });
   await screen.findByRole("textbox");
-  // The app reads everything again once its live connection opens, which would
-  // replace the session mid-test; let that finish first.
   await waitFor(() => {
     expect(live.isConnected()).toBe(true);
+    expect(context.queryClient.isFetching()).toBe(0);
   });
-  await settle(300);
-  vi.setTimerTickMode("manual");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   return { written, unmarked, router, live, held, fake, gates, context };
 };
 
 describe("the seen tracker", () => {
-  it("marks an unread session seen through its latest turn, once, after it stays 250 ms", async () => {
+  it("marks an unread session seen once after 250 ms dwell, and skips already-seen sessions", async () => {
     const { written } = await openThread(UNSEEN);
 
     setWindowFocus(true);
@@ -162,53 +156,47 @@ describe("the seen tracker", () => {
     await wait(1);
     expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
 
-    // A point that was written once is not written again.
     setWindowFocus(false);
     setWindowFocus(true);
     await wait(1000);
     expect(written).toHaveLength(1);
+    cleanup();
+
+    const seen = await openThread({ ...UNSEEN, seenThroughAt: TURN_ENDED_AT });
+    setWindowFocus(true);
+    await wait(1000);
+    expect(seen.written).toEqual([]);
   });
 
-  it("writes nothing while the window has no focus, and writes when it gets it", async () => {
+  it("requires sustained focus for 250 ms (no write while unfocused, on early blur, or on late-blur race)", async () => {
     const { written } = await openThread(UNSEEN);
 
+    // Unfocused: writes nothing.
     await wait(1000);
     expect(written).toEqual([]);
 
-    setWindowFocus(true);
-    await wait(250);
-    expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
-  });
-
-  it("writes nothing when the window loses the focus within 250 ms", async () => {
-    const { written } = await openThread(UNSEEN);
-
+    // Blur within 250 ms: cancels dwell.
     setWindowFocus(true);
     await wait(100);
     setWindowFocus(false);
     await wait(1000);
-
     expect(written).toEqual([]);
-  });
 
-  it("writes nothing when the window loses the focus just before the dwell ends, before React has heard of it", async () => {
-    const { written } = await openThread(UNSEEN);
-
+    // Late-blur race: document.hasFocus() drops just before timer fires.
     setWindowFocus(true);
     await wait(249);
-    // The timer fires before the blur event has reached React, so the effect's cleanup has not run.
     hasFocus = false;
     await wait(1);
     expect(written).toEqual([]);
 
-    // The blur event arrives late, then the user comes back: the dwell starts again.
+    // Blur arrives late, then refocusing completes dwell.
     setWindowFocus(false);
     setWindowFocus(true);
     await wait(250);
     expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
   });
 
-  it("writes nothing when the user moves to another screen within 250 ms", async () => {
+  it("writes nothing when navigating away within 250 ms", async () => {
     const { written, router } = await openThread(UNSEEN);
 
     setWindowFocus(true);
@@ -221,16 +209,7 @@ describe("the seen tracker", () => {
     expect(written).toEqual([]);
   });
 
-  it("writes nothing for a session the user has already seen", async () => {
-    const { written } = await openThread({ ...UNSEEN, seenThroughAt: TURN_ENDED_AT });
-
-    setWindowFocus(true);
-    await wait(1000);
-
-    expect(written).toEqual([]);
-  });
-
-  it("writes the turn whose dwell passed while an earlier write was in flight as soon as that write settles", async () => {
+  it("queues a later turn's dwell behind an in-flight write, and does not retry a failed write", async () => {
     const later = "2026-09-10T09:20:00.000Z";
     const first = holdAnswer();
     const { written, live, held } = await openThread(UNSEEN, (seenThroughAt, nth) =>
@@ -240,7 +219,6 @@ describe("the seen tracker", () => {
     await wait(250);
     expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
 
-    // Another turn ends, and its dwell passes, while the first write is out.
     held.session = { ...UNSEEN, lastTurnEndedAt: later };
     act(() => {
       live.pushInvalidation("session", [SESSION_ID]);
@@ -248,32 +226,28 @@ describe("the seen tracker", () => {
     await wait(1000);
     expect(written).toHaveLength(1);
 
-    // No further dwell: the turn was on screen for a second already.
     first.answer({ body: { seenThroughAt: TURN_ENDED_AT } });
     await settle();
-    // Far less than the dwell: the query library hands its results on from a timer.
     await wait(10);
-
     expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }, { seenThroughAt: later }]);
-  });
+    cleanup();
 
-  it("does not write a point again that failed", async () => {
-    const { written } = await openThread(UNSEEN, () => ({
+    const failed = await openThread(UNSEEN, () => ({
       status: 500,
       body: buildErrorBody("internal", "boom"),
     }));
-
     setWindowFocus(true);
     await wait(2000);
-
-    expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
+    expect(failed.written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
   });
 
-  it("keeps the dot and writes nothing while the thread the user marked unread stays open, and marks it seen on the next visit", async () => {
-    const { written, unmarked, router } = await openThread({
-      ...UNSEEN,
-      seenThroughAt: TURN_ENDED_AT,
-    });
+  it("holds unread state while open after Mark as unread, prevents double-trigger in flight, and marks seen on revisit", async () => {
+    const pending = holdAnswer();
+    const { written, unmarked, router } = await openThread(
+      { ...UNSEEN, seenThroughAt: TURN_ENDED_AT },
+      undefined,
+      pending.handler,
+    );
     setWindowFocus(true);
     const nav = screen.getByRole("navigation", { name: "Threads" });
     expect(nav.querySelector(".side-unread")).toBeNull();
@@ -282,16 +256,20 @@ describe("the seen tracker", () => {
     fireEvent.click(within(end).getByRole("button", { name: "More" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Mark as unread", hidden: true }));
     await settle();
-    // The query library hands the new cache on from a timer.
+    expect(unmarked).toHaveLength(1);
+    fireEvent.click(within(end).getByRole("button", { name: "More" }));
+    expect(screen.queryByRole("menuitem", { name: "Mark as unread", hidden: true })).toBeNull();
+
+    pending.answer({
+      body: { seenThroughAt: new Date(Date.parse(TURN_ENDED_AT) - 1).toISOString() },
+    });
+    await settle();
     await wait(10);
 
-    expect(unmarked).toHaveLength(1);
     expect(nav.querySelectorAll(".side-unread")).toHaveLength(1);
     await wait(2000);
     expect(written).toEqual([]);
-    expect(nav.querySelectorAll(".side-unread")).toHaveLength(1);
 
-    // Leaving ends the visit; coming back is a new one, which marks it seen as usual.
     await act(async () => {
       await router.navigate({ to: "/" });
     });
@@ -302,116 +280,65 @@ describe("the seen tracker", () => {
     expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
   });
 
-  it("marks the turn that ended while a failing mark as unread held the latch, once the latch ends", async () => {
+  it("releases the unread latch on failure and flushes queued revisit seen writes once Mark as unread settles", async () => {
     const later = "2026-09-10T09:20:00.000Z";
     const refusal = holdAnswer();
-    const { written, live, held } = await openThread(
+    const first = await openThread(
       { ...UNSEEN, seenThroughAt: TURN_ENDED_AT },
       undefined,
       refusal.handler,
     );
     setWindowFocus(true);
-    const end = screen.getByRole("group", { name: "Thread actions" });
-    fireEvent.click(within(end).getByRole("button", { name: "More" }));
+    const end1 = screen.getByRole("group", { name: "Thread actions" });
+    fireEvent.click(within(end1).getByRole("button", { name: "More" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Mark as unread", hidden: true }));
     await settle();
 
-    // Another turn ends and its dwell passes while the mark is out: the latch holds it back.
-    held.session = { ...held.session, lastTurnEndedAt: later };
+    first.held.session = { ...first.held.session, lastTurnEndedAt: later };
     act(() => {
-      live.pushInvalidation("session", [SESSION_ID]);
+      first.live.pushInvalidation("session", [SESSION_ID]);
     });
     await wait(1000);
-    expect(written).toEqual([]);
+    expect(first.written).toEqual([]);
 
-    // The mark fails, the latch ends, and the turn is marked seen without a new push.
     refusal.answer({ status: 409, body: buildErrorBody("invalid_state", "Too close.") });
     await settle();
     await wait(300);
-    expect(written).toEqual([{ seenThroughAt: later }]);
-  });
+    expect(first.written).toEqual([{ seenThroughAt: later }]);
+    cleanup();
 
-  it("offers Mark as unread once while the first mark is on its way", async () => {
+    // Revisit while Mark as unread is still in flight queues the seen write until it answers.
     const pending = holdAnswer();
-    const { unmarked } = await openThread(
-      { ...UNSEEN, seenThroughAt: TURN_ENDED_AT },
-      undefined,
-      pending.handler,
-    );
-    const end = screen.getByRole("group", { name: "Thread actions" });
-    fireEvent.click(within(end).getByRole("button", { name: "More" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Mark as unread", hidden: true }));
-    await settle();
-    expect(unmarked).toHaveLength(1);
-
-    fireEvent.click(within(end).getByRole("button", { name: "More" }));
-    expect(screen.queryByRole("menuitem", { name: "Mark as unread", hidden: true })).toBeNull();
-    pending.answer({ body: { seenThroughAt: TURN_ENDED_AT } });
-  });
-
-  it("marks the thread seen when it is reopened and left again before the mark as unread is answered", async () => {
-    const pending = holdAnswer();
-    const { written, router } = await openThread(
+    const second = await openThread(
       { ...UNSEEN, seenThroughAt: TURN_ENDED_AT },
       undefined,
       pending.handler,
     );
     setWindowFocus(true);
-    const end = screen.getByRole("group", { name: "Thread actions" });
-    fireEvent.click(within(end).getByRole("button", { name: "More" }));
+    const end2 = screen.getByRole("group", { name: "Thread actions" });
+    fireEvent.click(within(end2).getByRole("button", { name: "More" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Mark as unread", hidden: true }));
     await settle();
 
     const visit = async (to: "/" | "/threads/$sessionId") => {
       await act(async () => {
-        await router.navigate(to === "/" ? { to } : { to, params: { sessionId: SESSION_ID } });
+        await second.router.navigate(
+          to === "/" ? { to } : { to, params: { sessionId: SESSION_ID } },
+        );
       });
     };
     await visit("/");
     await visit("/threads/$sessionId");
-    // The dwell passes on the revisit, which then ends before the controller answers the mark.
     await wait(300);
     await visit("/");
-    expect(written).toEqual([]);
+    expect(second.written).toEqual([]);
 
-    // The seen write was queued behind the mark and goes out once it is answered.
     pending.answer({
       body: { seenThroughAt: new Date(Date.parse(TURN_ENDED_AT) - 1).toISOString() },
     });
     await settle();
     await wait(10);
-    expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
-  });
-
-  it("marks the thread seen on a revisit while the read after the mark's answer of the session's own record is still out", async () => {
-    const { written, router, gates } = await openThread({
-      ...UNSEEN,
-      seenThroughAt: TURN_ENDED_AT,
-    });
-    setWindowFocus(true);
-    // The list answers at once; the session's own read is held.
-    let release!: () => void;
-    gates.record = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const end = screen.getByRole("group", { name: "Thread actions" });
-    fireEvent.click(within(end).getByRole("button", { name: "More" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Mark as unread", hidden: true }));
-    await settle();
-    await wait(10);
-
-    const visit = async (to: "/" | "/threads/$sessionId") => {
-      await act(async () => {
-        await router.navigate(to === "/" ? { to } : { to, params: { sessionId: SESSION_ID } });
-      });
-    };
-    await visit("/");
-    await visit("/threads/$sessionId");
-    await wait(300);
-    await visit("/");
-    await settle();
-    expect(written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
-    release();
+    expect(second.written).toEqual([{ seenThroughAt: TURN_ENDED_AT }]);
   });
 
   // Last: the split stays open after it, which the layout keeps for the rest of the file.

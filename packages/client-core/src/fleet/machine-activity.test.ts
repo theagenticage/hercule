@@ -264,22 +264,18 @@ describe("describeMachineActivity sentences", () => {
     ],
   ];
 
-  for (const [kind, payload, sentence, category, problem] of cases) {
-    it(`${kind} ${JSON.stringify(payload)} reads "${sentence}"`, () => {
+  it("formats every known event kind into its sentence, category, and problem flag, ignores unknown kinds, and attaches subjectSessionId only to session events", () => {
+    for (const [kind, payload, sentence, category, problem] of cases) {
+      const label = `${kind} ${JSON.stringify(payload)}`;
       const result = single(entry(kind, payload));
-      expect(result.sentence).toBe(sentence);
-      expect(result.category).toBe(category);
-      expect(result.problem).toBe(problem === true);
-    });
-  }
+      expect(result.sentence, label).toBe(sentence);
+      expect(result.category, label).toBe(category);
+      expect(result.problem, label).toBe(problem === true);
+    }
 
-  it("leaves out a kind it does not know", () => {
     expect(describe_([entry("runner.somethingNew", {}), entry("session.continued", {})])).toEqual(
       [],
     );
-  });
-
-  it("names the session an entry is about, and no session for other kinds", () => {
     expect(single(entry("session.spawned", { sessionId: SESSION_ID })).subjectSessionId).toBe(
       SESSION_ID,
     );
@@ -293,17 +289,11 @@ describe("describeMachineActivity actors", () => {
   const actorOf = (actor: Input["actor"]) =>
     single(entry("session.archived", { sessionId: SESSION_ID }, undefined, actor)).actor;
 
-  it("tells the user, a session and the controller apart", () => {
+  it("classifies user, session, system/null, run, and plugin actors", () => {
     expect(actorOf("user")).toEqual({ kind: "user" });
     expect(actorOf(`session:${SESSION_ID}`)).toEqual({ kind: "session", sessionId: SESSION_ID });
     expect(actorOf("system")).toEqual({ kind: "system" });
-  });
-
-  it("reads an entry without an actor as the controller's own act", () => {
     expect(actorOf(null)).toEqual({ kind: "system" });
-  });
-
-  it("keeps a run or a plugin as itself, never as the controller", () => {
     expect(actorOf(`run:${RUN_ID}`)).toEqual({ kind: "other", label: "run 0000bbbb" });
     expect(actorOf("plugin:github")).toEqual({ kind: "other", label: "plugin:github" });
   });
@@ -318,7 +308,7 @@ describe("describeMachineActivity folding", () => {
       over.actor ?? "user",
     );
 
-  it("folds entries of one kind, wording and actor in one minute, newest first", () => {
+  it("folds matching entries within one minute (including non-adjacent and null/system actors), and separates different minutes, actors, runs, states, and wordings", () => {
     const events = [
       spawn("2026-11-03T09:12:01.000Z"),
       spawn("2026-11-03T09:12:20.000Z"),
@@ -328,14 +318,13 @@ describe("describeMachineActivity folding", () => {
     expect(day?.entries).toHaveLength(1);
     const folded = day!.entries[0]!;
     expect(folded.sentence).toBe("3 sessions spawned");
+    expect(folded.count).toBe(3);
     expect(folded.key).toBe(String(events[0]!.id));
     expect(folded.details.map((detail) => detail.eventId)).toEqual(events.map((e) => e.id));
-    // Every line is the same, so no detail repeats it.
     expect(folded.details.every((detail) => detail.line === undefined)).toBe(true);
-  });
+    expect(single(spawn("2026-11-03T09:12:01.000Z")).count).toBe(1);
 
-  it("does not fold across minutes, actors, wordings or runs", () => {
-    const events = [
+    const separateEvents = [
       spawn("2026-11-03T09:12:59.000Z"),
       spawn("2026-11-03T09:13:00.000Z"),
       spawn("2026-11-03T09:13:10.000Z", { actor: "system" }),
@@ -343,69 +332,84 @@ describe("describeMachineActivity folding", () => {
       spawn("2026-11-03T09:13:30.000Z", { runId: OTHER_RUN_ID }),
       entry("session.archived", { sessionId: SESSION_ID }, "2026-11-03T09:13:40.000Z", "user"),
     ].reverse();
-    const [day] = describe_(events);
-    expect(day?.entries.map((each) => each.count)).toEqual([1, 1, 1, 1, 1, 1]);
-  });
+    expect(describe_(separateEvents)[0]?.entries.map((each) => each.count)).toEqual([
+      1, 1, 1, 1, 1, 1,
+    ]);
 
-  it("does not fold two runs whose ids end the same, though both read as the same label", () => {
     const sameTailRun = "01990000-0000-7000-8000-11110000bbbb";
-    const [day] = describe_(
+    const [sameTailDay] = describe_(
       [
         spawn("2026-11-03T09:12:05.000Z", { actor: `run:${RUN_ID}` }),
         spawn("2026-11-03T09:12:30.000Z", { actor: `run:${sameTailRun}` }),
       ].reverse(),
     );
-    expect(day?.entries.map((each) => each.count)).toEqual([1, 1]);
-    expect(day?.entries.map((each) => each.actor)).toEqual([
+    expect(sameTailDay?.entries.map((each) => each.count)).toEqual([1, 1]);
+    expect(sameTailDay?.entries.map((each) => each.actor)).toEqual([
       { kind: "other", label: "run 0000bbbb" },
       { kind: "other", label: "run 0000bbbb" },
     ]);
-  });
 
-  it("folds an entry without an actor with one stamped system, as both read as the controller", () => {
-    const [day] = describe_(
+    const [nullAndSystem] = describe_(
       [
         entry("session.archived", { sessionId: SESSION_ID }, "2026-11-03T09:12:05.000Z", null),
         entry("session.archived", { sessionId: SESSION_ID }, "2026-11-03T09:12:30.000Z", "system"),
       ].reverse(),
     );
-    expect(day?.entries).toHaveLength(1);
-    expect(day?.entries[0]?.count).toBe(2);
-    expect(day?.entries[0]?.actor).toEqual({ kind: "system" });
-  });
+    expect(nullAndSystem?.entries).toHaveLength(1);
+    expect(nullAndSystem?.entries[0]).toMatchObject({ count: 2, actor: { kind: "system" } });
 
-  it("counts the log entries an entry stands for", () => {
-    const [day] = describe_(
-      [1, 2, 3].map((second) => spawn(`2026-11-03T09:12:0${second}.000Z`)).reverse(),
+    const [differentStates] = describe_([
+      entry("runner.stateChanged", { state: "offline" }),
+      entry("runner.stateChanged", { state: "unreachable" }),
+      entry("session.stopped", { reason: "crash" }),
+      entry("session.stopped", {}),
+    ]);
+    expect(differentStates?.entries).toHaveLength(4);
+
+    const [nonAdjacent] = describe_(
+      [
+        spawn("2026-11-03T09:12:05.000Z"),
+        entry("runner.drained", {}, "2026-11-03T09:12:30.000Z"),
+        spawn("2026-11-03T09:12:50.000Z"),
+      ].reverse(),
     );
-    expect(day?.entries[0]?.count).toBe(3);
-    expect(single(spawn("2026-11-03T09:12:01.000Z")).count).toBe(1);
+    expect(nonAdjacent?.entries.map((each) => each.sentence)).toEqual([
+      "2 sessions spawned",
+      "Set to take no new work",
+    ]);
+
+    const [withRun] = describe_(
+      [
+        spawn("2026-11-03T09:12:05.000Z", { runId: RUN_ID }),
+        spawn("2026-11-03T09:12:06.000Z", { runId: RUN_ID }),
+        spawn("2026-11-03T09:14:06.000Z"),
+      ].reverse(),
+    );
+    expect(withRun?.entries[0]).toMatchObject({ sentence: "Session spawned" });
+    expect(withRun?.entries[0]).not.toHaveProperty("runId");
+    expect(withRun?.entries[1]).toMatchObject({ sentence: "2 sessions spawned", runId: RUN_ID });
   });
 
-  it("lists details only when they tell more than the sentence", () => {
+  it("includes details only when they add information, and formats folded workspaces, refusals, repeats, and DST boundaries", () => {
     const deleted = (second: number) =>
       entry("workspace.deleted", { reason: "none" }, `2026-11-03T09:12:0${second}.000Z`);
     const refused = (second: number, runnerMessage: string) =>
       entry("workspace.disposalRefused", { runnerMessage }, `2026-11-03T09:12:0${second}.000Z`);
 
-    // Identical lines and no session: nothing to unfold, folded or not.
     const [identical] = describe_([deleted(1), deleted(2), deleted(3)].reverse());
     expect(identical?.entries[0]).toMatchObject({ count: 3, details: [] });
     expect(single(deleted(1)).details).toEqual([]);
 
-    // Lines that differ: the details say what the sentence does not.
     const [differing] = describe_([refused(1, "In use."), refused(2, "Dirty.")].reverse());
     expect(differing?.entries[0]?.details.map((detail) => detail.line)).toEqual([
       "Could not remove a workspace: Dirty.",
       "Could not remove a workspace: In use.",
     ]);
 
-    // A session: a single entry is about it, and the screen names it after the
-    // sentence. A single entry has nothing to unfold.
     const lone = single(spawn("2026-11-03T09:12:01.000Z"));
     expect(lone.subjectSessionId).toBe(SESSION_ID);
     expect(lone.details).toEqual([]);
-    // A fold has no subject. The lines are all the same, so each detail is its session alone.
+
     const [sessions] = describe_(
       [spawn("2026-11-03T09:12:01.000Z"), spawn("2026-11-03T09:12:02.000Z")].reverse(),
     );
@@ -415,46 +419,8 @@ describe("describeMachineActivity folding", () => {
       SESSION_ID,
     ]);
     expect(sessions?.entries[0]?.details.every((detail) => "line" in detail)).toBe(false);
-  });
 
-  it("does not fold a state with another state, nor a stop reason with another", () => {
-    const [day] = describe_([
-      entry("runner.stateChanged", { state: "offline" }),
-      entry("runner.stateChanged", { state: "unreachable" }),
-      entry("session.stopped", { reason: "crash" }),
-      entry("session.stopped", {}),
-    ]);
-    expect(day?.entries).toHaveLength(4);
-  });
-
-  it("folds entries that are not next to each other, at the place of the newest", () => {
-    const events = [
-      spawn("2026-11-03T09:12:05.000Z"),
-      entry("runner.drained", {}, "2026-11-03T09:12:30.000Z"),
-      spawn("2026-11-03T09:12:50.000Z"),
-    ].reverse();
-    const [day] = describe_(events);
-    expect(day?.entries.map((each) => each.sentence)).toEqual([
-      "2 sessions spawned",
-      "Set to take no new work",
-    ]);
-  });
-
-  it("sets the run only when its sessions were spawned for one run", () => {
-    const [day] = describe_(
-      [
-        spawn("2026-11-03T09:12:05.000Z", { runId: RUN_ID }),
-        spawn("2026-11-03T09:12:06.000Z", { runId: RUN_ID }),
-        spawn("2026-11-03T09:14:06.000Z"),
-      ].reverse(),
-    );
-    expect(day?.entries[0]).toMatchObject({ sentence: "Session spawned" });
-    expect(day?.entries[0]).not.toHaveProperty("runId");
-    expect(day?.entries[1]).toMatchObject({ sentence: "2 sessions spawned", runId: RUN_ID });
-  });
-
-  it("counts removed workspaces, and words other repeats as times", () => {
-    const [day] = describe_(
+    const [repeats] = describe_(
       [
         ...[1, 2, 3, 4, 5, 6].map((second) =>
           entry("workspace.deleted", { reason: "none" }, `2026-11-03T03:10:0${second}.000Z`),
@@ -464,38 +430,33 @@ describe("describeMachineActivity folding", () => {
         entry("runner.stateChanged", { state: "offline" }, "2026-11-03T04:00:20.000Z"),
       ].reverse(),
     );
-    expect(day?.entries.map((each) => each.sentence)).toEqual([
+    expect(repeats?.entries.map((each) => each.sentence)).toEqual([
       "Went offline (2 times)",
       "Back online",
       "6 workspaces of finished runs removed",
     ]);
-  });
 
-  it("words a folded refusal by its count and keeps each message in its detail", () => {
-    const [day] = describe_(
+    const [refusalFold] = describe_(
       [
         entry("workspace.disposalRefused", { runnerMessage: "It has uncommitted changes." }),
         entry("workspace.disposalRefused", { runnerMessage: "It is in use." }),
       ].reverse(),
     );
-    expect(day?.entries).toHaveLength(1);
-    expect(day?.entries[0]?.sentence).toBe("Could not remove 2 workspaces");
-    expect(day?.entries[0]?.details.map((detail) => detail.line)).toEqual([
+    expect(refusalFold?.entries).toHaveLength(1);
+    expect(refusalFold?.entries[0]?.sentence).toBe("Could not remove 2 workspaces");
+    expect(refusalFold?.entries[0]?.details.map((detail) => detail.line)).toEqual([
       "Could not remove a workspace: It is in use.",
       "Could not remove a workspace: It has uncommitted changes.",
     ]);
-  });
 
-  it("keeps the two 02:30 minutes of the night daylight saving time ends apart", () => {
-    // In Europe/Amsterdam the clock goes from 03:00 back to 02:00 on 2026-10-25,
-    // so 02:30 happens at 00:30 UTC and again at 01:30 UTC.
-    const events = [
+    // In Europe/Amsterdam the clock goes from 03:00 back to 02:00 on 2026-10-25.
+    const dstEvents = [
       spawn("2026-10-25T00:30:10.000Z"),
       spawn("2026-10-25T00:30:40.000Z"),
       spawn("2026-10-25T01:30:20.000Z"),
     ].reverse();
-    const [day] = describe_(events, { timezone: "Europe/Amsterdam" });
-    expect(day?.entries.map((each) => [each.time, each.sentence])).toEqual([
+    const [dstDay] = describe_(dstEvents, { timezone: "Europe/Amsterdam" });
+    expect(dstDay?.entries.map((each) => [each.time, each.sentence])).toEqual([
       ["02:30", "Session spawned"],
       ["02:30", "2 sessions spawned"],
     ]);
@@ -503,7 +464,6 @@ describe("describeMachineActivity folding", () => {
 });
 
 describe("describeMachineActivity filters", () => {
-  /** One of every kind that can be a problem, each beside a healthy entry of the same kind, in different minutes. */
   const events = [
     entry("runner.stateChanged", { state: "online" }, "2026-11-03T08:01:00.000Z"),
     entry("runner.stateChanged", { state: "offline" }, "2026-11-03T08:02:00.000Z"),
@@ -529,7 +489,7 @@ describe("describeMachineActivity filters", () => {
       .flatMap((day) => day.entries)
       .map((each) => each.sentence);
 
-  it("keeps exactly the four problems under Problems", () => {
+  it("filters by problems and categories before folding, and lists filter labels in order", () => {
     expect(sentences("problems")).toEqual([
       "Takes no new sessions: free disk is below its limit",
       "Session lost: contact with the machine was lost",
@@ -537,9 +497,6 @@ describe("describeMachineActivity filters", () => {
       "Became unreachable",
       "Went offline",
     ]);
-  });
-
-  it("keeps a category's entries under its filter", () => {
     expect(sentences("workspaces")).toEqual([
       "Could not remove a workspace: In use.",
       "Removed a workspace",
@@ -552,10 +509,8 @@ describe("describeMachineActivity filters", () => {
     expect(sentences("settings")).toEqual(["Claude Max signed in here", "Set to take no new work"]);
     expect(sentences("connection")).toHaveLength(6);
     expect(sentences("all")).toHaveLength(13);
-  });
 
-  it("filters before folding, so Problems never folds in a healthy entry", () => {
-    const [day] = describe_(
+    const [problemFold] = describe_(
       [
         entry("runner.stateChanged", { state: "offline" }, "2026-11-03T08:00:05.000Z"),
         entry("runner.stateChanged", { state: "online" }, "2026-11-03T08:00:20.000Z"),
@@ -563,12 +518,10 @@ describe("describeMachineActivity filters", () => {
       ].reverse(),
       { filter: "problems" },
     );
-    expect(day?.entries).toHaveLength(1);
-    expect(day?.entries[0]?.count).toBe(2);
-    expect(day?.entries[0]?.sentence).toBe("Went offline (2 times)");
-  });
+    expect(problemFold?.entries).toHaveLength(1);
+    expect(problemFold?.entries[0]?.count).toBe(2);
+    expect(problemFold?.entries[0]?.sentence).toBe("Went offline (2 times)");
 
-  it("lists the filters in the order the control shows them", () => {
     expect(MACHINE_ACTIVITY_FILTERS.map((each) => each.label)).toEqual([
       "All",
       "Problems",
@@ -580,10 +533,19 @@ describe("describeMachineActivity filters", () => {
   });
 });
 
-describe("describeMachineActivity days", () => {
+describe("describeMachineActivity days, recent entries, and empty states", () => {
   const at = (iso: string) => entry("runner.drained", {}, iso);
+  const describeRecent = (
+    events: ReadonlyArray<Input>,
+    over: { timezone?: string; today?: Date } = {},
+  ) =>
+    describeRecentMachineActivity(events, {
+      timezone: over.timezone ?? "UTC",
+      today: over.today ?? TODAY,
+      accounts: [],
+    });
 
-  it("heads the days Today, Yesterday, then by weekday and date, newest first", () => {
+  it("groups entries by day in the display timezone with Today, Yesterday, and date headings", () => {
     const days = describe_(
       [
         at("2025-12-29T10:00:00.000Z"),
@@ -599,33 +561,21 @@ describe("describeMachineActivity days", () => {
       ["2025-12-29", "Mon 29 Dec 2025"],
     ]);
     expect(days[0]?.entries[0]?.time).toBe("09:12");
-  });
 
-  it("puts an entry on its day in the display timezone, not in UTC", () => {
-    // 03:30 UTC on 3 November is 19:30 on 2 November in Los Angeles.
-    const events = [at("2026-11-03T03:30:00.000Z")];
-    const utc = describe_(events);
-    const losAngeles = describe_(events, { timezone: "America/Los_Angeles" });
-    expect(utc.map((day) => [day.heading, day.entries[0]?.time])).toEqual([["Today", "03:30"]]);
-    expect(losAngeles.map((day) => [day.key, day.heading, day.entries[0]?.time])).toEqual([
-      ["2026-11-02", "Yesterday", "19:30"],
+    const crossDay = [at("2026-11-03T03:30:00.000Z")];
+    expect(describe_(crossDay).map((day) => [day.heading, day.entries[0]?.time])).toEqual([
+      ["Today", "03:30"],
     ]);
+    expect(
+      describe_(crossDay, { timezone: "America/Los_Angeles" }).map((day) => [
+        day.key,
+        day.heading,
+        day.entries[0]?.time,
+      ]),
+    ).toEqual([["2026-11-02", "Yesterday", "19:30"]]);
   });
-});
 
-describe("describeRecentMachineActivity", () => {
-  const at = (iso: string) => entry("runner.drained", {}, iso);
-  const describeRecent = (
-    events: ReadonlyArray<Input>,
-    over: { timezone?: string; today?: Date } = {},
-  ) =>
-    describeRecentMachineActivity(events, {
-      timezone: over.timezone ?? "UTC",
-      today: over.today ?? TODAY,
-      accounts: [],
-    });
-
-  it("returns the newest five entries, unfiltered", () => {
+  it("returns the newest five recent entries with timezone-aware day labels, and empty for invalid timezones", () => {
     const events = [1, 2, 3, 4, 5, 6, 7].map((minute) => at(`2026-11-03T08:0${minute}:00.000Z`));
     const recent = describeRecent([...events].reverse());
     expect(recent.map((each) => each.key)).toEqual(
@@ -635,45 +585,36 @@ describe("describeRecentMachineActivity", () => {
         .map((each) => String(each.id)),
     );
     expect(describeRecent([entry("runner.stateChanged", { state: "online" })])).toHaveLength(1);
-  });
 
-  it("gives the day of an entry that is not from today, and none for one that is", () => {
-    const recent = describeRecent(
+    const withDays = describeRecent(
       [
         at("2026-10-30T10:00:00.000Z"),
         at("2026-11-02T10:00:00.000Z"),
         at("2026-11-03T09:12:00.000Z"),
       ].reverse(),
     );
-    expect(recent.map((each) => each.day)).toEqual([undefined, "Yesterday", "Fri 30 Oct"]);
-  });
+    expect(withDays.map((each) => each.day)).toEqual([undefined, "Yesterday", "Fri 30 Oct"]);
 
-  it("decides today by date in the timezone, not by the heading", () => {
-    // 03:30 UTC on 3 November is 19:30 on 2 November in Los Angeles, where today is 2 November.
-    const events = [at("2026-11-03T03:30:00.000Z")];
-    expect(describeRecent(events)[0]?.day).toBeUndefined();
+    const tzEvents = [at("2026-11-03T03:30:00.000Z")];
+    expect(describeRecent(tzEvents)[0]?.day).toBeUndefined();
     expect(
-      describeRecent(events, {
+      describeRecent(tzEvents, {
         timezone: "America/Los_Angeles",
         today: new Date("2026-11-03T06:00:00Z"),
       })[0]?.day,
     ).toBeUndefined();
     expect(
-      describeRecent(events, {
+      describeRecent(tzEvents, {
         timezone: "America/Los_Angeles",
         today: new Date("2026-11-03T12:00:00Z"),
       })[0]?.day,
     ).toBe("Yesterday");
-  });
 
-  it("returns nothing for a zone this runtime cannot format", () => {
     expect(describeRecent([at("2026-11-03T09:12:00.000Z")], { timezone: "Not/A_Zone" })).toEqual(
       [],
     );
   });
-});
 
-describe("describeEmptyMachineActivity", () => {
   it("words the empty list for each filter", () => {
     const words = MACHINE_ACTIVITY_FILTERS.map((each) =>
       describeEmptyMachineActivity(each.filter, "atlas"),

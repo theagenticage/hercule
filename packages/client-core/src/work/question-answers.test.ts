@@ -35,10 +35,9 @@ const answerable = (question: ReturnType<typeof decideQuestionAnswers>): Answera
   return question;
 };
 
-describe("which question the pane shows", () => {
-  it("answers a question with one choice and options, with the first option suggested", () => {
-    const shown = decideQuestionAnswers(detailWith(buildQuestionRequest("r1", [REFUNDS])));
-    expect(shown).toEqual({
+describe("question-answers", () => {
+  it("builds answerable pane questions with chips, free text, askers, and blank-text fallback", () => {
+    expect(decideQuestionAnswers(detailWith(buildQuestionRequest("r1", [REFUNDS])))).toEqual({
       kind: "answerable",
       sessionId: "s1",
       requestId: "r1",
@@ -51,128 +50,116 @@ describe("which question the pane shows", () => {
       ],
       placeholder: "Or say something else…",
     });
-  });
 
-  it("answers a question with no options by free text alone", () => {
-    const shown = answerable(
+    const freeText = answerable(
       decideQuestionAnswers(detailWith(buildQuestionRequest("r1", [buildQuestion("Why")]))),
     );
-    expect(shown.chips).toEqual([]);
-    expect(shown.placeholder).toBe("Type your answer");
-  });
+    expect(freeText.chips).toEqual([]);
+    expect(freeText.placeholder).toBe("Type your answer");
 
-  it("names the subagent that asks", () => {
-    const request = buildQuestionRequest("r1", [REFUNDS], { subagentName: "Policy reader" });
-    expect(decideQuestionAnswers(detailWith(request))?.asker).toBe("Policy reader");
-  });
+    expect(
+      decideQuestionAnswers(
+        detailWith(buildQuestionRequest("r1", [REFUNDS], { subagentName: "Policy reader" })),
+      )?.asker,
+    ).toBe("Policy reader");
 
-  it("names no asker for a Thread with no role, and the role when it has one", () => {
-    const request = buildQuestionRequest("r1", [REFUNDS]);
-    const detail = buildDetail(
+    const roleDetail = buildDetail(
       buildAskingCard("s1", "r1"),
-      buildDetailSession("s1", { role: " review ", openRequests: [request] }),
+      buildDetailSession("s1", {
+        role: " review ",
+        openRequests: [buildQuestionRequest("r1", [REFUNDS])],
+      }),
     );
-    expect(decideQuestionAnswers(detail)?.asker).toBe("review");
-    expect(decideQuestionAnswers(detailWith(request))?.asker).toBeNull();
+    expect(decideQuestionAnswers(roleDetail)?.asker).toBe("review");
+
+    expect(
+      decideQuestionAnswers(
+        detailWith(buildQuestionRequest("r1", [buildQuestion("Why", { question: "  " })])),
+      )?.question,
+    ).toBe("Has a question");
   });
 
-  it("words a question the agent asked with no text", () => {
-    const request = buildQuestionRequest("r1", [buildQuestion("Why", { question: "  " })]);
-    expect(decideQuestionAnswers(detailWith(request))?.question).toBe("Has a question");
+  it("defers complex questions to the thread and returns null for missing, closed, mismatched, or approval requests", () => {
+    for (const [label, request] of [
+      [
+        "several questions",
+        buildQuestionRequest("r1", [
+          REFUNDS,
+          buildQuestion("Shipping", { question: "Which carrier?" }),
+        ]),
+      ],
+      ["a multiSelect question", buildQuestionRequest("r1", [{ ...REFUNDS, multiSelect: true }])],
+      ["a secret question", buildQuestionRequest("r1", [{ ...REFUNDS, secret: true }])],
+    ] as const) {
+      expect(decideQuestionAnswers(detailWith(request)), label).toEqual({
+        kind: "open-thread",
+        sessionId: "s1",
+        requestId: "r1",
+        asker: null,
+        question: "Should refunds go back to the original card?",
+      });
+    }
+
+    expect(
+      decideQuestionAnswers(
+        detailWith(
+          buildQuestionRequest("r1", [
+            buildQuestion("A", { question: "First?" }),
+            buildQuestion("B", { question: "Second?" }),
+          ]),
+        ),
+      )?.question,
+    ).toBe("First?");
+
+    expect(
+      decideQuestionAnswers(
+        buildDetail(buildCard("task-1", { failure: FAILURE }), buildDetailSession("s1")),
+      ),
+    ).toBeNull();
+    expect(
+      decideQuestionAnswers(buildDetail(buildAskingCard("s1", "r1"), buildDetailSession("s1"))),
+    ).toBeNull();
+    expect(
+      decideQuestionAnswers(buildDetail(buildAskingCard("s9", "r1"), buildDetailSession("s1"))),
+    ).toBeNull();
+    expect(
+      decideQuestionAnswers(
+        buildDetail(
+          buildAskingCard("s1", "r2"),
+          buildDetailSession("s1", { openRequests: [buildQuestionRequest("r1", [REFUNDS])] }),
+        ),
+      ),
+    ).toBeNull();
+    expect(
+      decideQuestionAnswers(
+        buildDetail(
+          buildAskingCard("s1", "r1"),
+          buildDetailSession("s1", { openRequests: [buildApprovalRequest("r1")] }),
+        ),
+      ),
+    ).toBeNull();
   });
 
-  it.each([
-    [
-      "several questions",
-      buildQuestionRequest("r1", [
-        REFUNDS,
-        buildQuestion("Shipping", { question: "Which carrier?" }),
-      ]),
-    ],
-    ["a multiSelect question", buildQuestionRequest("r1", [{ ...REFUNDS, multiSelect: true }])],
-    ["a secret question", buildQuestionRequest("r1", [{ ...REFUNDS, secret: true }])],
-  ])("only shows %s and leads to the Thread", (_, request) => {
-    expect(decideQuestionAnswers(detailWith(request))).toEqual({
-      kind: "open-thread",
-      sessionId: "s1",
-      requestId: "r1",
-      asker: null,
-      question: "Should refunds go back to the original card?",
-    });
-  });
-
-  it("shows the first question's words when there are several", () => {
-    const request = buildQuestionRequest("r1", [
-      buildQuestion("A", { question: "First?" }),
-      buildQuestion("B", { question: "Second?" }),
-    ]);
-    expect(decideQuestionAnswers(detailWith(request))?.question).toBe("First?");
-  });
-
-  it("shows nothing when the card names no question", () => {
-    const detail = buildDetail(buildCard("task-1", { failure: FAILURE }), buildDetailSession("s1"));
-    expect(decideQuestionAnswers(detail)).toBeNull();
-  });
-
-  it("shows nothing when the Request closed", () => {
-    const detail = buildDetail(buildAskingCard("s1", "r1"), buildDetailSession("s1"));
-    expect(decideQuestionAnswers(detail)).toBeNull();
-  });
-
-  it("shows nothing when the Thread is not among the listed ones", () => {
-    const detail = buildDetail(buildAskingCard("s9", "r1"), buildDetailSession("s1"));
-    expect(decideQuestionAnswers(detail)).toBeNull();
-  });
-
-  it("shows nothing for another Request of the Thread than the one the card names", () => {
-    const detail = buildDetail(
-      buildAskingCard("s1", "r2"),
-      buildDetailSession("s1", { openRequests: [buildQuestionRequest("r1", [REFUNDS])] }),
+  it("builds chip and trimmed text answers and refuses blank or over-length text", () => {
+    const question = answerable(
+      decideQuestionAnswers(detailWith(buildQuestionRequest("r1", [REFUNDS]))),
     );
-    expect(decideQuestionAnswers(detail)).toBeNull();
-  });
 
-  it("never shows an approval as a question", () => {
-    const detail = buildDetail(
-      buildAskingCard("s1", "r1"),
-      buildDetailSession("s1", { openRequests: [buildApprovalRequest("r1")] }),
-    );
-    expect(decideQuestionAnswers(detail)).toBeNull();
-  });
-});
-
-describe("the answers the pane builds", () => {
-  const question = answerable(
-    decideQuestionAnswers(detailWith(buildQuestionRequest("r1", [REFUNDS]))),
-  );
-
-  it("answers with the label of a chip", () => {
     expect(buildPaneAnswers(question, { kind: "chip", label: "Store credit" })).toEqual({
       kind: "send",
       answers: { Refunds: "Store credit" },
     });
-  });
-
-  it("answers with the user's own words, trimmed", () => {
     expect(buildPaneAnswers(question, { kind: "text", text: "  Ask Dana first \n" })).toEqual({
       kind: "send",
       answers: { Refunds: "Ask Dana first" },
     });
-  });
-
-  it("refuses blank text without a notice", () => {
     expect(buildPaneAnswers(question, { kind: "text", text: "  \n" })).toEqual({
       kind: "refuse",
       notice: null,
     });
-  });
-
-  it("refuses text longer than the composer allows, and says why", () => {
-    const result = buildPaneAnswers(question, {
-      kind: "text",
-      text: "x".repeat(MAX_MESSAGE_LENGTH + 1),
-    });
-    expect(result).toEqual({
+    expect(
+      buildPaneAnswers(question, { kind: "text", text: "x".repeat(MAX_MESSAGE_LENGTH + 1) }),
+    ).toEqual({
       kind: "refuse",
       notice: `This answer is longer than ${MAX_MESSAGE_LENGTH.toLocaleString("en-US")} characters.`,
     });

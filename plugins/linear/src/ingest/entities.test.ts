@@ -379,23 +379,25 @@ describe("the entities feed's project listing", () => {
 });
 
 describe("the fields of an issue", () => {
-  it.each([
-    [0, "none", null],
-    [1, "urgent", 3],
-    [2, "high", 3],
-    [3, "medium", 2],
-    [4, "low", 1],
-  ])(
-    "reports Linear's priority %i as %s, and the bars level %s",
-    async (priority, value, level) => {
+  it("maps every Linear priority level to its priority value and bars level", async () => {
+    const cases = [
+      [0, "none", null],
+      [1, "urgent", 3],
+      [2, "high", 3],
+      [3, "medium", 2],
+      [4, "low", 1],
+    ] as const;
+    for (const [priority, value, level] of cases) {
       const { reported } = await pollEntitiesFeed([buildFakeIssue(1, { priority })]);
-
-      expect(full(reconciledIssues(reported).observations[0]).fields).toMatchObject({
+      expect(
+        full(reconciledIssues(reported).observations[0]).fields,
+        String(priority),
+      ).toMatchObject({
         priority: value,
         priorityLevel: level,
       });
-    },
-  );
+    }
+  });
 
   it("reports no project for an issue outside any project, and the workflow state's name as its status", async () => {
     const { reported } = await pollEntitiesFeed([
@@ -441,14 +443,16 @@ describe("the entities feed's refresh", () => {
     },
   ];
 
-  it.each(lifecycleTable)(
-    "reads the state $state.name ($state.type) as $lifecycle, status $status",
-    async ({ state, lifecycle, status }) => {
+  it("maps every Linear workflow state to its lifecycle and status", async () => {
+    for (const { state, lifecycle, status } of lifecycleTable) {
       const observation = await refreshOne(buildFakeIssue(1, { state }));
-
-      expect(observation).toMatchObject({ lifecycle, status, concerns: [] });
-    },
-  );
+      expect(observation, `${state.name} (${state.type})`).toMatchObject({
+        lifecycle,
+        status,
+        concerns: [],
+      });
+    }
+  });
 
   it("keeps an archived or trashed issue readable, with its lifecycle from its state and an Archived fact", async () => {
     const archived = await refreshOne(

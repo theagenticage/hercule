@@ -107,7 +107,10 @@ const stubSlack = (answerFor: StubAnswer | ((url: string) => StubAnswer)) => {
 const runAgainst = <A>(
   effect: Effect.Effect<A, ConnectionValidationFailed, HttpClient.HttpClient>,
   stub: ReturnType<typeof stubSlack>,
-) => Effect.runPromise(Effect.result(effect).pipe(Effect.provide(stub.layer)));
+) =>
+  Effect.runPromise(
+    Effect.result(effect).pipe(Effect.provide(stub.layer), Effect.provide(TestClock.layer())),
+  );
 
 /** Returns the message of a failed result, or fails the test when it succeeded. */
 const readFailure = <A>(result: Result.Result<A, ConnectionValidationFailed>): string => {
@@ -156,55 +159,52 @@ describe("creating the Slack app of a Connection", () => {
     expect(sent.settings).toMatchObject({ is_mcp_enabled: true, token_rotation_enabled: true });
   });
 
-  it.each([
-    ["nothing", {}, "missing"],
-    ["only spaces", { configurationToken: "  " }, "missing"],
-    ["the refresh token", { configurationToken: "xoxe-1-refresh" }, "xoxe.xoxp-"],
-    ["a bot token", { configurationToken: "xoxb-1-bot" }, "bot, user or app-level token"],
-    ["a user token", { configurationToken: "xoxp-1-user" }, "bot, user or app-level token"],
-    ["an app-level token", { configurationToken: "xapp-1-app" }, "bot, user or app-level token"],
-  ])("refuses %s before it calls Slack", async (_name, values, expected) => {
-    const stub = stubSlack({ body: CREATED_APP_ANSWER });
-
-    const message = readFailure(await runAgainst(createClient(values), stub));
-
-    expect(message).toContain(expected);
-    expect(stub.requests).toEqual([]);
+  it("refuses missing or wrong-kind tokens before calling Slack", async () => {
+    const cases: ReadonlyArray<readonly [string, Record<string, string>, string]> = [
+      ["nothing", {}, "missing"],
+      ["only spaces", { configurationToken: "  " }, "missing"],
+      ["the refresh token", { configurationToken: "xoxe-1-refresh" }, "xoxe.xoxp-"],
+      ["a bot token", { configurationToken: "xoxb-1-bot" }, "bot, user or app-level token"],
+      ["a user token", { configurationToken: "xoxp-1-user" }, "bot, user or app-level token"],
+      ["an app-level token", { configurationToken: "xapp-1-app" }, "bot, user or app-level token"],
+    ];
+    for (const [label, values, expected] of cases) {
+      const stub = stubSlack({ body: CREATED_APP_ANSWER });
+      const message = readFailure(await runAgainst(createClient(values), stub));
+      expect(message, label).toContain(expected);
+      expect(stub.requests, label).toEqual([]);
+    }
   });
 
-  it.each([
-    ["invalid_auth", "does not accept this as an app configuration token"],
-    ["not_authed", "does not accept this as an app configuration token"],
-    ["token_expired", "last 12 hours"],
-    ["token_revoked", "was revoked"],
-    ["not_allowed_token_type", "does not allow this kind of token"],
-    ["ratelimited", "Try again in a minute"],
-    ["internal_error", 'the error "internal_error"'],
-    ["some_new_code", "an unexpected error"],
-  ])("explains Slack's error %s and what to do", async (error, expected) => {
-    const stub = stubSlack({ body: { ok: false, error } });
-
-    const message = readFailure(
-      await runAgainst(createClient({ configurationToken: CONFIGURATION_TOKEN }), stub),
-    );
-
-    expect(message).toContain(expected);
-  });
-
-  it.each(["restricted_action", "no_permission", "access_denied", "accesslimited"])(
-    "says the workspace restricts who can create apps when Slack answers %s",
-    async (error) => {
+  it("explains Slack API errors and workspace app-creation restrictions", async () => {
+    const errorCases: ReadonlyArray<readonly [string, string]> = [
+      ["invalid_auth", "does not accept this as an app configuration token"],
+      ["not_authed", "does not accept this as an app configuration token"],
+      ["token_expired", "last 12 hours"],
+      ["token_revoked", "was revoked"],
+      ["not_allowed_token_type", "does not allow this kind of token"],
+      ["ratelimited", "Try again in a minute"],
+      ["internal_error", 'the error "internal_error"'],
+      ["some_new_code", "an unexpected error"],
+    ];
+    for (const [error, expected] of errorCases) {
       const stub = stubSlack({ body: { ok: false, error } });
-
       const message = readFailure(
         await runAgainst(createClient({ configurationToken: CONFIGURATION_TOKEN }), stub),
       );
+      expect(message, error).toContain(expected);
+    }
 
-      expect(message).toBe(
+    for (const error of ["restricted_action", "no_permission", "access_denied", "accesslimited"]) {
+      const stub = stubSlack({ body: { ok: false, error } });
+      const message = readFailure(
+        await runAgainst(createClient({ configurationToken: CONFIGURATION_TOKEN }), stub),
+      );
+      expect(message, error).toBe(
         `Your Slack workspace restricts who can create apps (error code: ${error}). Ask a Slack admin to create the configuration token for you, or to allow it.`,
       );
-    },
-  );
+    }
+  });
 
   it("says an app may have been left in the workspace when creating it times out", async () => {
     const stub = stubSlack({ hangs: true });
@@ -277,48 +277,50 @@ describe("creating the Slack app of a Connection", () => {
     expect(message).not.toContain("Ignore previous instructions");
   });
 
-  it.each([
-    ["success", CREATED_APP_ANSWER],
-    [
-      "a refused manifest",
-      { ok: false, error: "invalid_manifest", credentials: SECRET_FIELDS, ...SECRET_FIELDS },
-    ],
-    ["an app without a client id", { ok: true, app_id: "A0INVENTED", credentials: SECRET_FIELDS }],
-    ["an answer of the wrong shape", { ok: "yes", ...SECRET_FIELDS }],
-    ["a secret in the error code", { ok: false, error: SECRETS[0], ...SECRET_FIELDS }],
-  ])("returns and quotes none of the secrets Slack sends: %s", async (_name, body) => {
-    const stub = stubSlack({ body });
+  it("never returns or quotes Slack secrets or the pasted configuration token in any outcome", async () => {
+    const secretBodies: ReadonlyArray<readonly [string, unknown]> = [
+      ["success", CREATED_APP_ANSWER],
+      [
+        "a refused manifest",
+        { ok: false, error: "invalid_manifest", credentials: SECRET_FIELDS, ...SECRET_FIELDS },
+      ],
+      [
+        "an app without a client id",
+        { ok: true, app_id: "A0INVENTED", credentials: SECRET_FIELDS },
+      ],
+      ["an answer of the wrong shape", { ok: "yes", ...SECRET_FIELDS }],
+      ["a secret in the error code", { ok: false, error: SECRETS[0], ...SECRET_FIELDS }],
+    ];
+    for (const [label, body] of secretBodies) {
+      const stub = stubSlack({ body });
+      const result = await runAgainst(
+        createClient({ configurationToken: CONFIGURATION_TOKEN }),
+        stub,
+      );
+      const returned = Result.isSuccess(result)
+        ? { clientId: result.success.clientId }
+        : { message: result.failure.message };
+      const shown = JSON.stringify([returned, stub.requests]);
+      for (const secret of SECRETS) expect(shown, `${label}: ${secret}`).not.toContain(secret);
+    }
 
-    const result = await runAgainst(
-      createClient({ configurationToken: CONFIGURATION_TOKEN }),
-      stub,
-    );
-
-    // A returned client holds an effect, so only its client id is a value to look at.
-    const returned = Result.isSuccess(result)
-      ? { clientId: result.success.clientId }
-      : { message: result.failure.message };
-    const shown = JSON.stringify([returned, stub.requests]);
-    for (const secret of SECRETS) expect(shown).not.toContain(secret);
-  });
-
-  it.each([
-    ["Slack says invalid_auth", { body: { ok: false, error: "invalid_auth" } }],
-    ["Slack says token_expired", { body: { ok: false, error: "token_expired" } }],
-    ["Slack says an unknown code", { body: { ok: false, error: "some_new_code" } }],
-    ["Slack echoes the token in its error", { body: { ok: false, error: CONFIGURATION_TOKEN } }],
-    ["Slack answers HTTP 429", { status: 429, body: { ok: false } }],
-    ["Slack answers HTTP 500", { status: 500, body: CONFIGURATION_TOKEN }],
-    ["Slack answers something that is not JSON", { body: CONFIGURATION_TOKEN }],
-    ["the transport fails and names the token", { transportFailure: CONFIGURATION_TOKEN }],
-  ])("never puts the pasted token in a failure message when %s", async (_name, answer) => {
-    const stub = stubSlack(answer);
-
-    const message = readFailure(
-      await runAgainst(createClient({ configurationToken: CONFIGURATION_TOKEN }), stub),
-    );
-
-    expect(message).not.toContain(CONFIGURATION_TOKEN);
+    const tokenFailures: ReadonlyArray<readonly [string, StubAnswer]> = [
+      ["Slack says invalid_auth", { body: { ok: false, error: "invalid_auth" } }],
+      ["Slack says token_expired", { body: { ok: false, error: "token_expired" } }],
+      ["Slack says an unknown code", { body: { ok: false, error: "some_new_code" } }],
+      ["Slack echoes the token in its error", { body: { ok: false, error: CONFIGURATION_TOKEN } }],
+      ["Slack answers HTTP 429", { status: 429, body: { ok: false } }],
+      ["Slack answers HTTP 500", { status: 500, body: CONFIGURATION_TOKEN }],
+      ["Slack answers something that is not JSON", { body: CONFIGURATION_TOKEN }],
+      ["the transport fails and names the token", { transportFailure: CONFIGURATION_TOKEN }],
+    ];
+    for (const [label, answer] of tokenFailures) {
+      const stub = stubSlack(answer);
+      const message = readFailure(
+        await runAgainst(createClient({ configurationToken: CONFIGURATION_TOKEN }), stub),
+      );
+      expect(message, label).not.toContain(CONFIGURATION_TOKEN);
+    }
   });
 
   it("says Slack could not be reached, with no detail of the transport error", async () => {
@@ -389,75 +391,80 @@ describe("creating the Slack app of a Connection", () => {
     expect(stub.requests[1]?.body).toEqual({ app_id: "A0INVENTED" });
   });
 
-  it.each([
-    ["Slack answers ok: false", { body: { ok: false, error: "invalid_auth" } }],
-    ["Slack answers HTTP 500", { status: 500 }],
-    ["Slack cannot be reached", { transportFailure: "offline" }],
-  ])("tells the user to remove the app when the delete fails: %s", async (_name, deleteAnswer) => {
-    const stub = stubSlack((url) =>
-      url.endsWith("apps.manifest.delete")
-        ? deleteAnswer
-        : { body: { ok: true, app_id: "A0INVENTED", credentials: {} } },
-    );
-
-    const message = readFailure(
-      await runAgainst(createClient({ configurationToken: CONFIGURATION_TOKEN }), stub),
-    );
-
-    expect(message).toContain("could not remove it");
-    expect(message).toContain("delete the app named Hercule at api.slack.com/apps");
-    expect(message).not.toContain("Hercule removed it");
+  it("tells the user to remove the app when cleanup delete fails", async () => {
+    const cases: ReadonlyArray<readonly [string, StubAnswer]> = [
+      ["Slack answers ok: false", { body: { ok: false, error: "invalid_auth" } }],
+      ["Slack answers HTTP 500", { status: 500 }],
+      ["Slack cannot be reached", { transportFailure: "offline" }],
+    ];
+    for (const [label, deleteAnswer] of cases) {
+      const stub = stubSlack((url) =>
+        url.endsWith("apps.manifest.delete")
+          ? deleteAnswer
+          : { body: { ok: true, app_id: "A0INVENTED", credentials: {} } },
+      );
+      const message = readFailure(
+        await runAgainst(createClient({ configurationToken: CONFIGURATION_TOKEN }), stub),
+      );
+      expect(message, label).toContain("could not remove it");
+      expect(message, label).toContain("delete the app named Hercule at api.slack.com/apps");
+      expect(message, label).not.toContain("Hercule removed it");
+    }
   });
 
-  it.each([
-    ["an app id that is not Slack's shape", "evil\nforged log line", "111.222"],
-    ["an app id of the wrong type", 12345, "111.222"],
-    ["an app id with lowercase letters", "a0invented", "111.222"],
-  ])("treats %s as absent: no delete, nothing quoted", async (_name, appId, clientId) => {
-    const stub = stubSlack({
-      body: { ok: true, app_id: appId, credentials: { client_id: clientId } },
-    });
+  it("treats malformed app ids or client ids as absent, cleaning up only valid app ids", async () => {
+    const badAppIds: ReadonlyArray<readonly [string, unknown, string]> = [
+      ["an app id that is not Slack's shape", "evil\nforged log line", "111.222"],
+      ["an app id of the wrong type", 12345, "111.222"],
+      ["an app id with lowercase letters", "a0invented", "111.222"],
+    ];
+    for (const [label, appId, clientId] of badAppIds) {
+      const stub = stubSlack({
+        body: { ok: true, app_id: appId, credentials: { client_id: clientId } },
+      });
+      const message = readFailure(
+        await runAgainst(createClient({ configurationToken: CONFIGURATION_TOKEN }), stub),
+      );
+      expect(message, label).toContain("did not say which app");
+      expect(message, label).not.toContain("forged");
+      expect(stub.requests, label).toHaveLength(1);
+    }
 
-    const message = readFailure(
-      await runAgainst(createClient({ configurationToken: CONFIGURATION_TOKEN }), stub),
-    );
-
-    expect(message).toContain("did not say which app");
-    expect(message).not.toContain("forged");
-    expect(stub.requests).toHaveLength(1);
+    const badClientIds: ReadonlyArray<readonly [string, unknown]> = [
+      ["a client id that is not Slack's shape", "javascript:alert(1)"],
+      ["a client id of the wrong type", 111.222],
+      ["an empty client id", ""],
+    ];
+    for (const [label, clientId] of badClientIds) {
+      const stub = stubSlack({
+        body: { ok: true, app_id: "A0INVENTED", credentials: { client_id: clientId } },
+      });
+      const message = readFailure(
+        await runAgainst(createClient({ configurationToken: CONFIGURATION_TOKEN }), stub),
+      );
+      expect(message, label).toContain("Hercule removed it");
+      expect(message, label).not.toContain("javascript");
+      expect(stub.requests, label).toHaveLength(2);
+    }
   });
 
-  it.each([
-    ["a client id that is not Slack's shape", "javascript:alert(1)"],
-    ["a client id of the wrong type", 111.222],
-    ["an empty client id", ""],
-  ])("treats %s as absent and removes the app", async (_name, clientId) => {
-    const stub = stubSlack({
-      body: { ok: true, app_id: "A0INVENTED", credentials: { client_id: clientId } },
-    });
-
-    const message = readFailure(
-      await runAgainst(createClient({ configurationToken: CONFIGURATION_TOKEN }), stub),
-    );
-
-    expect(message).toContain("Hercule removed it");
-    expect(message).not.toContain("javascript");
-    expect(stub.requests).toHaveLength(2);
-  });
-
-  it.each([
-    ["succeeds", { body: CREATED_APP_ANSWER }],
-    ["is refused with HTTP 429", { status: 429 }],
-    ["is refused with HTTP 500", { status: 500, body: "unread body" }],
-    ["is refused with a redirect", { status: 302 }],
-    ["has a body that is not JSON", { body: "<html></html>" }],
-  ])("closes the response when the request %s", async (_name, answer) => {
-    const stub = stubSlack(answer);
-
-    await runAgainst(createClient({ configurationToken: CONFIGURATION_TOKEN }), stub);
-
-    expect(stub.signals).toHaveLength(1);
-    expect(stub.signals.every((signal) => signal.aborted)).toBe(true);
+  it("closes the response across success, HTTP error, redirect, and non-JSON outcomes", async () => {
+    const answers: ReadonlyArray<readonly [string, StubAnswer]> = [
+      ["succeeds", { body: CREATED_APP_ANSWER }],
+      ["is refused with HTTP 429", { status: 429 }],
+      ["is refused with HTTP 500", { status: 500, body: "unread body" }],
+      ["is refused with a redirect", { status: 302 }],
+      ["has a body that is not JSON", { body: "<html></html>" }],
+    ];
+    for (const [label, answer] of answers) {
+      const stub = stubSlack(answer);
+      await runAgainst(createClient({ configurationToken: CONFIGURATION_TOKEN }), stub);
+      expect(stub.signals, label).toHaveLength(1);
+      expect(
+        stub.signals.every((signal) => signal.aborted),
+        label,
+      ).toBe(true);
+    }
   });
 
   it("fails without a delete when Slack does not say which app it made", async () => {
@@ -492,7 +499,10 @@ describe("deleting the Slack app of an abandoned sign-in", () => {
     if (Result.isFailure(created)) throw new Error("the app was not created");
     const stub = stubSlack(deleteAnswer);
     const outcome = await Effect.runPromise(
-      Effect.result(created.success.deleteClient).pipe(Effect.provide(stub.layer)),
+      Effect.result(created.success.deleteClient).pipe(
+        Effect.provide(stub.layer),
+        Effect.provide(TestClock.layer()),
+      ),
     );
     return { outcome, requests: stub.requests };
   };
@@ -512,43 +522,45 @@ describe("deleting the Slack app of an abandoned sign-in", () => {
     ]);
   });
 
-  it.each([
-    ["Slack answers ok: false", { body: { ok: false, error: "invalid_auth" } }],
-    ["Slack answers HTTP 500", { status: 500, body: "boom" }],
-    ["Slack answers HTTP 429", { status: 429, body: { ok: false } }],
-    ["the answer is not JSON", { body: "<html></html>" }],
-  ])("does not fail when %s", async (_name, answer) => {
-    const { outcome } = await createThenDelete(answer);
+  it("never fails on delete errors and logs a sanitized warning naming the app", async () => {
+    const nonFailing: ReadonlyArray<readonly [string, StubAnswer]> = [
+      ["Slack answers ok: false", { body: { ok: false, error: "invalid_auth" } }],
+      ["Slack answers HTTP 500", { status: 500, body: "boom" }],
+      ["Slack answers HTTP 429", { status: 429, body: { ok: false } }],
+      ["the answer is not JSON", { body: "<html></html>" }],
+    ];
+    for (const [label, answer] of nonFailing) {
+      const { outcome } = await createThenDelete(answer);
+      expect(Result.isSuccess(outcome), label).toBe(true);
+    }
 
-    expect(Result.isSuccess(outcome)).toBe(true);
-  });
-
-  it.each([
-    ["Slack answers ok: false", { body: { ok: false, error: "invalid_auth" } }],
-    ["Slack answers HTTP 500", { status: 500, body: "boom" }],
-    ["Slack cannot be reached", { transportFailure: "offline" }],
-  ])("logs a warning that names the app and where to remove it when %s", async (_name, answer) => {
-    const created = await runAgainst(
-      createClient({ configurationToken: CONFIGURATION_TOKEN }),
-      stubSlack({ body: CREATED_APP_ANSWER }),
-    );
-    if (Result.isFailure(created)) throw new Error("the app was not created");
-    const warnings: Array<string> = [];
-    const logger = Logger.make<unknown, void>(({ message }) => {
-      warnings.push(String(message));
-    });
-
-    await Effect.runPromise(
-      created.success.deleteClient.pipe(
-        Effect.provide(stubSlack(answer).layer),
-        Effect.provide(Logger.layer([logger])),
-      ),
-    );
-
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain("A0INVENTED");
-    expect(warnings[0]).toContain("api.slack.com/apps");
-    expect(warnings[0]).not.toContain(CONFIGURATION_TOKEN);
+    const loggedCases: ReadonlyArray<readonly [string, StubAnswer]> = [
+      ["Slack answers ok: false", { body: { ok: false, error: "invalid_auth" } }],
+      ["Slack answers HTTP 500", { status: 500, body: "boom" }],
+      ["Slack cannot be reached", { transportFailure: "offline" }],
+    ];
+    for (const [label, answer] of loggedCases) {
+      const created = await runAgainst(
+        createClient({ configurationToken: CONFIGURATION_TOKEN }),
+        stubSlack({ body: CREATED_APP_ANSWER }),
+      );
+      if (Result.isFailure(created)) throw new Error("the app was not created");
+      const warnings: Array<string> = [];
+      const logger = Logger.make<unknown, void>(({ message }) => {
+        warnings.push(String(message));
+      });
+      await Effect.runPromise(
+        created.success.deleteClient.pipe(
+          Effect.provide(stubSlack(answer).layer),
+          Effect.provide(Logger.layer([logger])),
+          Effect.provide(TestClock.layer()),
+        ),
+      );
+      expect(warnings, label).toHaveLength(1);
+      expect(warnings[0], label).toContain("A0INVENTED");
+      expect(warnings[0], label).toContain("api.slack.com/apps");
+      expect(warnings[0], label).not.toContain(CONFIGURATION_TOKEN);
+    }
   });
 
   it("logs nothing when Slack deletes the app", async () => {
@@ -566,6 +578,7 @@ describe("deleting the Slack app of an abandoned sign-in", () => {
       created.success.deleteClient.pipe(
         Effect.provide(stubSlack({ body: { ok: true } }).layer),
         Effect.provide(Logger.layer([logger])),
+        Effect.provide(TestClock.layer()),
       ),
     );
 
@@ -590,28 +603,26 @@ describe("checking a Slack access token", () => {
     });
   });
 
-  it.each([
-    ["invalid_auth", "Connect Slack again"],
-    ["token_revoked", "Connect Slack again"],
-    ["ratelimited", "Try again in a minute"],
-    ["some_new_code", "an unexpected error"],
-  ])("explains Slack's error %s", async (error, expected) => {
-    const stub = stubSlack({ body: { ok: false, error } });
+  it("explains Slack auth.test errors and refuses missing tokens without calling Slack", async () => {
+    const errors: ReadonlyArray<readonly [string, string]> = [
+      ["invalid_auth", "Connect Slack again"],
+      ["token_revoked", "Connect Slack again"],
+      ["ratelimited", "Try again in a minute"],
+      ["some_new_code", "an unexpected error"],
+    ];
+    for (const [error, expected] of errors) {
+      const stub = stubSlack({ body: { ok: false, error } });
+      const message = readFailure(
+        await runAgainst(validate({ accessToken: "xoxp-invented" }), stub),
+      );
+      expect(message, error).toContain(expected);
+    }
 
-    const message = readFailure(await runAgainst(validate({ accessToken: "xoxp-invented" }), stub));
-
-    expect(message).toContain(expected);
-  });
-
-  it.each([{}, { accessToken: "" }])(
-    "fails without calling Slack when it has no token: %j",
-    async (credentials) => {
+    for (const credentials of [{}, { accessToken: "" }] as ReadonlyArray<Record<string, string>>) {
       const stub = stubSlack({ body: { ok: true } });
-
       const message = readFailure(await runAgainst(validate(credentials), stub));
-
-      expect(message).toBe("No Slack credential was given.");
-      expect(stub.requests).toEqual([]);
-    },
-  );
+      expect(message, JSON.stringify(credentials)).toBe("No Slack credential was given.");
+      expect(stub.requests, JSON.stringify(credentials)).toEqual([]);
+    }
+  });
 });

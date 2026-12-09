@@ -13,18 +13,15 @@ const STATUSES: readonly McpServer["status"][] = [
 ];
 
 describe("needsSignIn", () => {
-  it.each(STATUSES.flatMap((status) => [true, false].map((enabled) => ({ status, enabled }))))(
-    "agrees with the table of status facts for a server whose status is $status and enabled is $enabled",
-    ({ status, enabled }) => {
-      const server = buildServer("s-1", "sentry", "c-1", { status, enabled });
-
-      expect(needsSignIn(server)).toBe(
-        MCP_SERVER_STATUS_FACTS[decideDisplayStatus(server)].needsSignIn,
-      );
-    },
-  );
-
-  it("is false for a server switched off, whatever its status was", () => {
+  it("agrees with MCP_SERVER_STATUS_FACTS across all status/enabled combinations and is false when disabled", () => {
+    for (const status of STATUSES) {
+      for (const enabled of [true, false]) {
+        const server = buildServer("s-1", "sentry", "c-1", { status, enabled });
+        expect(needsSignIn(server), `${status} enabled=${String(enabled)}`).toBe(
+          MCP_SERVER_STATUS_FACTS[decideDisplayStatus(server)].needsSignIn,
+        );
+      }
+    }
     expect(
       needsSignIn(buildServer("s-1", "sentry", "c-1", { status: "needs-sign-in", enabled: false })),
     ).toBe(false);

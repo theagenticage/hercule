@@ -6,7 +6,7 @@
   // which takes most of its time; oxlint runs them on TypeScript 7 in a
   // fraction of it. Every other rule, including the import bans and the React
   // hooks rules, stays in eslint.config.js.
-  "plugins": ["typescript"],
+  "plugins": ["typescript", "vitest"],
   "categories": { "correctness": "off" },
   // The JavaScript files are configuration and the pre-paint theme scripts,
   // which have no types to check.
@@ -50,5 +50,19 @@
     "typescript/restrict-plus-operands": "error",
     "typescript/restrict-template-expressions": "error",
     "typescript/unbound-method": "error"
-  }
+  },
+  "overrides": [
+    {
+      "files": ["**/*.test.ts", "**/*.test.tsx"],
+      "rules": {
+        "vitest/no-commented-out-tests": "error",
+        "vitest/no-disabled-tests": "error",
+        "vitest/no-focused-tests": "error",
+        "vitest/no-identical-title": "error",
+        "vitest/require-awaited-expect-poll": "error",
+        "vitest/valid-describe-callback": "error",
+        "vitest/warn-todo": "error"
+      }
+    }
+  ]
 }

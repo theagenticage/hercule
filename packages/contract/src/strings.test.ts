@@ -152,12 +152,15 @@ describe("a resource's remote", () => {
 });
 
 describe("lowerFirst", () => {
-  it.each([
-    ["Review requested", "review requested"],
-    ["FYI", "FYI"],
-    ["", ""],
-  ])("turns %j into %j", (text, expected) => {
-    expect(lowerFirst(text)).toBe(expected);
+  it("lowercases the first letter except for acronyms and empty strings", () => {
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      ["Review requested", "review requested"],
+      ["FYI", "FYI"],
+      ["", ""],
+    ];
+    for (const [text, expected] of cases) {
+      expect(lowerFirst(text), JSON.stringify(text)).toBe(expected);
+    }
   });
 });
 

@@ -76,125 +76,114 @@ const NONE = {
 };
 
 describe("deciding the MCP config of a Codex thread", () => {
-  describe("when no layer sets a server's name", () => {
-    it("gives the server's URL, the name of the token variable, and the tool list feature", async () => {
-      const { decision, asked } = await decide(NONE);
+  it("configures MCP servers with per-access-mode approval mode and skips config/read when no servers are requested", async () => {
+    const { decision, asked } = await decide(NONE);
 
-      expect(decision).toEqual({
-        config: {
-          "mcp_servers.tools.url": GATEWAY.url,
-          "mcp_servers.tools.bearer_token_env_var": SESSION_TOKEN_VARIABLE,
-          "mcp_servers.tools.default_tools_approval_mode": "prompt",
-          "features.mcp_tool_list_changed": true,
-        },
-        hasMcpGateway: true,
-        warnings: [],
-      });
-      expect(asked).toEqual([{ method: "config/read", params: { cwd: CWD, includeLayers: true } }]);
+    expect(decision).toEqual({
+      config: {
+        "mcp_servers.tools.url": GATEWAY.url,
+        "mcp_servers.tools.bearer_token_env_var": SESSION_TOKEN_VARIABLE,
+        "mcp_servers.tools.default_tools_approval_mode": "prompt",
+        "features.mcp_tool_list_changed": true,
+      },
+      hasMcpGateway: true,
+      warnings: [],
     });
+    expect(asked).toEqual([{ method: "config/read", params: { cwd: CWD, includeLayers: true } }]);
 
-    it.each([
+    for (const [accessMode, approvalMode] of [
       ["approval-required", "prompt"],
       ["auto-accept-edits", "prompt"],
       ["auto", "prompt"],
       ["full-access", "approve"],
-    ] as const)("asks about calls in %s mode as %s", async (accessMode, approvalMode) => {
-      const { decision } = await decide(NONE, { accessMode });
-
-      expect(decision.config).toMatchObject({
+    ] as const) {
+      const result = await decide(NONE, { accessMode });
+      expect(result.decision.config, accessMode).toMatchObject({
         "mcp_servers.tools.default_tools_approval_mode": approvalMode,
       });
+    }
+
+    const empty = await decide(NONE, { servers: [] });
+    expect(empty.decision, "empty servers").toEqual({
+      config: undefined,
+      hasMcpGateway: false,
+      warnings: [],
     });
+    expect(empty.asked, "empty servers makes no request").toEqual([]);
   });
 
-  it("makes no request, and gives no config, for a session with no MCP server", async () => {
-    const { decision, asked } = await decide(NONE, { servers: [] });
-
-    expect(decision).toEqual({ config: undefined, hasMcpGateway: false, warnings: [] });
-    expect(asked).toEqual([]);
-  });
-
-  describe("when a layer sets the name of a server", () => {
-    it.each([
+  it("warns and omits colliding servers across layer shapes, untrusted projects, and partial collisions", async () => {
+    const collidingShapes: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
       ["a key of its table", { tools: { url: "http://example.test/mcp" } }],
       ["a nested key", { tools: { tools: { x: { approval_mode: "approve" } } } }],
       ["the table with nothing in it", { tools: {} }],
-    ])("gives no config, and warns with the folder and the fix, for %s", async (_name, servers) => {
+    ];
+    for (const [label, servers] of collidingShapes) {
       const { decision } = await decide({ reply: buildReplyWithLayer(PROJECT, servers) });
-
-      expect(decision.config).toBeUndefined();
+      expect(decision.config, label).toBeUndefined();
       // The thread's server named `tools` is then that layer's, not the gateway.
-      expect(decision.hasMcpGateway).toBe(false);
-      expect(decision.warnings).toHaveLength(1);
-      expect(decision.warnings[0]).toContain("/work/repo/.codex");
-      expect(decision.warnings[0]).toContain("config.toml");
-      expect(decision.warnings[0]).toContain('MCP server named "tools"');
-      expect(decision.warnings[0]).toContain("Rename or remove");
-    });
+      expect(decision.hasMcpGateway, label).toBe(false);
+      expect(decision.warnings, label).toHaveLength(1);
+      expect(decision.warnings[0], label).toContain("/work/repo/.codex");
+      expect(decision.warnings[0], label).toContain("config.toml");
+      expect(decision.warnings[0], label).toContain('MCP server named "tools"');
+      expect(decision.warnings[0], label).toContain("Rename or remove");
+    }
 
-    it("counts a project layer that is not trusted yet, because starting the thread trusts it", async () => {
-      const reply = buildReplyWithLayer(
+    const untrusted = await decide({
+      reply: buildReplyWithLayer(
         PROJECT,
         { tools: { enabled: false } },
         { disabledReason: "this project is not trusted" },
-      );
-
-      const { decision } = await decide({ reply });
-
-      expect(decision.config).toBeUndefined();
-      expect(decision.warnings[0]).toContain("/work/repo/.codex");
+      ),
     });
+    expect(untrusted.decision.config, "untrusted project").toBeUndefined();
+    expect(untrusted.decision.warnings[0], "untrusted project").toContain("/work/repo/.codex");
 
-    it("names the file of a layer that is a file, and the kind of any other", async () => {
-      const file = { type: "user", file: "/home/me/.codex/config.toml" };
-
-      const fromFile = await decide({ reply: buildReplyWithLayer(file, { tools: {} }) });
-      const fromOther = await decide({
-        reply: buildReplyWithLayer({ type: "sessionFlags" }, { tools: {} }),
-      });
-
-      expect(fromFile.decision.warnings[0]).toContain("/home/me/.codex/config.toml");
-      expect(fromOther.decision.warnings[0]).toContain("sessionFlags");
+    const file = { type: "user", file: "/home/me/.codex/config.toml" };
+    const fromFile = await decide({ reply: buildReplyWithLayer(file, { tools: {} }) });
+    const fromOther = await decide({
+      reply: buildReplyWithLayer({ type: "sessionFlags" }, { tools: {} }),
     });
+    expect(fromFile.decision.warnings[0], "file layer").toContain("/home/me/.codex/config.toml");
+    expect(fromOther.decision.warnings[0], "non-file layer").toContain("sessionFlags");
 
-    it("is not fooled by another server's name, or by one that only starts like it", async () => {
-      const { decision } = await decide({
-        reply: buildReplyWithLayer(PROJECT, { docs: { command: "docs-server" }, tools_extra: {} }),
-      });
-
-      expect(decision.config).toMatchObject({ "mcp_servers.tools.url": GATEWAY.url });
-      expect(decision.warnings).toEqual([]);
+    const unrelated = await decide({
+      reply: buildReplyWithLayer(PROJECT, { docs: { command: "docs-server" }, tools_extra: {} }),
     });
-
-    it("leaves out only the server whose name is taken, and warns for it", async () => {
-      const { decision } = await decide(
-        { reply: buildReplyWithLayer(PROJECT, { docs: { command: "docs-server" } }) },
-        { servers: [GATEWAY, DOCS] },
-      );
-
-      expect(decision.config).toMatchObject({ "mcp_servers.tools.url": GATEWAY.url });
-      expect(decision.config).not.toHaveProperty(["mcp_servers.docs.url"]);
-      expect(decision.hasMcpGateway).toBe(true);
-      expect(decision.warnings).toHaveLength(1);
-      expect(decision.warnings[0]).toContain('"docs"');
+    expect(unrelated.decision.config, "unrelated names").toMatchObject({
+      "mcp_servers.tools.url": GATEWAY.url,
     });
+    expect(unrelated.decision.warnings, "unrelated names").toEqual([]);
+
+    const partial = await decide(
+      { reply: buildReplyWithLayer(PROJECT, { docs: { command: "docs-server" } }) },
+      { servers: [GATEWAY, DOCS] },
+    );
+    expect(partial.decision.config, "partial collision").toMatchObject({
+      "mcp_servers.tools.url": GATEWAY.url,
+    });
+    expect(partial.decision.config, "partial collision").not.toHaveProperty([
+      "mcp_servers.docs.url",
+    ]);
+    expect(partial.decision.hasMcpGateway, "partial collision").toBe(true);
+    expect(partial.decision.warnings, "partial collision").toHaveLength(1);
+    expect(partial.decision.warnings[0], "partial collision").toContain('"docs"');
   });
 
-  describe("when the configuration cannot be read", () => {
-    it("gives no config, and warns with Codex's own message, when the request fails", async () => {
-      const { decision } = await decide({
-        failure: { message: "invalid transport in `mcp_servers.tools`" },
-      });
-
-      expect(decision.config).toBeUndefined();
-      expect(decision.hasMcpGateway).toBe(false);
-      expect(decision.warnings).toHaveLength(1);
-      expect(decision.warnings[0]).toContain("invalid transport in `mcp_servers.tools`");
+  it("warns and omits config when config/read fails or returns an unreadable reply", async () => {
+    const failed = await decide({
+      failure: { message: "invalid transport in `mcp_servers.tools`" },
     });
+    expect(failed.decision.config, "rpc failure").toBeUndefined();
+    expect(failed.decision.hasMcpGateway, "rpc failure").toBe(false);
+    expect(failed.decision.warnings, "rpc failure").toHaveLength(1);
+    expect(failed.decision.warnings[0], "rpc failure").toContain(
+      "invalid transport in `mcp_servers.tools`",
+    );
 
     const FILE = { type: "user", file: "/home/me/.codex/config.toml" };
-
-    it.each([
+    const unreadableReplies: ReadonlyArray<readonly [string, unknown]> = [
       ["no layers", { config: {} }],
       ["an empty list of layers, which a real reply never has", { config: {}, layers: [] }],
       ["layers that are null", { config: {}, layers: null }],
@@ -204,24 +193,16 @@ describe("deciding the MCP config of a Codex thread", () => {
       ["a layer whose settings are not an object", { layers: [{ name: FILE, config: "nothing" }] }],
       ["a layer whose settings are a list", { layers: [{ name: FILE, config: [] }] }],
       ["a layer with no source", { layers: [{ config: {} }] }],
-    ])(
-      "gives no config, and warns that the reply was not understood, for %s",
-      async (_name, reply) => {
-        const { decision } = await decide({ reply });
-
-        expect(decision.config).toBeUndefined();
-        expect(decision.warnings).toHaveLength(1);
-        expect(decision.warnings[0]).toContain("not understood");
-      },
-    );
-
-    it("counts one unreadable layer among readable ones as unread", async () => {
-      const { decision } = await decide({
-        reply: { layers: [{ name: FILE, config: {} }, { name: FILE }] },
-      });
-
-      expect(decision.config).toBeUndefined();
-      expect(decision.warnings[0]).toContain("not understood");
-    });
+      [
+        "one unreadable layer among readable ones",
+        { layers: [{ name: FILE, config: {} }, { name: FILE }] },
+      ],
+    ];
+    for (const [label, reply] of unreadableReplies) {
+      const { decision } = await decide({ reply });
+      expect(decision.config, label).toBeUndefined();
+      expect(decision.warnings, label).toHaveLength(1);
+      expect(decision.warnings[0], label).toContain("not understood");
+    }
   });
 });

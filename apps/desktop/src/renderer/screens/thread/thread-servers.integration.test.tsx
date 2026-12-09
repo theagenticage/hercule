@@ -1,19 +1,9 @@
 /**
  * Tests that one open thread owns the reads and the topic of its MCP servers
- * (see `ThreadServersProvider`), against the stubbed controller. Each test
- * counts the requests for the servers, and the topic held, after the first
- * pushes, so the reads a test counts are the thread's own: an empty thread
- * and a menu opened for Attach read nothing, a thread with a line about
- * servers and a thread with servers read once and hold the topic, the
- * handoff from the submenu to the picker keeps the topic and reads nothing
- * more, and a draft pick naming only servers deleted since keeps the topic.
- *
- * The words, the red dot and the rules behind them are tested in client-core
- * (`thread-servers.test.ts`). `plus-menu.integration.test.tsx` tests what the
- * menu writes.
+ * (see `ThreadServersProvider`), against the stubbed controller.
  */
 import { describe, expect, it, vi } from "vitest";
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { queryKeys } from "@hercule/client-core";
 import { describeThreadStartFoot } from "@hercule/client-core/mcp-servers";
 import { describeThreadServers } from "@hercule/client-core/mcp-servers/first-screen";
@@ -45,16 +35,12 @@ import {
   withServers,
 } from "./thread-servers.testing";
 
-// Counts the thread's descriptions without changing what they say: the provider describes the
-// thread each time its inputs change, so the count shows how often it redraws what it shares.
 vi.mock("@hercule/client-core/mcp-servers/first-screen", async (importOriginal) => {
   const original =
     await importOriginal<typeof import("@hercule/client-core/mcp-servers/first-screen")>();
   return { ...original, describeThreadServers: vi.fn(original.describeThreadServers) };
 });
 
-// Lets a test record each description of the foot the editor draws, to look at every render and
-// not only the one that settles. It describes the foot as the real function does.
 const foot = vi.hoisted(() => ({
   describe: undefined as unknown as typeof describeThreadStartFoot,
 }));
@@ -66,19 +52,13 @@ vi.mock("@hercule/client-core/mcp-servers", async (importOriginal) => {
 
 const SERVER_LIST = "/api/v1/mcp-servers";
 
-/**
- * Returns the click handler a button has now. Called later, it stands for a click that began on the
- * render this button came from, before the cache changed.
- */
 const readClickHandler = (button: HTMLElement): (() => void) => {
   const key = Object.keys(button).find((each) => each.startsWith("__reactProps$"))!;
   return (button as unknown as Record<string, { onClick: () => void }>)[key]!.onClick;
 };
 
-/** An id that names no server, as a server deleted since a pick was made. */
 const DELETED_ID = "01a06d02-8300-7000-8000-0000000000ff";
 
-/** The idle fixture thread with `count` warning lines about the server `mcpServerId` after its transcript. */
 const threadWithLines = (mcpServerId: string, count: number): ThreadRecords => {
   const { session } = THREAD_FIXTURES.finished;
   let transcript = THREAD_FIXTURES.finished.transcript;
@@ -95,7 +75,6 @@ const threadWithLines = (mcpServerId: string, count: number): ThreadRecords => {
   return { ...THREAD_FIXTURES.finished, transcript };
 };
 
-/** Returns `count` ready servers named `tool01`, `tool02`, ... all on the Linear Connection. */
 const buildManyServers = (count: number) =>
   Array.from({ length: count }, (_, index) =>
     buildServer(
@@ -106,35 +85,27 @@ const buildManyServers = (count: number) =>
   );
 
 describe("an open thread's reads of MCP servers", () => {
-  it("reads nothing for an empty thread, and nothing for a menu opened for Attach", async () => {
-    const app = await openComposerApp(`/threads/${THREAD_FIXTURES.finished.session.id}`, {
+  it("reads nothing for an empty thread or Attach menu, and reads once for a thread with server warning lines", async () => {
+    const empty = await openComposerApp(`/threads/${THREAD_FIXTURES.finished.session.id}`, {
       servers: [LINEAR],
     });
     const popover = await findPlusPopover();
-
     toggleMenu(popover, "open");
+    expect(findCalls(empty.calls, "GET", SERVER_LIST)).toHaveLength(0);
+    expect(empty.live.readTopics()).not.toContain("mcpServer");
+    cleanup();
 
-    expect(findCalls(app.calls, "GET", SERVER_LIST)).toHaveLength(0);
-    expect(app.live.readTopics()).not.toContain("mcpServer");
-  });
-
-  it("reads the servers once and holds the topic for a thread whose only reason is a line about them, whatever the number of lines", async () => {
     const thread = threadWithLines(LINEAR_ID, 2);
-    const app = await openComposerApp(`/threads/${thread.session.id}`, {
+    const withLines = await openComposerApp(`/threads/${thread.session.id}`, {
       thread,
       servers: [LINEAR],
     });
-
-    await waitForTopicReads(app);
-
-    expect(app.live.readTopics()).toContain("mcpServer");
-    // The read when the thread opened, and the one on the topic's first push, not one per line.
-    expect(findCalls(app.calls, "GET", SERVER_LIST)).toHaveLength(2);
+    await waitForTopicReads(withLines);
+    expect(withLines.live.readTopics()).toContain("mcpServer");
+    expect(findCalls(withLines.calls, "GET", SERVER_LIST)).toHaveLength(2);
   });
 
-  it("keeps the subscription, and reads nothing more, from the submenu to the picker of an empty thread", async () => {
-    // The list is empty, so only the open menu or picker holds the topic: a flag that dropped
-    // during the handoff would drop the subscription and make it again.
+  it("keeps the subscription without refetching from submenu to picker, and drops it when the picker closes", async () => {
     const app = await openComposerApp(`/threads/${THREAD_FIXTURES.finished.session.id}`, {
       servers: [LINEAR, ...buildManyServers(9)],
     });
@@ -148,7 +119,6 @@ describe("an open thread's reads of MCP servers", () => {
       within(popover).getByRole("menuitem", { name: /more servers?…$/, hidden: true }),
     );
     const picker = await screen.findByRole("dialog", { name: "MCP servers of this thread" });
-    // The browser reports the closed menu, which jsdom does not.
     toggleMenu(popover, "closed");
     await waitForTopicReads(app);
 
@@ -156,76 +126,53 @@ describe("an open thread's reads of MCP servers", () => {
     expect(app.live.countSubscriptions("mcpServer")).toBe(subscriptions);
     expect(findCalls(app.calls, "GET", SERVER_LIST)).toHaveLength(reads);
     expect(within(picker).getAllByRole("checkbox").length).toBeGreaterThan(8);
-  });
-
-  it("drops the topic of an empty thread when the picker closes", async () => {
-    const nine = buildManyServers(9);
-    const app = await openComposerApp(`/threads/${THREAD_FIXTURES.finished.session.id}`, {
-      servers: nine,
-    });
-    const popover = await openServersSubmenu();
-    await waitForTopicReads(app);
-    fireEvent.click(
-      within(popover).getByRole("menuitem", { name: /more servers?…$/, hidden: true }),
-    );
-    const picker = await screen.findByRole("dialog", { name: "MCP servers of this thread" });
-    // The browser reports the closed menu, which jsdom does not.
-    toggleMenu(popover, "closed");
-    expect(app.live.readTopics()).toContain("mcpServer");
 
     fireEvent.click(within(picker).getByRole("button", { name: "Done" }));
-
     await waitFor(() => {
       expect(app.live.readTopics()).not.toContain("mcpServer");
     });
   });
 
-  it("keeps the topic of a draft whose pick names only a server deleted since", async () => {
-    const app = await openComposerApp(`/?project=${WEBSHOP.id}`, {
+  it("keeps the topic for a draft with a deleted server, and keeps switches usable when the thread's project is gone", async () => {
+    const draft = await openComposerApp(`/?project=${WEBSHOP.id}`, {
       servers: [LINEAR, SENTRY_WORK],
       projects: [{ ...WEBSHOP, mcpServerIds: [] }, OPS],
     });
     const key = buildDraftKey(WEBSHOP.id, null);
-
     act(() => {
-      app.context.controller!.pendingSubmissions.writePicks(key, {
+      draft.context.controller!.pendingSubmissions.writePicks(key, {
         mcpServers: { projectId: WEBSHOP.id, mcpServerIds: [DELETED_ID] },
       });
     });
-    await waitForTopicReads(app);
+    await waitForTopicReads(draft);
+    expect(draft.live.readTopics()).toContain("mcpServer");
+    expect(findCalls(draft.calls, "GET", SERVER_LIST)).toHaveLength(2);
+    cleanup();
 
-    expect(app.live.readTopics()).toContain("mcpServer");
-    expect(findCalls(app.calls, "GET", SERVER_LIST)).toHaveLength(2);
-  });
-
-  it("leaves the switches usable when the project the thread started from is gone", async () => {
     const thread = withServers(THREAD_FIXTURES.finished, [LINEAR]);
-    const app = await openComposerApp(`/threads/${thread.session.id}`, {
+    const orphaned = await openComposerApp(`/threads/${thread.session.id}`, {
       thread,
       servers: [LINEAR, SENTRY_WORK],
       projects: [OPS],
     });
-
     const popover = await openServersSubmenu();
-
     expect(readSubmenuRows(popover)).toContain("sentry work");
     expect(findSwitch("sentry").getAttribute("aria-disabled")).toBe("false");
     expect(popover.querySelector(".plus-foot .menu-note")?.textContent).toBe(
       "This thread's project no longer exists. Changes are for this thread only.",
     );
-    expect(app.live.readTopics()).toContain("mcpServer");
+    expect(orphaned.live.readTopics()).toContain("mcpServer");
   });
 });
 
 describe("an open thread's start list", () => {
-  /** The idle fixture thread, in no project, holding `servers`. */
   const threadInNoProject = (servers: readonly McpServer[]): ThreadRecords => {
     const thread = withServers(THREAD_FIXTURES.finished, servers);
     return { ...thread, session: { ...thread.session, projectId: null } };
   };
   const READ_FAILURE = "The controller fell over.";
 
-  it("offers no way back to the default list once a refresh of the settings failed, though an earlier read succeeded", async () => {
+  it("hides the default-list reset when settings refresh fails while keeping switches usable", async () => {
     const thread = threadInNoProject([LINEAR]);
     let failing = false;
     const app = await openComposerApp(`/threads/${thread.session.id}`, {
@@ -252,83 +199,10 @@ describe("an open thread's start list", () => {
       expect(readFoot()).toContain(`could not be read (${READ_FAILURE})`);
     });
     expect(readFoot()).not.toContain("Back to the default list");
-    // The thread's own switches keep working.
     expect(findSwitch("linear").getAttribute("aria-disabled")).toBe("false");
   });
 
-  it("offers no way back to the project's list once a refresh of the projects failed, though an earlier read listed it", async () => {
-    const thread = withServers(THREAD_FIXTURES.finished, [LINEAR]);
-    let failing = false;
-    const app = await openComposerApp(`/threads/${thread.session.id}`, {
-      thread,
-      servers: [LINEAR, SENTRY_WORK],
-      projects: [{ ...WEBSHOP, mcpServerIds: [SENTRY_WORK_ID] }, OPS],
-      handlers: {
-        "GET /api/v1/projects": () =>
-          failing
-            ? { status: 500, body: buildErrorBody("internal", READ_FAILURE) }
-            : { body: { items: [{ ...WEBSHOP, mcpServerIds: [SENTRY_WORK_ID] }, OPS] } },
-      },
-    });
-    const popover = await openServersSubmenu();
-    const readFoot = (): string =>
-      popover.querySelector(".plus-foot .menu-note")?.textContent ?? "";
-    await waitFor(() => {
-      expect(readFoot()).toContain("Back to webshop's list");
-    });
-
-    failing = true;
-    await act(() => app.context.queryClient.invalidateQueries({ queryKey: queryKeys.projects() }));
-
-    await waitFor(() => {
-      expect(readFoot()).toContain(`could not be read (${READ_FAILURE})`);
-    });
-    expect(readFoot()).not.toContain("Back to webshop's list");
-    // The thread's own switches keep working.
-    expect(findSwitch("linear").getAttribute("aria-disabled")).toBe("false");
-  });
-
-  it("never draws the reset of an earlier start in a render that already knows the refresh of the projects failed", async () => {
-    const thread = withServers(THREAD_FIXTURES.finished, [LINEAR]);
-    let failing = false;
-    const app = await openComposerApp(`/threads/${thread.session.id}`, {
-      thread,
-      servers: [LINEAR, SENTRY_WORK],
-      projects: [{ ...WEBSHOP, mcpServerIds: [SENTRY_WORK_ID] }, OPS],
-      handlers: {
-        "GET /api/v1/projects": () =>
-          failing
-            ? { status: 500, body: buildErrorBody("internal", READ_FAILURE) }
-            : { body: { items: [{ ...WEBSHOP, mcpServerIds: [SENTRY_WORK_ID] }, OPS] } },
-      },
-    });
-    const popover = await openServersSubmenu();
-    await waitFor(() => {
-      expect(popover.querySelector(".plus-foot")?.textContent).toContain("Back to webshop's list");
-    });
-    // Every render of the foot, with what the projects' read was at that moment.
-    const seen: { kind: string; reads: string | undefined }[] = [];
-    vi.mocked(describeThreadStartFoot).mockImplementation((decision, ids) => {
-      seen.push({
-        kind: decision.kind,
-        reads: app.context.queryClient.getQueryState(queryKeys.projects())?.status,
-      });
-      return foot.describe(decision, ids);
-    });
-    failing = true;
-    await act(() => app.context.queryClient.invalidateQueries({ queryKey: queryKeys.projects() }));
-    await waitFor(() => {
-      expect(popover.querySelector(".plus-foot")?.textContent).toContain(
-        `could not be read (${READ_FAILURE})`,
-      );
-    });
-
-    expect(seen.filter(({ reads }) => reads === "error").map(({ kind }) => kind)).not.toContain(
-      "start",
-    );
-  });
-
-  it("writes nothing when a reset pressed on an earlier render arrives after the refresh of the projects failed", async () => {
+  it("hides project-list reset on refresh failure, never renders stale reset, and ignores stale reset clicks", async () => {
     const thread = withServers(THREAD_FIXTURES.finished, [LINEAR]);
     let failing = false;
     const app = await openComposerApp(`/threads/${thread.session.id}`, {
@@ -346,6 +220,14 @@ describe("an open thread's start list", () => {
     const earlierReset = readClickHandler(
       await within(popover).findByRole("button", { name: "Back to webshop's list", hidden: true }),
     );
+    const seen: { kind: string; reads: string | undefined }[] = [];
+    vi.mocked(describeThreadStartFoot).mockImplementation((decision, ids) => {
+      seen.push({
+        kind: decision.kind,
+        reads: app.context.queryClient.getQueryState(queryKeys.projects())?.status,
+      });
+      return foot.describe(decision, ids);
+    });
 
     failing = true;
     await act(() => app.context.queryClient.invalidateQueries({ queryKey: queryKeys.projects() }));
@@ -354,11 +236,18 @@ describe("an open thread's start list", () => {
         `could not be read (${READ_FAILURE})`,
       );
     });
+    expect(popover.querySelector(".plus-foot .menu-note")?.textContent).not.toContain(
+      "Back to webshop's list",
+    );
+    expect(findSwitch("linear").getAttribute("aria-disabled")).toBe("false");
+    expect(seen.filter(({ reads }) => reads === "error").map(({ kind }) => kind)).not.toContain(
+      "start",
+    );
+
     await act(async () => {
       earlierReset();
       await Promise.resolve();
     });
-
     expect(readListWrites(app.calls, thread.session.id)).toEqual([]);
   });
 
@@ -375,7 +264,6 @@ describe("an open thread's start list", () => {
             : { body: { items: OFFERING_CONNECTIONS } },
       },
     });
-    // The shell holds the Connections, so the cache is emptied to leave the read nothing to fall back on.
     failing = true;
     app.context.queryClient.removeQueries({ queryKey: queryKeys.connections() });
     const popover = await findPlusPopover();

@@ -67,8 +67,8 @@ const HARNESSES = [ALPHA, BETA, GAMMA];
 
 const ACCOUNT = { providerId: "vendor/vendor", kind: "api-key", defaultHarnessId: "alpha/alpha" };
 
-describe("decideProviderAccountHarness", () => {
-  it("chooses the account's default harness when none is named, with its provider, kind and how it runs the account", () => {
+describe("decideProviderAccountHarness and decideTextGenerationHarness", () => {
+  it("chooses default or explicit harness with kind-specific model argument and credentials", () => {
     expect(decideProviderAccountHarness(PROVIDERS, HARNESSES, ACCOUNT)).toEqual({
       _tag: "chosen",
       provider: PROVIDER,
@@ -80,24 +80,16 @@ describe("decideProviderAccountHarness", () => {
         credentialSecretName: "apiKey",
       },
     });
-  });
 
-  it("chooses the named harness over the default, and treats null as not named", () => {
     const account = { ...ACCOUNT, defaultHarnessId: "beta/beta" };
-
     expect(
       decideProviderAccountHarness(PROVIDERS, HARNESSES, account, "alpha/alpha"),
-    ).toMatchObject({
-      _tag: "chosen",
-      harness: ALPHA,
-    });
+    ).toMatchObject({ _tag: "chosen", harness: ALPHA });
     expect(decideProviderAccountHarness(PROVIDERS, HARNESSES, ACCOUNT, null)).toMatchObject({
       _tag: "chosen",
       harness: ALPHA,
     });
-  });
 
-  it("returns no credential variable for a kind whose login lives in the Harness Home, and that kind's own model argument", () => {
     expect(
       decideProviderAccountHarness(PROVIDERS, HARNESSES, { ...ACCOUNT, kind: "subscription" }),
     ).toMatchObject({
@@ -110,23 +102,19 @@ describe("decideProviderAccountHarness", () => {
     });
   });
 
-  it("refuses a harness the provider's kind does not list, saying the provider does not allow it", () => {
+  it("refuses disallowed, unsupported, or missing harnesses, providers, and account kinds", () => {
     expect(decideProviderAccountHarness(PROVIDERS, HARNESSES, ACCOUNT, "gamma/gamma")).toEqual({
       _tag: "refused",
       field: "harnessId",
       reason: "Vendor does not allow API key accounts to run in Harness gamma",
     });
-  });
 
-  it("refuses a harness the provider allows but whose runs does not list the provider", () => {
     expect(decideProviderAccountHarness(PROVIDERS, HARNESSES, ACCOUNT, "beta/beta")).toEqual({
       _tag: "refused",
       field: "harnessId",
       reason: "Harness beta cannot run Vendor API key accounts",
     });
-  });
 
-  it("refuses a harness whose runs lists the provider but not this account kind", () => {
     const keysOnly = buildHarness("alpha", [
       {
         ...ALPHA.runs[0]!,
@@ -139,7 +127,6 @@ describe("decideProviderAccountHarness", () => {
         ],
       },
     ]);
-
     expect(
       decideProviderAccountHarness(PROVIDERS, [keysOnly], { ...ACCOUNT, kind: "subscription" }),
     ).toEqual({
@@ -147,31 +134,29 @@ describe("decideProviderAccountHarness", () => {
       field: "providerAccountId",
       reason: "Harness alpha cannot run Vendor Subscription accounts",
     });
-  });
 
-  it("refuses a harness this build does not carry", () => {
     expect(decideProviderAccountHarness(PROVIDERS, HARNESSES, ACCOUNT, "delta/delta")).toEqual({
       _tag: "refused",
       field: "harnessId",
       reason: "this build carries no delta/delta harness",
     });
-  });
-
-  it("blames the account when its own default harness is the problem", () => {
-    const account = { ...ACCOUNT, defaultHarnessId: "gamma/gamma" };
-
-    expect(decideProviderAccountHarness(PROVIDERS, HARNESSES, account)).toMatchObject({
+    expect(decideTextGenerationHarness(PROVIDERS, HARNESSES, ACCOUNT, "delta/delta")).toEqual({
       _tag: "refused",
-      field: "providerAccountId",
+      field: "harnessId",
+      reason: "this build carries no delta/delta harness",
     });
+
+    expect(
+      decideProviderAccountHarness(PROVIDERS, HARNESSES, {
+        ...ACCOUNT,
+        defaultHarnessId: "gamma/gamma",
+      }),
+    ).toMatchObject({ _tag: "refused", field: "providerAccountId" });
     expect(decideProviderAccountHarness(PROVIDERS, [], ACCOUNT)).toMatchObject({
       _tag: "refused",
       field: "providerAccountId",
       reason: "this build carries no alpha/alpha harness",
     });
-  });
-
-  it("refuses an account whose provider or kind this build does not have", () => {
     expect(decideProviderAccountHarness([], HARNESSES, ACCOUNT)).toMatchObject({
       _tag: "refused",
       field: "providerAccountId",
@@ -187,18 +172,8 @@ describe("decideProviderAccountHarness", () => {
   });
 });
 
-describe("decideTextGenerationHarness", () => {
-  it("returns a refusal of decideProviderAccountHarness unchanged", () => {
-    expect(decideTextGenerationHarness(PROVIDERS, HARNESSES, ACCOUNT, "delta/delta")).toEqual({
-      _tag: "refused",
-      field: "harnessId",
-      reason: "this build carries no delta/delta harness",
-    });
-  });
-});
-
 describe("listCredentialVariables", () => {
-  it("returns every credential variable of the harness across its providers and kinds, each once", () => {
+  it("lists unique credential variables across providers and returns empty for machine-login harnesses", () => {
     const harness = buildHarness("multi", [
       {
         providerId: "vendor/vendor",
@@ -228,9 +203,6 @@ describe("listCredentialVariables", () => {
       "VENDOR_API_KEY",
       "OTHER_API_KEY",
     ]);
-  });
-
-  it("returns nothing for a harness whose accounts all sign in on the machine", () => {
     expect(listCredentialVariables(BETA)).toEqual([]);
     expect(
       listCredentialVariables(

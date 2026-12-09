@@ -66,21 +66,14 @@ const listChoiceValues = (option: Record<string, unknown> | undefined): Readonly
   );
 
 describe("the pi adapter's probe", () => {
-  it("reports the version the binary prints", async () => {
+  it("reports version, auth status, credential env, filtered Z.ai models, image limits, and thinking options", async () => {
     const { result, runs } = runProbe();
 
     const probed = await result;
     expect(probed.harnessVersion).toBe(FAKE_PI_VERSION);
     expect(runs.map((run) => run.command.slice(1))).toContainEqual(["--version"]);
-  });
-
-  it("reports a ready auth check as logged in, with no identity", async () => {
-    const { result, runs } = runProbe();
-
-    const probed = await result;
     expect(probed.auth.status).toBe("ok");
-    // Z.ai uses an API key, so there is no account name to report, and a
-    // made-up identity would show a name the user never entered.
+    // Z.ai uses an API key, so there is no account name to report.
     expect(probed.auth.identity).toBeUndefined();
     expect(probed.auth.message).toBeUndefined();
     expect(runs.map((run) => run.command.slice(1))).toContainEqual([
@@ -90,14 +83,51 @@ describe("the pi adapter's probe", () => {
       "zai",
       "--json",
     ]);
-  });
-
-  it("passes the account's Z.ai key in the environment variable pi reads", async () => {
-    const { result, runs } = runProbe();
-
-    await result;
     const checked = runs.find((run) => run.command.includes("check"));
     expect(checked?.env["ZAI_API_KEY"]).toBe(TEST_ZAI_KEY);
+
+    expect(probed.models.map((model) => model.slug)).toEqual([
+      "glm-4.7",
+      "glm-5-turbo",
+      "glm-5.2",
+      "glm-5.2-highspeed",
+      "glm-5.3",
+      "glm-5.3-flash",
+      "glm-5.3-highspeed",
+    ]);
+    expect(probed.models.map((model) => model.name)).toEqual([
+      "GLM-4.7",
+      "GLM-5-Turbo",
+      "GLM-5.2",
+      "GLM-5.2 Highspeed",
+      "GLM-5.3",
+      "GLM-5.3-Flash",
+      "GLM-5.3 Highspeed",
+    ]);
+
+    const imageInputs = Object.fromEntries(
+      probed.models.map((model) => [model.slug, model.imageInput]),
+    );
+    // 3,538,944 bytes is 3.375 MiB, the most that fits in pi's 4.5 MiB of base64.
+    expect(imageInputs["glm-5.3-flash"]).toEqual({ maxBytes: 3_538_944 });
+    expect(imageInputs["glm-5.3"]).toBeNull();
+
+    expect(listChoiceValues(findModelOption(probed.models, "glm-5.3", "thinking"))).toEqual([
+      "low",
+      "high",
+      "max",
+    ]);
+    expect(listChoiceValues(findModelOption(probed.models, "glm-5.3-flash", "thinking"))).toEqual([
+      "low",
+      "high",
+      "max",
+    ]);
+    expect(listChoiceValues(findModelOption(probed.models, "glm-5.2", "thinking"))).toEqual([
+      "off",
+      "high",
+      "max",
+    ]);
+    expect(findModelOption(probed.models, "glm-4.7", "thinking")).toBeUndefined();
   });
 
   it("checks the provider the account's model argument names, and lists only its models", async () => {
@@ -117,105 +147,31 @@ describe("the pi adapter's probe", () => {
     expect(probed.models).toEqual([]);
   });
 
-  it("fails the probe with a message when the model argument names no provider", async () => {
+  it("reports error or unauthenticated when provider is missing, key is absent, pi is uninstalled, or command fails", async () => {
     const { seam, runs } = buildFakePiSeam({});
-    const ctx = { ...buildContext(createPiHome()), modelArgument: "{model}" };
-
-    const probed = await Effect.runPromise(makePiAdapter(seam).probe(ctx, { readUsage: false }));
-
-    expect(probed.auth.status).toBe("error");
-    expect(probed.auth.message).toContain("<provider>/{model}");
-    expect(runs).toEqual([]);
-  });
-
-  it("reports a machine with no key as unauthenticated, not as broken", async () => {
-    const { result } = runProbe({}, null);
-
-    const probed = await result;
-    // Not `error`: nobody has entered a key yet. The Fleet row must tell that
-    // apart from a broken pi.
-    expect(probed.auth.status).toBe("unauthenticated");
-    expect(probed.auth.identity).toBeUndefined();
-  });
-
-  it("reports an error with a message when pi is not installed", async () => {
-    const { result } = runProbe({}, TEST_CREDENTIAL, undefined);
-
-    const probed = await result;
-    expect(probed.auth.status).toBe("error");
-    expect(probed.auth.message ?? "").not.toBe("");
-  });
-
-  it("reports a failing command's own error output", async () => {
-    const { result } = runProbe({
-      ran: () => ({ code: 127, stdout: "", stderr: "pi: command not found" }),
-    });
-
-    const probed = await result;
-    expect(probed.auth.status).toBe("error");
-    expect(probed.auth.message).toContain("command not found");
-  });
-
-  it("offers the Z.ai models pi lists, and no other provider's", async () => {
-    const { result } = runProbe();
-
-    const probed = await result;
-    expect(probed.models.map((model) => model.slug)).toEqual([
-      "glm-4.7",
-      "glm-5-turbo",
-      "glm-5.2",
-      "glm-5.2-highspeed",
-      "glm-5.3",
-      "glm-5.3-flash",
-      "glm-5.3-highspeed",
-    ]);
-    expect(probed.models.map((model) => model.name)).toEqual([
-      "GLM-4.7",
-      "GLM-5-Turbo",
-      "GLM-5.2",
-      "GLM-5.2 Highspeed",
-      "GLM-5.3",
-      "GLM-5.3-Flash",
-      "GLM-5.3 Highspeed",
-    ]);
-  });
-
-  it("declares pi's image size limit on the models that take images, and no images on the rest", async () => {
-    const { result } = runProbe();
-
-    const probed = await result;
-    const imageInputs = Object.fromEntries(
-      probed.models.map((model) => [model.slug, model.imageInput]),
+    const noProvider = await Effect.runPromise(
+      makePiAdapter(seam).probe(
+        { ...buildContext(createPiHome()), modelArgument: "{model}" },
+        { readUsage: false },
+      ),
     );
-    // 3,538,944 bytes is 3.375 MiB, the most that fits in pi's 4.5 MiB of base64.
-    expect(imageInputs["glm-5.3-flash"]).toEqual({ maxBytes: 3_538_944 });
-    expect(imageInputs["glm-5.3"]).toBeNull();
-  });
+    expect(noProvider.auth.status, "no provider").toBe("error");
+    expect(noProvider.auth.message, "no provider").toContain("<provider>/{model}");
+    expect(runs, "no provider").toEqual([]);
 
-  it("offers only the thinking levels each model supports", async () => {
-    const { result } = runProbe();
+    const noKey = await runProbe({}, null).result;
+    expect(noKey.auth.status, "no key").toBe("unauthenticated");
+    expect(noKey.auth.identity, "no key").toBeUndefined();
 
-    const probed = await result;
-    // GLM 5.3 maps `off`, `minimal`, `medium` and `xhigh` to null: it does not
-    // support them, and Z.ai would reject a turn at one of those levels.
-    expect(listChoiceValues(findModelOption(probed.models, "glm-5.3", "thinking"))).toEqual([
-      "low",
-      "high",
-      "max",
-    ]);
-    expect(listChoiceValues(findModelOption(probed.models, "glm-5.3-flash", "thinking"))).toEqual([
-      "low",
-      "high",
-      "max",
-    ]);
-    // The 5.2 models support `off` and the 5.3 models do not. The two models
-    // with no thinking map offer no thinking option, not an empty one.
-    expect(listChoiceValues(findModelOption(probed.models, "glm-5.2", "thinking"))).toEqual([
-      "off",
-      "high",
-      "max",
-    ]);
-    expect(findModelOption(probed.models, "glm-4.7", "thinking")).toBeUndefined();
+    const noBinary = await runProbe({}, TEST_CREDENTIAL, undefined).result;
+    expect(noBinary.auth.status, "no binary").toBe("error");
+    expect(noBinary.auth.message ?? "", "no binary").not.toBe("");
+
+    const failedCmd = await runProbe({
+      ran: () => ({ code: 127, stdout: "", stderr: "pi: command not found" }),
+    }).result;
+    expect(failedCmd.auth.status, "failed command").toBe("error");
+    expect(failedCmd.auth.message, "failed command").toContain("command not found");
   });
 
   describe("listing the models in a scratch agent directory", () => {
@@ -249,9 +205,9 @@ describe("the pi adapter's probe", () => {
       return { home, seen, probed, spawns, runs };
     };
 
-    it("lists from a copy of the home's model store and never from its models.json", async () => {
+    it("isolates listing and refresh in a cleaned-up scratch dir copying only models-store.json while keeping auth check in home", async () => {
       const store = '{"models":["a-model-newer-than-pi"]}';
-      const { home, seen, probed } = await probeWithHome((prepared) => {
+      const withStore = await probeWithHome((prepared) => {
         writeFileSync(join(prepared, "models-store.json"), store);
         writeFileSync(
           join(prepared, "models.json"),
@@ -259,34 +215,19 @@ describe("the pi adapter's probe", () => {
         );
       });
 
-      expect(seen.directory).not.toBe(home);
-      expect(seen.files).toEqual(["models-store.json"]);
-      expect(seen.store).toBe(store);
-      expect(probed.models.length).toBeGreaterThan(0);
-    });
+      expect(withStore.seen.directory).not.toBe(withStore.home);
+      expect(withStore.seen.files).toEqual(["models-store.json"]);
+      expect(withStore.seen.store).toBe(store);
+      expect(withStore.probed.models.length).toBeGreaterThan(0);
+      expect(existsSync(withStore.seen.directory!)).toBe(false);
+      expect(readdirSync(withStore.home).sort()).toEqual(["models-store.json", "models.json"]);
 
-    it("deletes the scratch directory when the probe is over, and leaves the home as it was", async () => {
-      const { home, seen } = await probeWithHome((prepared) => {
-        writeFileSync(join(prepared, "models.json"), "{}");
-      });
-
-      expect(existsSync(seen.directory!)).toBe(false);
-      expect(readdirSync(home)).toEqual(["models.json"]);
-    });
-
-    it("lists from an empty scratch directory when the home was never refreshed", async () => {
-      const { seen } = await probeWithHome(() => undefined);
-
-      expect(seen.files).toEqual([]);
-    });
-
-    it("keeps the key check in the home, and runs the refresh in a scratch directory", async () => {
-      const { home, runs } = await probeWithHome(() => undefined);
-
+      const empty = await probeWithHome(() => undefined);
+      expect(empty.seen.files).toEqual([]);
       const directoryOf = (word: string) =>
-        runs.find((run) => run.command.includes(word))?.env["PI_CODING_AGENT_DIR"];
-      expect(directoryOf("check")).toBe(home);
-      expect(directoryOf("update")).not.toBe(home);
+        empty.runs.find((run) => run.command.includes(word))?.env["PI_CODING_AGENT_DIR"];
+      expect(directoryOf("check")).toBe(empty.home);
+      expect(directoryOf("update")).not.toBe(empty.home);
     });
 
     it("reports every model pi lists, as pi 0.85.1 lists 366 for OpenRouter", async () => {
@@ -573,32 +514,26 @@ describe("the pi adapter's probe", () => {
         expect(readStore(home)).toBe(NEW_STORE);
       });
 
-      it("leaves the home's store as it was when the refresh fails", async () => {
+      it("leaves the home's store untouched on failure and writes nothing when refresh produces no store", async () => {
         const home = createPiHome();
         writeFileSync(join(home, "models-store.json"), OLD_STORE);
         const { seam } = buildRefreshingPi("half a fil", {
           refresh: Effect.succeed({ code: 1, stdout: "", stderr: "Error: could not reach pi.dev" }),
         });
 
-        const { result } = runOnClock(
-          makePiAdapter(seam).probe(buildContext(home), { readUsage: false }),
-        );
-        await result;
+        await runOnClock(makePiAdapter(seam).probe(buildContext(home), { readUsage: false }))
+          .result;
 
         expect(readStore(home)).toBe(OLD_STORE);
         expect(readdirSync(home)).toEqual(["models-store.json"]);
-      });
 
-      it("stores nothing when the refresh wrote no store", async () => {
-        const home = createPiHome();
-        const { seam } = buildFakePiSeam({});
+        const emptyHome = createPiHome();
+        const { seam: emptySeam } = buildFakePiSeam({});
+        await runOnClock(
+          makePiAdapter(emptySeam).probe(buildContext(emptyHome), { readUsage: false }),
+        ).result;
 
-        const { result } = runOnClock(
-          makePiAdapter(seam).probe(buildContext(home), { readUsage: false }),
-        );
-        await result;
-
-        expect(readdirSync(home)).toEqual([]);
+        expect(readdirSync(emptyHome)).toEqual([]);
       });
     });
   });

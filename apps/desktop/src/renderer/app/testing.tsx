@@ -8,7 +8,7 @@
  * screens are the ones that ship, so a change to any of them shows up in the
  * tests.
  */
-import { afterEach, onTestFinished, vi } from "vitest";
+import { onTestFinished, vi } from "vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { RouterProvider } from "@tanstack/react-router";
 import type { Live } from "@hercule/client-core";
@@ -1555,13 +1555,15 @@ export interface LiveStub {
  */
 const started: Live[] = [];
 
-afterEach(async () => {
-  // Unmount the app first. Otherwise a navigation still in flight could mount
-  // the shell after the stop and start a connection that nothing stops.
-  cleanup();
-  await Promise.all(started.splice(0).map((live) => live.stop()));
-  vi.unstubAllGlobals();
-});
+const scheduleCleanup = (): void => {
+  onTestFinished(async () => {
+    // Unmount the app first. Otherwise a navigation still in flight could mount
+    // the shell after the stop and start a connection that nothing stops.
+    cleanup();
+    await Promise.all(started.splice(0).map((live) => live.stop()));
+    vi.unstubAllGlobals();
+  });
+};
 
 /**
  * Stubs the global `WebSocket` for this test, builds the router context the
@@ -1579,7 +1581,13 @@ export const buildTestContext = async (
   vi.stubGlobal("WebSocket", function (url: string) {
     return dial(url);
   });
+  scheduleCleanup();
   const context = await buildRouterContext(fake.bridge);
+  // Tests never sleep through TanStack Query's 1s+2s+4s exponential backoff.
+  context.queryClient.setDefaultOptions({
+    ...context.queryClient.getDefaultOptions(),
+    queries: { ...context.queryClient.getDefaultOptions().queries, retryDelay: 0 },
+  });
   if (context.controller !== null) started.push(context.controller.live);
 
   const readSocket = (): StubSocket => {

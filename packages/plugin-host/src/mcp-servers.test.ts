@@ -11,52 +11,54 @@ import { PluginError, registerMcpServer } from "./plugin";
 describe("McpServerName", () => {
   const isValid = Schema.is(McpServerName);
 
-  it.each(["sentry", "a", "my_server2", "a_b_c", "a".repeat(16), "hercule_two"])(
-    "accepts %s",
-    (word) => {
-      expect(isValid(word)).toBe(true);
-    },
-  );
-
-  it.each([
-    ["an empty string", ""],
-    ["the reserved word", "hercule"],
-    ["17 characters", "a".repeat(17)],
-    ["a dash", "my-server"],
-    ["a dot", "my.server"],
-    ["a double underscore", "a__b"],
-    ["a leading underscore", "_a"],
-    ["a trailing underscore", "a_"],
-    ["an uppercase letter", "Sentry"],
-  ])("refuses %s", (_name, word) => {
-    expect(isValid(word)).toBe(false);
+  it("accepts valid server names and refuses reserved, overlong, or malformed ones", () => {
+    for (const word of ["sentry", "a", "my_server2", "a_b_c", "a".repeat(16), "hercule_two"]) {
+      expect(isValid(word), `accept ${word}`).toBe(true);
+    }
+    const refused: ReadonlyArray<readonly [string, string]> = [
+      ["an empty string", ""],
+      ["the reserved word", "hercule"],
+      ["17 characters", "a".repeat(17)],
+      ["a dash", "my-server"],
+      ["a dot", "my.server"],
+      ["a double underscore", "a__b"],
+      ["a leading underscore", "_a"],
+      ["a trailing underscore", "a_"],
+      ["an uppercase letter", "Sentry"],
+    ];
+    for (const [label, word] of refused) {
+      expect(isValid(word), label).toBe(false);
+    }
   });
 });
 
 describe("McpServerOrigin", () => {
   const isValid = Schema.is(McpServerOrigin);
 
-  it.each(["https://mcp.sentry.dev", "http://localhost:8080", "https://mcp.example.com:8443"])(
-    "accepts %s",
-    (origin) => {
-      expect(isValid(origin)).toBe(true);
-    },
-  );
-
-  it.each([
-    ["a path", "https://mcp.sentry.dev/mcp"],
-    ["a lone slash", "https://mcp.sentry.dev/"],
-    ["a query", "https://mcp.sentry.dev?a=1"],
-    ["a fragment", "https://mcp.sentry.dev#top"],
-    ["a user name", "https://me@mcp.sentry.dev"],
-    ["a user name and password", "https://me:secret@mcp.sentry.dev"],
-    ["another scheme", "ftp://mcp.sentry.dev"],
-    ["no scheme", "mcp.sentry.dev"],
-    ["a default port written out", "https://mcp.sentry.dev:443"],
-    ["an uppercase host", "https://MCP.sentry.dev"],
-    ["nothing", ""],
-  ])("refuses %s", (_name, origin) => {
-    expect(isValid(origin)).toBe(false);
+  it("accepts canonical origins and refuses paths, queries, credentials, default ports, or bad hosts", () => {
+    for (const origin of [
+      "https://mcp.sentry.dev",
+      "http://localhost:8080",
+      "https://mcp.example.com:8443",
+    ]) {
+      expect(isValid(origin), `accept ${origin}`).toBe(true);
+    }
+    const refused: ReadonlyArray<readonly [string, string]> = [
+      ["a path", "https://mcp.sentry.dev/mcp"],
+      ["a lone slash", "https://mcp.sentry.dev/"],
+      ["a query", "https://mcp.sentry.dev?a=1"],
+      ["a fragment", "https://mcp.sentry.dev#top"],
+      ["a user name", "https://me@mcp.sentry.dev"],
+      ["a user name and password", "https://me:secret@mcp.sentry.dev"],
+      ["another scheme", "ftp://mcp.sentry.dev"],
+      ["no scheme", "mcp.sentry.dev"],
+      ["a default port written out", "https://mcp.sentry.dev:443"],
+      ["an uppercase host", "https://MCP.sentry.dev"],
+      ["nothing", ""],
+    ];
+    for (const [label, origin] of refused) {
+      expect(isValid(origin), label).toBe(false);
+    }
   });
 });
 

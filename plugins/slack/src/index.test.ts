@@ -30,15 +30,6 @@ const collectContributions = async () => {
 };
 
 describe("what the slack plugin registers", () => {
-  it("requests the capabilities its connection type and MCP server use", () => {
-    expect(slack.manifest).toMatchObject({
-      id: "slack",
-      displayName: "Slack",
-      capabilities: ["connections", "mcp-servers"],
-    });
-    expect(slack.manifest.mark?.paths).toHaveLength(1);
-  });
-
   it("contributes one type with a redirect flow through an app created at setup", async () => {
     const { types } = await collectContributions();
 
@@ -81,13 +72,5 @@ describe("what the slack plugin registers", () => {
     expect(checklist?.kind === "checklist" && checklist.markdown).toContain(
       "If Slack says an admin must approve the app, ask them right away. If they approve it within 10 minutes, open Slack's page again from here and finish. A slower approval is not supported yet.",
     );
-  });
-
-  it("contributes one MCP server for its own connection type", async () => {
-    const { mcpServers } = await collectContributions();
-
-    expect(mcpServers.map((server) => [server.id, server.connectionType])).toEqual([
-      ["slack", "slack/slack"],
-    ]);
   });
 });

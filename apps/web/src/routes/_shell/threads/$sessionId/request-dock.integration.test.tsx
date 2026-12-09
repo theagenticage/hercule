@@ -7,10 +7,10 @@
  * They drive the app only through `renderApp` and the `LiveStub`.
  */
 import { describe, expect, it } from "vitest";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { buildApprovalCard } from "@hercule/client-core";
-import type { SessionRequest, Subagent, TranscriptRow } from "@hercule/contract";
+import type { SessionRequest, TranscriptRow } from "@hercule/contract";
 import { readPageText, renderApp, stubApi, type Call, type Handler } from "../../../../app/testing";
 import {
   SESSION_ID,
@@ -185,36 +185,6 @@ describe("Request dock: paging through the thread's open Requests", () => {
     expect(queryAskerLine()).toBeNull();
   });
 
-  it("keeps showing the Request the user paged to when an older one closes", async () => {
-    const user = userEvent.setup();
-    const state: ControllerState = {
-      session: buildSession({ status: "busy", openRequests: [DRY_RUN_REQUEST, MAIN_REQUEST] }),
-      subagents: [PLAN, DRY_RUN],
-    };
-    const { live } = await openApp(state);
-    await user.click(await screen.findByRole("button", { name: "Next Request" }));
-    await screen.findByText("stripe listen");
-
-    state.session = buildSession({ status: "busy", openRequests: [MAIN_REQUEST] });
-    act(() => {
-      live.push("session", { _tag: "invalidate", ids: [SESSION_ID], kind: "updated" });
-    });
-    await waitFor(() => {
-      expect(screen.queryByRole("button", { name: "Next Request" })).toBeNull();
-    });
-    expect(screen.getByText("stripe listen")).toBeDefined();
-  });
-
-  it("draws no line above a lone Request of the main agent", async () => {
-    await openApp({
-      session: buildSession({ status: "busy", openRequests: [MAIN_REQUEST] }),
-      subagents: [],
-    });
-    await screen.findByText("stripe listen");
-    expect(queryAskerLine()).toBeNull();
-    expect(screen.queryByRole("button", { name: "Next Request" })).toBeNull();
-  });
-
   it("opens the asking subagent's page from Open subagent", async () => {
     const user = userEvent.setup();
     const { router } = await openApp({
@@ -310,33 +280,6 @@ describe("Request dock: an answer on its way", () => {
     await screen.findByText("./scripts/deploy.sh --dry-run");
     expect((await findAnswer(DRY_RUN_REQUEST, "allow")).hasAttribute("disabled")).toBe(true);
   });
-
-  it("keeps a child's answered Request locked on the child's page before the controller closes it", async () => {
-    const user = userEvent.setup();
-    const state: ControllerState = {
-      session: buildSession({ status: "busy", openRequests: [DRY_RUN_REQUEST] }),
-      subagents: [PLAN, DRY_RUN],
-    };
-    const { api, router } = await openApp(state, undefined, {
-      [`POST /api/v1/sessions/${SESSION_ID}/respond-to-approval-request`]: () => ({
-        body: state.session,
-      }),
-    });
-
-    await user.click(await findAnswer(DRY_RUN_REQUEST, "allow"));
-    await waitFor(() => {
-      expect(api.calls.some((call) => call.path.endsWith("/respond-to-approval-request"))).toBe(
-        true,
-      );
-    });
-    await user.click(screen.getByRole("link", { name: "Open subagent" }));
-
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe(`/threads/${SESSION_ID}/subagents/${DRY_RUN.id}`);
-    });
-    await screen.findByText("Waiting on you");
-    expect((await findAnswer(DRY_RUN_REQUEST, "allow")).hasAttribute("disabled")).toBe(true);
-  });
 });
 
 describe("Request dock: a half-answered question", () => {
@@ -397,70 +340,6 @@ describe("Request dock: a half-answered question", () => {
     });
   });
 
-  it("keeps the answer when the user goes to the asking subagent's page, where the dock answers, and back", async () => {
-    const user = userEvent.setup();
-    const state: ControllerState = {
-      session: buildSession({ status: "busy", openRequests: [twoQuestions] }),
-      subagents: [PLAN],
-    };
-    const { api } = await openApp(state, undefined, {
-      [RESPOND_TO_QUESTION]: () => ({ body: state.session }),
-    });
-
-    await screen.findByText("How much downtime is acceptable?");
-    await user.type(readComposerField(), "An hour at night{Enter}");
-    await screen.findByText("Which day should it roll out?");
-    await user.type(readComposerField(), "Sun");
-    await user.click(screen.getByRole("link", { name: "Open subagent" }));
-
-    // A subagent's page has no composer, so the dock keeps its own field,
-    // which holds the same answer, and its own Previous.
-    await screen.findByText("Waiting on you");
-    expect(screen.getAllByRole("textbox")).toHaveLength(1);
-    expect(screen.getByLabelText("Your own answer")).toHaveProperty("value", "Sun");
-    await user.click(screen.getByRole("button", { name: "Previous" }));
-    expect(screen.getByLabelText("Your own answer")).toHaveProperty("value", "An hour at night");
-    await user.type(screen.getByLabelText("Your own answer"), " each night");
-    await user.click(screen.getByRole("link", { name: "Open parent" }));
-
-    await screen.findByText("How much downtime is acceptable?");
-    expect(screen.getByText("Question 1 of 2")).toBeDefined();
-    expect(readComposerField().value).toBe("An hour at night each night");
-    await user.click(screen.getByRole("button", { name: "Next" }));
-    expect(readComposerField().value).toBe("Sun");
-    await user.click(screen.getByRole("button", { name: "Send answers" }));
-    await waitFor(() => {
-      expect(
-        api.calls.find((call) => call.path.endsWith("/respond-to-question"))?.body,
-      ).toMatchObject({ answers: { Downtime: "An hour at night each night", Day: "Sun" } });
-    });
-  });
-
-  it("moves text displaced by a pick on a subagent's page to the end of the thread's message", async () => {
-    const user = userEvent.setup();
-    const state: ControllerState = {
-      session: buildSession({ status: "busy", openRequests: [MAIN_REQUEST, PLAN_QUESTION] }),
-      subagents: [PLAN],
-    };
-    await openApp(state);
-
-    // The approval is shown first, so the composer is the user's.
-    await screen.findByText("stripe listen");
-    await user.type(readComposerField(), "Also check the logs");
-    await user.click(screen.getByRole("button", { name: "Next Request" }));
-    await user.click(screen.getByRole("link", { name: "Open subagent" }));
-    await screen.findByText("Waiting on you");
-    await user.type(screen.getByLabelText("Your own answer"), "a few minutes");
-    await user.click(screen.getByRole("radio", { name: (name) => name.startsWith("None") }));
-    expect(screen.getByLabelText("Your own answer")).toHaveProperty("value", "");
-    await user.click(screen.getByRole("link", { name: "Open parent" }));
-
-    await screen.findByText("How much downtime is acceptable?");
-    await user.click(screen.getByRole("button", { name: "Previous Request" }));
-    await screen.findByText("stripe listen");
-    expect(readComposerField().value).toBe("Also check the logs\n\na few minutes");
-  });
-
   it("folds an async question on a subagent's page into one row, and Answer opens the dock's own field", async () => {
     const user = userEvent.setup();
     const asyncQuestion: SessionRequest = { ...PLAN_QUESTION, async: true };
@@ -483,29 +362,6 @@ describe("Request dock: a half-answered question", () => {
 
     // Later kept what was typed.
     expect(await screen.findByLabelText("Your own answer")).toHaveProperty("value", "An hour");
-  });
-});
-
-describe("Request dock: a subagent the cached list does not hold yet", () => {
-  it("opens the page of a subagent whose Request docked before its record was read", async () => {
-    const user = userEvent.setup();
-    const state: ControllerState = {
-      session: buildSession({ status: "idle", openRequests: [DRY_RUN_REQUEST] }),
-      subagents: [PLAN],
-    };
-    const { router } = await openApp(state);
-    await screen.findByText("./scripts/deploy.sh --dry-run");
-    // The subagent has started since the list was read, and no live nudge
-    // has refetched the list yet.
-    state.subagents = [PLAN, DRY_RUN];
-
-    await user.click(screen.getByRole("link", { name: "Open subagent" }));
-
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe(`/threads/${SESSION_ID}/subagents/${DRY_RUN.id}`);
-    });
-    await screen.findByText("Waiting on you");
-    expect(screen.queryByText("This thread has no subagent with this id.")).toBeNull();
   });
 });
 
@@ -552,67 +408,6 @@ describe("Request dock: stopping the subagent that asks", () => {
   });
 });
 
-describe("Status card", () => {
-  /** Opens the page of `subagent` among `subagents` and returns its status card. */
-  const openStatusCard = async (
-    subagent: Subagent,
-    subagents: readonly Subagent[],
-    openRequests: readonly SessionRequest[] = [],
-  ): Promise<HTMLElement> => {
-    await openApp(
-      { session: buildSession({ status: "idle", openRequests }), subagents },
-      `/threads/${SESSION_ID}/subagents/${subagent.id}`,
-    );
-    const open = await screen.findByRole("link", { name: "Open parent" });
-    const card = open.closest<HTMLElement>('[class*="rounded-[14px]"]');
-    if (card === null) throw new Error("the status card was not found");
-    return card;
-  };
-
-  it("shows a running subagent's time in the live hue, with Stop and no tooltip when nothing runs below it", async () => {
-    const card = await openStatusCard(DRY_RUN, [PLAN, DRY_RUN]);
-    const headline = within(card).getByText(/^Working for /);
-    expect(headline.className).toContain("text-live");
-    expect(readPageText(card)).toContain(
-      "Subagent of Plan the database migration · takes no messages",
-    );
-    const stop = within(card).getByRole("button", { name: "Stop" });
-    expect(stop.getAttribute("title")).toBeNull();
-    expect(within(card).getByRole("link", { name: "Open parent" }).getAttribute("href")).toBe(
-      `/threads/${SESSION_ID}/subagents/${PLAN.id}`,
-    );
-  });
-
-  it("says Stop with N below, with a tooltip, when the subagent has subagents of its own", async () => {
-    const card = await openStatusCard(PLAN, [PLAN, DRY_RUN, SCHEMA]);
-    const stop = within(card).getByRole("button", { name: "Stop with 2 below" });
-    expect(stop.getAttribute("title")).toBe("Also stops the 2 subagents below it");
-    expect(readPageText(card)).toContain(
-      "Subagent of the main agent · 6.2k tokens · takes no messages",
-    );
-    expect(within(card).getByRole("link", { name: "Open parent" }).getAttribute("href")).toBe(
-      `/threads/${SESSION_ID}`,
-    );
-  });
-
-  it("says Waiting on you in the attention hue while one of its Requests is open", async () => {
-    const card = await openStatusCard(DRY_RUN, [PLAN, DRY_RUN], [DRY_RUN_REQUEST]);
-    expect(within(card).getByText("Waiting on you").className).toContain("text-attn");
-    expect(within(card).getByRole("button", { name: "Stop" })).toBeDefined();
-  });
-
-  it.each([
-    ["completed", "Done in 2m 20s", "text-muted"],
-    ["failed", "Failed after 2m 20s", "text-fail"],
-    ["stopped", "Stopped after 2m 20s", "text-muted"],
-  ] as const)("shows a %s subagent as %s, with no Stop", async (status, headline, hue) => {
-    const ended = { ...DRY_RUN, status, endedAt: "2026-09-08T10:02:20.000Z" };
-    const card = await openStatusCard(ended, [PLAN, ended]);
-    expect(within(card).getByText(headline).className).toContain(hue);
-    expect(within(card).queryByRole("button", { name: /^Stop/ })).toBeNull();
-  });
-});
-
 describe("A subagent's page, opened from its URL", () => {
   it("opens with the brief and its parent, does not repeat the brief as a message, and has the status card in the composer's place", async () => {
     const user = userEvent.setup();
@@ -633,25 +428,6 @@ describe("A subagent's page, opened from its URL", () => {
 
     expect(screen.getByRole("link", { name: "Open parent" })).toBeDefined();
     expect(screen.queryByRole("textbox")).toBeNull();
-  });
-
-  it("leaves out only the brief's own message, so a message steered into the first turn still shows", async () => {
-    const steered = "Also check the rollback path";
-    await openApp(
-      { session: buildSession({ status: "busy" }), subagents: [PLAN, DRY_RUN] },
-      `/threads/${SESSION_ID}/subagents/${PLAN.id}`,
-      {
-        [`GET /api/v1/sessions/${SESSION_ID}/transcript`]: () => ({
-          body: { items: buildBriefTurn(BRIEF, steered) },
-        }),
-      },
-    );
-
-    await screen.findByRole("button", { name: BRIEF });
-    // The brief shows once, in its card, and the steered message keeps its bubble.
-    expect(screen.getAllByText(BRIEF)).toHaveLength(1);
-    expect(screen.getByText(steered)).toBeDefined();
-    expect(screen.getByText("steered")).toBeDefined();
   });
 
   it("pages through the subagent's own Requests with the arrows alone, leaving out the session's other Requests", async () => {

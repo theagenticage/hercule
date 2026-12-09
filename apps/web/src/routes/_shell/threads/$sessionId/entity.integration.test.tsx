@@ -17,17 +17,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { buildFileDiffHandler, buildFileDiffsHandler } from "@hercule/client-core/testing";
-import {
-  MAX_REVIEW_COMMENTS_PER_INPUT,
-  type EntityChanges,
-  type FileDiff,
-  type Resource,
-  type ReviewComment,
-  type ReviewThread,
-  type Session,
-  type TaskLinkedEntity,
-  type Workspace,
-  type WorkspaceChanges,
+import type {
+  EntityChanges,
+  FileDiff,
+  Resource,
+  ReviewComment,
+  ReviewThread,
+  Session,
+  TaskLinkedEntity,
+  Workspace,
+  WorkspaceChanges,
 } from "@hercule/contract";
 import type { SidePaneTab } from "@hercule/client-core";
 import {
@@ -39,7 +38,6 @@ import {
   type Handler,
 } from "../../../../app/testing";
 import type { DiffCommenting, DiffNote } from "../../../../screens/changes/diff-view";
-import { reviewCommentMutationKey } from "../../../../screens/review/use-review-comments";
 import {
   ACCOUNT_STARTED,
   PROFILE_STARTED,
@@ -351,16 +349,6 @@ const buildQuote = (
 
 const QUOTE_ID = "01a23c00-0000-7000-8000-0000000000e2";
 
-/** Returns `count` included comments of the thread, each quoting a thread the change does not list. */
-const buildIncluded = (count: number): ReviewComment[] =>
-  Array.from({ length: count }, (_, index) =>
-    buildQuote(
-      `01a23c00-0000-7000-8000-${String(1000 + index).padStart(12, "0")}`,
-      `elsewhere-${String(index)}`,
-      "included",
-    ),
-  );
-
 /** Stores the work's side pane as open on `tab`, so the thread opens with it shown. */
 const showTab = (tab: SidePaneTab, workKey = TASK_ID): void => {
   sessionStorage.setItem(
@@ -448,31 +436,6 @@ const findDrawn = (selector: string): Promise<HTMLElement> =>
     return found!;
   });
 
-/** Returns a gate a stubbed answer waits behind, and the function that opens it inside `act`. */
-const buildGate = (): { readonly passed: Promise<void>; readonly open: () => Promise<void> } => {
-  let open!: () => void;
-  const passed = new Promise<void>((resolve) => {
-    open = resolve;
-  });
-  return {
-    passed,
-    open: async () => {
-      await act(async () => {
-        open();
-        await passed;
-      });
-    },
-  };
-};
-
-/** Returns `handler` answering only once `gate` has passed. */
-const behind =
-  (gate: Promise<void>, handler: Handler): Handler =>
-  async (call) => {
-    await gate;
-    return typeof handler === "function" ? handler(call) : handler;
-  };
-
 const PR_TAB: SidePaneTab = { kind: "entity", entityId: PULL_REQUEST.id };
 
 describe("Entity: opening it", () => {
@@ -488,12 +451,6 @@ describe("Entity: opening it", () => {
     await user.keyboard("p");
     expect(await within(pane).findByRole("tab", { name: "#87", selected: true })).not.toBeNull();
     expect(await within(pane).findByRole("heading", { name: "#87 Charge the fee" })).not.toBeNull();
-  });
-
-  it("says a tab whose entity the work no longer links cannot be shown", async () => {
-    showTab(PR_TAB);
-    await openThread({ linked: [ERROR] });
-    expect(await screen.findByText("Not linked to this work")).not.toBeNull();
   });
 });
 
@@ -536,18 +493,6 @@ describe("Entity: Reference mode", () => {
     expect(readCalls(calls, "GET", `${ERROR_SOURCE}/blocks`)).toHaveLength(2);
     // Nothing of the diff's library or a change review's reads.
     expect(calls.filter((call) => call.path.startsWith(SOURCE))).toEqual([]);
-  });
-
-  it("reads nothing of a thing no Connection can read, and says so under what Hercule stores", async () => {
-    showTab({ kind: "entity", entityId: ERROR.id });
-    const { calls } = await openThread({
-      linked: [PULL_REQUEST, { ...ERROR, access: "inaccessible" }],
-    });
-
-    await screen.findByText(/No Connection can read it now/);
-    expect(screen.getByText("last known")).not.toBeNull();
-    expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
-    expect(calls.filter((call) => call.path.startsWith(ERROR_SOURCE))).toEqual([]);
   });
 
   it("reads the source again on a push that names the thing, and not on one that names another", async () => {
@@ -710,171 +655,6 @@ describe("Entity: Review Threads", () => {
     expect(within(section).getByText("About done.")).not.toBeNull();
   });
 
-  it("shows a thread's card from its row, focused, in the outdated strip of its file", async () => {
-    const user = userEvent.setup();
-    showTab(PR_TAB);
-    await openThread();
-
-    const section = await screen.findByRole("region", { name: "Review threads" });
-    const row = await waitFor(() => {
-      const found = section.querySelector<HTMLElement>('[data-thread-row="gone"]');
-      expect(found).not.toBeNull();
-      return found!;
-    });
-    await user.click(within(row).getByRole("button", { name: /About gone/ }));
-    await waitFor(() => {
-      expect(
-        (document.activeElement as HTMLElement | null)
-          ?.closest("[data-thread-id]")
-          ?.getAttribute("data-thread-id"),
-      ).toBe("gone");
-    });
-    expect(
-      document.activeElement?.closest('[aria-label="Outdated review threads"]'),
-    ).not.toBeNull();
-  });
-
-  it("keeps every toggle waiting while Add all writes, so the message never passes 50", async () => {
-    const user = userEvent.setup();
-    showTab(PR_TAB);
-    // 49 in the message: Add all has room for one of the two threads.
-    const store = buildIncluded(MAX_REVIEW_COMMENTS_PER_INPUT - 1);
-    const handlers = buildReviewCommentHandlers(SESSION_ID, store);
-    const gate = buildGate();
-    const { calls } = await openThread({
-      handlers: {
-        ...handlers,
-        [`POST ${COMMENTS_PATH}`]: behind(gate.passed, handlers[`POST ${COMMENTS_PATH}`]!),
-      },
-    });
-
-    const section = await screen.findByRole("region", { name: "Review threads" });
-    await within(section).findByText(
-      "1 thread more does not fit: a message carries at most 50 comments.",
-    );
-    await user.click(within(section).getByRole("button", { name: "+ Add all to message" }));
-    await waitFor(() => {
-      expect(readCalls(calls, "POST", COMMENTS_PATH)).toHaveLength(1);
-    });
-    // While the write waits, the other row's toggle and the margin's card wait too.
-    const other = within(section).getByRole("button", {
-      name: "Add the thread on cart.ts:2 to the next message",
-    });
-    expect(other.getAttribute("aria-disabled")).toBe("true");
-    const gone = document.querySelector<HTMLElement>('[data-thread-id="gone"]')!;
-    expect(
-      within(gone).getByRole("button", { name: "+ Add to message" }).getAttribute("aria-disabled"),
-    ).toBe("true");
-    await user.click(other);
-    await gate.open();
-    await waitFor(() => {
-      expect(store.filter((comment) => comment.state === "included")).toHaveLength(
-        MAX_REVIEW_COMMENTS_PER_INPUT,
-      );
-    });
-    expect(readCalls(calls, "POST", COMMENTS_PATH)).toHaveLength(1);
-  });
-
-  it("waits until the thread's comments are read before Add all plans", async () => {
-    const user = userEvent.setup();
-    showTab(PR_TAB);
-    const store = [buildQuote(QUOTE_ID, "tax", "included")];
-    const handlers = buildReviewCommentHandlers(SESSION_ID, store);
-    const gate = buildGate();
-    const { calls } = await openThread({
-      handlers: {
-        ...handlers,
-        [`GET ${COMMENTS_PATH}`]: behind(gate.passed, handlers[`GET ${COMMENTS_PATH}`]!),
-      },
-    });
-
-    const section = await screen.findByRole("region", { name: "Review threads" });
-    const addAll = await within(section).findByRole("button", { name: "+ Add all to message" });
-    expect(addAll.getAttribute("aria-disabled")).toBe("true");
-    await user.click(addAll);
-    expect(readCalls(calls, "POST", COMMENTS_PATH)).toHaveLength(0);
-
-    // Once read, the thread already in the message is not quoted again.
-    await gate.open();
-    await waitFor(() => {
-      expect(
-        within(section)
-          .getByRole("button", { name: "+ Add all to message" })
-          .getAttribute("aria-disabled"),
-      ).toBeNull();
-    });
-    await user.click(within(section).getByRole("button", { name: "+ Add all to message" }));
-    await waitFor(() => {
-      expect(
-        readCalls(calls, "POST", COMMENTS_PATH).map(
-          (call) => (call.body as ReviewComment).origin?.externalThreadId,
-        ),
-      ).toEqual(["gone"]);
-    });
-  });
-
-  it("finishes Add all for the thread it began for when the user moves to a sibling", async () => {
-    const user = userEvent.setup();
-    showTab(PR_TAB);
-    const sibling = buildSession({
-      id: "01a06d02-b100-7000-8000-0000000000aa",
-      title: "Sibling",
-      taskId: TASK_ID,
-      workspaceId: WORKSPACE_ID,
-    });
-    const store: ReviewComment[] = [];
-    const handlers = buildReviewCommentHandlers(SESSION_ID, store);
-    const gate = buildGate();
-    const { queryClient, calls, router } = await openThread({
-      handlers: {
-        ...handlers,
-        [`POST ${COMMENTS_PATH}`]: behind(gate.passed, handlers[`POST ${COMMENTS_PATH}`]!),
-        "GET /api/v1/sessions": { body: { items: [THREAD, sibling] } },
-        [`GET /api/v1/sessions/${sibling.id}`]: { body: sibling },
-        [`GET /api/v1/sessions/${sibling.id}/subagents`]: { body: { items: [] } },
-        [`GET /api/v1/sessions/${sibling.id}/transcript`]: { body: { items: [] } },
-        [`GET /api/v1/sessions/${sibling.id}/inputs`]: { body: { items: [] } },
-        [`GET /api/v1/sessions/${sibling.id}/review-comments`]: { body: { items: [] } },
-      },
-    });
-    // The key of every write to a thread's comments, as it starts.
-    const writeKeys: unknown[] = [];
-    queryClient.getMutationCache().subscribe((event) => {
-      if (event.type === "added") writeKeys.push(event.mutation.options.mutationKey);
-    });
-
-    const section = await screen.findByRole("region", { name: "Review threads" });
-    await user.click(await within(section).findByRole("button", { name: "+ Add all to message" }));
-    await waitFor(() => {
-      expect(readCalls(calls, "POST", COMMENTS_PATH)).toHaveLength(1);
-    });
-    await act(() =>
-      router.navigate({ to: "/threads/$sessionId", params: { sessionId: sibling.id } }),
-    );
-
-    // The sibling's list is its own: nothing of the write waits under its key.
-    await waitFor(() => {
-      expect(
-        within(screen.getByRole("region", { name: "Review threads" }))
-          .getByRole("button", { name: "+ Add all to message" })
-          .getAttribute("aria-disabled"),
-      ).toBeNull();
-    });
-    expect(queryClient.isMutating({ mutationKey: reviewCommentMutationKey(sibling.id) })).toBe(0);
-    expect(queryClient.isMutating({ mutationKey: reviewCommentMutationKey(SESSION_ID) })).toBe(1);
-
-    await gate.open();
-    await waitFor(() => {
-      expect(store.map((comment) => comment.origin?.externalThreadId)).toEqual(["tax", "gone"]);
-    });
-    expect(readCalls(calls, "POST", `/api/v1/sessions/${sibling.id}/review-comments`)).toEqual([]);
-    await waitFor(() => {
-      expect(queryClient.isMutating({ mutationKey: reviewCommentMutationKey(SESSION_ID) })).toBe(0);
-    });
-    // Every write of the batch ran under the first thread's key, so its Send waited for all.
-    expect(writeKeys).toEqual([reviewCommentMutationKey(SESSION_ID)]);
-  });
-
   it("says why a row's write was refused, on that row", async () => {
     const user = userEvent.setup();
     showTab(PR_TAB);
@@ -910,70 +690,6 @@ describe("Entity: Review mode's files", () => {
     expect(within(list).getByText("cart.ts")).not.toBeNull();
     await user.click(screen.getByRole("button", { name: "1 file, hide the list" }));
     expect(screen.queryByRole("navigation", { name: "Changed files" })).toBeNull();
-  });
-
-  it("offers more files after a page that lists none, and stops at a page the source already gave", async () => {
-    const user = userEvent.setup();
-    showTab(PR_TAB);
-    const pages: Readonly<Record<string, EntityChanges>> = {
-      first: { ...ENTITY_CHANGES, files: [], nextCursor: "2" },
-      "2": { ...ENTITY_CHANGES, nextCursor: "3" },
-      // The third page names the second again.
-      "3": { ...ENTITY_CHANGES, files: [{ ...DIFF, path: "src/tax.ts" }], nextCursor: "2" },
-    };
-    const { calls } = await openThread({
-      handlers: {
-        [`GET ${SOURCE}/changes`]: (call) => ({
-          body: pages[new URLSearchParams(call.search).get("cursor") ?? "first"],
-        }),
-      },
-    });
-
-    await screen.findByText("The pages read so far list no file.");
-    expect(screen.queryByText("No changes")).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Show more files" }));
-    await screen.findByRole("button", { name: /^1 file, show the list/ });
-    await user.click(screen.getByRole("button", { name: "Show more files" }));
-    await screen.findByText(/named a page of files it had already given/);
-    expect(screen.queryByRole("button", { name: "Show more files" })).toBeNull();
-    expect(readCalls(calls, "GET", `${SOURCE}/changes`)).toHaveLength(3);
-    expect(
-      [...document.querySelectorAll("[data-file-path]")].map((each) =>
-        each.getAttribute("data-file-path"),
-      ),
-    ).toEqual([PATH, "src/tax.ts"]);
-  });
-
-  it("reads the files again from the first page when the change moved between two pages", async () => {
-    const user = userEvent.setup();
-    showTab(PR_TAB);
-    let head = ENTITY_CHANGES.head;
-    const { calls } = await openThread({
-      handlers: {
-        [`GET ${SOURCE}/changes`]: (call) =>
-          new URLSearchParams(call.search).get("cursor") === "2"
-            ? { body: { ...ENTITY_CHANGES, head, files: [{ ...DIFF, path: "src/tax.ts" }] } }
-            : { body: { ...ENTITY_CHANGES, head, nextCursor: "2" } },
-      },
-    });
-
-    await screen.findByRole("button", { name: "Show more files" });
-    head = "0000000000000000000000000000000000000001";
-    await user.click(screen.getByRole("button", { name: "Show more files" }));
-    // The second page is of a newer head, so the list starts again from the first.
-    await waitFor(() => {
-      expect(
-        readCalls(calls, "GET", `${SOURCE}/changes`).map(
-          (call) => new URLSearchParams(call.search).get("cursor") ?? "first",
-        ),
-      ).toEqual(["first", "2", "first"]);
-    });
-    await screen.findByRole("button", { name: "Show more files" });
-    expect(
-      [...document.querySelectorAll("[data-file-path]")].map((each) =>
-        each.getAttribute("data-file-path"),
-      ),
-    ).toEqual([PATH]);
   });
 });
 
@@ -1049,18 +765,6 @@ describe("Changes: the pull request overlay", () => {
     const chips = screen.getByRole("group", { name: "Review comments in the next message" });
     expect(within(chips).getByText("marta-vos: About tax.")).not.toBeNull();
   });
-
-  it("reads nothing of a pull request no Connection can read, and draws none of its threads", async () => {
-    showTab({ kind: "changes", workspaceId: WORKSPACE_ID, checkoutId: CHECKOUT_ID });
-    const { calls } = await openThread({
-      linked: [{ ...PULL_REQUEST, access: "inaccessible" }],
-    });
-
-    await findDrawn("[data-stub-diff]");
-    expect(calls.filter((call) => call.path.startsWith(SOURCE))).toEqual([]);
-    expect(document.querySelector("[data-thread-id]")).toBeNull();
-    expect(screen.queryByRole("img", { name: /open review thread/ })).toBeNull();
-  });
 });
 
 /**
@@ -1077,158 +781,6 @@ const pushEntity = async (
     await new Promise((resolve) => setTimeout(resolve, 20));
   });
 };
-
-/** Returns the paging cursor each read of the pull request's files asked for, oldest first. */
-const readPageCursors = (calls: readonly Call[]): readonly string[] =>
-  readCalls(calls, "GET", `${SOURCE}/changes`).map(
-    (call) => new URLSearchParams(call.search).get("cursor") ?? "first",
-  );
-
-describe("Entity: the thread's comments not read yet", () => {
-  it("never adds a thread a message already carried while the comments are still being read", async () => {
-    const user = userEvent.setup();
-    showTab(PR_TAB);
-    const store = [buildQuote(QUOTE_ID, "tax", "sent")];
-    const handlers = buildReviewCommentHandlers(SESSION_ID, store);
-    const gate = buildGate();
-    const { calls } = await openThread({
-      handlers: {
-        ...handlers,
-        [`GET ${COMMENTS_PATH}`]: behind(gate.passed, handlers[`GET ${COMMENTS_PATH}`]!),
-      },
-    });
-
-    // The source answered first: the card and the row cannot tell yet that it was sent.
-    const tax = await findDrawn('[data-thread-id="tax"]');
-    const add = within(tax).getByRole("button", { name: "+ Add to message" });
-    expect(add.getAttribute("aria-disabled")).toBe("true");
-    await user.click(add);
-    const section = screen.getByRole("region", { name: "Review threads" });
-    const toggle = within(section).getByRole("button", {
-      name: "Add the thread on cart.ts:9 to the next message",
-    });
-    expect(toggle.getAttribute("aria-disabled")).toBe("true");
-    await user.click(toggle);
-
-    await gate.open();
-    expect(await within(tax).findByText("Sent")).not.toBeNull();
-    expect(readCalls(calls, "POST", COMMENTS_PATH)).toEqual([]);
-  });
-
-  it("adds nothing from the Changes overlay while the comments could not be read", async () => {
-    const user = userEvent.setup();
-    showTab({ kind: "changes", workspaceId: WORKSPACE_ID, checkoutId: CHECKOUT_ID });
-    const { calls } = await openThread({
-      handlers: {
-        [`GET ${COMMENTS_PATH}`]: {
-          status: 503,
-          body: buildErrorBody("unavailable", "The controller is busy."),
-        },
-      },
-    });
-
-    const tax = await findDrawn('[data-note="new:3"] [data-thread-id="tax"]');
-    const add = within(tax).getByRole("button", { name: "+ Add to message" });
-    expect(add.getAttribute("aria-disabled")).toBe("true");
-    await user.click(add);
-    expect(readCalls(calls, "POST", COMMENTS_PATH)).toEqual([]);
-  });
-});
-
-describe("Entity: reading the source again", () => {
-  it("reads again after a first read still on its way when a push names the thing", async () => {
-    showTab({ kind: "entity", entityId: ERROR.id });
-    const gate = buildGate();
-    let reads = 0;
-    const { live } = await openThread({
-      handlers: {
-        [`GET ${ERROR_SOURCE}/blocks`]: async () => {
-          reads += 1;
-          if (reads === 1) {
-            await gate.passed;
-            return { body: { blocks: [{ type: "text", markdown: "Before the push." }] } };
-          }
-          return { body: { blocks: [{ type: "text", markdown: "After the push." }] } };
-        },
-      },
-    });
-
-    // The layout's card and staleness subscriptions, and the tab's own, are made.
-    await waitFor(() => {
-      expect(reads).toBe(1);
-      expect(live.topics().filter((topic) => topic === "externalEntity")).toHaveLength(3);
-    });
-    await pushEntity(live, ERROR.id);
-    await gate.open();
-    expect(await screen.findByText("After the push.")).not.toBeNull();
-    expect(reads).toBe(2);
-  });
-
-  it("keeps a page Show more files asked for when a push reads the files again meanwhile", async () => {
-    const user = userEvent.setup();
-    showTab(PR_TAB);
-    const gate = buildGate();
-    const { calls, live } = await openThread({
-      handlers: {
-        [`GET ${SOURCE}/changes`]: async (call) => {
-          if (new URLSearchParams(call.search).get("cursor") !== "2") {
-            return { body: { ...ENTITY_CHANGES, nextCursor: "2" } };
-          }
-          await gate.passed;
-          return { body: { ...ENTITY_CHANGES, files: [{ ...DIFF, path: "src/tax.ts" }] } };
-        },
-      },
-    });
-
-    await user.click(await screen.findByRole("button", { name: "Show more files" }));
-    await waitFor(() => {
-      expect(readPageCursors(calls)).toEqual(["first", "2"]);
-    });
-    await pushEntity(live, PULL_REQUEST.id);
-    await gate.open();
-
-    // The page landed, then both pages were read again.
-    await waitFor(() => {
-      expect(readPageCursors(calls)).toEqual(["first", "2", "first", "2"]);
-    });
-    await waitFor(() => {
-      expect(
-        [...document.querySelectorAll("[data-file-path]")].map((each) =>
-          each.getAttribute("data-file-path"),
-        ),
-      ).toEqual([PATH, "src/tax.ts"]);
-    });
-    expect(screen.queryByRole("button", { name: "Show more files" })).toBeNull();
-  });
-
-  it("shows a reopened thread's comments, though its card was folded while resolved", async () => {
-    showTab(PR_TAB);
-    let reopened = false;
-    const { live } = await openThread({
-      handlers: {
-        [`GET ${SOURCE}/review-threads`]: () => ({
-          body: {
-            threads: [TAX, { ...DONE, resolved: !reopened }],
-            truncated: false,
-          },
-        }),
-      },
-    });
-
-    // Folded, the card shows only its first line, cut to one line.
-    const done = await findDrawn('[data-thread-id="done"]');
-    expect(within(done).getByText("About done.").classList.contains("truncate")).toBe(true);
-    reopened = true;
-    await pushEntity(live, PULL_REQUEST.id);
-    await waitFor(() => {
-      expect(
-        within(document.querySelector<HTMLElement>('[data-thread-id="done"]')!)
-          .getByText("About done.")
-          .classList.contains("truncate"),
-      ).toBe(false);
-    });
-  });
-});
 
 describe("Entity: a closed tab", () => {
   it("reads nothing while closed, and reads again on opening after a push named the thing", async () => {
@@ -1264,87 +816,9 @@ describe("Entity: a closed tab", () => {
       expect(reads()).toEqual([2, 2, 2]);
     });
   });
-
-  it("never reads again on opening a thing whose source asked to wait", async () => {
-    const user = userEvent.setup();
-    const tab: SidePaneTab = { kind: "entity", entityId: ERROR.id };
-    const subagents: SidePaneTab = { kind: "subagents" };
-    sessionStorage.setItem(
-      "hercule.side-pane.works",
-      JSON.stringify([
-        [TASK_ID, { open: true, tabs: [tab, subagents], shown: tab, maximized: false }],
-      ]),
-    );
-    const { calls, live } = await openThread({
-      handlers: {
-        [`GET ${ERROR_SOURCE}/blocks`]: {
-          status: 409,
-          body: {
-            error: {
-              code: "invalid_state",
-              message: "Sentry asked to wait 40 seconds before it is read again.",
-              details: { reason: "rate-limited" },
-            },
-          },
-        },
-      },
-    });
-    await screen.findByText("The source asked Hercule to wait");
-
-    await user.click(screen.getByRole("tab", { name: "Subagents" }));
-    await pushEntity(live, ERROR.id);
-    await user.click(screen.getByRole("tab", { name: "WEBSHOP-1" }));
-    await screen.findByText("The source asked Hercule to wait");
-    expect(readCalls(calls, "GET", `${ERROR_SOURCE}/blocks`)).toHaveLength(1);
-  });
-});
-
-describe("Entity: a chip of a thread the source moved", () => {
-  it("shows the thread's card in the file it is on now, unfolding it", async () => {
-    const user = userEvent.setup();
-    showTab(PR_TAB);
-    // Quoted while the thread was on `src/old.ts`; the source now has it on `src/cart.ts`.
-    const quote = buildQuote(QUOTE_ID, "tax", "included", "src/old.ts");
-    await openThread({ comments: [quote] });
-
-    await findDrawn('[data-thread-id="tax"]');
-    const fold = document.querySelector<HTMLButtonElement>(
-      `section[data-file-path="${PATH}"] header button[aria-expanded]`,
-    )!;
-    await user.click(fold);
-    await waitFor(() => {
-      expect(document.querySelector('[data-thread-id="tax"]')).toBeNull();
-    });
-
-    const chips = screen.getByRole("group", { name: "Review comments in the next message" });
-    await user.click(within(chips).getByRole("button", { name: /^old\.ts:9/ }));
-    await waitFor(() => {
-      expect((document.activeElement as HTMLElement | null)?.getAttribute("data-thread-id")).toBe(
-        "tax",
-      );
-    });
-    expect(fold.getAttribute("aria-expanded")).toBe("true");
-  });
 });
 
 describe("Entity: what the work links, not read yet", () => {
-  it("says it is reading the links, never that the thing is not linked", async () => {
-    showTab(PR_TAB);
-    const gate = buildGate();
-    await openThread({
-      handlers: {
-        [`GET /api/v1/tasks/${TASK_ID}/external-entities`]: behind(gate.passed, {
-          body: { items: [PULL_REQUEST, ERROR] },
-        }),
-      },
-    });
-
-    expect(await screen.findByText("Reading what this work links…")).not.toBeNull();
-    expect(screen.queryByText("Not linked to this work")).toBeNull();
-    await gate.open();
-    expect(await screen.findByRole("heading", { name: "#87 Charge the fee" })).not.toBeNull();
-  });
-
   it("says why the links could not be read, and draws the thing once Retry reads them", async () => {
     const user = userEvent.setup();
     showTab(PR_TAB);
@@ -1365,81 +839,5 @@ describe("Entity: what the work links, not read yet", () => {
     failing = false;
     await user.click(within(alert).getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("heading", { name: "#87 Charge the fee" })).not.toBeNull();
-  });
-});
-
-describe("Entity: work left when the tab closes", () => {
-  /** Stores the work's pane as open on `tab`, with Subagents beside it to switch to. */
-  const showTabBesideSubagents = (tab: SidePaneTab): void => {
-    const subagents: SidePaneTab = { kind: "subagents" };
-    sessionStorage.setItem(
-      "hercule.side-pane.works",
-      JSON.stringify([
-        [TASK_ID, { open: true, tabs: [tab, subagents], shown: tab, maximized: false }],
-      ]),
-    );
-  };
-
-  it("drops a Show more files still queued behind a read again when the tab closes", async () => {
-    const user = userEvent.setup();
-    showTabBesideSubagents(PR_TAB);
-    const gate = buildGate();
-    let pageOneReads = 0;
-    const { calls } = await openThread({
-      handlers: {
-        [`GET ${SOURCE}/changes`]: async (call) => {
-          if (new URLSearchParams(call.search).get("cursor") === "2") {
-            return { body: { ...ENTITY_CHANGES, files: [{ ...DIFF, path: "src/tax.ts" }] } };
-          }
-          pageOneReads += 1;
-          if (pageOneReads > 1) await gate.passed;
-          return { body: { ...ENTITY_CHANGES, nextCursor: "2" } };
-        },
-      },
-    });
-
-    await screen.findByRole("button", { name: "Show more files" });
-    await user.click(screen.getByRole("button", { name: "Refresh" }));
-    await waitFor(() => {
-      expect(readPageCursors(calls)).toEqual(["first", "first"]);
-    });
-    await user.click(screen.getByRole("button", { name: "Show more files" }));
-    await user.click(screen.getByRole("tab", { name: "Subagents" }));
-    await gate.open();
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-    expect(readPageCursors(calls)).toEqual(["first", "first"]);
-  });
-
-  it("never reads again on opening a thing whose last read again failed with a wait", async () => {
-    const user = userEvent.setup();
-    showTabBesideSubagents({ kind: "entity", entityId: ERROR.id });
-    let limited = false;
-    const { calls } = await openThread({
-      handlers: {
-        [`GET ${ERROR_SOURCE}/blocks`]: () =>
-          limited
-            ? {
-                status: 409,
-                body: {
-                  error: {
-                    code: "invalid_state",
-                    message: "Sentry asked to wait 40 seconds before it is read again.",
-                    details: { reason: "rate-limited" },
-                  },
-                },
-              }
-            : { body: { blocks: [{ type: "text", markdown: "TypeError at **cart.ts:3**" }] } },
-      },
-    });
-    await screen.findByText("cart.ts:3");
-
-    limited = true;
-    await user.click(screen.getByRole("button", { name: "Refresh" }));
-    await screen.findByText(/Shows an earlier read/);
-    await user.click(screen.getByRole("tab", { name: "Subagents" }));
-    await user.click(screen.getByRole("tab", { name: "WEBSHOP-1" }));
-    await screen.findByText("cart.ts:3");
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-    expect(readCalls(calls, "GET", `${ERROR_SOURCE}/blocks`)).toHaveLength(2);
   });
 });

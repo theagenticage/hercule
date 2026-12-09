@@ -267,14 +267,15 @@ describe("lintOutputSchema", () => {
     expect(lintOutputSchema(IMPOSSIBLE_SCHEMA)).toEqual([]);
   });
 
-  it.each(REJECTED)(
-    "rejects $what, with the location and the broken rule in the issue",
-    ({ schema, names }) => {
+  it("rejects every disallowed schema construct with the location and broken rule", () => {
+    for (const { what, schema, names } of REJECTED) {
       const issues = lintOutputSchema(schema);
-      expect(issues).toHaveLength(1);
-      for (const name of names) expect(issues[0]).toContain(name);
-    },
-  );
+      expect(issues, what).toHaveLength(1);
+      for (const name of names) {
+        expect(issues[0], `${what}: ${name}`).toContain(name);
+      }
+    }
+  });
 });
 
 /**

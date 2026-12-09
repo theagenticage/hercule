@@ -1,9 +1,8 @@
 /**
- * Tests the chip-making plugin on an editor of its own, for the edits that
- * the message field's tests cannot reach in jsdom, such as typing right
- * before a chip.
+ * Tests the skill chip ProseMirror plugin directly for edits around chips,
+ * rescanning when known skill names change, and linear scaling with chip count.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Editor, type JSONContent } from "@tiptap/core";
 import { Document } from "@tiptap/extension-document";
 import { Paragraph } from "@tiptap/extension-paragraph";
@@ -22,14 +21,8 @@ const chip = (name: string): JSONContent => ({ type: "skill", attrs: { name } })
 const text = (value: string): JSONContent => ({ type: "text", text: value });
 
 const editors: Editor[] = [];
-
 const defaultNames: ReadonlySet<string> = new Set(["review", "reviewer", "implement"]);
 
-/**
- * Returns an editor whose only paragraph holds `content`. It knows the names
- * `readNames` returns, which are `review`, `reviewer` and `implement` unless
- * given.
- */
 const buildEditor = (
   content: JSONContent[],
   readNames: () => ReadonlySet<string> | undefined = () => defaultNames,
@@ -49,163 +42,112 @@ const buildEditor = (
   return editor;
 };
 
-const countChips = (editor: Editor): number =>
-  editor.view.dom.querySelectorAll(".skill-chip").length;
+const readChipNames = (editor: Editor): string[] =>
+  [...editor.view.dom.querySelectorAll("[data-skill]")].map(
+    (element) => element.getAttribute("data-skill") ?? "",
+  );
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+});
 
 afterEach(() => {
   for (const editor of editors.splice(0)) editor.destroy();
+  vi.useRealTimers();
 });
 
-describe("the chips after an edit around them", () => {
-  it("turns a chip back into text when a character is typed right before it", () => {
-    const editor = buildEditor([chip("review"), text(" ")]);
-    editor.view.dispatch(editor.state.tr.insertText("x", 1));
-    expect(countChips(editor)).toBe(0);
-    expect(readDocumentText(editor.state.doc)).toBe("x$review ");
+describe("skill chip extension", () => {
+  it("dissolves and restores chips on edits before, between, and after them, including undo/redo", () => {
+    // Typing before a chip dissolves it; undo and deleting the char restore it.
+    const before = buildEditor([chip("review"), text(" ")]);
+    before.view.dispatch(before.state.tr.insertText("x", 1));
+    expect(readChipNames(before)).toEqual([]);
+    expect(readDocumentText(before.state.doc)).toBe("x$review ");
+    undo(before.state, before.view.dispatch);
+    expect(readChipNames(before)).toEqual(["review"]);
+    expect(readDocumentText(before.state.doc)).toBe("$review ");
+    before.view.dispatch(before.state.tr.insertText("x", 1));
+    before.view.dispatch(before.state.tr.delete(1, 2));
+    expect(readChipNames(before)).toEqual(["review"]);
+
+    // Two adjacent chips keep only the first and dissolve the second.
+    const adjacent = buildEditor([chip("review"), chip("implement"), text(" ")]);
+    adjacent.view.dispatch(adjacent.state.tr.insertText("!", adjacent.state.doc.content.size - 1));
+    expect(readChipNames(adjacent)).toEqual(["review"]);
+    expect(readDocumentText(adjacent.state.doc)).toBe("$review$implement !");
+
+    // Typing after a chip to form another known skill replaces the chip with undo/redo.
+    const renamed = buildEditor([chip("review")]);
+    renamed.view.dispatch(renamed.state.tr.insertText("er ", 2));
+    expect(readChipNames(renamed)).toEqual(["reviewer"]);
+    expect(readDocumentText(renamed.state.doc)).toBe("$reviewer ");
+    undo(renamed.state, renamed.view.dispatch);
+    expect(readChipNames(renamed)).toEqual(["review"]);
+    expect(readDocumentText(renamed.state.doc)).toBe("$review");
+    redo(renamed.state, renamed.view.dispatch);
+    expect(readChipNames(renamed)).toEqual(["reviewer"]);
+
+    // Typing after a chip to form an unknown name dissolves to plain text.
+    const unknown = buildEditor([chip("review")]);
+    unknown.view.dispatch(unknown.state.tr.insertText("ing ", 2));
+    expect(readChipNames(unknown)).toEqual([]);
+    expect(readDocumentText(unknown.state.doc)).toBe("$reviewing ");
   });
 
-  it("brings the chip back when that edit is undone", () => {
-    const editor = buildEditor([chip("review"), text(" ")]);
-    editor.view.dispatch(editor.state.tr.insertText("x", 1));
-    undo(editor.state, editor.view.dispatch);
-    expect(countChips(editor)).toBe(1);
-    expect(readDocumentText(editor.state.doc)).toBe("$review ");
-  });
+  it("rescans chips when known skill names change, preserving chips while names are unknown", () => {
+    const rescan = (editor: Editor): void => {
+      editor.view.dispatch(editor.state.tr.setMeta(RESCAN_REFERENCES, true));
+    };
 
-  it("makes the chip again when the character before it is deleted", () => {
-    const editor = buildEditor([chip("review"), text(" ")]);
-    editor.view.dispatch(editor.state.tr.insertText("x", 1));
-    editor.view.dispatch(editor.state.tr.delete(1, 2));
-    expect(countChips(editor)).toBe(1);
-    expect(readDocumentText(editor.state.doc)).toBe("$review ");
-  });
-
-  it("keeps the first of two chips side by side and turns the second into text", () => {
-    const editor = buildEditor([chip("review"), chip("implement"), text(" ")]);
-    editor.view.dispatch(editor.state.tr.insertText("!", editor.state.doc.content.size - 1));
-    expect(editor.view.dom.querySelectorAll("[data-skill]")).toHaveLength(1);
-    expect(readDocumentText(editor.state.doc)).toBe("$review$implement !");
-  });
-
-  describe("when text typed right after a chip changes the name it is part of", () => {
-    /** Returns the names of the chips in `editor`, in order. */
-    const readChipNames = (editor: Editor): string[] =>
-      [...editor.view.dom.querySelectorAll("[data-skill]")].map(
-        (element) => element.getAttribute("data-skill") ?? "",
-      );
-
-    it("makes one chip of the new, known name at once", () => {
-      const editor = buildEditor([chip("review")]);
-      editor.view.dispatch(editor.state.tr.insertText("er ", 2));
-      expect(readChipNames(editor)).toEqual(["reviewer"]);
-      expect(readDocumentText(editor.state.doc)).toBe("$reviewer ");
-    });
-
-    it("goes back to the first chip on undo and to the new one on redo", () => {
-      const editor = buildEditor([chip("review")]);
-      editor.view.dispatch(editor.state.tr.insertText("er ", 2));
-      undo(editor.state, editor.view.dispatch);
-      expect(readChipNames(editor)).toEqual(["review"]);
-      expect(readDocumentText(editor.state.doc)).toBe("$review");
-      redo(editor.state, editor.view.dispatch);
-      expect(readChipNames(editor)).toEqual(["reviewer"]);
-      expect(readDocumentText(editor.state.doc)).toBe("$reviewer ");
-    });
-
-    it("leaves plain text when the new name is not a known skill", () => {
-      const editor = buildEditor([chip("review")]);
-      editor.view.dispatch(editor.state.tr.insertText("ing ", 2));
-      expect(readChipNames(editor)).toEqual([]);
-      expect(readDocumentText(editor.state.doc)).toBe("$reviewing ");
-    });
-  });
-});
-
-describe("the chips after the known names change", () => {
-  /** Dispatches the transaction `MessageField` sends when the names change. */
-  const rescan = (editor: Editor): void => {
-    editor.view.dispatch(editor.state.tr.setMeta(RESCAN_REFERENCES, true));
-  };
-
-  it("turns a chip back into text when the names no longer include its skill", () => {
-    let names: ReadonlySet<string> | undefined = new Set(["webshop:release"]);
-    const editor = buildEditor([chip("webshop:release"), text(" ")], () => names);
-    expect(countChips(editor)).toBe(1);
-    names = new Set(["other:release"]);
-    rescan(editor);
-    expect(countChips(editor)).toBe(0);
-    expect(readDocumentText(editor.state.doc)).toBe("$webshop:release ");
-  });
-
-  it("keeps a chip whose skill is still known and dissolves only the others", () => {
     let names: ReadonlySet<string> | undefined = new Set(["review", "implement"]);
     const editor = buildEditor(
       [chip("review"), text(" "), chip("implement"), text(" ")],
       () => names,
     );
-    names = new Set(["review"]);
-    rescan(editor);
-    expect(editor.view.dom.querySelectorAll("[data-skill]")).toHaveLength(1);
-    expect(readDocumentText(editor.state.doc)).toBe("$review $implement ");
-  });
+    expect(readChipNames(editor)).toEqual(["review", "implement"]);
 
-  it("keeps every chip while the names are not known", () => {
-    let names: ReadonlySet<string> | undefined = new Set(["review"]);
-    const editor = buildEditor([chip("review"), text(" ")], () => names);
+    // Unknown names (loading/failed) preserve existing chips.
     names = undefined;
     rescan(editor);
-    expect(countChips(editor)).toBe(1);
-  });
+    expect(readChipNames(editor)).toEqual(["review", "implement"]);
 
-  it("makes the chip again when the names include its skill again", () => {
-    let names: ReadonlySet<string> | undefined = new Set(["review"]);
-    const editor = buildEditor([chip("review"), text(" ")], () => names);
-    names = new Set();
-    rescan(editor);
+    // Removing one skill dissolves only that chip.
     names = new Set(["review"]);
     rescan(editor);
-    expect(countChips(editor)).toBe(1);
+    expect(readChipNames(editor)).toEqual(["review"]);
+    expect(readDocumentText(editor.state.doc)).toBe("$review $implement ");
+
+    // Empty set dissolves all; restoring brings them back.
+    names = new Set();
+    rescan(editor);
+    expect(readChipNames(editor)).toEqual([]);
+    names = new Set(["review", "implement"]);
+    rescan(editor);
+    expect(readChipNames(editor)).toEqual(["review", "implement"]);
   });
-});
 
-describe("the work of one edit among many chips", () => {
-  /** Returns the content of a paragraph of `count` chips, each followed by a space. */
-  const buildChips = (count: number): JSONContent[] =>
-    Array.from({ length: count }, () => [chip("review"), text(" ")]).flat();
+  it("walks linearly with the number of chips on an edit, not quadratically", () => {
+    const buildChips = (count: number): JSONContent[] =>
+      Array.from({ length: count }, () => [chip("review"), text(" ")]).flat();
 
-  /**
-   * Types one character at the end of the paragraph and returns how many
-   * children of a node the plugin walked past with `Fragment.forEach`, the
-   * walk it reads the document with. A pass over the whole document once per
-   * reference, as the extension once did, shows up as a count that grows with
-   * the square of the chips. It is a count, not a time, so a busy machine
-   * gives the same answer as a quiet one. It cannot see work on plain arrays,
-   * which never touches ProseMirror.
-   */
-  const countWalkedChildren = (editor: Editor): number => {
-    let walked = 0;
-    // Called with `.call(this, ...)` below, so `this` stays bound.
-    // oxlint-disable-next-line typescript/unbound-method
-    const { forEach } = Fragment.prototype;
-    try {
-      Fragment.prototype.forEach = function (this: Fragment, callback) {
-        walked += this.childCount;
-        return forEach.call(this, callback);
-      };
-      editor.view.dispatch(editor.state.tr.insertText("x", editor.state.doc.content.size - 1));
-    } finally {
-      Fragment.prototype.forEach = forEach;
-    }
-    return walked;
-  };
+    const countWalkedChildren = (editor: Editor): number => {
+      let walked = 0;
+      // oxlint-disable-next-line typescript/unbound-method
+      const { forEach } = Fragment.prototype;
+      try {
+        Fragment.prototype.forEach = function (this: Fragment, callback) {
+          walked += this.childCount;
+          return forEach.call(this, callback);
+        };
+        editor.view.dispatch(editor.state.tr.insertText("x", editor.state.doc.content.size - 1));
+      } finally {
+        Fragment.prototype.forEach = forEach;
+      }
+      return walked;
+    };
 
-  it("grows with the number of chips, not with its square", () => {
-    const smallCount = 500;
-    const largeCount = 4 * smallCount;
-    const small = countWalkedChildren(buildEditor(buildChips(smallCount)));
-    const large = countWalkedChildren(buildEditor(buildChips(largeCount)));
-    // With four times the chips, a linear pass walks about 4 times as many
-    // children and a pass per reference about 16 times as many.
+    const small = countWalkedChildren(buildEditor(buildChips(500)));
+    const large = countWalkedChildren(buildEditor(buildChips(2000)));
     expect(large / small).toBeLessThan(5);
   });
 });

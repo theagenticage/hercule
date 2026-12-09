@@ -67,171 +67,138 @@ const startSession = (
   });
 
 describe("serving the copy", () => {
-  it("serves a fresh copy without asking the controller", async () => {
-    const runner = setUp();
-    startSession(runner, { expiresAt: isoAfter(8 * 60) });
-    runner.advance(4);
+  it("caches fresh copies for 5 minutes, refreshes inside the 10-minute expiry margin, deduplicates per Connection, and rejects unknown sessions", async () => {
+    // 1. Fresh copy served without asking; 5 min triggers refresh; answer expiry is honoured.
+    {
+      const runner = setUp();
+      startSession(runner, { expiresAt: isoAfter(8 * 60) });
+      runner.advance(4);
+      expect(await runner.tokens.read("session-1"), "fresh").toEqual({ token: "start-token" });
+      expect(runner.asked).toEqual([]);
 
-    expect(await runner.tokens.read("session-1")).toEqual({ token: "start-token" });
-    expect(runner.asked).toEqual([]);
+      runner.advance(1);
+      const read = runner.tokens.read("session-1");
+      expect(runner.asked).toEqual(["session-1"]);
+      runner.answer({ token: "short-lived", expiresAt: isoAfter(5 + 12) });
+      expect(await read, "refreshed").toEqual({ token: "short-lived" });
+      expect(await runner.tokens.read("session-1"), "cached answer").toEqual({
+        token: "short-lived",
+      });
+      expect(runner.asked).toHaveLength(1);
+
+      runner.advance(3); // 9 minutes left -> inside 10 min margin
+      void runner.tokens.read("session-1");
+      expect(runner.asked, "inside expiry margin").toHaveLength(2);
+    }
+
+    // 2. Immediate expiry margin even when newly seeded.
+    {
+      const runner = setUp();
+      startSession(runner, { expiresAt: isoAfter(10) });
+      const read = runner.tokens.read("session-1");
+      expect(runner.asked).toEqual(["session-1"]);
+      runner.answer({ token: "refreshed", expiresAt: isoAfter(8 * 60) });
+      expect(await read).toEqual({ token: "refreshed" });
+    }
+
+    // 3. Concurrent reads share one ask per Connection, separate Connections ask separately, unknown session refused.
+    {
+      const runner = setUp();
+      startSession(runner);
+      runner.tokens.hold({
+        sessionToken: "session-2",
+        connectionId: "connection-1",
+        githubToken: "start-token",
+      });
+      startSession(runner, { sessionToken: "session-3", connectionId: "connection-2" });
+      runner.advance(6);
+
+      const first = runner.tokens.read("session-1");
+      const second = runner.tokens.read("session-2");
+      const third = runner.tokens.read("session-3");
+      expect(runner.asked).toEqual(["session-1", "session-3"]);
+      runner.answer({ token: "shared" });
+      runner.answer({ token: "other" });
+      expect(await first).toEqual({ token: "shared" });
+      expect(await second).toEqual({ token: "shared" });
+      expect(await third).toEqual({ token: "other" });
+
+      expect(await runner.tokens.read("someone-else")).toEqual({
+        reason: "this runner holds no GitHub token for this session",
+      });
+      expect(runner.asked).toHaveLength(2);
+    }
   });
 
-  it("asks again once the copy is 5 minutes old", async () => {
-    const runner = setUp();
-    startSession(runner);
-    runner.advance(5);
+  it("handles start-token seeding precedence across sessions and in-flight refreshes", async () => {
+    // 1. Session without start token asks controller; another session's copy is preserved if present.
+    {
+      const runner = setUp();
+      runner.tokens.hold({ sessionToken: "session-1", connectionId: "connection-1" });
+      const read = runner.tokens.read("session-1");
+      expect(runner.asked).toEqual(["session-1"]);
+      runner.answer({ token: "asked-token" });
+      expect(await read).toEqual({ token: "asked-token" });
+    }
+    {
+      const runner = setUp();
+      startSession(runner, { expiresAt: isoAfter(8 * 60) });
+      runner.tokens.hold({ sessionToken: "session-2", connectionId: "connection-1" });
+      expect(await runner.tokens.read("session-2")).toEqual({ token: "start-token" });
+      expect(runner.asked).toEqual([]);
+    }
 
-    const read = runner.tokens.read("session-1");
-    expect(runner.asked).toEqual(["session-1"]);
-    runner.answer({ token: "second-token" });
-    expect(await read).toEqual({ token: "second-token" });
+    // 2. Later-expiring start token replaces copy; older or expiry-less start token does not.
+    {
+      const runner = setUp();
+      startSession(runner, { expiresAt: isoAfter(60) });
+      runner.advance(4);
+      startSession(runner, {
+        sessionToken: "session-2",
+        githubToken: "newer-start-token",
+        expiresAt: isoAfter(120),
+      });
+      expect(await runner.tokens.read("session-2")).toEqual({ token: "newer-start-token" });
+      expect(await runner.tokens.read("session-1")).toEqual({ token: "newer-start-token" });
+      expect(runner.asked).toEqual([]);
 
-    // The answer is the new copy, so the next read is served from it.
-    expect(await runner.tokens.read("session-1")).toEqual({ token: "second-token" });
-    expect(runner.asked).toHaveLength(1);
-  });
+      // Expiry-less start token never replaces an expiring copy.
+      startSession(runner, { sessionToken: "session-3", githubToken: "pasted-token" });
+      expect(await runner.tokens.read("session-3")).toEqual({ token: "newer-start-token" });
+    }
 
-  it("asks when the copy expires within 10 minutes, even though it is new", async () => {
-    const runner = setUp();
-    startSession(runner, { expiresAt: isoAfter(10) });
+    // 3. Older start token does not replace newer copy or reset its age.
+    {
+      const runner = setUp();
+      startSession(runner, { githubToken: "newer-token", expiresAt: isoAfter(120) });
+      runner.advance(4);
+      startSession(runner, {
+        sessionToken: "session-2",
+        githubToken: "older-token",
+        expiresAt: isoAfter(60),
+      });
+      expect(await runner.tokens.read("session-2")).toEqual({ token: "newer-token" });
+      runner.advance(1.5);
+      const asking = runner.tokens.read("session-1");
+      runner.answer({ token: "asked-token", expiresAt: isoAfter(180) });
+      expect(await asking).toEqual({ token: "asked-token" });
+    }
 
-    const read = runner.tokens.read("session-1");
-    expect(runner.asked).toEqual(["session-1"]);
-    runner.answer({ token: "refreshed", expiresAt: isoAfter(8 * 60) });
-    expect(await read).toEqual({ token: "refreshed" });
-  });
-
-  it("keeps the expiry of an answer, so the next copy is judged by it", async () => {
-    const runner = setUp();
-    startSession(runner);
-    runner.advance(5);
-    const read = runner.tokens.read("session-1");
-    runner.answer({ token: "short-lived", expiresAt: isoAfter(5 + 12) });
-    await read;
-
-    runner.advance(3);
-    // Still 9 minutes from its expiry: inside the margin, so it is asked for again.
-    void runner.tokens.read("session-1");
-    expect(runner.asked).toHaveLength(2);
-  });
-
-  it("shares one ask between concurrent reads of the same Connection", async () => {
-    const runner = setUp();
-    startSession(runner);
-    runner.tokens.hold({
-      sessionToken: "session-2",
-      connectionId: "connection-1",
-      githubToken: "start-token",
-    });
-    runner.advance(6);
-
-    const first = runner.tokens.read("session-1");
-    const second = runner.tokens.read("session-2");
-    runner.answer({ token: "shared" });
-
-    expect(await first).toEqual({ token: "shared" });
-    expect(await second).toEqual({ token: "shared" });
-    expect(runner.asked).toHaveLength(1);
-  });
-
-  it("asks the controller for a session held without a start token", async () => {
-    const runner = setUp();
-    runner.tokens.hold({ sessionToken: "session-1", connectionId: "connection-1" });
-
-    const read = runner.tokens.read("session-1");
-    expect(runner.asked).toEqual(["session-1"]);
-    runner.answer({ token: "asked-token" });
-    expect(await read).toEqual({ token: "asked-token" });
-  });
-
-  it("does not let a session held without a start token drop the copy another session seeded", async () => {
-    const runner = setUp();
-    startSession(runner, { expiresAt: isoAfter(8 * 60) });
-    runner.tokens.hold({ sessionToken: "session-2", connectionId: "connection-1" });
-
-    expect(await runner.tokens.read("session-2")).toEqual({ token: "start-token" });
-    expect(runner.asked).toEqual([]);
-  });
-
-  it("asks separately for separate Connections", () => {
-    const runner = setUp();
-    startSession(runner);
-    startSession(runner, { sessionToken: "session-2", connectionId: "connection-2" });
-    runner.advance(6);
-
-    void runner.tokens.read("session-1");
-    void runner.tokens.read("session-2");
-
-    expect(runner.asked).toEqual(["session-1", "session-2"]);
-  });
-
-  it("replaces the copy with a start token that expires later, for every session of the Connection", async () => {
-    const runner = setUp();
-    startSession(runner, { expiresAt: isoAfter(60) });
-    runner.advance(4);
-    // The controller refreshed the token between the two starts.
-    startSession(runner, {
-      sessionToken: "session-2",
-      githubToken: "newer-start-token",
-      expiresAt: isoAfter(120),
-    });
-
-    expect(await runner.tokens.read("session-2")).toEqual({ token: "newer-start-token" });
-    expect(await runner.tokens.read("session-1")).toEqual({ token: "newer-start-token" });
-    expect(runner.asked).toEqual([]);
-  });
-
-  it("keeps a newer copy when a session whose preparation was slow holds an older start token", async () => {
-    const runner = setUp();
-    startSession(runner, { githubToken: "newer-token", expiresAt: isoAfter(120) });
-    runner.advance(4);
-    startSession(runner, {
-      sessionToken: "session-2",
-      githubToken: "older-token",
-      expiresAt: isoAfter(60),
-    });
-
-    expect(await runner.tokens.read("session-2")).toEqual({ token: "newer-token" });
-    // The kept copy is still 4 minutes old, not renewed by the start.
-    runner.advance(1.5);
-    const asking = runner.tokens.read("session-1");
-    runner.answer({ token: "asked-token", expiresAt: isoAfter(180) });
-    expect(await asking).toEqual({ token: "asked-token" });
-  });
-
-  it("does not let a late answer overwrite a copy seeded with a later-expiring start token", async () => {
-    const runner = setUp();
-    startSession(runner, { expiresAt: isoAfter(60) });
-    runner.advance(6);
-    const ask = runner.tokens.read("session-1");
-    // While the ask is in flight, a session starts with a newer token.
-    startSession(runner, {
-      sessionToken: "session-2",
-      githubToken: "newer-start-token",
-      expiresAt: isoAfter(120),
-    });
-    runner.answer({ token: "older-answer", expiresAt: isoAfter(90) });
-
-    expect(await ask).toEqual({ token: "older-answer" });
-    expect(await runner.tokens.read("session-2")).toEqual({ token: "newer-start-token" });
-  });
-
-  it("never replaces a copy with a start token that has no expiry", async () => {
-    const runner = setUp();
-    startSession(runner, { expiresAt: isoAfter(60) });
-    startSession(runner, { sessionToken: "session-2", githubToken: "pasted-token" });
-
-    expect(await runner.tokens.read("session-2")).toEqual({ token: "start-token" });
-  });
-
-  it("refuses a session token it does not know", async () => {
-    const runner = setUp();
-    startSession(runner);
-
-    expect(await runner.tokens.read("someone-else")).toEqual({
-      reason: "this runner holds no GitHub token for this session",
-    });
-    expect(runner.asked).toEqual([]);
+    // 4. Late answer does not overwrite a newer start token seeded while in flight.
+    {
+      const runner = setUp();
+      startSession(runner, { expiresAt: isoAfter(60) });
+      runner.advance(6);
+      const ask = runner.tokens.read("session-1");
+      startSession(runner, {
+        sessionToken: "session-2",
+        githubToken: "newer-start-token",
+        expiresAt: isoAfter(120),
+      });
+      runner.answer({ token: "older-answer", expiresAt: isoAfter(90) });
+      expect(await ask).toEqual({ token: "older-answer" });
+      expect(await runner.tokens.read("session-2")).toEqual({ token: "newer-start-token" });
+    }
   });
 });
 
@@ -245,7 +212,6 @@ describe("when the controller refuses", () => {
     runner.answer({ reason: "the session's GitHub Connection no longer exists" });
     expect(await refused).toEqual({ reason: "the session's GitHub Connection no longer exists" });
 
-    // No copy is left to fall back on, and the session is still bound.
     const again = runner.tokens.read("session-1");
     expect(runner.asked).toHaveLength(2);
     runner.failToAnswer();
@@ -257,93 +223,76 @@ describe("when the controller refuses", () => {
 });
 
 describe("when the controller cannot be reached", () => {
-  it("serves a copy that has not expired yet, even inside the 10 minute margin", async () => {
-    const runner = setUp();
-    startSession(runner, { expiresAt: isoAfter(30) });
-    runner.advance(25);
+  it("falls back to unexpired or expiry-less copies, and fails once expired", async () => {
+    {
+      const runner = setUp();
+      startSession(runner, { expiresAt: isoAfter(30) });
+      runner.advance(25);
+      const read = runner.tokens.read("session-1");
+      runner.failToAnswer();
+      expect(await read, "unexpired inside margin").toEqual({ token: "start-token" });
 
-    const read = runner.tokens.read("session-1");
-    runner.failToAnswer();
+      runner.advance(6);
+      const expired = runner.tokens.read("session-1");
+      runner.failToAnswer();
+      expect(await expired, "expired").toEqual({
+        reason:
+          "the controller could not be reached, and this runner's copy of the token has expired",
+      });
+    }
 
-    expect(await read).toEqual({ token: "start-token" });
-  });
-
-  it("returns the unreachable reason once the copy has expired", async () => {
-    const runner = setUp();
-    startSession(runner, { expiresAt: isoAfter(30) });
-    runner.advance(31);
-
-    const read = runner.tokens.read("session-1");
-    runner.failToAnswer();
-
-    expect(await read).toEqual({
-      reason:
-        "the controller could not be reached, and this runner's copy of the token has expired",
-    });
-  });
-
-  it("serves a copy without an expiry, since it cannot have expired", async () => {
-    const runner = setUp();
-    startSession(runner);
-    runner.advance(60);
-
-    const read = runner.tokens.read("session-1");
-    runner.failToAnswer();
-
-    expect(await read).toEqual({ token: "start-token" });
+    {
+      const runner = setUp();
+      startSession(runner);
+      runner.advance(60);
+      const read = runner.tokens.read("session-1");
+      runner.failToAnswer();
+      expect(await read, "no expiry").toEqual({ token: "start-token" });
+    }
   });
 });
 
 describe("releasing sessions", () => {
-  it("keeps the copy while another session of the Connection runs", async () => {
-    const runner = setUp();
-    const release = startSession(runner);
-    startSession(runner, { sessionToken: "session-2" });
-    release();
+  it("keeps copies while sibling sessions run, drops on last release, and ignores stale in-flight answers", async () => {
+    // 1. Sibling keeps copy alive; released session is forgotten.
+    {
+      const runner = setUp();
+      const release = startSession(runner);
+      startSession(runner, { sessionToken: "session-2" });
+      release();
+      expect(await runner.tokens.read("session-2")).toEqual({ token: "start-token" });
+      expect(await runner.tokens.read("session-1")).toEqual({
+        reason: "this runner holds no GitHub token for this session",
+      });
+    }
 
-    expect(await runner.tokens.read("session-2")).toEqual({ token: "start-token" });
-    expect(await runner.tokens.read("session-1")).toEqual({
-      reason: "this runner holds no GitHub token for this session",
-    });
-  });
+    // 2. Last release (idempotent) drops copy so next session uses its own seed.
+    {
+      const runner = setUp();
+      const release = startSession(runner);
+      release();
+      release();
+      expect(await runner.tokens.read("session-1")).toEqual({
+        reason: "this runner holds no GitHub token for this session",
+      });
+      startSession(runner, { sessionToken: "session-3", githubToken: "new-start-token" });
+      expect(await runner.tokens.read("session-3")).toEqual({ token: "new-start-token" });
+    }
 
-  it("drops the copy with the last session, so a new session is seeded from its own start token", async () => {
-    const runner = setUp();
-    const release = startSession(runner);
-    release();
-    release();
-    expect(await runner.tokens.read("session-1")).toEqual({
-      reason: "this runner holds no GitHub token for this session",
-    });
-
-    startSession(runner, { sessionToken: "session-3", githubToken: "new-start-token" });
-    expect(await runner.tokens.read("session-3")).toEqual({ token: "new-start-token" });
-  });
-
-  it("does not recreate the copy when an answer arrives after the last release", async () => {
-    const runner = setUp();
-    const release = startSession(runner);
-    runner.advance(6);
-    const late = runner.tokens.read("session-1");
-    release();
-    runner.answer({ token: "late-token" });
-    await late;
-
-    // A new session whose own start token is the only legitimate seed.
-    startSession(runner, { sessionToken: "session-3", githubToken: "new-start-token" });
-    expect(await runner.tokens.read("session-3")).toEqual({ token: "new-start-token" });
-  });
-
-  it("does not let an answer meant for a released Connection touch its replacement", async () => {
-    const runner = setUp();
-    const release = startSession(runner);
-    runner.advance(6);
-    const late = runner.tokens.read("session-1");
-    release();
-    startSession(runner, { sessionToken: "session-3", githubToken: "new-start-token" });
-    runner.answer({ reason: "the session's GitHub Connection no longer exists" });
-    await late;
-
-    expect(await runner.tokens.read("session-3")).toEqual({ token: "new-start-token" });
+    // 3. Late answer after last release neither recreates nor touches a replacement Connection.
+    for (const reply of [
+      { token: "late-token" },
+      { reason: "the session's GitHub Connection no longer exists" },
+    ] as const) {
+      const runner = setUp();
+      const release = startSession(runner);
+      runner.advance(6);
+      const late = runner.tokens.read("session-1");
+      release();
+      startSession(runner, { sessionToken: "session-3", githubToken: "new-start-token" });
+      runner.answer(reply);
+      await late;
+      expect(await runner.tokens.read("session-3")).toEqual({ token: "new-start-token" });
+    }
   });
 });

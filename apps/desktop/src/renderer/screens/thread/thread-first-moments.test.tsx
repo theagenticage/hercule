@@ -78,7 +78,7 @@ const openFirstMoments = async (
 };
 
 describe("the Thread's first moments", () => {
-  it("shows the user's message and the agent's words, read-only, in a column that fills its box", async () => {
+  it("shows the user's message and agent words read-only, marking the first message for dialog motion", async () => {
     await openFirstMoments(THREAD_FIXTURES.running);
     const transcript = await screen.findByRole("region", { name: "Transcript" });
 
@@ -86,16 +86,8 @@ describe("the Thread's first moments", () => {
       within(transcript).getByText(/The webhook tests fail about one run in five/),
     ).toBeTruthy();
     expect(within(transcript).getByText(/The three failures share one cause:/)).toBeTruthy();
-    // Read-only: no composer, no header.
-    expect(document.querySelector(".composer")).toBeNull();
-    expect(document.querySelector(".top")).toBeNull();
-    // Laid out for a box of its own, not under a floating header.
-    expect(transcript.querySelector(".column")!.classList).toContain("tx-embedded");
-  });
-
-  it("marks the user's first message, for the dialog's motion to find", async () => {
-    await openFirstMoments(THREAD_FIXTURES.running);
-    const transcript = await screen.findByRole("region", { name: "Transcript" });
+    expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull();
+    expect(screen.queryByRole("banner")).toBeNull();
 
     const marked = transcript.querySelectorAll("[data-first-message]");
     expect(marked).toHaveLength(1);

@@ -131,117 +131,123 @@ describe("what marks a Task dirty", () => {
       }),
     );
 
-  it.each([
-    [
-      "a new title",
-      (id: string) =>
-        Effect.flatMap(TaskService, (tasks) => tasks.update({ taskId: id, title: "New" })),
-      1,
-    ],
-    [
-      "a new description",
-      (id: string) =>
-        Effect.flatMap(TaskService, (tasks) =>
-          tasks.update({ taskId: id, description: "More words" }),
-        ),
-      1,
-    ],
-    ["a Thread joining it", (id: string) => joinAs("thread", id), 1],
-    [
-      "a Thread coming back to it",
-      (id: string) =>
-        Effect.flatMap(TaskService, (tasks) =>
-          tasks.rejoinThread({
-            sessionId: Bun.randomUUIDv7(),
-            currentTaskId: id,
-            workspaceId: null,
-            title: "A Thread",
-            projectId: undefined,
-            actor: "user",
-          }),
-        ),
-      1,
-    ],
-    [
-      "taking it back from Done",
-      (id: string) =>
-        Effect.flatMap(TaskService, (tasks) =>
-          Effect.andThen(
-            tasks.update({ taskId: id, stage: "done" }),
-            tasks.update({ taskId: id, stage: "building" }),
+  it("marks dirty on meaningful changes and leaves untouched on no-ops or agent joins", async () => {
+    const cases = [
+      [
+        "a new title",
+        (id: string) =>
+          Effect.flatMap(TaskService, (tasks) => tasks.update({ taskId: id, title: "New" })),
+        1,
+      ],
+      [
+        "a new description",
+        (id: string) =>
+          Effect.flatMap(TaskService, (tasks) =>
+            tasks.update({ taskId: id, description: "More words" }),
           ),
-        ),
-      1,
-    ],
-    [
-      "the same title again",
-      (id: string) =>
-        Effect.flatMap(TaskService, (tasks) =>
-          tasks.update({ taskId: id, title: "Add a refund button" }),
-        ),
-      0,
-    ],
-    [
-      "a priority or a label",
-      (id: string) =>
-        Effect.flatMap(TaskService, (tasks) =>
-          tasks.update({ taskId: id, priority: "high", addLabels: ["payments"] }),
-        ),
-      0,
-    ],
-    [
-      "a move to another live stage",
-      (id: string) =>
-        Effect.flatMap(TaskService, (tasks) => tasks.update({ taskId: id, stage: "planned" })),
-      0,
-    ],
-    ["an agent session joining it", (id: string) => joinAs("agent", id), 0],
-    [
-      "a new outside thing linked to it",
-      (id: string) =>
-        Effect.flatMap(TaskService, (tasks) =>
-          tasks.update({ taskId: id, provenance: [{ ref: "github:issue:acme/api#7" }] }),
-        ),
-      1,
-    ],
-    [
-      "the same outside thing linked twice",
-      (id: string) =>
-        Effect.flatMap(TaskService, (tasks) =>
-          Effect.andThen(
-            tasks.update({ taskId: id, provenance: [{ ref: "github:issue:acme/api#7" }] }),
+        1,
+      ],
+      ["a Thread joining it", (id: string) => joinAs("thread", id), 1],
+      [
+        "a Thread coming back to it",
+        (id: string) =>
+          Effect.flatMap(TaskService, (tasks) =>
+            tasks.rejoinThread({
+              sessionId: Bun.randomUUIDv7(),
+              currentTaskId: id,
+              workspaceId: null,
+              title: "A Thread",
+              projectId: undefined,
+              actor: "user",
+            }),
+          ),
+        1,
+      ],
+      [
+        "taking it back from Done",
+        (id: string) =>
+          Effect.flatMap(TaskService, (tasks) =>
+            Effect.andThen(
+              tasks.update({ taskId: id, stage: "done" }),
+              tasks.update({ taskId: id, stage: "building" }),
+            ),
+          ),
+        1,
+      ],
+      [
+        "the same title again",
+        (id: string) =>
+          Effect.flatMap(TaskService, (tasks) =>
+            tasks.update({ taskId: id, title: "Add a refund button" }),
+          ),
+        0,
+      ],
+      [
+        "a priority or a label",
+        (id: string) =>
+          Effect.flatMap(TaskService, (tasks) =>
+            tasks.update({ taskId: id, priority: "high", addLabels: ["payments"] }),
+          ),
+        0,
+      ],
+      [
+        "a move to another live stage",
+        (id: string) =>
+          Effect.flatMap(TaskService, (tasks) => tasks.update({ taskId: id, stage: "planned" })),
+        0,
+      ],
+      ["an agent session joining it", (id: string) => joinAs("agent", id), 0],
+      [
+        "a new outside thing linked to it",
+        (id: string) =>
+          Effect.flatMap(TaskService, (tasks) =>
             tasks.update({ taskId: id, provenance: [{ ref: "github:issue:acme/api#7" }] }),
           ),
-        ),
-      1,
-    ],
-  ])("is %s: the revision rises by %i", async (_name, change, rise) => {
-    const row = await run(
-      Effect.gen(function* () {
-        const task = yield* createTask("Add a refund button");
-        yield* change(task.id);
-        return yield* readRow(task.id);
-      }),
-    );
-    expect(row?.dirty_revision ?? 0).toBe(rise);
-    expect(row !== undefined && row.dirty_at !== null).toBe(rise > 0);
-  });
+        1,
+      ],
+      [
+        "the same outside thing linked twice",
+        (id: string) =>
+          Effect.flatMap(TaskService, (tasks) =>
+            Effect.andThen(
+              tasks.update({ taskId: id, provenance: [{ ref: "github:issue:acme/api#7" }] }),
+              tasks.update({ taskId: id, provenance: [{ ref: "github:issue:acme/api#7" }] }),
+            ),
+          ),
+        1,
+      ],
+    ] as const;
 
-  it("is dirty from the start when a new Task names an outside thing", async () => {
-    const rows = await run(
+    const results = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
+        const out: Array<readonly [string, number, boolean, number]> = [];
+        for (const [name, change, rise] of cases) {
+          const task = yield* createTask("Add a refund button");
+          yield* change(task.id);
+          const row = yield* readRow(task.id);
+          out.push([
+            name,
+            row?.dirty_revision ?? 0,
+            row !== undefined && row.dirty_at !== null,
+            rise,
+          ]);
+        }
         const linked = yield* tasks.create({
           title: "Fix the refund",
           description: "",
           provenance: [{ ref: "github:issue:acme/api#7" }],
         });
         const plain = yield* createTask("Add a refund button");
-        return { linked: yield* readRow(linked.id), plain: yield* readRow(plain.id) };
+        return { out, linked: yield* readRow(linked.id), plain: yield* readRow(plain.id) };
       }),
     );
-    expect(rows.linked?.dirty_revision).toBe(1);
-    expect(rows.plain).toBeUndefined();
+    for (const [name, rev, isDirty, rise] of results.out) {
+      expect(rev, name).toBe(rise);
+      expect(isDirty, name).toBe(rise > 0);
+    }
+    expect(results.linked?.dirty_revision).toBe(1);
+    expect(results.plain).toBeUndefined();
   });
 
   it("counts the quiet time from the first change, and keeps the pacing of the model calls", async () => {
@@ -308,38 +314,40 @@ describe("the announcement of a dirty mark", () => {
 });
 
 describe("what stops a Task being dirty", () => {
-  it.each([
-    [
-      "Done",
-      (id: string) =>
-        Effect.flatMap(TaskService, (tasks) => tasks.update({ taskId: id, stage: "done" })),
-    ],
-    [
-      "Drop",
-      (id: string) =>
-        Effect.flatMap(TaskService, (tasks) => tasks.update({ taskId: id, stage: "dropped" })),
-    ],
-    ["a delete", (id: string) => Effect.flatMap(TaskService, (tasks) => tasks.delete(id))],
-  ])("is %s: no summary is waiting, and a later change marks nothing", async (_name, end) => {
-    const result = await run(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        const task = yield* createTask("Add a refund button");
-        yield* makeDue(task.id);
-        yield* end(task.id);
-        const afterEnd = yield* readRow(task.id);
-        const claimed = yield* writeDue;
-        yield* tasks.markSummaryDirty(task.id);
-        return { afterEnd, claimed, afterMark: yield* readRow(task.id) };
-      }),
-    );
-    expect(result.afterEnd?.dirty_at).toBeNull();
-    expect(result.claimed).toEqual([]);
-    expect(result.afterMark).toEqual(result.afterEnd);
-  });
+  it("clears dirty on Done, Drop, and delete, ignores later marks, and re-marks on reopen", async () => {
+    const enders = [
+      [
+        "Done",
+        (id: string) =>
+          Effect.flatMap(TaskService, (tasks) => tasks.update({ taskId: id, stage: "done" })),
+      ],
+      [
+        "Drop",
+        (id: string) =>
+          Effect.flatMap(TaskService, (tasks) => tasks.update({ taskId: id, stage: "dropped" })),
+      ],
+      ["a delete", (id: string) => Effect.flatMap(TaskService, (tasks) => tasks.delete(id))],
+    ] as const;
 
-  it("makes a Task dirty again when it is taken back to a live stage", async () => {
-    const row = await run(
+    for (const [name, end] of enders) {
+      const result = await run(
+        Effect.gen(function* () {
+          const tasks = yield* TaskService;
+          const task = yield* createTask("Add a refund button");
+          yield* makeDue(task.id);
+          yield* end(task.id);
+          const afterEnd = yield* readRow(task.id);
+          const claimed = yield* writeDue;
+          yield* tasks.markSummaryDirty(task.id);
+          return { afterEnd, claimed, afterMark: yield* readRow(task.id) };
+        }),
+      );
+      expect(result.afterEnd?.dirty_at, name).toBeNull();
+      expect(result.claimed, name).toEqual([]);
+      expect(result.afterMark, name).toEqual(result.afterEnd);
+    }
+
+    const reopened = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
         const task = yield* createTask("Add a refund button");
@@ -349,8 +357,8 @@ describe("what stops a Task being dirty", () => {
         return yield* readRow(task.id);
       }),
     );
-    expect(row?.dirty_at).not.toBeNull();
-    expect(row?.dirty_revision).toBe(2);
+    expect(reopened?.dirty_at).not.toBeNull();
+    expect(reopened?.dirty_revision).toBe(2);
   });
 });
 

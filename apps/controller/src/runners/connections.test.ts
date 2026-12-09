@@ -257,350 +257,286 @@ const readConnectivity = (id: string) =>
     return { now: row.connectivity, changes: changes.map((entry) => entry.payload["state"]) };
   });
 
-it("refuses inspection immediately on the current unsupported connection", async () => {
-  const written: Array<ControllerToRunner> = [];
-  const answer = await Effect.runPromise(
-    Effect.gen(function* () {
-      const connections = yield* RunnerConnections;
-      const [runner] = yield* insertFleet([{ connectivity: "offline" }]);
-      yield* connections.greeted(
-        runner!.id,
-        mintConnection(),
-        { ...HELD, ask: (frame) => Effect.sync(() => written.push(frame)) },
-        {
-          binaryVersion: "0.1.0",
-          protocolVersion: PROTOCOL_VERSION,
-          negotiatedCapabilities: [],
-          facts: FACTS,
-        },
-      );
-      return yield* connections.asked(
-        runner!.id,
-        { _tag: "workspaceInspect", requestId: "inspect-request", workspaceId: "workspace" },
-        Duration.infinity,
-      );
-    }).pipe(Effect.provide(layer)),
-  );
-  expect(written).toEqual([]);
-  expect(Option.isNone(answer)).toBe(true);
-});
+describe("capability gating on outbound requests and lifecycle frames", () => {
+  it("gates workspaceInspect, repositorySkillsInspect, textGenerationRequest, and workspaceFileDiffsRequest on negotiated capabilities", async () => {
+    const skillsRequest = {
+      _tag: "repositorySkillsInspect",
+      requestId: "skills-request",
+      workspaceId: "workspace",
+    } as const;
+    const textGenRequest: TextGenerationRequest = {
+      _tag: "textGenerationRequest",
+      requestId: "text-generation-request",
+      harnessId: "codex/codex",
+      harnessAccount: {
+        providerAccountId: "0199e0e7-0000-7000-8000-0000000000a1",
+        harnessHome: "providers/0199e0e7-0000-7000-8000-0000000000a1",
+        modelArgument: "{model}",
+        credentialVariables: [],
+      },
+      spec: {
+        model: "model",
+        instructions: "Name the thread.",
+        input: "Fix the login bug",
+        outputSchema: { type: "object" },
+      },
+    };
+    const fileDiffsRequest: WorkspaceFileDiffsRequest = {
+      _tag: "workspaceFileDiffsRequest",
+      requestId: "file-diffs-request",
+      workspaceId: "workspace",
+      checkoutId: "checkout",
+      scope: null,
+      paths: ["src/app.ts"],
+    };
 
-describe("a repository skills inspection", () => {
-  const request = {
-    _tag: "repositorySkillsInspect",
-    requestId: "skills-request",
-    workspaceId: "workspace",
-  } as const;
-
-  it("resolves with the runner's answer when the runner lists the capability", async () => {
-    const written: Array<ControllerToRunner> = [];
-    const answer = await Effect.runPromise(
-      Effect.gen(function* () {
-        const connections = yield* RunnerConnections;
-        const [runner] = yield* insertFleet([{ connectivity: "offline" }]);
-        const connection = mintConnection();
-        yield* connections.greeted(
-          runner!.id,
-          connection,
-          { ...HELD, ask: (frame) => Effect.sync(() => written.push(frame)) },
-          { ...HELLO, negotiatedCapabilities: [REPOSITORY_SKILLS_CAPABILITY] },
-        );
-        const asking = yield* Effect.forkChild(
-          connections.asked(runner!.id, request, Duration.infinity),
-        );
-        yield* Effect.yieldNow;
-        yield* connections.reportedAnswer(runner!.id, connection, {
-          _tag: "repositorySkillsInspection",
-          requestId: request.requestId,
-          workspaceId: request.workspaceId,
-          outcome: { status: "listed", skills: [], skipped: [], truncated: false },
-        });
-        return yield* Fiber.join(asking);
-      }).pipe(Effect.provide(layer)),
-    );
-    expect(written).toEqual([request]);
-    expect(answer).toEqual(
-      Option.some({
-        _tag: "repositorySkillsInspection",
-        requestId: request.requestId,
-        workspaceId: request.workspaceId,
-        outcome: { status: "listed", skills: [], skipped: [], truncated: false },
-      }),
-    );
-  });
-
-  it("is not sent to a runner that lacks the capability", async () => {
-    const written: Array<ControllerToRunner> = [];
-    const outcome = await Effect.runPromise(
-      Effect.gen(function* () {
-        const connections = yield* RunnerConnections;
-        const [runner] = yield* insertFleet([{ connectivity: "offline" }]);
-        yield* connections.greeted(
-          runner!.id,
-          mintConnection(),
-          { ...HELD, ask: (frame) => Effect.sync(() => written.push(frame)) },
-          { ...HELLO, negotiatedCapabilities: [WORKSPACE_LIFECYCLE_CAPABILITY] },
-        );
-        return yield* connections.sendRequest(runner!.id, request, Duration.infinity);
-      }).pipe(Effect.provide(layer)),
-    );
-    expect(written).toEqual([]);
-    expect(outcome).toEqual({ _tag: "notSent" });
-  });
-});
-
-it("reports a text generation request as not sent when the runner is not connected or lacks the capability", async () => {
-  const written: Array<ControllerToRunner> = [];
-  const request: TextGenerationRequest = {
-    _tag: "textGenerationRequest",
-    requestId: "text-generation-request",
-    harnessId: "codex/codex",
-    harnessAccount: {
-      providerAccountId: "0199e0e7-0000-7000-8000-0000000000a1",
-      harnessHome: "providers/0199e0e7-0000-7000-8000-0000000000a1",
-      modelArgument: "{model}",
-      credentialVariables: [],
-    },
-    spec: {
-      model: "model",
-      instructions: "Name the thread.",
-      input: "Fix the login bug",
-      outputSchema: { type: "object" },
-    },
-  };
-  const outcomes = await Effect.runPromise(
-    Effect.gen(function* () {
-      const connections = yield* RunnerConnections;
-      const [runner] = yield* insertFleet([{ connectivity: "offline" }]);
-      const notConnected = yield* connections.sendRequest(runner!.id, request, Duration.infinity);
-      yield* connections.greeted(
-        runner!.id,
-        mintConnection(),
-        { ...HELD, ask: (frame) => Effect.sync(() => written.push(frame)) },
-        {
-          binaryVersion: "0.1.0",
-          protocolVersion: PROTOCOL_VERSION,
-          negotiatedCapabilities: [],
-          facts: FACTS,
-        },
-      );
-      const withoutCapability = yield* connections.sendRequest(
-        runner!.id,
-        request,
-        Duration.infinity,
-      );
-      return { notConnected, withoutCapability };
-    }).pipe(Effect.provide(layer)),
-  );
-  expect(outcomes).toEqual({
-    notConnected: { _tag: "notSent" },
-    withoutCapability: { _tag: "notSent" },
-  });
-  expect(written).toEqual([]);
-});
-
-it("sends a batched file diffs request only to a runner that negotiated the capability", async () => {
-  const written: Array<ControllerToRunner> = [];
-  const request: WorkspaceFileDiffsRequest = {
-    _tag: "workspaceFileDiffsRequest",
-    requestId: "file-diffs-request",
-    workspaceId: "workspace",
-    checkoutId: "checkout",
-    scope: null,
-    paths: ["src/app.ts"],
-  };
-  const outcomes = await Effect.runPromise(
-    Effect.gen(function* () {
-      const connections = yield* RunnerConnections;
-      const [runner] = yield* insertFleet([{ connectivity: "offline" }]);
-      const ask = {
-        ...HELD,
-        ask: (frame: ControllerToRunner) => Effect.sync(() => written.push(frame)),
-      };
-      yield* connections.greeted(runner!.id, mintConnection(), ask, {
-        ...HELLO,
-        negotiatedCapabilities: [],
-      });
-      const without = {
-        sent: yield* connections.sendRequest(runner!.id, request, Duration.infinity),
-        written: written.length,
-      };
-      yield* connections.greeted(runner!.id, mintConnection(), ask, {
-        ...HELLO,
-        negotiatedCapabilities: [FILE_DIFFS_CAPABILITY],
-      });
-      const sent = yield* connections.sendRequest(runner!.id, request, Duration.millis(20));
-      return { without, sent, written: written.length };
-    }).pipe(Effect.provide(layer)),
-  );
-  expect(outcomes).toEqual({
-    without: { sent: { _tag: "notSent" }, written: 0 },
-    sent: { _tag: "sent", answer: Option.none() },
-    written: 1,
-  });
-});
-
-it("refuses attachment frames when a capable runner reconnects with an older binary", async () => {
-  const written: Array<ControllerToRunner> = [];
-  const result = await Effect.runPromise(
-    Effect.gen(function* () {
-      const connections = yield* RunnerConnections;
-      const [runner] = yield* insertFleet([{ connectivity: "offline" }]);
-      const hello = {
-        binaryVersion: "0.1.0",
-        protocolVersion: PROTOCOL_VERSION,
-        negotiatedCapabilities: [WORKSPACE_LIFECYCLE_CAPABILITY],
-        facts: FACTS,
-      };
-      yield* connections.greeted(runner!.id, mintConnection(), HELD, hello);
-      yield* connections.greeted(
-        runner!.id,
-        mintConnection(),
-        { ...HELD, ask: (frame) => Effect.sync(() => written.push(frame)) },
-        { ...hello, negotiatedCapabilities: [] },
-      );
-      const sent = yield* connections.tell(runner!.id, {
-        _tag: "workspaceProvision",
-        workspaceId: "workspace-attachment",
-        kind: "primary",
-        attachment: { path: "/checkout", remoteName: "origin" },
-        checkouts: [],
-      });
-      const report = yield* connections.fleetTraffic.pipe(Stream.runHead);
-      return { sent, report: Option.getOrThrow(report) };
-    }).pipe(Effect.provide(layer)),
-  );
-  expect(result.sent).toBe(false);
-  expect(written).toEqual([]);
-  expect(result.report).toMatchObject({
-    _tag: "workspaceReported",
-    report: {
-      workspaceId: "workspace-attachment",
-      status: "failed",
-    },
-  });
-  if (result.report._tag !== "workspaceReported") throw new Error("Expected workspace failure");
-  expect(result.report.report.message).toMatch(/upgrade/i);
-});
-
-it.each([
-  { _tag: "workspaceDispose", workspaceId: "workspace", requestId: "ordinary-disposal" },
-  {
-    _tag: "workspaceDispose",
-    workspaceId: "workspace",
-    requestId: "forced-disposal",
-    discardChanges: true,
-  },
-  { _tag: "workspaceDetach", workspaceId: "workspace", requestId: "detach-registration" },
-] as const)(
-  "refuses $requestId on a replacement runner that lacks safe lifecycle support",
-  async (frame) => {
-    const written: Array<ControllerToRunner> = [];
     const result = await Effect.runPromise(
       Effect.gen(function* () {
         const connections = yield* RunnerConnections;
         const [runner] = yield* insertFleet([{ connectivity: "offline" }]);
-        const hello = {
-          binaryVersion: "0.1.0",
-          protocolVersion: PROTOCOL_VERSION,
-          negotiatedCapabilities: [WORKSPACE_LIFECYCLE_CAPABILITY],
-          facts: FACTS,
+        const written: Array<ControllerToRunner> = [];
+        const ask = {
+          ...HELD,
+          ask: (frame: ControllerToRunner) => Effect.sync(() => written.push(frame)),
         };
-        yield* connections.greeted(runner!.id, mintConnection(), HELD, hello);
-        yield* connections.greeted(
+
+        const textGenOffline = yield* connections.sendRequest(
           runner!.id,
-          mintConnection(),
-          { ...HELD, ask: (message) => Effect.sync(() => written.push(message)) },
-          { ...hello, negotiatedCapabilities: [] },
+          textGenRequest,
+          Duration.infinity,
         );
-        const sent = yield* connections.tell(runner!.id, frame);
-        const report = yield* connections.fleetTraffic.pipe(Stream.runHead);
-        return { sent, report: Option.getOrThrow(report) };
+
+        yield* connections.greeted(runner!.id, mintConnection(), ask, HELLO);
+        const inspectUnsupported = yield* connections.asked(
+          runner!.id,
+          { _tag: "workspaceInspect", requestId: "inspect-request", workspaceId: "workspace" },
+          Duration.infinity,
+        );
+        const textGenUnsupported = yield* connections.sendRequest(
+          runner!.id,
+          textGenRequest,
+          Duration.infinity,
+        );
+        const fileDiffsUnsupported = yield* connections.sendRequest(
+          runner!.id,
+          fileDiffsRequest,
+          Duration.infinity,
+        );
+
+        yield* connections.greeted(runner!.id, mintConnection(), ask, {
+          ...HELLO,
+          negotiatedCapabilities: [WORKSPACE_LIFECYCLE_CAPABILITY],
+        });
+        const skillsUnsupported = yield* connections.sendRequest(
+          runner!.id,
+          skillsRequest,
+          Duration.infinity,
+        );
+        const writtenBeforeCapable = written.length;
+
+        const skillsConn = mintConnection();
+        yield* connections.greeted(runner!.id, skillsConn, ask, {
+          ...HELLO,
+          negotiatedCapabilities: [REPOSITORY_SKILLS_CAPABILITY],
+        });
+        const askingSkills = yield* Effect.forkChild(
+          connections.asked(runner!.id, skillsRequest, Duration.infinity),
+        );
+        yield* Effect.yieldNow;
+        yield* connections.reportedAnswer(runner!.id, skillsConn, {
+          _tag: "repositorySkillsInspection",
+          requestId: skillsRequest.requestId,
+          workspaceId: skillsRequest.workspaceId,
+          outcome: { status: "listed", skills: [], skipped: [], truncated: false },
+        });
+        const skillsAnswer = yield* Fiber.join(askingSkills);
+
+        yield* connections.greeted(runner!.id, mintConnection(), ask, {
+          ...HELLO,
+          negotiatedCapabilities: [FILE_DIFFS_CAPABILITY],
+        });
+        const fileDiffsSent = yield* connections.sendRequest(
+          runner!.id,
+          fileDiffsRequest,
+          Duration.millis(20),
+        );
+
+        return {
+          textGenOffline,
+          inspectUnsupported,
+          textGenUnsupported,
+          fileDiffsUnsupported,
+          skillsUnsupported,
+          writtenBeforeCapable,
+          skillsAnswer,
+          fileDiffsSent,
+          written,
+        };
       }).pipe(Effect.provide(layer)),
     );
-    expect(result.sent).toBe(false);
-    expect(written).toEqual([]);
-    expect(result.report).toMatchObject({
-      _tag: "workspaceReported",
-      report: { workspaceId: frame.workspaceId, requestId: frame.requestId, status: "failed" },
-    });
-    if (result.report._tag !== "workspaceReported") throw new Error("Expected workspace failure");
-    expect(result.report.report.message).toMatch(/upgrade/i);
-  },
-);
 
-describe("a draining runner whose socket drops", () => {
-  it("becomes unreachable without coming off the drain", async () => {
-    const row = await Effect.runPromise(
-      Effect.gen(function* () {
-        const connections = yield* RunnerConnections;
-        const runners = yield* runnerRepository;
-        const [runner] = yield* insertFleet([{ connectivity: "offline", lifecycle: "draining" }]);
-
-        const connection = mintConnection();
-        yield* connections.greeted(runner!.id, connection, HELD, {
-          binaryVersion: "0.1.0",
-          protocolVersion: PROTOCOL_VERSION,
-          negotiatedCapabilities: [],
-          facts: FACTS,
-        });
-        // The runner vanished: it sent no goodbye, the connection just closed.
-        yield* connections.ended(runner!.id, connection, "unreachable");
-
-        return yield* runners.read(runner!.id);
-      }).pipe(Effect.provide(layer), Effect.orDie),
+    expect(result.textGenOffline).toEqual({ _tag: "notSent" });
+    expect(Option.isNone(result.inspectUnsupported)).toBe(true);
+    expect(result.textGenUnsupported).toEqual({ _tag: "notSent" });
+    expect(result.fileDiffsUnsupported).toEqual({ _tag: "notSent" });
+    expect(result.skillsUnsupported).toEqual({ _tag: "notSent" });
+    expect(result.writtenBeforeCapable).toBe(0);
+    expect(result.skillsAnswer).toEqual(
+      Option.some({
+        _tag: "repositorySkillsInspection",
+        requestId: skillsRequest.requestId,
+        workspaceId: skillsRequest.workspaceId,
+        outcome: { status: "listed", skills: [], skipped: [], truncated: false },
+      }),
     );
+    expect(result.fileDiffsSent).toEqual({ _tag: "sent", answer: Option.none() });
+    expect(result.written).toEqual([skillsRequest, fileDiffsRequest]);
+  });
 
-    const one = Option.getOrThrow(row);
-    expect(one.connectivity).toBe("unreachable");
-    expect(one.lifecycle).toBe("draining");
+  it("refuses attachment, dispose, and detach frames when a capable runner reconnects without safe lifecycle support", async () => {
+    const frames = [
+      {
+        label: "attachment",
+        frame: {
+          _tag: "workspaceProvision",
+          workspaceId: "workspace-attachment",
+          kind: "primary",
+          attachment: { path: "/checkout", remoteName: "origin" },
+          checkouts: [],
+        } as const,
+        expectedReport: { workspaceId: "workspace-attachment", status: "failed" },
+      },
+      {
+        label: "ordinary-disposal",
+        frame: {
+          _tag: "workspaceDispose",
+          workspaceId: "workspace",
+          requestId: "ordinary-disposal",
+        } as const,
+        expectedReport: {
+          workspaceId: "workspace",
+          requestId: "ordinary-disposal",
+          status: "failed",
+        },
+      },
+      {
+        label: "forced-disposal",
+        frame: {
+          _tag: "workspaceDispose",
+          workspaceId: "workspace",
+          requestId: "forced-disposal",
+          discardChanges: true,
+        } as const,
+        expectedReport: {
+          workspaceId: "workspace",
+          requestId: "forced-disposal",
+          status: "failed",
+        },
+      },
+      {
+        label: "detach-registration",
+        frame: {
+          _tag: "workspaceDetach",
+          workspaceId: "workspace",
+          requestId: "detach-registration",
+        } as const,
+        expectedReport: {
+          workspaceId: "workspace",
+          requestId: "detach-registration",
+          status: "failed",
+        },
+      },
+    ];
+
+    for (const { label, frame, expectedReport } of frames) {
+      const written: Array<ControllerToRunner> = [];
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const connections = yield* RunnerConnections;
+          const [runner] = yield* insertFleet([{ connectivity: "offline" }]);
+          const hello = {
+            binaryVersion: "0.1.0",
+            protocolVersion: PROTOCOL_VERSION,
+            negotiatedCapabilities: [WORKSPACE_LIFECYCLE_CAPABILITY],
+            facts: FACTS,
+          };
+          yield* connections.greeted(runner!.id, mintConnection(), HELD, hello);
+          yield* connections.greeted(
+            runner!.id,
+            mintConnection(),
+            { ...HELD, ask: (message) => Effect.sync(() => written.push(message)) },
+            { ...hello, negotiatedCapabilities: [] },
+          );
+          const sent = yield* connections.tell(runner!.id, frame);
+          const report = yield* connections.fleetTraffic.pipe(Stream.runHead);
+          return { sent, report: Option.getOrThrow(report) };
+        }).pipe(Effect.provide(layer)),
+      );
+      expect(result.sent, label).toBe(false);
+      expect(written, label).toEqual([]);
+      expect(result.report, label).toMatchObject({
+        _tag: "workspaceReported",
+        report: expectedReport,
+      });
+      if (result.report._tag !== "workspaceReported") throw new Error("Expected workspace failure");
+      expect(result.report.report.message, label).toMatch(/upgrade/i);
+    }
   });
 });
 
-describe("a report from a connection the runner has replaced", () => {
-  it("is dropped, so the older connection cannot overwrite what the newer one reported", async () => {
-    const { row, history } = await Effect.runPromise(
+describe("connection lifecycle and stale connection isolation", () => {
+  it("preserves draining on drop and ignores late reports and close events from a replaced connection", async () => {
+    const result = await Effect.runPromise(
       Effect.gen(function* () {
         const connections = yield* RunnerConnections;
         const runners = yield* runnerRepository;
-        const [runner] = yield* insertFleet([{ connectivity: "offline" }]);
+        const [draining, active] = yield* insertFleet([
+          { connectivity: "offline", lifecycle: "draining" },
+          { connectivity: "offline" },
+        ]);
+
+        const drainingConn = mintConnection();
+        yield* connections.greeted(draining!.id, drainingConn, HELD, HELLO);
+        yield* connections.ended(draining!.id, drainingConn, "unreachable");
+        const drainingRow = Option.getOrThrow(yield* runners.read(draining!.id));
 
         const older = mintConnection();
         const newer = mintConnection();
-        yield* connections.greeted(runner!.id, older, HELD, {
-          binaryVersion: "0.1.0",
-          protocolVersion: PROTOCOL_VERSION,
-          negotiatedCapabilities: [],
-          facts: FACTS,
-        });
-        // The runner connected again, and the row now follows the newer connection.
-        yield* connections.greeted(runner!.id, newer, HELD, {
-          binaryVersion: "0.1.0",
-          protocolVersion: PROTOCOL_VERSION,
-          negotiatedCapabilities: [],
+        yield* connections.greeted(active!.id, older, HELD, HELLO);
+        yield* connections.greeted(active!.id, newer, HELD, {
+          ...HELLO,
           facts: { ...FACTS, docker: true },
         });
-
-        // A frame the older connection had already sent, arriving late.
-        yield* connections.reportedFacts(runner!.id, older, { ...FACTS, docker: false });
-        yield* connections.reportedMetrics(runner!.id, older, METRICS);
+        yield* connections.reportedFacts(active!.id, older, { ...FACTS, docker: false });
+        yield* connections.reportedMetrics(active!.id, older, METRICS);
+        yield* connections.ended(active!.id, older, "unreachable");
 
         const sql = yield* SqlClient.SqlClient;
         const history = yield* sql<{ minute: number }>`SELECT minute FROM runner_metrics`;
-        return { row: yield* runners.read(runner!.id), history };
-      }).pipe(Effect.provide(layer)),
+        const activeRow = Option.getOrThrow(yield* runners.read(active!.id));
+        const activeEvents = yield* readEventsOfKind("runner.stateChanged");
+        return {
+          drainingRow,
+          activeRow,
+          history,
+          activeStates: activeEvents
+            .filter((entry) => entry.payload["runnerId"] === active!.id)
+            .map((entry) => entry.payload["state"]),
+        };
+      }).pipe(Effect.provide(layer), Effect.orDie),
     );
 
-    expect(Option.isSome(row)).toBe(true);
-    const one = Option.getOrThrow(row);
-    expect(one.facts?.docker, "the newer connection's hello still stands").toBe(true);
-    expect(one.metrics, "stale metrics are not a reading of this machine").toBeNull();
-    expect(history, "stale metrics add nothing to the history").toEqual([]);
+    expect(result.drainingRow.connectivity).toBe("unreachable");
+    expect(result.drainingRow.lifecycle).toBe("draining");
+    expect(result.activeRow.connectivity).toBe("online");
+    expect(result.activeRow.facts?.docker, "the newer connection's hello still stands").toBe(true);
+    expect(result.activeRow.metrics, "stale metrics are not a reading of this machine").toBeNull();
+    expect(result.history, "stale metrics add nothing to the history").toEqual([]);
+    expect(result.activeStates).toEqual(["online"]);
   });
 });
 
 describe("a facts report", () => {
-  /** Greets a runner with `FACTS`, sends each report, then returns the first fleet traffic after them. */
   const readTrafficAfterReports = (reports: ReadonlyArray<RunnerFacts>) =>
     Effect.runPromise(
       Effect.gen(function* () {
@@ -610,47 +546,38 @@ describe("a facts report", () => {
         yield* connections.greeted(runner!.id, connection, HELD, HELLO);
         for (const facts of reports)
           yield* connections.reportedFacts(runner!.id, connection, facts);
-        // A marker after the reports: when it is the first item, no report published anything.
         yield* connections.placementsChanged(runner!.id);
         const traffic = yield* connections.fleetTraffic.pipe(Stream.runHead);
         return { runnerId: runner!.id, traffic: Option.getOrThrow(traffic) };
       }).pipe(Effect.provide(layer), Effect.orDie),
     );
 
-  it.each([
-    {
-      change: "a harness binary appears",
-      facts: { ...FACTS, harnesses: [{ name: "pi", present: true, path: "/bin/pi" }] },
-    },
-    {
-      change: "the runner build gains an adapter",
-      facts: { ...FACTS, adapters: [...FACTS.adapters, "pi/pi"] },
-    },
-  ])("publishes harnessesChanged when $change", async ({ facts }) => {
-    const { runnerId, traffic } = await readTrafficAfterReports([facts]);
-    expect(traffic).toEqual({ _tag: "harnessesChanged", runnerId });
-  });
-
-  it("publishes harnessesChanged when a harness binary moves or disappears", async () => {
+  it("publishes harnessesChanged when harnesses or adapters change, and nothing for unrelated or identical reports", async () => {
     const withPi = {
       ...FACTS,
       harnesses: [{ name: "pi", present: true, path: "/bin/pi" }],
     };
-    const moved = await readTrafficAfterReports([
-      withPi,
-      { ...withPi, harnesses: [{ name: "pi", present: true, path: "/opt/pi" }] },
-    ]);
-    expect(moved.traffic).toEqual({ _tag: "harnessesChanged", runnerId: moved.runnerId });
-    const gone = await readTrafficAfterReports([withPi, FACTS]);
-    expect(gone.traffic).toEqual({ _tag: "harnessesChanged", runnerId: gone.runnerId });
-  });
+    for (const [label, reports] of [
+      ["harness appears", [withPi]],
+      ["adapter added", [{ ...FACTS, adapters: [...FACTS.adapters, "pi/pi"] }]],
+      [
+        "harness moves",
+        [withPi, { ...withPi, harnesses: [{ name: "pi", present: true, path: "/opt/pi" }] }],
+      ],
+      ["harness disappears", [withPi, FACTS]],
+    ] as const) {
+      const { runnerId, traffic } = await readTrafficAfterReports(reports);
+      expect(traffic, label).toEqual({ _tag: "harnessesChanged", runnerId });
+    }
 
-  it("publishes nothing when only something else changed, or the report repeats the hello", async () => {
-    const { runnerId, traffic } = await readTrafficAfterReports([
+    const unchanged = await readTrafficAfterReports([
       FACTS,
       { ...FACTS, docker: true, totalMemoryBytes: 1 },
     ]);
-    expect(traffic).toEqual({ _tag: "placementsChanged", runnerId });
+    expect(unchanged.traffic, "unrelated changes").toEqual({
+      _tag: "placementsChanged",
+      runnerId: unchanged.runnerId,
+    });
   });
 });
 
@@ -715,27 +642,81 @@ describe("a folder problems report", () => {
       return Option.getOrThrow(yield* runners.read(runnerId)).problems;
     });
 
-  it("is stored as the runner's problems, and announces the runner only when the list changed", async () => {
+  it("stores and announces changes only, builds safe fix commands, ignores replaced connections, preserves/clears across hello, orders exit problem first, and tolerates corrupt rows", async () => {
     const result = await run(HELLO_WITH_FOLDER_PROBLEMS, (runnerId, connection, announced) =>
       Effect.gen(function* () {
         const connections = yield* RunnerConnections;
+        const runners = yield* runnerRepository;
         yield* connections.reportedFolderProblems(runnerId, connection, [STUCK]);
+        const stored = yield* readProblems(runnerId);
         const afterFirst = announced().length;
-        // The runner sends the same list again, as it does after every change it coalesces.
         yield* connections.reportedFolderProblems(runnerId, connection, [STUCK]);
         const afterRepeat = announced().length;
         yield* connections.reportedFolderProblems(runnerId, connection, []);
+        const afterClear = announced().length;
+        const clearedProblems = yield* readProblems(runnerId);
+
+        // Replaced connection is ignored.
+        const secondConn = mintConnection();
+        yield* connections.greeted(runnerId, secondConn, HELD, HELLO_WITH_FOLDER_PROBLEMS);
+        const beforeStale = announced().length;
+        yield* connections.reportedFolderProblems(runnerId, connection, [STUCK]);
+        const afterStale = announced().length - beforeStale;
+        const staleProblems = yield* readProblems(runnerId);
+
+        // Safe fix commands only for fixable scratch paths.
+        const SESSION = "0199e0e7-2222-7000-8000-000000000000";
+        yield* connections.reportedFolderProblems(runnerId, secondConn, [
+          { ...STUCK, path: `/data/scratch/${SESSION}`, fixable: false },
+          { ...STUCK, path: "/home", fixable: true },
+          { ...STUCK, path: "/data/projects/webshop", fixable: true },
+          { ...STUCK, path: `/data/a\nrm -rf ~/scratch/${SESSION}`, fixable: true },
+          { ...STUCK, path: `/data/it's/scratch/${SESSION}`, fixable: true },
+        ]);
+        const fixes = (yield* readProblems(runnerId)).map((problem) =>
+          problem.kind === "folderNotRemoved" ? problem.fix : undefined,
+        );
+
+        // Exit problem listed first; capable hello clears exit problem but keeps folder problems; non-capable hello clears folder problems.
+        yield* connections.reportedFolderProblems(runnerId, secondConn, [STUCK]);
+        yield* inTransaction(
+          runners.recordExitProblem(runnerId, "It exited with code 1.", "2026-12-01T12:10:00.000Z"),
+        );
+        const withExit = yield* readProblems(runnerId);
+        yield* connections.greeted(runnerId, mintConnection(), HELD, HELLO_WITH_FOLDER_PROBLEMS);
+        const afterCapableHello = yield* readProblems(runnerId);
+        yield* connections.greeted(runnerId, mintConnection(), HELD, HELLO);
+        const afterLegacyHello = yield* readProblems(runnerId);
+
+        // Corrupt JSON rows read as empty.
+        const sql = yield* SqlClient.SqlClient;
+        yield* inTransaction(
+          sql`UPDATE runners SET exit_problem = '{"since": 1}', folder_problems = 'not json'
+              WHERE id = ${uuidFromString(runnerId)}`,
+        );
+        const corruptProblems = yield* readProblems(runnerId);
+
         return {
-          problems: yield* Effect.map(readProblems(runnerId), (found) => found),
+          runnerId,
+          stored,
           afterFirst,
           afterRepeat,
-          afterClear: announced().length,
+          afterClear,
+          clearedProblems,
           announcedRunner: announced()[0],
-          runnerId,
+          afterStale,
+          staleProblems,
+          fixes,
+          withExit,
+          afterCapableHello,
+          afterLegacyHello,
+          corruptProblems,
+          session: SESSION,
         };
       }),
     );
 
+    expect(result.stored).toEqual([STUCK_AS_PROBLEM]);
     expect(result.afterFirst).toBe(1);
     expect(result.announcedRunner).toEqual({
       _tag: "record",
@@ -745,88 +726,23 @@ describe("a folder problems report", () => {
     });
     expect(result.afterRepeat, "a repeated list announces nothing").toBe(1);
     expect(result.afterClear, "a changed list announces again").toBe(2);
-    expect(result.problems).toEqual([]);
-  });
-
-  it("shows the folders as problems of kind folderNotRemoved", async () => {
-    const problems = await run(HELLO_WITH_FOLDER_PROBLEMS, (runnerId, connection) =>
-      Effect.gen(function* () {
-        const connections = yield* RunnerConnections;
-        yield* connections.reportedFolderProblems(runnerId, connection, [STUCK]);
-        return yield* readProblems(runnerId);
-      }),
-    );
-
-    expect(problems).toEqual([STUCK_AS_PROBLEM]);
-  });
-
-  it("is dropped when it comes from a connection the runner has replaced", async () => {
-    const problems = await run(HELLO_WITH_FOLDER_PROBLEMS, (runnerId, older, announced) =>
-      Effect.gen(function* () {
-        const connections = yield* RunnerConnections;
-        yield* connections.greeted(runnerId, mintConnection(), HELD, HELLO_WITH_FOLDER_PROBLEMS);
-        const before = announced().length;
-        yield* connections.reportedFolderProblems(runnerId, older, [STUCK]);
-        return {
-          problems: yield* readProblems(runnerId),
-          announcedAfter: announced().length - before,
-        };
-      }),
-    );
-
-    expect(problems.problems).toEqual([]);
-    expect(problems.announcedAfter).toBe(0);
-  });
-
-  it("keeps the folders over a hello from a runner that reports them, and clears them over one from a runner that does not", async () => {
-    const kept = await run(HELLO_WITH_FOLDER_PROBLEMS, (runnerId, connection) =>
-      Effect.gen(function* () {
-        const connections = yield* RunnerConnections;
-        yield* connections.reportedFolderProblems(runnerId, connection, [STUCK]);
-        yield* connections.greeted(runnerId, mintConnection(), HELD, HELLO_WITH_FOLDER_PROBLEMS);
-        return yield* readProblems(runnerId);
-      }),
-    );
-    // An older runner builds no list, so a list from an earlier build would never clear.
-    const cleared = await run(HELLO_WITH_FOLDER_PROBLEMS, (runnerId, connection) =>
-      Effect.gen(function* () {
-        const connections = yield* RunnerConnections;
-        yield* connections.reportedFolderProblems(runnerId, connection, [STUCK]);
-        yield* connections.greeted(runnerId, mintConnection(), HELD, HELLO);
-        return yield* readProblems(runnerId);
-      }),
-    );
-
-    expect(kept).toEqual([STUCK_AS_PROBLEM]);
-    expect(cleared).toEqual([]);
-  });
-
-  it("offers a command only for a folder the runner marked fixable, and only a safe leftover it builds itself", async () => {
-    const SESSION = "0199e0e7-2222-7000-8000-000000000000";
-    const problems = await run(HELLO_WITH_FOLDER_PROBLEMS, (runnerId, connection) =>
-      Effect.gen(function* () {
-        const connections = yield* RunnerConnections;
-        yield* connections.reportedFolderProblems(runnerId, connection, [
-          { ...STUCK, path: `/data/scratch/${SESSION}`, fixable: false },
-          // A runner that is not to be trusted asks for a folder that is not a leftover.
-          { ...STUCK, path: "/home", fixable: true },
-          { ...STUCK, path: "/data/projects/webshop", fixable: true },
-          { ...STUCK, path: `/data/a\nrm -rf ~/scratch/${SESSION}`, fixable: true },
-          { ...STUCK, path: `/data/it's/scratch/${SESSION}`, fixable: true },
-        ]);
-        return (yield* readProblems(runnerId)).map((problem) =>
-          problem.kind === "folderNotRemoved" ? problem.fix : undefined,
-        );
-      }),
-    );
-
-    expect(problems).toEqual([
+    expect(result.clearedProblems).toEqual([]);
+    expect(result.afterStale).toBe(0);
+    expect(result.staleProblems).toEqual([]);
+    expect(result.fixes).toEqual([
       null,
       null,
       null,
       null,
-      `sudo rm -rf -- '/data/it'\\''s/scratch/${SESSION}'`,
+      `sudo rm -rf -- '/data/it'\\''s/scratch/${result.session}'`,
     ]);
+    expect(result.withExit).toEqual([
+      { kind: "exited", since: "2026-12-01T12:10:00.000Z", error: "It exited with code 1." },
+      STUCK_AS_PROBLEM,
+    ]);
+    expect(result.afterCapableHello).toEqual([STUCK_AS_PROBLEM]);
+    expect(result.afterLegacyHello).toEqual([]);
+    expect(result.corruptProblems).toEqual([]);
   });
 
   it("from a replaced connection cannot overwrite the list a hello cleared, even when it is written between the hello's commit and the new connection", async () => {
@@ -869,65 +785,6 @@ describe("a folder problems report", () => {
     );
 
     expect(problems).toEqual([]);
-  });
-
-  it("reads a stored document this build cannot read as no problem", async () => {
-    const problems = await run(HELLO_WITH_FOLDER_PROBLEMS, (runnerId) =>
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* inTransaction(
-          sql`UPDATE runners SET exit_problem = '{"since": 1}', folder_problems = 'not json'
-              WHERE id = ${uuidFromString(runnerId)}`,
-        );
-        return yield* readProblems(runnerId);
-      }),
-    );
-
-    expect(problems).toEqual([]);
-  });
-
-  it("lists the exit problem first, and a hello clears only that one", async () => {
-    const { before, after } = await run(HELLO_WITH_FOLDER_PROBLEMS, (runnerId, connection) =>
-      Effect.gen(function* () {
-        const connections = yield* RunnerConnections;
-        const runners = yield* runnerRepository;
-        yield* connections.reportedFolderProblems(runnerId, connection, [STUCK]);
-        yield* inTransaction(
-          runners.recordExitProblem(runnerId, "It exited with code 1.", "2026-12-01T12:10:00.000Z"),
-        );
-        const before = yield* readProblems(runnerId);
-        yield* connections.greeted(runnerId, mintConnection(), HELD, HELLO_WITH_FOLDER_PROBLEMS);
-        return { before, after: yield* readProblems(runnerId) };
-      }),
-    );
-
-    expect(before).toEqual([
-      { kind: "exited", since: "2026-12-01T12:10:00.000Z", error: "It exited with code 1." },
-      STUCK_AS_PROBLEM,
-    ]);
-    expect(after).toEqual([STUCK_AS_PROBLEM]);
-  });
-});
-
-describe("a connection the runner has replaced", () => {
-  it("ends without moving the runner off the online the newer connection wrote", async () => {
-    const { now, changes } = await Effect.runPromise(
-      Effect.gen(function* () {
-        const connections = yield* RunnerConnections;
-        const [runner] = yield* insertFleet([{ connectivity: "offline" }]);
-
-        const older = mintConnection();
-        yield* connections.greeted(runner!.id, older, HELD, HELLO);
-        // The runner connected again, and the row now follows the newer connection.
-        yield* connections.greeted(runner!.id, mintConnection(), HELD, HELLO);
-        yield* connections.ended(runner!.id, older, "unreachable");
-
-        return yield* readConnectivity(runner!.id);
-      }).pipe(Effect.provide(layer), Effect.orDie),
-    );
-
-    expect(now).toBe("online");
-    expect(changes).toEqual(["online"]);
   });
 });
 
@@ -986,8 +843,8 @@ const INPUT_FRAME: SessionInput = {
 };
 
 describe("sendFrameCarryingInput", () => {
-  it("returns notSent for a runner with no connection", async () => {
-    const sent = await Effect.runPromise(
+  it("returns notSent when disconnected, resolves with the runner's answer, and returns sent(none) if the connection drops after write", async () => {
+    const disconnected = await Effect.runPromise(
       Effect.gen(function* () {
         const connections = yield* RunnerConnections;
         return yield* connections.sendFrameCarryingInput(
@@ -997,12 +854,9 @@ describe("sendFrameCarryingInput", () => {
         );
       }).pipe(Effect.provide(layer)),
     );
+    expect(disconnected).toEqual({ _tag: "notSent" });
 
-    expect(sent).toEqual({ _tag: "notSent" });
-  });
-
-  it("writes the frame, then returns the runner's answer to it", async () => {
-    const result = await Effect.runPromise(
+    const answered = await Effect.runPromise(
       Effect.gen(function* () {
         const connections = yield* RunnerConnections;
         const [runner] = yield* insertFleet([{ connectivity: "offline" }]);
@@ -1012,12 +866,7 @@ describe("sendFrameCarryingInput", () => {
           runner!.id,
           connection,
           { ...HELD, ask: (frame) => Effect.sync(() => written.push(frame)) },
-          {
-            binaryVersion: "0.1.0",
-            protocolVersion: PROTOCOL_VERSION,
-            negotiatedCapabilities: [],
-            facts: FACTS,
-          },
+          HELLO,
         );
 
         const sending = yield* Effect.forkChild(
@@ -1034,13 +883,10 @@ describe("sendFrameCarryingInput", () => {
         return { written, sent: yield* Fiber.join(sending), answer };
       }).pipe(Effect.provide(layer)),
     );
+    expect(answered.written).toEqual([INPUT_FRAME]);
+    expect(answered.sent).toEqual({ _tag: "sent", answer: Option.some(answered.answer) });
 
-    expect(result.written).toEqual([INPUT_FRAME]);
-    expect(result.sent).toEqual({ _tag: "sent", answer: Option.some(result.answer) });
-  });
-
-  it("returns sent with no answer when the connection ends after the write", async () => {
-    const { sent, written } = await Effect.runPromise(
+    const dropped = await Effect.runPromise(
       Effect.gen(function* () {
         const connections = yield* RunnerConnections;
         const [runner] = yield* insertFleet([{ connectivity: "offline" }]);
@@ -1051,7 +897,6 @@ describe("sendFrameCarryingInput", () => {
           connection,
           {
             ...HELD,
-            // The connection closes right after the write, before any answer.
             ask: (frame) =>
               Effect.andThen(
                 Effect.sync(() => written.push(frame)),
@@ -1060,12 +905,7 @@ describe("sendFrameCarryingInput", () => {
                 ),
               ),
           },
-          {
-            binaryVersion: "0.1.0",
-            protocolVersion: PROTOCOL_VERSION,
-            negotiatedCapabilities: [],
-            facts: FACTS,
-          },
+          HELLO,
         );
         const sent = yield* connections.sendFrameCarryingInput(
           runner!.id,
@@ -1075,10 +915,8 @@ describe("sendFrameCarryingInput", () => {
         return { sent, written };
       }).pipe(Effect.provide(layer)),
     );
-
-    // The runner may have the input, so the caller must not treat it as never sent.
-    expect(written).toEqual([INPUT_FRAME]);
-    expect(sent).toEqual({ _tag: "sent", answer: Option.none() });
+    expect(dropped.written).toEqual([INPUT_FRAME]);
+    expect(dropped.sent).toEqual({ _tag: "sent", answer: Option.none() });
   });
 });
 
@@ -1151,43 +989,38 @@ const thawAndRecordHeldDepartures = Effect.gen(function* () {
  * the thaw, so these tests call `greeted` only while serving.
  */
 describe("a connection that ends during a promotion freeze", () => {
-  it.each(["unreachable", "offline"] as const)(
-    "moves its runner to %s only once the freeze ends",
-    async (departure: Departure) => {
+  it("defers offline/unreachable departures until thaw, handles reconnect ordering on thaw, and skips departures once sealed", async () => {
+    for (const departure of [
+      "unreachable",
+      "offline",
+    ] as const satisfies ReadonlyArray<Departure>) {
       const { frozen, thawed } = await Effect.runPromise(
         Effect.gen(function* () {
           const connections = yield* RunnerConnections;
           const connection = mintConnection();
           const id = yield* connectRunner(connection);
           yield* freeze;
-
           yield* connections.ended(id, connection, departure);
           const frozen = yield* readConnectivity(id);
           yield* thawAndRecordHeldDepartures;
           return { frozen, thawed: yield* readConnectivity(id) };
         }).pipe(Effect.provide(promotableLayer), Effect.orDie),
       );
-
-      expect(frozen, "the copy the new machine took has the runner online").toEqual({
-        now: "online",
-        changes: ["online"],
+      expect(frozen, `frozen ${departure}`).toEqual({ now: "online", changes: ["online"] });
+      expect(thawed, `thawed ${departure}`).toEqual({
+        now: departure,
+        changes: ["online", departure],
       });
-      // The held departure keeps its kind: a runner that said goodbye was not
-      // lost, so it never reads as unreachable.
-      expect(thawed).toEqual({ now: departure, changes: ["online", departure] });
-    },
-  );
+    }
 
-  it.each([
-    { written: "the hello is written first", helloFirst: true, changes: ["online"] },
-    {
-      written: "the held departure is written first",
-      helloFirst: false,
-      changes: ["online", "unreachable", "online"],
-    },
-  ])(
-    "keeps a runner online that connects again once the freeze ends, when $written",
-    async ({ helloFirst, changes }) => {
+    for (const { written, helloFirst, changes } of [
+      { written: "hello first", helloFirst: true, changes: ["online"] },
+      {
+        written: "departure first",
+        helloFirst: false,
+        changes: ["online", "unreachable", "online"],
+      },
+    ]) {
       const connectivity = await Effect.runPromise(
         Effect.gen(function* () {
           const connections = yield* RunnerConnections;
@@ -1196,10 +1029,6 @@ describe("a connection that ends during a promotion freeze", () => {
           const id = yield* connectRunner(first);
           yield* freeze;
           yield* connections.ended(id, first, "unreachable");
-
-          // The socket admits the new connection's hello once the controller
-          // serves again, and the controller daemon writes the held
-          // departures then too. Either can go first.
           expect(yield* promotion.thaw(PROMOTION_TOKEN)).toBe(true);
           const greetAgain = connections.greeted(id, mintConnection(), HELD, HELLO);
           if (helloFirst) {
@@ -1212,36 +1041,30 @@ describe("a connection that ends during a promotion freeze", () => {
           return yield* readConnectivity(id);
         }).pipe(Effect.provide(promotableLayer), Effect.orDie),
       );
+      expect(connectivity, written).toEqual({ now: "online", changes });
+    }
 
-      expect(connectivity).toEqual({ now: "online", changes });
-    },
-  );
-
-  it.each([
-    { ends: "while frozen, before the seal", endsBeforeSeal: true },
-    { ends: "after the seal", endsBeforeSeal: false },
-  ])("never moves its runner off online when it ends $ends", async ({ endsBeforeSeal }) => {
-    const connectivity = await Effect.runPromise(
-      Effect.gen(function* () {
-        const connections = yield* RunnerConnections;
-        const promotion = yield* PromotionState;
-        const connection = mintConnection();
-        const id = yield* connectRunner(connection);
-        yield* freeze;
-
-        const end = connections.ended(id, connection, "unreachable");
-        if (endsBeforeSeal) yield* end;
-        yield* promotion.seal(PROMOTION_TOKEN, "http://b.test:4937");
-        if (!endsBeforeSeal) yield* end;
-        // The controller daemon never writes held departures on a sealed
-        // controller, because it never serves again. Running the write here
-        // shows that it skips them even so.
-        yield* connections.recordHeldDepartures;
-        return yield* readConnectivity(id);
-      }).pipe(Effect.provide(promotableLayer), Effect.orDie),
-    );
-
-    expect(connectivity).toEqual({ now: "online", changes: ["online"] });
+    for (const { ends, endsBeforeSeal } of [
+      { ends: "before seal", endsBeforeSeal: true },
+      { ends: "after seal", endsBeforeSeal: false },
+    ]) {
+      const connectivity = await Effect.runPromise(
+        Effect.gen(function* () {
+          const connections = yield* RunnerConnections;
+          const promotion = yield* PromotionState;
+          const connection = mintConnection();
+          const id = yield* connectRunner(connection);
+          yield* freeze;
+          const end = connections.ended(id, connection, "unreachable");
+          if (endsBeforeSeal) yield* end;
+          yield* promotion.seal(PROMOTION_TOKEN, "http://b.test:4937");
+          if (!endsBeforeSeal) yield* end;
+          yield* connections.recordHeldDepartures;
+          return yield* readConnectivity(id);
+        }).pipe(Effect.provide(promotableLayer), Effect.orDie),
+      );
+      expect(connectivity, ends).toEqual({ now: "online", changes: ["online"] });
+    }
   });
 });
 
@@ -1262,28 +1085,24 @@ describe("a folder problems report during a promotion freeze", () => {
       );
     });
 
-  it("is written once the freeze ends, because the runner reports only a change", async () => {
-    const { frozen, thawed } = await Effect.runPromise(
+  it("defers writes until thaw, drops on reconnect or stale connection, and skips once sealed", async () => {
+    const thawed = await Effect.runPromise(
       Effect.gen(function* () {
         const connections = yield* RunnerConnections;
         const connection = mintConnection();
         const id = yield* connectRunner(connection);
         yield* freeze;
-
         yield* connections.reportedFolderProblems(id, connection, REPORTED);
         const frozen = yield* readFolders(id);
         yield* thawAndRecordHeldDepartures;
         yield* connections.recordHeldFolderProblems;
-        return { frozen, thawed: yield* readFolders(id) };
+        return { frozen, after: yield* readFolders(id) };
       }).pipe(Effect.provide(promotableLayer), Effect.orDie),
     );
+    expect(thawed.frozen).toEqual([]);
+    expect(thawed.after).toEqual(["/data/scratch/a"]);
 
-    expect(frozen, "the copy the new machine took has no folder problem").toEqual([]);
-    expect(thawed).toEqual(["/data/scratch/a"]);
-  });
-
-  it("is dropped when the runner connects again before the freeze ends", async () => {
-    const thawed = await Effect.runPromise(
+    const reconnected = await Effect.runPromise(
       Effect.gen(function* () {
         const connections = yield* RunnerConnections;
         const promotion = yield* PromotionState;
@@ -1291,19 +1110,15 @@ describe("a folder problems report during a promotion freeze", () => {
         const id = yield* connectRunner(first);
         yield* freeze;
         yield* connections.reportedFolderProblems(id, first, REPORTED);
-
         expect(yield* promotion.thaw(PROMOTION_TOKEN)).toBe(true);
         yield* connections.greeted(id, mintConnection(), HELD, HELLO);
         yield* connections.recordHeldFolderProblems;
         return yield* readFolders(id);
       }).pipe(Effect.provide(promotableLayer), Effect.orDie),
     );
+    expect(reconnected).toEqual([]);
 
-    expect(thawed).toEqual([]);
-  });
-
-  it("from a replaced connection does not take the place of the one the current connection holds", async () => {
-    const written = await Effect.runPromise(
+    const staleIgnored = await Effect.runPromise(
       Effect.gen(function* () {
         const connections = yield* RunnerConnections;
         const promotion = yield* PromotionState;
@@ -1312,9 +1127,7 @@ describe("a folder problems report during a promotion freeze", () => {
         const current = mintConnection();
         yield* connections.greeted(id, current, HELD, HELLO);
         yield* freeze;
-
         yield* connections.reportedFolderProblems(id, current, REPORTED);
-        // A frame the replaced connection had already sent arrives late.
         yield* connections.reportedFolderProblems(id, older, [
           { ...REPORTED[0]!, path: "/data/scratch/stale" },
         ]);
@@ -1323,8 +1136,22 @@ describe("a folder problems report during a promotion freeze", () => {
         return yield* readFolders(id);
       }).pipe(Effect.provide(promotableLayer), Effect.orDie),
     );
+    expect(staleIgnored).toEqual(["/data/scratch/a"]);
 
-    expect(written).toEqual(["/data/scratch/a"]);
+    const sealed = await Effect.runPromise(
+      Effect.gen(function* () {
+        const connections = yield* RunnerConnections;
+        const promotion = yield* PromotionState;
+        const connection = mintConnection();
+        const id = yield* connectRunner(connection);
+        yield* freeze;
+        yield* connections.reportedFolderProblems(id, connection, REPORTED);
+        yield* promotion.seal(PROMOTION_TOKEN, "http://b.test:4937");
+        yield* connections.recordHeldFolderProblems;
+        return yield* readFolders(id);
+      }).pipe(Effect.provide(promotableLayer), Effect.orDie),
+    );
+    expect(sealed).toEqual([]);
   });
 
   it("is not lost when the same connection sends a newer one while the held one is being written", async () => {
@@ -1368,23 +1195,5 @@ describe("a folder problems report during a promotion freeze", () => {
     );
 
     expect(written).toEqual(["/data/scratch/newer"]);
-  });
-
-  it("is never written once the controller is sealed", async () => {
-    const sealed = await Effect.runPromise(
-      Effect.gen(function* () {
-        const connections = yield* RunnerConnections;
-        const promotion = yield* PromotionState;
-        const connection = mintConnection();
-        const id = yield* connectRunner(connection);
-        yield* freeze;
-        yield* connections.reportedFolderProblems(id, connection, REPORTED);
-        yield* promotion.seal(PROMOTION_TOKEN, "http://b.test:4937");
-        yield* connections.recordHeldFolderProblems;
-        return yield* readFolders(id);
-      }).pipe(Effect.provide(promotableLayer), Effect.orDie),
-    );
-
-    expect(sealed).toEqual([]);
   });
 });

@@ -23,72 +23,31 @@ afterEach(() => {
 });
 
 describe("openAfterRelease", () => {
-  it("opens once the button that raised the menu is released, after the release's own dispatch", () => {
+  it("opens after the matching button is released (or immediately if already released), drops mismatched releases, and replaces pending requests", () => {
+    // Deferred until release + tick.
     const open = vi.fn();
     openAfterRelease(contextMenu(2), open);
     expect(open).not.toHaveBeenCalled();
-
     release();
     expect(open).not.toHaveBeenCalled();
     vi.advanceTimersByTime(0);
     expect(open).toHaveBeenCalledTimes(1);
-  });
 
-  it("opens at once for a press already released, as the keyboard's menu key is", () => {
-    const open = vi.fn();
-    openAfterRelease(contextMenu(0), open);
-    expect(open).toHaveBeenCalledTimes(1);
-  });
+    // Already released (e.g. keyboard menu key) opens immediately.
+    const immediate = vi.fn();
+    openAfterRelease(contextMenu(0), immediate);
+    expect(immediate).toHaveBeenCalledTimes(1);
 
-  it("drops the request when the last button released is not the one that raised the menu, and opens nothing later", () => {
-    const open = vi.fn();
-    openAfterRelease(contextMenu(2), open);
-    // Right down, left down, right up, left up: the mouse sends one pointerup, of the left button.
+    // Mismatched button release drops request permanently.
+    const mismatched = vi.fn();
+    openAfterRelease(contextMenu(2), mismatched);
     release(0);
     vi.advanceTimersByTime(0);
-    expect(open).not.toHaveBeenCalled();
     release(2);
     vi.advanceTimersByTime(0);
-    expect(open).not.toHaveBeenCalled();
-  });
+    expect(mismatched).not.toHaveBeenCalled();
 
-  it.each([
-    ["the window losing the focus", () => window.dispatchEvent(new Event("blur")), false],
-    ["Escape", () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })), false],
-    ["a second press, whose own release opens its menu", () => undefined, true],
-  ])("opens nothing after %s between the release and the open", (_name, end, replaced) => {
-    const open = vi.fn();
-    const replacement = vi.fn();
-    openAfterRelease(contextMenu(2), open);
-    release();
-    end();
-    if (replaced) openAfterRelease(contextMenu(2), replacement);
-    vi.advanceTimersByTime(0);
-    expect(open).not.toHaveBeenCalled();
-    expect(replacement).not.toHaveBeenCalled();
-
-    if (replaced) {
-      release();
-      vi.advanceTimersByTime(0);
-      expect(replacement).toHaveBeenCalledTimes(1);
-      expect(open).not.toHaveBeenCalled();
-    }
-  });
-
-  it.each([
-    ["a cancelled pointer", () => window.dispatchEvent(new Event("pointercancel"))],
-    ["the window losing the focus", () => window.dispatchEvent(new Event("blur"))],
-    ["Escape", () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))],
-  ])("opens nothing after %s while the button is held, not even at the release", (_name, end) => {
-    const open = vi.fn();
-    openAfterRelease(contextMenu(2), open);
-    end();
-    release();
-    vi.advanceTimersByTime(0);
-    expect(open).not.toHaveBeenCalled();
-  });
-
-  it("lets a second press replace the one still waiting", () => {
+    // Second press replaces a pending one.
     const first = vi.fn();
     const second = vi.fn();
     openAfterRelease(contextMenu(2), first);
@@ -99,20 +58,69 @@ describe("openAfterRelease", () => {
     expect(second).toHaveBeenCalledTimes(1);
   });
 
-  it.each([
-    ["the release", () => release()],
-    ["a cancelled pointer", () => window.dispatchEvent(new Event("pointercancel"))],
-    ["the window losing the focus", () => window.dispatchEvent(new Event("blur"))],
-    ["Escape", () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))],
-  ])("leaves no listener behind after %s", (_name, end) => {
-    const added = vi.spyOn(window, "addEventListener");
-    const removed = vi.spyOn(window, "removeEventListener");
-    openAfterRelease(contextMenu(2), vi.fn());
-    end();
+  it("cancels without opening on blur, Escape, pointercancel, or replacement while held or pending", () => {
+    const cancelers: ReadonlyArray<[string, () => void]> = [
+      ["pointercancel", () => window.dispatchEvent(new Event("pointercancel"))],
+      ["blur", () => window.dispatchEvent(new Event("blur"))],
+      ["Escape", () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))],
+    ];
+    for (const [label, cancel] of cancelers) {
+      // Cancelled while held.
+      const held = vi.fn();
+      openAfterRelease(contextMenu(2), held);
+      cancel();
+      release();
+      vi.advanceTimersByTime(0);
+      expect(held, `held:${label}`).not.toHaveBeenCalled();
+
+      // Cancelled between release and timer (blur/Escape).
+      if (label !== "pointercancel") {
+        const released = vi.fn();
+        openAfterRelease(contextMenu(2), released);
+        release();
+        cancel();
+        vi.advanceTimersByTime(0);
+        expect(released, `released:${label}`).not.toHaveBeenCalled();
+      }
+    }
+
+    // Second press between release and timer supersedes the first.
+    const first = vi.fn();
+    const replacement = vi.fn();
+    openAfterRelease(contextMenu(2), first);
+    release();
+    openAfterRelease(contextMenu(2), replacement);
     vi.advanceTimersByTime(0);
-    expect(added.mock.calls.length).toBe(4);
-    for (const [type, listener] of added.mock.calls) {
-      expect(removed.mock.calls.some(([t, l]) => t === type && l === listener)).toBe(true);
+    expect(first).not.toHaveBeenCalled();
+    expect(replacement).not.toHaveBeenCalled();
+    release();
+    vi.advanceTimersByTime(0);
+    expect(replacement).toHaveBeenCalledTimes(1);
+    expect(first).not.toHaveBeenCalled();
+  });
+
+  it("leaves no window listener behind after release, pointercancel, blur, or Escape", () => {
+    const ends: ReadonlyArray<[string, () => void]> = [
+      ["release", () => release()],
+      ["pointercancel", () => window.dispatchEvent(new Event("pointercancel"))],
+      ["blur", () => window.dispatchEvent(new Event("blur"))],
+      ["Escape", () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))],
+    ];
+    for (const [label, end] of ends) {
+      const added = vi.spyOn(window, "addEventListener");
+      const removed = vi.spyOn(window, "removeEventListener");
+      openAfterRelease(contextMenu(2), vi.fn());
+      end();
+      vi.advanceTimersByTime(0);
+      expect(added.mock.calls.length, label).toBe(4);
+      for (const [type, listener] of added.mock.calls) {
+        expect(
+          removed.mock.calls.some(([t, l]) => t === type && l === listener),
+          `${label}:${type}`,
+        ).toBe(true);
+      }
+      added.mockRestore();
+      removed.mockRestore();
     }
   });
 });

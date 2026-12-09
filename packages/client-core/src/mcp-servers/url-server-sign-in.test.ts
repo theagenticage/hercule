@@ -507,71 +507,88 @@ describe("the browser sign-in of the web app", () => {
 });
 
 describe("the authorization address", () => {
-  it.each([
-    ["not an address", "not an address"],
-    ["not a web address", "javascript:alert(1)"],
-    ["an address with a password", "https://user:secret@auth.docs.example/authorize"],
-  ])("refuses %s before anything opens, and closes the listener", async (_name, address) => {
-    const context = await setupUrlServers({ servers: [oauthServer()] });
-    const { open, onNext, port } = context;
-    onNext(ROUTES.startSignIn(DOCS_ID), () =>
-      Promise.resolve({
-        body: { authorizationUrl: address, expiresAt: "2026-11-23T10:10:00.000Z" },
-      }),
-    );
-    const attempt = open(TOKEN_OF_DOCS);
+  it("refuses non-URL, non-web, or credentialed authorization addresses before opening, and closes the listener", async () => {
+    const cases: Array<[string, string]> = [
+      ["not an address", "not an address"],
+      ["not a web address", "javascript:alert(1)"],
+      ["an address with a password", "https://user:secret@auth.docs.example/authorize"],
+    ];
+    for (const [label, address] of cases) {
+      const context = await setupUrlServers({ servers: [oauthServer()] });
+      const { open, onNext, port } = context;
+      onNext(ROUTES.startSignIn(DOCS_ID), () =>
+        Promise.resolve({
+          body: { authorizationUrl: address, expiresAt: "2026-11-23T10:10:00.000Z" },
+        }),
+      );
+      const attempt = open(TOKEN_OF_DOCS);
 
-    await attempt.startSignIn();
-    await attempt.openSignInPage();
+      await attempt.startSignIn();
+      await attempt.openSignInPage();
 
-    expect(attempt.read()).toMatchObject({ step: { kind: "refused", reason: "failed" } });
-    expect(port.cancel).toHaveBeenCalledWith("l-1");
-    expect(port.waits).toHaveLength(0);
-    expect(port.open).not.toHaveBeenCalled();
+      expect(attempt.read(), label).toMatchObject({
+        step: { kind: "refused", reason: "failed" },
+      });
+      expect(port.cancel, label).toHaveBeenCalledWith("l-1");
+      expect(port.waits, label).toHaveLength(0);
+      expect(port.open, label).not.toHaveBeenCalled();
+    }
   });
 });
 
 describe("a sign-in the controller refuses", () => {
-  it.each([
-    [
-      "sign-in-expired",
-      "This sign-in ran out, or another one for this server replaced it. Start again.",
-    ],
-    ["source-unreadable", "The controller's words."],
-  ])("says %s when the start is refused, and starts again on request", async (reason, message) => {
-    const { open, port, refuse, waitForStep } = await setupUrlServers({
-      servers: [oauthServer()],
-    });
-    refuse(ROUTES.startSignIn(DOCS_ID), "invalid_state", "The controller's words.", { reason });
-    const attempt = open(TOKEN_OF_DOCS);
+  it("reports start refusals and starts again on request", async () => {
+    const cases = [
+      [
+        "sign-in-expired",
+        "This sign-in ran out, or another one for this server replaced it. Start again.",
+      ],
+      ["source-unreadable", "The controller's words."],
+    ] as const;
+    for (const [reason, message] of cases) {
+      const { open, port, refuse, waitForStep } = await setupUrlServers({
+        servers: [oauthServer()],
+      });
+      refuse(ROUTES.startSignIn(DOCS_ID), "invalid_state", "The controller's words.", { reason });
+      const attempt = open(TOKEN_OF_DOCS);
 
-    await attempt.startSignIn();
+      await attempt.startSignIn();
 
-    expect((await waitForStep(attempt, "refused")).step).toMatchObject({ reason, message });
-    expect(port.cancel).toHaveBeenCalledWith("l-1");
-    await attempt.startSignIn();
-    await waitForStep(attempt, "waiting");
+      expect((await waitForStep(attempt, "refused")).step, reason).toMatchObject({
+        reason,
+        message,
+      });
+      expect(port.cancel, reason).toHaveBeenCalledWith("l-1");
+      await attempt.startSignIn();
+      await waitForStep(attempt, "waiting");
+    }
   });
 
-  it.each([
-    [
-      "sign-in-expired",
-      "This sign-in ran out, or another one for this server replaced it. Start again.",
-    ],
-    [
-      "sign-in-refused",
-      "The browser or the provider refused the sign-in. Nothing was changed. You can start again.",
-    ],
-    ["source-unreadable", "The controller's words."],
-  ])("says %s when the finish is refused", async (reason, message) => {
-    const context = await setupUrlServers({ servers: [oauthServer()] });
-    const { port, refuse, waitForStep } = context;
-    const attempt = await startWaiting(context);
-    refuse(ROUTES.finishSignIn(DOCS_ID), "invalid_state", "The controller's words.", { reason });
+  it("reports finish refusals", async () => {
+    const cases = [
+      [
+        "sign-in-expired",
+        "This sign-in ran out, or another one for this server replaced it. Start again.",
+      ],
+      [
+        "sign-in-refused",
+        "The browser or the provider refused the sign-in. Nothing was changed. You can start again.",
+      ],
+      ["source-unreadable", "The controller's words."],
+    ] as const;
+    for (const [reason, message] of cases) {
+      const context = await setupUrlServers({ servers: [oauthServer()] });
+      const { port, refuse, waitForStep } = context;
+      const attempt = await startWaiting(context);
+      refuse(ROUTES.finishSignIn(DOCS_ID), "invalid_state", "The controller's words.", { reason });
 
-    port.waits[0]!.resolve({ kind: "received", callbackQuery: "code=x&state=y" });
+      port.waits[0]!.resolve({ kind: "received", callbackQuery: "code=x&state=y" });
 
-    expect((await waitForStep(attempt, "refused")).step).toMatchObject({ reason, message });
+      expect((await waitForStep(attempt, "refused")).step, reason).toMatchObject({
+        reason,
+        message,
+      });
+    }
   });
 
   it("says the sign-in ran out when the controller no longer knows its state", async () => {

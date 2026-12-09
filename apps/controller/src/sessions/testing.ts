@@ -358,7 +358,12 @@ const dial = (
         });
       }
     };
+    const upgradeTimer = setTimeout(
+      () => reject(new Error("the controller never upgraded the connection")),
+      3000,
+    );
     socket.onopen = () => {
+      clearTimeout(upgradeTimer);
       writeMessage({
         _tag: "runnerHello",
         protocolVersion: PROTOCOL_VERSION,
@@ -394,8 +399,10 @@ const dial = (
         },
       });
     };
-    socket.onerror = () => reject(new Error("the controller rejected the WebSocket upgrade"));
-    setTimeout(() => reject(new Error("the controller never upgraded the connection")), 3000);
+    socket.onerror = () => {
+      clearTimeout(upgradeTimer);
+      reject(new Error("the controller rejected the WebSocket upgrade"));
+    };
   });
 
 /**

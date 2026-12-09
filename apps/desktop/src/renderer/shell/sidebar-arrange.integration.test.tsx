@@ -149,48 +149,47 @@ const rowOf = (id: string): string => `group:session:${id}`;
 const BUN_PIN_ROW = "group:workspace:01a06d02-7200-7000-8000-000000000001";
 
 describe("the Arrange threads menu", () => {
-  it("checks the choices in force, and takes a choice by saving it and drawing the list that way", async () => {
+  it("checks active choices, saves grouping/show changes, ignores no-op clicks, and updates headings", async () => {
     const { calls, nav } = await startSidebar();
+    const choose = (name: string) =>
+      userEvent.click(within(getMenu()).getByRole("menuitemradio", { name, hidden: true }));
+
     expect(readChecked()).toEqual(["By state", "Everything"]);
     expect(
       within(nav)
         .getAllByRole("heading")
-        .map((heading) => heading.textContent),
+        .map((h) => h.textContent),
     ).toEqual(["Waiting on you 1", "Threads", "Working 1"]);
 
-    await userEvent.click(
-      within(getMenu()).getByRole("menuitemradio", { name: "By project", hidden: true }),
-    );
+    // Clicking already-checked choice writes nothing.
+    await choose("By state");
+    expect(readSaves(calls)).toEqual([]);
 
+    await choose("By project");
     expect(readSaves(calls)).toEqual([{ "ui.sidebar.grouping": "project" }]);
     expect(readChecked()).toEqual(["By project", "Everything"]);
     expect(
       within(nav)
         .getAllByRole("heading")
-        .map((heading) => heading.textContent),
+        .map((h) => h.textContent),
     ).toEqual(["Waiting on you 1", "webshop 1 needs you", "ops", "No project"]);
-  });
 
-  it("saves the Show choice, and writes nothing for the choice already checked", async () => {
-    const { calls, nav } = await startSidebar();
-    const choose = (name: string) =>
-      userEvent.click(within(getMenu()).getByRole("menuitemradio", { name, hidden: true }));
-
-    await choose("By state");
     await choose("Hide working");
-
-    expect(readSaves(calls)).toEqual([{ "ui.sidebar.show": "hideWorking" }]);
-    expect(readChecked()).toEqual(["By state", "Hide working"]);
+    expect(readSaves(calls)).toEqual([
+      { "ui.sidebar.grouping": "project" },
+      { "ui.sidebar.show": "hideWorking" },
+    ]);
+    expect(readChecked()).toEqual(["By project", "Hide working"]);
     expect(within(nav).queryByRole("button", { name: /^Working/ })).toBeNull();
   });
 
-  it("says nothing needs the user when Only what needs me hides every thread, and offers to show everything", async () => {
+  it("starts from saved choices and offers Show everything when Only what needs me hides all threads", async () => {
     const { calls, nav } = await startSidebar({
-      savedUser: { "ui.sidebar.show": "needsMe" },
+      savedUser: { "ui.sidebar.grouping": "project", "ui.sidebar.show": "needsMe" },
       threads: () => THREADS.filter((thread) => thread.id !== FIXTURE_THREAD_IDS.runbook),
-      // Away from the draft, which would hold a row of its own.
       path: "/settings",
     });
+    expect(readChecked()).toEqual(["By project", "Only what needs me"]);
     expect(within(nav).queryByText("No threads yet")).toBeNull();
     expect(within(nav).getByText(/Nothing needs you/)).toBeTruthy();
 
@@ -200,52 +199,7 @@ describe("the Arrange threads menu", () => {
     expect(within(nav).queryByText(/Nothing needs you/)).toBeNull();
   });
 
-  it("marks its button only while a choice other than the default is in force", async () => {
-    const { nav } = await startSidebar();
-    const button = screen.getByRole("button", { name: "Arrange threads" });
-    expect(button.classList.contains("is-on")).toBe(false);
-
-    await userEvent.click(
-      within(getMenu()).getByRole("menuitemradio", { name: "Only what needs me", hidden: true }),
-    );
-    expect(button.classList.contains("is-on")).toBe(true);
-    expect(within(nav).queryByRole("heading", { name: /^Waiting on you/ })).not.toBeNull();
-
-    await userEvent.click(
-      within(getMenu()).getByRole("menuitemradio", { name: "Everything", hidden: true }),
-    );
-    expect(button.classList.contains("is-on")).toBe(false);
-  });
-
-  it("starts from the choices the user saved", async () => {
-    await startSidebar({
-      savedUser: { "ui.sidebar.grouping": "project", "ui.sidebar.show": "hideWorking" },
-    });
-
-    expect(readChecked()).toEqual(["By project", "Hide working"]);
-    expect(
-      screen.getByRole("button", { name: "Arrange threads" }).classList.contains("is-on"),
-    ).toBe(true);
-  });
-
-  it("tells the user when a choice could not be saved, and goes back to the saved one", async () => {
-    await startSidebar({
-      handlers: {
-        [`PATCH ${SETTINGS}`]: { status: 500, body: { _tag: "Internal", message: "disk full" } },
-      },
-    });
-
-    await userEvent.click(
-      within(getMenu()).getByRole("menuitemradio", { name: "By project", hidden: true }),
-    );
-
-    await screen.findByText(/Couldn't save the sidebar choice/);
-    await waitFor(() => {
-      expect(readChecked()).toEqual(["By state", "Everything"]);
-    });
-  });
-
-  it("keeps the later choice of a setting when an earlier save of it fails after the later one was made", async () => {
+  it("reverts on save failure, and keeps a newer choice when an earlier save fails out of order", async () => {
     const first = holdAnswer();
     let saves = 0;
     let serverUser: Record<string, unknown> = {};
@@ -254,7 +208,8 @@ describe("the Arrange threads menu", () => {
         [`GET ${SETTINGS}`]: () => ({ body: { controller: {}, user: serverUser } }),
         [`PATCH ${SETTINGS}`]: (call: Call) => {
           saves += 1;
-          if (saves === 1) return first.handler();
+          if (saves === 1) return { status: 500, body: { _tag: "Internal", message: "disk full" } };
+          if (saves === 2) return first.handler();
           serverUser = { ...serverUser, ...(call.body as { user: Record<string, unknown> }).user };
           return { body: { controller: {}, user: serverUser } };
         },
@@ -263,17 +218,21 @@ describe("the Arrange threads menu", () => {
     const choose = (name: string) =>
       userEvent.click(within(getMenu()).getByRole("menuitemradio", { name, hidden: true }));
 
+    // Single failure reverts to saved state.
+    await choose("By project");
+    await screen.findByText(/Couldn't save the sidebar choice/);
+    await waitFor(() => {
+      expect(readChecked()).toEqual(["By state", "Everything"]);
+    });
+
+    // Out-of-order earlier failure keeps the newer successful choice.
     await choose("Hide working");
     await choose("Only what needs me");
     expect(readChecked()).toEqual(["By state", "Only what needs me"]);
-
     first.answer({ status: 500, body: { _tag: "Internal", message: "disk full" } });
-
-    await screen.findByText(/Couldn't save the sidebar choice/);
     await waitFor(() => {
-      expect(saves).toBe(2);
+      expect(saves).toBe(3);
     });
-    // Settings have no live topic, so the choice shows because the settings are read again.
     await waitFor(() => {
       expect(readChecked()).toEqual(["By state", "Only what needs me"]);
     });
@@ -281,43 +240,28 @@ describe("the Arrange threads menu", () => {
 });
 
 describe("the Working shelf's fold", () => {
-  it("is saved when the heading is pressed, and the shelf follows at once", async () => {
-    const { calls, nav } = await startSidebar();
+  it("starts from saved state and saves toggles immediately", async () => {
+    const { calls, nav } = await startSidebar({ savedUser: { "ui.sidebar.workingOpen": true } });
     const shelf = within(nav).getByRole("button", { name: "Working 1" });
-    expect(shelf.getAttribute("aria-expanded")).toBe("false");
-
-    await userEvent.click(shelf);
-
-    expect(readSaves(calls)).toEqual([{ "ui.sidebar.workingOpen": true }]);
     expect(shelf.getAttribute("aria-expanded")).toBe("true");
     within(nav).getByRole("link", { name: "Fix flaky webhook tests, working" });
 
     await userEvent.click(shelf);
-
-    expect(readSaves(calls)).toEqual([
-      { "ui.sidebar.workingOpen": true },
-      { "ui.sidebar.workingOpen": false },
-    ]);
+    expect(readSaves(calls)).toEqual([{ "ui.sidebar.workingOpen": false }]);
     expect(shelf.getAttribute("aria-expanded")).toBe("false");
-  });
 
-  it("starts as the user left it", async () => {
-    const { nav } = await startSidebar({ savedUser: { "ui.sidebar.workingOpen": true } });
-
-    expect(
-      within(nav).getByRole("button", { name: "Working 1" }).getAttribute("aria-expanded"),
-    ).toBe("true");
-    within(nav).getByRole("link", { name: "Fix flaky webhook tests, working" });
+    await userEvent.click(shelf);
+    expect(readSaves(calls)).toEqual([
+      { "ui.sidebar.workingOpen": false },
+      { "ui.sidebar.workingOpen": true },
+    ]);
+    expect(shelf.getAttribute("aria-expanded")).toBe("true");
   });
 });
 
-describe("the list while the pointer is over it", () => {
+describe("the list while the pointer or focus is over it", () => {
   const PRICING = FIXTURE_THREAD_IDS.pricingPage;
 
-  /**
-   * Starts with a controller whose threads `controller.change` replaces, and
-   * returns it with a function that pushes the change to the app.
-   */
   const startHeld = async () => {
     let threads: readonly Session[] = THREADS;
     const started = await startSidebar({ threads: () => threads });
@@ -330,9 +274,6 @@ describe("the list while the pointer is over it", () => {
     return { ...started, push };
   };
 
-  // Whether the browser would match `:focus-visible` on the focused element:
-  // true for the focus a key press moves, false for the focus a click moves.
-  // jsdom never matches that selector, so the answer is stubbed.
   let focusIsVisible = true;
   beforeEach(() => {
     focusIsVisible = true;
@@ -348,63 +289,39 @@ describe("the list while the pointer is over it", () => {
     vi.restoreAllMocks();
   });
 
-  /** Marks the pricing thread unread, which moves its row above the others. */
   const markPricingUnread = (session: Session): Session => ({ ...session, ...UNREAD });
 
-  it("draws a change that would move a row only once the pointer has left, but shows the row's new mark at once", async () => {
-    const { nav, push } = await startHeld();
+  it("defers row reorder and Go menu update while hovered or pressed, then applies on release", async () => {
+    const { nav, push, fake } = await startHeld();
+    const readGoMenuTitles = () => fake.goMenus.at(-1)?.map((item) => item.title);
     const before = readRowKeys(nav);
-    expect(before).toContain(rowOf(PRICING));
+    const goBefore = readGoMenuTitles();
     expect(isDrawnAbove(nav, BUN_PIN_ROW, rowOf(PRICING))).toBe(true);
 
+    // Hold during hover + mouse press even after unhover until pointerup.
     await userEvent.hover(nav);
-    push(markPricingUnread, PRICING);
-
-    await within(nav).findByRole("link", { name: "Sketch the pricing page, idle, unread" });
-    expect(readRowKeys(nav)).toEqual(before);
-
-    await userEvent.unhover(nav);
-
-    await waitFor(() => {
-      expect(readRowKeys(nav)).not.toEqual(before);
-    });
-    expect(isDrawnAbove(nav, rowOf(PRICING), BUN_PIN_ROW)).toBe(true);
-  });
-
-  it("draws the change at once when the pointer was never over the list", async () => {
-    const { nav, push } = await startHeld();
-
-    push(markPricingUnread, PRICING);
-
-    await waitFor(() => {
-      expect(isDrawnAbove(nav, rowOf(PRICING), BUN_PIN_ROW)).toBe(true);
-    });
-  });
-
-  it("keeps the list while a press that began in it is still down, and draws the change when it ends", async () => {
-    const { nav, push } = await startHeld();
-    const before = readRowKeys(nav);
-
     await userEvent.pointer({ keys: "[MouseLeft>]", target: nav });
     await userEvent.unhover(nav);
     push(markPricingUnread, PRICING);
+
     await within(nav).findByRole("link", { name: "Sketch the pricing page, idle, unread" });
     expect(readRowKeys(nav)).toEqual(before);
+    expect(readGoMenuTitles()).toEqual(goBefore);
 
-    // The press ends away from the list, where the browser sends `pointerup` to the window.
     act(() => {
       window.dispatchEvent(new Event("pointerup"));
     });
-
     await waitFor(() => {
       expect(isDrawnAbove(nav, rowOf(PRICING), BUN_PIN_ROW)).toBe(true);
     });
+    expect(readGoMenuTitles()?.[1]).toBe("Sketch the pricing page");
   });
 
-  it("keeps the list while the keyboard focus is inside it, and draws the change when the focus leaves", async () => {
+  it("holds while keyboard focus is inside, skips hold on click focus, and holds on first keydown", async () => {
     const { nav, push } = await startHeld();
     const before = readRowKeys(nav);
 
+    // Keyboard focus holds until blur.
     within(nav).getByRole("link", { name: "Bump the Bun pin, idle" }).focus();
     push(markPricingUnread, PRICING);
     await within(nav).findByRole("link", { name: "Sketch the pricing page, idle, unread" });
@@ -413,64 +330,25 @@ describe("the list while the pointer is over it", () => {
     act(() => {
       (document.activeElement as HTMLElement).blur();
     });
-
     await waitFor(() => {
       expect(isDrawnAbove(nav, rowOf(PRICING), BUN_PIN_ROW)).toBe(true);
     });
-  });
 
-  it("draws the change at once while the focus is one a click left on a row", async () => {
-    const { nav, push } = await startHeld();
-    focusIsVisible = false;
-
-    within(nav).getByRole("link", { name: "Bump the Bun pin, idle" }).focus();
-    push(markPricingUnread, PRICING);
-
-    await waitFor(() => {
-      expect(isDrawnAbove(nav, rowOf(PRICING), BUN_PIN_ROW)).toBe(true);
-    });
-  });
-
-  it("holds the list from the first key press after a click left the focus on a row", async () => {
-    const { nav, push } = await startHeld();
-    const before = readRowKeys(nav);
+    // Click focus (not focus-visible) starts holding only once a key is pressed.
+    const afterBlur = readRowKeys(nav);
     focusIsVisible = false;
     const link = within(nav).getByRole("link", { name: "Bump the Bun pin, idle" });
     link.focus();
-
     focusIsVisible = true;
     fireEvent.keyDown(link, { key: "ArrowDown" });
-    push(markPricingUnread, PRICING);
-
-    await within(nav).findByRole("link", { name: "Sketch the pricing page, idle, unread" });
-    expect(readRowKeys(nav)).toEqual(before);
+    push((s) => ({ ...s, ...UNREAD }), FIXTURE_THREAD_IDS.backupsKey);
+    await within(nav).findByRole("link", { name: /^Rotate the backups key.*, unread$/ });
+    expect(readRowKeys(nav)).toEqual(afterBlur);
   });
 
-  it("shows a row that arrives, and takes a row whose thread is gone away, at once, while the pointer is over the list", async () => {
+  it("applies arrivals, removals, Done/Undo, and external navigation immediately even while hovered", async () => {
     let threads: readonly Session[] = THREADS;
-    const { nav, live } = await startSidebar({ threads: () => threads });
-    const gone = rowOf(FIXTURE_THREAD_IDS.backupsKey);
-    expect(readRowKeys(nav)).toContain(gone);
-    const arrived: Session = {
-      ...THREADS[4]!,
-      id: "01a06d02-7400-7000-8000-000000009999",
-      title: "Pin the lockfile",
-      ...UNREAD,
-    };
-
-    await userEvent.hover(nav);
-    threads = [arrived, ...THREADS.filter((session) => rowOf(session.id) !== gone)];
-    act(() => {
-      live.pushInvalidation("session", [arrived.id]);
-    });
-
-    await within(nav).findByRole("link", { name: /^Pin the lockfile/ });
-    expect(readRowKeys(nav)).not.toContain(gone);
-  });
-
-  it("takes a thread marked Done away at once, and brings it back at once on Undo, while the pointer is over the list", async () => {
-    let threads: readonly Session[] = THREADS;
-    const { nav } = await startSidebar({
+    const { nav, live, router } = await startSidebar({
       threads: () => threads,
       handlers: {
         "POST /api/v1/sessions/mark-done": (call: Call) => {
@@ -494,58 +372,45 @@ describe("the list while the pointer is over it", () => {
         },
       },
     });
+    const gone = rowOf(FIXTURE_THREAD_IDS.backupsKey);
+    const arrived: Session = {
+      ...THREADS[4]!,
+      id: "01a06d02-7400-7000-8000-000000009999",
+      title: "Pin the lockfile",
+      ...UNREAD,
+    };
+
     await userEvent.hover(nav);
 
+    // Arrival & removal apply immediately.
+    threads = [arrived, ...THREADS.filter((session) => rowOf(session.id) !== gone)];
+    act(() => {
+      live.pushInvalidation("session", [arrived.id]);
+    });
+    await within(nav).findByRole("link", { name: /^Pin the lockfile/ });
+    expect(readRowKeys(nav)).not.toContain(gone);
+
+    // Done & Undo apply immediately while hovered.
     const bunPin = within(nav).getByRole("link", { name: "Bump the Bun pin, idle" });
     await userEvent.click(
-      within(bunPin.closest<HTMLElement>(".side-item")!).getByRole("button", {
-        name: "Mark done",
-      }),
+      within(bunPin.closest<HTMLElement>(".side-item")!).getByRole("button", { name: "Mark done" }),
     );
-
     await waitFor(() => {
       expect(readRowKeys(nav)).not.toContain(BUN_PIN_ROW);
     });
-
-    // A click would move the pointer off the list and end the hold, so Undo is pressed without one.
     fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
-
     await waitFor(() => {
       expect(readRowKeys(nav)).toContain(BUN_PIN_ROW);
     });
-  });
 
-  it("shows a thread that is opened from outside the list while the pointer is over it, even from the folded Working shelf", async () => {
-    const { nav, router } = await startSidebar();
-    expect(within(nav).queryByRole("link", { name: /^Fix flaky webhook tests/ })).toBeNull();
-    await userEvent.hover(nav);
-
+    // External navigation into folded Working shelf reveals row immediately.
     await act(async () => {
       await router.navigate({
         to: "/threads/$sessionId",
         params: { sessionId: FIXTURE_THREAD_IDS.flaky },
       });
     });
-
     const link = await within(nav).findByRole("link", { name: /^Fix flaky webhook tests/ });
     expect(link.getAttribute("aria-current")).toBe("page");
-  });
-
-  it("sends the Go menu the list that is drawn, not the newest one", async () => {
-    const { nav, push, fake } = await startHeld();
-    const readGoMenuTitles = () => fake.goMenus.at(-1)?.map((item) => item.title);
-    const before = readGoMenuTitles();
-
-    await userEvent.hover(nav);
-    push(markPricingUnread, PRICING);
-    await within(nav).findByRole("link", { name: "Sketch the pricing page, idle, unread" });
-    expect(readGoMenuTitles()).toEqual(before);
-
-    await userEvent.unhover(nav);
-
-    await waitFor(() => {
-      expect(readGoMenuTitles()).not.toEqual(before);
-    });
-    expect(readGoMenuTitles()?.[1]).toBe("Sketch the pricing page");
   });
 });

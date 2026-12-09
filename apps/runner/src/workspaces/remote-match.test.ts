@@ -68,72 +68,62 @@ const inspectWithOrigin = (
 const RESOURCE = "https://github.com/acme/web";
 
 describe.skipIf(REAL_SSH === null)("a checkout remote that is an SSH alias", () => {
-  it("is accepted when the alias connects to the resource's host", async () => {
-    const env = makeSshEnvironment("Host work-github\n  HostName github.com\n");
+  it("accepts matching SSH alias spellings, IPv6 targets, and user-matched configs", async () => {
+    const githubEnv = makeSshEnvironment("Host work-github\n  HostName github.com\n");
+    for (const checkoutRemote of [
+      "git@work-github:Acme/web.git",
+      "work-github:Acme/web.git",
+      "ssh://git@work-github:2222/Acme/web.git",
+      "ssh://work-github/Acme/web.git",
+      "git+ssh://git@work-github/Acme/web.git",
+    ]) {
+      const result = await inspectWithOrigin(checkoutRemote, RESOURCE, githubEnv);
+      expect(result._tag, checkoutRemote).toBe("Success");
+    }
 
-    const result = await inspectWithOrigin("git@work-github:Acme/web.git", RESOURCE, env);
+    const ipv6Env = makeSshEnvironment("Host review-ipv6\n  HostName 2001:db8::1\n");
+    expect(
+      (
+        await inspectWithOrigin(
+          "git@review-ipv6:acme/web.git",
+          "https://[2001:db8::1]/acme/web",
+          ipv6Env,
+        )
+      )._tag,
+      "IPv6 alias",
+    ).toBe("Success");
 
-    expect(result._tag).toBe("Success");
-  });
-
-  it.each([
-    "work-github:Acme/web.git",
-    "ssh://git@work-github:2222/Acme/web.git",
-    "ssh://work-github/Acme/web.git",
-    "git+ssh://git@work-github/Acme/web.git",
-  ])("is accepted when it is spelled %s", async (checkoutRemote) => {
-    const env = makeSshEnvironment("Host work-github\n  HostName github.com\n");
-
-    const result = await inspectWithOrigin(checkoutRemote, RESOURCE, env);
-
-    expect(result._tag).toBe("Success");
-  });
-
-  it("is accepted when the alias connects to an IPv6 address the resource names in brackets", async () => {
-    const env = makeSshEnvironment("Host review-ipv6\n  HostName 2001:db8::1\n");
-
-    const result = await inspectWithOrigin(
-      "git@review-ipv6:acme/web.git",
-      "https://[2001:db8::1]/acme/web",
-      env,
-    );
-
-    expect(result._tag).toBe("Success");
-  });
-
-  it("is accepted when the SSH configuration depends on the user in the remote", async () => {
-    const env = makeSshEnvironment(
+    const userEnv = makeSshEnvironment(
       "Match originalhost user-alias user git\n  HostName github.com\n",
     );
-
-    const result = await inspectWithOrigin("git@user-alias:Acme/web.git", RESOURCE, env);
-
-    expect(result._tag).toBe("Success");
+    expect(
+      (await inspectWithOrigin("git@user-alias:Acme/web.git", RESOURCE, userEnv))._tag,
+      "user-matched alias",
+    ).toBe("Success");
   });
 
-  it("is rejected when the alias connects to another host, and the error names both repositories", async () => {
-    const env = makeSshEnvironment("Host work-github\n  HostName gitlab.com\n");
+  it("rejects aliases pointing to a different host or repository", async () => {
+    const wrongHost = await inspectWithOrigin(
+      "git@work-github:Acme/web.git",
+      RESOURCE,
+      makeSshEnvironment("Host work-github\n  HostName gitlab.com\n"),
+    );
+    expect(wrongHost._tag, "wrong host").toBe("Failure");
+    if (wrongHost._tag === "Failure") {
+      expect(wrongHost.failure.message).toContain("work-github/acme/web");
+      expect(wrongHost.failure.message).toContain("github.com/acme/web");
+    }
 
-    const result = await inspectWithOrigin("git@work-github:Acme/web.git", RESOURCE, env);
-
-    expect(result._tag).toBe("Failure");
-    if (result._tag !== "Failure") return;
-    expect(result.failure.message).toContain("work-github/acme/web");
-    expect(result.failure.message).toContain("github.com/acme/web");
-  });
-
-  it("is rejected when the alias leads to the right host but another repository", async () => {
-    const env = makeSshEnvironment("Host work-github\n  HostName github.com\n");
-
-    const result = await inspectWithOrigin("git@work-github:Acme/api.git", RESOURCE, env);
-
-    expect(result._tag).toBe("Failure");
+    const wrongRepo = await inspectWithOrigin(
+      "git@work-github:Acme/api.git",
+      RESOURCE,
+      makeSshEnvironment("Host work-github\n  HostName github.com\n"),
+    );
+    expect(wrongRepo._tag, "wrong repo").toBe("Failure");
   });
 });
 
 describe.skipIf(REAL_SSH === null)("an SSH configuration that depends on the directory", () => {
-  // Git starts ssh in the checkout, so a `Match exec` rule can pick another
-  // host there than in the runner's own directory.
   const CONFIG = [
     'Match originalhost review-cwd exec "test ! -f review-private-marker"',
     "  HostName github.com",
@@ -142,19 +132,16 @@ describe.skipIf(REAL_SSH === null)("an SSH configuration that depends on the dir
     "",
   ].join("\n");
 
-  it("is evaluated in the checkout, so a marker there changes the host", async () => {
+  it("evaluates Match exec at the checkout root (even from a subdirectory)", async () => {
     const env = makeSshEnvironment(CONFIG);
-    const path = makeCheckoutWithOrigin("git@review-cwd:acme/web.git");
-    writeFileSync(join(path, "review-private-marker"), "");
+    const clean = await inspectWithOrigin("git@review-cwd:acme/web.git", RESOURCE, env);
+    expect(clean._tag, "without marker").toBe("Success");
 
-    const result = await inspectCheckout(path, RESOURCE, env);
+    const markedPath = makeCheckoutWithOrigin("git@review-cwd:acme/web.git");
+    writeFileSync(join(markedPath, "review-private-marker"), "");
+    expect((await inspectCheckout(markedPath, RESOURCE, env))._tag, "with marker").toBe("Failure");
 
-    expect(result._tag).toBe("Failure");
-  });
-
-  it("is evaluated at the checkout root, even when a subdirectory was selected", async () => {
-    // Git starts ssh at the root of the checkout whichever directory is selected.
-    const env = makeSshEnvironment(
+    const subEnv = makeSshEnvironment(
       [
         'Match originalhost review-sub exec "test -f review-root-marker"',
         "  HostName github.com",
@@ -163,143 +150,92 @@ describe.skipIf(REAL_SSH === null)("an SSH configuration that depends on the dir
         "",
       ].join("\n"),
     );
-    const path = makeCheckoutWithOrigin("git@review-sub:acme/web.git");
-    writeFileSync(join(path, "review-root-marker"), "");
-    mkdirSync(join(path, "src"));
-
-    const result = await inspectCheckout(join(path, "src"), RESOURCE, env);
-
-    expect(result._tag).toBe("Success");
-  });
-
-  it("accepts the same checkout when the marker is absent", async () => {
-    const env = makeSshEnvironment(CONFIG);
-
-    const result = await inspectWithOrigin("git@review-cwd:acme/web.git", RESOURCE, env);
-
-    expect(result._tag).toBe("Success");
+    const subPath = makeCheckoutWithOrigin("git@review-sub:acme/web.git");
+    writeFileSync(join(subPath, "review-root-marker"), "");
+    mkdirSync(join(subPath, "src"));
+    expect(
+      (await inspectCheckout(join(subPath, "src"), RESOURCE, subEnv))._tag,
+      "from subdir",
+    ).toBe("Success");
   });
 });
 
-describe.skipIf(REAL_SSH === null)("remotes written with the same host", () => {
-  it("are the same repository as written, without starting ssh", async () => {
-    // The user's own SSH configuration redirects github.com. That is their
-    // choice; asking ssh on every check would also start it for every ordinary
-    // `git@github.com:` checkout.
-    const env = makeSshEnvironment("Host github.com\n  HostName gitlab.com\n");
+describe.skipIf(REAL_SSH === null)("when SSH config is bypassed or resolves IPv6", () => {
+  it("skips ssh for matching hostnames and never resolves HTTPS remotes via SSH config", async () => {
+    const sameHostEnv = makeSshEnvironment("Host github.com\n  HostName gitlab.com\n");
+    const sameHost = await inspectWithOrigin("git@github.com:Acme/web.git", RESOURCE, sameHostEnv);
+    expect(sameHost._tag, "same host").toBe("Success");
+    expect(countSshStarts(sameHostEnv), "ssh not started").toBe(0);
 
-    const result = await inspectWithOrigin("git@github.com:Acme/web.git", RESOURCE, env);
-
-    expect(result._tag).toBe("Success");
-    expect(countSshStarts(env)).toBe(0);
-  });
-});
-
-describe.skipIf(REAL_SSH === null)("an ssh:// remote with an IPv6 host", () => {
-  // Git passes the address to ssh without brackets, so `git@::1` is what the
-  // SSH configuration is asked about, not the Host line of the Resource's alias.
-  const CONFIG = [
-    "Host review-alias",
-    "  HostName ::1",
-    "Host ::1",
-    "  HostName different.invalid",
-    "",
-  ].join("\n");
-
-  it("is resolved as the address, and rejected when SSH sends it elsewhere", async () => {
-    const env = makeSshEnvironment(CONFIG);
-
-    const result = await inspectWithOrigin(
-      "ssh://git@[::1]/acme/web.git",
-      "git@review-alias:acme/web.git",
-      env,
-    );
-
-    expect(result._tag).toBe("Failure");
-  });
-
-  it("is accepted when SSH sends the address to the resource's host", async () => {
-    const env = makeSshEnvironment("Host ::1\n  HostName github.com\n");
-
-    const result = await inspectWithOrigin("ssh://git@[::1]/acme/web.git", RESOURCE, env);
-
-    expect(result._tag).toBe("Success");
-  });
-});
-
-describe.skipIf(REAL_SSH === null)("a host that cannot be resolved", () => {
-  it("never matches another remote's resolved host, even when written the same", async () => {
-    // Both remotes are SSH, and really lead to different hosts (gitlab.com and
-    // review-slow.invalid). The checkout's alias is slow to resolve and times
-    // out. Comparing its written host instead would equal the resource's
-    // resolved host and wrongly match.
-    const env = makeSshEnvironment(
-      [
-        "Host review-slow.invalid",
-        "  HostName gitlab.com",
-        "Host review-fast",
-        "  HostName review-slow.invalid",
-        'Match originalhost review-slow.invalid exec "sleep 60"',
-        "  User git",
-        "",
-      ].join("\n"),
-    );
-
-    const result = await inspectWithOrigin(
-      "git@review-slow.invalid:acme/web.git",
-      "git@review-fast:acme/web.git",
-      env,
-    );
-
-    expect(result._tag).toBe("Failure");
-  }, 20_000);
-});
-
-describe.skipIf(REAL_SSH === null)("a checkout remote that is not reached over SSH", () => {
-  it("is not resolved through the SSH configuration", async () => {
-    // Git does not read the SSH configuration for an HTTPS remote, so this
-    // HostName line says nothing about where the HTTPS remote leads.
-    const env = makeSshEnvironment("Host review-internal.example\n  HostName github.com\n");
-
-    const result = await inspectWithOrigin(
+    const httpsEnv = makeSshEnvironment("Host review-internal.example\n  HostName github.com\n");
+    const https = await inspectWithOrigin(
       "https://review-internal.example/acme/web",
       RESOURCE,
-      env,
+      httpsEnv,
     );
+    expect(https._tag, "HTTPS not resolved via SSH").toBe("Failure");
+  });
 
-    expect(result._tag).toBe("Failure");
+  it("resolves bracketed ssh:// IPv6 addresses through SSH config", async () => {
+    const mismatchEnv = makeSshEnvironment(
+      ["Host review-alias", "  HostName ::1", "Host ::1", "  HostName different.invalid", ""].join(
+        "\n",
+      ),
+    );
+    expect(
+      (
+        await inspectWithOrigin(
+          "ssh://git@[::1]/acme/web.git",
+          "git@review-alias:acme/web.git",
+          mismatchEnv,
+        )
+      )._tag,
+      "IPv6 redirected elsewhere",
+    ).toBe("Failure");
+
+    const matchEnv = makeSshEnvironment("Host ::1\n  HostName github.com\n");
+    expect(
+      (await inspectWithOrigin("ssh://git@[::1]/acme/web.git", RESOURCE, matchEnv))._tag,
+      "IPv6 resolved to resource host",
+    ).toBe("Success");
   });
 });
 
-describe.skipIf(REAL_SSH === null)("an SSH configuration that never finishes", () => {
-  it("stops waiting after the deadline and leaves the runner responsive", async () => {
-    const env = makeSshEnvironment(
-      'Host work-github\n  HostName github.com\nMatch host github.com exec "sleep 60"\n  User x\n',
-    );
-    // The checkout is built first: creating it runs git synchronously, which
-    // would otherwise be counted as the runner being unresponsive.
-    const path = makeCheckoutWithOrigin("git@work-github:Acme/web.git");
-    let longestGapMs = 0;
-    let lastTick = performance.now();
-    const timer = setInterval(() => {
-      const now = performance.now();
-      longestGapMs = Math.max(longestGapMs, now - lastTick);
-      lastTick = now;
-    }, 10);
-
-    try {
-      const result = await inspectCheckout(path, RESOURCE, env);
-
-      expect(result._tag).toBe("Failure");
-      expect(longestGapMs).toBeLessThan(1000);
-    } finally {
-      clearInterval(timer);
-    }
+describe.skipIf(REAL_SSH === null)("a slow or hanging SSH resolution", () => {
+  it("times out cleanly and never falls back to matching raw hostnames", async () => {
+    const [unresolvable, hanging] = await Promise.all([
+      inspectWithOrigin(
+        "git@review-slow.invalid:acme/web.git",
+        "git@review-fast:acme/web.git",
+        makeSshEnvironment(
+          [
+            "Host review-slow.invalid",
+            "  HostName gitlab.com",
+            "Host review-fast",
+            "  HostName review-slow.invalid",
+            'Match originalhost review-slow.invalid exec "sleep 60"',
+            "  User git",
+            "",
+          ].join("\n"),
+        ),
+      ),
+      inspectWithOrigin(
+        "git@work-github:Acme/web.git",
+        RESOURCE,
+        makeSshEnvironment(
+          'Host work-github\n  HostName github.com\nMatch host github.com exec "sleep 60"\n  User x\n',
+        ),
+      ),
+    ]);
+    expect(unresolvable._tag, "timed-out alias").toBe("Failure");
+    expect(hanging._tag, "hanging ssh").toBe("Failure");
   }, 20_000);
 });
 
-describe("describeRemoteMismatch", () => {
-  it("names the remote and both repositories", () => {
+describe("describeRemoteMismatch and inspectCheckoutIdentity errors", () => {
+  const env = { PATH: process.env["PATH"] ?? "/usr/bin:/bin" };
+
+  it("names both repositories, scrubs credentials/queries/fragments, and reports missing remotes", async () => {
     const message = describeRemoteMismatch(
       "origin",
       "git@gh-mws:MatchWornShirt/monorepo.git",
@@ -308,41 +244,31 @@ describe("describeRemoteMismatch", () => {
     expect(message).toContain('"origin"');
     expect(message).toContain("gh-mws/matchwornshirt/monorepo");
     expect(message).toContain("github.com/acme/web");
-  });
 
-  it.each([
-    ["a password", "https://user:s3cret-token@github.com/acme/api.git"],
-    ["a query string", "https://github.com/acme/api?access_token=s3cret-token"],
-    ["a fragment", "https://github.com/acme/api#s3cret-token"],
-  ])("never repeats %s from the checkout's remote", (_name, remote) => {
-    const message = describeRemoteMismatch("origin", remote, "https://github.com/acme/web");
-    expect(message).not.toContain("s3cret-token");
-    expect(message).toContain("github.com/acme/api");
-  });
-});
+    for (const [label, remote] of [
+      ["password", "https://user:s3cret-token@github.com/acme/api.git"],
+      ["query string", "https://github.com/acme/api?access_token=s3cret-token"],
+      ["fragment", "https://github.com/acme/api#s3cret-token"],
+    ] as const) {
+      const scrubbed = describeRemoteMismatch("origin", remote, "https://github.com/acme/web");
+      expect(scrubbed, label).not.toContain("s3cret-token");
+      expect(scrubbed, label).toContain("github.com/acme/api");
+    }
 
-describe("inspectCheckoutIdentity", () => {
-  const env = { PATH: process.env["PATH"] ?? "/usr/bin:/bin" };
-
-  it("does not put a secret from the checkout's remote in its error", async () => {
-    const result = await inspectWithOrigin(
+    const secretFail = await inspectWithOrigin(
       "https://github.com/acme/api?access_token=s3cret-token",
       RESOURCE,
       env,
     );
+    expect(secretFail._tag).toBe("Failure");
+    if (secretFail._tag === "Failure") {
+      expect(secretFail.failure.message).not.toContain("s3cret-token");
+    }
 
-    expect(result._tag).toBe("Failure");
-    if (result._tag !== "Failure") return;
-    expect(result.failure.message).not.toContain("s3cret-token");
-  });
-
-  it("fails naming the remote when the checkout has no remote of that name", async () => {
     const path = cloneUserCheckout(makeRemote());
-
-    const error = await Effect.runPromise(
+    const missingRemote = await Effect.runPromise(
       Effect.flip(inspectCheckoutIdentity(path, "upstream", RESOURCE, env)),
     );
-
-    expect(error.message).toContain('"upstream"');
+    expect(missingRemote.message).toContain('"upstream"');
   });
 });

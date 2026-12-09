@@ -64,29 +64,26 @@ function buildSessionIds(count: number): ReadonlyArray<string> {
   });
 }
 
-describe("hashSeed", () => {
-  it.each(VECTORS)("hashes %j to the book's %i", (seed, hash) => {
-    expect(hashSeed(seed)).toBe(hash);
-  });
-});
-
-describe("buildLook", () => {
-  it.each(VECTORS)("gives %j the book's look", (seed, _hash, look) => {
-    expect(buildLook(seed)).toEqual(look);
+describe("hashSeed and buildLook", () => {
+  it("hashes seeds and builds the Bureau book's looks", () => {
+    for (const [seed, hash, look] of VECTORS) {
+      expect(hashSeed(seed), seed).toBe(hash);
+      expect(buildLook(seed), seed).toEqual(look);
+    }
+    expect(buildHueStyle("teal")).toEqual({ "--hue": "var(--hue-teal)" });
   });
 
-  it("reaches every hue, shape and wardrobe entry from 1000 session ids", () => {
+  it("reaches every hue, shape, and wardrobe entry as shared frozen objects without headwear", () => {
     const ids = buildSessionIds(1000);
     expect(ids.every((id) => UUID_V7.test(id))).toBe(true);
     const looks = ids.map(buildLook);
     expect(new Set(looks.map((look) => look.hue))).toEqual(new Set(HUES));
     expect(new Set(looks.map((look) => look.shape))).toEqual(new Set(SHAPES));
     expect(new Set(looks.map((look) => look.accessories))).toEqual(new Set(WARDROBE));
-  });
+    expect(looks.every((look) => look.headwear === null)).toBe(true);
 
-  it("returns one shared, frozen object for every seed with the same look", () => {
     const firstByLook = new Map<string, Look>();
-    for (const look of buildSessionIds(1000).map(buildLook)) {
+    for (const look of looks) {
       expect(Object.isFrozen(look)).toBe(true);
       const key = `${look.hue} ${look.shape} ${look.accessories.join("+")}`;
       const first = firstByLook.get(key);
@@ -99,9 +96,8 @@ describe("buildLook", () => {
 });
 
 describe("buildAssistantLook", () => {
-  const ids = buildSessionIds(1000);
-
-  it("keeps the hue and shape buildLook gives the id, and drops only a homburg", () => {
+  it("builds frozen cached assistant looks with headwear from bits 12-13 and without homburg", () => {
+    const ids = buildSessionIds(1000);
     for (const id of ids) {
       const thread = buildLook(id);
       const assistant = buildAssistantLook(id);
@@ -110,37 +106,11 @@ describe("buildAssistantLook", () => {
       expect(assistant.accessories).toEqual(
         thread.accessories.filter((accessory) => accessory !== "homburg"),
       );
-      expect(assistant.headwear).not.toBeNull();
+      expect(assistant.headwear).toBe(HEADWEAR[(hashSeed(id) >>> 12) % 3]);
+      expect(Object.isFrozen(assistant)).toBe(true);
+      expect(buildAssistantLook(id)).toBe(assistant);
     }
-  });
-
-  it("picks the headwear from the hash's bits 12-13", () => {
-    for (const id of ids) {
-      expect(buildAssistantLook(id).headwear).toBe(HEADWEAR[(hashSeed(id) >>> 12) % 3]);
-    }
-  });
-
-  it("reaches every headwear, and drops a homburg, from 1000 ids", () => {
     expect(new Set(ids.map((id) => buildAssistantLook(id).headwear))).toEqual(new Set(HEADWEAR));
-    const homburgIds = ids.filter((id) => buildLook(id).accessories.includes("homburg"));
-    expect(homburgIds.length).toBeGreaterThan(0);
-  });
-
-  it("returns the same frozen object for the same id, every time", () => {
-    for (const id of ids) {
-      const look = buildAssistantLook(id);
-      expect(Object.isFrozen(look)).toBe(true);
-      expect(buildAssistantLook(id)).toBe(look);
-    }
-  });
-
-  it("never gives a thread's look any headwear", () => {
-    expect(ids.every((id) => buildLook(id).headwear === null)).toBe(true);
-  });
-});
-
-describe("buildHueStyle", () => {
-  it("sets --hue to the hue's token", () => {
-    expect(buildHueStyle("teal")).toEqual({ "--hue": "var(--hue-teal)" });
+    expect(ids.some((id) => buildLook(id).accessories.includes("homburg"))).toBe(true);
   });
 });

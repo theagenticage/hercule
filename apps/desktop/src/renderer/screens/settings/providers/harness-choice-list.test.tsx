@@ -1,8 +1,3 @@
-/**
- * Tests `HarnessChoiceList`: a harness the account cannot run in is struck
- * through with its reason, only a usable harness can be picked, and an error
- * replaces the hint.
- */
 import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -24,59 +19,41 @@ const CHOICES: ReadonlyArray<HarnessChoice> = [
   },
 ];
 
-const draw = (error: string | null = null, onPick = vi.fn()) => {
-  render(
-    <HarnessChoiceList
-      choices={CHOICES}
-      selectedId="claude-code/claude-code"
-      onPick={onPick}
-      error={error}
-    />,
-  );
-  return onPick;
-};
-
 describe("HarnessChoiceList", () => {
-  it("turns on the selected harness", () => {
-    draw();
+  it("picks an available harness, disables an unavailable one with aria-describedby, and swaps hint for error", async () => {
+    const onPick = vi.fn();
+    const { rerender } = render(
+      <HarnessChoiceList
+        choices={CHOICES}
+        selectedId="claude-code/claude-code"
+        onPick={onPick}
+        error={null}
+      />,
+    );
 
     expect(screen.getByRole<HTMLInputElement>("radio", { name: "Claude Code" }).checked).toBe(true);
-    expect(screen.getByRole<HTMLInputElement>("radio", { name: "pi" }).checked).toBe(false);
-  });
-
-  it("calls onPick with the harness the user picks", async () => {
-    const onPick = draw();
-
-    await userEvent.click(screen.getByRole("radio", { name: "pi" }));
-
-    expect(onPick).toHaveBeenCalledExactlyOnceWith("pi/pi");
-  });
-
-  it("strikes through a harness the account cannot run in, with its reason under it, and does not let it be picked", async () => {
-    const onPick = draw();
+    expect(screen.getByText(/Every profile runs this account/)).toBeTruthy();
 
     const codex = screen.getByRole<HTMLInputElement>("radio", { name: "Codex" });
     const reason = screen.getByText(
       "Anthropic allows a Claude subscription only in Claude Code and pi",
     );
-    await userEvent.click(codex);
-
     expect(codex.disabled).toBe(true);
-    expect(codex.closest("label")!.className).toContain("is-off");
     expect(codex.getAttribute("aria-describedby")).toBe(reason.id);
-    expect(reason.previousElementSibling!.textContent).toBe("Codex");
+    await userEvent.click(codex);
     expect(onPick).not.toHaveBeenCalled();
-  });
 
-  it("shows the hint, and the error in its place", () => {
-    const { unmount } = render(
-      <HarnessChoiceList choices={CHOICES} selectedId="pi/pi" onPick={vi.fn()} error={null} />,
+    await userEvent.click(screen.getByRole("radio", { name: "pi" }));
+    expect(onPick).toHaveBeenCalledExactlyOnceWith("pi/pi");
+
+    rerender(
+      <HarnessChoiceList
+        choices={CHOICES}
+        selectedId="pi/pi"
+        onPick={onPick}
+        error="Could not save: pi is on no machine"
+      />,
     );
-    expect(screen.getByText(/Every profile runs this account/)).toBeTruthy();
-    unmount();
-
-    draw("Could not save: pi is on no machine");
-
     expect(screen.getByRole("alert").textContent).toBe("Could not save: pi is on no machine");
     expect(screen.queryByText(/Every profile runs this account/)).toBeNull();
   });

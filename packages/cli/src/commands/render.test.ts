@@ -32,35 +32,41 @@ const buildTranscriptRow = (position: number, event: Record<string, unknown>) =>
 describe("hercule task link and task unlink", () => {
   const task = { id: "0199e0e7-1111-7000-8000-0000000000aa" };
 
-  it.each([
-    ["link", true, "linked"],
-    ["link", false, "already links it, nothing changed"],
-    ["unlink", true, "taken away and kept away"],
-    ["unlink", false, "does not link it, nothing changed"],
-  ] as const)("prints what `task %s` did when changed is %s", (word, changed, said) => {
-    const lines = renderHuman(
-      { kind: "value", value: { task, changed } },
-      lookUpCommand("task", word),
-      CONTROLLER_URL,
-    );
-
-    expect(lines).toEqual([`task ${task.id.slice(-8)}: ${said}`]);
+  it("prints what task link and task unlink did for changed and unchanged replies", () => {
+    const cases = [
+      ["link", true, "linked"],
+      ["link", false, "already links it, nothing changed"],
+      ["unlink", true, "taken away and kept away"],
+      ["unlink", false, "does not link it, nothing changed"],
+    ] as const;
+    for (const [word, changed, said] of cases) {
+      const lines = renderHuman(
+        { kind: "value", value: { task, changed } },
+        lookUpCommand("task", word),
+        CONTROLLER_URL,
+      );
+      expect(lines, `${word} changed=${String(changed)}`).toEqual([
+        `task ${task.id.slice(-8)}: ${said}`,
+      ]);
+    }
   });
 });
 
 describe("hercule entity link", () => {
-  it.each([
-    [["github:pr:acme/webshop#87"], "Linked 1: github:pr:acme/webshop#87."],
-    [["github:pr:a/b#1", "github:pr:a/b#2"], "Linked 2: github:pr:a/b#1, github:pr:a/b#2."],
-    [[], "Already linked. Nothing changed."],
-  ] as const)("prints the targets the reply says were linked: %j", (created, line) => {
-    const lines = renderHuman(
-      { kind: "value", value: { created } },
-      lookUpCommand("entity", "link"),
-      CONTROLLER_URL,
-    );
-
-    expect(lines).toEqual([line]);
+  it("prints the targets the reply says were linked, or that nothing changed", () => {
+    const cases = [
+      [["github:pr:acme/webshop#87"], "Linked 1: github:pr:acme/webshop#87."],
+      [["github:pr:a/b#1", "github:pr:a/b#2"], "Linked 2: github:pr:a/b#1, github:pr:a/b#2."],
+      [[], "Already linked. Nothing changed."],
+    ] as const;
+    for (const [created, line] of cases) {
+      const lines = renderHuman(
+        { kind: "value", value: { created } },
+        lookUpCommand("entity", "link"),
+        CONTROLLER_URL,
+      );
+      expect(lines, JSON.stringify(created)).toEqual([line]);
+    }
   });
 });
 
@@ -104,47 +110,45 @@ describe("hercule entity group", () => {
       "links",
       "  acme:ticket:a - acme:ticket:b  source acme, you too",
     ]);
-  });
 
-  it("says the title of a member that lost access is the last known one", () => {
-    const lines = renderHuman(
-      {
-        kind: "value",
-        value: {
-          labelRef: "acme:ticket:a",
-          label: "Ticket a",
-          members: [{ ...peer("acme:ticket:a", "Ticket a"), access: "inaccessible" }],
-          links: [],
-          complete: true,
+    expect(
+      renderHuman(
+        {
+          kind: "value",
+          value: {
+            labelRef: "acme:ticket:a",
+            label: "Ticket a",
+            members: [{ ...peer("acme:ticket:a", "Ticket a"), access: "inaccessible" }],
+            links: [],
+            complete: true,
+          },
         },
-      },
-      lookUpCommand("entity", "group"),
-      CONTROLLER_URL,
-    );
-
-    expect(lines).toEqual([
+        lookUpCommand("entity", "group"),
+        CONTROLLER_URL,
+      ),
+      "inaccessible member",
+    ).toEqual([
       "group  Ticket a (1 thing)",
       "  acme:ticket:a  Ticket a  Last known state - you can no longer open it",
     ]);
-  });
 
-  it("says when the group was cut", () => {
-    const lines = renderHuman(
-      {
-        kind: "value",
-        value: {
-          labelRef: "acme:ticket:a",
-          label: "Ticket a",
-          members: [peer("acme:ticket:a", "Ticket a")],
-          links: [],
-          complete: false,
+    expect(
+      renderHuman(
+        {
+          kind: "value",
+          value: {
+            labelRef: "acme:ticket:a",
+            label: "Ticket a",
+            members: [peer("acme:ticket:a", "Ticket a")],
+            links: [],
+            complete: false,
+          },
         },
-      },
-      lookUpCommand("entity", "group"),
-      CONTROLLER_URL,
-    );
-
-    expect(lines).toEqual([
+        lookUpCommand("entity", "group"),
+        CONTROLLER_URL,
+      ),
+      "cut group",
+    ).toEqual([
       "group  Ticket a (1 thing)",
       "  acme:ticket:a  Ticket a",
       "the group is larger than this reply: members or links were cut",
@@ -153,21 +157,18 @@ describe("hercule entity group", () => {
 });
 
 describe("hercule session spawn", () => {
-  it("prints the session and a hint with the command that reads its transcript", () => {
+  it("prints the session, optional access-mode fallback, and transcript hint only on spawn", () => {
     const lines = renderHuman(
       { kind: "value", value: { id: SESSION, status: "starting", openRequests: [] } },
       lookUpCommand("session", "spawn"),
       CONTROLLER_URL,
     );
-
     expect(lines[0]).toBe(`id      ${SESSION.slice(-8)}`);
     expect(lines).toContain(
       `read what it has done so far with \`hercule transcript read ${SESSION.slice(-8)}\``,
     );
-  });
 
-  it("prints the access mode fallback between the session and the hint when the modes differ", () => {
-    const lines = renderHuman(
+    const fallback = renderHuman(
       {
         kind: "value",
         value: {
@@ -181,17 +182,14 @@ describe("hercule session spawn", () => {
       lookUpCommand("session", "spawn"),
       CONTROLLER_URL,
     );
-
-    expect(lines.slice(-4)).toEqual([
+    expect(fallback.slice(-4), "access mode fallback").toEqual([
       "",
       "Runs in Auto-accept edits, because this harness does not support Auto.",
       "",
       `read what it has done so far with \`hercule transcript read ${SESSION.slice(-8)}\``,
     ]);
-  });
 
-  it("prints no access mode fallback when the session runs in the mode it asked for", () => {
-    const lines = renderHuman(
+    const matched = renderHuman(
       {
         kind: "value",
         value: {
@@ -205,18 +203,14 @@ describe("hercule session spawn", () => {
       lookUpCommand("session", "spawn"),
       CONTROLLER_URL,
     );
+    expect(matched.join("\n"), "no fallback when modes match").not.toContain("does not support");
 
-    expect(lines.join("\n")).not.toContain("does not support");
-  });
-
-  it("prints no hint after an ordinary read", () => {
-    const lines = renderHuman(
+    const read = renderHuman(
       { kind: "value", value: { id: SESSION, status: "idle", openRequests: [] } },
       lookUpCommand("session", "read"),
       CONTROLLER_URL,
     );
-
-    expect(lines.join("\n")).not.toContain("hercule transcript read");
+    expect(read.join("\n"), "no hint on ordinary read").not.toContain("hercule transcript read");
   });
 });
 
@@ -289,49 +283,41 @@ describe("hercule session read", () => {
       `${REQUEST_ID}  command_approval  subagent e5f60718  allow,allow_always,deny,cancel  Run rm -rf build/stale?`,
       "req_9c2e4f18                          question          own agent                                          Which branch?",
     ]);
-  });
 
-  it("prints the open Requests the same way after a command that returns the session", () => {
     const value = { id: SESSION, status: "busy", openRequests: OPEN_REQUESTS };
-    const read = renderHuman(
-      { kind: "value", value },
-      lookUpCommand("session", "read"),
-      CONTROLLER_URL,
-    );
-
     for (const words of [
       ["session", "respond-to-approval-request"],
       ["session", "interrupt"],
     ]) {
       expect(
         renderHuman({ kind: "value", value }, lookUpCommand(...words), CONTROLLER_URL),
-      ).toEqual(read);
+        words.join(" "),
+      ).toEqual(lines);
     }
-  });
 
-  it("prints no open requests heading when nothing waits on the user", () => {
-    const lines = renderHuman(
-      { kind: "value", value: { id: SESSION, status: "idle", openRequests: [] } },
-      lookUpCommand("session", "read"),
-      CONTROLLER_URL,
-    );
+    expect(
+      renderHuman(
+        { kind: "value", value: { id: SESSION, status: "idle", openRequests: [] } },
+        lookUpCommand("session", "read"),
+        CONTROLLER_URL,
+      ),
+      "no open requests heading when empty",
+    ).toEqual([`id      ${SESSION.slice(-8)}`, "status  idle"]);
 
-    expect(lines).toEqual([`id      ${SESSION.slice(-8)}`, "status  idle"]);
-  });
-
-  it("prints the subagents as one line, naming how many run only when some do", () => {
-    const render = (subagentCounts: { readonly total: number; readonly running: number }) =>
+    const renderSubagents = (subagentCounts: {
+      readonly total: number;
+      readonly running: number;
+    }) =>
       renderHuman(
         { kind: "value", value: { id: SESSION, openRequests: [], subagentCounts } },
         lookUpCommand("session", "read"),
         CONTROLLER_URL,
       );
-
-    expect(render({ total: 3, running: 1 })).toEqual([
+    expect(renderSubagents({ total: 3, running: 1 })).toEqual([
       `id         ${SESSION.slice(-8)}`,
       "subagents  3 (1 running)",
     ]);
-    expect(render({ total: 2, running: 0 })).toEqual([
+    expect(renderSubagents({ total: 2, running: 0 })).toEqual([
       `id         ${SESSION.slice(-8)}`,
       "subagents  2",
     ]);
@@ -402,21 +388,19 @@ describe("hercule entity linked", () => {
       "id        noun          identifier  status  access  review  title",
       `${ENTITY.slice(-8)}  Pull request  #87         Open    ok      true    Add a refund button`,
     ]);
-  });
-
-  it("says so when the Task links nothing that can be opened", () => {
     expect(
       renderHuman(
         { kind: "value", value: { items: [] } },
         lookUpCommand("entity", "linked"),
         CONTROLLER_URL,
       ),
+      "empty linked list",
     ).toEqual(["no linked things"]);
   });
 });
 
 describe("hercule transcript read", () => {
-  it("prints one line per row: position, time, tag, and the event's own fields", () => {
+  it("prints one line per row, truncates long deltas with pagination, and handles empty transcripts", () => {
     const lines = renderHuman(
       {
         kind: "value",
@@ -437,16 +421,13 @@ describe("hercule transcript read", () => {
       lookUpCommand("transcript", "read"),
       CONTROLLER_URL,
     );
-
     expect(lines).toEqual([
       "1  2026-09-07T10:00:00.000Z  turn.started",
       "2  2026-09-07T10:00:00.000Z  content.delta  streamKind=assistant_text  delta=Hello there",
       "3  2026-09-07T10:00:00.000Z  turn.completed  state=completed",
     ]);
-  });
 
-  it("truncates a long delta rather than wrapping, and shows how to get the next page", () => {
-    const lines = renderHuman(
+    const truncated = renderHuman(
       {
         kind: "value",
         value: {
@@ -465,14 +446,22 @@ describe("hercule transcript read", () => {
       lookUpCommand("transcript", "read"),
       CONTROLLER_URL,
     );
+    expect(truncated[0]).toContain("...");
+    expect(truncated[0]!.length).toBeLessThan(200);
+    expect(truncated).toContain("more results: --cursor next, or --all");
 
-    expect(lines[0]).toContain("...");
-    expect(lines[0]!.length).toBeLessThan(200);
-    expect(lines).toContain("more results: --cursor next, or --all");
+    expect(
+      renderHuman(
+        { kind: "value", value: { items: [] } },
+        lookUpCommand("transcript", "read"),
+        CONTROLLER_URL,
+      ),
+      "empty transcript",
+    ).toEqual(["no results"]);
   });
 
-  it("leaves out the subagent a row belongs to, but names the subagent a row started", () => {
-    const lines = renderHuman(
+  it("formats subagent events, subagent items (with or without ids/description), and opened requests", () => {
+    const subagentEvents = renderHuman(
       {
         kind: "value",
         value: {
@@ -489,15 +478,12 @@ describe("hercule transcript read", () => {
       lookUpCommand("transcript", "read"),
       CONTROLLER_URL,
     );
-
-    expect(lines).toEqual([
+    expect(subagentEvents).toEqual([
       "1  2026-09-07T10:00:00.000Z  turn.started",
       "2  2026-09-07T10:00:00.000Z  subagent.started  subagentId=agent-b2  parentSubagentId=agent-a1",
     ]);
-  });
 
-  it("prints the whole ids of the subagents a subagent item started and its description, not its detail", () => {
-    const lines = renderHuman(
+    const subagentWithMeta = renderHuman(
       {
         kind: "value",
         value: {
@@ -519,14 +505,11 @@ describe("hercule transcript read", () => {
       lookUpCommand("transcript", "read"),
       CONTROLLER_URL,
     );
-
-    expect(lines).toEqual([
+    expect(subagentWithMeta).toEqual([
       "1  2026-09-07T10:00:00.000Z  item.started  kind=subagent  subagentIds=agent-a1,agent-b2  description=Audit build output",
     ]);
-  });
 
-  it("prints the detail of a subagent item that names neither subagents nor a description", () => {
-    const lines = renderHuman(
+    const subagentFallback = renderHuman(
       {
         kind: "value",
         value: {
@@ -544,14 +527,11 @@ describe("hercule transcript read", () => {
       lookUpCommand("transcript", "read"),
       CONTROLLER_URL,
     );
-
-    expect(lines).toEqual([
+    expect(subagentFallback).toEqual([
       '1  2026-09-07T10:00:00.000Z  item.started  kind=subagent  detail={"name":"Agent"}',
     ]);
-  });
 
-  it("prints an opened request's whole id, kind and what it asks, not its JSON", () => {
-    const lines = renderHuman(
+    const openedRequest = renderHuman(
       {
         kind: "value",
         value: {
@@ -567,20 +547,9 @@ describe("hercule transcript read", () => {
       lookUpCommand("transcript", "read"),
       CONTROLLER_URL,
     );
-
-    expect(lines).toEqual([
+    expect(openedRequest).toEqual([
       `1  2026-09-07T10:00:00.000Z  request.opened  requestId=${REQUEST_ID}  kind=command_approval  asks=Run rm -rf build/stale?`,
     ]);
-  });
-
-  it("prints no results when the transcript is empty", () => {
-    const lines = renderHuman(
-      { kind: "value", value: { items: [] } },
-      lookUpCommand("transcript", "read"),
-      CONTROLLER_URL,
-    );
-
-    expect(lines).toEqual(["no results"]);
   });
 });
 
@@ -639,7 +608,7 @@ describe("hercule workflow", () => {
     updatedAt: "2026-09-22T10:00:00.000Z",
   };
 
-  it("prints the source of a read unchanged, and nothing else", () => {
+  it("prints workflow read source (preserving CRLF), validate diagnostics, and save warnings", () => {
     expect(
       renderHuman(
         { kind: "value", value: record },
@@ -647,9 +616,7 @@ describe("hercule workflow", () => {
         CONTROLLER_URL,
       ),
     ).toEqual([SOURCE]);
-  });
 
-  it("adds a carriage return after a CRLF source, so its last line ends in CRLF when printed", () => {
     const crlfSource = SOURCE.replaceAll("\n", "\r\n").slice(0, -"\r\n".length);
     expect(
       renderHuman(
@@ -657,10 +624,55 @@ describe("hercule workflow", () => {
         lookUpCommand("workflow", "read"),
         CONTROLLER_URL,
       ),
+      "CRLF read",
     ).toEqual([`${crlfSource}\r`]);
+
+    const validate = lookUpCommand("workflow", "validate");
+    expect(
+      renderHuman(
+        {
+          kind: "value",
+          value: {
+            errors: [{ path: ["steps", "1", "action"], message: "task.creat is not an action." }],
+            warnings: [{ path: ["steps"], message: "A run can end only when someone cancels it." }],
+          },
+        },
+        validate,
+        CONTROLLER_URL,
+      ),
+    ).toEqual([
+      "error: steps.1.action: task.creat is not an action.",
+      "warning: steps: A run can end only when someone cancels it.",
+    ]);
+    expect(
+      renderHuman({ kind: "value", value: { errors: [], warnings: [] } }, validate, CONTROLLER_URL),
+    ).toEqual(["valid: no errors and no warnings"]);
+
+    const saved = {
+      workflow: record,
+      warnings: [
+        { path: [], message: "The run can end only when someone cancels it." },
+        { path: ["steps", "0"], message: "Nothing starts this step." },
+      ],
+    };
+    for (const verb of ["create", "update"]) {
+      expect(
+        renderHuman(
+          { kind: "value", value: saved },
+          lookUpCommand("workflow", verb),
+          CONTROLLER_URL,
+        ),
+        verb,
+      ).toEqual([
+        `id       ${WORKFLOW.slice(-8)}`,
+        "enabled  false",
+        "warning: The run can end only when someone cancels it.",
+        "warning: steps.0: Nothing starts this step.",
+      ]);
+    }
   });
 
-  it("keeps each row of a list on one line when a description or a filter has several lines", () => {
+  it("keeps workflow and trigger list rows on one line and places filter in the last column", () => {
     const listed = renderHuman(
       {
         kind: "value",
@@ -697,10 +709,8 @@ describe("hercule workflow", () => {
       "triggerId  on            filter",
       "on_label   task.created  event.a == 1 && ...",
     ]);
-  });
 
-  it("prints a trigger's filter in the last column, even when an earlier row has it", () => {
-    const listed = renderHuman(
+    const triggerColumns = renderHuman(
       {
         kind: "value",
         value: {
@@ -717,63 +727,16 @@ describe("hercule workflow", () => {
       lookUpCommand("trigger", "list"),
       CONTROLLER_URL,
     );
-    expect(listed).toEqual([
+    expect(triggerColumns).toEqual([
       "triggerId  on            nextFireAt                filter",
       "labeled    task.created                            event.a == 1",
       "nightly    0 2 * * *     2026-09-30T02:00:00.000Z",
     ]);
   });
-
-  it("prints one line per error and per warning after validate, or one line when there are none", () => {
-    const validate = lookUpCommand("workflow", "validate");
-    expect(
-      renderHuman(
-        {
-          kind: "value",
-          value: {
-            errors: [{ path: ["steps", "1", "action"], message: "task.creat is not an action." }],
-            warnings: [{ path: ["steps"], message: "A run can end only when someone cancels it." }],
-          },
-        },
-        validate,
-        CONTROLLER_URL,
-      ),
-    ).toEqual([
-      "error: steps.1.action: task.creat is not an action.",
-      "warning: steps: A run can end only when someone cancels it.",
-    ]);
-    expect(
-      renderHuman({ kind: "value", value: { errors: [], warnings: [] } }, validate, CONTROLLER_URL),
-    ).toEqual(["valid: no errors and no warnings"]);
-  });
-
-  it("prints the id, whether it is enabled and one line per warning after a save, and never the source", () => {
-    const saved = {
-      workflow: record,
-      warnings: [
-        { path: [], message: "The run can end only when someone cancels it." },
-        { path: ["steps", "0"], message: "Nothing starts this step." },
-      ],
-    };
-    for (const verb of ["create", "update"]) {
-      expect(
-        renderHuman(
-          { kind: "value", value: saved },
-          lookUpCommand("workflow", verb),
-          CONTROLLER_URL,
-        ),
-      ).toEqual([
-        `id       ${WORKFLOW.slice(-8)}`,
-        "enabled  false",
-        "warning: The run can end only when someone cancels it.",
-        "warning: steps.0: Nothing starts this step.",
-      ]);
-    }
-  });
 });
 
 describe("a catalog query that returns a plain array", () => {
-  it("prints the event kinds as a table, like a page", () => {
+  it("prints event kinds and workflow actions as tables, listing connection first when required", () => {
     expect(
       renderHuman(
         {
@@ -791,9 +754,7 @@ describe("a catalog query that returns a plain array", () => {
       "task.created       A task was created.  false",
       "github.pr.labeled  Labels changed.      true",
     ]);
-  });
 
-  it("lists the params of each workflow action by name, marking optional ones, instead of their schema", () => {
     expect(
       renderHuman(
         {
@@ -818,9 +779,7 @@ describe("a catalog query that returns a plain array", () => {
       "id           params                     description",
       "task.create  title description labels?  Creates one Task.",
     ]);
-  });
 
-  it("lists connection first for an action that acts through a Connection, though its schema leaves the param out", () => {
     expect(
       renderHuman(
         {

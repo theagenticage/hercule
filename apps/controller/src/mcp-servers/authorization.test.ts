@@ -139,46 +139,55 @@ const leaveOut = (object: Record<string, unknown>, key: string): Record<string, 
   Object.fromEntries(Object.entries(object).filter(([name]) => name !== key));
 
 describe("parseBearerChallenge", () => {
-  it.each([
-    [
-      "a challenge that names its metadata and a scope",
-      'Bearer realm="mcp", resource_metadata="https://a.example/meta", scope="read write"',
-      { resourceMetadata: "https://a.example/meta", scope: "read write" },
-    ],
-    ["a bare Bearer challenge", "Bearer", { resourceMetadata: undefined, scope: undefined }],
-    [
-      "a Basic challenge that carries the parameter",
-      'Basic realm="x", resource_metadata="https://a.example/meta"',
-      { resourceMetadata: undefined, scope: undefined },
-    ],
-    [
-      "a Basic challenge and then a Bearer challenge",
-      'Basic realm="x", Bearer error="invalid_token", resource_metadata="https://a.example/meta"',
-      { resourceMetadata: "https://a.example/meta", scope: undefined },
-    ],
-    [
-      "a parameter name inside another parameter's quoted text",
-      'Bearer error_description="resource_metadata=x, scope=y"',
-      { resourceMetadata: undefined, scope: undefined },
-    ],
-    [
-      "unquoted values and mixed case names",
-      "Bearer Resource_Metadata=https://a.example/meta, SCOPE=read",
-      { resourceMetadata: "https://a.example/meta", scope: "read" },
-    ],
-    [
-      "an escaped quote in a quoted value",
-      'Bearer scope="a\\"b"',
-      { resourceMetadata: undefined, scope: 'a"b' },
-    ],
-    [
-      "an unquoted address that holds an equals sign",
-      "Bearer resource_metadata=https://a.example/meta?x=1",
-      { resourceMetadata: "https://a.example/meta?x=1", scope: undefined },
-    ],
-    ["no header", undefined, { resourceMetadata: undefined, scope: undefined }],
-  ])("reads %s", (_name, header, expected) => {
-    expect(parseBearerChallenge(header)).toEqual(expected);
+  it("parses Bearer challenges across quoted, unquoted, mixed-case, and multi-scheme headers", () => {
+    const cases: ReadonlyArray<
+      readonly [
+        string,
+        string | undefined,
+        { resourceMetadata: string | undefined; scope: string | undefined },
+      ]
+    > = [
+      [
+        "a challenge that names its metadata and a scope",
+        'Bearer realm="mcp", resource_metadata="https://a.example/meta", scope="read write"',
+        { resourceMetadata: "https://a.example/meta", scope: "read write" },
+      ],
+      ["a bare Bearer challenge", "Bearer", { resourceMetadata: undefined, scope: undefined }],
+      [
+        "a Basic challenge that carries the parameter",
+        'Basic realm="x", resource_metadata="https://a.example/meta"',
+        { resourceMetadata: undefined, scope: undefined },
+      ],
+      [
+        "a Basic challenge and then a Bearer challenge",
+        'Basic realm="x", Bearer error="invalid_token", resource_metadata="https://a.example/meta"',
+        { resourceMetadata: "https://a.example/meta", scope: undefined },
+      ],
+      [
+        "a parameter name inside another parameter's quoted text",
+        'Bearer error_description="resource_metadata=x, scope=y"',
+        { resourceMetadata: undefined, scope: undefined },
+      ],
+      [
+        "unquoted values and mixed case names",
+        "Bearer Resource_Metadata=https://a.example/meta, SCOPE=read",
+        { resourceMetadata: "https://a.example/meta", scope: "read" },
+      ],
+      [
+        "an escaped quote in a quoted value",
+        'Bearer scope="a\\"b"',
+        { resourceMetadata: undefined, scope: 'a"b' },
+      ],
+      [
+        "an unquoted address that holds an equals sign",
+        "Bearer resource_metadata=https://a.example/meta?x=1",
+        { resourceMetadata: "https://a.example/meta?x=1", scope: undefined },
+      ],
+      ["no header", undefined, { resourceMetadata: undefined, scope: undefined }],
+    ];
+    for (const [name, header, expected] of cases) {
+      expect(parseBearerChallenge(header), name).toEqual(expected);
+    }
   });
 
   it("reads no challenge from a header over 8 KiB, and a hostile 64 KiB header in a few milliseconds", () => {
@@ -203,13 +212,12 @@ describe("parseBearerChallenge", () => {
 });
 
 describe("discoverAuthorization", () => {
-  it("returns the endpoints, the resource, the scope the resource lists and the auth methods", async () => {
-    const { outcome } = await discover({
+  it("discovers endpoints, resource, scopes, auth methods, flags, and Bearer challenge overrides", async () => {
+    const full = await discover({
       [`GET ${PRM_URL}`]: { ...PRM, scopes_supported: ["read", 3, "write"] },
       [`GET ${AS_URL}`]: AS,
     });
-
-    expect(outcome).toMatchObject({
+    expect(full.outcome).toMatchObject({
       _tag: "Success",
       success: {
         issuer: ISSUER,
@@ -223,9 +231,7 @@ describe("discoverAuthorization", () => {
         tokenEndpointAuthMethods: ["none", "client_secret_post"],
       },
     });
-  });
 
-  it("says the authorization server sends no iss unless its metadata says true, and has no registration endpoint when it names none", async () => {
     for (const flag of [undefined, "true"]) {
       const { outcome } = await discover({
         [`GET ${PRM_URL}`]: PRM,
@@ -234,14 +240,12 @@ describe("discoverAuthorization", () => {
           authorization_response_iss_parameter_supported: flag,
         },
       });
-      expect(outcome).toMatchObject({
+      expect(outcome, String(flag)).toMatchObject({
         success: { sendsIssuer: false, registrationEndpoint: undefined },
       });
     }
-  });
 
-  it("goes to the address a Bearer challenge names, and asks for the scope the challenge asks for", async () => {
-    const { outcome, web } = await discover({
+    const challenged = await discover({
       [`POST ${SERVER}`]: new Response(null, {
         status: 401,
         headers: {
@@ -251,45 +255,102 @@ describe("discoverAuthorization", () => {
       "GET https://mcp.example.com/meta": { ...PRM, scopes_supported: ["read"] },
       [`GET ${AS_URL}`]: AS,
     });
+    expect(challenged.outcome).toMatchObject({ success: { scope: "admin" } });
+    expect(challenged.web.metadataRequests[0]).toBe("https://mcp.example.com/meta");
 
-    expect(outcome).toMatchObject({ success: { scope: "admin" } });
-    expect(web.metadataRequests[0]).toBe("https://mcp.example.com/meta");
-  });
-
-  it.each([
-    [
-      "a server with a path and a query, path first",
-      "https://mcp.example.com/a/mcp?k=1#top",
-      [
-        "https://mcp.example.com/.well-known/oauth-protected-resource/a/mcp?k=1",
-        "https://mcp.example.com/.well-known/oauth-protected-resource",
-      ],
-    ],
-    [
-      "a server with a query and no path, the query first",
-      "https://mcp.example.com/?tenant=1",
-      [
-        "https://mcp.example.com/.well-known/oauth-protected-resource?tenant=1",
-        "https://mcp.example.com/.well-known/oauth-protected-resource",
-      ],
-    ],
-    [
-      "a server with no path, once",
-      "https://mcp.example.com",
-      ["https://mcp.example.com/.well-known/oauth-protected-resource"],
-    ],
-  ])("asks for the protected resource metadata of %s", async (_name, server, expected) => {
-    const { outcome, web } = await discover({}, server);
-
-    expect(outcome).toMatchObject({
-      _tag: "Failure",
-      failure: { _tag: "AuthorizationUnsupported", message: "it publishes no OAuth metadata" },
+    const omitted = await discover({
+      [`GET ${PRM_URL}`]: PRM,
+      [`GET ${AS_URL}`]: leaveOut(
+        leaveOut(AS, "grant_types_supported"),
+        "token_endpoint_auth_methods_supported",
+      ),
     });
-    expect(web.metadataRequests).toEqual(expected);
+    expect(omitted.outcome).toMatchObject({
+      _tag: "Success",
+      success: { grantTypesSupported: undefined, tokenEndpointAuthMethods: undefined },
+    });
+
+    const listed = await discover({
+      [`GET ${PRM_URL}`]: PRM,
+      [`GET ${AS_URL}`]: {
+        ...AS,
+        grant_types_supported: ["authorization_code", 1],
+        token_endpoint_auth_methods_supported: ["client_secret_basic", 4],
+      },
+    });
+    expect(listed.outcome).toMatchObject({
+      _tag: "Success",
+      success: {
+        grantTypesSupported: ["authorization_code"],
+        tokenEndpointAuthMethods: ["client_secret_basic"],
+      },
+    });
   });
 
-  it("accepts the metadata at the origin of the server, which is about the origin", async () => {
-    const { outcome } = await discover(
+  it("probes protected resource and authorization server well-known metadata URLs in order", async () => {
+    const prmCases: ReadonlyArray<readonly [string, string, ReadonlyArray<string>]> = [
+      [
+        "a server with a path and a query, path first",
+        "https://mcp.example.com/a/mcp?k=1#top",
+        [
+          "https://mcp.example.com/.well-known/oauth-protected-resource/a/mcp?k=1",
+          "https://mcp.example.com/.well-known/oauth-protected-resource",
+        ],
+      ],
+      [
+        "a server with a query and no path, the query first",
+        "https://mcp.example.com/?tenant=1",
+        [
+          "https://mcp.example.com/.well-known/oauth-protected-resource?tenant=1",
+          "https://mcp.example.com/.well-known/oauth-protected-resource",
+        ],
+      ],
+      [
+        "a server with no path, once",
+        "https://mcp.example.com",
+        ["https://mcp.example.com/.well-known/oauth-protected-resource"],
+      ],
+    ];
+    for (const [name, server, expected] of prmCases) {
+      const { outcome, web } = await discover({}, server);
+      expect(outcome, name).toMatchObject({
+        _tag: "Failure",
+        failure: { _tag: "AuthorizationUnsupported", message: "it publishes no OAuth metadata" },
+      });
+      expect(web.metadataRequests, name).toEqual(expected);
+    }
+
+    const asCases: ReadonlyArray<readonly [string, string, ReadonlyArray<string>]> = [
+      [
+        "an issuer with no path, in the two forms",
+        ISSUER,
+        [
+          `${ISSUER}/.well-known/oauth-authorization-server`,
+          `${ISSUER}/.well-known/openid-configuration`,
+        ],
+      ],
+      [
+        "an issuer with a path, in the three forms",
+        `${ISSUER}/tenant/`,
+        [
+          `${ISSUER}/.well-known/oauth-authorization-server/tenant`,
+          `${ISSUER}/.well-known/openid-configuration/tenant`,
+          `${ISSUER}/tenant/.well-known/openid-configuration`,
+        ],
+      ],
+    ];
+    for (const [name, issuer, expected] of asCases) {
+      const { outcome, web } = await discover({
+        [`GET ${PRM_URL}`]: { resource: SERVER, authorization_servers: [issuer] },
+      });
+      expect(outcome, name).toMatchObject({ failure: { _tag: "AuthorizationUnreadable" } });
+      expect(failureMessage(outcome), name).toContain("is not there");
+      expect(web.metadataRequests.slice(1), name).toEqual(expected);
+    }
+  });
+
+  it("accepts valid resource identifiers at the origin, parent paths, URL-normalized forms, and without query", async () => {
+    const atOrigin = await discover(
       {
         "GET https://mcp.example.com/.well-known/oauth-protected-resource": {
           resource: "https://mcp.example.com/",
@@ -299,40 +360,9 @@ describe("discoverAuthorization", () => {
       },
       "https://mcp.example.com/a/mcp",
     );
+    expect(atOrigin.outcome).toMatchObject({ success: { resource: "https://mcp.example.com/" } });
 
-    expect(outcome).toMatchObject({ success: { resource: "https://mcp.example.com/" } });
-  });
-
-  it.each([
-    [
-      "an issuer with no path, in the two forms",
-      ISSUER,
-      [
-        `${ISSUER}/.well-known/oauth-authorization-server`,
-        `${ISSUER}/.well-known/openid-configuration`,
-      ],
-    ],
-    [
-      "an issuer with a path, in the three forms",
-      `${ISSUER}/tenant/`,
-      [
-        `${ISSUER}/.well-known/oauth-authorization-server/tenant`,
-        `${ISSUER}/.well-known/openid-configuration/tenant`,
-        `${ISSUER}/tenant/.well-known/openid-configuration`,
-      ],
-    ],
-  ])("asks for the authorization server metadata of %s", async (_name, issuer, expected) => {
-    const { outcome, web } = await discover({
-      [`GET ${PRM_URL}`]: { resource: SERVER, authorization_servers: [issuer] },
-    });
-
-    expect(outcome).toMatchObject({ failure: { _tag: "AuthorizationUnreadable" } });
-    expect(failureMessage(outcome)).toContain("is not there");
-    expect(web.metadataRequests.slice(1)).toEqual(expected);
-  });
-
-  it("accepts a resource identifier that differs only as the URL standard writes it", async () => {
-    const { outcome } = await discover(
+    const normalized = await discover(
       {
         "GET https://mcp.example.com/.well-known/oauth-protected-resource": {
           resource: "https://mcp.example.com",
@@ -342,13 +372,10 @@ describe("discoverAuthorization", () => {
       },
       "https://mcp.example.com",
     );
+    expect(normalized.outcome).toMatchObject({ _tag: "Success" });
 
-    expect(outcome).toMatchObject({ _tag: "Success" });
-  });
-
-  it("accepts a resource that names the server's origin, as a challenge points at it", async () => {
-    // Slack's server at https://mcp.slack.com/mcp does this.
-    const { outcome } = await discover({
+    // Slack's server at https://mcp.slack.com/mcp points its challenge at the origin metadata.
+    const challengedOrigin = await discover({
       [`POST ${SERVER}`]: new Response(null, {
         status: 401,
         headers: {
@@ -361,150 +388,97 @@ describe("discoverAuthorization", () => {
       },
       [`GET ${AS_URL}`]: AS,
     });
+    expect(challengedOrigin.outcome).toMatchObject({
+      success: { resource: "https://mcp.example.com" },
+    });
 
-    expect(outcome).toMatchObject({ success: { resource: "https://mcp.example.com" } });
-  });
-
-  it.each([
-    ["the origin", "https://mcp.example.com/"],
-    ["a parent path", "https://mcp.example.com/a"],
-    ["a parent path with a trailing slash", "https://mcp.example.com/a/"],
-    ["the server's address without its query", "https://mcp.example.com/a/mcp"],
-  ])("accepts a resource at %s", async (_name, resource) => {
     const server = "https://mcp.example.com/a/mcp?k=1";
-    const { outcome } = await discover(
-      {
-        "GET https://mcp.example.com/.well-known/oauth-protected-resource/a/mcp?k=1": {
-          resource,
-          authorization_servers: [ISSUER],
+    for (const [name, resource] of [
+      ["the origin", "https://mcp.example.com/"],
+      ["a parent path", "https://mcp.example.com/a"],
+      ["a parent path with a trailing slash", "https://mcp.example.com/a/"],
+      ["the server's address without its query", "https://mcp.example.com/a/mcp"],
+    ] as const) {
+      const { outcome } = await discover(
+        {
+          "GET https://mcp.example.com/.well-known/oauth-protected-resource/a/mcp?k=1": {
+            resource,
+            authorization_servers: [ISSUER],
+          },
+          [`GET ${AS_URL}`]: AS,
         },
-        [`GET ${AS_URL}`]: AS,
-      },
-      server,
-    );
-
-    expect(outcome).toMatchObject({ success: { resource } });
+        server,
+      );
+      expect(outcome, name).toMatchObject({ success: { resource } });
+    }
   });
 
-  it.each([
-    ["another address", { ...PRM, resource: "https://evil.example/mcp" }],
-    ["a sibling path", { ...PRM, resource: "https://mcp.example.com/other/mcp" }],
-    [
-      "a path that is a prefix but not a whole segment",
-      { ...PRM, resource: "https://mcp.example.com/mc" },
-    ],
-    ["a path below the server's", { ...PRM, resource: `${SERVER}/tools` }],
-    ["another port", { ...PRM, resource: "https://mcp.example.com:8443/mcp" }],
-    ["another scheme", { ...PRM, resource: "http://mcp.example.com/mcp" }],
-    ["a fragment", { ...PRM, resource: `${SERVER}#x` }],
-    ["a query that the server's address lacks", { ...PRM, resource: `${SERVER}?k=1` }],
-    ["a query on a parent path", { ...PRM, resource: "https://mcp.example.com/?k=1" }],
-    ["no resource", leaveOut(PRM, "resource")],
-    ["an address that is not one", { ...PRM, resource: "nope" }],
-    ["no authorization server", { ...PRM, authorization_servers: [] }],
-    ["a first authorization server that is not text", { ...PRM, authorization_servers: [7] }],
-    ["a body that is not an object", "text"],
-  ])("refuses protected resource metadata with %s", async (_name, prm) => {
-    expect(await discoveryFailure(prm, AS)).toBe("AuthorizationUnreadable");
-  });
+  it("refuses invalid protected resource and authorization server metadata, redirects, bad bodies, and server errors", async () => {
+    const badPrms: ReadonlyArray<readonly [string, StubAnswer]> = [
+      ["another address", { ...PRM, resource: "https://evil.example/mcp" }],
+      ["a sibling path", { ...PRM, resource: "https://mcp.example.com/other/mcp" }],
+      [
+        "a path that is a prefix but not a whole segment",
+        { ...PRM, resource: "https://mcp.example.com/mc" },
+      ],
+      ["a path below the server's", { ...PRM, resource: `${SERVER}/tools` }],
+      ["another port", { ...PRM, resource: "https://mcp.example.com:8443/mcp" }],
+      ["another scheme", { ...PRM, resource: "http://mcp.example.com/mcp" }],
+      ["a fragment", { ...PRM, resource: `${SERVER}#x` }],
+      ["a query that the server's address lacks", { ...PRM, resource: `${SERVER}?k=1` }],
+      ["a query on a parent path", { ...PRM, resource: "https://mcp.example.com/?k=1" }],
+      ["no resource", leaveOut(PRM, "resource")],
+      ["an address that is not one", { ...PRM, resource: "nope" }],
+      ["no authorization server", { ...PRM, authorization_servers: [] }],
+      ["a first authorization server that is not text", { ...PRM, authorization_servers: [7] }],
+      ["a body that is not an object", "text"],
+    ];
+    for (const [name, prm] of badPrms) {
+      expect(await discoveryFailure(prm, AS), `PRM: ${name}`).toBe("AuthorizationUnreadable");
+    }
 
-  it("refuses a resource with a query that is not the server's own", async () => {
-    const server = `${SERVER}?k=1`;
-    const { outcome } = await discover(
+    const mismatchedQuery = await discover(
       {
         [`GET ${PRM_URL}?k=1`]: { ...PRM, resource: `${SERVER}?k=2` },
         [`GET ${AS_URL}`]: AS,
       },
-      server,
+      `${SERVER}?k=1`,
     );
-    expect(outcome).toMatchObject({ failure: { _tag: "AuthorizationUnreadable" } });
-  });
+    expect(mismatchedQuery.outcome).toMatchObject({ failure: { _tag: "AuthorizationUnreadable" } });
 
-  it.each([
-    ["another issuer", { ...AS, issuer: "https://evil.example" }],
-    ["no token endpoint", leaveOut(AS, "token_endpoint")],
-    ["a token endpoint on http", { ...AS, token_endpoint: "http://auth.example.com/token" }],
-    ["a file address as an endpoint", { ...AS, token_endpoint: "file:///etc/passwd" }],
-    [
-      "an authorization endpoint with a user name",
-      { ...AS, authorization_endpoint: "https://u@auth.example.com/a" },
-    ],
-    [
-      "a registration endpoint on http",
-      { ...AS, registration_endpoint: "http://auth.example.com/register" },
-    ],
-    ["a body that is not an object", 3],
-  ])("refuses authorization server metadata with %s", async (_name, as) => {
-    expect(await discoveryFailure(PRM, as)).toBe("AuthorizationUnreadable");
-  });
+    const badAs: ReadonlyArray<readonly [string, StubAnswer]> = [
+      ["another issuer", { ...AS, issuer: "https://evil.example" }],
+      ["no token endpoint", leaveOut(AS, "token_endpoint")],
+      ["a token endpoint on http", { ...AS, token_endpoint: "http://auth.example.com/token" }],
+      ["a file address as an endpoint", { ...AS, token_endpoint: "file:///etc/passwd" }],
+      [
+        "an authorization endpoint with a user name",
+        { ...AS, authorization_endpoint: "https://u@auth.example.com/a" },
+      ],
+      [
+        "a registration endpoint on http",
+        { ...AS, registration_endpoint: "http://auth.example.com/register" },
+      ],
+      ["a body that is not an object", 3],
+    ];
+    for (const [name, as] of badAs) {
+      expect(await discoveryFailure(PRM, as), `AS: ${name}`).toBe("AuthorizationUnreadable");
+    }
 
-  it("refuses an issuer with a query", async () => {
-    const issuer = `${ISSUER}?a=1`;
-    const { outcome } = await discover({
-      [`GET ${PRM_URL}`]: { ...PRM, authorization_servers: [issuer] },
-      [`GET ${ISSUER}/.well-known/oauth-authorization-server`]: { ...AS, issuer },
+    const issuerWithQuery = `${ISSUER}?a=1`;
+    const queryIssuer = await discover({
+      [`GET ${PRM_URL}`]: { ...PRM, authorization_servers: [issuerWithQuery] },
+      [`GET ${ISSUER}/.well-known/oauth-authorization-server`]: { ...AS, issuer: issuerWithQuery },
     });
-    expect(outcome).toMatchObject({ failure: { _tag: "AuthorizationUnreadable" } });
-  });
+    expect(queryIssuer.outcome).toMatchObject({ failure: { _tag: "AuthorizationUnreadable" } });
 
-  it.each([
-    ["no PKCE methods", leaveOut(AS, "code_challenge_methods_supported")],
-    ["only the plain PKCE method", { ...AS, code_challenge_methods_supported: ["plain"] }],
-    ["no code response type", { ...AS, response_types_supported: ["token"] }],
-    ["no authorization_code grant type", { ...AS, grant_types_supported: ["client_credentials"] }],
-    ["explicitly empty client auth methods", { ...AS, token_endpoint_auth_methods_supported: [] }],
-    [
-      "only unsupported client auth methods",
-      { ...AS, token_endpoint_auth_methods_supported: ["private_key_jwt"] },
-    ],
-  ])("is unsupported when the authorization server has %s", async (_name, as) => {
-    expect(await discoveryFailure(PRM, as)).toBe("AuthorizationUnsupported");
-  });
-
-  it("preserves omitted vs explicit grant_types_supported and token_endpoint_auth_methods_supported", async () => {
-    const omitted = await discover({
-      [`GET ${PRM_URL}`]: PRM,
-      [`GET ${AS_URL}`]: leaveOut(
-        leaveOut(AS, "grant_types_supported"),
-        "token_endpoint_auth_methods_supported",
-      ),
-    });
-    const listed = await discover({
-      [`GET ${PRM_URL}`]: PRM,
-      [`GET ${AS_URL}`]: {
-        ...AS,
-        grant_types_supported: ["authorization_code", 1],
-        token_endpoint_auth_methods_supported: ["client_secret_basic", 4],
-      },
-    });
-
-    expect(omitted.outcome).toMatchObject({
-      _tag: "Success",
-      success: {
-        grantTypesSupported: undefined,
-        tokenEndpointAuthMethods: undefined,
-      },
-    });
-    expect(listed.outcome).toMatchObject({
-      _tag: "Success",
-      success: {
-        grantTypesSupported: ["authorization_code"],
-        tokenEndpointAuthMethods: ["client_secret_basic"],
-      },
-    });
-  });
-
-  it("refuses a metadata answer that is a 200 but not JSON, and one over the size limit", async () => {
     const notJson = await discover({ [`GET ${PRM_URL}`]: new Response("<html>no</html>") });
     const tooLarge = await discover({
       [`GET ${PRM_URL}`]: new Response("x".repeat(1024 * 1024 + 1)),
     });
-
     expect(notJson.outcome).toMatchObject({ failure: { _tag: "AuthorizationUnreadable" } });
     expect(failureMessage(tooLarge.outcome)).toContain("more than 1048576 bytes");
-  });
 
-  it("refuses a redirect, which it never follows, and a server error", async () => {
     const redirect = await discover({
       [`GET ${PRM_URL}`]: new Response(null, {
         status: 302,
@@ -512,24 +486,44 @@ describe("discoverAuthorization", () => {
       }),
     });
     const failing = await discover({ [`GET ${PRM_URL}`]: new Response(null, { status: 503 }) });
-
     expect(failureMessage(redirect.outcome)).toContain("redirect");
     expect(failing.outcome).toMatchObject({ failure: { _tag: "AuthorizationUnreadable" } });
     expect(redirect.web.metadataRequests).toEqual([PRM_URL]);
   });
 
-  describe("on an http server", () => {
+  it("reports unsupported when the authorization server lacks required PKCE, response, grant, or auth methods", async () => {
+    const unsupportedCases: ReadonlyArray<readonly [string, StubAnswer]> = [
+      ["no PKCE methods", leaveOut(AS, "code_challenge_methods_supported")],
+      ["only the plain PKCE method", { ...AS, code_challenge_methods_supported: ["plain"] }],
+      ["no code response type", { ...AS, response_types_supported: ["token"] }],
+      [
+        "no authorization_code grant type",
+        { ...AS, grant_types_supported: ["client_credentials"] },
+      ],
+      [
+        "explicitly empty client auth methods",
+        { ...AS, token_endpoint_auth_methods_supported: [] },
+      ],
+      [
+        "only unsupported client auth methods",
+        { ...AS, token_endpoint_auth_methods_supported: ["private_key_jwt"] },
+      ],
+    ];
+    for (const [name, as] of unsupportedCases) {
+      expect(await discoveryFailure(PRM, as), name).toBe("AuthorizationUnsupported");
+    }
+  });
+
+  it("enforces http origin rules for an http MCP server and https issuers", async () => {
     const HTTP_SERVER = "http://127.0.0.1:9/mcp";
     const HTTP_ISSUER = "http://127.0.0.1:9";
-    const http = (key: string, value: string) =>
-      ({
-        ...AS,
-        issuer: HTTP_ISSUER,
-        authorization_endpoint: `${HTTP_ISSUER}/authorize`,
-        token_endpoint: `${HTTP_ISSUER}/token`,
-        registration_endpoint: `${HTTP_ISSUER}/register`,
-        [key]: value,
-      }) as Record<string, unknown>;
+    const httpAs = {
+      ...AS,
+      issuer: HTTP_ISSUER,
+      authorization_endpoint: `${HTTP_ISSUER}/authorize`,
+      token_endpoint: `${HTTP_ISSUER}/token`,
+      registration_endpoint: `${HTTP_ISSUER}/register`,
+    };
     const answers = (as: StubAnswer, issuer = HTTP_ISSUER): Answers => ({
       "GET http://127.0.0.1:9/.well-known/oauth-protected-resource/mcp": {
         resource: HTTP_SERVER,
@@ -538,18 +532,15 @@ describe("discoverAuthorization", () => {
       [`GET ${issuer}/.well-known/oauth-authorization-server`]: as,
     });
 
-    it("accepts an http authorization server on the origin of the server", async () => {
-      const { outcome } = await discover(
-        answers(http("token_endpoint", `${HTTP_ISSUER}/token`)),
-        HTTP_SERVER,
-      );
-      expect(outcome).toMatchObject({ success: { tokenEndpoint: `${HTTP_ISSUER}/token` } });
+    const sameOrigin = await discover(answers(httpAs), HTTP_SERVER);
+    expect(sameOrigin.outcome).toMatchObject({
+      success: { tokenEndpoint: `${HTTP_ISSUER}/token` },
     });
 
-    it.each([
+    for (const [name, issuer] of [
       ["another port", "http://127.0.0.1:77"],
       ["another host", "http://127.0.0.2:9"],
-    ])("refuses an http authorization server on %s", async (_name, issuer) => {
+    ] as const) {
       const as = {
         ...AS,
         issuer,
@@ -558,29 +549,26 @@ describe("discoverAuthorization", () => {
         registration_endpoint: `${issuer}/r`,
       };
       const { outcome } = await discover(answers(as, issuer), HTTP_SERVER);
-      expect(outcome).toMatchObject({
+      expect(outcome, name).toMatchObject({
         failure: {
           message: "the authorization server is http, and only the MCP server's own origin may be",
         },
       });
-    });
+    }
 
-    it.each(["authorization_endpoint", "token_endpoint", "registration_endpoint"])(
-      "refuses an http %s of an https issuer, even on the origin of the server",
-      async (key) => {
-        const { outcome } = await discover(
-          {
-            "GET http://127.0.0.1:9/.well-known/oauth-protected-resource/mcp": {
-              resource: HTTP_SERVER,
-              authorization_servers: [ISSUER],
-            },
-            [`GET ${AS_URL}`]: { ...AS, [key]: "http://127.0.0.1:9/endpoint" },
+    for (const key of ["authorization_endpoint", "token_endpoint", "registration_endpoint"]) {
+      const { outcome } = await discover(
+        {
+          "GET http://127.0.0.1:9/.well-known/oauth-protected-resource/mcp": {
+            resource: HTTP_SERVER,
+            authorization_servers: [ISSUER],
           },
-          HTTP_SERVER,
-        );
-        expect(failureMessage(outcome)).toContain("but its authorization server is https");
-      },
-    );
+          [`GET ${AS_URL}`]: { ...AS, [key]: "http://127.0.0.1:9/endpoint" },
+        },
+        HTTP_SERVER,
+      );
+      expect(failureMessage(outcome), key).toContain("but its authorization server is https");
+    }
   });
 });
 
@@ -738,54 +726,61 @@ describe("registerClient", () => {
     ]);
   });
 
-  it.each([
-    [
-      "400 invalid_redirect_uri",
-      new Response(JSON.stringify({ error: "invalid_redirect_uri" }), { status: 400 }),
-    ],
-    ["401 Unauthorized", new Response("denied", { status: 401 })],
-    ["403 Forbidden", new Response("denied", { status: 403 })],
-  ])("does not retry client registration on %s", async (_name, response) => {
-    const { outcome, web } = await registerWithWeb(response, {
-      ...AUTHORIZATION,
-      grantTypesSupported: ["authorization_code"],
-      tokenEndpointAuthMethods: ["client_secret_basic"],
-    });
+  it("does not retry non-metadata errors and refuses unsupported auth methods or missing endpoints", async () => {
+    for (const [name, response] of [
+      [
+        "400 invalid_redirect_uri",
+        new Response(JSON.stringify({ error: "invalid_redirect_uri" }), { status: 400 }),
+      ],
+      ["401 Unauthorized", new Response("denied", { status: 401 })],
+      ["403 Forbidden", new Response("denied", { status: 403 })],
+    ] as const) {
+      const { outcome, web } = await registerWithWeb(response, {
+        ...AUTHORIZATION,
+        grantTypesSupported: ["authorization_code"],
+        tokenEndpointAuthMethods: ["client_secret_basic"],
+      });
+      expect(outcome, name).toMatchObject({ failure: { _tag: "AuthorizationUnsupported" } });
+      expect(web.postedBodies, name).toHaveLength(1);
+    }
 
-    expect(outcome).toMatchObject({ failure: { _tag: "AuthorizationUnsupported" } });
-    expect(web.postedBodies).toHaveLength(1);
-  });
-
-  it.each([["private_key_jwt"], []] as const)(
-    "is unsupported before registering when tokenEndpointAuthMethods is %j",
-    async (...methods) => {
+    for (const methods of [["private_key_jwt"], []] as const) {
       const { outcome, web } = await registerWithWeb(
         { client_id: "c1" },
         { ...AUTHORIZATION, tokenEndpointAuthMethods: methods },
       );
+      expect(outcome, JSON.stringify(methods)).toMatchObject({
+        failure: { _tag: "AuthorizationUnsupported" },
+      });
+      expect(web.requests, JSON.stringify(methods)).toEqual([]);
+    }
 
-      expect(outcome).toMatchObject({ failure: { _tag: "AuthorizationUnsupported" } });
-      expect(web.requests).toEqual([]);
-    },
-  );
-
-  it("returns a public client when no secret and no method come back", async () => {
-    expect(await register({ client_id: "c1" })).toMatchObject({
-      success: { clientId: "c1", authMethod: "none" },
+    expect(
+      await stubWeb({}).run(
+        registerClient({ ...AUTHORIZATION, registrationEndpoint: undefined }, REDIRECT_URI),
+      ),
+    ).toMatchObject({ failure: { _tag: "AuthorizationUnsupported" } });
+    expect(await register(new Response("no", { status: 400 }))).toMatchObject({
+      failure: { _tag: "AuthorizationUnsupported" },
+    });
+    expect(await register(new Response("no", { status: 503 }))).toMatchObject({
+      failure: { _tag: "AuthorizationUnreadable" },
     });
   });
 
-  it("returns a public client for the method none, and drops a secret that comes with it", async () => {
-    const outcome = await register({
+  it("normalizes returned client auth methods, secrets, and echoed redirect_uris", async () => {
+    expect(await register({ client_id: "c1" })).toMatchObject({
+      success: { clientId: "c1", authMethod: "none" },
+    });
+
+    const publicWithSecret = await register({
       client_id: "c1",
       client_secret: "s",
       token_endpoint_auth_method: "none",
     });
-    expect(outcome).toMatchObject({ success: { clientId: "c1", authMethod: "none" } });
-    expect((outcome as { success: object }).success).not.toHaveProperty("clientSecret");
-  });
+    expect(publicWithSecret).toMatchObject({ success: { clientId: "c1", authMethod: "none" } });
+    expect((publicWithSecret as { success: object }).success).not.toHaveProperty("clientSecret");
 
-  it("keeps the secret and a supported auth method, including fallback when method is omitted", async () => {
     expect(
       await register(
         { client_id: "c1", client_secret: "s", token_endpoint_auth_method: "client_secret_post" },
@@ -811,61 +806,82 @@ describe("registerClient", () => {
         { ...AUTHORIZATION, tokenEndpointAuthMethods: undefined },
       ),
     ).toMatchObject({ success: { clientSecret: "s", authMethod: "client_secret_basic" } });
+
+    for (const [name, redirectUris] of [
+      ["exact match", [REDIRECT_URI]],
+      ["RFC 8252 portless loopback normalization", ["http://127.0.0.1/callback"]],
+      ["exact match alongside other URIs", ["http://x.example/cb", REDIRECT_URI]],
+    ] as const) {
+      expect(await register({ client_id: "c1", redirect_uris: redirectUris }), name).toMatchObject({
+        _tag: "Success",
+      });
+    }
   });
 
-  it.each([
-    ["exact match", [REDIRECT_URI]],
-    ["RFC 8252 portless loopback normalization", ["http://127.0.0.1/callback"]],
-    ["exact match alongside other URIs", ["http://x.example/cb", REDIRECT_URI]],
-  ])("accepts echoed redirect_uris with %s", async (_name, redirectUris) => {
-    expect(await register({ client_id: "c1", redirect_uris: redirectUris })).toMatchObject({
-      _tag: "Success",
-    });
-  });
+  it("refuses malformed or mismatched registration responses", async () => {
+    const badAnswers: ReadonlyArray<readonly [string, RegistrationAnswerInput]> = [
+      ["no client id", { client_secret: "s" }],
+      ["an empty client id", { client_id: "" }],
+      [
+        "redirect addresses that lose the registered one",
+        { client_id: "c1", redirect_uris: ["http://other.example/cb"] },
+      ],
+      [
+        "a loopback redirect address with a different port",
+        { client_id: "c1", redirect_uris: ["http://127.0.0.1:9999/callback"] },
+      ],
+      [
+        "a loopback redirect address with a different path",
+        { client_id: "c1", redirect_uris: ["http://127.0.0.1/other"] },
+      ],
+      [
+        "a loopback redirect address with explicit port 80",
+        { client_id: "c1", redirect_uris: ["http://127.0.0.1:80/callback"] },
+      ],
+      [
+        "a loopback redirect address with user info and dot segments",
+        { client_id: "c1", redirect_uris: ["http://user@127.0.0.1/extra/../callback"] },
+      ],
+      [
+        "grant_types missing authorization_code",
+        { client_id: "c1", grant_types: ["client_credentials"] },
+      ],
+      ["response_types missing code", { client_id: "c1", response_types: [] }],
+      [
+        "a method Hercule does not speak",
+        { client_id: "c1", client_secret: "s", token_endpoint_auth_method: "private_key_jwt" },
+      ],
+      [
+        "a method excluded by discovery",
+        { client_id: "c1", client_secret: "s", token_endpoint_auth_method: "client_secret_basic" },
+      ],
+      [
+        "a method that needs a secret, and no secret",
+        { client_id: "c1", token_endpoint_auth_method: "client_secret_post" },
+      ],
+      ["a body that is not an object", undefined],
+    ];
+    for (const [name, answer] of badAnswers) {
+      expect(
+        await register(answer === undefined ? new Response("[]") : answer),
+        name,
+      ).toMatchObject({ failure: { _tag: "AuthorizationUnreadable" } });
+    }
 
-  it.each([
-    ["no client id", { client_secret: "s" }],
-    ["an empty client id", { client_id: "" }],
-    [
-      "redirect addresses that lose the registered one",
-      { client_id: "c1", redirect_uris: ["http://other.example/cb"] },
-    ],
-    [
-      "a loopback redirect address with a different port",
-      { client_id: "c1", redirect_uris: ["http://127.0.0.1:9999/callback"] },
-    ],
-    [
-      "a loopback redirect address with a different path",
-      { client_id: "c1", redirect_uris: ["http://127.0.0.1/other"] },
-    ],
-    [
-      "a loopback redirect address with explicit port 80",
-      { client_id: "c1", redirect_uris: ["http://127.0.0.1:80/callback"] },
-    ],
-    [
-      "a loopback redirect address with user info and dot segments",
-      { client_id: "c1", redirect_uris: ["http://user@127.0.0.1/extra/../callback"] },
-    ],
-    [
-      "grant_types missing authorization_code",
-      { client_id: "c1", grant_types: ["client_credentials"] },
-    ],
-    ["response_types missing code", { client_id: "c1", response_types: [] }],
-    [
-      "a method Hercule does not speak",
-      { client_id: "c1", client_secret: "s", token_endpoint_auth_method: "private_key_jwt" },
-    ],
-    [
-      "a method excluded by discovery",
-      { client_id: "c1", client_secret: "s", token_endpoint_auth_method: "client_secret_basic" },
-    ],
-    [
-      "a method that needs a secret, and no secret",
-      { client_id: "c1", token_endpoint_auth_method: "client_secret_post" },
-    ],
-    ["a body that is not an object", undefined],
-  ])("refuses an answer with %s", async (_name, answer) => {
-    expect(await register(answer === undefined ? new Response("[]") : answer)).toMatchObject({
+    const inferredExcluded = await register(
+      { client_id: "c1", client_secret: "s" },
+      { ...AUTHORIZATION, tokenEndpointAuthMethods: ["none"] },
+    );
+    expect(inferredExcluded).toMatchObject({ failure: { _tag: "AuthorizationUnreadable" } });
+
+    const missingSecretAfterConfidential = await registerWithWeb(
+      (body) =>
+        body?.token_endpoint_auth_method === "client_secret_basic"
+          ? { client_id: "c1" }
+          : new Response(JSON.stringify({ error: "invalid_client_metadata" }), { status: 400 }),
+      { ...AUTHORIZATION, tokenEndpointAuthMethods: ["client_secret_basic"] },
+    );
+    expect(missingSecretAfterConfidential.outcome).toMatchObject({
       failure: { _tag: "AuthorizationUnreadable" },
     });
   });
@@ -926,41 +942,6 @@ describe("registerClient", () => {
       { authMethod: "none", grantTypes: ["authorization_code"] },
     ]);
   });
-
-  it("refuses an inferred auth method excluded by discovery when the response gives a secret without naming a method", async () => {
-    const outcome = await register(
-      { client_id: "c1", client_secret: "s" },
-      { ...AUTHORIZATION, tokenEndpointAuthMethods: ["none"] },
-    );
-
-    expect(outcome).toMatchObject({ failure: { _tag: "AuthorizationUnreadable" } });
-  });
-
-  it("refuses a registration response that omits both auth method and secret after requesting confidential auth", async () => {
-    const { outcome } = await registerWithWeb(
-      (body) =>
-        body?.token_endpoint_auth_method === "client_secret_basic"
-          ? { client_id: "c1" }
-          : new Response(JSON.stringify({ error: "invalid_client_metadata" }), { status: 400 }),
-      { ...AUTHORIZATION, tokenEndpointAuthMethods: ["client_secret_basic"] },
-    );
-
-    expect(outcome).toMatchObject({ failure: { _tag: "AuthorizationUnreadable" } });
-  });
-
-  it("is unsupported when the authorization server has no registration endpoint or refuses Hercule, and unreadable for a server error", async () => {
-    expect(
-      await stubWeb({}).run(
-        registerClient({ ...AUTHORIZATION, registrationEndpoint: undefined }, REDIRECT_URI),
-      ),
-    ).toMatchObject({ failure: { _tag: "AuthorizationUnsupported" } });
-    expect(await register(new Response("no", { status: 400 }))).toMatchObject({
-      failure: { _tag: "AuthorizationUnsupported" },
-    });
-    expect(await register(new Response("no", { status: 503 }))).toMatchObject({
-      failure: { _tag: "AuthorizationUnreadable" },
-    });
-  });
 });
 
 describe("buildAuthorizationUrl", () => {
@@ -974,7 +955,7 @@ describe("buildAuthorizationUrl", () => {
     scope: "read write",
   };
 
-  it("sets the authorization code parameters and keeps the endpoint's own query", () => {
+  it("sets authorization code parameters, keeps endpoint query, omits absent scope, and overrides conflicting params", () => {
     const url = new URL(buildAuthorizationUrl(request));
     expect(`${url.origin}${url.pathname}`).toBe("https://auth.example.com/authorize");
     expect(Object.fromEntries(url.searchParams)).toEqual({
@@ -988,22 +969,18 @@ describe("buildAuthorizationUrl", () => {
       resource: "https://mcp.example.com/mcp",
       scope: "read write",
     });
-  });
 
-  it("leaves the scope out when there is none", () => {
-    const url = new URL(buildAuthorizationUrl({ ...request, scope: undefined }));
-    expect(url.searchParams.has("scope")).toBe(false);
-  });
+    const withoutScope = new URL(buildAuthorizationUrl({ ...request, scope: undefined }));
+    expect(withoutScope.searchParams.has("scope")).toBe(false);
 
-  it("replaces a parameter of the same name that the endpoint already has", () => {
-    const url = new URL(
+    const overridden = new URL(
       buildAuthorizationUrl({
         ...request,
         authorizationEndpoint: "https://auth.example.com/authorize?state=evil&response_type=token",
       }),
     );
-    expect(url.searchParams.getAll("state")).toEqual(["state"]);
-    expect(url.searchParams.getAll("response_type")).toEqual(["code"]);
+    expect(overridden.searchParams.getAll("state")).toEqual(["state"]);
+    expect(overridden.searchParams.getAll("response_type")).toEqual(["code"]);
   });
 });
 
@@ -1071,51 +1048,49 @@ describe("the body of an answer that discovery does not read", () => {
       Effect.flip(discoverAuthorization(url)).pipe(Effect.provide(FetchHttpClient.layer)),
     );
 
-  it("is cancelled for the probe, which only its status and headers matter for", async () => {
-    // The probe answers 200 with a body that never ends, so discovery goes on
-    // to the metadata, which is not there.
-    const server = startServer({ post: { status: 200, endless: 1 }, get: { status: 404 } });
-    try {
-      expect((await discover(server.url))._tag).toBe("AuthorizationUnsupported");
-      expect(await waitForCancel(() => server.cancelled.post)).toBe(true);
-    } finally {
-      await server.stop();
-    }
-  });
-
-  it("is cancelled for a redirect", async () => {
-    const server = startServer({
-      post: { status: 302, headers: { location: "http://127.0.0.1:1/elsewhere" }, endless: 1 },
-      get: { status: 404 },
-    });
-    try {
-      expect(await discover(server.url)).toMatchObject({ _tag: "AuthorizationUnreadable" });
-      expect(await waitForCancel(() => server.cancelled.post)).toBe(true);
-    } finally {
-      await server.stop();
-    }
-  });
-
-  it("is cancelled for a server error", async () => {
-    const server = startServer({ post: { status: 503, endless: 1 }, get: { status: 404 } });
-    try {
-      expect(await discover(server.url)).toMatchObject({ _tag: "AuthorizationUnreadable" });
-      expect(await waitForCancel(() => server.cancelled.post)).toBe(true);
-    } finally {
-      await server.stop();
-    }
-  });
-
-  it("is cancelled for a body over the limit", async () => {
-    const server = startServer({
-      post: { status: 401 },
-      get: { status: 200, endless: 1024 * 1024 + 1 },
-    });
-    try {
-      expect(await discover(server.url)).toMatchObject({ _tag: "AuthorizationUnreadable" });
-      expect(await waitForCancel(() => server.cancelled.get)).toBe(true);
-    } finally {
-      await server.stop();
+  it("cancels unread endless bodies for probe, redirect, server error, and oversize responses", async () => {
+    const cases: ReadonlyArray<{
+      readonly name: string;
+      readonly answers: { readonly post: Answer; readonly get: Answer };
+      readonly expectedTag: string;
+      readonly kind: "post" | "get";
+    }> = [
+      {
+        name: "probe",
+        answers: { post: { status: 200, endless: 1 }, get: { status: 404 } },
+        expectedTag: "AuthorizationUnsupported",
+        kind: "post",
+      },
+      {
+        name: "redirect",
+        answers: {
+          post: { status: 302, headers: { location: "http://127.0.0.1:1/elsewhere" }, endless: 1 },
+          get: { status: 404 },
+        },
+        expectedTag: "AuthorizationUnreadable",
+        kind: "post",
+      },
+      {
+        name: "server error",
+        answers: { post: { status: 503, endless: 1 }, get: { status: 404 } },
+        expectedTag: "AuthorizationUnreadable",
+        kind: "post",
+      },
+      {
+        name: "body over the limit",
+        answers: { post: { status: 401 }, get: { status: 200, endless: 1024 * 1024 + 1 } },
+        expectedTag: "AuthorizationUnreadable",
+        kind: "get",
+      },
+    ];
+    for (const { name, answers, expectedTag, kind } of cases) {
+      const server = startServer(answers);
+      try {
+        expect((await discover(server.url))._tag, name).toBe(expectedTag);
+        expect(await waitForCancel(() => server.cancelled[kind]), name).toBe(true);
+      } finally {
+        await server.stop();
+      }
     }
   });
 });

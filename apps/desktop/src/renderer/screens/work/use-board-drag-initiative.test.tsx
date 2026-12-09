@@ -1,9 +1,7 @@
 /**
  * Tests carrying a card onto a folded Initiative row: the line is the drop
  * target, the drop names the stage under the pointer and the Initiative, and
- * the card's bead is there afterwards. The board is the real one
- * (`BoardBody`); jsdom has no layout, so `layOut` gives every part the
- * rectangle a browser would.
+ * the card's bead is there afterwards.
  */
 import { useRef, useState, type JSX } from "react";
 import { flushSync } from "react-dom";
@@ -32,18 +30,13 @@ const CARDS: readonly WorkCard[] = [
   }),
 ];
 
-// ---------- A layout for jsdom ----------
-
 const COLUMN_WIDTH = 140;
 const CARD_HEIGHT = 90;
 const ROW_TOP = 100;
 const ROW_HEIGHT = 34;
 const LANE_TOP = 200;
-
-/** The left edge of the column of `stage`. */
 const columnLeft = (stage: BoardStage): number => 200 + 150 * BOARD_STAGES.indexOf(stage);
 
-/** Returns the rectangle the layout gives `element`, with the offset its body shows, as a browser reports it. */
 const layOut = (element: HTMLElement): DOMRect => {
   const offset = findBody(element)?.values ?? { x: 0, y: 0 };
   const rect = (left: number, top: number, width: number, height: number): DOMRect =>
@@ -71,13 +64,10 @@ const layOut = (element: HTMLElement): DOMRect => {
   return new DOMRect(0, 0, 0, 0);
 };
 
-// ---------- The board under test ----------
-
 interface Harness {
   readonly moveCard: ReturnType<typeof vi.fn<(move: CardMove, words: string) => void>>;
 }
 
-/** Renders the board as the Work screen does, and applies each move the drag sends. */
 function Board({ harness }: { readonly harness: Harness }): JSX.Element {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [cards, setCards] = useState(CARDS);
@@ -145,6 +135,7 @@ const renderBoard = () => {
   const view = render(<Board harness={harness} />);
   return {
     ...harness,
+    unmount: view.unmount,
     scroller: view.container.querySelector<HTMLElement>(".board-scroll")!,
     card: (id: string): HTMLElement =>
       view.container.querySelector<HTMLElement>(`[data-card-id="${id}"]`)!,
@@ -154,7 +145,6 @@ const renderBoard = () => {
   };
 };
 
-/** Carries "Refund emails" over the pointer position (x, y) on the row's line, without letting go. */
 const carryOver = (board: ReturnType<typeof renderBoard>, x: number): void => {
   fireEvent.pointerDown(board.card("refund"), {
     pointerId: 1,
@@ -191,7 +181,6 @@ beforeEach(() => {
   ) {
     return layOut(this);
   });
-  // jsdom has no pointer capture. A held pointer is what a browser would hold.
   const held = new Set<number>();
   Element.prototype.setPointerCapture = (id: number) => void held.add(id);
   Element.prototype.releasePointerCapture = (id: number) => void held.delete(id);
@@ -207,20 +196,15 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  // A drop leaves a 50 ms click guard on the window (`swallowNextClick`), so a press ends it now and it
-  // cannot swallow a click of the next test.
   window.dispatchEvent(new Event("pointerdown"));
-  // Unmounts first: a card still in the hand is put down on the page's real layout, not on the
-  // test's, and no window listener of this test's drag outlives it into the next test.
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
 describe("carrying a card onto a folded Initiative row", () => {
-  it("marks the row as the target while the card is over its line, and not once it leaves", () => {
+  it("marks the row as drop target while hovering and clears it when leaving", () => {
     const board = renderBoard();
-
     carryOver(board, columnLeft("planned") + 20);
     expect(board.row().hasAttribute("data-drop-target")).toBe(true);
 
@@ -233,12 +217,10 @@ describe("carrying a card onto a folded Initiative row", () => {
     expect(board.row().hasAttribute("data-drop-target")).toBe(false);
   });
 
-  it("sends the stage under the pointer and the Initiative, and the card's bead is in that stage afterwards", () => {
+  it("joins the Initiative with stage under pointer, or keeps stage when dropped left of stages", () => {
     const board = renderBoard();
     carryOver(board, columnLeft("planned") + 20);
-
     release(board, columnLeft("planned") + 20);
-
     expect(board.moveCard.mock.calls[0]![0]).toEqual({
       taskId: "refund",
       stage: "planned",
@@ -247,18 +229,16 @@ describe("carrying a card onto a folded Initiative row", () => {
     expect(board.bead("refund")?.closest<HTMLElement>("[data-stage]")?.dataset["stage"]).toBe(
       "planned",
     );
-  });
+    board.unmount();
+    window.dispatchEvent(new Event("pointerdown"));
 
-  it("joins the Initiative and keeps the stage when the pointer is left of the stages", () => {
-    const board = renderBoard();
-    carryOver(board, 100);
-
-    release(board, 100);
-
-    expect(board.moveCard.mock.calls[0]![0]).toEqual({
+    const headDrop = renderBoard();
+    carryOver(headDrop, 100);
+    release(headDrop, 100);
+    expect(headDrop.moveCard.mock.calls[0]![0]).toEqual({
       taskId: "refund",
       initiativeId: "platform",
     });
-    expect(board.bead("refund")).not.toBeNull();
+    expect(headDrop.bead("refund")).not.toBeNull();
   });
 });

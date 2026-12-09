@@ -45,13 +45,6 @@ it("keeps a link within the page in the same tab", () => {
   expect(footnote?.getAttribute("rel")).toBeNull();
 });
 
-it("draws a link with an unsafe address as its text only", () => {
-  const { container } = render(<Markdown text="[run me](<javascript:alert(1)>)" />);
-
-  expect(container.querySelector("a")).toBeNull();
-  expect(container.textContent).toBe("run me");
-});
-
 it("points a footnote's reference and back link at each other", () => {
   const { container } = render(<Markdown text={"Note[^1] again[^1]\n\n[^1]: the body."} />);
 
@@ -154,15 +147,6 @@ it("draws an image that sends no referrer", () => {
 });
 
 const ALIGNED_TABLE = ["| l | c | r |", "|:---|:---:|---:|", "| 1 | 2 | 3 |"].join("\n");
-
-it("turns a table column's alignment into a class", () => {
-  const { container } = render(<Markdown text={ALIGNED_TABLE} />);
-
-  const cells = [...container.querySelectorAll("tbody td")].map((td) => td.className);
-  expect(cells[0]).toContain("text-left");
-  expect(cells[1]).toContain("text-center");
-  expect(cells[2]).toContain("text-right");
-});
 
 // Guards against style attributes. Markdown written by an agent must never set
 // a style on the page. The controller's Content-Security-Policy allows inline

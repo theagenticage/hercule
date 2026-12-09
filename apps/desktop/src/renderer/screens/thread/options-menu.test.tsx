@@ -17,20 +17,6 @@ const FAST_MODE: ModelOption = {
   default: false,
 };
 
-/** Renders the menu and returns the function that received each pick. */
-const renderMenu = (modelName: string | null = "Claude Sonnet 5") => {
-  const onPick = vi.fn<(id: string, value: string | boolean) => void>();
-  render(
-    <OptionsMenu
-      descriptors={[EFFORT_OPTION, FAST_MODE]}
-      selected={{ effort: "high" }}
-      modelName={modelName}
-      onPick={onPick}
-    />,
-  );
-  return onPick;
-};
-
 /** Returns each choice of the option labelled `label`, and whether it is pressed. */
 const readChoices = (label: string): readonly (readonly [string, string | null])[] =>
   within(screen.getByRole("group", { name: label }))
@@ -38,10 +24,19 @@ const readChoices = (label: string): readonly (readonly [string, string | null])
     .map((button) => [button.textContent, button.getAttribute("aria-pressed")]);
 
 describe("the model options menu", () => {
-  it("names the model, and presses the value in use of each option, or else its default", () => {
-    renderMenu();
+  it("shows the model name when given, presses active or default values, and emits string and boolean picks", async () => {
+    const user = userEvent.setup();
+    const onPick = vi.fn<(id: string, value: string | boolean) => void>();
+    const { rerender } = render(
+      <OptionsMenu
+        descriptors={[EFFORT_OPTION, FAST_MODE]}
+        selected={{ effort: "high" }}
+        modelName="Claude Sonnet 5"
+        onPick={onPick}
+      />,
+    );
 
-    expect(document.querySelector(".pop-h")?.textContent).toBe("Model optionsClaude Sonnet 5");
+    expect(screen.getByText("Claude Sonnet 5")).toBeTruthy();
     expect(readChoices("Reasoning effort")).toEqual([
       ["Low", "false"],
       ["Medium", "false"],
@@ -51,17 +46,6 @@ describe("the model options menu", () => {
       ["off", "true"],
       ["on", "false"],
     ]);
-  });
-
-  it("leaves the model's name out when there is none", () => {
-    renderMenu(null);
-
-    expect(document.querySelector(".pop-h")?.textContent).toBe("Model options");
-  });
-
-  it("hands onPick a choice's value, and a boolean for an off/on option", async () => {
-    const user = userEvent.setup();
-    const onPick = renderMenu();
 
     await user.click(screen.getByRole("button", { name: "Low" }));
     await user.click(screen.getByRole("button", { name: "on" }));
@@ -72,5 +56,15 @@ describe("the model options menu", () => {
       ["fastMode", true],
       ["fastMode", false],
     ]);
+
+    rerender(
+      <OptionsMenu
+        descriptors={[EFFORT_OPTION, FAST_MODE]}
+        selected={{ effort: "high" }}
+        modelName={null}
+        onPick={onPick}
+      />,
+    );
+    expect(screen.queryByText("Claude Sonnet 5")).toBeNull();
   });
 });

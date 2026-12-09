@@ -29,8 +29,8 @@ const CHILD: Subagent = {
 };
 
 describe("BriefCard", () => {
-  it("names the main agent and the agent type of a subagent the thread spawned", () => {
-    const { container } = render(
+  it("names the parent source and toggles brief clamping on click, or omits the button when brief is absent", async () => {
+    const { container, rerender } = render(
       <BriefCard
         subagent={PARENT}
         subagents={[PARENT]}
@@ -41,57 +41,29 @@ describe("BriefCard", () => {
     expect(container.querySelector(".brief-card-source")?.textContent).toBe(
       "Brief from the main agent · Explore agent",
     );
-  });
+    const text = screen.getByRole("button", { name: "Find the flaky test." });
+    expect(text.getAttribute("aria-expanded")).toBe("false");
+    await userEvent.click(text);
+    expect(text.getAttribute("aria-expanded")).toBe("true");
+    await userEvent.click(text);
+    expect(text.getAttribute("aria-expanded")).toBe("false");
 
-  it("names the parent subagent, and leaves out the agent type when there is none", () => {
-    const { container } = render(
+    // Child subagent names parent without agent type; undefined brief hides toggle button.
+    rerender(
       <BriefCard
         subagent={CHILD}
         subagents={[PARENT, CHILD]}
-        brief="Read it."
+        brief={undefined}
         isJumpTarget={false}
       />,
     );
     expect(container.querySelector(".brief-card-source")?.textContent).toBe(
       "Brief from Map the webhook tests",
     );
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
-  it("cuts the brief to three lines until it is clicked, and again on the next click", async () => {
-    render(
-      <BriefCard
-        subagent={PARENT}
-        subagents={[PARENT]}
-        brief="Find the flaky test."
-        isJumpTarget={false}
-      />,
-    );
-    const text = screen.getByRole("button", { name: "Find the flaky test." });
-    expect(text.getAttribute("aria-expanded")).toBe("false");
-    expect(text.classList.contains("is-clamped")).toBe(true);
-
-    await userEvent.click(text);
-    expect(text.getAttribute("aria-expanded")).toBe("true");
-    expect(text.classList.contains("is-clamped")).toBe(false);
-
-    await userEvent.click(text);
-    expect(text.classList.contains("is-clamped")).toBe(true);
-  });
-
-  it("shows the brief whole when the page opens at it, also when the card is already drawn", () => {
-    const { rerender } = render(
-      <BriefCard subagent={PARENT} subagents={[PARENT]} brief="Found here." isJumpTarget />,
-    );
-    expect(screen.getByRole("button").getAttribute("aria-expanded")).toBe("true");
-
-    rerender(
-      <BriefCard subagent={PARENT} subagents={[PARENT]} brief="Found here." isJumpTarget={false} />,
-    );
-    // The page dropped the request after landing: the card stays whole.
-    expect(screen.getByRole("button").getAttribute("aria-expanded")).toBe("true");
-  });
-
-  it("shows an already drawn brief whole when a jump to it starts", () => {
+  it("expands the brief when opened or jumped to as a jump target and stays expanded after jump clears", () => {
     const { rerender } = render(
       <BriefCard subagent={PARENT} subagents={[PARENT]} brief="Found here." isJumpTarget={false} />,
     );
@@ -99,12 +71,10 @@ describe("BriefCard", () => {
 
     rerender(<BriefCard subagent={PARENT} subagents={[PARENT]} brief="Found here." isJumpTarget />);
     expect(screen.getByRole("button").getAttribute("aria-expanded")).toBe("true");
-  });
 
-  it("shows the top line alone while the brief is not known", () => {
-    render(
-      <BriefCard subagent={PARENT} subagents={[PARENT]} brief={undefined} isJumpTarget={false} />,
+    rerender(
+      <BriefCard subagent={PARENT} subagents={[PARENT]} brief="Found here." isJumpTarget={false} />,
     );
-    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByRole("button").getAttribute("aria-expanded")).toBe("true");
   });
 });

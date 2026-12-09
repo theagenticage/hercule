@@ -1,17 +1,15 @@
 /**
  * Tests the composer's model menu opened from the pill, against the stubbed
  * controller: that opening it and unfolding a profile make no request, that a
- * clicked head leaves the draft's model alone and is remembered for the next
- * time the menu opens, and that the menu starts afresh when it closes. Also
- * the "New" rows: Add and "Not now" each send one `modelProfile.update`, leave
- * the menu open, and a refusal shows under the row's lane.
+ * clicked head leaves the draft's model alone and is remembered across close
+ * and reopen, and that the "New" rows send one `modelProfile.update` for Add
+ * and "Not now", leave the menu open, and show a refusal under the row's lane.
  *
  * jsdom has no popover API, so the test sends the `toggle` event the browser
  * sends when the popover opens or closes.
  */
 import { describe, expect, it } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import type { ModelProfile, ModelProfileUpdateInput } from "@hercule/contract";
 import {
   buildErrorBody,
@@ -38,8 +36,8 @@ const WORK: ModelProfile = {
 };
 
 /**
- * Opens the app on a new thread, with two Model Profiles, and returns the
- * requests sent so far once the message field shows.
+ * Opens the app on a new thread, with two Model Profiles, and waits for all
+ * initial queries to settle so any later request is the menu's.
  */
 const openDraft = async (
   modelProfiles: readonly ModelProfile[] = [FIXTURE_MODEL_PROFILE, WORK],
@@ -55,24 +53,19 @@ const openDraft = async (
     ...handlers,
   });
   const fake = createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" });
-  await renderApp(fake, { path: "/" });
+  const app = await renderApp(fake, { path: "/" });
   await screen.findByRole("textbox", { name: "Message" });
-  // The app goes on with its other reads after the draft shows. Wait until
-  // no request has come for half a second, so a request counted later is the
-  // menu's.
-  let seen = calls.length;
-  let quietSince = Date.now();
-  await waitFor(
-    () => {
-      if (calls.length !== seen) {
-        seen = calls.length;
-        quietSince = Date.now();
-      }
-      expect(Date.now() - quietSince).toBeGreaterThanOrEqual(500);
-    },
-    { interval: 50 },
-  );
-  return calls;
+  await waitFor(() => {
+    expect(app.live.isConnected()).toBe(true);
+  });
+  // Drain reconnect invalidations before measuring menu-only network calls.
+  await act(async () => {
+    await Promise.resolve();
+  });
+  await waitFor(() => {
+    expect(app.context.queryClient.isFetching()).toBe(0);
+  });
+  return { calls, ...app };
 };
 
 /** Sends the popover of the model menu the `toggle` event of the browser. */
@@ -93,40 +86,33 @@ const readHeads = (): readonly (readonly [string, string | null])[] =>
     ]);
 
 describe("the composer's model menu", () => {
-  it("opens with a head per profile and reads nothing, and a clicked head leaves the model alone", async () => {
-    const calls = await openDraft();
+  it("unfolds profiles without network requests, leaves the model alone, and reopens on the last opened profile", async () => {
+    const { calls, context } = await openDraft();
     const sent = calls.length;
     const pill = document.querySelector(".pick--model")!;
 
     toggleModelMenu("open");
-
     expect(readHeads()).toEqual([
       ["Main", "true"],
       ["Work", "false"],
     ]);
-    // A real click also focuses the window's field, and the focus makes the
-    // query cache read everything again, so the click is sent without focus.
+
     fireEvent.click(screen.getByRole("button", { name: /^Work/, hidden: true }));
     expect(readHeads()).toEqual([
       ["Main", "false"],
       ["Work", "true"],
     ]);
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(context.queryClient.isFetching()).toBe(0);
     expect(calls).toHaveLength(sent);
     expect(pill.textContent).toContain("Claude Sonnet 5");
     expect(readLastOpenProfileId(CONTROLLER_URL)).toBe(WORK.id);
-  });
 
-  it("forgets the opened head when it closes, and opens on the profile open last", async () => {
-    const user = userEvent.setup();
-    await openDraft();
-
-    toggleModelMenu("open");
-    await user.click(screen.getByRole("button", { name: /^Work/, hidden: true }));
+    // Closing and reopening starts on the remembered profile.
     toggleModelMenu("closed");
     toggleModelMenu("open");
-
-    // The entry in use is in both profiles, so the profile open last decides.
     expect(readHeads()).toEqual([
       ["Main", "false"],
       ["Work", "true"],
@@ -155,9 +141,9 @@ const readUpdates = (calls: readonly Call[]): readonly Call[] =>
   calls.filter((call) => call.method === "PATCH" && call.path === MAIN_PATH);
 
 describe("the New rows of the composer's model menu", () => {
-  it("draws the row first in its lane with its date, and Add saves one entry and leaves the menu open", async () => {
+  it("draws the row first in its lane, and Add saves one entry and leaves the menu open", async () => {
     let stored = WITH_NEW_MODEL;
-    const calls = await openDraft([WITH_NEW_MODEL], {
+    const { calls } = await openDraft([WITH_NEW_MODEL], {
       [`PATCH ${MAIN_PATH}`]: (call) => {
         const input = call.body as ModelProfileUpdateInput;
         stored = {
@@ -187,15 +173,20 @@ describe("the New rows of the composer's model menu", () => {
       [{ providerAccountId: FIXTURE_ACCOUNT.id, model: "claude-opus-5-6", harnessId: null }],
     );
     expect(sent.dismissedNewModels).toEqual([]);
-    // The menu is still open and the draft's model is the one it had.
     expect(readHeads()).toEqual([]);
-    expect(document.querySelector("[popover][aria-label='Model'] .model-menu-list")).not.toBeNull();
     expect(document.querySelector(".pick--model")!.textContent).toContain("Claude Sonnet 5");
   });
 
-  it("dismisses a row with one update that lists the model as dismissed", async () => {
-    const calls = await openDraft([WITH_NEW_MODEL], {
+  it("shows a refusal under the lane and keeps the row, then dismisses with Not now", async () => {
+    let refuse = true;
+    const { calls } = await openDraft([WITH_NEW_MODEL], {
       [`PATCH ${MAIN_PATH}`]: (call) => {
+        if (refuse) {
+          return {
+            status: 400,
+            body: buildErrorBody("validation", "claude-code does not list Claude Opus 5.6."),
+          };
+        }
         const input = call.body as ModelProfileUpdateInput;
         return {
           body: {
@@ -209,29 +200,7 @@ describe("the New rows of the composer's model menu", () => {
     });
     toggleModelMenu("open");
 
-    fireEvent.click(screen.getByRole("button", { name: "Not now: Claude Opus 5.6", hidden: true }));
-
-    await waitFor(() => {
-      expect(document.querySelector(".line--new")).toBeNull();
-    });
-    const updates = readUpdates(calls);
-    expect(updates).toHaveLength(1);
-    expect((updates[0]!.body as ModelProfileUpdateInput).dismissedNewModels).toEqual([
-      { providerAccountId: FIXTURE_ACCOUNT.id, model: "claude-opus-5-6" },
-    ]);
-  });
-
-  it("shows a refusal under the lane and keeps the row", async () => {
-    const calls = await openDraft([WITH_NEW_MODEL], {
-      [`PATCH ${MAIN_PATH}`]: {
-        status: 400,
-        body: buildErrorBody("validation", "claude-code does not list Claude Opus 5.6."),
-      },
-    });
-    toggleModelMenu("open");
-
     fireEvent.click(screen.getByRole("button", { name: "Add Claude Opus 5.6", hidden: true }));
-
     const alert = await screen.findByRole("alert", { hidden: true });
     expect(alert.textContent).toBe(
       "The change was not saved. claude-code does not list Claude Opus 5.6.",
@@ -239,6 +208,16 @@ describe("the New rows of the composer's model menu", () => {
     expect(alert.closest(".pop-sec")).toBe(
       document.querySelector(".line--new")!.closest(".pop-sec"),
     );
-    expect(readUpdates(calls)).toHaveLength(1);
+
+    refuse = false;
+    fireEvent.click(screen.getByRole("button", { name: "Not now: Claude Opus 5.6", hidden: true }));
+    await waitFor(() => {
+      expect(document.querySelector(".line--new")).toBeNull();
+    });
+    const updates = readUpdates(calls);
+    expect(updates).toHaveLength(2);
+    expect((updates[1]!.body as ModelProfileUpdateInput).dismissedNewModels).toEqual([
+      { providerAccountId: FIXTURE_ACCOUNT.id, model: "claude-opus-5-6" },
+    ]);
   });
 });

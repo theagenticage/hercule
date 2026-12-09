@@ -1,7 +1,23 @@
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
-import { beforeEach, vi } from "vitest";
+import { afterEach, beforeEach, vi } from "vitest";
 import { configure } from "@testing-library/dom";
 import rowHeights from "./styles/row-heights.css?raw";
+
+afterEach(async () => {
+  // Under `isolate: false`, @testing-library/react's own top-level `afterEach(cleanup)`
+  // only binds to the first file that imports it. Importing lazily inside `afterEach`
+  // avoids loading React before test files stub globals while guaranteeing cleanup
+  // runs after every test in every file.
+  const { cleanup } = await import("@testing-library/react");
+  cleanup();
+  vi.useRealTimers();
+});
+
+const rowHeightRule = `:root { ${[
+  ...rowHeights.matchAll(/@property\s+(--[\w-]+)\s*\{[^}]*?initial-value:\s*([^;]+);/g),
+]
+  .map(([, name, height]) => `${name!}: ${height!.trim()};`)
+  .join(" ")} }`;
 
 /**
  * Lets `waitFor`, `findBy*` and `waitForElementToBeRemoved` wait up to 30
@@ -270,12 +286,9 @@ window.cancelIdleCallback = (handle) => {
  * then sets `data-text-size` (`changeTextSize` in app/testing.tsx).
  */
 beforeEach(() => {
-  const declarations = [
-    ...rowHeights.matchAll(/@property\s+(--[\w-]+)\s*\{[^}]*?initial-value:\s*([^;]+);/g),
-  ].map(([, name, height]) => `${name!}: ${height!.trim()};`);
   document.head.querySelector("style[data-row-heights]")?.remove();
   const sheet = document.createElement("style");
   sheet.dataset.rowHeights = "";
-  sheet.textContent = `:root { ${declarations.join(" ")} }`;
+  sheet.textContent = rowHeightRule;
   document.head.append(sheet);
 });

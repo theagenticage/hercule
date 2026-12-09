@@ -50,23 +50,27 @@ const readValidationIssues = (
 };
 
 describe("validateOptions", () => {
-  it.each([
-    ["an option the model does not offer", "clever", { nope: true }, "options.nope"],
-    [
-      "a string where a boolean option needs true or false",
-      "clever",
-      { fastMode: "yes" },
-      "options.fastMode",
-    ],
-    ["a value the select does not offer", "clever", { effort: "extreme" }, "options.effort"],
-    ["a model the catalog does not describe", "unknown", { effort: "high" }, "options.effort"],
-  ])("rejects %s", (_what, model, given, path) => {
-    const issues = readValidationIssues(MODELS, model, given);
+  it("validates option names, value types, select choices, unknown models, and multi-issue reporting", () => {
+    const invalidCases: ReadonlyArray<readonly [string, string, ModelOptions, string]> = [
+      ["an option the model does not offer", "clever", { nope: true }, "options.nope"],
+      [
+        "a string where a boolean option needs true or false",
+        "clever",
+        { fastMode: "yes" },
+        "options.fastMode",
+      ],
+      ["a value the select does not offer", "clever", { effort: "extreme" }, "options.effort"],
+      ["a model the catalog does not describe", "unknown", { effort: "high" }, "options.effort"],
+    ];
+    for (const [label, model, given, path] of invalidCases) {
+      const issues = readValidationIssues(MODELS, model, given);
+      expect(
+        issues.map((issue) => issue.path.join(".")),
+        label,
+      ).toEqual([path]);
+    }
 
-    expect(issues.map((issue) => issue.path.join("."))).toEqual([path]);
-  });
-
-  it("blames the runner for a model it reported no descriptor for, and the model for every other error", () => {
+    // Blames the runner for a model it reported no descriptor for, and the model otherwise.
     expect(readValidationIssues(MODELS, "unknown", { effort: "high" })[0]?.message).toBe(
       "the runner reported no descriptor for unknown",
     );
@@ -76,22 +80,27 @@ describe("validateOptions", () => {
     expect(readValidationIssues(MODELS, "clever", { nope: true })[0]?.message).toBe(
       "clever has no option named nope",
     );
-  });
 
-  it("reports every invalid option at once, not just the first", () => {
-    const issues = readValidationIssues(MODELS, "clever", { effort: "extreme", fastMode: "yes" });
-
-    expect(issues.map((issue) => issue.path.join("."))).toEqual([
+    // Reports every invalid option at once, not just the first.
+    const multi = readValidationIssues(MODELS, "clever", { effort: "extreme", fastMode: "yes" });
+    expect(multi.map((issue) => issue.path.join("."))).toEqual([
       "options.effort",
       "options.fastMode",
     ]);
-  });
 
-  it.each([
-    ["values the model offers", MODELS, { effort: "low", fastMode: true }],
-    ["no options at all, even against an empty catalog", [], {}],
-  ])("passes %s", (_what, models, given) => {
-    expect(Exit.isSuccess(Effect.runSyncExit(validateOptions(models, "clever", given)))).toBe(true);
+    // Passes offered values and empty options against an empty catalog.
+    const validCases: ReadonlyArray<
+      readonly [string, ReadonlyArray<ModelDescriptor>, ModelOptions]
+    > = [
+      ["values the model offers", MODELS, { effort: "low", fastMode: true }],
+      ["no options at all, even against an empty catalog", [], {}],
+    ];
+    for (const [label, models, given] of validCases) {
+      expect(
+        Exit.isSuccess(Effect.runSyncExit(validateOptions(models, "clever", given))),
+        label,
+      ).toBe(true);
+    }
   });
 });
 
@@ -104,17 +113,7 @@ const CONTROLLER = {
   "session.idleUnloadMinutes": 5,
 };
 
-describe("buildStepSessionTimeouts", () => {
-  it("unloads the session five seconds after its turn ends, whatever the idle unload setting", () => {
-    expect(buildStepSessionTimeouts(CONTROLLER)).toEqual({
-      inactivityMs: 10 * MINUTE_MS,
-      absoluteMs: 60 * MINUTE_MS,
-      idleMs: 5_000,
-    });
-  });
-});
-
-describe("buildContinuingSpec", () => {
+describe("buildStepSessionTimeouts and buildContinuingSpec", () => {
   const CONVERSATION_ID = "0199e0e7-0000-7000-8000-0000000000c1";
   const RUN_ID = "0199e0e7-0000-7000-8000-0000000000a1";
   const buildParent = (timeouts: SessionSpec["timeouts"]): SessionSpec => ({
@@ -125,20 +124,26 @@ describe("buildContinuingSpec", () => {
     timeouts,
   });
 
-  it.each([
-    {
-      does: "answers a conversation",
-      session: { conversationId: CONVERSATION_ID, runId: null },
-      idleMs: 5 * MINUTE_MS,
-    },
-    {
-      does: "runs a workflow run's agent step",
-      session: { conversationId: null, runId: RUN_ID },
+  it("computes step timeouts, continuing idle-unload rules, and preserves parent autoCompaction", () => {
+    expect(buildStepSessionTimeouts(CONTROLLER), "step session timeouts").toEqual({
+      inactivityMs: 10 * MINUTE_MS,
+      absoluteMs: 60 * MINUTE_MS,
       idleMs: 5_000,
-    },
-  ])(
-    "gives the idle unload to a session that $does, whatever the parent's spec held",
-    ({ session, idleMs }) => {
+    });
+
+    const idleCases = [
+      {
+        does: "answers a conversation",
+        session: { conversationId: CONVERSATION_ID, runId: null },
+        idleMs: 5 * MINUTE_MS,
+      },
+      {
+        does: "runs a workflow run's agent step",
+        session: { conversationId: null, runId: RUN_ID },
+        idleMs: 5_000,
+      },
+    ] as const;
+    for (const { does, session, idleMs } of idleCases) {
       const spec = buildContinuingSpec(
         buildParent({ inactivityMs: MINUTE_MS, absoluteMs: MINUTE_MS }),
         CONTROLLER,
@@ -146,16 +151,14 @@ describe("buildContinuingSpec", () => {
         { nativeSessionId: "native-1", mode: "resume" },
         session,
       );
-
-      expect(spec.timeouts).toEqual({
+      expect(spec.timeouts, does).toEqual({
         inactivityMs: 10 * MINUTE_MS,
         absoluteMs: 60 * MINUTE_MS,
         idleMs,
       });
-    },
-  );
+    }
 
-  it("keeps the token limit the parent was placed with, not the current setting", () => {
+    // Keeps the token limit the parent was placed with, not the current setting.
     for (const autoCompaction of [false, { tokenLimit: 300_000 }] as const) {
       const spec = buildContinuingSpec(
         { ...buildParent({ inactivityMs: MINUTE_MS, absoluteMs: MINUTE_MS }), autoCompaction },
@@ -164,40 +167,41 @@ describe("buildContinuingSpec", () => {
         { nativeSessionId: "native-1", mode: "resume" },
         { conversationId: null, runId: null },
       );
-
       expect(spec.autoCompaction).toEqual(autoCompaction);
     }
-  });
 
-  it("gives no idle unload to a session that answers no conversation and runs no step, even from a parent that had one", () => {
-    const spec = buildContinuingSpec(
+    // Gives no idle unload to a session answering neither conversation nor step.
+    const standalone = buildContinuingSpec(
       buildParent({ inactivityMs: MINUTE_MS, absoluteMs: MINUTE_MS, idleMs: MINUTE_MS }),
       CONTROLLER,
       { model: "clever", options: {} },
       { nativeSessionId: "native-1", mode: "fork" },
       { conversationId: null, runId: null },
     );
-
-    expect(spec.timeouts).toEqual({ inactivityMs: 10 * MINUTE_MS, absoluteMs: 60 * MINUTE_MS });
+    expect(standalone.timeouts, "standalone fork").toEqual({
+      inactivityMs: 10 * MINUTE_MS,
+      absoluteMs: 60 * MINUTE_MS,
+    });
   });
 });
 
 describe("buildAutoCompaction", () => {
-  it("sets the controller's limit for a harness that takes one", () => {
+  it("sets the controller limit for native harnesses and leaves default otherwise", () => {
     expect(buildAutoCompaction({ "session.autoCompactTokenLimit": 200_000 }, "native")).toEqual({
       autoCompaction: { tokenLimit: 200_000 },
     });
-  });
 
-  it.each([
-    ["the setting is unset", {}, "native"],
-    ["the setting is null", { "session.autoCompactTokenLimit": null }, "native"],
-    [
-      "the harness compacts at its own threshold",
-      { "session.autoCompactTokenLimit": 200_000 },
-      "unsupported",
-    ],
-  ] as const)("leaves the harness's default when %s", (_when, controller, support) => {
-    expect(buildAutoCompaction(controller, support)).toEqual({});
+    const defaultCases = [
+      ["the setting is unset", {}, "native"],
+      ["the setting is null", { "session.autoCompactTokenLimit": null }, "native"],
+      [
+        "the harness compacts at its own threshold",
+        { "session.autoCompactTokenLimit": 200_000 },
+        "unsupported",
+      ],
+    ] as const;
+    for (const [label, controller, support] of defaultCases) {
+      expect(buildAutoCompaction(controller, support), label).toEqual({});
+    }
   });
 });

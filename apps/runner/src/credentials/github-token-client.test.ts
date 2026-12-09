@@ -51,27 +51,23 @@ const printed = (): { out: string; err: string } => ({
 });
 
 describe("hercule github-token", () => {
-  it("prints the token the runner answers with, asking with the session's own token", async () => {
+  it("prints a fresh token on success and prints the runner's reason to stderr on refusal", async () => {
     let asked = "";
-    const path = await serve((request, socket) => {
+    const okPath = await serve((request, socket) => {
       asked = request;
       socket.write('{"token":"ghp_fresh"}\n');
     });
-
-    await runGithubToken([], { HERCULE_RUNNER_SOCKET: path, HERCULE_TOKEN: "session-token" });
-
+    await runGithubToken([], { HERCULE_RUNNER_SOCKET: okPath, HERCULE_TOKEN: "session-token" });
     expect(JSON.parse(asked)).toEqual({ kind: "githubToken", sessionToken: "session-token" });
     expect(printed()).toEqual({ out: "ghp_fresh\n", err: "" });
     expect(process.exitCode).toBe(0);
-  });
 
-  it("prints the runner's reason as one line on stderr and fails", async () => {
-    const path = await serve((_request, socket) =>
+    vi.clearAllMocks();
+    process.exitCode = 0;
+    const reasonPath = await serve((_request, socket) =>
       socket.write('{"reason":"the Connection \'work\' needs reconnecting"}\n'),
     );
-
-    await runGithubToken([], { HERCULE_RUNNER_SOCKET: path, HERCULE_TOKEN: "session-token" });
-
+    await runGithubToken([], { HERCULE_RUNNER_SOCKET: reasonPath, HERCULE_TOKEN: "session-token" });
     expect(printed()).toEqual({
       out: "",
       err: "hercule: no fresh GitHub token (the Connection 'work' needs reconnecting)\n",
@@ -79,70 +75,66 @@ describe("hercule github-token", () => {
     expect(process.exitCode).toBe(1);
   });
 
-  describe("with arguments", () => {
-    /** A runner that would answer with a token, so a token on stdout means the client asked for one. */
-    const serveToken = (): Promise<string> =>
-      serve((_request, socket) => socket.write('{"token":"ghp_fresh"}\n'));
+  it("handles --help/-h and refuses unexpected arguments without querying the socket", async () => {
+    const path = await serve((_request, socket) => socket.write('{"token":"ghp_fresh"}\n'));
 
-    it.each([["--help"], ["-h"]])("prints help and no token for %s", async (flag) => {
-      const path = await serveToken();
-
+    for (const flag of ["--help", "-h"]) {
+      vi.clearAllMocks();
+      process.exitCode = 0;
       await runGithubToken([flag], { HERCULE_RUNNER_SOCKET: path, HERCULE_TOKEN: "session-token" });
-
       const { out, err } = printed();
-      expect(out).toContain("hercule github-token");
-      expect(out).not.toContain("ghp_fresh");
-      expect(err).toBe("");
-      expect(process.exitCode).toBe(0);
-    });
+      expect(out, flag).toContain("hercule github-token");
+      expect(out, flag).not.toContain("ghp_fresh");
+      expect(err, flag).toBe("");
+      expect(process.exitCode, flag).toBe(0);
+    }
 
-    it.each([[["--bogus"]], [["extra"]], [["--help", "extra"]]])(
-      "refuses %j, says what to run instead, and prints no token",
-      async (args) => {
-        const path = await serveToken();
-
-        await runGithubToken(args, { HERCULE_RUNNER_SOCKET: path, HERCULE_TOKEN: "session-token" });
-
-        expect(printed()).toEqual({
-          out: "",
-          err: `hercule: github-token takes no arguments. Run "hercule github-token --help" for help.\n`,
-        });
-        expect(process.exitCode).toBe(2);
-      },
-    );
+    for (const args of [["--bogus"], ["extra"], ["--help", "extra"]]) {
+      vi.clearAllMocks();
+      process.exitCode = 0;
+      await runGithubToken(args, { HERCULE_RUNNER_SOCKET: path, HERCULE_TOKEN: "session-token" });
+      expect(printed(), JSON.stringify(args)).toEqual({
+        out: "",
+        err: `hercule: github-token takes no arguments. Run "hercule github-token --help" for help.\n`,
+      });
+      expect(process.exitCode, JSON.stringify(args)).toBe(2);
+    }
   });
 
-  it.each([
-    ["the socket variable", { HERCULE_TOKEN: "session-token" }],
-    ["the session token", { HERCULE_RUNNER_SOCKET: "/nowhere.sock" }],
-  ])("fails without connecting when %s is missing", async (_name, env) => {
-    await runGithubToken([], env);
+  it("fails cleanly on missing env vars, unreachable socket, or timeout", async () => {
+    for (const [label, env] of [
+      ["missing socket", { HERCULE_TOKEN: "session-token" }],
+      ["missing token", { HERCULE_RUNNER_SOCKET: "/nowhere.sock" }],
+    ] as const) {
+      vi.clearAllMocks();
+      process.exitCode = 0;
+      await runGithubToken([], env);
+      expect(printed(), label).toEqual({
+        out: "",
+        err: "hercule: no fresh GitHub token (not in a Hercule session)\n",
+      });
+      expect(process.exitCode, label).toBe(1);
+    }
 
-    expect(printed()).toEqual({
-      out: "",
-      err: "hercule: no fresh GitHub token (not in a Hercule session)\n",
-    });
-    expect(process.exitCode).toBe(1);
-  });
-
-  it("fails when no runner listens on the socket", async () => {
-    const path = join(createTemporaryDir("hercule-github-token-"), "gone.sock");
-
-    await runGithubToken([], { HERCULE_RUNNER_SOCKET: path, HERCULE_TOKEN: "session-token" });
-
-    expect(printed()).toEqual({
+    vi.clearAllMocks();
+    process.exitCode = 0;
+    const gonePath = join(createTemporaryDir("hercule-github-token-"), "gone.sock");
+    await runGithubToken([], { HERCULE_RUNNER_SOCKET: gonePath, HERCULE_TOKEN: "session-token" });
+    expect(printed(), "unreachable").toEqual({
       out: "",
       err: "hercule: no fresh GitHub token (the runner could not be reached)\n",
     });
     expect(process.exitCode).toBe(1);
-  });
 
-  it("fails when the runner does not answer within the deadline", async () => {
-    const path = await serve(() => undefined);
-
-    await runGithubToken([], { HERCULE_RUNNER_SOCKET: path, HERCULE_TOKEN: "session-token" }, 50);
-
-    expect(printed()).toEqual({
+    vi.clearAllMocks();
+    process.exitCode = 0;
+    const silentPath = await serve(() => undefined);
+    await runGithubToken(
+      [],
+      { HERCULE_RUNNER_SOCKET: silentPath, HERCULE_TOKEN: "session-token" },
+      50,
+    );
+    expect(printed(), "timeout").toEqual({
       out: "",
       err: "hercule: no fresh GitHub token (the runner did not answer in time)\n",
     });

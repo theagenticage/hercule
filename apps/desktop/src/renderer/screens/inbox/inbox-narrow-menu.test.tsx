@@ -1,4 +1,3 @@
-/** Tests Narrow, the menu over what the list holds: its groups, its values, its picks and its keys. */
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -34,7 +33,6 @@ const FACETS: NarrowFacet[] = [
   },
 ];
 
-/** Renders the menu over a Narrow button, and returns what it called. */
 const renderMenu = () => {
   const onPick = vi.fn<(clause: InboxClause) => void>();
   const onClose = vi.fn<() => void>();
@@ -53,63 +51,51 @@ const renderMenu = () => {
 };
 
 describe("InboxNarrowMenu", () => {
-  it("groups the facets by source under a heading", () => {
-    renderMenu();
-    expect(screen.getByText("Narrow what the list holds")).toBeTruthy();
+  it("groups facets by source, drills into values and back, and picks clauses with or without connectionId", async () => {
+    const user = userEvent.setup();
+    const { onPick, unmount, anchor } = renderMenu();
     const linear = screen.getByRole("group", { name: "Linear", hidden: true });
     expect(
       within(linear)
         .getAllByRole("menuitem", { hidden: true })
-        .map((item) => item.textContent),
+        .map((i) => i.textContent),
     ).toEqual(["Project", "Team"]);
-    expect(
-      within(screen.getByRole("group", { name: "Sentry", hidden: true })).getByText("Level"),
-    ).toBeTruthy();
-  });
 
-  it("opens a facet's values with their counts, and goes back", async () => {
-    const user = userEvent.setup();
-    renderMenu();
     await user.click(screen.getByRole("menuitem", { name: "Linear project", hidden: true }));
-    expect(
-      screen.getAllByRole("menuitem", { hidden: true }).map((item) => item.textContent),
-    ).toEqual(["Linear project", "Checkout revamp4", "Mobile 3.01"]);
-    await user.click(screen.getByRole("menuitem", { name: "Linear project", hidden: true }));
-    expect(screen.getByRole("group", { name: "Sentry", hidden: true })).toBeTruthy();
-  });
-
-  it("picks a value as a clause tied to its source and account", async () => {
-    const user = userEvent.setup();
-    const { onPick } = renderMenu();
-    await user.click(screen.getByRole("menuitem", { name: "Linear project", hidden: true }));
+    expect(screen.getAllByRole("menuitem", { hidden: true }).map((i) => i.textContent)).toEqual([
+      "Linear project",
+      "Checkout revamp4",
+      "Mobile 3.01",
+    ]);
     await user.click(screen.getByRole("menuitem", { name: /Checkout revamp/, hidden: true }));
-    expect(onPick).toHaveBeenCalledWith({
+    expect(onPick).toHaveBeenLastCalledWith({
       key: "project",
       op: "is",
       value: "proj-1",
       source: "linear",
       connectionId: "conn-linear",
     });
-  });
 
-  it("leaves out the account of a source that has none", async () => {
-    const user = userEvent.setup();
-    const { onPick } = renderMenu();
+    // Back to root and pick a source without connectionId.
+    await user.click(screen.getByRole("menuitem", { name: "Linear project", hidden: true }));
     await user.click(screen.getByRole("menuitem", { name: "Sentry level", hidden: true }));
     await user.click(screen.getByRole("menuitem", { name: /error/, hidden: true }));
-    expect(onPick).toHaveBeenCalledWith({
+    expect(onPick).toHaveBeenLastCalledWith({
       key: "level",
       op: "is",
       value: "error",
       source: "sentry",
     });
+    unmount();
+    anchor.remove();
   });
 
-  it("owns the keyboard: arrows move, Return picks, Esc closes and returns the focus", async () => {
+  it("handles keyboard focus, arrow wrapping, Enter drill-in, and closes on Esc/Tab/outside click restoring focus", async () => {
     const user = userEvent.setup();
     const keysSeenByPage = vi.fn();
     document.addEventListener("keydown", keysSeenByPage);
     const { onClose, anchor, unmount } = renderMenu();
+
     expect(document.activeElement).toBe(
       screen.getByRole("menuitem", { name: "Linear project", hidden: true }),
     );
@@ -117,27 +103,20 @@ describe("InboxNarrowMenu", () => {
     expect(document.activeElement).toBe(
       screen.getByRole("menuitem", { name: "Linear team", hidden: true }),
     );
-    await user.keyboard("{ArrowUp}{ArrowUp}");
+    await user.keyboard("{ArrowUp}{ArrowUp}{Enter}");
     expect(document.activeElement).toBe(
       screen.getByRole("menuitem", { name: "Sentry level", hidden: true }),
     );
-    await user.keyboard("{Enter}");
-    expect(screen.getByRole("menuitem", { name: "Sentry level", hidden: true })).toBeTruthy();
-    expect(document.activeElement).toBe(screen.getAllByRole("menuitem", { hidden: true })[0]);
+
     await user.keyboard("{Escape}");
-    expect(onClose).toHaveBeenCalledOnce();
+    await user.keyboard("{Tab}");
+    await user.click(document.body);
+    expect(onClose).toHaveBeenCalledTimes(3);
     expect(keysSeenByPage).not.toHaveBeenCalled();
+
     unmount();
     expect(document.activeElement).toBe(anchor);
     document.removeEventListener("keydown", keysSeenByPage);
-  });
-
-  it("closes on Tab and on a press outside it", async () => {
-    const user = userEvent.setup();
-    const { onClose } = renderMenu();
-    await user.keyboard("{Tab}");
-    expect(onClose).toHaveBeenCalledTimes(1);
-    await user.click(document.body);
-    expect(onClose).toHaveBeenCalledTimes(2);
+    anchor.remove();
   });
 });

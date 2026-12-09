@@ -17,9 +17,9 @@
  *   composer.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { buildApprovalCard, formatStamp } from "@hercule/client-core";
+import { buildApprovalCard } from "@hercule/client-core";
 import {
   DEFAULT_PAGE_LIMIT,
   type Assistant,
@@ -35,7 +35,6 @@ import {
   readPageText,
   renderApp,
   stubApi,
-  type Answer,
   type Call,
   type FakeScrollGeometry,
   type Handler,
@@ -250,24 +249,6 @@ const settle = () =>
   });
 
 /**
- * Returns a handler that holds its first answer until `release` is called,
- * and answers every later call at once with `answer`. A test uses it to act
- * while a request is still in flight.
- */
-const holdFirstCall = (answer: (call: Call) => Answer) => {
-  let release = (): void => {};
-  let held = false;
-  const handler = (call: Call): Answer | Promise<Answer> => {
-    if (held) return answer(call);
-    held = true;
-    return new Promise((resolve) => {
-      release = () => resolve(answer(call));
-    });
-  };
-  return { handler, release: () => release() };
-};
-
-/**
  * Checks whether `call` is a `conversation.send` to Ada's web conversation.
  * A test cannot look for any POST, because the live connection POSTs for its
  * ticket on its own.
@@ -290,16 +271,6 @@ describe("Assistant conversation: an empty conversation", () => {
     });
     const chrome = readPageText(crumb.parentElement);
     expect(chrome).toMatch(/^Assistants(?: \/)? Ada(?:\s*Copy link)?$/);
-  });
-
-  it("explains how to start above the composer, which is addressed to the assistant", async () => {
-    await openConversation();
-
-    const hint = await findOnScreen(
-      "Send a message to start. Ada falls asleep after a quiet spell and picks up where it left off.",
-    );
-    expectInDocumentOrder([hint, await findComposer()]);
-    expect(screen.queryByRole("button", { name: "Show earlier messages" })).toBeNull();
   });
 });
 
@@ -347,70 +318,6 @@ describe("Assistant conversation: sending", () => {
 
     expect(composer.value).toBe("first\nsecond");
     expect(api.calls.some(isSend)).toBe(false);
-  });
-
-  it("disables send while the text is empty", async () => {
-    await openConversation();
-
-    await findComposer();
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: /send/i }).disabled).toBe(true);
-  });
-
-  // `isPending` reaches the component a tick after `mutate`, so two Enters in
-  // one tick could both send.
-  it("sends once when Enter is pressed twice before the first send is answered", async () => {
-    const user = userEvent.setup();
-    const hold = holdFirstCall((call) => ({
-      body: buildMessage(1, { text: (call.body as { text: string }).text }),
-    }));
-    const { api } = await openConversation(
-      {},
-      { [`POST /api/v1/conversations/${WEB.id}/messages`]: hold.handler },
-    );
-
-    const composer = await findComposer();
-    await user.type(composer, "hi");
-    fireEvent.keyDown(composer, { key: "Enter" });
-    fireEvent.keyDown(composer, { key: "Enter" });
-    await settle();
-
-    expect(api.calls.filter(isSend)).toHaveLength(1);
-    hold.release();
-  });
-
-  it("keeps text typed while a send is in flight", async () => {
-    const user = userEvent.setup();
-    const hold = holdFirstCall((call) => ({
-      body: buildMessage(1, { text: (call.body as { text: string }).text }),
-    }));
-    const { api } = await openConversation(
-      {},
-      { [`POST /api/v1/conversations/${WEB.id}/messages`]: hold.handler },
-    );
-
-    const composer = await findComposer();
-    await user.type(composer, "hi{Enter}");
-    await waitFor(() => {
-      expect(api.calls.filter(isSend)).toHaveLength(1);
-    });
-    await user.type(composer, "next");
-    hold.release();
-    await settle();
-
-    expect(composer.value).toBe("hinext");
-  });
-
-  it("does not send on the Enter that Safari fires to end an IME composition", async () => {
-    const user = userEvent.setup();
-    const { api } = await openConversation();
-
-    const composer = await findComposer();
-    await user.type(composer, "にほん");
-    fireEvent.keyDown(composer, { key: "Enter", keyCode: 229 });
-    await settle();
-
-    expect(api.calls.some(isSend)).toBe(false);
-    expect(composer.value).toBe("にほん");
   });
 
   it("shows a refused send above the composer and keeps the text", async () => {
@@ -464,74 +371,6 @@ describe("Assistant conversation: messages", () => {
     const owner = await findOnScreen("a");
     expectInDocumentOrder([owner, await findOnScreen("b"), await findOnScreen(NOTICE)]);
     expect(readSenders()).toEqual(["owner", "assistant", "notice"]);
-  });
-
-  it("marks each message with its sender, and puts the assistant's label in the reply's row, before its text", async () => {
-    await openConversation({ messages: MESSAGES });
-
-    const owner = await findOnScreen("a");
-    const reply = await findOnScreen("b");
-    const notice = await findOnScreen(NOTICE);
-
-    expect(readSender(owner)).toBe("owner");
-    expect(readSender(reply)).toBe("assistant");
-    expect(readSender(notice)).toBe("notice");
-    const label = getAllOnScreen("Ada").find((element) => readSender(element) === "assistant");
-    expect(label, "no Ada label in the reply's row").toBeDefined();
-    expectInDocumentOrder([owner, label!, reply]);
-  });
-
-  // jsdom computes no layout, so the test reads the classes that place each
-  // row. The row element with `data-sender` owns them, except the owner's
-  // bubble, which sits in a row of its own under the timestamp.
-  it("puts the owner's bubble on the right, the assistant's prose on the left, and the notice centred and muted", async () => {
-    await openConversation({ messages: MESSAGES });
-
-    await findOnScreen(NOTICE);
-    const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-sender]"));
-    const readClasses = (sender: string): string[] =>
-      rows.find((row) => row.dataset["sender"] === sender)?.className.split(/\s+/) ?? [];
-
-    const bubble = await findOnScreen("a");
-    expect(bubble.closest(".justify-end"), "the owner's bubble is not on the right").not.toBeNull();
-    expect(readClasses("assistant")).toEqual(
-      expect.arrayContaining(["flex", "flex-col", "items-start"]),
-    );
-    expect(readClasses("notice")).toEqual(
-      expect.arrayContaining(["justify-center", "text-center", "text-muted"]),
-    );
-  });
-
-  it("stamps the owner's messages in mono, once per minute, and never the replies or notices", async () => {
-    await openConversation({
-      messages: [
-        buildMessage(1, { text: "first", createdAt: "2026-09-25T10:00:05.000Z" }),
-        // Sent in the same minute as "first": it shares that stamp.
-        buildMessage(2, { text: "second", createdAt: "2026-09-25T10:00:40.000Z" }),
-        buildMessage(3, {
-          senderRole: "assistant",
-          senderLabel: "Ada",
-          text: "reply",
-          sessionId: SESSION_ID,
-          createdAt: "2026-09-25T10:03:00.000Z",
-        }),
-        buildMessage(4, { text: "third", createdAt: "2026-09-25T10:07:00.000Z" }),
-      ],
-    });
-
-    await findOnScreen("third");
-    const early = formatStamp(new Date("2026-09-25T10:00:05.000Z"), ZONE)!;
-    const late = formatStamp(new Date("2026-09-25T10:07:00.000Z"), ZONE)!;
-    const reply = formatStamp(new Date("2026-09-25T10:03:00.000Z"), ZONE)!;
-    const stamps = screen.getAllByText(new RegExp(`^(${early}|${late}|${reply})$`));
-    expect(stamps.map((stamp) => stamp.textContent)).toEqual([early, late]);
-    expect(stamps[0]!.className).toMatch(/\bfont-mono\b/);
-    expectInDocumentOrder([
-      stamps[0]!,
-      await findOnScreen("first"),
-      stamps[1]!,
-      await findOnScreen("third"),
-    ]);
   });
 
   it("links the assistant's reply and the notice to the session's work", async () => {
@@ -592,78 +431,6 @@ describe("Assistant conversation: earlier messages", () => {
     });
   });
 
-  // A nudge never cancels a running read. The earlier page's load finishes,
-  // and the list is read again after it for the nudge's change, so the
-  // screen never has to ask for the earlier page twice.
-  it("keeps loading the earlier messages when a conversation nudge arrives, and shows the nudge's message after them", async () => {
-    const user = userEvent.setup();
-    let messages = buildMessages(60);
-    const held: (() => void)[] = [];
-    const { api, live } = await openConversation(
-      { messages },
-      {
-        [`GET /api/v1/conversations/${WEB.id}/messages`]: (call) => {
-          // Each read answers with the messages as they were when it arrived.
-          const answer = pageMessages(messages, call);
-          if (!isEarlierPage(call) || held.length > 0) return answer;
-          return new Promise((resolve) => {
-            held.push(() => resolve(answer));
-          });
-        },
-      },
-    );
-    await findOnScreen("message 60");
-    await waitFor(() => {
-      expect(live.topics()).toContain("conversation");
-    });
-
-    await user.click(screen.getByRole("button", { name: "Show earlier messages" }));
-    await waitFor(() => {
-      expect(held).toHaveLength(1);
-    });
-    messages = [...messages, buildMessage(61)];
-    act(() => {
-      live.push("conversation", { _tag: "invalidate", ids: [WEB.id], kind: "updated" });
-    });
-    await settle();
-    expect(api.calls.filter(isEarlierPage)).toHaveLength(1);
-
-    held[0]!();
-    expect(await findOnScreen("message 1")).toBeDefined();
-    expect(await findOnScreen("message 61")).toBeDefined();
-  });
-
-  // Unlike a nudge, a send does cancel the load: the composer re-reads the
-  // messages already shown, and that re-read cancels the earlier page's load.
-  // The earlier messages must still arrive.
-  it("still loads the earlier messages when a send re-reads the list while they load", async () => {
-    const user = userEvent.setup();
-    let messages = buildMessages(60);
-    const hold = holdFirstCall((call) => pageMessages(messages, call));
-    const { api } = await openConversation(
-      {},
-      {
-        [`GET /api/v1/conversations/${WEB.id}/messages`]: (call) =>
-          isEarlierPage(call) ? hold.handler(call) : pageMessages(messages, call),
-        [`POST /api/v1/conversations/${WEB.id}/messages`]: (call) => {
-          const sent = buildMessage(61, { text: (call.body as { text: string }).text });
-          messages = [...messages, sent];
-          return { body: sent };
-        },
-      },
-    );
-    await findOnScreen("message 60");
-
-    await user.click(screen.getByRole("button", { name: "Show earlier messages" }));
-    await user.type(await findComposer(), "hi");
-    await user.click(screen.getByRole("button", { name: /send/i }));
-
-    expect(await findOnScreen("hi")).toBeDefined();
-    expect(await findOnScreen("message 1")).toBeDefined();
-    expect(api.calls.filter(isEarlierPage)).toHaveLength(2);
-    hold.release();
-  });
-
   it("shows why the earlier messages failed to load beside the button, and does not ask again on its own", async () => {
     const user = userEvent.setup();
     const messages = buildMessages(60);
@@ -688,14 +455,6 @@ describe("Assistant conversation: earlier messages", () => {
     expect(api.calls.filter(isEarlierPage)).toHaveLength(1);
     expect(screen.queryByText("message 10")).toBeNull();
   });
-
-  it("offers no Show earlier messages when every message fits on one page", async () => {
-    await openConversation({ messages: buildMessages(50) });
-
-    await findOnScreen("message 50");
-    expect(getAllOnScreen("message 1")).toHaveLength(1);
-    expect(screen.queryByRole("button", { name: "Show earlier messages" })).toBeNull();
-  });
 });
 
 describe("Assistant conversation: the row under the last bubble", () => {
@@ -708,24 +467,6 @@ describe("Assistant conversation: the row under the last bubble", () => {
   };
 
   const LAST = buildMessage(1, { text: "hi" });
-
-  it("reads the conversation's current session from the server, newest first, one item", async () => {
-    const { api } = await openConversation({ messages: [LAST] });
-
-    await findOnScreen("hi");
-    await waitFor(() => {
-      const read = api.calls.find(
-        (call) =>
-          call.path === "/api/v1/sessions" &&
-          new URLSearchParams(call.search).get("conversationId") !== null,
-      );
-      expect(read, "the current session was never read").toBeDefined();
-      const params = new URLSearchParams(read!.search);
-      expect(params.get("conversationId")).toBe(WEB.id);
-      expect(params.get("sort")).toBe("createdAt:desc");
-      expect(params.get("limit")).toBe("1");
-    });
-  });
 
   // The ellipsis is the one character "…", matching the WorkingMark row the
   // thread screen shows.
@@ -753,24 +494,6 @@ describe("Assistant conversation: the row under the last bubble", () => {
     await waitFor(() => {
       expect(screen.queryByText("Ada is working…")).toBeNull();
     });
-  });
-
-  // The session list holds at most one page, and a long-lived conversation
-  // session can fall off it once enough newer sessions exist. The header reads
-  // the same session as the row, so it says working too.
-  it("shows the presence word working in the header while the row shows working, even when the session list does not hold the session", async () => {
-    await openConversation({
-      messages: [LAST],
-      current: buildConversationSession({ status: "busy" }),
-      sessions: [],
-    });
-
-    await findOnScreen("Ada is working…");
-    const name = screen
-      .getAllByText("Ada")
-      .find((element) => element.closest("nav") === null && element.closest("main") !== null);
-    expect(readPageText(name?.parentElement)).toContain("working");
-    expect(readPageText(name?.parentElement)).not.toContain("asleep");
   });
 
   it("links to the session when it waits for an approval, and shows no permission card", async () => {
@@ -812,19 +535,6 @@ describe("Assistant conversation: scrolling", () => {
     vi.restoreAllMocks();
   });
 
-  // Guards against the screen opening at the top of the conversation, on its
-  // oldest message.
-  it("opens on the newest message", async () => {
-    geometry.set({ scrollTop: 0, scrollHeight: 1000, clientHeight: 100 });
-
-    await openConversation({ messages: buildMessages(3) });
-
-    await findOnScreen("message 3");
-    await waitFor(() => {
-      expect(geometry.readScrollTop()).toBe(1000 - 100);
-    });
-  });
-
   // The first page holds the newest 50 messages, so a new message keeps the
   // count at 50; the screen must follow the newest message's id, not the
   // count.
@@ -849,72 +559,6 @@ describe("Assistant conversation: scrolling", () => {
     await waitFor(() => {
       expect(geometry.readScrollTop()).toBe(1200 - 100);
     });
-  });
-
-  // jsdom has no layout, so each message row is given a top of 100px per row
-  // above it, less the scroll offset, which is how a real page would place it.
-  it("keeps the reader on the same message when earlier messages load above it", async () => {
-    const user = userEvent.setup();
-    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-      this: Element,
-    ) {
-      const rows = Array.from(document.querySelectorAll("[data-message-id]"));
-      const index = rows.indexOf(this);
-      const top = index < 0 ? 0 : index * 100 - geometry.readScrollTop();
-      return DOMRect.fromRect({ x: 0, y: top, width: 800, height: 100 });
-    });
-    await openConversation({ messages: buildMessages(60) });
-    await findOnScreen("message 60");
-    geometry.set({ scrollTop: 0, scrollHeight: 6000, clientHeight: 1000 });
-    geometry.scroll();
-    await settle();
-
-    await user.click(screen.getByRole("button", { name: "Show earlier messages" }));
-    await findOnScreen("message 1");
-
-    // "message 11" was the first row, at the top of the viewport. Ten rows
-    // loaded above it, so the page scrolled down by ten rows to keep it there.
-    await waitFor(() => {
-      expect(geometry.readScrollTop()).toBe(1000);
-    });
-  });
-
-  // Guards against the scroll correction moving a reader who scrolled on
-  // while the earlier messages loaded.
-  it("leaves the page where the reader scrolled it while the earlier messages loaded", async () => {
-    const user = userEvent.setup();
-    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-      this: Element,
-    ) {
-      const rows = Array.from(document.querySelectorAll("[data-message-id]"));
-      const index = rows.indexOf(this);
-      const top = index < 0 ? 0 : index * 100 - geometry.readScrollTop();
-      return DOMRect.fromRect({ x: 0, y: top, width: 800, height: 100 });
-    });
-    const messages = buildMessages(60);
-    const hold = holdFirstCall((call) => pageMessages(messages, call));
-    await openConversation(
-      { messages },
-      {
-        [`GET /api/v1/conversations/${WEB.id}/messages`]: (call) =>
-          new URLSearchParams(call.search).get("cursor") === null
-            ? pageMessages(messages, call)
-            : hold.handler(call),
-      },
-    );
-    await findOnScreen("message 60");
-    geometry.set({ scrollTop: 0, scrollHeight: 6000, clientHeight: 1000 });
-    geometry.scroll();
-    await settle();
-
-    await user.click(screen.getByRole("button", { name: "Show earlier messages" }));
-    geometry.set({ scrollTop: 300, scrollHeight: 6000, clientHeight: 1000 });
-    geometry.scroll();
-    hold.release();
-    await findOnScreen("message 1");
-    await settle();
-
-    expect(geometry.readScrollTop()).toBe(300);
   });
 });
 

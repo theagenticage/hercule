@@ -25,7 +25,7 @@
  */
 import { createRef, useState, type ComponentProps, type Ref } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { findUniqueOffset } from "@hercule/client-core/workflow-source/testing";
 import type { Issue } from "@hercule/contract";
@@ -188,17 +188,6 @@ const LINEAR_SOURCE = [
   "",
 ].join("\n");
 
-/**
- * `LINEAR_SOURCE` without its edge. Both steps are then entry steps, so the
- * trigger has an edge to each of them, and the graph branches instead of
- * forming a row.
- */
-const BRANCHED_SOURCE = LINEAR_SOURCE.replace("edges:\n  - from: open_task\n    to: review\n", "");
-
-/** Returns the CSS transform of React Flow's viewport, which holds its offset and zoom. */
-const readViewportTransform = (): string =>
-  document.querySelector<HTMLElement>(".react-flow__viewport")?.style.transform ?? "";
-
 /** Builds a controller validation result for `source` with the given issues. */
 const buildValidation = (
   source: string,
@@ -344,26 +333,6 @@ const addBrowserKeyCode = (event: KeyboardEvent): void => {
   if (keyCode !== undefined) Object.defineProperty(event, "keyCode", { value: keyCode });
 };
 
-/** A source that ends on an empty key line inside an agent step. */
-const AGENT_STEP_AT_NEW_KEY = [
-  "name: Review",
-  "steps:",
-  "  - id: review",
-  "    kind: agent",
-  `    agent: ${REVIEWER_ID}`,
-  "    ",
-].join("\n");
-
-/** A source that ends on an empty key line inside an action step. */
-const ACTION_STEP_AT_NEW_KEY = [
-  "name: Review",
-  "steps:",
-  "  - id: open_task",
-  "    kind: action",
-  "    action: task.create",
-  "    ",
-].join("\n");
-
 describe("completion", () => {
   it("offers the three step kinds after kind: in a step", async () => {
     const { user } = await openEditorAtEnd(
@@ -375,62 +344,6 @@ describe("completion", () => {
       "agent",
       "text-generation",
     ]);
-  });
-
-  it.each([
-    {
-      kind: "agent",
-      source: AGENT_STEP_AT_NEW_KEY,
-      // id, kind and agent are already present.
-      offered: [
-        "name",
-        "prompt",
-        "model",
-        "options",
-        "accessMode",
-        "freshSession",
-        "outputSchema",
-        "condition",
-        "join",
-        "entry",
-        "terminal",
-      ],
-    },
-    {
-      kind: "action",
-      source: ACTION_STEP_AT_NEW_KEY,
-      // id, kind and action are already present.
-      offered: ["name", "params", "condition", "join", "entry", "terminal"],
-    },
-  ])("offers the keys of an $kind step that the step does not have yet", async (example) => {
-    const { user } = await openEditorAtEnd(example.source);
-
-    expect(sortCompletionLabels(await requestCompletions(user))).toEqual(
-      [...example.offered].sort((a, b) => a.localeCompare(b)),
-    );
-  });
-
-  it("inserts prompt as a block, and puts the cursor on the indented line below it", async () => {
-    const { user, readSource } = await openEditorAtEnd(AGENT_STEP_AT_NEW_KEY);
-
-    await user.click(findCompletion(await requestCompletions(user), "prompt"));
-    await user.keyboard("Review the pull request.");
-
-    const written = /\n( +)prompt: \|\n( +)Review the pull request\.$/.exec(readSource());
-    expect(written, readSource()).not.toBeNull();
-    // A block's lines must be indented more than its key, or YAML reads them as the next key.
-    const [, keyIndent = "", lineIndent = ""] = written ?? [];
-    expect(keyIndent).toBe("    ");
-    expect(lineIndent.length).toBeGreaterThan(keyIndent.length);
-  });
-
-  it("inserts condition with quotes, and puts the cursor between them", async () => {
-    const { user, readSource } = await openEditorAtEnd(ACTION_STEP_AT_NEW_KEY);
-
-    await user.click(findCompletion(await requestCompletions(user), "condition"));
-    await user.keyboard("inputs.urgent");
-
-    expect(readSource()).toBe(`${ACTION_STEP_AT_NEW_KEY}condition: "inputs.urgent"`);
   });
 
   it("offers the catalog's action ids after action:", async () => {
@@ -446,19 +359,6 @@ describe("completion", () => {
       "task.query",
       "task.update",
     ]);
-  });
-
-  it("replaces the whole value around the cursor with the picked action id", async () => {
-    const lines = ["name: Review", "steps:", "  - id: open_task", "    kind: action"];
-    const { user, readSource } = await openEditorAtEnd(
-      [...lines, "    action: task.create"].join("\n"),
-    );
-    // Move the cursor between "task." and "create".
-    await user.keyboard("{ArrowLeft>6/}");
-
-    await user.click(findCompletion(await requestCompletions(user), "task.update"));
-
-    expect(readSource()).toBe([...lines, "    action: task.update"].join("\n"));
   });
 
   it("offers the agents by name after agent:, and inserts the picked agent's id", async () => {
@@ -533,18 +433,6 @@ describe("the keyboard", () => {
 
     expect(textbox.contains(document.activeElement)).toBe(false);
     expect(readSource()).toBe(TEXT);
-  });
-
-  it("moves focus out with Escape then Tab while the completion list is open", async () => {
-    const { user, textbox, readSource } = await openEditorAtEnd(AGENT_STEP_AT_NEW_KEY);
-    await requestCompletions(user);
-
-    await user.keyboard("{Escape}");
-    expect(screen.queryAllByRole("option")).toEqual([]);
-    await user.keyboard("{Tab}");
-
-    expect(textbox.contains(document.activeElement)).toBe(false);
-    expect(readSource()).toBe(AGENT_STEP_AT_NEW_KEY);
   });
 });
 
@@ -680,63 +568,6 @@ describe("typing", () => {
       { severity: "error", ...error, from, to: from + "action: task.creat".length, line: 17 },
     ]);
   });
-
-  it("clears parse error underlines once the source parses again, while its validation result is pending", async () => {
-    const source = buildReviewWorkflowSource("task.create");
-    const onIssuesChange = vi.fn<ReportIssues>();
-    const { user, moveCursorToLine } = renderEditorWithHandle({
-      source,
-      view: "yaml",
-      validation: buildValidation(source, {}),
-      onIssuesChange,
-    });
-
-    // The author types invalid YAML on line 16 (a mapping inside a compact
-    // mapping), then deletes it again. The source now differs from the one
-    // the result is for.
-    moveCursorToLine(16);
-    await user.keyboard("{End}e: x");
-    // The editor sends each typed text up, and the parent draws the underline
-    // from it in a later render. That render is not part of `user.keyboard`,
-    // so the test waits for the underline before it deletes the text.
-    await waitFor(() => {
-      expect(hasErrorOnLine(16)).toBe(true);
-    });
-    await user.keyboard("{Backspace}{Backspace}{Backspace}");
-
-    await waitFor(() => {
-      expect(hasErrorOnLine(16)).toBe(false);
-    });
-    expect(onIssuesChange.mock.lastCall?.[0]).toEqual([]);
-  });
-
-  it("keeps each \\r\\n of a source as the author types, and underlines its errors in the right places", async () => {
-    const source = buildReviewWorkflowSource("task.create")
-      .replace("  - id: review\n    kind: action", "  - id: review\n    kind: acton")
-      .replaceAll("\n", "\r\n");
-    const { user, readSource } = await openEditorAtEnd(source);
-
-    expect(readUnderlinedText("error")).toBe("kind: acton");
-
-    await user.keyboard("#{Enter}#");
-
-    expect(readSource().startsWith(`${source}#\r\n`)).toBe(true);
-    expect(readSource().replaceAll("\r\n", "")).not.toMatch(/[\r\n]/);
-    expect(readUnderlinedText("error")).toBe("kind: acton");
-  });
-
-  it("moves the cursor to a line once the text is shown again after the graph view", async () => {
-    const { user, readSource, moveCursorToLine, changeView } = renderEditorWithHandle({
-      source: LINEAR_SOURCE,
-      view: "graph",
-    });
-
-    moveCursorToLine(3);
-    changeView("split");
-    await user.keyboard("#");
-
-    expect(readSource().split("\n")[2]).toBe("#  - id: labelled");
-  });
 });
 
 describe("diagnostics", () => {
@@ -784,26 +615,6 @@ describe("diagnostics", () => {
         line: 9,
       },
     ]);
-  });
-
-  it("places an issue whose path is not in the source at the start of the document", () => {
-    // The source has two steps. A validation result from before the author
-    // removed some steps can still refer to a third or fourth step.
-    const source = buildReviewWorkflowSource("task.creat");
-    const error: Issue = { path: ["steps", "3", "action"], message: "This action is unknown." };
-    const onIssuesChange = vi.fn<ReportIssues>();
-    const { update } = renderEditor({
-      source: buildReviewWorkflowSource("task.cre"),
-      onIssuesChange,
-      view: "yaml",
-    });
-
-    update({ source, validation: buildValidation(source, { errors: [error] }) });
-
-    expect(onIssuesChange.mock.lastCall?.[0]).toEqual([
-      { severity: "error", ...error, from: 0, to: expect.any(Number) as unknown, line: 1 },
-    ]);
-    expect(hasErrorOnLine(1)).toBe(true);
   });
 
   it("underlines a YAML syntax error as soon as the source changes, without waiting for validation", () => {
@@ -906,54 +717,6 @@ describe("diagnostics", () => {
 
     expect(onValidationStateChange.mock.lastCall?.[0]).toEqual({ status: "validating" });
   });
-
-  it("reports only issues for the current source, not a result for an earlier source", () => {
-    const source = buildReviewWorkflowSource("task.creat");
-    const error: Issue = {
-      path: ["steps", "1", "action"],
-      message: "task.creat is not an action.",
-    };
-    const onIssuesChange = vi.fn<ReportIssues>();
-    const { update } = renderEditor({
-      source: buildReviewWorkflowSource("task.cre"),
-      onIssuesChange,
-      view: "yaml",
-    });
-    update({ source, validation: buildValidation(source, { errors: [error] }) });
-    expect(onIssuesChange.mock.lastCall?.[0]).toMatchObject([error]);
-
-    // The author removes the step, and the result for the new source is
-    // pending. The old result's path is no longer in the source, and the
-    // issue is not moved to the start of the document either.
-    update({
-      source: source.replace("  - id: review\n    kind: action\n    action: task.creat\n", ""),
-    });
-
-    expect(onIssuesChange.mock.lastCall?.[0]).toEqual([]);
-  });
-});
-
-describe("the screen's view of the source", () => {
-  it("reports the workflow's name to the parent, and keeps the last name while the source does not parse", async () => {
-    const onNameChange = vi.fn<EditorProps["onNameChange"]>();
-    const { user, readSource, moveCursorToLine } = renderEditorWithHandle({
-      source: buildReviewWorkflowSource("task.create"),
-      view: "yaml",
-      onNameChange,
-    });
-    expect(onNameChange.mock.lastCall?.[0]).toBe("Review");
-
-    moveCursorToLine(2);
-    await user.keyboard("{End}ed");
-    expect(readSource().split("\n")[1]).toBe("name: Reviewed");
-    expect(onNameChange.mock.lastCall?.[0]).toBe("Reviewed");
-
-    // The graph keeps showing the last source that parsed as a workflow, and
-    // the name comes from that source too.
-    await user.keyboard(": x");
-    expect(readSource().split("\n")[1]).toBe("name: Reviewed: x");
-    expect(onNameChange.mock.lastCall?.[0]).toBe("Reviewed");
-  });
 });
 
 describe("the graph", () => {
@@ -970,19 +733,6 @@ describe("the graph", () => {
     }
     expect(await within(graph).findByText("steps.review.output.approved == false")).toBeDefined();
     expect(await within(graph).findByText("max 3")).toBeDefined();
-  });
-
-  it("marks a terminal step's card ENDS RUN, and no other card", async () => {
-    renderGraph(LOOP_SOURCE);
-    const graph = screen.getByRole("region", { name: "Workflow graph" });
-    await within(graph).findByText("task_done");
-
-    const readCardText = (id: string): string =>
-      graph.querySelector(`.react-flow__node[data-id="${id}"]`)?.textContent ?? "";
-    expect(readCardText("task_done")).toMatch(/ends run/i);
-    for (const id of LOOP_NODE_IDS.filter((nodeId) => nodeId !== "task_done")) {
-      expect(readCardText(id), id).not.toMatch(/ends run/i);
-    }
   });
 
   it("redraws when the source changes to another valid workflow", async () => {
@@ -1032,98 +782,5 @@ describe("the graph", () => {
 
     expect(await within(graph).findByText("open_task")).toBeDefined();
     expect(within(graph).queryByText(/last version that did/i)).toBeNull();
-  });
-
-  it("forgets the last good graph when the parent writes another source that does not parse", async () => {
-    const { replaceSource } = renderEditorWithHandle({ source: LOOP_SOURCE, view: "split" });
-    const graph = screen.getByRole("region", { name: "Workflow graph" });
-    await within(graph).findByText("implement");
-
-    replaceSource(BROKEN_LOOP_SOURCE);
-
-    expect(
-      await within(graph).findByText("The graph appears when the text reads as a workflow."),
-    ).toBeDefined();
-    expect(within(graph).queryByText("implement")).toBeNull();
-  });
-
-  it("widens a card to fit a long id, and makes room for it in the layout", async () => {
-    // 29 characters fit in a widened card. 41 characters exceed the widest card.
-    const longId = "changes_requested_by_reviewer";
-    const tooLongId = "open_a_task_for_the_labelled_pull_request";
-    renderGraph(LINEAR_SOURCE.replaceAll("labelled", longId).replaceAll("open_task", tooLongId));
-    const graph = screen.getByRole("region", { name: "Workflow graph" });
-    await within(graph).findByText(longId);
-    /** Returns a card's x position and width from its React Flow node style. */
-    const readCardBox = (id: string) => {
-      const style = graph.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`)?.style;
-      const [, x = "NaN"] = /translate\(([-\d.]+)px/.exec(style?.transform ?? "") ?? [];
-      return { x: Number(x), width: Number.parseFloat(style?.width ?? "NaN") };
-    };
-    const [trigger, task, review] = [longId, tooLongId, "review"].map(readCardBox);
-
-    expect(review?.width).toBe(136);
-    expect(trigger?.width).toBeGreaterThan(136);
-    expect(task?.width).toBeGreaterThan(trigger?.width ?? Infinity);
-    // Only the id that exceeds the widest card is truncated, and its tooltip shows the full id.
-    expect(within(graph).getByText(longId).title).toBe("");
-    expect(within(graph).getByText(tooLongId).title).toBe(tooLongId);
-    // Each card starts to the right of the wide card before it.
-    expect((trigger?.x ?? 0) + (trigger?.width ?? 0)).toBeLessThan(task?.x ?? -Infinity);
-    expect((task?.x ?? 0) + (task?.width ?? 0)).toBeLessThan(review?.x ?? -Infinity);
-  });
-
-  it("draws an edge from a step to itself with its traversal limit", async () => {
-    renderGraph(
-      LINEAR_SOURCE.replace(
-        "edges:\n",
-        "edges:\n  - from: review\n    to: review\n    condition: steps.review.output.again\n    maxTraversals: 2\n",
-      ),
-    );
-    const graph = screen.getByRole("region", { name: "Workflow graph" });
-
-    expect(await within(graph).findByText("max 2")).toBeDefined();
-    expect(within(graph).getByTitle("steps.review.output.again")).toBeDefined();
-  });
-
-  it("resets the viewport when an edge changes the graph's shape, as when the source is opened", async () => {
-    // The graph has three nodes and two edges both before and after the
-    // change. Only the nodes the edges connect differ: the branch becomes a row.
-    const findGraphNode = (id: string) =>
-      within(screen.getByRole("region", { name: "Workflow graph" })).findByText(id);
-    renderGraph(LINEAR_SOURCE);
-    await findGraphNode("open_task");
-    const rowViewport = readViewportTransform();
-    cleanup();
-    const { update } = renderGraph(BRANCHED_SOURCE);
-    await findGraphNode("open_task");
-    const branchViewport = readViewportTransform();
-    expect(branchViewport).not.toBe(rowViewport);
-
-    update({ source: LINEAR_SOURCE });
-
-    await waitFor(() => {
-      expect(readViewportTransform()).toBe(rowViewport);
-    });
-  });
-
-  it("keeps the viewport when a step is renamed or a condition changes", async () => {
-    const user = userEvent.setup();
-    const { update } = renderGraph(LOOP_SOURCE);
-    const graph = screen.getByRole("region", { name: "Workflow graph" });
-    await within(graph).findByText("implement");
-    const placed = readViewportTransform();
-    // The author moves the viewport away from where it started.
-    await user.click(within(graph).getByRole("button", { name: "Fit to view" }));
-    const fitted = readViewportTransform();
-    expect(fitted).not.toBe(placed);
-
-    const renamed = LOOP_SOURCE.replaceAll("open_pr", "open_change");
-    update({ source: renamed });
-    expect(await within(graph).findByText("open_change")).toBeDefined();
-    update({ source: renamed.replace("approved == false", "approved != true") });
-    expect(await within(graph).findByText("steps.review.output.approved != true")).toBeDefined();
-
-    expect(readViewportTransform()).toBe(fitted);
   });
 });

@@ -42,69 +42,41 @@ const buildProject = (id: string, fields: Partial<Project> = {}): Project => ({
   ...fields,
 });
 
-describe("findProjectModelProfile", () => {
-  const projects = [
-    buildProject("p-work", { modelProfileId: WORK.id }),
-    buildProject("p-plain"),
-    buildProject("p-gone", { modelProfileId: "profile-deleted" }),
-  ];
-
-  it("returns the profile the project names", () => {
+describe("profile lookup helpers", () => {
+  it("resolves project profiles, account profiles, fallback profiles, and projects per profile", () => {
+    const projects = [
+      buildProject("p-work", { modelProfileId: WORK.id }),
+      buildProject("p-plain"),
+      buildProject("p-gone", { modelProfileId: "profile-deleted" }),
+    ];
     expect(findProjectModelProfile(projects, [MAIN, WORK], "p-work")).toBe(WORK);
-  });
+    for (const [label, projectId] of [
+      ["no profile", "p-plain"],
+      ["deleted profile", "p-gone"],
+      ["unknown project", "p-unknown"],
+      ["null project", null],
+    ] as const) {
+      expect(findProjectModelProfile(projects, [MAIN, WORK], projectId), label).toBeUndefined();
+    }
 
-  it.each([
-    ["names no profile", "p-plain"],
-    ["names a profile that was deleted", "p-gone"],
-    ["does not exist", "p-unknown"],
-    ["is null: the thread is outside any project", null],
-  ])("returns nothing when the project %s", (_case, projectId) => {
-    expect(findProjectModelProfile(projects, [MAIN, WORK], projectId)).toBeUndefined();
-  });
-});
-
-describe("listAccountModelProfiles", () => {
-  it("returns the profiles that hold the account, in the profiles' order, even with a pending section", () => {
     expect(listAccountModelProfiles([MAIN, WORK], ANTHROPIC_IDENTITY.id)).toEqual([MAIN, WORK]);
     expect(listAccountModelProfiles([WORK, MAIN], ANTHROPIC_IDENTITY.id)).toEqual([WORK, MAIN]);
-  });
-
-  it("leaves out a profile that holds other accounts only", () => {
     expect(listAccountModelProfiles([MAIN, WORK], OPENAI_IDENTITY.id)).toEqual([WORK]);
-  });
-
-  it("returns an empty list for an account no profile holds", () => {
     expect(listAccountModelProfiles([MAIN, WORK], "account-unknown")).toEqual([]);
-  });
-});
 
-describe("findModelProfileOrFirst", () => {
-  it("returns the profile with the id", () => {
     expect(findModelProfileOrFirst([MAIN, WORK], WORK.id)).toBe(WORK);
-  });
-
-  it.each([
-    ["is undefined", undefined],
-    ["names a profile that is gone", "profile-deleted"],
-  ])("returns the first profile when the id %s", (_case, id) => {
-    expect(findModelProfileOrFirst([MAIN, WORK], id)).toBe(MAIN);
-  });
-
-  it("returns nothing when there is no profile", () => {
+    for (const id of [undefined, "profile-deleted"]) {
+      expect(findModelProfileOrFirst([MAIN, WORK], id), String(id)).toBe(MAIN);
+    }
     expect(findModelProfileOrFirst([], "profile-main")).toBeUndefined();
-  });
-});
 
-describe("listProjectsOfModelProfile", () => {
-  it("returns the projects that name the profile, in order", () => {
-    const projects = [
+    const byProfile = [
       buildProject("api", { modelProfileId: WORK.id }),
       buildProject("site", { modelProfileId: MAIN.id }),
       buildProject("docs"),
       buildProject("app", { modelProfileId: WORK.id }),
     ];
-
-    expect(listProjectsOfModelProfile(projects, WORK.id).map(({ id }) => id)).toEqual([
+    expect(listProjectsOfModelProfile(byProfile, WORK.id).map(({ id }) => id)).toEqual([
       "api",
       "app",
     ]);

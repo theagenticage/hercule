@@ -136,18 +136,17 @@ describe("a body", () => {
     }
   });
 
-  it("waits for its delay before it moves", () => {
-    const body = trackBody(makeElement());
+  it("delays motion until delay expires, follows pointer 1:1 without velocity, and returns same body per element", () => {
+    const element = makeElement();
+    const body = trackBody(element);
+    expect(trackBody(element)).toBe(body);
+
     body.to({ x: 100 }, "hand", { delay: 100 });
     play(FRAME * 5);
     expect(body.values.x).toBe(0);
     play(FRAME * 4);
     expect(body.values.x).toBeGreaterThan(0);
-  });
 
-  it("follows the pointer one to one, with no speed left over", () => {
-    const element = makeElement();
-    const body = trackBody(element);
     body.follow(30, 12);
     expect(element.style.transform).toContain("translate3d(30.00px,12.00px,0)");
     body.to({ x: 30, y: 12 });
@@ -156,68 +155,54 @@ describe("a body", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("writes the same body for the same element", () => {
-    const element = makeElement();
-    expect(trackBody(element)).toBe(trackBody(element));
-  });
+  it("jumps non-opacity channels and fades opacity under Reduce motion", () => {
+    setReduced(true);
+    const jumped = makeElement();
+    const doneJump = vi.fn();
+    trackBody(jumped).to({ x: 50, y: 20, s: 0.5 }, "travel", { delay: 300, done: doneJump });
+    expect(jumped.style.transform).toBe(
+      "translate3d(50.00px,20.00px,0) scale(0.5000) rotate(0.000deg)",
+    );
+    expect(doneJump).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
 
-  describe("under Reduce motion", () => {
-    beforeEach(() => setReduced(true));
-
-    it("jumps at once, and calls done at once", () => {
-      const element = makeElement();
-      const done = vi.fn();
-      trackBody(element).to({ x: 50, y: 20, s: 0.5 }, "travel", { delay: 300, done });
-      expect(element.style.transform).toBe(
-        "translate3d(50.00px,20.00px,0) scale(0.5000) rotate(0.000deg)",
-      );
-      expect(done).toHaveBeenCalledTimes(1);
-      expect(vi.getTimerCount()).toBe(0);
-    });
-
-    it("fades opacity on travel while everything else jumps", () => {
-      const element = makeElement();
-      const done = vi.fn();
-      const body = trackBody(element);
-      body.to({ x: 50, o: 0 }, "hand", { done });
-      expect(body.values.x).toBe(50);
-      expect(body.values.o).toBe(1);
-      play(FRAME * 3);
-      expect(body.values.o).toBeLessThan(1);
-      expect(body.values.o).toBeGreaterThan(0);
-      expect(done).not.toHaveBeenCalled();
-      play(SETTLE_TIME);
-      expect(body.values.o).toBe(0);
-      expect(done).toHaveBeenCalledTimes(1);
-    });
+    const faded = makeElement();
+    const doneFade = vi.fn();
+    const body = trackBody(faded);
+    body.to({ x: 50, o: 0 }, "hand", { done: doneFade });
+    expect(body.values.x).toBe(50);
+    expect(body.values.o).toBe(1);
+    play(FRAME * 3);
+    expect(body.values.o).toBeLessThan(1);
+    expect(body.values.o).toBeGreaterThan(0);
+    expect(doneFade).not.toHaveBeenCalled();
+    play(SETTLE_TIME);
+    expect(body.values.o).toBe(0);
+    expect(doneFade).toHaveBeenCalledTimes(1);
   });
 });
 
 describe("a value", () => {
-  it("moves from 0 to 1 over several frames and ends exactly on 1", () => {
+  it("animates smoothly to target and jumps immediately under Reduce motion", () => {
     const seen: number[] = [];
     const value = animateValue(0, (next) => seen.push(next));
     const done = vi.fn();
-
     value.to(1, "travel", done);
     play(FRAME);
     expect(seen.at(-1)).toBeGreaterThan(0);
     expect(seen.at(-1)).toBeLessThan(1);
     play(SETTLE_TIME);
-
     expect(seen.at(-1)).toBe(1);
     expect(value.current).toBe(1);
     expect(done).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
-  });
 
-  it("jumps under Reduce motion", () => {
     setReduced(true);
-    const seen: number[] = [];
-    const done = vi.fn();
-    animateValue(0, (next) => seen.push(next)).to(1, "travel", done);
-    expect(seen).toEqual([1]);
-    expect(done).toHaveBeenCalledTimes(1);
+    const reducedSeen: number[] = [];
+    const reducedDone = vi.fn();
+    animateValue(0, (next) => reducedSeen.push(next)).to(1, "travel", reducedDone);
+    expect(reducedSeen).toEqual([1]);
+    expect(reducedDone).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
   });
 });
@@ -339,44 +324,36 @@ describe("flipping by key", () => {
     expect(seenTop(element)).toBe(100);
   });
 
-  it("puts elements in their places at once under Reduce motion", () => {
+  it("skips animation under Reduce motion or when moving more than a screen", () => {
+    const far = makeKeyed("far", 100);
+    flip(() => layoutTop.set(far, 3000));
+    expect(far.style.transform).toBe("");
+    expect(vi.getTimerCount()).toBe(0);
+
     setReduced(true);
-    const element = makeKeyed("a", 100);
-    flip(() => layoutTop.set(element, 300));
-    expect(element.style.transform).toBe("");
+    const reduced = makeKeyed("reduced", 100);
+    flip(() => layoutTop.set(reduced, 300));
+    expect(reduced.style.transform).toBe("");
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("puts an element in its place at once when it moves more than a screen", () => {
-    const element = makeKeyed("a", 100);
-    flip(() => layoutTop.set(element, 3000));
-    expect(element.style.transform).toBe("");
-    expect(vi.getTimerCount()).toBe(0);
-  });
+  it("caps stagger delay for long lists and exposes staggerDelay", () => {
+    expect(staggerDelay(3, 16)).toBe(48);
+    expect(staggerDelay(500, 16)).toBe(130);
 
-  it("starts a staggered list late, but never later than the cap, however long the list is", () => {
     const elements = Array.from({ length: 100 }, (_, index) =>
       makeKeyed(`k${String(index)}`, index * 60),
     );
-
     flip(
       () => elements.forEach((element) => layoutTop.set(element, layoutTop.get(element)! + 60)),
       { stagger: (_element, index) => index * 16 },
     );
-
     const last = elements.at(-1)!;
     play(120);
     expect(last.style.transform).toContain("translate3d(0.00px,-60.00px");
     play(SETTLE_TIME / 4);
     expect(vi.getTimerCount()).toBe(0);
     expect(last.style.transform).toBe("");
-  });
-});
-
-describe("staggerDelay", () => {
-  it("spaces elements by the gap and stops at the cap", () => {
-    expect(staggerDelay(3, 16)).toBe(48);
-    expect(staggerDelay(500, 16)).toBe(130);
   });
 });
 

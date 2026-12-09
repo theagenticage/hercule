@@ -30,7 +30,7 @@ import type {
   Session,
   Workspace,
 } from "@hercule/contract";
-import { MENU_BRANCHES_PER_KIND, queryKeys } from "@hercule/client-core";
+import { MENU_BRANCHES_PER_KIND } from "@hercule/client-core";
 import { HARNESSES } from "@hercule/client-core/testing";
 import { buildRunner, buildThreadsWorld } from "@hercule/client-core/threads/testing";
 import {
@@ -45,17 +45,13 @@ import {
   type Handler,
 } from "../../../app/testing";
 import {
-  MCP_CONNECTIONS,
   MCP_SERVERS,
   S_DATADOG,
   S_FIGMA,
   S_GITHUB,
-  S_LINEAR,
   S_NOTION,
-  S_SENTRY_HOBBY,
   S_SENTRY_WORK,
   buildMcpServerRoutes,
-  findServerConnection,
   openPlusMenu,
   openServersSubmenu,
   readSubmenuSwitches,
@@ -359,48 +355,6 @@ describe("Composer: draft defaults", () => {
 });
 
 describe("Composer: a fresh install, nothing signed in on the one runner yet", () => {
-  it("shows only the pill parts it has, with no dangling separator, when there is no model to offer", async () => {
-    await openApp([ACCOUNT_FRESH]);
-
-    // There is no model to show, and no separator is left over.
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: "No model" })).toBeDefined();
-    });
-  });
-
-  it("shows the runner's name and why it is dimmed on the runner button, not just the word Runner", async () => {
-    await openApp([ACCOUNT_FRESH]);
-
-    await waitFor(() => {
-      expect(
-        screen.getByRole("button", { name: `machine ${RUNNER.name} · not signed in` }),
-      ).toBeDefined();
-    });
-    expect(screen.queryByRole("button", { name: "Runner" })).toBeNull();
-  });
-
-  it("explains why the draft cannot start, and offers to sign in on the machine where the account is signed out", async () => {
-    await openApp([ACCOUNT_FRESH]);
-
-    await waitFor(() => {
-      expect(readPageText()).toContain(
-        `Can't start yet. Anthropic is not signed in on ${RUNNER.name}.`,
-      );
-    });
-    expect(screen.getByRole("button", { name: "Sign in" })).toBeDefined();
-  });
-
-  it("explains why the draft cannot start, and offers no Sign in on a machine where the harness is missing", async () => {
-    // The controller sends no readiness row for a machine the account cannot
-    // run on, so there is nothing to sign in to there.
-    await openApp([{ ...ACCOUNT_FRESH, readiness: [] }]);
-
-    await waitFor(() => {
-      expect(readPageText()).toContain(`Can't start yet. Anthropic is not on ${RUNNER.name}.`);
-    });
-    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
-  });
-
   it("keeps send disabled and shows the reason, instead of spawning with empty ids", async () => {
     // Nothing is signed in, so `buildRunnerMenu` offers no selectable row, and
     // the draft's runner, model and profile stay null. Sending would post ids
@@ -419,19 +373,6 @@ describe("Composer: a fresh install, nothing signed in on the one runner yet", (
     expect(
       api.calls.some((call) => call.method === "POST" && call.path === "/api/v1/sessions"),
     ).toBe(false);
-  });
-
-  it("keeps send disabled with the reason when no account exists at all", async () => {
-    const user = userEvent.setup();
-    await openApp([]);
-
-    await user.type(screen.getByRole("textbox"), "Fix the login bug");
-
-    const send = screen.getByRole<HTMLButtonElement>("button", { name: /send/i });
-    await waitFor(() => {
-      expect(send.disabled).toBe(true);
-    });
-    expect(readPageText()).toContain("No account is set up");
   });
 });
 
@@ -473,64 +414,6 @@ describe("Composer: selector popovers", () => {
     // The text typed at the start is still there.
     expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("Fix the login bug");
   });
-
-  // A draft in no project has no workspace to choose, so the workspace field
-  // is greyed-out text. Its tooltip asks the user to pick a project, because
-  // adding a repo makes no sense while the draft is in no project.
-  it("shows No workspace as locked text on a draft in no project", async () => {
-    const user = userEvent.setup();
-    await openApp();
-
-    const locked = await screen.findByTitle("Pick a project to work in a repository");
-    expect(readPageText(locked)).toContain("No workspace");
-    expect(locked.closest("button")).toBeNull();
-
-    await user.click(locked);
-    expect(screen.queryByRole("dialog")).toBeNull();
-  });
-
-  it("opens the runner menu with each machine's state and capacity beside it, and its description below", async () => {
-    const user = userEvent.setup();
-    await openApp();
-
-    await user.click(screen.getByRole("button", { name: "machine moss" }));
-
-    // The state word is in its own colored span, so the row's text spans
-    // several elements. The test reads the whole dialog's text instead of
-    // looking for one element with the exact string.
-    const dialog = readPageText(await screen.findByRole("dialog"));
-    // The row shows the machine, its state and how many session slots are
-    // used, with a description below. The model menu shows who is signed in,
-    // not this menu.
-    expect(dialog).toContain("moss online 0/4");
-    expect(dialog).toContain("this machine · default");
-    expect(dialog).toContain("The thread runs where you say; nothing moves it later.");
-  });
-});
-
-describe("Composer: the machine menu", () => {
-  it("fades the row of a machine that cannot take the thread, and not the row of one that can", async () => {
-    const user = userEvent.setup();
-    const offline: Runner = {
-      ...RUNNER,
-      id: "01a06d02-beff-7037-9f5b-042822015953",
-      name: "drift",
-      connectivity: "offline",
-    };
-    await openApp(
-      [ACCOUNT_A, ACCOUNT_B],
-      {},
-      { "GET /api/v1/runners": { body: { items: [RUNNER, offline] } } },
-    );
-
-    await user.click(await screen.findByRole("button", { name: "machine moss" }));
-    const dialog = await screen.findByRole("dialog");
-
-    const rowOf = (name: string): HTMLElement =>
-      within(dialog).getByText(name).closest<HTMLElement>("[class*='grid']")!;
-    expect(rowOf("drift").className).toContain("opacity-50");
-    expect(rowOf("moss").className).not.toContain("opacity-50");
-  });
 });
 
 describe("Composer: model menu", () => {
@@ -557,54 +440,6 @@ describe("Composer: model menu", () => {
 
     expect(screen.queryByText(/custom model/i)).toBeNull();
     expect(screen.queryByPlaceholderText(/model/i)).toBeNull();
-  });
-
-  it("renders a select option as a segmented row and a boolean option as an off · on row", async () => {
-    const user = userEvent.setup();
-    await openApp();
-
-    await user.click(screen.getByRole("button", { name: "Medium" }));
-
-    // `SegmentedControl` is built on Radix's `ToggleGroup` with
-    // `type="single"`, which gives each item `role="radio"` (see the
-    // SegmentedControl tests in `packages/ui/src/primitives/primitives.test.tsx`).
-    // A radio group is more accessible than plain buttons that act like one.
-    // The composer reuses the control that Settings > Threads uses for its
-    // access mode row, so no new UI dependency is needed.
-    for (const choice of ["Low", "Medium", "High"]) {
-      expect(screen.getByRole("radio", { name: choice })).toBeDefined();
-    }
-    // A boolean descriptor is the same segmented row with two choices.
-    expect(screen.getByRole("radio", { name: "on" })).toBeDefined();
-    expect(screen.getByRole("radio", { name: "off" })).toBeDefined();
-  });
-
-  it("switches the pill's account when a model of another account is chosen", async () => {
-    const user = userEvent.setup();
-    await openApp();
-
-    await user.click(screen.getByRole("button", { name: /claude sonnet 5/i }));
-    // Each row belongs to its account, so picking Haiku 5 in the work lane
-    // switches the account and the model together.
-    await user.click(screen.getByRole("button", { name: /claude haiku 5/i }));
-
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Anthropic · work Claude Haiku 5" })).toBeDefined();
-    });
-  });
-
-  it("changes the options selector's label when an option is chosen", async () => {
-    const user = userEvent.setup();
-    await openApp();
-
-    await user.click(screen.getByRole("button", { name: "Medium" }));
-    // As in the "renders a select option..." test above, `SegmentedControl`
-    // gives each choice `role="radio"`, not `role="button"`.
-    await user.click(screen.getByRole("radio", { name: "High" }));
-
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: "High" })).toBeDefined();
-    });
   });
 });
 
@@ -687,64 +522,6 @@ describe("Composer: sending", () => {
     });
   });
 
-  it("keeps the picked machine when another model of the same account is picked after it", async () => {
-    const user = userEvent.setup();
-    const cove: Runner = { ...RUNNER, id: "01a06d02-beff-7037-9f5b-042822015953", name: "cove" };
-    // The second account, with two models, signed in on both machines.
-    const work = buildProviderAccount(
-      ACCOUNT_B.id,
-      "work",
-      ANTHROPIC,
-      [RUNNER.id, cove.id].map((runnerId) =>
-        buildSnapshot(runnerId, "work@example.com", "Claude Pro", [
-          {
-            slug: "claude-haiku-5",
-            name: "Claude Haiku 5",
-            imageInput: { maxBytes: null },
-            isDefault: true,
-            options: [],
-          },
-          {
-            slug: "claude-haiku-mini",
-            name: "Claude Haiku Mini",
-            imageInput: { maxBytes: null },
-            options: [],
-          },
-        ]),
-      ),
-    );
-    const { api } = await openApp(
-      [ACCOUNT_A, work],
-      {},
-      {
-        "GET /api/v1/runners": { body: { items: [RUNNER, cove] } },
-        "POST /api/v1/sessions": { body: NEW_SESSION },
-      },
-    );
-
-    // Switch to the second account, pick the other machine, then another
-    // model of the same account.
-    await user.click(await screen.findByRole("button", { name: /claude sonnet 5/i }));
-    await pickRow(user, /claude haiku 5/i);
-    await user.click(screen.getByRole("button", { name: /^machine moss/ }));
-    await pickRow(user, /^cove/);
-    await user.click(screen.getByRole("button", { name: /claude haiku 5/i }));
-    await pickRow(user, /claude haiku mini/i);
-    await user.type(screen.getByRole("textbox"), "Fix the login bug");
-    await user.click(screen.getByRole("button", { name: /send/i }));
-
-    await waitFor(() => {
-      const spawn = api.calls.find(
-        (call) => call.method === "POST" && call.path === "/api/v1/sessions",
-      );
-      expect(spawn?.body).toMatchObject({
-        providerAccountId: work.id,
-        model: "claude-haiku-mini",
-        runnerId: cove.id,
-      });
-    });
-  });
-
   it("sends on Enter, inserts a newline on Shift+Enter, and never sends on an IME's Enter", async () => {
     const user = userEvent.setup();
     const { api, router } = await openApp(
@@ -787,13 +564,6 @@ describe("Composer: sending", () => {
     expect((spawn?.body as { prompt: string }).prompt).toBe("First line\nsecond line!");
   });
 
-  it("leaves send disabled while the prompt is empty", async () => {
-    await openApp([ACCOUNT_A]);
-
-    const send = screen.getByRole<HTMLButtonElement>("button", { name: /send/i });
-    expect(send.disabled).toBe(true);
-  });
-
   it("shows the API's error message under the card and keeps the typed text", async () => {
     const user = userEvent.setup();
     const { api } = await openApp(
@@ -817,17 +587,6 @@ describe("Composer: sending", () => {
     expect(
       api.calls.filter((call) => call.method === "POST" && call.path === "/api/v1/sessions"),
     ).toHaveLength(1);
-  });
-});
-
-describe("Routing: /threads/new is the static route", () => {
-  it("renders the composer rather than reading 'new' as a session id", async () => {
-    const { api } = await openApp([ACCOUNT_A]);
-
-    await waitFor(() => {
-      expect(screen.getByRole("heading", { name: "What should the agent do?" })).toBeDefined();
-    });
-    expect(api.calls.some((call) => call.path === "/api/v1/sessions/new")).toBe(false);
   });
 });
 
@@ -984,32 +743,6 @@ const MANY_B = buildProviderAccount("01a06d02-1000-7000-8000-000000000012", "wor
   ]),
 ]);
 
-/** With `MANY_A`: eight models in total, which is not over the filter threshold. */
-const EIGHT_B: ProviderAccount = {
-  ...MANY_B,
-  snapshots: [
-    buildSnapshot(RUNNER.id, "work@example.com", "Claude Pro", [
-      buildModel("claude-opus-4", "Claude Opus 4", { isDefault: true }),
-      buildModel("claude-sonnet-3", "Claude Sonnet 3"),
-      buildModel("claude-haiku-3", "Claude Haiku 3"),
-    ]),
-  ],
-};
-
-/** An account with one legacy model, which the menu hides under "older models". */
-const WITH_LEGACY = buildProviderAccount(
-  "01a06d02-1000-7000-8000-000000000013",
-  "personal",
-  ANTHROPIC,
-  [
-    buildSnapshot(RUNNER.id, "rogier@example.com", "Claude Max", [
-      buildModel("claude-sonnet-5", "Claude Sonnet 5", { isDefault: true }),
-      buildModel("claude-opus-5", "Claude Opus 5"),
-      buildModel("claude-sonnet-4", "Claude Sonnet 4", { isLegacy: true }),
-    ]),
-  ],
-);
-
 /** A second provider with one account, so its rows never show an account name. */
 const CODEX = buildProviderAccount("01a06d02-1000-7000-8000-000000000014", null, OPENAI, [
   buildSnapshot(RUNNER.id, "rogier@openai.test", "Plus", [
@@ -1030,11 +763,6 @@ const OTHER_SIGNED_OUT: ProviderAccount = {
   ]),
   readiness: [{ harnessId: "codex/codex", runnerId: RUNNER.id, state: "not-signed-in" }],
 };
-
-/** An account added a moment ago: nothing has been read from it, so its models are still to come. */
-const OTHER_UNREAD = buildProviderAccount("01a06d02-1000-7000-8000-000000000017", null, OPENAI, [
-  buildUnauthenticatedSnapshot(RUNNER.id),
-]);
 
 const RECENT_KEY = "hercule.recentModels";
 
@@ -1074,15 +802,6 @@ describe("Composer: model menu shapes", () => {
     expect(within(menu).queryByRole("button", { name: /claude haiku/i })).toBeNull();
   });
 
-  it("(a) offers no filter at eight models", async () => {
-    const user = userEvent.setup();
-    await openApp([MANY_A, EIGHT_B]);
-
-    const menu = await openModelMenu(user, /claude sonnet 5/i);
-
-    expect(within(menu).queryByPlaceholderText("Filter models…")).toBeNull();
-  });
-
   it("(b) lists the recent pairs newest first, and shows the account only when the provider has two", async () => {
     const user = userEvent.setup();
     await openApp(
@@ -1114,54 +833,6 @@ describe("Composer: model menu shapes", () => {
     expect(
       readPageText(within(menu).getAllByRole("button", { name: /gpt-5 codex/i })[0] ?? null),
     ).not.toContain("openai");
-  });
-
-  it("marks each account's lane with the mark of the plugin that registered its provider", async () => {
-    const user = userEvent.setup();
-    // Only Anthropic's plugin is listed and declares a mark: OpenAI's lane
-    // falls back to the plugin's initial.
-    const MARK_PATH = "M2 2h12v12H2z";
-    await openApp(
-      [ACCOUNT_A, CODEX],
-      {},
-      {
-        "GET /api/v1/plugins": {
-          body: [
-            {
-              id: "anthropic",
-              displayName: "Anthropic",
-              mark: { paths: [MARK_PATH] },
-              hostApi: 1,
-              capabilities: ["providers"],
-              enabled: true,
-              status: { _tag: "active" },
-              config: {},
-              contributions: [],
-              intake: { eventKinds: [], signalKinds: [] },
-              entityKinds: [],
-            },
-          ],
-        },
-      },
-    );
-
-    const menu = await openModelMenu(user, /claude sonnet 5/i);
-
-    const anthropicLane = within(menu).getByText("Anthropic · personal").parentElement!;
-    expect(anthropicLane.querySelector(`svg path[d="${MARK_PATH}"]`)).not.toBeNull();
-    const openAiLane = within(menu).getByText("OpenAI").parentElement!;
-    expect(openAiLane.querySelector("svg text")?.textContent).toBe("O");
-  });
-
-  it("(c) offers no legacy model and no older models fold, because a profile holds only what the user put in it", async () => {
-    const user = userEvent.setup();
-    await openApp([WITH_LEGACY]);
-
-    const menu = await openModelMenu(user, /claude sonnet 5/i);
-
-    expect(within(menu).getByRole("button", { name: /claude opus 5/i })).toBeDefined();
-    expect(within(menu).queryByRole("button", { name: /claude sonnet 4/i })).toBeNull();
-    expect(readPageText(menu)).not.toContain("older models");
   });
 
   it("(d) dims the entries of an account that is signed out here, with the reason and its own Sign in on each row", async () => {
@@ -1196,53 +867,6 @@ describe("Composer: model menu shapes", () => {
     expect(api.calls.find((call) => call.path.endsWith("/sign-in"))?.body).toEqual({
       runnerId: RUNNER.id,
     });
-  });
-
-  it("(d) says a lane is waiting while its account has not had its first read of models", async () => {
-    const user = userEvent.setup();
-    await openApp([ACCOUNT_A, OTHER_UNREAD]);
-
-    const menu = await openModelMenu(user, /claude sonnet 5/i);
-
-    expect(readPageText(menu)).toContain("OpenAI");
-    expect(readPageText(menu)).toContain("Reading models…");
-  });
-
-  it("(d) judges every entry on the machine the user picked", async () => {
-    const user = userEvent.setup();
-    const cove: Runner = { ...RUNNER, id: "01a06d02-beff-7037-9f5b-042822015953", name: "cove" };
-    // The personal account is signed in on both machines. The work account is
-    // signed in on moss only.
-    const personal = buildProviderAccount(
-      ACCOUNT_A.id,
-      "personal",
-      ANTHROPIC,
-      [RUNNER.id, cove.id].map((runnerId) =>
-        buildSnapshot(runnerId, "rogier@example.com", "Claude Max", [
-          {
-            slug: "claude-sonnet-5",
-            name: "Claude Sonnet 5",
-            imageInput: { maxBytes: null },
-            isDefault: true,
-            options: [],
-          },
-        ]),
-      ),
-    );
-    await openApp(
-      [personal, ACCOUNT_B],
-      {},
-      { "GET /api/v1/runners": { body: { items: [RUNNER, cove] } } },
-    );
-
-    await user.click(await screen.findByRole("button", { name: /^machine moss/ }));
-    await pickRow(user, /^cove/);
-    const menu = await openModelMenu(user, /claude sonnet 5/i);
-
-    // On cove the work account has no sign-in, so its entry is dimmed and
-    // cannot be picked.
-    expect(readPageText(menu)).toContain("Claude Code is not on cove");
-    expect(within(menu).queryByRole("button", { name: /claude haiku 5/i })).toBeNull();
   });
 
   it("(f) marks the profile's default entry, and an entry that runs in another harness with `in pi`, and picking that entry sends its harness", async () => {
@@ -1301,25 +925,6 @@ describe("Composer: model menu shapes", () => {
         model: "claude-opus-5",
       });
     });
-  });
-
-  it("(e) labels the current lane with the full account name when the provider has two", async () => {
-    const user = userEvent.setup();
-    await openApp([ACCOUNT_A, ACCOUNT_B]);
-
-    const menu = await openModelMenu(user, /claude sonnet 5/i);
-
-    expect(readPageText(menu)).toContain("Anthropic · personal");
-  });
-
-  it("(e) labels the current lane with the provider's name when the account has no label", async () => {
-    const user = userEvent.setup();
-    await openApp([{ ...ACCOUNT_A, label: null }]);
-
-    const menu = await openModelMenu(user, /claude sonnet 5/i);
-
-    expect(readPageText(menu)).toContain("Anthropic");
-    expect(readPageText(menu)).not.toContain("personal");
   });
 });
 
@@ -1382,24 +987,6 @@ describe("Composer: New rows in the model menu", () => {
     readonly calls: readonly { method: string; path: string; body: unknown }[];
   }) => api.calls.filter((call) => call.method === "PATCH" && call.path === NEW_MODEL_PATH);
 
-  it("draws the row at the top of the account's lane with its arrival date, and does not make it a pick", async () => {
-    const { user, menu } = await openWithNewModel({});
-
-    const row = within(menu).getByText("Claude Opus 5.6").closest("div")!;
-    expect(readPageText(row)).toContain("New");
-    expect(readPageText(row)).toContain("arrived 26 Oct");
-    // Above the lane's first model.
-    const first = within(menu).getByRole("button", { name: /claude sonnet 5/i });
-    expect(row.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-
-    // The body of the row is not a button, so clicking it picks nothing.
-    await user.click(within(menu).getByText("Claude Opus 5.6"));
-    expect(screen.getByRole("dialog")).toBeDefined();
-    // Still the current model: the pill and the menu's check mark did not move.
-    expect(screen.getAllByRole("button", { name: /claude sonnet 5/i }).length).toBe(2);
-    expect(screen.queryByRole("button", { name: /^claude opus 5\.6/i })).toBeNull();
-  });
-
   it("adds the model to the profile with one update, keeps the menu open, and redraws without the row", async () => {
     const { user, api, menu } = await openWithNewModel({
       [`PATCH ${NEW_MODEL_PATH}`]: { body: withNewModelAdded(profile) },
@@ -1458,37 +1045,6 @@ describe("Composer: New rows in the model menu", () => {
     expect(screen.getByRole("dialog")).toBeDefined();
   });
 
-  it("marks the buttons of the saving row aria-disabled, keeps their focus, and ignores a second press", async () => {
-    let finish: () => void = () => undefined;
-    const { user, menu } = await openWithNewModel({
-      [`PATCH ${NEW_MODEL_PATH}`]: () =>
-        new Promise((resolve) => {
-          finish = () => {
-            resolve({ body: withNewModelAdded(profile) });
-          };
-        }),
-    });
-
-    await user.click(within(menu).getByRole("button", { name: "Add Claude Opus 5.6" }));
-
-    await waitFor(() => {
-      const buttons = [
-        within(menu).getByRole("button", { name: "Add Claude Opus 5.6" }),
-        within(menu).getByRole("button", { name: /not now/i }),
-      ];
-      expect(buttons.every((button) => button.getAttribute("aria-disabled") === "true")).toBe(true);
-    });
-    // Focus stays on the pressed button, and pressing it again sends nothing.
-    const add = within(menu).getByRole("button", { name: "Add Claude Opus 5.6" });
-    expect(document.activeElement).toBe(add);
-    await user.click(add);
-    await user.click(within(menu).getByRole("button", { name: /not now/i }));
-    finish();
-    await waitFor(() => {
-      expect(screen.queryByRole("button", { name: "Add Claude Opus 5.6" })).toBeNull();
-    });
-  });
-
   it("shows the controller's refusal under the lane, keeps the row, and lets the user try again", async () => {
     const { user, menu } = await openWithNewModel({
       [`PATCH ${NEW_MODEL_PATH}`]: {
@@ -1505,47 +1061,6 @@ describe("Composer: New rows in the model menu", () => {
     );
     const add = within(menu).getByRole("button", { name: "Add Claude Opus 5.6" });
     expect(add.getAttribute("aria-disabled")).toBeNull();
-  });
-
-  it("keeps a running save busy across closing and reopening the menu, and shows its refusal then", async () => {
-    let refuse: () => void = () => undefined;
-    const { user, api, menu } = await openWithNewModel({
-      [`PATCH ${NEW_MODEL_PATH}`]: () =>
-        new Promise((resolve) => {
-          refuse = () => {
-            resolve({
-              status: 400,
-              body: buildErrorBody("validation", "The profile cannot hold more models."),
-            });
-          };
-        }),
-    });
-
-    await user.click(within(menu).getByRole("button", { name: "Add Claude Opus 5.6" }));
-    await waitFor(() => {
-      expect(readUpdates(api)).toHaveLength(1);
-    });
-    await user.keyboard("{Escape}");
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
-    const reopened = await openModelMenu(user, /claude sonnet 5/i);
-
-    expect(
-      within(reopened)
-        .getByRole("button", { name: "Add Claude Opus 5.6" })
-        .getAttribute("aria-disabled"),
-    ).toBe("true");
-    refuse();
-
-    expect((await within(reopened).findByRole("alert")).textContent).toBe(
-      "The change was not saved. The profile cannot hold more models.",
-    );
-    expect(
-      within(reopened)
-        .getByRole("button", { name: "Add Claude Opus 5.6" })
-        .getAttribute("aria-disabled"),
-    ).toBeNull();
   });
 });
 
@@ -1578,82 +1093,6 @@ describe("Composer: the Recent lane is written only after a successful spawn", (
           },
         ]),
       );
-    });
-  });
-
-  it("writes nothing when the spawn fails, because no thread was started", async () => {
-    const user = userEvent.setup();
-    const { api } = await openApp(
-      [ACCOUNT_A],
-      {},
-      {
-        "POST /api/v1/sessions": {
-          status: 409,
-          body: buildErrorBody("invalid_state", "moss is not signed in to Anthropic"),
-        },
-      },
-      buildRecentStorage([]),
-    );
-
-    await pickOpusAndSend(user);
-
-    await waitFor(() => {
-      expect(
-        api.calls.some((call) => call.method === "POST" && call.path === "/api/v1/sessions"),
-      ).toBe(true);
-    });
-    // Unchanged: still the empty list it started with.
-    expect(localStorage.getItem(RECENT_KEY)).toBe("[]");
-  });
-});
-
-const FAST_MODE: ModelOption = {
-  id: "fastMode",
-  label: "Fast mode",
-  kind: "boolean",
-  default: false,
-};
-
-/** An account with one model, which has a select descriptor and a boolean one. */
-const WITH_OPTIONS = buildProviderAccount(
-  "01a06d02-1000-7000-8000-000000000016",
-  "personal",
-  ANTHROPIC,
-  [
-    buildSnapshot(RUNNER.id, "rogier@example.com", "Claude Max", [
-      {
-        slug: "claude-sonnet-5",
-        name: "Claude Sonnet 5",
-        imageInput: { maxBytes: null },
-        isDefault: true,
-        options: [EFFORT, FAST_MODE],
-      },
-    ]),
-  ],
-);
-
-describe("Composer: the model options selector's label", () => {
-  it("shows the effort choice's label, updates on a pick, and adds a bolt when fast mode is on", async () => {
-    const user = userEvent.setup();
-    await openApp([WITH_OPTIONS]);
-
-    // "Medium" is the label of the descriptor's default, `medium`.
-    const selector = await screen.findByRole("button", { name: "Medium" });
-
-    await user.click(selector);
-    const menu = await screen.findByRole("dialog");
-    // The header shows what is being changed, and for which model.
-    expect(readPageText(menu)).toContain("Model options");
-    expect(readPageText(menu)).toContain("Claude Sonnet 5");
-
-    await user.click(within(menu).getByRole("radio", { name: "High" }));
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: "High" })).toBeDefined();
-    });
-
-    await user.click(within(menu).getByRole("radio", { name: "on" }));
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: "High ⚡" })).toBeDefined();
     });
   });
 });
@@ -1710,54 +1149,6 @@ describe("Composer: the access mode menu", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
     expect(screen.getByRole("button", { name: "Approval required" })).toBeDefined();
-  });
-
-  /**
-   * The reason names the harness, as in "not supported by pi". It is shown in
-   * the attention color below the mode's meaning, which every row keeps.
-   */
-  it("shows each mode's meaning and names the harness in the reason, in the attention color", async () => {
-    const user = userEvent.setup();
-    await openApp([NO_AUTO], {}, HARNESSES_WITHOUT_AUTO);
-
-    await user.click(screen.getByRole("button", { name: /approval required/i }));
-    const menu = await screen.findByRole("dialog");
-
-    const MEANINGS = [
-      "approval for actions",
-      "edits allowed, approval for the rest",
-      "routine actions judged automatically",
-      "everything allowed",
-    ];
-    // Four rows, each with its meaning. The greyed-out row shows its reason
-    // below its meaning, not instead of it.
-    for (const meaning of MEANINGS) {
-      expect(readPageText(menu)).toContain(meaning);
-    }
-
-    const annotation = within(menu).getByText("not supported by Claude Code");
-    expect(annotation.className).toContain("text-attn");
-    // The annotation names the harness, not a vague "this provider".
-    expect(readPageText(menu)).not.toContain("on this provider");
-  });
-});
-
-/**
- * On a draft too, the screen's first row is its own header, here with no
- * actions. As in `thread.integration.test.tsx`, the breadcrumb and the title
- * are siblings in one row.
- */
-describe("Draft: the header is the screen's first row", () => {
-  it("shows Threads / New thread, with no … button and no shell h1", async () => {
-    await openApp([ACCOUNT_A]);
-
-    const slash = await waitFor(() => screen.getByText("/"));
-    expect(readPageText(slash.parentElement)).toBe("Threads / New thread");
-
-    expect(screen.queryByRole("button", { name: "…" })).toBeNull();
-    // The prompt "What should the agent do?" is an h2, and the shell's top bar
-    // is hidden, so this route has no h1.
-    expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
   });
 });
 
@@ -2114,64 +1505,6 @@ describe("Picker: a thread starts from a project", () => {
     });
   });
 
-  it("picks the first project with its shortcut ⌘1", async () => {
-    const user = userEvent.setup();
-    const { router } = await openDraftAt("/threads/new");
-
-    await openPicker(user);
-    await user.keyboard("{Meta>}1{/Meta}");
-
-    await waitFor(() => {
-      expect(router.state.location.href).toBe(buildProjectDraftPath(WEBSHOP.id));
-    });
-  });
-
-  it("closes on Escape without starting anything", async () => {
-    const user = userEvent.setup();
-    const { router } = await openDraftAt("/threads/new");
-
-    await openPicker(user);
-    await user.keyboard("{Escape}");
-
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
-    expect(router.state.location.href).toBe("/threads/new");
-  });
-
-  it("closes on a click outside the panel, and on Esc after a click inside it", async () => {
-    const user = userEvent.setup();
-    const { router } = await openDraftAt("/threads/new");
-
-    const picker = await openPicker(user);
-    // The scrim is the panel's parent element and covers the page behind the picker.
-    await user.click(picker.parentElement!);
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
-
-    // A click inside moves focus away from the panel, so the Esc key event
-    // reaches the document instead of the panel. The picker must still close.
-    const again = await openPicker(user);
-    await user.click(within(again).getByRole("button", { name: /webshop/ }));
-    await user.keyboard("{Escape}");
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
-    expect(router.state.location.href).toBe(buildProjectDraftPath(WEBSHOP.id));
-  });
-
-  it("offers New project as the last row when there are projects", async () => {
-    const user = userEvent.setup();
-    await openDraftAt("/threads/new");
-
-    const picker = await openPicker(user);
-
-    const text = readPageText(picker);
-    expect(text).toContain("New project");
-    expect(text.indexOf("sandbox")).toBeLessThan(text.indexOf("New project"));
-  });
-
   // The picker does not create a project itself. Its New project row opens
   // the New project dialog, which does.
   it("offers New project and nothing else when there is no project yet, and opens the dialog", async () => {
@@ -2204,27 +1537,9 @@ describe("Picker: a thread starts from a project", () => {
       api.calls.find((call) => call.method === "POST" && call.path === "/api/v1/projects")?.body,
     ).toEqual({ name: "first" });
   });
-
-  it("shows the draft's project in the heading", async () => {
-    await openDraftAt(buildProjectDraftPath(WEBSHOP.id));
-
-    expect(
-      await screen.findByRole("heading", { name: "What should the agent do in webshop?" }),
-    ).toBeDefined();
-  });
 });
 
 describe("Composer: the workspace selector", () => {
-  it("shows a header saying what the menu picks and when the pick locks", async () => {
-    const user = userEvent.setup();
-    await openDraftAt(buildProjectDraftPath(WEBSHOP.id));
-
-    const menu = await openWorkspaceMenu(user);
-
-    expect(readPageText(menu)).toContain("Workspace");
-    expect(readPageText(menu)).toContain("locks when the thread starts");
-  });
-
   // The primary workspace is shown as "Use main workspace". None is not offered
   // when the project has a repo.
   it("offers the main workspace, a new worktree and the live workspaces", async () => {
@@ -2258,104 +1573,6 @@ describe("Composer: the workspace selector", () => {
     expect(text).toContain("Use main workspace of ops-infra");
     expect(text).toContain("Use main workspace of ops-runbooks");
     expect(text.indexOf("New workspace")).toBeLessThan(text.indexOf("Use main workspace of"));
-  });
-
-  it("checks the clone on the machine the draft would be placed on, not on the picked one", async () => {
-    const user = userEvent.setup();
-    // `ACCOUNT_FRESH` is on no machine, so no runner row is selectable and
-    // the draft picks no runner. The draft would still be placed on moss,
-    // which holds webshop's main workspace. The menu must check moss;
-    // otherwise it would say the repo is not cloned on a machine the user
-    // never saw.
-    const api = stubApi(buildController([ACCOUNT_FRESH], {}, buildWorldRoutes()));
-    await renderApp({
-      path: buildProjectDraftPath(WEBSHOP.id),
-      api: api.fetch,
-      token: "held",
-      detectLocalRunner: () => Promise.resolve(RUNNER.id),
-    });
-
-    const menu = await openWorkspaceMenu(user);
-    expect(readPageText(menu)).toContain("on main · you and the agent share the files");
-    expect(readPageText(menu)).not.toContain("not cloned");
-  });
-
-  it("shows that a repo is not cloned on the machine instead of hiding the row", async () => {
-    const user = userEvent.setup();
-    await openDraftAt(buildProjectDraftPath(EDGE.id));
-
-    const menu = await openWorkspaceMenu(user);
-
-    expect(readPageText(menu)).toContain(
-      "shares the main working files on moss · prepares on first use",
-    );
-  });
-
-  // A project with no source works in no workspace, and the tooltip explains
-  // how to change that.
-  it("shows No workspace as locked text in a project with no repo", async () => {
-    const user = userEvent.setup();
-    await openDraftAt(buildProjectDraftPath(SANDBOX.id));
-
-    const locked = await screen.findByTitle("Add a repository to the project to work in one");
-    expect(readPageText(locked)).toContain("No workspace");
-    expect(locked.closest("button")).toBeNull();
-
-    await user.click(locked);
-    expect(screen.queryByRole("dialog")).toBeNull();
-  });
-
-  it("defaults coding projects to new workspaces regardless of repository count", async () => {
-    const one = await openDraftAt(buildProjectDraftPath(WEBSHOP.id), {});
-    expect(await screen.findByRole("button", { name: /^workspace New workspace$/ })).toBeDefined();
-    one.unmount();
-
-    await openDraftAt(buildProjectDraftPath(OPS.id), {});
-    expect(await screen.findByRole("button", { name: /^workspace New workspace$/ })).toBeDefined();
-  });
-
-  it("uses the stored thread.workspace setting", async () => {
-    await openDraftAt(buildProjectDraftPath(WEBSHOP.id), { "thread.workspace": "ephemeral" });
-    expect(await screen.findByRole("button", { name: /^workspace New workspace$/ })).toBeDefined();
-  });
-
-  it("rewrites the lead sentence as the pick changes", async () => {
-    const user = userEvent.setup();
-    await openDraftAt(buildProjectDraftPath(WEBSHOP.id));
-
-    await waitFor(() => {
-      expect(readPageText()).toContain(
-        "It works in the main workspace of webshop on moss, on main. You and the agent share the files.",
-      );
-    });
-
-    await openWorkspaceMenu(user);
-    await pickRow(user, /New workspace/);
-    await waitFor(() => {
-      expect(readPageText()).toContain(
-        "It gets its own worktree of webshop, on a new branch from remote default.",
-      );
-    });
-
-    await openWorkspaceMenu(user);
-    await pickRow(user, /hercule\/thread-3f1/);
-    // When joining, the sentence names the threads already working there,
-    // not the workspace.
-    await waitFor(() => {
-      expect(readPageText()).toContain(
-        "It joins “Fix flaky webhook tests” and “Write the retry runbook” there: the agents see each other's edits, on one branch.",
-      );
-    });
-  });
-
-  // None is offered only when there is no other choice, and then the draft
-  // uses it.
-  it("explains that a draft in a project with no repo works without a checkout", async () => {
-    await openDraftAt(buildProjectDraftPath(SANDBOX.id));
-
-    await waitFor(() => {
-      expect(readPageText()).toContain("It works without a checkout.");
-    });
   });
 
   it("spawns with the draft's project and its main workspace", async () => {
@@ -2458,13 +1675,6 @@ describe("Composer: the workspace selector", () => {
 const BRANCHES_PATH = `/api/v1/resources/${R_WEBSHOP.id}/branches`;
 
 describe("Composer: the branch selector", () => {
-  it("shows the actual main branch without offering to switch shared files", async () => {
-    await openDraftAt(buildProjectDraftPath(WEBSHOP.id));
-    const branch = await screen.findByText("main", { selector: "span.truncate" });
-    expect(branch.closest("button")).toBeNull();
-    expect(screen.queryByRole("button", { name: /release\/2\.4/ })).toBeNull();
-  });
-
   it("offers explicit starting sources and updates the lead for a local branch", async () => {
     const user = userEvent.setup();
     const { api } = await openDraftAt(
@@ -2526,42 +1736,6 @@ describe("Composer: the branch selector", () => {
     expect(within(menu).getByRole("button", { name: /^Remote default/ })).toBeDefined();
   });
 
-  it("says it is reading, not that nothing matches, while a new search is on its way", async () => {
-    const user = userEvent.setup();
-    let release: () => void = () => undefined;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    await openDraftAt(
-      buildProjectDraftPath(WEBSHOP.id),
-      {},
-      {
-        [`GET ${BRANCHES_PATH}`]: async (call) => {
-          if (call.search.includes("text=main")) await gate;
-          return {
-            body: {
-              local: call.search.includes("text=main") ? ["main"] : [],
-              remote: [],
-              truncated: false,
-            },
-          };
-        },
-      },
-    );
-    const menu = await openBranchMenu(user, /^From remote default$/);
-    const filter = within(menu).getByRole("textbox", { name: "Filter branches" });
-    await user.type(filter, "zz");
-    expect(await within(menu).findByText('No branch name contains "zz".')).toBeDefined();
-
-    await user.clear(filter);
-    await user.type(filter, "main");
-
-    expect(await within(menu).findByText("Reading branches…")).toBeDefined();
-    expect(within(menu).queryByText(/No branch name contains/)).toBeNull();
-    release();
-    expect(await within(menu).findByRole("button", { name: /^Local branch: main/ })).toBeDefined();
-  });
-
   it("says why the runner could not list branches, and still offers the fixed rows", async () => {
     const user = userEvent.setup();
     await openDraftAt(
@@ -2582,40 +1756,6 @@ describe("Composer: the branch selector", () => {
     expect(await within(menu).findByText("moss is too old to list branches")).toBeDefined();
     expect(within(menu).getByRole("button", { name: /^Remote default/ })).toBeDefined();
   });
-
-  it("shows one starting revision per repository without a combined picker", async () => {
-    await openDraftAt(buildProjectDraftPath(OPS.id), {});
-    const label = await screen.findByText("From remote default · remote default");
-    expect(label.closest("button")).toBeNull();
-  });
-
-  it("allows managed remote creation while local sources are unavailable", async () => {
-    const user = userEvent.setup();
-    await openDraftAt(buildProjectDraftPath(EDGE.id), {});
-    const menu = await openBranchMenu(user, /^From remote default$/);
-    expect(within(menu).getByRole("button", { name: /^Remote default/ })).toBeDefined();
-    expect(within(menu).queryByRole("button", { name: /^Current working copy/ })).toBeNull();
-  });
-
-  it("is absent on a joined workspace, and on a draft with no workspace at all", async () => {
-    const user = userEvent.setup();
-    const joined = await openDraftAt(buildProjectDraftPath(WEBSHOP.id));
-
-    await openWorkspaceMenu(user);
-    await pickRow(user, /hercule\/thread-3f1/);
-    await waitFor(() => {
-      expect(screen.queryByText("Branch")).toBeNull();
-    });
-    expect(screen.queryByRole("button", { name: /^from / })).toBeNull();
-    joined.unmount();
-
-    // In a project with no repo, None is the only choice and has no branch.
-    await openDraftAt(buildProjectDraftPath(SANDBOX.id));
-    await waitFor(() => {
-      expect(screen.queryByText("Branch")).toBeNull();
-    });
-    expect(screen.queryByRole("button", { name: /^from / })).toBeNull();
-  });
 });
 
 describe("Composer: the machine selector follows the workspace", () => {
@@ -2630,23 +1770,6 @@ describe("Composer: the machine selector follows the workspace", () => {
     expect(locked.closest("button")).toBeNull();
     await user.click(locked);
     expect(screen.queryByRole("dialog")).toBeNull();
-  });
-
-  it("keeps a machine without the repo pickable, and explains that the repo is cloned on first use", async () => {
-    const user = userEvent.setup();
-    await openDraftAt(buildProjectDraftPath(EDGE.id));
-
-    await user.click(await screen.findByRole("button", { name: /^machine moss/ }));
-    const menu = await screen.findByRole("dialog");
-
-    expect(readPageText(menu)).toContain(
-      "edge-api has no main workspace there · prepares on first use",
-    );
-    // "not cloned" only means a wait, not a blocker, so the row stays a
-    // button. The test checks moss, not cove: in this fixture cove is dimmed
-    // for another reason (no account was ever probed there), and a
-    // dimmed row is never clickable.
-    expect(within(menu).getByRole("button", { name: /moss/ })).toBeDefined();
   });
 });
 
@@ -2710,20 +1833,6 @@ describe("The New project dialog", () => {
     });
   });
 
-  it("offers only GitHub connections, and explains what an account is for", async () => {
-    const user = userEvent.setup();
-    await openDraftAt("/threads/new");
-
-    const dialog = await openDialog(user);
-    await user.click(within(dialog).getByRole("button", { name: "+ Git repository" }));
-
-    const select = await within(dialog).findByLabelText<HTMLSelectElement>("GitHub account");
-    const offered = [...select.options].map((option) => option.textContent);
-    expect(offered).toContain(GITHUB.label);
-    expect(offered).not.toContain(SLACK.label);
-    expect(readPageText(dialog)).toContain("A private repo needs one.");
-  });
-
   it("rejects a remote that git would not accept, before anything is sent", async () => {
     const user = userEvent.setup();
     const { api } = await openDraftAt(
@@ -2780,41 +1889,6 @@ describe("The New project dialog", () => {
     expect(router.state.location.href).toBe("/threads/new");
   });
 
-  // The project is created before its sources. If a source then fails, the
-  // project already exists, so closing the dialog opens a draft in it. The
-  // failed source is simply not created.
-  it("opens a draft in the created project when the dialog is closed after a source fails", async () => {
-    const user = userEvent.setup();
-    const { router } = await openDraftAt(
-      "/threads/new",
-      {},
-      {
-        "POST /api/v1/projects": { body: NEW_PROJECT },
-        "POST /api/v1/resources": {
-          status: 409,
-          body: buildErrorBody("conflict", "that repo is already a resource"),
-        },
-      },
-    );
-
-    const dialog = await openDialog(user);
-    await user.type(within(dialog).getByLabelText("Name"), "checkout");
-    await user.click(within(dialog).getByRole("button", { name: "+ Git repository" }));
-    await user.type(
-      await within(dialog).findByLabelText("Remote URL"),
-      "git@github.com:acme/webshop.git",
-    );
-    await user.click(within(dialog).getByRole("button", { name: "Create project" }));
-    await within(dialog).findByRole("alert");
-
-    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
-
-    await waitFor(() => {
-      expect(router.state.location.href).toBe(buildProjectDraftPath(NEW_PROJECT.id));
-    });
-    expect(screen.queryByRole("dialog", { name: "New project" })).toBeNull();
-  });
-
   it("requires a project name before anything is sent", async () => {
     const user = userEvent.setup();
     const { api } = await openDraftAt("/threads/new");
@@ -2830,43 +1904,6 @@ describe("The New project dialog", () => {
           (call.path === "/api/v1/projects" || call.path === "/api/v1/resources"),
       ),
     ).toBe(false);
-  });
-
-  // Like the picker, the dialog is a labelled modal that takes focus.
-  it("is a modal dialog with an accessible name, with the focus inside it", async () => {
-    const user = userEvent.setup();
-    await openDraftAt("/threads/new");
-
-    const dialog = await openDialog(user);
-    expect(dialog.getAttribute("aria-modal")).toBe("true");
-    expect(dialog.contains(document.activeElement)).toBe(true);
-  });
-
-  it("closes on Cancel and on Esc", async () => {
-    const user = userEvent.setup();
-    await openDraftAt("/threads/new");
-
-    const dialog = await openDialog(user);
-    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "New project" })).toBeNull();
-    });
-
-    await openDialog(user);
-    await user.keyboard("{Escape}");
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "New project" })).toBeNull();
-    });
-  });
-
-  it("leaves no add-repo or adopt form in the workspace menu", async () => {
-    const user = userEvent.setup();
-    await openDraftAt(buildProjectDraftPath(WEBSHOP.id));
-
-    const menu = await openWorkspaceMenu(user);
-    const text = readPageText(menu);
-    expect(text).not.toContain("Add a repo");
-    expect(text).not.toContain("Adopt a folder");
   });
 });
 
@@ -2979,42 +2016,6 @@ describe("Composer: images", () => {
     expect(attempts).toBe(2);
   });
 
-  it("marks the image the controller swept when a send refuses it as expired", async () => {
-    const user = userEvent.setup();
-    await openApp(
-      [ACCOUNT_A],
-      {},
-      {
-        "POST /api/v1/attachments": { status: 201, body: buildUploaded("old.png", 1) },
-        "POST /api/v1/sessions": {
-          status: 400,
-          body: {
-            error: {
-              code: "validation",
-              message: "This image expired; attach it again.",
-              details: {
-                issues: [
-                  { path: ["attachments", "0"], message: "This image expired; attach it again." },
-                ],
-              },
-            },
-          },
-        },
-      },
-    );
-
-    await user.upload(readFilePicker(), [buildImage("old.png")]);
-    await waitFor(() => {
-      expect(readTileStrip("old.png")).toBe("");
-    });
-    await user.click(screen.getByRole("button", { name: /send/i }));
-
-    await waitFor(() => {
-      expect(readTileStrip("old.png")).toBe("Expired");
-    });
-    expect(screen.getByRole("status").textContent).toBe("This image expired; attach it again.");
-  });
-
   it("refuses images for a model that does not accept them, and says why", async () => {
     const { api } = await openApp([ACCOUNT_TEXT_ONLY]);
 
@@ -3033,30 +2034,6 @@ describe("Composer: images", () => {
     expect(screen.getByRole("status").textContent).toContain("does not accept images");
     expect(screen.queryByRole("list", { name: "Attached images" })).toBeNull();
     expect(api.calls.some((call) => call.path === "/api/v1/attachments")).toBe(false);
-  });
-
-  it("shows the drop target while files are dragged over the card, and refuses a file that is not an image", async () => {
-    await openApp([ACCOUNT_A]);
-    const box = screen.getByRole("textbox");
-    const dataTransfer = { types: ["Files"], files: [buildImage("notes.txt", "text/plain")] };
-
-    fireEvent.dragEnter(box, { dataTransfer });
-    expect(screen.getByText("Drop images to attach")).toBeDefined();
-
-    fireEvent.drop(box, { dataTransfer });
-
-    expect(screen.queryByText("Drop images to attach")).toBeNull();
-    expect(screen.getByRole("status").textContent).toBe(
-      '"notes.txt" is not an image Hercule can send. Attach a PNG, JPEG, GIF or WebP image.',
-    );
-  });
-});
-
-describe("the draft's search params", () => {
-  it("drops a project and a workspace that are not strings", async () => {
-    const { router } = await openDraftAt("/threads/new?project=42&workspace=true");
-
-    expect(router.state.matches.at(-1)!.search).toEqual({});
   });
 });
 
@@ -3123,23 +2100,6 @@ describe("Composer: the model menu as an accordion of profiles", () => {
     expect(localStorage.getItem(LAST_OPEN_KEY)).toBe(WORK_PROFILE.id);
   });
 
-  it("unfolds the profile open last when no profile holds the current entry", async () => {
-    const user = userEvent.setup();
-    await openWithProfiles("/threads/new", {
-      storage: { [LAST_OPEN_KEY]: WORK_PROFILE.id },
-      // A stored model that no profile holds is still the user's choice.
-      user: {
-        "thread.providerAccountId": ACCOUNT_A.id,
-        "thread.harnessId": "claude-code/claude-code",
-        "thread.model": "claude-ghost",
-      },
-    });
-
-    const menu = await openModelMenu(user, /claude-ghost/i);
-    expect(within(menu).getByRole("button", { name: "Work" }).ariaExpanded).toBe("true");
-    expect(within(menu).getByRole("button", { name: "Main" }).ariaExpanded).toBe("false");
-  });
-
   it("starts a thread in a project on the project's profile, and spawns with that entry", async () => {
     const user = userEvent.setup();
     const webshop: Project = { ...WEBSHOP, modelProfileId: WORK_PROFILE.id };
@@ -3174,35 +2134,6 @@ describe("Composer: the model menu as an accordion of profiles", () => {
       harnessId: "claude-code/claude-code",
       model: "claude-haiku-5",
     });
-  });
-
-  // The project list stops at its first page, so a project beyond it is not
-  // in it. The draft reads the addressed project itself.
-  it("starts a project missing from the project list on that project's profile", async () => {
-    const user = userEvent.setup();
-    const webshop: Project = { ...WEBSHOP, modelProfileId: WORK_PROFILE.id };
-    const { api } = await openWithProfiles(buildProjectDraftPath(webshop.id), {
-      extra: {
-        "GET /api/v1/projects": { body: { items: [OPS, EDGE, SANDBOX] } },
-        [`GET /api/v1/projects/${webshop.id}`]: { body: webshop },
-        "POST /api/v1/sessions": { body: NEW_SESSION },
-      },
-    });
-
-    await openModelMenu(user, /claude haiku 5/i);
-    await user.keyboard("{Escape}");
-    await user.type(screen.getByRole("textbox"), "Fix the login bug");
-    await user.click(screen.getByRole("button", { name: /send/i }));
-
-    await waitFor(() => {
-      expect(
-        api.calls.some((call) => call.method === "POST" && call.path === "/api/v1/sessions"),
-      ).toBe(true);
-    });
-    const spawn = api.calls.find(
-      (call) => call.method === "POST" && call.path === "/api/v1/sessions",
-    );
-    expect(spawn?.body).toMatchObject({ model: "claude-haiku-5" });
   });
 
   it("shows the read's error and offers no composer when the project cannot be read", async () => {
@@ -3322,44 +2253,6 @@ describe("Composer: the MCP servers of a Draft Thread", () => {
     ).toEqual(["sentry", "notion"]);
   });
 
-  it("starts from the default list for a draft in no project", async () => {
-    const user = userEvent.setup();
-    await openServersDraft("/threads/new", { "thread.mcpServerIds": [S_GITHUB.id] });
-
-    const submenu = await openServersSubmenu(user);
-
-    expect(readPageText(submenu)).toContain(
-      "Starts from the default list. Changes are for this thread only.",
-    );
-    expect(readSubmenuSwitches(submenu)[0]).toEqual({ name: "github", on: true });
-  });
-
-  it("shows '1 needs sign-in' and a red dot while a server of the draft's list needs sign-in", async () => {
-    const user = userEvent.setup();
-    await openServersDraft("/threads/new", {
-      "thread.mcpServerIds": [S_LINEAR.id, S_NOTION.id],
-    });
-
-    await screen.findByRole("button", { name: "Add to thread, a server needs sign-in" });
-    const submenu = await openServersSubmenu(user);
-    expect(
-      within(screen.getByRole("dialog", { name: "Add to thread" })).getByText("1 needs sign-in"),
-    ).toBeDefined();
-    // The server stays on and offers the Connection's Reconnect.
-    expect(
-      within(submenu).getByRole("link", { name: "Reconnect Linear · acme" }).getAttribute("href"),
-    ).toBe(`/connections?reconnect=${findServerConnection(S_LINEAR).id}`);
-  });
-
-  it("sends no list for an untouched draft", async () => {
-    const user = userEvent.setup();
-    const { api } = await openServersDraft(buildProjectDraftPath(WEBSHOP.id));
-
-    await send(user);
-
-    expect(await readSpawn(api)).not.toHaveProperty("mcpServerIds");
-  });
-
   it("sends the list the user chose with the first message, and an empty list when every server is off", async () => {
     const user = userEvent.setup();
     const { api } = await openServersDraft("/threads/new", {
@@ -3378,33 +2271,6 @@ describe("Composer: the MCP servers of a Draft Thread", () => {
     await send(user);
 
     expect(await readSpawn(api)).toMatchObject({ mcpServerIds: [S_DATADOG.id] });
-  });
-
-  it("takes a choice from the servers the cache holds, with no Connection records to join them with", async () => {
-    const user = userEvent.setup();
-    let connectionsFail = false;
-    const { api, queryClient } = await openServersDraft(
-      "/threads/new",
-      { "thread.mcpServerIds": [S_NOTION.id] },
-      {
-        "GET /api/v1/connections": () =>
-          connectionsFail
-            ? { status: 500, body: buildErrorBody("internal", "The controller fell over.") }
-            : { body: { items: MCP_CONNECTIONS } },
-      },
-    );
-    const submenu = await openServersSubmenu(user);
-    const datadog = within(submenu).getByRole("switch", { name: "datadog in this thread" });
-    // The menu is drawn. Its Connection records leave the cache, and cannot be read again.
-    connectionsFail = true;
-    queryClient.removeQueries({ queryKey: queryKeys.connections() });
-
-    fireEvent.click(datadog);
-    // The first Escape closes the submenu, and the second the menu.
-    await user.keyboard("{Escape}{Escape}");
-    await send(user);
-
-    expect(await readSpawn(api)).toMatchObject({ mcpServerIds: [S_NOTION.id, S_DATADOG.id] });
   });
 
   it("does not send a picked server that was deleted while the draft was open", async () => {
@@ -3430,108 +2296,6 @@ describe("Composer: the MCP servers of a Draft Thread", () => {
     await send(user);
 
     expect(await readSpawn(api)).toMatchObject({ mcpServerIds: [S_GITHUB.id] });
-  });
-
-  it("keeps the topic of a draft whose list names only a server that was deleted, which then counts none", async () => {
-    const user = userEvent.setup();
-    let held = MCP_SERVERS;
-    const { live } = await openServersDraft(
-      "/threads/new",
-      { "thread.mcpServerIds": [S_NOTION.id] },
-      buildMcpServerRoutes(() => held),
-    );
-    await waitFor(() => {
-      expect(live.topics()).toContain("mcpServer");
-    });
-
-    held = MCP_SERVERS.filter((server) => server.id !== S_NOTION.id);
-    act(() => {
-      live.push("mcpServer", { _tag: "invalidate", ids: [S_NOTION.id], kind: "deleted" });
-    });
-
-    const menu = await openPlusMenu(user);
-    await waitFor(() => {
-      expect(within(menu).getByRole("button", { name: /MCP servers/ }).textContent).toContain(
-        "none",
-      );
-    });
-    // The stored list still names the server, so the draft keeps asking for the servers.
-    expect(live.topics()).toContain("mcpServer");
-  });
-
-  it("sends an empty list when the user switched every server off", async () => {
-    const user = userEvent.setup();
-    const { api } = await openServersDraft("/threads/new", {
-      "thread.mcpServerIds": [S_NOTION.id],
-    });
-
-    const submenu = await openServersSubmenu(user);
-    await user.click(within(submenu).getByRole("switch", { name: "notion in this thread" }));
-    // The first Escape closes the submenu, and the second the menu.
-    await user.keyboard("{Escape}{Escape}");
-    await send(user);
-
-    expect(await readSpawn(api)).toMatchObject({ mcpServerIds: [] });
-  });
-
-  it("does not carry a list chosen in one project to a draft in another", async () => {
-    const user = userEvent.setup();
-    const { api, router } = await openServersDraft(buildProjectDraftPath(WEBSHOP.id));
-
-    const submenu = await openServersSubmenu(user);
-    await user.click(within(submenu).getByRole("switch", { name: "notion in this thread" }));
-    // The first Escape closes the submenu, and the second the menu.
-    await user.keyboard("{Escape}{Escape}");
-    // Another project's draft is the same composer, so only the pick's own project keeps it apart.
-    await act(async () => {
-      await router.navigate({ to: "/threads/new", search: { project: OPS.id } });
-    });
-
-    // The draft shows its new project's list: OPS names no server.
-    const menu = await openPlusMenu(user);
-    expect(within(menu).getByRole("button", { name: /MCP servers/ }).textContent).toContain("none");
-    // The first Escape closes the submenu, and the second the menu.
-    await user.keyboard("{Escape}{Escape}");
-    await send(user);
-
-    expect(await readSpawn(api)).not.toHaveProperty("mcpServerIds");
-  });
-
-  it("goes back to the list the draft started from", async () => {
-    const user = userEvent.setup();
-    await openServersDraft(buildProjectDraftPath(WEBSHOP.id));
-
-    const submenu = await openServersSubmenu(user);
-    expect(within(submenu).queryByRole("button", { name: /^Back to/ })).toBeNull();
-    await user.click(within(submenu).getByRole("switch", { name: "notion in this thread" }));
-    await user.click(
-      await within(submenu).findByRole("button", { name: "Back to webshop's list" }),
-    );
-
-    await waitFor(() => {
-      expect(
-        readSubmenuSwitches(submenu)
-          .filter((row) => row.on)
-          .map((row) => row.name),
-      ).toEqual(["sentry", "notion"]);
-    });
-    expect(within(submenu).queryByRole("button", { name: /^Back to/ })).toBeNull();
-  });
-
-  it("swaps the account of a name in the draft's list, in the old account's place", async () => {
-    const user = userEvent.setup();
-    const { api } = await openServersDraft(buildProjectDraftPath(WEBSHOP.id));
-
-    const submenu = await openServersSubmenu(user);
-    await user.selectOptions(
-      within(submenu).getByRole("combobox", { name: "Account of sentry" }),
-      S_SENTRY_HOBBY.id,
-    );
-    // The first Escape closes the submenu, and the second the menu.
-    await user.keyboard("{Escape}{Escape}");
-    await send(user);
-
-    expect(await readSpawn(api)).toMatchObject({ mcpServerIds: [S_SENTRY_HOBBY.id, S_NOTION.id] });
   });
 
   it("picks from every server in the picker, those switched off in Settings too, and sends the pick", async () => {

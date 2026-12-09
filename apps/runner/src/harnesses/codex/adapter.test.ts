@@ -146,97 +146,80 @@ const listChoiceValues = (option: Record<string, unknown> | undefined): Readonly
   );
 
 describe("what the Codex adapter reports about a machine", () => {
-  it("parses the harness version from the user agent, because initialize has no version field", async () => {
-    const { result } = runProbe();
+  it("reports harness version, auth states (logged-out, ChatGPT plans, unknown plan warning, API key), and models", async () => {
+    const loggedOut = await runProbe().result;
+    expect(loggedOut.harnessVersion, "version from userAgent").toBe("0.171.0");
+    expect(loggedOut.auth.status, "logged-out status").toBe("unauthenticated");
+    expect(loggedOut.auth.identity).toBeUndefined();
+    expect(loggedOut.auth.message).toBeUndefined();
+    expect(loggedOut.models).not.toEqual([]);
 
-    const probed = await result;
-    expect(probed.harnessVersion).toBe("0.171.0");
-  });
+    const noVersion = await runProbe({
+      initialize: () => ({ ...INITIALIZE, userAgent: "codex" }),
+    }).result;
+    expect(noVersion.harnessVersion, "no version").toBeNull();
+    expect(noVersion.auth.status).toBe("unauthenticated");
 
-  it("reports no version when the user agent has none", async () => {
-    const { result } = runProbe({ initialize: () => ({ ...INITIALIZE, userAgent: "codex" }) });
-
-    const probed = await result;
-    // Null rather than a guess: `computeVersionVerdict` treats null as "unknown".
-    expect(probed.harnessVersion).toBeNull();
-    expect(probed.auth.status).toBe("unauthenticated");
-  });
-
-  it("reports a logged-out machine as unauthenticated, with no identity", async () => {
-    const { result } = runProbe();
-
-    const probed = await result;
-    expect(probed.auth.status).toBe("unauthenticated");
-    expect(probed.auth.identity).toBeUndefined();
-    expect(probed.auth.message).toBeUndefined();
-    // The model list is still reported: `model/list` works while logged out.
-    expect(probed.models).not.toEqual([]);
-  });
-
-  it("reports the ChatGPT account's email, plan and backend", async () => {
-    const { result } = runProbe({ "account/read": () => CHATGPT });
-
-    const probed = await result;
-    expect(probed.auth).toMatchObject({
+    const chatgpt = await runProbe({ "account/read": () => CHATGPT }).result;
+    expect(chatgpt.auth, "ChatGPT auth").toMatchObject({
       status: "ok",
       identity: "rogier@example.com",
       planLabel: "Pro 200",
       backend: "chatgpt",
     });
-  });
 
-  it("reports the plan by its display name, not by the id Codex sends", async () => {
-    const { result } = runProbe({
+    const businessPlan = await runProbe({
       "account/read": () => ({
         account: { ...CHATGPT.account, planType: "self_serve_business_prolite" },
         requiresOpenaiAuth: false,
       }),
-    });
+    }).result;
+    expect(businessPlan.auth.planLabel, "plan display name").toBe("Business Premium");
 
-    expect((await result).auth.planLabel).toBe("Business Premium");
-  });
-
-  it("reports no plan and logs a warning naming the id when the plan has no display name", async () => {
     const logged: Array<string> = [];
     const collecting = Logger.make<unknown, void>(({ logLevel, message }) => {
       if (logLevel === "Warn") logged.push(String(message));
     });
-    const { seam } = buildScriptedSeam({
+    const { seam: unknownPlanSeam } = buildScriptedSeam({
       "account/read": () => ({
         account: { ...CHATGPT.account, planType: "future_plan" },
         requiresOpenaiAuth: false,
       }),
     });
-
-    const probed = await Effect.runPromise(
+    const unknownPlan = await Effect.runPromise(
       Effect.provide(
-        makeCodexAdapter(seam).probe(buildContext(createCodexHome()), { readUsage: false }),
+        makeCodexAdapter(unknownPlanSeam).probe(buildContext(createCodexHome()), {
+          readUsage: false,
+        }),
         Logger.layer([collecting]),
       ),
     );
-
-    expect(probed.auth.status).toBe("ok");
-    expect(probed.auth.planLabel).toBeUndefined();
-    expect(logged).toHaveLength(1);
+    expect(unknownPlan.auth.status, "unknown plan ok").toBe("ok");
+    expect(unknownPlan.auth.planLabel, "unknown plan label").toBeUndefined();
+    expect(logged, "unknown plan warning").toHaveLength(1);
     expect(logged[0]).toContain("future_plan");
-  });
 
-  it("reports an account with a key as ok with no identity, and keeps the model list", async () => {
+    const apiKey = await runProbe({ "account/read": () => API_KEY }).result;
+    expect(apiKey.auth.status, "apiKey login").toBe("ok");
+    expect(apiKey.auth.backend).toBe("apiKey");
+    expect(apiKey.auth.identity).toBeUndefined();
+
     const home = createCodexHome();
-    // The app-server reports no account for a key given through a model provider.
-    const { seam, spawns } = buildScriptedSeam({ "account/read": () => LOGGED_OUT });
-    const ctx: SessionStartContext = {
+    const { seam: credSeam, spawns: credSpawns } = buildScriptedSeam({
+      "account/read": () => LOGGED_OUT,
+    });
+    const credCtx: SessionStartContext = {
       ...buildContext(home),
       credentialVariables: ["OPENAI_API_KEY"],
       credential: { variable: "OPENAI_API_KEY", value: "sk-test-not-real" },
     };
-
-    const probed = await Effect.runPromise(makeCodexAdapter(seam).probe(ctx, { readUsage: false }));
-
-    expect(probed.auth).toEqual({ status: "ok", backend: "apiKey" });
-    expect(probed.models).not.toEqual([]);
-    expect(spawns[0]?.command).toEqual([
-      ctx.binary,
+    const withCred = await Effect.runPromise(
+      makeCodexAdapter(credSeam).probe(credCtx, { readUsage: false }),
+    );
+    expect(withCred.auth, "credential auth").toEqual({ status: "ok", backend: "apiKey" });
+    expect(withCred.models).not.toEqual([]);
+    expect(credSpawns[0]?.command).toEqual([
+      credCtx.binary,
       "app-server",
       "--strict-config",
       "-c",
@@ -245,19 +228,8 @@ describe("what the Codex adapter reports about a machine", () => {
     ]);
   });
 
-  it("reports an API key login as logged in, with no identity", async () => {
-    const { result } = runProbe({ "account/read": () => API_KEY });
-
-    const probed = await result;
-    expect(probed.auth.status).toBe("ok");
-    expect(probed.auth.backend).toBe("apiKey");
-    expect(probed.auth.identity).toBeUndefined();
-  });
-
-  it("maps each model to its slug, its name, and only the options it supports", async () => {
-    const { result } = runProbe();
-
-    const probed = await result;
+  it("maps each model to its slug, name, default flag, supported options, and image input capability", async () => {
+    const probed = await runProbe().result;
     expect(probed.models.map((model) => model.slug)).toEqual([
       "gpt-6-astra",
       "gpt-5.6-sol",
@@ -276,13 +248,8 @@ describe("what the Codex adapter reports about a machine", () => {
       "high",
       "xhigh",
     ]);
-    // A model the server lists no efforts for offers no effort choice.
     expect(findModelOption(probed.models, "gpt-5.6-sol", "effort")).toBeUndefined();
 
-    // `serviceTiers` lists only the extra tiers, and `defaultServiceTier: null`
-    // means the standard one. So Hercule adds the standard tier as a choice,
-    // and makes it the default when Codex gives none. Otherwise every turn
-    // would run on a paid tier nobody chose.
     expect(findModelOption(probed.models, "gpt-6-astra", "serviceTier")).toMatchObject({
       kind: "select",
       default: "standard",
@@ -296,39 +263,25 @@ describe("what the Codex adapter reports about a machine", () => {
       "priority",
       "ultrafast",
     ]);
-    // Offered only when the server lists tiers: an empty select would be useless.
     expect(findModelOption(probed.models, "gpt-5.5", "serviceTier")).toBeUndefined();
-  });
 
-  it("takes images only on a model that lists image input, with no limit of its own", async () => {
-    const { result } = runProbe();
-
-    const probed = await result;
     expect(probed.models.map((model) => [model.slug, model.imageInput])).toEqual([
       ["gpt-6-astra", { maxBytes: null }],
-      // No `inputModalities`, as an older app-server sends: text only.
       ["gpt-5.6-sol", null],
       ["gpt-5.5", null],
     ]);
   });
 
-  it("reports an app-server that exits before replying to initialize as an error, not as a blank row", async () => {
-    const { result } = runProbe({ initialize: SILENT }, { dies: true });
+  it("reports an error when the app-server exits before initialize or never replies within the deadline", async () => {
+    const exited = await runProbe({ initialize: SILENT }, { dies: true }).result;
+    expect(exited.harnessVersion, "exited version").toBeNull();
+    expect(exited.auth.status, "exited status").toBe("error");
+    expect(exited.auth.message ?? "").not.toBe("");
+    expect(exited.models).toEqual([]);
 
-    const probed = await result;
-    expect(probed.harnessVersion).toBeNull();
-    expect(probed.auth.status).toBe("error");
-    expect(probed.auth.message ?? "").not.toBe("");
-    expect(probed.models).toEqual([]);
-  });
-
-  it("fails the probe of an app-server that never replies, and includes the timeout in the message", async () => {
     const home = createCodexHome();
-    // A running child that never replies, which is what the timeout is for:
-    // a child that exits is already reported when its stream ends.
     const { seam, spawns } = buildScriptedSeam({ initialize: SILENT });
-
-    const probed = await Effect.runPromise(
+    const timedOut = await Effect.runPromise(
       Effect.provide(
         Effect.gen(function* () {
           const running = yield* Effect.forkChild(
@@ -341,48 +294,37 @@ describe("what the Codex adapter reports about a machine", () => {
         TestClock.layer(),
       ),
     );
-
-    expect(probed.auth.status).toBe("error");
-    expect(probed.auth.message ?? "").toContain(Duration.format(PROBE_DEADLINE));
-    expect(probed.models).toEqual([]);
-    // The child belongs to the probe, so the probe kills it when it gives up.
+    expect(timedOut.auth.status, "timeout status").toBe("error");
+    expect(timedOut.auth.message ?? "").toContain(Duration.format(PROBE_DEADLINE));
+    expect(timedOut.models).toEqual([]);
     expect(spawns[0]?.kills()).toBe(1);
   });
 });
 
 describe("the process a probe runs on", () => {
-  it("kills its own app-server, so a probe leaves nothing running", async () => {
-    const { result, spawns } = runProbe();
-    await result;
+  it("kills each probe app-server, spawns fresh processes per probe/session, and discards hosts whose initialize failed", async () => {
+    const single = runProbe();
+    await single.result;
+    expect(single.spawns).toHaveLength(1);
+    expect(single.spawns[0]?.kills()).toBe(1);
 
-    expect(spawns).toHaveLength(1);
-    expect(spawns[0]?.kills()).toBe(1);
-  });
-
-  it("starts a new app-server for a second probe, and for a session after a probe", async () => {
     const home = createCodexHome();
     const { seam, spawns } = buildScriptedSeam();
     const adapter = makeCodexAdapter(seam);
     const ctx = buildContext(home);
-
     await Effect.runPromise(adapter.probe(ctx, { readUsage: false }));
     await Effect.runPromise(adapter.probe(ctx, { readUsage: false }));
     expect(spawns).toHaveLength(2);
-
     const started = Effect.runPromise(adapter.startSession(SESSION, SPEC, ctx)).then(
       () => undefined,
       () => undefined,
     );
     await waitUntil("spawned a third app-server", () => spawns.length === 3);
-    // A session never uses a probe's app-server, which has already been killed.
     expect(spawns[2]?.kills()).toBe(0);
     await started;
-  });
 
-  it("does not keep a host whose initialize failed, and kills its child", async () => {
-    const home = createCodexHome();
     let attempts = 0;
-    const { seam, spawns } = buildScriptedSeam({
+    const failedInit = buildScriptedSeam({
       initialize: () => {
         attempts += 1;
         return attempts === 1
@@ -390,22 +332,20 @@ describe("the process a probe runs on", () => {
           : INITIALIZE;
       },
     });
-    const adapter = makeCodexAdapter(seam);
-    const ctx = buildContext(home);
-
-    const refused = await Effect.runPromise(Effect.flip(adapter.startSession(SESSION, SPEC, ctx)));
-
+    const retryAdapter = makeCodexAdapter(failedInit.seam);
+    const retryCtx = buildContext(createCodexHome());
+    const refused = await Effect.runPromise(
+      Effect.flip(retryAdapter.startSession(SESSION, SPEC, retryCtx)),
+    );
     expect(refused).toBeInstanceOf(HarnessProtocolError);
     expect(refused.message).toContain("could not start a session");
-    expect(spawns).toHaveLength(1);
-    expect(spawns[0]?.kills()).toBe(1);
+    expect(failedInit.spawns).toHaveLength(1);
+    expect(failedInit.spawns[0]?.kills()).toBe(1);
 
-    // If the failed host were kept under the session id, the next start
-    // would reuse a host that cannot be used.
-    const binding = await Effect.runPromise(adapter.startSession(SESSION, SPEC, ctx));
+    const binding = await Effect.runPromise(retryAdapter.startSession(SESSION, SPEC, retryCtx));
     expect(binding.nativeSessionId).toBe(THREAD);
-    expect(spawns).toHaveLength(2);
-    expect(spawns[1]?.kills()).toBe(0);
+    expect(failedInit.spawns).toHaveLength(2);
+    expect(failedInit.spawns[1]?.kills()).toBe(0);
   });
 });
 
@@ -2170,34 +2110,19 @@ describe("hercule-as-a-tool on a Codex thread", () => {
     ],
   ];
 
-  it.each(OPENINGS)(
-    "sends the session's instructions as the developer instructions of %s",
-    async (method, spec, instructions) => {
+  it("sends assembled developer instructions on start, resume, and fork, without writing AGENTS.md", async () => {
+    for (const [method, spec, instructions] of OPENINGS) {
       const { adapter, ctx, requests } = createDriving();
-
       await Effect.runPromise(adapter.startSession(SESSION, spec, { ...ctx, herculeTool: TOOL }));
-
-      // Developer instructions are the only way to tell the session the CLI
-      // exists, and a session that is not told never calls it (spec 06 section
-      // 9.1). An Agent's own prompt goes in the same field, and a continued
-      // thread gets both.
-      expect(listSentParams(requests, method)).toEqual([
+      expect(listSentParams(requests, method), `${method} (${instructions.length})`).toEqual([
         expect.objectContaining({ developerInstructions: instructions }),
       ]);
-    },
-  );
+    }
 
-  it("writes no AGENTS.md into the session's scratch directory", async () => {
     const scratch = createCodexHome();
     const { adapter, ctx } = createDriving({}, scratch);
-
     await Effect.runPromise(adapter.startSession(SESSION, SPEC, { ...ctx, herculeTool: TOOL }));
     await settle();
-
-    // Codex once got its instructions as an `AGENTS.md` in this directory;
-    // they now go in the developer instructions. A file here would be
-    // instructions the harness reads from a directory that must stay empty,
-    // and one more copy of the skill to keep up to date.
     expect(existsSync(join(scratch, "AGENTS.md"))).toBe(false);
     expect(readdirSync(scratch)).toEqual([]);
   });
@@ -2248,20 +2173,17 @@ describe("the user's own instructions on a Codex Thread", () => {
     ],
   ];
 
-  it.each(OPENINGS)(
-    "sends the user's instructions between the system prompt and the skill on %s",
-    async (method, spec, instructions) => {
+  it("sends user instructions between the system prompt and the skill on start, resume, and fork", async () => {
+    for (const [method, spec, instructions] of OPENINGS) {
       const { adapter, ctx, requests } = createDriving();
-
       await Effect.runPromise(
         adapter.startSession(SESSION, spec, buildThreadContext(ctx, USER_INSTRUCTIONS)),
       );
-
-      expect(listSentParams(requests, method)).toEqual([
+      expect(listSentParams(requests, method), method).toEqual([
         expect.objectContaining({ developerInstructions: instructions }),
       ]);
-    },
-  );
+    }
+  });
 });
 
 /** Builds an agent message item. A Codex answer is read from the turn's final agent message. */
@@ -2330,26 +2252,16 @@ const runTurnToCompletion = async (
 };
 
 describe("a Codex session the controller spawned from an Agent", () => {
-  it("sends the orientation, the Agent's instructions and the skill as the thread's developer instructions", async () => {
-    const { adapter, ctx, requests } = createDriving();
-
+  it("sends developer instructions, repeats outputSchema on every turn, omits it when absent, and ignores disallowedTools", async () => {
+    const run = createDriving();
     await Effect.runPromise(
-      adapter.startSession(SESSION, STRUCTURED, { ...ctx, herculeTool: TOOL }),
+      run.adapter.startSession(SESSION, STRUCTURED, { ...run.ctx, herculeTool: TOOL }),
     );
-
-    // Both, in that order, and nothing else. The skill is how a session learns
-    // the CLI exists (spec 06 section 9.1), so replacing it with the Agent's
-    // prompt would take the tool away from every session an Agent spawns.
-    expect(listSentParams(requests, "thread/start")).toEqual([
+    expect(listSentParams(run.requests, "thread/start")).toEqual([
       expect.objectContaining({
         developerInstructions: `${TOOL.orientation}\n\n${SYSTEM_PROMPT}\n\n${TOOL.skill}`,
       }),
     ]);
-  });
-
-  it("sends the schema on every turn of the session, not just the first", async () => {
-    const run = createDriving();
-    await Effect.runPromise(run.adapter.startSession(SESSION, STRUCTURED, run.ctx));
 
     await Effect.runPromise(run.adapter.sendInput(SESSION, { text: "Assess this task." }));
     completeTurn(run, [buildAgentMessage(JSON.stringify(ANSWER))]);
@@ -2358,118 +2270,78 @@ describe("a Codex session the controller spawned from an Agent", () => {
       () => filterByTag(run.seen, "turn.completed").length === 1,
     );
     await Effect.runPromise(run.adapter.sendInput(SESSION, { text: "And this one." }));
-
-    // Codex takes the schema per turn, so a session that sent it only once
-    // would answer in prose from its second turn on.
     const opened = listSentParams(run.requests, "turn/start");
-    expect(opened).toHaveLength(2);
+    expect(opened, "schema on every turn").toHaveLength(2);
     expect(opened[0]).toMatchObject({ outputSchema: OUTPUT_SCHEMA });
     expect(opened[1]).toMatchObject({ outputSchema: OUTPUT_SCHEMA });
-  });
 
-  it("sends no schema on the turns of a session without one", async () => {
-    const run = await startTestSession();
+    const plainRun = await startTestSession();
+    await Effect.runPromise(plainRun.adapter.sendInput(SESSION, { text: "hello" }));
+    const plainOpened = listSentParams(plainRun.requests, "turn/start")[0] as Record<
+      string,
+      unknown
+    >;
+    expect("outputSchema" in plainOpened, "no schema without one").toBe(false);
 
-    await Effect.runPromise(run.adapter.sendInput(SESSION, { text: "hello" }));
-
-    // The field is absent, not null. A Thread answers in prose, and a schema
-    // field on every turn would send something the spec does not contain.
-    const opened = listSentParams(run.requests, "turn/start")[0] as Record<string, unknown>;
-    expect("outputSchema" in opened).toBe(false);
-  });
-
-  it("sends the same requests whether or not the spec has disallowedTools", async () => {
     const startAndSend = async (spec: SessionSpec): Promise<ReadonlyArray<unknown>> => {
-      const run = createDriving();
+      const r = createDriving();
       await Effect.runPromise(
-        run.adapter.startSession(SESSION, spec, { ...run.ctx, herculeTool: TOOL }),
+        r.adapter.startSession(SESSION, spec, { ...r.ctx, herculeTool: TOOL }),
       );
-      await Effect.runPromise(run.adapter.sendInput(SESSION, { text: "Assess this task." }));
+      await Effect.runPromise(r.adapter.sendInput(SESSION, { text: "Assess this task." }));
       return [
-        ...listSentParams(run.requests, "thread/start"),
-        ...listSentParams(run.requests, "turn/start"),
+        ...listSentParams(r.requests, "thread/start"),
+        ...listSentParams(r.requests, "turn/start"),
       ];
     };
-
-    // Codex declares `disallowedTools` as unsupported, and the record the
-    // caller reads already says so. Inventing some enforcement here would be
-    // the silent substitution the spec forbids.
-    expect(await startAndSend({ ...STRUCTURED, disallowedTools: ["edit", "shell"] })).toEqual(
-      await startAndSend(STRUCTURED),
-    );
+    expect(
+      await startAndSend({ ...STRUCTURED, disallowedTools: ["edit", "shell"] }),
+      "disallowedTools ignored",
+    ).toEqual(await startAndSend(STRUCTURED));
   });
 });
 
 describe("the structured result of a Codex turn with an output schema", () => {
-  it("reports the final agent message as the turn's result when it satisfies the schema", async () => {
-    const completed = await runTurnToCompletion(STRUCTURED, [
-      buildAgentMessage(JSON.stringify(ANSWER)),
-    ]);
+  it("validates final agent message against outputSchema and omits structuredResult when unconfigured or non-completed", async () => {
+    const ok = await runTurnToCompletion(STRUCTURED, [buildAgentMessage(JSON.stringify(ANSWER))]);
+    expect(ok.state).toBe("completed");
+    expect(ok.structuredResult, "valid answer").toEqual({ outcome: "ok", value: ANSWER });
 
-    expect(completed.state).toBe("completed");
-    expect(completed.structuredResult).toEqual({ outcome: "ok", value: ANSWER });
-  });
-
-  it("reports a schema failure when the final agent message is not JSON at all", async () => {
-    const completed = await runTurnToCompletion(STRUCTURED, [
+    const nonJson = await runTurnToCompletion(STRUCTURED, [
       buildAgentMessage("I had a look and I would accept it."),
     ]);
-
-    // The adapter chooses the wording. The test only asserts that a reason is
-    // present.
-    expect(completed.structuredResult).toEqual({
+    expect(nonJson.structuredResult, "non-JSON").toEqual({
       outcome: "schema-failure",
       reason: expect.stringMatching(/\S/) as string,
     });
-  });
 
-  it("reports a schema failure naming the field when the message is JSON the schema rejects", async () => {
-    const completed = await runTurnToCompletion(STRUCTURED, [
+    const badField = await runTurnToCompletion(STRUCTURED, [
       buildAgentMessage(JSON.stringify({ verdict: "maybe", confidence: 0.9 })),
     ]);
-
-    expect(completed.structuredResult).toEqual({
+    expect(badField.structuredResult, "schema mismatch").toEqual({
       outcome: "schema-failure",
       reason: expect.stringContaining("verdict") as string,
     });
-  });
 
-  it("reports a schema failure when the turn ended on an item that is not an agent message", async () => {
-    const completed = await runTurnToCompletion(STRUCTURED, [
+    const nonMessageEnd = await runTurnToCompletion(STRUCTURED, [
       buildAgentMessage(JSON.stringify(ANSWER)),
       COMMAND,
     ]);
-
-    // Reported at once rather than retried. The one such failure seen live was
-    // the API refusing the schema, and a second identical turn would be
-    // refused again (spec 06 section 7). An earlier message is not the answer
-    // either, because the turn kept working after it.
-    expect(completed.structuredResult).toEqual({
+    expect(nonMessageEnd.structuredResult, "ended on non-message").toEqual({
       outcome: "schema-failure",
       reason: expect.stringMatching(/\S/) as string,
     });
-  });
 
-  it("has no structured result on a session without a schema", async () => {
-    const completed = await runTurnToCompletion(SPEC, [buildAgentMessage(JSON.stringify(ANSWER))]);
+    const noSchema = await runTurnToCompletion(SPEC, [buildAgentMessage(JSON.stringify(ANSWER))]);
+    expect("structuredResult" in noSchema, "without schema").toBe(false);
 
-    // The key is absent, rather than an `ok` with no schema. A Thread answers
-    // in prose, and a result on every turn of every session would give "ok" a
-    // second meaning.
-    expect("structuredResult" in completed).toBe(false);
-  });
-
-  it("has no structured result on a turn that failed or was interrupted", async () => {
     const failed = await runTurnToCompletion(STRUCTURED, [COMMAND], "failed");
     const interrupted = await runTurnToCompletion(STRUCTURED, [COMMAND], "interrupted");
-
-    // The turn ended for a reason unrelated to the schema. A `schema-failure`
-    // here would claim that an answer was checked and rejected.
-    expect("structuredResult" in failed).toBe(false);
-    expect("structuredResult" in interrupted).toBe(false);
+    expect("structuredResult" in failed, "failed turn").toBe(false);
+    expect("structuredResult" in interrupted, "interrupted turn").toBe(false);
   });
 
-  it("judges each turn on its own answer, never on the turn before it", async () => {
+  it("resets answer state per turn and ignores summary item lists on turn/completed", async () => {
     const run = createDriving();
     await Effect.runPromise(run.adapter.startSession(SESSION, STRUCTURED, run.ctx));
     await Effect.runPromise(run.adapter.sendInput(SESSION, { text: "Assess this task." }));
@@ -2492,24 +2364,18 @@ describe("the structured result of a Codex turn with an output schema", () => {
       "closed the second turn",
       () => filterByTag(run.seen, "turn.completed").length === 2,
     );
-
-    // If the first turn's answer were kept, it would be reported as the
-    // second turn's answer, and nobody could tell that stale result from a
-    // fresh one.
-    expect(filterByTag(run.seen, "turn.completed")[1]!.structuredResult).toEqual({
+    expect(
+      filterByTag(run.seen, "turn.completed")[1]!.structuredResult,
+      "second turn does not reuse first answer",
+    ).toEqual({
       outcome: "schema-failure",
       reason: "the turn ended without a final agent message",
     });
-  });
 
-  it("reads the answer from the item/completed notifications, not from the turn/completed item list", async () => {
-    const run = createDriving();
-    await Effect.runPromise(run.adapter.startSession(SESSION, STRUCTURED, run.ctx));
-    await Effect.runPromise(run.adapter.sendInput(SESSION, { text: "Assess this task." }));
-
-    // This completion lists only some of its items, as its `itemsView` says.
-    // A list that may be incomplete cannot be trusted for the turn's answer.
-    run.spawns[0]!.push({
+    const summaryRun = createDriving();
+    await Effect.runPromise(summaryRun.adapter.startSession(SESSION, STRUCTURED, summaryRun.ctx));
+    await Effect.runPromise(summaryRun.adapter.sendInput(SESSION, { text: "Assess this task." }));
+    summaryRun.spawns[0]!.push({
       method: "turn/completed",
       params: {
         threadId: THREAD,
@@ -2521,9 +2387,14 @@ describe("the structured result of a Codex turn with an output schema", () => {
         },
       },
     });
-    await waitUntil("closed the turn", () => filterByTag(run.seen, "turn.completed").length === 1);
-
-    expect(filterByTag(run.seen, "turn.completed")[0]!.structuredResult).toEqual({
+    await waitUntil(
+      "closed the summary turn",
+      () => filterByTag(summaryRun.seen, "turn.completed").length === 1,
+    );
+    expect(
+      filterByTag(summaryRun.seen, "turn.completed")[0]!.structuredResult,
+      "ignores summary turn/completed items",
+    ).toEqual({
       outcome: "schema-failure",
       reason: "the turn ended without a final agent message",
     });
@@ -4615,15 +4486,13 @@ describe("a probe that reads usage", () => {
   const countRateLimitReads = (requests: ReadonlyArray<Sent>): number =>
     requests.filter((request) => request.method === "account/rateLimits/read").length;
 
-  it("reads the rate limits of a ChatGPT sign-in beside the model list, without the reset credit lookup", async () => {
-    const { result, requests } = runProbe(
+  it("reads rate limits only for ChatGPT sign-ins when requested, and keeps auth/models on read failure", async () => {
+    const ok = runProbe(
       { "account/read": () => CHATGPT, "account/rateLimits/read": () => PLUS_RATE_LIMITS },
       { readUsage: true },
     );
-
-    const probed = await result;
-
-    expect(listSentParams(requests, "account/rateLimits/read")).toEqual([
+    const probed = await ok.result;
+    expect(listSentParams(ok.requests, "account/rateLimits/read")).toEqual([
       { excludeResetCreditDetails: true },
     ]);
     expect(probed.usage?.map((reading) => reading.kind === "window" && reading.window)).toEqual([
@@ -4632,81 +4501,64 @@ describe("a probe that reads usage", () => {
     ]);
     expect(probed.auth.status).toBe("ok");
     expect(probed.models).not.toEqual([]);
-  });
 
-  it("does not read the rate limits when the probe was not asked to", async () => {
-    const { result, requests } = runProbe({
+    const unrequested = runProbe({
       "account/read": () => CHATGPT,
       "account/rateLimits/read": () => PLUS_RATE_LIMITS,
     });
+    expect((await unrequested.result).usage, "readUsage=false").toBeNull();
+    expect(countRateLimitReads(unrequested.requests), "readUsage=false count").toBe(0);
 
-    const probed = await result;
+    for (const [label, account] of [
+      ["an API key login", API_KEY],
+      ["no login", LOGGED_OUT],
+    ] as const) {
+      const skipped = runProbe(
+        { "account/read": () => account, "account/rateLimits/read": () => PLUS_RATE_LIMITS },
+        { readUsage: true },
+      );
+      expect((await skipped.result).usage, label).toBeNull();
+      expect(countRateLimitReads(skipped.requests), label).toBe(0);
+    }
 
-    expect(countRateLimitReads(requests)).toBe(0);
-    expect(probed.usage).toBeNull();
-  });
-
-  it.each([
-    ["an API key login", API_KEY],
-    ["no login", LOGGED_OUT],
-  ])("does not read the rate limits for %s", async (_name, account) => {
-    const { result, requests } = runProbe(
-      { "account/read": () => account, "account/rateLimits/read": () => PLUS_RATE_LIMITS },
-      { readUsage: true },
-    );
-
-    const probed = await result;
-
-    expect(countRateLimitReads(requests)).toBe(0);
-    expect(probed.usage).toBeNull();
-  });
-
-  it("does not read the rate limits for an account that has an API key", async () => {
-    const { seam, requests } = buildScriptedSeam({
+    const { seam: keySeam, requests: keyReqs } = buildScriptedSeam({
       "account/read": () => CHATGPT,
       "account/rateLimits/read": () => PLUS_RATE_LIMITS,
     });
-    const ctx: SessionStartContext = {
+    const keyCtx: SessionStartContext = {
       ...buildContext(createCodexHome()),
       credentialVariables: ["OPENAI_API_KEY"],
       credential: { variable: "OPENAI_API_KEY", value: "sk-test-not-real" },
     };
+    const withKey = await Effect.runPromise(
+      makeCodexAdapter(keySeam).probe(keyCtx, { readUsage: true }),
+    );
+    expect(countRateLimitReads(keyReqs), "credential API key").toBe(0);
+    expect(withKey.usage, "credential API key").toBeNull();
 
-    const probed = await Effect.runPromise(makeCodexAdapter(seam).probe(ctx, { readUsage: true }));
-
-    expect(countRateLimitReads(requests)).toBe(0);
-    expect(probed.usage).toBeNull();
-  });
-
-  it("keeps the auth and the models when the rate-limit read fails", async () => {
-    const { result } = runProbe(
+    const failed = await runProbe(
       {
         "account/read": () => CHATGPT,
         "account/rateLimits/read": () => buildRefusal("failed to fetch codex rate limits"),
       },
       { readUsage: true },
-    );
-
-    const probed = await result;
-
-    expect(probed.usage).toBeNull();
-    expect(probed.auth).toMatchObject({ status: "ok", backend: "chatgpt" });
-    expect(probed.models).not.toEqual([]);
+    ).result;
+    expect(failed.usage, "read failure").toBeNull();
+    expect(failed.auth).toMatchObject({ status: "ok", backend: "chatgpt" });
+    expect(failed.models).not.toEqual([]);
   });
 
-  it("keeps the auth and the models when the rate-limit read never replies", async () => {
+  it("bounds silent rate-limit reads by its own deadline and the remaining probe budget", async () => {
     const { seam } = buildScriptedSeam({
       "account/read": () => CHATGPT,
       "account/rateLimits/read": SILENT,
     });
-
-    const probed = await Effect.runPromise(
+    const timedOut = await Effect.runPromise(
       Effect.provide(
         Effect.gen(function* () {
           const running = yield* Effect.forkChild(
             makeCodexAdapter(seam).probe(buildContext(createCodexHome()), { readUsage: true }),
           );
-          // Lets the scripted app-server answer everything it will answer.
           yield* Effect.promise(settle);
           yield* TestClock.adjust(USAGE_READ_DEADLINE);
           return yield* Fiber.join(running);
@@ -4714,43 +4566,37 @@ describe("a probe that reads usage", () => {
         TestClock.layer(),
       ),
     );
+    expect(timedOut.usage, "own deadline").toBeNull();
+    expect(timedOut.auth.status).toBe("ok");
+    expect(timedOut.models).not.toEqual([]);
 
-    expect(probed.usage).toBeNull();
-    expect(probed.auth.status).toBe("ok");
-    expect(probed.models).not.toEqual([]);
-  });
-
-  it("gives the rate-limit read only the time the probe has left, so a slow account read does not cost the auth and the models", async () => {
     let releaseAccount: (answer: unknown) => void = () => undefined;
     const slowAccount = new Promise<unknown>((resolve) => {
       releaseAccount = resolve;
     });
-    const { seam } = buildScriptedSeam({
+    const { seam: slowSeam } = buildScriptedSeam({
       "account/read": () => slowAccount,
       "account/rateLimits/read": SILENT,
     });
-
-    const probed = await Effect.runPromise(
+    const remainingBudget = await Effect.runPromise(
       Effect.provide(
         Effect.gen(function* () {
           const running = yield* Effect.forkChild(
-            makeCodexAdapter(seam).probe(buildContext(createCodexHome()), { readUsage: true }),
+            makeCodexAdapter(slowSeam).probe(buildContext(createCodexHome()), { readUsage: true }),
           );
           yield* Effect.promise(settle);
           yield* TestClock.adjust(Duration.seconds(12));
           releaseAccount(CHATGPT);
           yield* Effect.promise(settle);
-          // The read had the 5 seconds of its own deadline, but only 2 are left.
           yield* TestClock.adjust(Duration.seconds(2));
           return yield* Fiber.join(running);
         }),
         TestClock.layer(),
       ),
     );
-
-    expect(probed.usage).toBeNull();
-    expect(probed.auth).toMatchObject({ status: "ok", backend: "chatgpt" });
-    expect(probed.models).not.toEqual([]);
+    expect(remainingBudget.usage, "remaining probe budget").toBeNull();
+    expect(remainingBudget.auth).toMatchObject({ status: "ok", backend: "chatgpt" });
+    expect(remainingBudget.models).not.toEqual([]);
   });
 });
 
@@ -4768,58 +4614,17 @@ describe("the rate limits a Codex session reports", () => {
     return reports;
   };
 
-  it("sends an update to the usage reports of its session and keeps it out of the events", async () => {
+  it("emits usageReports without leaking into events, skips empty updates, and completes sparse window lengths", async () => {
     const run = createDriving();
     const reports = collectUsageReports(run.adapter);
     await Effect.runPromise(run.adapter.startSession(SESSION, SPEC, run.ctx));
 
-    run.spawns[0]!.push(RATE_LIMITS_UPDATE);
-    // A frame after the update proves the reader got past it.
-    run.spawns[0]!.push({ method: "warning", params: { threadId: THREAD, message: "later" } });
-    await waitUntil(
-      "saw the later warning",
-      () => filterByTag(run.seen, "runtime.warning").length > 0,
-    );
-
-    expect(reports).toHaveLength(1);
-    expect(reports[0]).toMatchObject({
-      sessionId: SESSION,
-      readings: [{ kind: "window", window: "five-hour", usedPercent: 61, hit: false }],
-    });
-    expect(JSON.stringify(run.seen)).not.toContain("rateLimits");
-    expect(filterByTag(run.seen, "runtime.warning")).toHaveLength(1);
-  });
-
-  it("sends nothing for an update that gives no reading", async () => {
-    const run = createDriving();
-    const reports = collectUsageReports(run.adapter);
-    await Effect.runPromise(run.adapter.startSession(SESSION, SPEC, run.ctx));
-
-    run.spawns[0]!.push({
-      method: "account/rateLimits/updated",
-      params: {
-        rateLimits: { ...RATE_LIMITS_UPDATE.params.rateLimits, primary: null },
-      },
-    });
-    run.spawns[0]!.push({ method: "warning", params: { threadId: THREAD, message: "later" } });
-    await waitUntil(
-      "saw the later warning",
-      () => filterByTag(run.seen, "runtime.warning").length > 0,
-    );
-
-    expect(reports).toEqual([]);
-  });
-
-  it("completes an update that leaves out a window's length from the session's earlier updates", async () => {
-    const run = createDriving();
-    const reports = collectUsageReports(run.adapter);
-    await Effect.runPromise(run.adapter.startSession(SESSION, SPEC, run.ctx));
     const update = (primary: unknown) => ({
       method: "account/rateLimits/updated",
       params: { rateLimits: { ...RATE_LIMITS_UPDATE.params.rateLimits, primary } },
     });
-
-    // Before any update gave the length, the sparse update is dropped.
+    // Empty and pre-length sparse updates produce nothing; after a full update, sparse updates reuse its length.
+    run.spawns[0]!.push(update(null));
     run.spawns[0]!.push(update({ usedPercent: 10, windowDurationMins: null, resetsAt: null }));
     run.spawns[0]!.push(RATE_LIMITS_UPDATE);
     run.spawns[0]!.push(update({ usedPercent: 80, windowDurationMins: null, resetsAt: null }));
@@ -4829,10 +4634,14 @@ describe("the rate limits a Codex session reports", () => {
       () => filterByTag(run.seen, "runtime.warning").length > 0,
     );
 
-    expect(reports.map((report) => report.readings)).toMatchObject([
-      [{ window: "five-hour", usedPercent: 61 }],
-      [{ window: "five-hour", usedPercent: 80 }],
-    ]);
+    expect(reports).toHaveLength(2);
+    expect(reports[0]).toMatchObject({
+      sessionId: SESSION,
+      readings: [{ kind: "window", window: "five-hour", usedPercent: 61, hit: false }],
+    });
+    expect(reports[1]?.readings).toMatchObject([{ window: "five-hour", usedPercent: 80 }]);
+    expect(JSON.stringify(run.seen)).not.toContain("rateLimits");
+    expect(filterByTag(run.seen, "runtime.warning")).toHaveLength(1);
   });
 });
 
@@ -4872,12 +4681,10 @@ describe("the MCP servers a Codex session is given", () => {
     ["thread/fork", { ...SPEC, continue: { nativeSessionId: PRIOR, mode: "fork" } }],
   ];
 
-  it.each(CONTINUATIONS)(
-    "sends the gateway in the config of %s, and the name of the token variable, not the token",
-    async (method, spec) => {
-      const { requests } = await startWithServers([GATEWAY_ENTRY], spec);
-
-      expect(listSentParams(requests, method)).toEqual([
+  it("configures MCP gateway across start/resume/fork and access modes without warnings, and omits config when no servers are given", async () => {
+    for (const [method, spec] of CONTINUATIONS) {
+      const withGw = await startWithServers([GATEWAY_ENTRY], spec);
+      expect(listSentParams(withGw.requests, method), `${method} with gateway`).toEqual([
         expect.objectContaining({
           config: {
             "mcp_servers.tools.url": GATEWAY_ENTRY.url,
@@ -4887,40 +4694,98 @@ describe("the MCP servers a Codex session is given", () => {
           },
         }),
       ]);
-    },
-  );
+      if (method === "thread/start") {
+        await settle();
+        expect(filterByTag(withGw.seen, "runtime.warning"), "no warning").toEqual([]);
+      }
 
-  it.each(CONTINUATIONS)(
-    "sends no config in %s when the session has no MCP server",
-    async (method, spec) => {
-      const { requests } = await startWithServers([], spec);
+      const withoutGw = await startWithServers([], spec);
+      expect(
+        listSentParams(withoutGw.requests, method)[0],
+        `${method} without servers`,
+      ).not.toHaveProperty("config");
+    }
 
-      const [params] = listSentParams(requests, method);
-      expect(params).not.toHaveProperty("config");
-    },
-  );
+    for (const [accessMode, approvalMode] of [
+      ["approval-required", "prompt"],
+      ["auto-accept-edits", "prompt"],
+      ["auto", "prompt"],
+      ["full-access", "approve"],
+    ] as const) {
+      const { requests } = await startWithServers([GATEWAY_ENTRY], { ...SPEC, accessMode });
+      expect(listSentParams(requests, "thread/start")[0], accessMode).toMatchObject({
+        config: { "mcp_servers.tools.default_tools_approval_mode": approvalMode },
+      });
+    }
+  });
 
-  it.each([
-    ["approval-required", "prompt"],
-    ["auto-accept-edits", "prompt"],
-    ["auto", "prompt"],
-    ["full-access", "approve"],
-  ] as const)("asks about MCP tool calls in %s mode as %s", async (accessMode, approvalMode) => {
-    const { requests } = await startWithServers([GATEWAY_ENTRY], { ...SPEC, accessMode });
+  it("omits colliding gateway keys across start/resume/fork with a post-start warning and treats repo-owned tools server as non-gateway", async () => {
+    for (const [method, spec] of CONTINUATIONS) {
+      const run = await startWithServers([GATEWAY_ENTRY], spec, REPOSITORY_SETS_TOOLS);
+      await waitUntil(
+        "warned about the name",
+        () => filterByTag(run.seen, "runtime.warning").length === 1,
+      );
+      expect(listSentParams(run.requests, method)[0], method).not.toHaveProperty("config");
+      expect(listSentParams(run.requests, "config/read"), method).toEqual([
+        { cwd: CWD, includeLayers: true },
+      ]);
+      const tags = run.seen.map((event) => event._tag);
+      expect(tags.indexOf("runtime.warning"), method).toBeGreaterThan(
+        tags.indexOf("session.started"),
+      );
+      expect(filterByTag(run.seen, "runtime.warning")[0]?.message, method).toContain(
+        "/work/repo/.codex",
+      );
+    }
 
-    expect(listSentParams(requests, "thread/start")[0]).toMatchObject({
-      config: { "mcp_servers.tools.default_tools_approval_mode": approvalMode },
+    const tool = "notion__search_pages_52ac82";
+    const repoToolsRun = await startBusySession(REPOSITORY_SETS_TOOLS, [GATEWAY_ENTRY]);
+    repoToolsRun.server.push({
+      method: "item/started",
+      params: {
+        threadId: THREAD,
+        turnId: TURN,
+        startedAtMs: 1,
+        item: {
+          type: "mcpToolCall",
+          id: "call-1",
+          server: "tools",
+          tool,
+          status: "inProgress",
+          arguments: {},
+          appContext: null,
+        },
+      },
+    });
+    repoToolsRun.server.push({
+      id: 7,
+      method: "mcpServer/elicitation/request",
+      params: {
+        threadId: THREAD,
+        turnId: TURN,
+        serverName: "tools",
+        mode: "form",
+        _meta: { codex_approval_kind: "mcp_tool_call", tool_name: tool },
+        message: `Allow the tools MCP server to run tool "${tool}"?`,
+        requestedSchema: { type: "object", properties: {} },
+      },
+    });
+    await waitUntil(
+      "asked about the call",
+      () => filterByTag(repoToolsRun.seen, "request.opened").length === 1,
+    );
+    const call = filterByTag(repoToolsRun.seen, "item.started").find(
+      (event) => event.itemId === "call-1",
+    );
+    expect(call?.detail).toEqual({ name: `tools/${tool}`, kind: "mcp" });
+    expect(filterByTag(repoToolsRun.seen, "request.opened")[0]?.request).toMatchObject({
+      itemId: "call-1",
+      detail: { toolName: `tools/${tool}` },
     });
   });
 
-  it("starts a session with the gateway without a warning", async () => {
-    const run = await startWithServers([GATEWAY_ENTRY], SPEC);
-    await settle();
-
-    expect(filterByTag(run.seen, "runtime.warning")).toEqual([]);
-  });
-
-  it("gives a subagent thread resumed on its own the same config as the root", async () => {
+  it("propagates gateway config to resumed subagents and formats subagent gateway tool calls", async () => {
     const spec: SessionSpec = {
       ...SPEC,
       continue: {
@@ -4929,48 +4794,27 @@ describe("the MCP servers a Codex session is given", () => {
         subagents: [{ subagentId: CHILD, itemId: "original-spawn" }],
       },
     };
-    const run = createDriving();
+    const resumeRun = createDriving();
     await Effect.runPromise(
-      run.adapter.startSession(SESSION, spec, { ...run.ctx, mcpServers: [GATEWAY_ENTRY] }),
+      resumeRun.adapter.startSession(SESSION, spec, {
+        ...resumeRun.ctx,
+        mcpServers: [GATEWAY_ENTRY],
+      }),
     );
-
-    // Codex does not keep the MCP servers with a thread, so the child has none
-    // unless the resume sends them again.
-    await Effect.runPromise(run.adapter.sendInput(SESSION, { text: "continue" }));
-
-    const [root, child] = listSentParams(run.requests, "thread/resume");
+    await Effect.runPromise(resumeRun.adapter.sendInput(SESSION, { text: "continue" }));
+    const [root, child] = listSentParams(resumeRun.requests, "thread/resume");
     expect(child).toEqual({
       threadId: CHILD,
       excludeTurns: false,
       config: (root as { readonly config: unknown }).config,
     });
-  });
 
-  it.each(CONTINUATIONS)(
-    "gives %s no gateway keys when a layer sets the gateway's name, and warns after session.started",
-    async (method, spec) => {
-      const run = await startWithServers([GATEWAY_ENTRY], spec, REPOSITORY_SETS_TOOLS);
-      await waitUntil(
-        "warned about the name",
-        () => filterByTag(run.seen, "runtime.warning").length === 1,
-      );
-
-      expect(listSentParams(run.requests, method)[0]).not.toHaveProperty("config");
-      expect(listSentParams(run.requests, "config/read")).toEqual([
-        { cwd: CWD, includeLayers: true },
-      ]);
-      const tags = run.seen.map((event) => event._tag);
-      expect(tags.indexOf("runtime.warning")).toBeGreaterThan(tags.indexOf("session.started"));
-      expect(filterByTag(run.seen, "runtime.warning")[0]?.message).toContain("/work/repo/.codex");
-    },
-  );
-
-  it("names a subagent's call through the gateway as the root's calls are named", async () => {
-    const run = await startTestSession({ "thread/read": readSubagentMetadata }, [GATEWAY_ENTRY]);
-
-    run.server.push({ method: "thread/started", params: { thread: { id: CHILD } } });
-    pushNativeTurn(run.server, CHILD, "child-turn");
-    run.server.push({
+    const subCallRun = await startTestSession({ "thread/read": readSubagentMetadata }, [
+      GATEWAY_ENTRY,
+    ]);
+    subCallRun.server.push({ method: "thread/started", params: { thread: { id: CHILD } } });
+    pushNativeTurn(subCallRun.server, CHILD, "child-turn");
+    subCallRun.server.push({
       method: "item/started",
       params: {
         threadId: CHILD,
@@ -4988,67 +4832,14 @@ describe("the MCP servers a Codex session is given", () => {
       },
     });
     await waitUntil("started the child's call", () =>
-      filterByTag(run.seen, "item.started").some((event) => event.itemId === "child-call"),
+      filterByTag(subCallRun.seen, "item.started").some((event) => event.itemId === "child-call"),
     );
-
-    const call = filterByTag(run.seen, "item.started").find(
+    const call = filterByTag(subCallRun.seen, "item.started").find(
       (event) => event.itemId === "child-call",
     );
     expect(call).toMatchObject({
       subagentId: CHILD,
       detail: { name: "search_issues", server: "sentry", kind: "mcp" },
-    });
-  });
-
-  it("shows a call to the repository's own server named `tools` as that server's, not as a gateway tool", async () => {
-    // Its tool name only looks like `<MCP Server>__<tool>`: the controller
-    // must not read it as a tool of the session's MCP Servers.
-    const tool = "notion__search_pages_52ac82";
-    const run = await startBusySession(REPOSITORY_SETS_TOOLS, [GATEWAY_ENTRY]);
-
-    run.server.push({
-      method: "item/started",
-      params: {
-        threadId: THREAD,
-        turnId: TURN,
-        startedAtMs: 1,
-        item: {
-          type: "mcpToolCall",
-          id: "call-1",
-          server: "tools",
-          tool,
-          status: "inProgress",
-          arguments: {},
-          appContext: null,
-        },
-      },
-    });
-    run.server.push({
-      id: 7,
-      method: "mcpServer/elicitation/request",
-      params: {
-        threadId: THREAD,
-        turnId: TURN,
-        serverName: "tools",
-        mode: "form",
-        _meta: { codex_approval_kind: "mcp_tool_call", tool_name: tool },
-        message: `Allow the tools MCP server to run tool "${tool}"?`,
-        requestedSchema: { type: "object", properties: {} },
-      },
-    });
-    await waitUntil(
-      "asked about the call",
-      () => filterByTag(run.seen, "request.opened").length === 1,
-    );
-
-    const call = filterByTag(run.seen, "item.started").find((event) => event.itemId === "call-1");
-    expect(call?.detail).toEqual({
-      name: `tools/${tool}`,
-      kind: "mcp",
-    });
-    expect(filterByTag(run.seen, "request.opened")[0]?.request).toMatchObject({
-      itemId: "call-1",
-      detail: { toolName: `tools/${tool}` },
     });
   });
 });

@@ -144,35 +144,38 @@ describe("the review request signal", () => {
       ["comment", "pr.comment", undefined],
     ]);
     expectDraftWithinContract(draft);
-  });
 
-  it("leaves out the messages block when the pull request has no description", async () => {
-    const stub = stubGithub(() => ({ status: 200, body: { ...PULL, body: "  " } }));
+    const noBody = readDraft(
+      await runAgainstStub(
+        buildReviewRequestSignal(event, CONTEXT),
+        stubGithub(() => ({ status: 200, body: { ...PULL, body: "  " } })),
+      ),
+    );
+    expect(
+      noBody.blocks.map((block) => block.type),
+      "blank body omits messages",
+    ).toEqual(["change"]);
 
-    const draft = readDraft(await runAgainstStub(buildReviewRequestSignal(event, CONTEXT), stub));
+    const overlong = readDraft(
+      await runAgainstStub(
+        buildReviewRequestSignal(event, CONTEXT),
+        stubGithub(() => ({
+          status: 200,
+          body: { ...PULL, title: "t".repeat(600), body: "b".repeat(20_000) },
+        })),
+      ),
+    );
+    expect(overlong.title, "title truncated to 512").toHaveLength(512);
+    expect(overlong.blocks[1], "description truncated").toMatchObject({
+      messages: [{ truncated: true }],
+    });
+    expectDraftWithinContract(overlong);
 
-    expect(draft.blocks.map((block) => block.type)).toEqual(["change"]);
-  });
-
-  it("cuts a title and a description longer than the contract allows", async () => {
-    const stub = stubGithub(() => ({
-      status: 200,
-      body: { ...PULL, title: "t".repeat(600), body: "b".repeat(20_000) },
-    }));
-
-    const draft = readDraft(await runAgainstStub(buildReviewRequestSignal(event, CONTEXT), stub));
-
-    expect(draft.title).toHaveLength(512);
-    expect(draft.blocks[1]).toMatchObject({ messages: [{ truncated: true }] });
-    expectDraftWithinContract(draft);
-  });
-
-  it("fails when GitHub refuses, so the core writes the signal from the event", async () => {
-    const stub = stubGithub(() => ({ status: 404, body: { message: "Not Found" } }));
-
-    const result = await runAgainstStub(buildReviewRequestSignal(event, CONTEXT), stub);
-
-    expect(Result.isFailure(result)).toBe(true);
+    const failed = await runAgainstStub(
+      buildReviewRequestSignal(event, CONTEXT),
+      stubGithub(() => ({ status: 404, body: { message: "Not Found" } })),
+    );
+    expect(Result.isFailure(failed), "404 fails").toBe(true);
   });
 });
 
@@ -239,26 +242,31 @@ describe("the mention signal", () => {
       },
     ]);
     expectDraftWithinContract(draft);
-  });
 
-  it("replies through pr.comment on a pull request", async () => {
-    const stub = stubGithub(() => ({ status: 200, body: comments }));
-    const event = buildStoredEvent("github.mentioned", "pr", { subject: {}, commentId: 1 });
+    const prEvent = buildStoredEvent("github.mentioned", "pr", { subject: {}, commentId: 1 });
+    const prDraft = readDraft(
+      await runAgainstStub(
+        buildMentionSignal(prEvent, CONTEXT),
+        stubGithub(() => ({ status: 200, body: comments })),
+      ),
+    );
+    expect(prDraft.title, "fallback title").toBe(prEvent.title);
+    expect(prDraft.blocks[0], "first comment mentions you").toMatchObject({
+      omitted: 0,
+      messages: [{ mentionsYou: true }],
+    });
+    expect(prDraft.actions[0]?.action, "pr reply action").toBe("pr.comment");
 
-    const draft = readDraft(await runAgainstStub(buildMentionSignal(event, CONTEXT), stub));
-
-    expect(draft.title).toBe(event.title);
-    expect(draft.blocks[0]).toMatchObject({ omitted: 0, messages: [{ mentionsYou: true }] });
-    expect(draft.actions[0]?.action).toBe("pr.comment");
-  });
-
-  it("fails when the comment is gone, so the core writes the signal from the event", async () => {
-    const stub = stubGithub(() => ({ status: 200, body: comments }));
-    const event = buildStoredEvent("github.mentioned", "issue", { subject: {}, commentId: 99 });
-
-    const result = await runAgainstStub(buildMentionSignal(event, CONTEXT), stub);
-
-    expect(Result.isFailure(result) && result.failure.message).toContain("comment 99");
+    const missing = await runAgainstStub(
+      buildMentionSignal(
+        buildStoredEvent("github.mentioned", "issue", { subject: {}, commentId: 99 }),
+        CONTEXT,
+      ),
+      stubGithub(() => ({ status: 200, body: comments })),
+    );
+    expect(Result.isFailure(missing) && missing.failure.message, "missing comment fails").toContain(
+      "comment 99",
+    );
   });
 });
 
@@ -307,34 +315,32 @@ describe("the assigned signal", () => {
       },
     ]);
     expectDraftWithinContract(draft);
-  });
 
-  it("replies through pr.comment on a pull request, and has no asker when GitHub named no one", async () => {
-    const stub = stubGithub(() => ({ status: 200, body: ISSUE }));
-    const event = { ...buildStoredEvent("github.issue.assigned", "pr", {}), author: null };
+    const prDraft = readDraft(
+      await runAgainstStub(
+        buildAssignedSignal(
+          { ...buildStoredEvent("github.issue.assigned", "pr", {}), author: null },
+          CONTEXT,
+        ),
+        stubGithub(() => ({ status: 200, body: ISSUE })),
+      ),
+    );
+    expect(prDraft.actions[0]?.action, "pr reply action").toBe("pr.comment");
+    expect(prDraft.asker, "no author -> no asker").toBeUndefined();
 
-    const draft = readDraft(await runAgainstStub(buildAssignedSignal(event, CONTEXT), stub));
+    const noBody = readDraft(
+      await runAgainstStub(
+        buildAssignedSignal(event, CONTEXT),
+        stubGithub(() => ({ status: 200, body: { ...ISSUE, body: null } })),
+      ),
+    );
+    expect(noBody.blocks, "null body omits messages").toEqual([]);
 
-    expect(draft.actions[0]?.action).toBe("pr.comment");
-    expect(draft.asker).toBeUndefined();
-  });
-
-  it("leaves out the messages block when the item has no description", async () => {
-    const stub = stubGithub(() => ({ status: 200, body: { ...ISSUE, body: null } }));
-    const event = buildStoredEvent("github.issue.assigned", "issue", {});
-
-    const draft = readDraft(await runAgainstStub(buildAssignedSignal(event, CONTEXT), stub));
-
-    expect(draft.blocks).toEqual([]);
-  });
-
-  it("fails when GitHub refuses, so the core writes the signal from the event", async () => {
-    const stub = stubGithub(() => ({ status: 404, body: { message: "Not Found" } }));
-    const event = buildStoredEvent("github.issue.assigned", "issue", {});
-
-    const result = await runAgainstStub(buildAssignedSignal(event, CONTEXT), stub);
-
-    expect(Result.isFailure(result)).toBe(true);
+    const failed = await runAgainstStub(
+      buildAssignedSignal(event, CONTEXT),
+      stubGithub(() => ({ status: 404, body: { message: "Not Found" } })),
+    );
+    expect(Result.isFailure(failed), "404 fails").toBe(true);
   });
 });
 
@@ -430,73 +436,80 @@ describe("the changes-requested signal", () => {
       },
     ]);
     expectDraftWithinContract(draft);
+
+    const noBody = readDraft(
+      await runAgainstStub(
+        buildChangesRequestedSignal(event, CONTEXT),
+        stubReview({ ...REVIEW, body: "" }, []),
+      ),
+    );
+    expect(noBody.blocks, "empty body fallback").toMatchObject([
+      { omitted: 0, messages: [{ text: "Requested changes" }] },
+    ]);
+    expectDraftWithinContract(noBody);
+
+    const untitled = readDraft(
+      await runAgainstStub(
+        buildChangesRequestedSignal({ ...event, payload: { subject: {}, reviewId: 55 } }, CONTEXT),
+        stubReview(REVIEW, []),
+      ),
+    );
+    expect(untitled.title, "untitled falls back to place").toBe(`${REPO}#1347`);
+
+    const stubNoReview = stubReview(REVIEW, []);
+    const missingReview = await runAgainstStub(
+      buildChangesRequestedSignal({ ...event, payload: { subject: {} } }, CONTEXT),
+      stubNoReview,
+    );
+    expect(
+      Result.isFailure(missingReview) && missingReview.failure.message,
+      "missing reviewId fails",
+    ).toContain("unexpected payload");
+    expect(stubNoReview.requests).toHaveLength(0);
   });
 
-  it("shows a review with no body as Requested changes", async () => {
-    const stub = stubReview({ ...REVIEW, body: "" }, []);
-
-    const draft = readDraft(
-      await runAgainstStub(buildChangesRequestedSignal(event, CONTEXT), stub),
+  it("caps comment count and total byte size, keeping the review and newest comments", async () => {
+    const capped = readDraft(
+      await runAgainstStub(
+        buildChangesRequestedSignal(event, CONTEXT),
+        stubReview(
+          REVIEW,
+          Array.from({ length: 30 }, (_, index) => buildReviewComment(index + 1)),
+        ),
+      ),
     );
-
-    expect(draft.blocks).toMatchObject([{ omitted: 0, messages: [{ text: "Requested changes" }] }]);
-    expectDraftWithinContract(draft);
-  });
-
-  it("falls back to the place when the event carries no title", async () => {
-    const stub = stubReview(REVIEW, []);
-    const untitled = { ...event, payload: { subject: {}, reviewId: 55 } };
-
-    const draft = readDraft(
-      await runAgainstStub(buildChangesRequestedSignal(untitled, CONTEXT), stub),
-    );
-
-    expect(draft.title).toBe(`${REPO}#1347`);
-  });
-
-  it("keeps the review and the newest comments when there are too many, and counts the rest", async () => {
-    const stub = stubReview(
-      REVIEW,
-      Array.from({ length: 30 }, (_, index) => buildReviewComment(index + 1)),
-    );
-
-    const draft = readDraft(
-      await runAgainstStub(buildChangesRequestedSignal(event, CONTEXT), stub),
-    );
-
-    const { messages, omitted } = readMessagesBlock(draft);
+    const { messages, omitted } = readMessagesBlock(capped);
     expect(messages).toHaveLength(20);
     expect(messages[0]?.text).toBe("This needs a test.");
     expect(messages[1]?.text).toBe("Comment 12");
     expect(messages[19]?.text).toBe("Comment 30");
     expect(omitted).toBe(11);
-    expectDraftWithinContract(draft);
-  });
+    expectDraftWithinContract(capped);
 
-  it("leaves out the oldest comments until the signal fits the size limit", async () => {
     // 16,000 euro signs are 48,000 bytes of JSON each, so 19 of them are far over the limit.
-    const stub = stubReview(
-      { ...REVIEW, body: "€".repeat(16_000) },
-      Array.from({ length: 19 }, (_, index) =>
-        buildReviewComment(index + 1, { body: "€".repeat(16_000) }),
+    const sized = readDraft(
+      await runAgainstStub(
+        buildChangesRequestedSignal(event, CONTEXT),
+        stubReview(
+          { ...REVIEW, body: "€".repeat(16_000) },
+          Array.from({ length: 19 }, (_, index) =>
+            buildReviewComment(index + 1, { body: "€".repeat(16_000) }),
+          ),
+        ),
       ),
     );
-
-    const draft = readDraft(
-      await runAgainstStub(buildChangesRequestedSignal(event, CONTEXT), stub),
+    const sizedBlock = readMessagesBlock(sized);
+    expect(sizedBlock.messages[0]?.text).toBe("€".repeat(16_000));
+    expect(sizedBlock.messages.length).toBeGreaterThan(1);
+    expect(sizedBlock.messages.length).toBeLessThan(20);
+    expect(sizedBlock.messages.length - 1 + sizedBlock.omitted).toBe(19);
+    expect((sizedBlock.messages.at(-1) as unknown as { url: string }).url).toMatch(
+      /discussion_r19$/,
     );
-
-    const { messages, omitted } = readMessagesBlock(draft);
-    // The review and the newest comment are kept, and every comment is either shown or counted.
-    expect(messages[0]?.text).toBe("€".repeat(16_000));
-    expect(messages.length).toBeGreaterThan(1);
-    expect(messages.length).toBeLessThan(20);
-    expect(messages.length - 1 + omitted).toBe(19);
-    expect((messages.at(-1) as unknown as { url: string }).url).toMatch(/discussion_r19$/);
-    expect(new TextEncoder().encode(JSON.stringify(draft)).byteLength).toBeLessThan(
+    expect(new TextEncoder().encode(JSON.stringify(sized)).byteLength).toBeLessThan(
       MAX_SIGNAL_BYTES,
     );
-    expectDraftWithinContract(draft);
+    expectDraftWithinContract(sized);
   });
 
   it("reads the last page of a long review, and counts the comments before it", async () => {
@@ -531,46 +544,16 @@ describe("the changes-requested signal", () => {
     expect(omitted).toBe(231);
     expectDraftWithinContract(draft);
   });
-
-  it("fails when the event has no review id", async () => {
-    const stub = stubReview(REVIEW, []);
-    const withoutReview = { ...event, payload: { subject: {} } };
-
-    const result = await runAgainstStub(buildChangesRequestedSignal(withoutReview, CONTEXT), stub);
-
-    expect(Result.isFailure(result) && result.failure.message).toContain("unexpected payload");
-    expect(stub.requests).toHaveLength(0);
-  });
 });
 
 describe("cutting a check log", () => {
-  it("removes ANSI escape codes and trailing blank lines", () => {
-    expect(cutCheckLog("\u001b[31mError:\u001b[0m boom\r\nsecond\n\n  \n")).toBe(
+  it("strips terminal escape sequences, control characters, bidi controls and progress rewrites", () => {
+    expect(cutCheckLog("\u001b[31mError:\u001b[0m boom\r\nsecond\n\n  \n"), "ANSI + blanks").toBe(
       "Error: boom\nsecond",
     );
-  });
+    expect(cutCheckLog(""), "empty").toBeUndefined();
+    expect(cutCheckLog("\n  \n\u001b[0m\n"), "only escapes/blanks").toBeUndefined();
 
-  it("keeps the last 40 lines", () => {
-    const lines = Array.from({ length: 100 }, (_, index) => `line ${String(index + 1)}`);
-
-    const log = cutCheckLog(lines.join("\n"));
-
-    expect(log?.split("\n")).toEqual(lines.slice(-40));
-  });
-
-  it("keeps the end of a log that is still over 8 KB", () => {
-    const log = cutCheckLog(`start\n${"x".repeat(20_000)}end`);
-
-    expect(log).toHaveLength(8 * 1024);
-    expect(log?.endsWith("xend")).toBe(true);
-  });
-
-  it("returns nothing when nothing is left", () => {
-    expect(cutCheckLog("")).toBeUndefined();
-    expect(cutCheckLog("\n  \n\u001b[0m\n")).toBeUndefined();
-  });
-
-  it("removes every kind of terminal escape sequence", () => {
     const sequences = [
       "\u001b[1;31m", // color
       "\u001b[?25l", // hide the cursor
@@ -585,43 +568,41 @@ describe("cutting a check log", () => {
       "\u009b31m", // eight-bit CSI
       "\u009d0;title\u009c", // eight-bit OSC and ST
     ];
+    expect(
+      cutCheckLog(sequences.map((sequence) => `a${sequence}b`).join("\n")),
+      "every escape sequence",
+    ).toBe(Array.from(sequences, () => "ab").join("\n"));
 
-    const log = cutCheckLog(sequences.map((sequence) => `a${sequence}b`).join("\n"));
-
-    expect(log).toBe(Array.from(sequences, () => "ab").join("\n"));
-  });
-
-  it("removes an unterminated string sequence up to the end of its line only", () => {
-    expect(cutCheckLog("one \u001b]0;never ended\nnext line")).toBe("one \nnext line");
-  });
-
-  it("removes control characters but keeps tabs and newlines", () => {
-    expect(cutCheckLog("a\u0000b\u0007c\u0008d\u007fe\u0085f\u0080g\th\u001b")).toBe("abcdefg\th");
-  });
-
-  it("removes the characters that reorder text", () => {
+    expect(cutCheckLog("one \u001b]0;never ended\nnext line"), "unterminated string sequence").toBe(
+      "one \nnext line",
+    );
+    expect(
+      cutCheckLog("a\u0000b\u0007c\u0008d\u007fe\u0085f\u0080g\th\u001b"),
+      "control chars keep tabs",
+    ).toBe("abcdefg\th");
     const bidi = "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069";
-
-    expect(cutCheckLog(`pass${bidi}word`)).toBe("password");
+    expect(cutCheckLog(`pass${bidi}word`), "bidi controls").toBe("password");
+    expect(cutCheckLog("10%\r50%\r100%\r\nnext\r\ndone\r"), "progress bar + CRLF").toBe(
+      "100%\nnext\ndone",
+    );
   });
 
-  it("keeps the last version of a line a progress bar rewrote, and handles CRLF", () => {
-    expect(cutCheckLog("10%\r50%\r100%\r\nnext\r\ndone\r")).toBe("100%\nnext\ndone");
-  });
+  it("caps line count to 40 and length to 8 KB without splitting surrogate pairs", () => {
+    const lines = Array.from({ length: 100 }, (_, index) => `line ${String(index + 1)}`);
+    expect(cutCheckLog(lines.join("\n"))?.split("\n"), "last 40 lines").toEqual(lines.slice(-40));
 
-  it("does not cut a surrogate pair in half", () => {
+    const over8k = cutCheckLog(`start\n${"x".repeat(20_000)}end`);
+    expect(over8k, "8 KB cap").toHaveLength(8 * 1024);
+    expect(over8k?.endsWith("xend")).toBe(true);
+
     // 8,191 letters and a pair make the log 8,193 units long: the cut falls inside the pair.
-    const log = cutCheckLog(`😀${"x".repeat(8191)}`);
+    const splitPair = cutCheckLog(`😀${"x".repeat(8191)}`);
+    expect(splitPair, "does not split surrogate pair").toBe("x".repeat(8191));
+    expect(splitPair?.length).toBeLessThanOrEqual(8 * 1024);
 
-    expect(log).toBe("x".repeat(8191));
-    expect(log?.length).toBeLessThanOrEqual(8 * 1024);
-  });
-
-  it("keeps a whole pair that fits", () => {
-    const log = cutCheckLog(`start${"x".repeat(8190)}😀`);
-
-    expect(log?.length).toBe(8 * 1024);
-    expect(log?.endsWith("x😀")).toBe(true);
+    const wholePair = cutCheckLog(`start${"x".repeat(8190)}😀`);
+    expect(wholePair, "keeps whole pair that fits").toHaveLength(8 * 1024);
+    expect(wholePair?.endsWith("x😀")).toBe(true);
   });
 });
 
@@ -748,62 +729,72 @@ describe("the checks-failed signal", () => {
     expectDraftWithinContract(draft);
   });
 
-  it("uses the summary when the check has no text, and no log when it reported nothing", async () => {
-    const stub = stubRuns([
-      buildCheckRun(1, "lint", {
-        conclusion: "failure",
-        output: { title: null, summary: "3 problems", text: "", annotations_count: 0 },
-      }),
-      buildFailedRun(2, "unit", null),
-    ]);
-
-    const draft = readDraft(await runAgainstStub(buildChecksFailedSignal(event, CONTEXT), stub));
-
-    const { rows } = draft.blocks[0] as unknown as { rows: ReadonlyArray<object> };
+  it("falls back to summary or text for logs, keeps logs aligned with reordered checks, and handles missing app/errors", async () => {
+    const summaryDraft = readDraft(
+      await runAgainstStub(
+        buildChecksFailedSignal(event, CONTEXT),
+        stubRuns([
+          buildCheckRun(1, "lint", {
+            conclusion: "failure",
+            output: { title: null, summary: "3 problems", text: "", annotations_count: 0 },
+          }),
+          buildFailedRun(2, "unit", null),
+        ]),
+      ),
+    );
+    const { rows } = summaryDraft.blocks[0] as unknown as { rows: ReadonlyArray<object> };
     expect(rows[0]).toMatchObject({ name: "lint", log: "3 problems" });
     expect(rows[1]).toMatchObject({ name: "unit", state: "failed" });
     expect(rows[1]).not.toHaveProperty("log");
-    expectDraftWithinContract(draft);
-  });
+    expectDraftWithinContract(summaryDraft);
 
-  it("falls back to the text when no annotation is a failure", async () => {
-    const stub = stubGithub((request) =>
-      readStubRequestTarget(request).path === COMMIT_PATH
-        ? {
-            status: 200,
-            body: {
-              total_count: 1,
-              check_runs: [
-                buildCheckRun(1, "lint", {
-                  conclusion: "failure",
-                  output: { title: null, summary: null, text: "the report", annotations_count: 1 },
-                }),
-              ],
-            },
-          }
-        : {
-            status: 200,
-            body: [{ path: "a.ts", start_line: 1, message: "Unused", annotation_level: "warning" }],
-          },
+    const warnOnly = readDraft(
+      await runAgainstStub(
+        buildChecksFailedSignal(event, CONTEXT),
+        stubGithub((request) =>
+          readStubRequestTarget(request).path === COMMIT_PATH
+            ? {
+                status: 200,
+                body: {
+                  total_count: 1,
+                  check_runs: [
+                    buildCheckRun(1, "lint", {
+                      conclusion: "failure",
+                      output: {
+                        title: null,
+                        summary: null,
+                        text: "the report",
+                        annotations_count: 1,
+                      },
+                    }),
+                  ],
+                },
+              }
+            : {
+                status: 200,
+                body: [
+                  { path: "a.ts", start_line: 1, message: "Unused", annotation_level: "warning" },
+                ],
+              },
+        ),
+      ),
     );
-
-    const draft = readDraft(await runAgainstStub(buildChecksFailedSignal(event, CONTEXT), stub));
-
-    expect(draft.blocks).toMatchObject([{ rows: [{ name: "lint", log: "the report" }] }]);
-    expectDraftWithinContract(draft);
-  });
-
-  it("puts each log on its own check when failed checks are not the first rows", async () => {
-    // Pending checks come before the failed ones in GitHub's list; the logs still follow their checks.
-    const stub = stubRuns([
-      buildCheckRun(1, "deploy", { status: "in_progress", conclusion: null }),
-      buildFailedRun(2, "unit", "unit failed"),
-      buildFailedRun(3, "e2e", "e2e failed"),
+    expect(warnOnly.blocks, "non-failure annotations fall back to text").toMatchObject([
+      { rows: [{ name: "lint", log: "the report" }] },
     ]);
+    expectDraftWithinContract(warnOnly);
 
-    const draft = readDraft(await runAgainstStub(buildChecksFailedSignal(event, CONTEXT), stub));
-
-    expect(draft.blocks).toMatchObject([
+    const reordered = readDraft(
+      await runAgainstStub(
+        buildChecksFailedSignal(event, CONTEXT),
+        stubRuns([
+          buildCheckRun(1, "deploy", { status: "in_progress", conclusion: null }),
+          buildFailedRun(2, "unit", "unit failed"),
+          buildFailedRun(3, "e2e", "e2e failed"),
+        ]),
+      ),
+    );
+    expect(reordered.blocks, "logs follow their checks after sorting").toMatchObject([
       {
         rows: [
           { name: "unit", log: "unit failed" },
@@ -812,17 +803,37 @@ describe("the checks-failed signal", () => {
         ],
       },
     ]);
+
+    const longName = readDraft(
+      await runAgainstStub(
+        buildChecksFailedSignal(event, CONTEXT),
+        stubRuns([{ ...buildFailedRun(1, "n".repeat(300)), app: null }]),
+      ),
+    );
+    expect(longName.asker, "no app -> no asker").toBeUndefined();
+    expect(longName.blocks[0], "long name truncated").toMatchObject({
+      rows: [{ name: `${"n".repeat(255)}…` }],
+    });
+    expectDraftWithinContract(longName);
+
+    const failed = await runAgainstStub(
+      buildChecksFailedSignal(event, CONTEXT),
+      stubGithub(() => ({ status: 404, body: { message: "Not Found" } })),
+    );
+    expect(Result.isFailure(failed), "404 fails").toBe(true);
   });
 
-  it("cuts the rows to the limit, counts the rest, and reads the logs of the first five only", async () => {
+  it("caps rows to 20, logs to 5, and requests to 8 (three pages plus five annotations)", async () => {
     const failed = Array.from({ length: 25 }, (_, index) =>
       buildFailedRun(index + 1, `job ${String(index + 1)}`),
     );
-    const stub = stubRuns([...failed, buildCheckRun(99, "lint")]);
-
-    const draft = readDraft(await runAgainstStub(buildChecksFailedSignal(event, CONTEXT), stub));
-
-    const block = draft.blocks[0] as unknown as {
+    const capped = readDraft(
+      await runAgainstStub(
+        buildChecksFailedSignal(event, CONTEXT),
+        stubRuns([...failed, buildCheckRun(99, "lint")]),
+      ),
+    );
+    const block = capped.blocks[0] as unknown as {
       rows: ReadonlyArray<{ name: string; log?: string }>;
       passed: number;
       omitted: number;
@@ -837,10 +848,8 @@ describe("the checks-failed signal", () => {
       "job 4",
       "job 5",
     ]);
-    expectDraftWithinContract(draft);
-  });
+    expectDraftWithinContract(capped);
 
-  it("sends at most eight requests: three pages of check runs and five annotations", async () => {
     const api = `https://api.github.com${COMMIT_PATH}`;
     const stub = stubGithub((request) => {
       const { path, query } = readStubRequestTarget(request);
@@ -868,28 +877,9 @@ describe("the checks-failed signal", () => {
       };
     });
 
-    const draft = readDraft(await runAgainstStub(buildChecksFailedSignal(event, CONTEXT), stub));
-
+    const paged = readDraft(await runAgainstStub(buildChecksFailedSignal(event, CONTEXT), stub));
     expect(stub.requests).toHaveLength(8);
-    expect(draft.blocks).toMatchObject([{ passed: 293, omitted: 0 }]);
-    expectDraftWithinContract(draft);
-  });
-
-  it("cuts a long check name, and has no asker when the failed check has no app", async () => {
-    const stub = stubRuns([{ ...buildFailedRun(1, "n".repeat(300)), app: null }]);
-
-    const draft = readDraft(await runAgainstStub(buildChecksFailedSignal(event, CONTEXT), stub));
-
-    expect(draft.asker).toBeUndefined();
-    expect(draft.blocks[0]).toMatchObject({ rows: [{ name: `${"n".repeat(255)}…` }] });
-    expectDraftWithinContract(draft);
-  });
-
-  it("fails when GitHub refuses, so the core writes the signal from the event", async () => {
-    const stub = stubGithub(() => ({ status: 404, body: { message: "Not Found" } }));
-
-    const result = await runAgainstStub(buildChecksFailedSignal(event, CONTEXT), stub);
-
-    expect(Result.isFailure(result)).toBe(true);
+    expect(paged.blocks).toMatchObject([{ passed: 293, omitted: 0 }]);
+    expectDraftWithinContract(paged);
   });
 });

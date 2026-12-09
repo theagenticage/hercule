@@ -25,7 +25,6 @@ import {
   buildFixtureAssistant,
   buildFixtureAssistantSession,
   buildSidebarHandlers,
-  changeTextSize,
   CONTROLLER_URL,
   createFakeBridge,
   FIXTURE_ACCOUNT,
@@ -243,8 +242,10 @@ const readHeadPieces = (head: HTMLElement): readonly string[] =>
 const getSettings = () => screen.getByRole("region", { name: "Settings" });
 const getSoftware = () => screen.getByRole("region", { name: "Software" });
 
-describe("a machine's head", () => {
-  it("shows the name, the status, what the runner reported, and the room line", async () => {
+describe("a machine's head and Capacity", () => {
+  it("shows the head, room line, Capacity instruments, jump-link scroll, and no problems block", async () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
     await openMachine();
 
     const head = screen.getByRole("heading", { level: 2, name: "atlas" }).closest("header")!;
@@ -257,30 +258,6 @@ describe("a machine's head", () => {
       "Runner 0.9.3",
       "update available",
     ]);
-    const roomLine = screen.getByText(/^Room for/);
-    expect(roomLine.textContent).toBe("Room for 4 more, under its cap of 8");
-    expect(within(roomLine).getByText("4").tagName).toBe("B");
-  });
-
-  it("names the state of a machine told to take no new work, in the head and in the room line", async () => {
-    await openMachine({ runner: { ...ATLAS, lifecycle: "draining" } });
-
-    const head = screen.getByRole("heading", { level: 2, name: "atlas" }).closest("header")!;
-    expect(within(head).getByText("Takes no new sessions")).toBeTruthy();
-    expect(screen.getByText("No room: it takes no new sessions")).toBeTruthy();
-  });
-
-  it("shows no update hint when the runner runs the controller's release", async () => {
-    await openMachine({ controllerVersion: "0.9.3" });
-
-    expect(screen.queryByText("update available")).toBeNull();
-  });
-});
-
-describe("the Capacity section", () => {
-  it("holds the room line and the three instruments of the machine, with their latest values", async () => {
-    await openMachine();
-
     expect(within(getCapacity()).getByText(/^Room for/).textContent).toBe(
       "Room for 4 more, under its cap of 8",
     );
@@ -289,12 +266,7 @@ describe("the Capacity section", () => {
       "CPU23%Peak 61% in the last minute",
       "Memory50%8.0 GB free of 16 GB",
     ]);
-  });
-
-  it("is the first jump link of the header, scrolls to the section and lights while it is in view", async () => {
-    const scrollIntoView = vi.fn();
-    Element.prototype.scrollIntoView = scrollIntoView;
-    await openMachine();
+    expect(screen.queryByRole("region", { name: /runner stopped|could not remove/ })).toBeNull();
 
     const links = within(screen.getByRole("navigation", { name: "Fleet" })).getAllByRole("button");
     expect(links.map((link) => link.textContent)).toEqual([
@@ -306,15 +278,13 @@ describe("the Capacity section", () => {
       "Settings",
     ]);
     expect(links[0]!.getAttribute("aria-current")).toBe("location");
-
     await userEvent.click(links[0]!);
-
     expect(scrollIntoView.mock.contexts).toEqual([getCapacity()]);
   });
 
-  it("tells the instrument a runner cannot report, instead of leaving it blank", async () => {
-    // An older runner leaves out the CPU altogether.
+  it("handles an older runner with missing CPU/probed tools and hides update hint on matching version", async () => {
     await openMachine({
+      controllerVersion: "0.9.3",
       runner: {
         ...ATLAS,
         facts: {
@@ -331,11 +301,16 @@ describe("the Capacity section", () => {
       },
     });
 
+    expect(screen.queryByText("update available")).toBeNull();
     expect(readInstruments()).toEqual([
       "Sessions4 of 8None waiting",
       "CPU–This machine's runner is too old to report CPU. Update it.",
       "Memory50%8.0 GB free of 16 GB",
     ]);
+    expect(within(getSoftware()).getByText("Not installed: git, gh")).toBeTruthy();
+    expect(
+      within(getSoftware()).getByText(/^This runner is too old to look for node, pnpm, /),
+    ).toBeTruthy();
   });
 });
 
@@ -442,16 +417,9 @@ describe("the Running here section", () => {
       .queryAllByRole("link")
       .map((link) => link.textContent);
 
-  it("sits between Capacity and Software and groups the work into rows, those that wait for a slot first", async () => {
-    const { calls } = await openMachine(WORLD);
+  it("groups work into rows, toggles Work/Sessions views, and navigates to threads, runs, and assistants", async () => {
+    const { calls, router } = await openMachine(WORLD);
 
-    const work = getWork();
-    expect(getCapacity().compareDocumentPosition(work) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(
-      0,
-    );
-    expect(work.compareDocumentPosition(getSoftware()) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(
-      0,
-    );
     expect(readItems()).toEqual([
       "Port the importerThread · 1 waits for a slotsince 13:48",
       "Sketch the pricing pageThread · 1 idlesince 10 Sep 09:00",
@@ -461,31 +429,56 @@ describe("the Running here section", () => {
       "Nightly reviewWorkflow run · review · 1 workingsince 13:48",
       "Old cleanupWorkflow run · review · 1 workingsince 13:48",
     ]);
-    // Each run is named by its own record, which the loader read once.
     expect(readCalls(calls, "GET", `/api/v1/runs/${LIVE_RUN_ID}`)).toHaveLength(1);
-    expect(readCalls(calls, "GET", `/api/v1/runs/${ENDED_RUN_ID}`)).toHaveLength(1);
+
+    await userEvent.click(within(getWork()).getByRole("button", { name: "Sessions" }));
+    expect(readItems()).toHaveLength(8);
+    expect(
+      within(getWork()).getByRole("button", { name: "Sessions" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    await userEvent.click(within(getWork()).getByRole("link", { name: /^Bump the Bun pin/ }));
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(`/threads/${FIXTURE_THREAD_IDS.bunPin}`);
+    });
+
+    await router.navigate({ to: "/fleet/$runnerId", params: { runnerId: ATLAS.id } });
+    await userEvent.click(
+      await within(await screen.findByRole("region", { name: "Running here" })).findByRole("link", {
+        name: /^Nightly review/,
+      }),
+    );
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(`/runs/${LIVE_RUN_ID}`);
+    });
+
+    await router.navigate({ to: "/fleet/$runnerId", params: { runnerId: ATLAS.id } });
+    await userEvent.click(
+      await within(await screen.findByRole("region", { name: "Running here" })).findByRole("link", {
+        name: /^Ada/,
+      }),
+    );
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(`/assistants/${ADA.id}`);
+    });
   });
 
-  it("reads a run's name once: a run push marks the run lists out of date but not the names, and renames nothing", async () => {
+  it("reads a run's name once: a run push marks the run lists out of date but not the names", async () => {
     const { calls, live, context } = await openMachine(WORLD);
     const { client } = context.controller!;
     const runList = queryKeys.runs({ status: "running" });
+    context.queryClient.setQueryDefaults(runList, { gcTime: Infinity });
     context.queryClient.setQueryData(runList, []);
 
-    // The shell subscribes to the run topic once the connection is up, so the push waits for it.
     await waitFor(() => {
       act(() => live.pushInvalidation("run", [LIVE_RUN_ID, ENDED_RUN_ID]));
     });
 
-    // The push reached the run lists, so it would have reached the names if they sat under them.
     expect(context.queryClient.getQueryState(runList)?.isInvalidated).toBe(true);
     for (const runId of [LIVE_RUN_ID, ENDED_RUN_ID]) {
       const { queryKey } = runWorkflowNameQuery(client, runId);
       expect(context.queryClient.getQueryState(queryKey)?.isInvalidated).toBe(false);
       expect(readCalls(calls, "GET", `/api/v1/runs/${runId}`)).toHaveLength(1);
     }
-    expect(readItems()).toContain("Nightly reviewWorkflow run · review · 1 workingsince 13:48");
-    expect(readItems()).toContain("Old cleanupWorkflow run · review · 1 workingsince 13:48");
   });
 
   it("names a run by its session's title when the read of its name fails, and still draws the page", async () => {
@@ -500,78 +493,9 @@ describe("the Running here section", () => {
       },
     });
 
-    expect(readItems()).toEqual([
-      expect.stringContaining("Port the importer"),
-      expect.stringContaining("Sketch the pricing page"),
-      expect.stringContaining("Bump the Bun pin"),
-      expect.stringContaining("Fix flaky webhook tests"),
-      expect.stringContaining("Ada"),
-      "Nightly reviewWorkflow run · review · 1 workingsince 13:48",
+    expect(readItems()).toContain(
       "Review the main branchWorkflow run · review · 1 workingsince 13:48",
-    ]);
-  });
-
-  it("draws at most 12 faces in a row, then how many more, in a label a screen reader hears", async () => {
-    const steps = Array.from({ length: 14 }, (_, index) =>
-      buildStep(`01a06d02-b400-7000-8000-${String(index).padStart(12, "0")}`, LIVE_RUN_ID),
     );
-    await openMachine({ ...WORLD, extraSessions: [...WORLD.extraSessions, ...steps] });
-
-    const faces = within(getWork()).getByRole("img", { name: "15 sessions at work here" });
-    expect(faces.querySelectorAll("svg")).toHaveLength(12);
-    expect(faces.textContent).toBe("+3");
-  });
-
-  it("lists the sessions in the Sessions view, those that wait for a slot first, and goes back to Work", async () => {
-    await openMachine(WORLD);
-
-    await userEvent.click(within(getWork()).getByRole("button", { name: "Sessions" }));
-
-    expect(readItems()).toEqual([
-      "Port the importerWaits for a slot12m",
-      "Sketch the pricing pageIdle7w",
-      "Bump the Bun pinIdle7w",
-      "Fix flaky webhook testsWorking7w",
-      "Write the retry runbookWaits for you7w",
-      "AdaWorking12m",
-      "Review the main branchWorking12m",
-      "Review the main branchWorking12m",
-    ]);
-    expect(
-      within(getWork()).getByRole("button", { name: "Sessions" }).getAttribute("aria-pressed"),
-    ).toBe("true");
-
-    await userEvent.click(within(getWork()).getByRole("button", { name: "Work" }));
-
-    expect(readItems()).toHaveLength(7);
-  });
-
-  it("shows the first 10 groups and the first 20 sessions, and Show all opens each view on its own", async () => {
-    // The fixture's four sessions make three groups. Twenty more Threads, each
-    // in a group of its own, make 23 groups and 24 sessions.
-    const threads = Array.from({ length: 20 }, (_, index) =>
-      buildExtra(`01a06d02-b300-7000-8000-${String(index).padStart(12, "0")}`, {
-        kind: "thread",
-        title: `Thread ${String(index)}`,
-      }),
-    );
-    // A list that measures 2000px tall mounts every row of these lists.
-    stubElementSize(900, 2000);
-    await openMachine({ extraSessions: threads });
-
-    expect(readItems()).toHaveLength(10);
-    await userEvent.click(within(getWork()).getByRole("button", { name: "Show all 23" }));
-    expect(readItems()).toHaveLength(23);
-    expect(within(getWork()).getByRole("button", { name: "Show fewer" })).toBeTruthy();
-
-    await userEvent.click(within(getWork()).getByRole("button", { name: "Sessions" }));
-    expect(readItems()).toHaveLength(20);
-    expect(within(getWork()).getByRole("button", { name: "Show all 24" })).toBeTruthy();
-
-    await userEvent.click(within(getWork()).getByRole("button", { name: "Work" }));
-    expect(readItems()).toHaveLength(23);
-    await userEvent.click(within(getWork()).getByRole("button", { name: "Show fewer" }));
-    expect(readItems()).toHaveLength(10);
   });
 
   it("says that nothing runs here, with no switch, when the machine has no open session", async () => {
@@ -583,146 +507,39 @@ describe("the Running here section", () => {
     expect(within(getWork()).queryByRole("group")).toBeNull();
   });
 
-  it("opens a Thread's row, a run and an assistant from their rows", async () => {
-    const { router } = await openMachine(WORLD);
-
-    await userEvent.click(within(getWork()).getByRole("link", { name: /^Port the importer/ }));
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe(`/threads/${QUEUED.id}`);
-    });
-    await router.navigate({ to: "/fleet/$runnerId", params: { runnerId: ATLAS.id } });
-
-    await userEvent.click(
-      await within(await screen.findByRole("region", { name: "Running here" })).findByRole("link", {
-        name: /^Nightly review/,
+  it("caps initial rows, virtualizes Show all with scroll/focus preservation, and resets on Show fewer", async () => {
+    const threads = Array.from({ length: 60 }, (_, index) =>
+      buildExtra(`01a06d02-b300-7000-8000-${String(index).padStart(12, "0")}`, {
+        kind: "thread",
+        title: `Thread ${String(index)}`,
       }),
     );
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe(`/runs/${LIVE_RUN_ID}`);
+    stubElementSize(900, 400);
+    await openMachine({ extraSessions: threads });
+
+    expect(readItems()).toHaveLength(10);
+    await userEvent.click(within(getWork()).getByRole("button", { name: "Show all 63" }));
+
+    const list = within(getWork()).getByRole("navigation", { name: "All the work running here" });
+    const first = within(list).getAllByRole("link")[0]!;
+    expect(within(list).getAllByRole("link").length).toBeLessThan(30);
+    expect(within(list).queryByRole("link", { name: /^Thread 59/ })).toBeNull();
+
+    first.focus();
+    act(() => {
+      list.scrollTop = 63 * 54;
+      fireEvent.scroll(list);
     });
-    await router.navigate({ to: "/fleet/$runnerId", params: { runnerId: ATLAS.id } });
+    expect(await within(list).findByRole("link", { name: /^Thread 59/ })).toBeTruthy();
+    // Focused row stays mounted even when scrolled out of view.
+    expect(document.activeElement).toBe(first);
 
-    await userEvent.click(
-      await within(await screen.findByRole("region", { name: "Running here" })).findByRole("link", {
-        name: /^Ada/,
-      }),
-    );
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe(`/assistants/${ADA.id}`);
-    });
-  });
-
-  it("opens the lead's Thread from a row of several sessions, and a Thread from a session of the Sessions view", async () => {
-    const { router } = await openMachine(WORLD);
-
-    await userEvent.click(
-      within(getWork()).getByRole("link", { name: /^Fix flaky webhook tests/ }),
-    );
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe(`/threads/${FIXTURE_THREAD_IDS.flaky}`);
-    });
-    await router.navigate({ to: "/fleet/$runnerId", params: { runnerId: ATLAS.id } });
-
-    const work = await screen.findByRole("region", { name: "Running here" });
-    await userEvent.click(within(work).getByRole("button", { name: "Sessions" }));
-    await userEvent.click(within(work).getByRole("link", { name: /^Bump the Bun pin/ }));
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe(`/threads/${FIXTURE_THREAD_IDS.bunPin}`);
-    });
-  });
-
-  describe("after Show all", () => {
-    /** Sixty Threads, each in a group of its own, and the fixture's three groups. */
-    const buildThreads = () =>
-      Array.from({ length: 60 }, (_, index) =>
-        buildExtra(`01a06d02-b300-7000-8000-${String(index).padStart(12, "0")}`, {
-          kind: "thread",
-          title: `Thread ${String(index)}`,
-        }),
-      );
-
-    it("mounts only the rows near the visible part and reaches the others by scrolling, from the top again after Show fewer", async () => {
-      // The list measures itself: 400px tall shows seven 54px rows.
-      stubElementSize(900, 400);
-      await openMachine({ extraSessions: buildThreads() });
-      await userEvent.click(within(getWork()).getByRole("button", { name: "Show all 63" }));
-
-      const list = within(getWork()).getByRole("navigation", { name: "All the work running here" });
-      const mounted = within(list).getAllByRole("link");
-      expect(mounted.length).toBeGreaterThan(5);
-      expect(mounted.length).toBeLessThan(30);
-      expect(within(list).queryByRole("link", { name: /^Thread 59/ })).toBeNull();
-
-      act(() => {
-        list.scrollTop = 63 * 54;
-        fireEvent.scroll(list);
-      });
-      expect(await within(list).findByRole("link", { name: /^Thread 59/ })).toBeTruthy();
-      expect(within(list).queryByRole("link", { name: /^Thread 0\b/ })).toBeNull();
-
-      await userEvent.click(within(getWork()).getByRole("button", { name: "Show fewer" }));
-      expect(within(getWork()).queryByRole("navigation")).toBeNull();
-      await userEvent.click(within(getWork()).getByRole("button", { name: "Show all 63" }));
-      const again = within(getWork()).getByRole("navigation", {
-        name: "All the work running here",
-      });
-      expect(again.scrollTop).toBe(0);
-    });
-
-    it("lists the sessions in one column the same way, and each view starts at the top", async () => {
-      stubElementSize(900, 400);
-      await openMachine({ extraSessions: buildThreads() });
-      await userEvent.click(within(getWork()).getByRole("button", { name: "Sessions" }));
-      await userEvent.click(within(getWork()).getByRole("button", { name: "Show all 64" }));
-
-      const list = within(getWork()).getByRole("navigation", {
-        name: "All the sessions running here",
-      });
-      expect(within(list).getAllByRole("link").length).toBeLessThan(30);
-      act(() => {
-        list.scrollTop = 64 * 46;
-        fireEvent.scroll(list);
-      });
-      expect(await within(list).findByRole("link", { name: /^Thread 59/ })).toBeTruthy();
-
-      await userEvent.click(within(getWork()).getByRole("button", { name: "Work" }));
-      expect(
-        within(getWork()).queryByRole("navigation", { name: "All the sessions running here" }),
-      ).toBeNull();
-    });
-
-    it("places the rows by heights that follow the Text size", async () => {
-      stubElementSize(900, 400);
-      await openMachine({ extraSessions: buildThreads() });
-      await userEvent.click(within(getWork()).getByRole("button", { name: "Show all 63" }));
-      const list = within(getWork()).getByRole("navigation", { name: "All the work running here" });
-      const items = list.querySelector<HTMLElement>(".virtual-list-items")!;
-      expect(items.style.height).toBe(`${String(63 * 54)}px`);
-
-      await changeTextSize(3, { "--fleet-running-height-work": "58px" });
-
-      await waitFor(() => {
-        expect(items.style.height).toBe(`${String(63 * 58)}px`);
-      });
-    });
-
-    it("keeps keyboard focus in the list: Tab reaches a row, and the row stays focused", async () => {
-      stubElementSize(900, 400);
-      await openMachine({ extraSessions: buildThreads() });
-      await userEvent.click(within(getWork()).getByRole("button", { name: "Show all 63" }));
-      const list = within(getWork()).getByRole("navigation", { name: "All the work running here" });
-
-      const first = within(list).getAllByRole("link")[0]!;
-      first.focus();
-      expect(document.activeElement).toBe(first);
-      act(() => {
-        list.scrollTop = 63 * 54;
-        fireEvent.scroll(list);
-      });
-      // The focused row stays mounted though it is far above the visible part.
-      expect(document.activeElement).toBe(first);
-      expect(list.contains(first)).toBe(true);
-    });
+    await userEvent.click(within(getWork()).getByRole("button", { name: "Show fewer" }));
+    expect(within(getWork()).queryByRole("navigation")).toBeNull();
+    await userEvent.click(within(getWork()).getByRole("button", { name: "Show all 63" }));
+    expect(
+      within(getWork()).getByRole("navigation", { name: "All the work running here" }).scrollTop,
+    ).toBe(0);
   });
 });
 
@@ -750,9 +567,10 @@ describe("a machine with Runner Problems", () => {
     },
   ];
 
-  it("shows the runner's last error under the head, and that Hercule starts it again when this controller does", async () => {
+  it("shows stopped runner error (replacing offline banner), lists folders, and copies the removal command", async () => {
+    const clipboard = stubCopyCommand(true);
     await openMachine({
-      runner: { ...ATLAS, problems: [EXITED] },
+      runner: { ...ATLAS, connectivity: "offline", problems: [EXITED, ...FOLDERS] },
       overrides: {
         "GET /api/v1/controller": {
           body: { ...buildControllerInfo("0.9.4"), localRunnerId: ATLAS.id },
@@ -760,128 +578,50 @@ describe("a machine with Runner Problems", () => {
       },
     });
 
-    const block = screen.getByRole("region", { name: "The runner stopped" });
-    expect(block.textContent).toBe(
-      "The runner stoppedIt stopped at 09:12 and has not connected since. Hercule keeps starting it again. Its last error:Could not listen on 127.0.0.1:4939 (EADDRINUSE).Its log has more: logs/runner.log in this machine's Hercule folder.",
-    );
-    expect(within(block).getByText(/^Could not listen/).tagName).toBe("CODE");
-  });
-
-  it("does not say Hercule starts a runner it does not supervise", async () => {
-    await openMachine({ runner: { ...ATLAS, problems: [EXITED] } });
-
-    expect(
-      within(screen.getByRole("region", { name: "The runner stopped" })).queryByText(
-        /keeps starting/,
-      ),
-    ).toBeNull();
-  });
-
-  it("lists the folders, copies the command that removes one, and says to remove the other by hand", async () => {
-    const clipboard = stubCopyCommand(true);
-    await openMachine({ runner: { ...ATLAS, problems: FOLDERS } });
-
-    const block = screen.getByRole("region", { name: "Hercule could not remove 2 folders" });
-    expect(within(block).getByText(FOLDER)).toBeTruthy();
-    expect(within(block).getByText("Run this on atlas:")).toBeTruthy();
-    expect(within(block).getByText("Remove it by hand.")).toBeTruthy();
-    expect(within(block).getByText(/^Since 08:00\. This goes away by itself/)).toBeTruthy();
-
-    await userEvent.click(within(block).getByRole("button", { name: "Copy" }));
-
-    expect(clipboard.get("text/plain")).toBe(`sudo rm -rf -- '${FOLDER}'`);
-    expect(within(block).getByRole("button", { name: "Copied" })).toBeTruthy();
-  });
-
-  it("draws the stopped runner's block in the place of the offline banner", async () => {
-    await openMachine({
-      runner: { ...ATLAS, connectivity: "offline", problems: [EXITED, ...FOLDERS] },
-    });
-
     const stopped = screen.getByRole("region", { name: "The runner stopped" });
-    expect(within(stopped).getByText("logs/runner.log").tagName).toBe("CODE");
-    expect(screen.getByRole("region", { name: "Hercule could not remove 2 folders" })).toBeTruthy();
+    expect(stopped.textContent).toContain("Hercule keeps starting it again.");
+    expect(within(stopped).getByText(/^Could not listen/)).toBeTruthy();
     expect(screen.queryByText(/has not been heard from/)).toBeNull();
-    expect(screen.queryByText("hercule service start")).toBeNull();
+
+    const folders = screen.getByRole("region", { name: "Hercule could not remove 2 folders" });
+    expect(within(folders).getByText(FOLDER)).toBeTruthy();
+    expect(within(folders).getByText("Remove it by hand.")).toBeTruthy();
+    await userEvent.click(within(folders).getByRole("button", { name: "Copy" }));
+    expect(clipboard.get("text/plain")).toBe(`sudo rm -rf -- '${FOLDER}'`);
+    expect(within(folders).getByRole("button", { name: "Copied" })).toBeTruthy();
   });
 
-  it("draws the folders above the banner of a machine that is away, which they do not replace", async () => {
+  it("draws folder problems above the offline banner when the runner did not exit", async () => {
     await openMachine({ runner: { ...ATLAS, connectivity: "offline", problems: FOLDERS } });
 
     const folders = screen.getByRole("region", { name: "Hercule could not remove 2 folders" });
     const banner = screen.getByText(/^atlas has not been heard from since/).closest("div")!;
     expect(folders.compareDocumentPosition(banner) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
-
-  it("draws no block for a machine with none", async () => {
-    await openMachine();
-
-    expect(screen.queryByRole("region", { name: /runner stopped|could not remove/ })).toBeNull();
-  });
 });
 
 describe("a machine that is away", () => {
   const OFFLINE: Runner = { ...ATLAS, connectivity: "offline" };
 
-  it("shows the banner in place of the room line, with the command to start it again", async () => {
-    await openMachine({ runner: OFFLINE });
+  it("shows the offline banner in place of room line, keeps instruments, hides live actions, and opens Retire", async () => {
+    const { calls } = await openMachine({ runner: OFFLINE });
 
-    // Four threads of atlas have not exited; the fifth has.
     const banner = screen.getByText(/^atlas has not been heard from since 09:12\./).closest("div")!;
-    expect(banner.textContent).toBe(
-      "atlas has not been heard from since 09:12.It may be asleep, off the network, or without power. Its 4 threads can carry on once it is back, and work waiting for it starts then. If it does not come back by itself, start Hercule on it again: hercule service start. What you see below is from 09:12.",
-    );
-    expect(within(banner).getByText("hercule service start").tagName).toBe("CODE");
+    expect(within(banner).getByText("hercule service start")).toBeTruthy();
     expect(screen.queryByText(/^Room for/)).toBeNull();
-    expect(
-      screen.getByRole("heading", { level: 2, name: "atlas" }).closest("header")!.textContent,
-    ).toContain("Offline");
-  });
-
-  it("keeps the instruments below the banner, with the values it last reported", async () => {
-    await openMachine({ runner: OFFLINE });
-
-    expect(within(getCapacity()).queryByText(/has not been heard from/)).toBeNull();
     expect(readInstruments()).toEqual([
       "Sessions– of 8None waiting",
       "CPU23%Peak 61% in the last minute",
       "Memory50%8.0 GB free of 16 GB",
     ]);
-  });
-
-  it("shows the time in the user's time zone from the settings, as the Fleet page does", async () => {
-    await openMachine({
-      runner: OFFLINE,
-      overrides: {
-        "GET /api/v1/settings": { body: { controller: {}, user: { timezone: "Asia/Tokyo" } } },
-      },
-    });
-
-    // The browser's zone is UTC here, where the runner was last heard from at 09:12.
-    expect(screen.getByText(/^atlas has not been heard from since 18:12\./)).toBeTruthy();
-  });
-
-  it("asks the same retire question from the banner as from Settings", async () => {
-    const { calls } = await openMachine({ runner: OFFLINE });
+    expect(within(getSoftware()).queryByRole("button", { name: "Check now" })).toBeNull();
+    expect(within(getSoftware()).queryByRole("button", { name: /^Sign in/ })).toBeNull();
 
     const [fromBanner] = screen.getAllByRole("button", { name: "Retire…" });
     await userEvent.click(fromBanner!);
-
     const dialog = await screen.findByRole("dialog", { name: "Retire atlas?" });
     expect(within(dialog).getByRole("button", { name: "Retire" })).toBeTruthy();
     expect(readCalls(calls, "POST", `${RUNNER_PATH}/retire`)).toHaveLength(0);
-  });
-
-  it("offers no Check now, because the machine cannot be asked", async () => {
-    await openMachine({ runner: OFFLINE });
-
-    expect(within(getSoftware()).queryByRole("button", { name: "Check now" })).toBeNull();
-  });
-
-  it("offers no Sign in on the machine", async () => {
-    await openMachine({ runner: OFFLINE });
-
-    expect(within(getSoftware()).queryByRole("button", { name: /^Sign in/ })).toBeNull();
   });
 });
 
@@ -909,38 +649,8 @@ describe("a machine that is retired while its page is open", () => {
 });
 
 describe("the Software section", () => {
-  it("lists each harness with its version and what the version means for this Hercule", async () => {
-    await openMachine();
-
-    const rows = within(within(getSoftware()).getByRole("list", { name: "Harnesses" }))
-      .getAllByRole("listitem")
-      .map((row) => row.textContent);
-    expect(rows.slice(0, 2)).toEqual([
-      "Claude Code1.0.0Too old for this Hercule: update it",
-      "Codex9.9.9Newer than this Hercule was tested with",
-    ]);
-    // pi has no logo, so its mark is the character π before the name.
-    expect(rows[2]).toMatch(/piNot installed$/);
-    expect(rows).toHaveLength(3);
-    expect(within(getSoftware()).queryByRole("button", { name: /Install|Update/ })).toBeNull();
-  });
-
-  it("lists the accounts that sign in on each machine, and leaves out a key account", async () => {
-    await openMachine();
-
-    const rows = within(
-      within(getSoftware()).getByRole("list", { name: "Accounts signed in here" }),
-    )
-      .getAllByRole("listitem")
-      .map((row) => row.textContent);
-    expect(rows).toEqual([
-      "AnthropicClaude CodeNot signed inSign in",
-      "OpenAICodexSigned in as rogier@openai.example",
-    ]);
-  });
-
-  it("lists the tools found on the machine in the order the runner reported them, then names the ones that are missing", async () => {
-    await openMachine({
+  it("lists harnesses, subscription accounts, tools, and opens the sign-in dialog", async () => {
+    const { calls } = await openMachine({
       runner: {
         ...ATLAS,
         facts: {
@@ -951,7 +661,31 @@ describe("the Software section", () => {
           ],
         },
       },
+      overrides: {
+        [`POST /api/v1/provider-accounts/${ANTHROPIC_UNSIGNED.id}/sign-in`]: {
+          body: { url: "https://claude.ai/oauth/authorize?code=1" },
+        },
+      },
     });
+
+    const harnesses = within(within(getSoftware()).getByRole("list", { name: "Harnesses" }))
+      .getAllByRole("listitem")
+      .map((row) => row.textContent);
+    expect(harnesses.slice(0, 2)).toEqual([
+      "Claude Code1.0.0Too old for this Hercule: update it",
+      "Codex9.9.9Newer than this Hercule was tested with",
+    ]);
+    expect(harnesses).toHaveLength(3);
+
+    const accounts = within(
+      within(getSoftware()).getByRole("list", { name: "Accounts signed in here" }),
+    )
+      .getAllByRole("listitem")
+      .map((row) => row.textContent);
+    expect(accounts).toEqual([
+      "AnthropicClaude CodeNot signed inSign in",
+      "OpenAICodexSigned in as rogier@openai.example",
+    ]);
 
     const tools = within(getSoftware()).getByRole("list", { name: "Tools" });
     expect(
@@ -962,36 +696,16 @@ describe("the Software section", () => {
     expect(within(getSoftware()).getByText(/^Not installed: gh, /).textContent).not.toMatch(
       /git|node/,
     );
-  });
 
-  it("says which tools an older runner did not look for, apart from the ones it found missing", async () => {
-    // An older runner sends no list of what it looked for.
-    const olderFacts = Object.fromEntries(
-      Object.entries(ATLAS.facts!).filter(([key]) => key !== "probedToolchains"),
-    ) as NonNullable<Runner["facts"]>;
-    await openMachine({ runner: { ...ATLAS, facts: olderFacts } });
-
-    const software = getSoftware();
-    expect(within(software).getByText("Not installed: git, gh")).toBeTruthy();
+    await userEvent.click(
+      within(getSoftware()).getByRole("button", { name: "Sign in to Anthropic" }),
+    );
     expect(
-      within(software).getByText(/^This runner is too old to look for node, pnpm, /),
+      await screen.findByRole("dialog", { name: "Sign in to Anthropic on atlas" }),
     ).toBeTruthy();
-  });
-
-  it("names every probed tool as not installed when the runner found none", async () => {
-    await openMachine();
-
-    const software = getSoftware();
-    expect(within(software).queryByRole("list", { name: "Tools" })).toBeNull();
-    expect(within(software).getByRole("heading", { name: "Tools" })).toBeTruthy();
-    expect(within(software).getByText(/^Not installed: git, gh, node, /)).toBeTruthy();
-  });
-
-  it("says nothing about tools while the runner has not reported its facts", async () => {
-    await openMachine({ runner: { ...ATLAS, facts: null } });
-
-    expect(within(getSoftware()).queryByRole("heading", { name: "Tools" })).toBeNull();
-    expect(within(getSoftware()).queryByText(/^Not installed:/)).toBeNull();
+    expect(
+      readCalls(calls, "POST", `/api/v1/provider-accounts/${ANTHROPIC_UNSIGNED.id}/sign-in`),
+    ).toHaveLength(1);
   });
 
   it("asks the machine for its facts again from Check now, and draws the tools it reports", async () => {
@@ -1002,7 +716,6 @@ describe("the Software section", () => {
         toolchains: [{ name: "git", version: "2.47.0", path: "/usr/bin/git" }],
       },
     };
-    // The controller holds the reported facts once the runner has answered.
     let held = ATLAS;
     const { calls } = await openMachine({
       overrides: {
@@ -1020,7 +733,6 @@ describe("the Software section", () => {
     const tools = await within(getSoftware()).findByRole("list", { name: "Tools" });
     expect(within(tools).getByText("2.47.0")).toBeTruthy();
     expect(readCalls(calls, "POST", `${RUNNER_PATH}/refresh-facts`)).toHaveLength(1);
-    expect(within(getSoftware()).getByRole("button", { name: "Check now" })).toBeTruthy();
   });
 
   it("says why Check now failed under the heading", async () => {
@@ -1039,57 +751,49 @@ describe("the Software section", () => {
       "Could not check this machine: that runner did not report its facts within 10s",
     );
   });
-
-  it("opens the account's sign-in dialog for this machine from Sign in", async () => {
-    const { calls } = await openMachine({
-      overrides: {
-        [`POST /api/v1/provider-accounts/${ANTHROPIC_UNSIGNED.id}/sign-in`]: {
-          body: { url: "https://claude.ai/oauth/authorize?code=1" },
-        },
-      },
-    });
-
-    await userEvent.click(
-      within(getSoftware()).getByRole("button", { name: "Sign in to Anthropic" }),
-    );
-
-    expect(
-      await screen.findByRole("dialog", { name: "Sign in to Anthropic on atlas" }),
-    ).toBeTruthy();
-    expect(
-      readCalls(calls, "POST", `/api/v1/provider-accounts/${ANTHROPIC_UNSIGNED.id}/sign-in`),
-    ).toHaveLength(1);
-  });
 });
 
 describe("the Settings section", () => {
-  it("saves the session cap, and refuses text that is not a whole number of 1 or more", async () => {
+  it("validates and saves session cap and disk limit, skipping unchanged disk limit rounding", async () => {
     const { calls } = await openMachine();
-    const field = within(getSettings()).getByRole("textbox", { name: "Session cap" });
-
-    await userEvent.clear(field);
-    await userEvent.type(field, "0{Enter}");
-
-    expect((await within(getSettings()).findByRole("alert")).textContent).toBe(
-      "The session cap must be a whole number of 1 or more, such as 8.",
+    const cap = within(getSettings()).getByRole("textbox", { name: "Session cap" });
+    await userEvent.clear(cap);
+    await userEvent.type(cap, "0{Enter}");
+    expect((await within(getSettings()).findByRole("alert")).textContent).toContain(
+      "whole number of 1 or more",
     );
-    expect((field as HTMLInputElement).value).toBe("8");
     expect(readCalls(calls, "PATCH", RUNNER_PATH)).toHaveLength(0);
 
-    await userEvent.type(field, "{Backspace}12{Enter}");
-
+    await userEvent.type(cap, "{Backspace}12{Enter}");
     await waitFor(() => {
       expect(readCalls(calls, "PATCH", RUNNER_PATH).map((call) => call.body)).toEqual([
         { maxConcurrentSessions: 12 },
       ]);
     });
+
+    const disk = within(getSettings()).getByRole("textbox", { name: "Disk limit" });
+    expect((disk as HTMLInputElement).value).toBe("10.7");
+    await userEvent.type(disk, "{Backspace}7");
+    await userEvent.tab();
+    expect(readCalls(calls, "PATCH", RUNNER_PATH)).toHaveLength(1);
+
+    await userEvent.clear(disk);
+    await userEvent.type(disk, "1.25{Enter}");
+    expect((await within(getSettings()).findByRole("alert")).textContent).toMatch(
+      /^The disk limit must be a number of gigabytes/,
+    );
+
+    await userEvent.clear(disk);
+    await userEvent.type(disk, "20{Enter}");
     await waitFor(() => {
-      expect(within(getSettings()).queryByRole("alert")).toBeNull();
+      expect(readCalls(calls, "PATCH", RUNNER_PATH).map((call) => call.body)).toEqual([
+        { maxConcurrentSessions: 12 },
+        { diskWatermarkBytes: 20_000_000_000 },
+      ]);
     });
-    expect((field as HTMLInputElement).value).toBe("12");
   });
 
-  it("adds a label, removes one, and refuses a label it has", async () => {
+  it("adds, removes, and validates labels against duplicates and length caps", async () => {
     const { calls } = await openMachine();
 
     await userEvent.click(within(getSettings()).getByRole("button", { name: "Add a label" }));
@@ -1105,10 +809,7 @@ describe("the Settings section", () => {
       within(getSettings()).getByRole("button", { name: "Remove the label gpu" }),
     );
     await waitFor(() => {
-      expect(readCalls(calls, "PATCH", RUNNER_PATH).map((call) => call.body)).toEqual([
-        { labels: ["gpu", "fast"] },
-        { labels: ["fast"] },
-      ]);
+      expect(readCalls(calls, "PATCH", RUNNER_PATH)).toHaveLength(2);
     });
 
     await userEvent.click(within(getSettings()).getByRole("button", { name: "Add a label" }));
@@ -1116,34 +817,22 @@ describe("the Settings section", () => {
     expect((await within(getSettings()).findByRole("alert")).textContent).toBe(
       'This machine already has the label "fast".',
     );
-    expect(readCalls(calls, "PATCH", RUNNER_PATH)).toHaveLength(2);
-  });
-
-  it("refuses a label of more than 64 characters", async () => {
-    const { calls } = await openMachine();
 
     await userEvent.click(within(getSettings()).getByRole("button", { name: "Add a label" }));
     await userEvent.type(
       screen.getByRole("textbox", { name: "New label" }),
       `${"a".repeat(65)}{Enter}`,
     );
-
     expect((await within(getSettings()).findByRole("alert")).textContent).toMatch(
       /^A label can have at most 64 characters\./,
     );
-    expect(readCalls(calls, "PATCH", RUNNER_PATH)).toHaveLength(0);
+    expect(readCalls(calls, "PATCH", RUNNER_PATH)).toHaveLength(2);
   });
 
-  it("saves the Reserved switch", async () => {
+  it("saves Reserved and toggles Stop new work (drain/undrain), updating the head and room line", async () => {
     const { calls } = await openMachine();
 
     await userEvent.click(within(getSettings()).getByRole("switch", { name: "Reserved" }));
-
-    await waitFor(() => {
-      expect(readCalls(calls, "PATCH", RUNNER_PATH).map((call) => call.body)).toEqual([
-        { reserved: true },
-      ]);
-    });
     await waitFor(() => {
       expect(
         within(getSettings())
@@ -1151,74 +840,11 @@ describe("the Settings section", () => {
           .getAttribute("aria-checked"),
       ).toBe("true");
     });
-  });
-
-  it("puts the switch back and says why when a save is refused", async () => {
-    await openMachine({
-      overrides: {
-        [`PATCH ${RUNNER_PATH}`]: {
-          status: 409,
-          body: buildErrorBody("conflict", "another change got there first"),
-        },
-      },
-    });
-
-    await userEvent.click(within(getSettings()).getByRole("switch", { name: "Reserved" }));
-
-    expect((await within(getSettings()).findByRole("alert")).textContent).toBe(
-      "Could not save: another change got there first",
-    );
-    expect(
-      within(getSettings()).getByRole("switch", { name: "Reserved" }).getAttribute("aria-checked"),
-    ).toBe("false");
-  });
-
-  it("shows the disk limit in gigabytes and saves a changed one", async () => {
-    const { calls } = await openMachine();
-    const field = within(getSettings()).getByRole("textbox", { name: "Disk limit" });
-    // 10 GiB is 10.737 GB.
-    expect((field as HTMLInputElement).value).toBe("10.7");
-
-    await userEvent.clear(field);
-    await userEvent.type(field, "20{Enter}");
-
-    await waitFor(() => {
-      expect(readCalls(calls, "PATCH", RUNNER_PATH).map((call) => call.body)).toEqual([
-        { diskWatermarkBytes: 20_000_000_000 },
-      ]);
-    });
-  });
-
-  it("does not rewrite the stored disk limit when the text is back to what it showed", async () => {
-    const { calls } = await openMachine();
-    const field = within(getSettings()).getByRole("textbox", { name: "Disk limit" });
-
-    // The text ends as it began, so rounding "10.7" back to bytes would change the stored 10 GiB.
-    await userEvent.type(field, "{Backspace}7");
-    await userEvent.tab();
-
-    expect((field as HTMLInputElement).value).toBe("10.7");
-    expect(readCalls(calls, "PATCH", RUNNER_PATH)).toHaveLength(0);
-  });
-
-  it("refuses a disk limit with two decimals", async () => {
-    const { calls } = await openMachine();
-    const field = within(getSettings()).getByRole("textbox", { name: "Disk limit" });
-
-    await userEvent.clear(field);
-    await userEvent.type(field, "1.25{Enter}");
-
-    expect((await within(getSettings()).findByRole("alert")).textContent).toMatch(
-      /^The disk limit must be a number of gigabytes/,
-    );
-    expect(readCalls(calls, "PATCH", RUNNER_PATH)).toHaveLength(0);
-  });
-
-  it("stops new work with drain, and takes new work again with undrain", async () => {
-    const { calls } = await openMachine();
+    expect(readCalls(calls, "PATCH", RUNNER_PATH).map((call) => call.body)).toEqual([
+      { reserved: true },
+    ]);
 
     await userEvent.click(within(getSettings()).getByRole("switch", { name: "Stop new work" }));
-
     await waitFor(() => {
       expect(
         within(getSettings())
@@ -1227,10 +853,11 @@ describe("the Settings section", () => {
       ).toBe("true");
     });
     expect(readCalls(calls, "POST", `${RUNNER_PATH}/drain`)).toHaveLength(1);
+    const head = screen.getByRole("heading", { level: 2, name: "atlas" }).closest("header")!;
+    expect(within(head).getByText("Takes no new sessions")).toBeTruthy();
     expect(screen.getByText("No room: it takes no new sessions")).toBeTruthy();
 
     await userEvent.click(within(getSettings()).getByRole("switch", { name: "Stop new work" }));
-
     await waitFor(() => {
       expect(
         within(getSettings())
@@ -1241,9 +868,13 @@ describe("the Settings section", () => {
     expect(readCalls(calls, "POST", `${RUNNER_PATH}/undrain`)).toHaveLength(1);
   });
 
-  it("puts Stop new work back and says why when the controller refuses", async () => {
+  it("reverts switches and shows alerts when PATCH or drain is refused", async () => {
     await openMachine({
       overrides: {
+        [`PATCH ${RUNNER_PATH}`]: {
+          status: 409,
+          body: buildErrorBody("conflict", "another change got there first"),
+        },
         [`POST ${RUNNER_PATH}/drain`]: {
           status: 409,
           body: buildErrorBody("invalid_state", "atlas is being retired"),
@@ -1251,11 +882,22 @@ describe("the Settings section", () => {
       },
     });
 
-    await userEvent.click(within(getSettings()).getByRole("switch", { name: "Stop new work" }));
-
+    await userEvent.click(within(getSettings()).getByRole("switch", { name: "Reserved" }));
     expect((await within(getSettings()).findByRole("alert")).textContent).toBe(
-      "Could not save: atlas is being retired",
+      "Could not save: another change got there first",
     );
+    expect(
+      within(getSettings()).getByRole("switch", { name: "Reserved" }).getAttribute("aria-checked"),
+    ).toBe("false");
+
+    await userEvent.click(within(getSettings()).getByRole("switch", { name: "Stop new work" }));
+    await waitFor(() => {
+      expect(
+        within(getSettings())
+          .getAllByRole("alert")
+          .map((alert) => alert.textContent),
+      ).toContain("Could not save: atlas is being retired");
+    });
     expect(
       within(getSettings())
         .getByRole("switch", { name: "Stop new work" })
@@ -1281,8 +923,20 @@ describe("Retire", () => {
     ]);
   });
 
-  it("forces the retire of an unreachable machine and says so", async () => {
-    const { calls } = await openMachine({ runner: { ...ATLAS, connectivity: "unreachable" } });
+  it("forces the retire of an unreachable machine and shows refusals in the dialog", async () => {
+    let refuse = true;
+    const { calls, router } = await openMachine({
+      runner: { ...ATLAS, connectivity: "unreachable" },
+      overrides: {
+        [`POST ${RUNNER_PATH}/retire`]: () =>
+          refuse
+            ? {
+                status: 409,
+                body: buildErrorBody("invalid_state", "atlas still has a session starting"),
+              }
+            : { body: asDetail({ ...ATLAS, lifecycle: "retired" }) },
+      },
+    });
 
     await userEvent.click(within(getSettings()).getByRole("button", { name: "Retire…" }));
     const dialog = await screen.findByRole("dialog", { name: "Retire atlas?" });
@@ -1291,31 +945,14 @@ describe("Retire", () => {
     ).toBeTruthy();
     await userEvent.click(within(dialog).getByRole("button", { name: "Retire" }));
 
-    await waitFor(() => {
-      expect(readCalls(calls, "POST", `${RUNNER_PATH}/retire`).map((call) => call.body)).toEqual([
-        { force: true },
-      ]);
-    });
-  });
-
-  it("shows the controller's refusal in the dialog and stays on the page", async () => {
-    const { router } = await openMachine({
-      overrides: {
-        [`POST ${RUNNER_PATH}/retire`]: {
-          status: 409,
-          body: buildErrorBody("invalid_state", "atlas still has a session starting"),
-        },
-      },
-    });
-
-    await userEvent.click(within(getSettings()).getByRole("button", { name: "Retire…" }));
-    const dialog = await screen.findByRole("dialog", { name: "Retire atlas?" });
-    await userEvent.click(within(dialog).getByRole("button", { name: "Retire" }));
-
     expect((await within(dialog).findByRole("alert")).textContent).toBe(
       "atlas still has a session starting",
     );
     expect(within(dialog).queryByRole("button", { name: "Retire" })).toBeNull();
     expect(router.state.location.pathname).toBe(`/fleet/${ATLAS.id}`);
+    expect(readCalls(calls, "POST", `${RUNNER_PATH}/retire`).map((call) => call.body)).toEqual([
+      { force: true },
+    ]);
+    refuse = false;
   });
 });

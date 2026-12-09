@@ -34,25 +34,17 @@ const countFrames = (
 };
 
 describe("decideFrameSlot", () => {
-  it.each([60, 120, 144, 165, 240])(
-    "draws 27 to 30 frames a second of ambient life on a %i Hz display",
-    (hz) => {
-      const drawn = countFrames(hz, 30, 10);
+  it("paces 30 fps ambient and 60 fps camera motion within 90-100% of cap across 60..240 Hz displays", () => {
+    for (const hz of [60, 120, 144, 165, 240]) {
+      const ambient = countFrames(hz, 30, 10);
+      expect(ambient, `ambient@${hz}Hz`).toBeLessThanOrEqual(300);
+      expect(ambient, `ambient@${hz}Hz`).toBeGreaterThanOrEqual(270);
 
-      expect(drawn).toBeLessThanOrEqual(300);
-      expect(drawn).toBeGreaterThanOrEqual(270);
-    },
-  );
-
-  it.each([60, 120, 144, 165, 240])(
-    "draws 54 to 60 frames a second for a moving camera on a %i Hz display",
-    (hz) => {
-      const drawn = countFrames(hz, 60, 10);
-
-      expect(drawn).toBeLessThanOrEqual(600);
-      expect(drawn).toBeGreaterThanOrEqual(540);
-    },
-  );
+      const moving = countFrames(hz, 60, 10);
+      expect(moving, `moving@${hz}Hz`).toBeLessThanOrEqual(600);
+      expect(moving, `moving@${hz}Hz`).toBeGreaterThanOrEqual(540);
+    }
+  });
 
   it("draws on every fourth beat of a 120 Hz display when beats come up to a millisecond early", () => {
     const early = (beat: number) => ((beat * 7) % 11) / 10;

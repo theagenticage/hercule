@@ -25,72 +25,53 @@ const parseResponseBody = (response: HttpServerResponse.HttpServerResponse): unk
   return JSON.parse(typeof body === "string" ? body : new TextDecoder().decode(body as Uint8Array));
 };
 
-describe("findApiError", () => {
-  it("converts a payload that fails to decode into a validation error, with one issue per field", () => {
-    const error = findApiError(Cause.die(createSchemaError("Payload", { username: "" })));
-
-    expect(error?.error.code).toBe("validation");
-    expect(error?.error.message).toBe("the request body is not valid");
-    const details = (error as { error: { details: { issues: ReadonlyArray<unknown> } } }).error
-      .details;
+describe("findApiError & buildErrorResponse", () => {
+  it("maps schema, route, internal, and interrupt causes without leaking internals or schema library names", () => {
+    const payloadError = findApiError(Cause.die(createSchemaError("Payload", { username: "" })));
+    expect(payloadError?.error.code).toBe("validation");
+    expect(payloadError?.error.message).toBe("the request body is not valid");
+    const details = (payloadError as { error: { details: { issues: ReadonlyArray<unknown> } } })
+      .error.details;
     expect(details.issues).toHaveLength(2);
     expect(details.issues[0]).toMatchObject({ path: ["username"] });
     expect(details.issues[1]).toEqual({ path: ["timezone"], message: "Missing key" });
-  });
 
-  it("names the part of the request that was wrong", () => {
+    const serialized = JSON.stringify(findApiError(Cause.die(createSchemaError("Payload", {}))));
+    expect(serialized.toLowerCase()).not.toContain("schema");
+    expect(serialized.toLowerCase()).not.toContain("effect");
+
     expect(findApiError(Cause.die(createSchemaError("Query", {})))?.error.message).toBe(
       "the query string is not valid",
     );
     expect(findApiError(Cause.die(createSchemaError("Params", {})))?.error.message).toBe(
       "the path is not valid",
     );
-  });
-
-  it("does not mention the schema library in the error", () => {
-    const body = JSON.stringify(findApiError(Cause.die(createSchemaError("Payload", {}))));
-    expect(body.toLowerCase()).not.toContain("schema");
-    expect(body.toLowerCase()).not.toContain("effect");
-  });
-
-  it("treats a response the controller cannot encode as an internal error, not the caller's fault", () => {
     expect(findApiError(Cause.die(createSchemaError("Body", {})))?.error.code).toBe("internal");
-  });
 
-  it("returns not_found for a path no route matched", () => {
-    const cause = Cause.fail(
+    const routeNotFound = Cause.fail(
       new HttpServerError.HttpServerError({
         reason: new HttpServerError.RouteNotFound({ request }),
       }),
     );
-    expect(findApiError(cause)?.error.code).toBe("not_found");
-  });
+    expect(findApiError(routeNotFound)?.error.code).toBe("not_found");
 
-  it("keeps the detail of an internal off the wire", () => {
-    const error = findApiError(Cause.die(new Error("the disk is on fire")));
-    expect(error?.error.code).toBe("internal");
-    expect(JSON.stringify(error)).not.toContain("disk");
-  });
+    const internal = findApiError(Cause.die(new Error("the disk is on fire")));
+    expect(internal?.error.code).toBe("internal");
+    expect(JSON.stringify(internal)).not.toContain("disk");
 
-  it("leaves an interrupted request alone, so a client that disconnected does not get a 500", () => {
     expect(findApiError(Cause.interrupt())).toBeUndefined();
   });
-});
 
-describe("buildErrorResponse", () => {
-  it("derives the status from the code, and writes only the envelope in the body", () => {
-    const response = buildErrorResponse(createForbiddenError("secret.write"));
-    expect(response.status).toBe(403);
-    expect(parseResponseBody(response)).toEqual({
+  it("buildErrorResponse derives status from error code and writes the envelope body", () => {
+    const forbidden = buildErrorResponse(createForbiddenError("secret.write"));
+    expect(forbidden.status).toBe(403);
+    expect(parseResponseBody(forbidden)).toEqual({
       error: {
         code: "forbidden",
         message: "missing grant secret.write",
         details: { grant: "secret.write" },
       },
     });
-  });
-
-  it("uses the code's status for every code", () => {
     expect(buildErrorResponse(createNotFoundError("no such profile")).status).toBe(404);
   });
 });

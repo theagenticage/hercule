@@ -54,19 +54,18 @@ describe("EntityObservation", () => {
     expect(isAccepted({ ...FULL, ref: "not a ref" })).toBe(false);
   });
 
-  it.each([
-    "javascript:alert(1)",
-    "file:///etc/passwd",
-    "data:text/html,x",
-    "//example.test/a",
-    "not a link",
-  ])("refuses the url %s, in a full and in a partial observation", (url) => {
-    expect(isAccepted({ ...FULL, url })).toBe(false);
-    expect(isAccepted({ ...PARTIAL, url })).toBe(false);
-  });
-
-  it("accepts an http and an https url", () => {
+  it("accepts http/https URLs and refuses non-web or malformed URLs in full and partial observations", () => {
     expect(isAccepted({ ...FULL, url: "http://example.test/a" })).toBe(true);
     expect(isAccepted({ ...PARTIAL, url: "https://example.test/a" })).toBe(true);
+    for (const url of [
+      "javascript:alert(1)",
+      "file:///etc/passwd",
+      "data:text/html,x",
+      "//example.test/a",
+      "not a link",
+    ]) {
+      expect(isAccepted({ ...FULL, url }), `full ${url}`).toBe(false);
+      expect(isAccepted({ ...PARTIAL, url }), `partial ${url}`).toBe(false);
+    }
   });
 });

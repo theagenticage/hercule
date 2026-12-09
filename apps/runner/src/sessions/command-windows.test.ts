@@ -62,39 +62,38 @@ const makeWindows = () => {
 };
 
 describe("the start", () => {
-  it("is the gate's mark, and the window holds until its item completes", () => {
-    const { windows, markStart, list, setNow } = makeWindows();
-    markStart(A, "c-1", 10n);
-    windows.recordEvent(itemStarted(A, "c-1"));
-    expect(list()).toEqual([[A, 10n, undefined]]);
-    setNow(20n);
-    expect(windows.recordEvent(itemCompleted(A, "c-1"))).toEqual({ startWasUnknown: false });
-    expect(list()).toEqual([[A, 10n, 20n]]);
-  });
+  it("uses the earliest gate mark, falls back to session join when missing, and keeps it on late marks", () => {
+    {
+      const { windows, markStart, list, setNow } = makeWindows();
+      markStart(A, "c-1", 10n);
+      windows.recordEvent(itemStarted(A, "c-1"));
+      expect(list(), "started").toEqual([[A, 10n, undefined]]);
+      setNow(20n);
+      expect(windows.recordEvent(itemCompleted(A, "c-1")), "completed").toEqual({
+        startWasUnknown: false,
+      });
+      expect(list(), "closed").toEqual([[A, 10n, 20n]]);
+    }
 
-  it("is the earliest mark, because a later one may come from a gate that ran again mid-item", () => {
-    const { markStart, list } = makeWindows();
-    markStart(A, "c-1", 10n);
-    markStart(A, "c-1", 15n);
-    expect(list()).toEqual([[A, 10n, undefined]]);
-    markStart(A, "c-1", 5n);
-    expect(list()).toEqual([[A, 5n, undefined]]);
-  });
+    {
+      const { markStart, list } = makeWindows();
+      markStart(A, "c-1", 10n);
+      markStart(A, "c-1", 15n);
+      expect(list(), "ignores later mark").toEqual([[A, 10n, undefined]]);
+      markStart(A, "c-1", 5n);
+      expect(list(), "takes earlier mark").toEqual([[A, 5n, undefined]]);
+    }
 
-  it("is the time the session joined when no mark is known", () => {
-    const { windows, list, setNow } = makeWindows();
-    windows.recordEvent(itemStarted(A, "c-1"));
-    setNow(20n);
-    expect(windows.recordEvent(itemCompleted(A, "c-1"))).toEqual({ startWasUnknown: true });
-    expect(list()).toEqual([[A, JOINED_AT, 20n]]);
-  });
-
-  it("stays when the mark of an item that already completed is read late", () => {
-    const { windows, markStart, list, setNow } = makeWindows();
-    setNow(20n);
-    windows.recordEvent(itemCompleted(A, "c-1"));
-    markStart(A, "c-1", 15n);
-    expect(list()).toEqual([[A, JOINED_AT, 20n]]);
+    {
+      const { windows, markStart, list, setNow } = makeWindows();
+      windows.recordEvent(itemStarted(A, "c-1"));
+      setNow(20n);
+      expect(windows.recordEvent(itemCompleted(A, "c-1")), "no mark").toEqual({
+        startWasUnknown: true,
+      });
+      markStart(A, "c-1", 15n);
+      expect(list(), "join time kept after late mark").toEqual([[A, JOINED_AT, 20n]]);
+    }
   });
 });
 
@@ -128,226 +127,216 @@ describe("a command that may import content", () => {
 });
 
 describe("a Request", () => {
-  it("parks the window until the allow, which is then the start", () => {
-    const { windows, markStart, list, setNow } = makeWindows();
-    markStart(A, "c-1", 10n);
-    windows.recordEvent(itemStarted(A, "c-1"));
-    windows.recordEvent(requestOpened(A, "c-1", "req-1"));
-    expect(list()).toEqual([]);
-    setNow(30n);
-    windows.recordAllow(A, "req-1");
-    markStart(A, "c-1", 40n);
-    expect(list()).toEqual([[A, 30n, undefined]]);
+  it("parks once until allowed or externally resolved, and never parks running items or processes", () => {
+    // 1. Parks until allow, then starts at allow time and stays open after resolve.
+    {
+      const { windows, markStart, list, setNow } = makeWindows();
+      markStart(A, "c-1", 10n);
+      windows.recordEvent(itemStarted(A, "c-1"));
+      windows.recordEvent(requestOpened(A, "c-1", "req-1"));
+      expect(list(), "parked").toEqual([]);
+      setNow(30n);
+      windows.recordAllow(A, "req-1");
+      markStart(A, "c-1", 40n);
+      windows.recordEvent(requestResolved(A, "req-1"));
+      expect(list(), "after allow + resolve").toEqual([[A, 30n, undefined]]);
+    }
+
+    // 2. Second request on already-allowed item does not re-park or move start.
+    {
+      const { windows, list, setNow } = makeWindows();
+      windows.recordEvent(itemStarted(A, "c-1"));
+      windows.recordEvent(requestOpened(A, "c-1", "req-1"));
+      setNow(20n);
+      windows.recordAllow(A, "req-1");
+      windows.recordEvent(requestOpened(A, "c-1", "req-2"));
+      setNow(40n);
+      windows.recordAllow(A, "req-2");
+      expect(list(), "second request").toEqual([[A, 20n, undefined]]);
+    }
+
+    // 3. Request on running item or item with running process parks nothing.
+    {
+      const { windows, markStart, list, setNow } = makeWindows();
+      markStart(A, "c-1", 10n);
+      windows.recordEvent(itemStarted(A, "c-1"));
+      windows.recordRequestOnRunningItem(A, "req-stdin");
+      windows.recordEvent(requestOpened(A, "c-1", "req-stdin"));
+      setNow(30n);
+      windows.recordAllow(A, "req-stdin");
+      expect(list(), "running item").toEqual([[A, 10n, undefined]]);
+    }
+    {
+      const { windows, markStart, list } = makeWindows();
+      markStart(A, "c-1", 10n);
+      list();
+      windows.recordProcessStarted(A, "c-1");
+      windows.recordEvent(requestOpened(A, "c-1", "req-1"));
+      expect(list(), "running process").toEqual([[A, 10n, undefined]]);
+    }
+
+    // 4. Externally resolved request (runner did not answer) opens from gate mark.
+    {
+      const { windows, markStart, list } = makeWindows();
+      windows.recordEvent(itemStarted(A, "c-1"));
+      windows.recordEvent(requestOpened(A, "c-1", "req-1"));
+      markStart(A, "c-1", 10n);
+      windows.recordEvent(requestResolved(A, "req-1"));
+      expect(list(), "externally resolved").toEqual([[A, 10n, undefined]]);
+    }
   });
 
-  it("parks only the first time, because an allowed item may already have written", () => {
-    const { windows, list, setNow } = makeWindows();
-    windows.recordEvent(itemStarted(A, "c-1"));
-    windows.recordEvent(requestOpened(A, "c-1", "req-1"));
-    setNow(20n);
-    windows.recordAllow(A, "req-1");
-    windows.recordEvent(requestOpened(A, "c-1", "req-2"));
-    setNow(40n);
-    windows.recordAllow(A, "req-2");
-    expect(list()).toEqual([[A, 20n, undefined]]);
-  });
-
-  it("on an item that already runs parks nothing and moves no start", () => {
-    const { windows, markStart, list, setNow } = makeWindows();
-    markStart(A, "c-1", 10n);
-    windows.recordEvent(itemStarted(A, "c-1"));
-    windows.recordRequestOnRunningItem(A, "req-stdin");
-    windows.recordEvent(requestOpened(A, "c-1", "req-stdin"));
-    setNow(30n);
-    windows.recordAllow(A, "req-stdin");
-    expect(list()).toEqual([[A, 10n, undefined]]);
-  });
-
-  it("on an item with a running process parks nothing", () => {
-    const { windows, markStart, list } = makeWindows();
-    markStart(A, "c-1", 10n);
-    list();
-    windows.recordProcessStarted(A, "c-1");
-    windows.recordEvent(requestOpened(A, "c-1", "req-1"));
-    expect(list()).toEqual([[A, 10n, undefined]]);
-  });
-
-  it("that the runner did not answer opens the window from its gate's mark", () => {
-    const { windows, markStart, list } = makeWindows();
-    windows.recordEvent(itemStarted(A, "c-1"));
-    windows.recordEvent(requestOpened(A, "c-1", "req-1"));
-    markStart(A, "c-1", 10n);
-    windows.recordEvent(requestResolved(A, "req-1"));
-    expect(list()).toEqual([[A, 10n, undefined]]);
-  });
-
-  it.each([
-    ["allowed", undefined],
-    ["resolved", "accept"],
-    ["denied", "deny"],
-    ["cancelled", "cancel"],
-  ])(
-    "with no mark and no item is forgotten when %s, as a Codex network approval is",
-    (_, decision) => {
+  it("forgets declined requests and orphan network-approval requests across all resolutions", () => {
+    for (const [label, decision] of [
+      ["allowed", undefined],
+      ["resolved", "accept"],
+      ["denied", "deny"],
+      ["cancelled", "cancel"],
+    ] as const) {
       const { windows, list, setNow } = makeWindows();
       windows.recordEvent(requestOpened(A, "c-1#network", "req-1"));
       if (decision === undefined) windows.recordAllow(A, "req-1");
       else windows.recordEvent(requestResolved(A, "req-1", decision));
-      expect(list()).toEqual([]);
-      expect(windows.hasClosedWindows()).toBe(false);
-      // Nothing waits for an item under that id: a process reported under it
-      // opens a window that the process's end closes.
+      expect(list(), `orphan ${label}`).toEqual([]);
+      expect(windows.hasClosedWindows(), `orphan closed ${label}`).toBe(false);
       windows.recordProcessStarted(A, "c-1#network");
       setNow(20n);
       windows.recordProcessEnded(A, "c-1#network");
-      expect(list()).toEqual([[A, JOINED_AT, 20n]]);
-    },
-  );
+      expect(list(), `orphan process ${label}`).toEqual([[A, JOINED_AT, 20n]]);
+    }
 
-  it("keeps its window open after a resolve that follows the allow", () => {
-    const { windows, list, setNow } = makeWindows();
-    windows.recordEvent(itemStarted(A, "c-1"));
-    windows.recordEvent(requestOpened(A, "c-1", "req-1"));
-    setNow(20n);
-    windows.recordAllow(A, "req-1");
-    windows.recordEvent(requestResolved(A, "req-1"));
-    expect(list()).toEqual([[A, 20n, undefined]]);
-  });
-
-  it("that is declined holds nothing, and the item's failed completion opens no window", () => {
     const { windows, markStart, list } = makeWindows();
     markStart(A, "c-1", 10n);
     windows.recordEvent(itemStarted(A, "c-1"));
     windows.recordEvent(requestOpened(A, "c-1", "req-1"));
     windows.recordEvent(requestResolved(A, "req-1", "deny"));
-    expect(list()).toEqual([]);
+    expect(list(), "denied").toEqual([]);
     expect(windows.recordEvent(itemCompleted(A, "c-1", "failed"))).toEqual({
       startWasUnknown: false,
     });
-    expect(list()).toEqual([]);
+    expect(list(), "failed after deny").toEqual([]);
     expect(windows.hasClosedWindows()).toBe(false);
   });
 });
 
 describe("the end", () => {
-  it("forgets the window of an item that was declined", () => {
-    const { windows, markStart, list } = makeWindows();
-    markStart(A, "c-1", 10n);
-    windows.recordEvent(itemStarted(A, "c-1"));
-    windows.recordEvent(itemCompleted(A, "c-1", "declined"));
-    expect(list()).toEqual([]);
+  it("ignores declined items and turn ends, and waits for both item and process in any order", () => {
+    // 1. Declined item is forgotten.
+    {
+      const { windows, markStart, list } = makeWindows();
+      markStart(A, "c-1", 10n);
+      windows.recordEvent(itemStarted(A, "c-1"));
+      windows.recordEvent(itemCompleted(A, "c-1", "declined"));
+      expect(list(), "declined").toEqual([]);
+    }
+
+    // 2. Turn completion does not close a window before or after item start.
+    for (const [label, started] of [
+      ["before item start", false],
+      ["after item start", true],
+    ] as const) {
+      const { windows, markStart, list, setNow } = makeWindows();
+      markStart(A, "c-1", 10n);
+      list();
+      windows.recordEvent(turnCompleted(A));
+      if (started) windows.recordEvent(itemStarted(A, "c-1"));
+      windows.recordEvent(turnCompleted(A));
+      expect(list(), `turn end ${label}`).toEqual([[A, 10n, undefined]]);
+      setNow(40n);
+      windows.recordEvent(itemCompleted(A, "c-1"));
+      expect(list(), `item end ${label}`).toEqual([[A, 10n, 40n]]);
+    }
+
+    // 3. Waits for both item and process regardless of completion order.
+    for (const [label, order] of [
+      ["item first", ["item", "process"]],
+      ["process first", ["process", "item"]],
+    ] as const) {
+      const { windows, markStart, list, setNow } = makeWindows();
+      markStart(A, "c-1", 10n);
+      windows.recordEvent(itemStarted(A, "c-1"));
+      windows.recordProcessStarted(A, "c-1");
+      const release = (hold: string) =>
+        hold === "item"
+          ? windows.recordEvent(itemCompleted(A, "c-1"))
+          : windows.recordProcessEnded(A, "c-1");
+      setNow(20n);
+      release(order[0]);
+      expect(list(), `first ${label}`).toEqual([[A, 10n, undefined]]);
+      setNow(30n);
+      release(order[1]);
+      expect(list(), `second ${label}`).toEqual([[A, 10n, 30n]]);
+    }
+
+    // 4. Process starting after item completed reopens with original start; orphan process closes at process end.
+    {
+      const { windows, markStart, list, setNow } = makeWindows();
+      markStart(A, "c-1", 10n);
+      setNow(20n);
+      windows.recordEvent(itemCompleted(A, "c-1"));
+      windows.recordProcessStarted(A, "c-1");
+      expect(list(), "reopened").toEqual([[A, 10n, undefined]]);
+      setNow(30n);
+      windows.recordProcessEnded(A, "c-1");
+      expect(list(), "reopened closed").toEqual([[A, 10n, 30n]]);
+    }
+    {
+      const { windows, list, setNow } = makeWindows();
+      windows.recordProcessStarted(A, "c-1");
+      expect(list(), "orphan process open").toEqual([[A, JOINED_AT, undefined]]);
+      setNow(30n);
+      windows.recordProcessEnded(A, "c-1");
+      expect(list(), "orphan process closed").toEqual([[A, JOINED_AT, 30n]]);
+    }
   });
 
-  // A harness can report a turn's end before the start of a command that
-  // already runs, and an old turn's end after the gate of the next turn.
-  it.each([
-    ["a gate whose item has not shown up", false],
-    ["an item that started", true],
-  ])("does not come with a turn's end, for %s", (_, started) => {
-    const { windows, markStart, list, setNow } = makeWindows();
-    markStart(A, "c-1", 10n);
-    list();
-    windows.recordEvent(turnCompleted(A));
-    if (started) windows.recordEvent(itemStarted(A, "c-1"));
-    windows.recordEvent(turnCompleted(A));
-    expect(list()).toEqual([[A, 10n, undefined]]);
-    setNow(40n);
-    windows.recordEvent(itemCompleted(A, "c-1"));
-    expect(list()).toEqual([[A, 10n, 40n]]);
-  });
+  it("closes open windows on session exit and forgets all session state when dropped", () => {
+    {
+      const { windows, markStart, list, setNow } = makeWindows();
+      markStart(A, "c-1", 10n);
+      markStart(A, "c-2", 11n);
+      markStart(B, "c-3", 12n);
+      windows.recordEvent(requestOpened(A, "c-2", "req-2"));
+      setNow(30n);
+      windows.closeSessionWindows(A);
+      expect(list(), "closeSessionWindows").toEqual([
+        [A, 10n, 30n],
+        [B, 12n, undefined],
+      ]);
+    }
 
-  it.each([
-    ["the item completes first", ["item", "process"]],
-    ["the process ends first", ["process", "item"]],
-  ] as const)("waits for the item and its process when %s", (_, order) => {
-    const { windows, markStart, list, setNow } = makeWindows();
-    markStart(A, "c-1", 10n);
-    windows.recordEvent(itemStarted(A, "c-1"));
-    windows.recordProcessStarted(A, "c-1");
-    const release = (hold: string) =>
-      hold === "item"
-        ? windows.recordEvent(itemCompleted(A, "c-1"))
-        : windows.recordProcessEnded(A, "c-1");
-    setNow(20n);
-    release(order[0]);
-    expect(list()).toEqual([[A, 10n, undefined]]);
-    setNow(30n);
-    release(order[1]);
-    expect(list()).toEqual([[A, 10n, 30n]]);
-  });
-
-  it("opens again, with its start, when a process starts after its item completed", () => {
-    const { windows, markStart, list, setNow } = makeWindows();
-    markStart(A, "c-1", 10n);
-    setNow(20n);
-    windows.recordEvent(itemCompleted(A, "c-1"));
-    windows.recordProcessStarted(A, "c-1");
-    expect(list()).toEqual([[A, 10n, undefined]]);
-    setNow(30n);
-    windows.recordProcessEnded(A, "c-1");
-    expect(list()).toEqual([[A, 10n, 30n]]);
-  });
-
-  it("closes the window of a process whose item's window was already forgotten", () => {
-    const { windows, list, setNow } = makeWindows();
-    windows.recordProcessStarted(A, "c-1");
-    expect(list()).toEqual([[A, JOINED_AT, undefined]]);
-    setNow(30n);
-    windows.recordProcessEnded(A, "c-1");
-    expect(list()).toEqual([[A, JOINED_AT, 30n]]);
-  });
-
-  it("at exit closes every open window of the session and forgets its waiting Requests", () => {
-    const { windows, markStart, list, setNow } = makeWindows();
-    markStart(A, "c-1", 10n);
-    markStart(A, "c-2", 11n);
-    markStart(B, "c-3", 12n);
-    windows.recordEvent(requestOpened(A, "c-2", "req-2"));
-    setNow(30n);
-    windows.closeSessionWindows(A);
-    expect(list()).toEqual([
-      [A, 10n, 30n],
-      [B, 12n, undefined],
-    ]);
-  });
-
-  it("forgets every window and Request of a session the watch no longer keeps", () => {
-    const { windows, markStart, list } = makeWindows();
-    markStart(A, "c-1", 10n);
-    markStart(B, "c-3", 12n);
-    list();
-    windows.recordRequestOnRunningItem(A, "req-stdin");
-    windows.forgetSessionWindows(A);
-    // The Request is forgotten too, so on a session that starts again under
-    // the same id it parks its item.
-    windows.recordEvent(requestOpened(A, "c-4", "req-stdin"));
-    windows.recordEvent(itemStarted(A, "c-4"));
-    expect(list()).toEqual([[B, 12n, undefined]]);
+    {
+      const { windows, markStart, list } = makeWindows();
+      markStart(A, "c-1", 10n);
+      markStart(B, "c-3", 12n);
+      list();
+      windows.recordRequestOnRunningItem(A, "req-stdin");
+      windows.forgetSessionWindows(A);
+      windows.recordEvent(requestOpened(A, "c-4", "req-stdin"));
+      windows.recordEvent(itemStarted(A, "c-4"));
+      expect(list(), "forgetSessionWindows").toEqual([[B, 12n, undefined]]);
+    }
   });
 });
 
 describe("forgetting", () => {
-  it("forgets a closed window once a listing that started after it closed succeeded", () => {
-    const { windows, list, setNow } = makeWindows();
+  it("forgets closed windows only after a subsequent listing starts, and never forgets open windows", () => {
+    const { windows, markStart, list, setNow } = makeWindows();
     setNow(10n);
     windows.recordEvent(itemCompleted(A, "c-1"));
     expect(windows.hasClosedWindows()).toBe(true);
     const first = windows.startListing();
-    // This window closes while the first listing runs, which may have read
-    // the files before its last write.
     setNow(20n);
     windows.recordEvent(itemCompleted(A, "c-2"));
+    markStart(B, "c-open", 25n);
     windows.forgetWindowsClosedBefore(first);
-    expect(list()).toEqual([[A, JOINED_AT, 20n]]);
+    expect(list()).toEqual([
+      [A, JOINED_AT, 20n],
+      [B, 25n, undefined],
+    ]);
     windows.forgetWindowsClosedBefore(windows.startListing());
     expect(windows.hasClosedWindows()).toBe(false);
-  });
-
-  it("never forgets an open window", () => {
-    const { windows, markStart, list } = makeWindows();
-    markStart(A, "c-1", 10n);
-    list();
     windows.forgetWindowsClosedBefore(Infinity);
-    expect(list()).toEqual([[A, 10n, undefined]]);
+    expect(list()).toEqual([[B, 25n, undefined]]);
   });
 });

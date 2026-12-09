@@ -49,8 +49,8 @@ const profileOf = (...ids: string[]): ModelProfile =>
   );
 
 describe("buildAssistantProviderField", () => {
-  it("offers each account's default model, then the models its profile lists, named after the account", () => {
-    const field = buildAssistantProviderField(
+  it("builds account groups with default and deduplicated profile models, labels, and identity hints", () => {
+    const basic = buildAssistantProviderField(
       [claude(PERSONAL)],
       PROVIDERS,
       [profileOf(PERSONAL)],
@@ -60,112 +60,91 @@ describe("buildAssistantProviderField", () => {
         model: null,
       },
     );
-
-    const harnessId = null;
-    expect(field.groups).toEqual([
+    expect(basic.groups).toEqual([
       {
         providerAccountId: PERSONAL,
         label: "Anthropic",
         choices: [
           {
             providerAccountId: PERSONAL,
-            harnessId,
+            harnessId: null,
             model: null,
             label: "Anthropic · Default model",
           },
           {
             providerAccountId: PERSONAL,
-            harnessId,
+            harnessId: null,
             model: "claude-sonnet-5",
             label: "Anthropic · Sonnet 5",
           },
           {
             providerAccountId: PERSONAL,
-            harnessId,
+            harnessId: null,
             model: "claude-opus-5",
             label: "Anthropic · Opus 5",
           },
         ],
       },
     ]);
-    expect(field.harnessId).toBe("claude-code/claude-code");
-    expect(field.hint).toBe("rogier@example.com");
-  });
+    expect(basic.harnessId).toBe("claude-code/claude-code");
+    expect(basic.hint).toBe("rogier@example.com");
 
-  it("names two accounts of one provider by their labels", () => {
-    const accounts = [claude(PERSONAL), claude(WORK, "work")];
+    const multi = buildAssistantProviderField(
+      [claude(PERSONAL), claude(WORK, "work")],
+      PROVIDERS,
+      [profileOf(PERSONAL, WORK)],
+      { providerAccountId: WORK, harnessId: null, model: null },
+    );
+    expect(multi.groups.map(({ label }) => label)).toEqual(["Anthropic", "Anthropic · work"]);
 
-    const field = buildAssistantProviderField(accounts, PROVIDERS, [profileOf(PERSONAL, WORK)], {
-      providerAccountId: WORK,
-      harnessId: null,
-      model: null,
-    });
-
-    expect(field.groups.map(({ label }) => label)).toEqual(["Anthropic", "Anthropic · work"]);
-  });
-
-  it("offers only the default model of an account that no profile lists", () => {
-    const field = buildAssistantProviderField([codexSignedOut()], PROVIDERS, [], {
+    const noProfile = buildAssistantProviderField([codexSignedOut()], PROVIDERS, [], {
       providerAccountId: CODEX,
       harnessId: null,
       model: null,
     });
-
-    expect(field.groups[0]?.choices).toEqual([
+    expect(noProfile.groups[0]?.choices).toEqual([
       { providerAccountId: CODEX, harnessId: null, model: null, label: "OpenAI · Default model" },
     ]);
-    expect(field.hint).toBe("OpenAI");
-  });
+    expect(noProfile.hint).toBe("OpenAI");
 
-  it("keeps the assistant's model when no profile lists it", () => {
-    const field = buildAssistantProviderField(
+    const deduped = buildAssistantProviderField(
       [claude(PERSONAL)],
       PROVIDERS,
-      [profileOf(PERSONAL)],
-      {
-        providerAccountId: PERSONAL,
-        harnessId: null,
-        model: "claude-sonnet-4",
-      },
+      [profileOf(PERSONAL), { ...profileOf(PERSONAL), id: "profile-second" }],
+      { providerAccountId: PERSONAL, harnessId: null, model: null },
     );
+    expect(deduped.groups[0]?.choices.map((choice) => choice.model)).toEqual([
+      null,
+      "claude-sonnet-5",
+      "claude-opus-5",
+    ]);
+  });
 
-    expect(field.groups[0]?.choices.at(-1)).toEqual({
+  it("preserves unlisted assistant models on their own account only, and scopes explicit harnessId choices", () => {
+    const unlistedWithProfile = buildAssistantProviderField(
+      [claude(PERSONAL), codexSignedOut()],
+      PROVIDERS,
+      [profileOf(PERSONAL)],
+      { providerAccountId: PERSONAL, harnessId: null, model: "claude-sonnet-4" },
+    );
+    expect(unlistedWithProfile.groups[0]?.choices.at(-1)).toEqual({
       providerAccountId: PERSONAL,
       harnessId: null,
       model: "claude-sonnet-4",
       label: "Anthropic · claude-sonnet-4",
     });
-  });
+    expect(unlistedWithProfile.groups[1]?.choices.map((choice) => choice.model)).toEqual([null]);
 
-  it("keeps the assistant's model on an account that no profile lists", () => {
-    const field = buildAssistantProviderField([codexSignedOut()], PROVIDERS, [], {
+    const unlistedNoProfile = buildAssistantProviderField([codexSignedOut()], PROVIDERS, [], {
       providerAccountId: CODEX,
       harnessId: null,
       model: "gpt-6",
     });
-
-    expect(field.groups[0]?.choices).toEqual([
+    expect(unlistedNoProfile.groups[0]?.choices).toEqual([
       { providerAccountId: CODEX, harnessId: null, model: null, label: "OpenAI · Default model" },
       { providerAccountId: CODEX, harnessId: null, model: "gpt-6", label: "OpenAI · gpt-6" },
     ]);
-  });
 
-  it("does not add the assistant's model to another account's group", () => {
-    const field = buildAssistantProviderField(
-      [claude(PERSONAL), codexSignedOut()],
-      PROVIDERS,
-      [profileOf(PERSONAL)],
-      {
-        providerAccountId: PERSONAL,
-        harnessId: null,
-        model: "claude-sonnet-4",
-      },
-    );
-
-    expect(field.groups[1]?.choices.map((choice) => choice.model)).toEqual([null]);
-  });
-
-  it("lists the entries of the assistant's own harness, and carries that harness on its own account's choices only", () => {
     const identity = { ...ANTHROPIC_IDENTITY, id: PERSONAL };
     const profile = buildModelProfile([
       buildProfileSection(identity, [
@@ -178,16 +157,14 @@ describe("buildAssistantProviderField", () => {
       ]),
       ...profileOf(WORK).accounts,
     ]);
-
-    const field = buildAssistantProviderField(
+    const customHarness = buildAssistantProviderField(
       [claude(PERSONAL), claude(WORK)],
       PROVIDERS,
       [profile],
       { providerAccountId: PERSONAL, harnessId: "pi/pi", model: null },
     );
-
-    expect(field.harnessId).toBe("pi/pi");
-    expect(field.groups[0]?.choices).toEqual([
+    expect(customHarness.harnessId).toBe("pi/pi");
+    expect(customHarness.groups[0]?.choices).toEqual([
       {
         providerAccountId: PERSONAL,
         harnessId: "pi/pi",
@@ -201,27 +178,14 @@ describe("buildAssistantProviderField", () => {
         label: "Anthropic · GLM 5.3",
       },
     ]);
-    expect(field.groups[1]?.choices.every((choice) => choice.harnessId === null)).toBe(true);
-  });
-
-  it("lists a model once when several profiles hold it", () => {
-    const field = buildAssistantProviderField(
-      [claude(PERSONAL)],
-      PROVIDERS,
-      [profileOf(PERSONAL), { ...profileOf(PERSONAL), id: "profile-second" }],
-      { providerAccountId: PERSONAL, harnessId: null, model: null },
+    expect(customHarness.groups[1]?.choices.every((choice) => choice.harnessId === null)).toBe(
+      true,
     );
-
-    expect(field.groups[0]?.choices.map((choice) => choice.model)).toEqual([
-      null,
-      "claude-sonnet-5",
-      "claude-opus-5",
-    ]);
   });
 
-  it.each([null, "claude-sonnet-5"])(
-    "adds a deleted account as a last group holding only the assistant's choice, model %s",
-    (model) => {
+  it("appends a deleted account as a fallback group for both default and named models", () => {
+    const label = `${toIdTail(WORK)} (not found)`;
+    for (const model of [null, "claude-sonnet-5"] as const) {
       const field = buildAssistantProviderField(
         [claude(PERSONAL)],
         PROVIDERS,
@@ -232,9 +196,7 @@ describe("buildAssistantProviderField", () => {
           model,
         },
       );
-
-      const label = `${toIdTail(WORK)} (not found)`;
-      expect(field.groups.at(-1)).toEqual({
+      expect(field.groups.at(-1), String(model)).toEqual({
         providerAccountId: WORK,
         label,
         choices: [
@@ -248,6 +210,6 @@ describe("buildAssistantProviderField", () => {
       });
       expect(field.harnessId).toBeNull();
       expect(field.hint).toBe("");
-    },
-  );
+    }
+  });
 });

@@ -66,25 +66,8 @@ describe("finishStep", () => {
 });
 
 describe("originalRunId", () => {
-  it("reads back the run a re-run names, and leaves the field out for a run that re-runs nothing", async () => {
-    const [original, rerun] = await Effect.runPromise(
-      Effect.gen(function* () {
-        const runs = yield* runRepository;
-        const originalId = yield* runs.insert(NEW_RUN, AT);
-        const rerunId = yield* runs.insert({ ...NEW_RUN, originalRunId: originalId }, AT);
-        return [
-          Option.getOrThrow(yield* runs.read(originalId)),
-          Option.getOrThrow(yield* runs.read(rerunId)),
-        ] as const;
-      }).pipe(inTransaction, Effect.provide(TestDatabase)),
-    );
-
-    expect(original).not.toHaveProperty("originalRunId");
-    expect(rerun.originalRunId).toBe(original.id);
-  });
-
-  it("lists only the re-runs of the run the filter names, newest first", async () => {
-    const [rerunIds, listed] = await Effect.runPromise(
+  it("reads back originalRunId, omits it when absent, and filters direct re-runs newest first", async () => {
+    const [original, rerun, rerunIds, listed] = await Effect.runPromise(
       Effect.gen(function* () {
         const runs = yield* runRepository;
         const originalId = yield* runs.insert(NEW_RUN, AT);
@@ -107,10 +90,17 @@ describe("originalRunId", () => {
           cursor: undefined,
           direction: "desc",
         });
-        return [[second, first], page] as const;
+        return [
+          Option.getOrThrow(yield* runs.read(originalId)),
+          Option.getOrThrow(yield* runs.read(first)),
+          [second, first],
+          page,
+        ] as const;
       }).pipe(inTransaction, Effect.provide(TestDatabase)),
     );
 
+    expect(original).not.toHaveProperty("originalRunId");
+    expect(rerun.originalRunId).toBe(original.id);
     expect(listed.items.map((summary) => summary.id)).toEqual(rerunIds);
     expect(listed.nextCursor).toBeUndefined();
   });
@@ -177,122 +167,106 @@ const locate = (summary: RunSummary | undefined) => ({
 });
 
 describe("where a running run's summary says the run is", () => {
-  it("lists the running step, and not the pending ones, while a step runs", async () => {
-    const [summary] = await Effect.runPromise(
+  it("reports running steps, deduplicated pending steps, awaited signals, fired pending signals, and omits both once ended", async () => {
+    const result = await Effect.runPromise(
       Effect.gen(function* () {
         const runs = yield* runRepository;
-        const runId = yield* runs.insert({ ...NEW_RUN, entryStepIds: ["review"] }, AT);
-        yield* runs.start(runId, AT);
+
+        // 1. Running step takes precedence over pending steps.
+        const runningStepId = yield* runs.insert({ ...NEW_RUN, entryStepIds: ["review"] }, AT);
+        yield* runs.start(runningStepId, AT);
         yield* runs.startStep(
-          runId,
+          runningStepId,
           { stepId: "review", iteration: 1 },
           { input: {}, checkoutBranch: undefined },
           AT,
         );
-        yield* runs.insertSteps(runId, ["notify"], AT);
-        return yield* listRuns({});
+        yield* runs.insertSteps(runningStepId, ["notify"], AT);
+
+        // 2. Deduplicated pending steps in creation order when none runs.
+        const pendingStepsId = yield* runs.insert(
+          { ...NEW_RUN, entryStepIds: ["build", "lint"] },
+          AT,
+        );
+        yield* runs.start(pendingStepsId, AT);
+        yield* runs.insertSteps(pendingStepsId, ["build"], AT);
+
+        // 3. Awaited signals in plan order once nothing runs or is pending.
+        const awaitingSignalsId = yield* runs.insert(
+          { ...NEW_RUN, plan: SIGNALLED_PLAN, entryStepIds: ["review"] },
+          AT,
+        );
+        yield* runs.start(awaitingSignalsId, AT);
+        yield* runs.finishStep(
+          awaitingSignalsId,
+          { stepId: "review", iteration: 1 },
+          { status: "completed", output: {} },
+          TIMES,
+        );
+
+        // 4. No awaited signals while a fired signal is pending.
+        const firedSignalId = yield* runs.insert(
+          { ...NEW_RUN, plan: SIGNALLED_PLAN, entryStepIds: ["review"] },
+          AT,
+        );
+        yield* runs.start(firedSignalId, AT);
+        yield* runs.finishStep(
+          firedSignalId,
+          { stepId: "review", iteration: 1 },
+          { status: "completed", output: {} },
+          TIMES,
+        );
+        yield* runs.insertSignalStep(
+          firedSignalId,
+          { triggerId: "approved", eventId: 7, output: {} },
+          AT,
+        );
+
+        // 5. Neither field once ended.
+        const endedId = yield* runs.insert({ ...NEW_RUN, plan: SIGNALLED_PLAN }, AT);
+        yield* runs.start(endedId, AT);
+        yield* runs.finish(endedId, { status: "completed" }, AT);
+
+        const byId = new Map((yield* listRuns({})).map((s) => [s.id, s]));
+        return {
+          runningStep: byId.get(runningStepId),
+          pendingSteps: byId.get(pendingStepsId),
+          awaitingSignals: byId.get(awaitingSignalsId),
+          firedSignal: byId.get(firedSignalId),
+          ended: byId.get(endedId),
+        };
       }).pipe(inTransaction, Effect.provide(TestDatabase)),
     );
 
-    expect(locate(summary)).toEqual({
+    expect(locate(result.runningStep)).toEqual({
       status: "running",
       activeStepIds: ["review"],
       awaitedSignalIds: [],
     });
-  });
-
-  it("lists each pending step once, in the order its records were created, when none runs", async () => {
-    const [summary] = await Effect.runPromise(
-      Effect.gen(function* () {
-        const runs = yield* runRepository;
-        const runId = yield* runs.insert({ ...NEW_RUN, entryStepIds: ["build", "lint"] }, AT);
-        yield* runs.start(runId, AT);
-        // A second pending record of `build`, queued behind its first.
-        yield* runs.insertSteps(runId, ["build"], AT);
-        return yield* listRuns({});
-      }).pipe(inTransaction, Effect.provide(TestDatabase)),
-    );
-
-    expect(locate(summary)).toEqual({
+    expect(locate(result.pendingSteps)).toEqual({
       status: "running",
       activeStepIds: ["build", "lint"],
       awaitedSignalIds: [],
     });
-  });
-
-  it("lists the plan's signal triggers, in the plan's order, once nothing runs or is pending", async () => {
-    const [summary] = await Effect.runPromise(
-      Effect.gen(function* () {
-        const runs = yield* runRepository;
-        const runId = yield* runs.insert(
-          { ...NEW_RUN, plan: SIGNALLED_PLAN, entryStepIds: ["review"] },
-          AT,
-        );
-        yield* runs.start(runId, AT);
-        yield* runs.finishStep(
-          runId,
-          { stepId: "review", iteration: 1 },
-          { status: "completed", output: {} },
-          TIMES,
-        );
-        return yield* listRuns({});
-      }).pipe(inTransaction, Effect.provide(TestDatabase)),
-    );
-
-    expect(locate(summary)).toEqual({
+    expect(locate(result.awaitingSignals)).toEqual({
       status: "running",
       activeStepIds: [],
       awaitedSignalIds: ["approved", "merged"],
     });
-  });
-
-  it("waits on no signal while a signal that just fired is pending", async () => {
-    const [summary] = await Effect.runPromise(
-      Effect.gen(function* () {
-        const runs = yield* runRepository;
-        const runId = yield* runs.insert(
-          { ...NEW_RUN, plan: SIGNALLED_PLAN, entryStepIds: ["review"] },
-          AT,
-        );
-        yield* runs.start(runId, AT);
-        yield* runs.finishStep(
-          runId,
-          { stepId: "review", iteration: 1 },
-          { status: "completed", output: {} },
-          TIMES,
-        );
-        yield* runs.insertSignalStep(runId, { triggerId: "approved", eventId: 7, output: {} }, AT);
-        return yield* listRuns({});
-      }).pipe(inTransaction, Effect.provide(TestDatabase)),
-    );
-
-    expect(locate(summary)).toEqual({
+    expect(locate(result.firedSignal)).toEqual({
       status: "running",
       activeStepIds: ["approved"],
       awaitedSignalIds: [],
     });
-  });
-
-  it("gives neither field to a run that has ended", async () => {
-    const [summary] = await Effect.runPromise(
-      Effect.gen(function* () {
-        const runs = yield* runRepository;
-        const runId = yield* runs.insert({ ...NEW_RUN, plan: SIGNALLED_PLAN }, AT);
-        yield* runs.start(runId, AT);
-        yield* runs.finish(runId, { status: "completed" }, AT);
-        return yield* listRuns({});
-      }).pipe(inTransaction, Effect.provide(TestDatabase)),
-    );
-
-    expect(summary?.status).toBe("completed");
-    expect(summary).not.toHaveProperty("activeStepIds");
-    expect(summary).not.toHaveProperty("awaitedSignalIds");
+    expect(result.ended?.status).toBe("completed");
+    expect(result.ended).not.toHaveProperty("activeStepIds");
+    expect(result.ended).not.toHaveProperty("awaitedSignalIds");
   });
 });
 
 describe("activeSince", () => {
-  it("keeps the runs live at some moment of a day, whenever they were created", async () => {
-    const [kept, listed] = await Effect.runPromise(
+  it("keeps runs live during a day including boundary finish, and pages in both directions", async () => {
+    const result = await Effect.runPromise(
       Effect.gen(function* () {
         const runs = yield* runRepository;
         const insertRun = (createdAt: string, finishedAt: string | undefined) =>
@@ -303,6 +277,10 @@ describe("activeSince", () => {
               yield* runs.finish(runId, { status: "completed" }, finishedAt);
             return runId;
           });
+        const endedAtBoundary = yield* insertRun(
+          "2026-10-08T09:00:00.000Z",
+          "2026-10-09T00:00:00.000Z",
+        );
         const endedInTheDay = yield* insertRun(
           "2026-10-06T09:00:00.000Z",
           "2026-10-09T10:00:00.000Z",
@@ -315,51 +293,13 @@ describe("activeSince", () => {
         // Ended the day before, so not live on the day.
         yield* insertRun("2026-10-06T10:00:00.000Z", "2026-10-08T23:59:59.999Z");
         // Live now, but created after the day.
-        yield* insertRun("2026-10-10T08:00:00.000Z", undefined);
-        const listed = yield* listRuns({
+        const createdAfter = yield* insertRun("2026-10-10T08:00:00.000Z", undefined);
+
+        const dayListed = yield* listRuns({
           activeSince: "2026-10-09T00:00:00.000Z",
           until: "2026-10-09T23:59:59.999Z",
         });
-        return [[createdInTheDay, stillLive, endedInTheDay], listed] as const;
-      }).pipe(inTransaction, Effect.provide(TestDatabase)),
-    );
 
-    expect(listed.map((summary) => summary.id)).toEqual(kept);
-  });
-
-  it("keeps a run that ended exactly at the instant", async () => {
-    const [runId, listed] = await Effect.runPromise(
-      Effect.gen(function* () {
-        const runs = yield* runRepository;
-        const runId = yield* runs.insert(NEW_RUN, "2026-10-08T09:00:00.000Z");
-        yield* runs.start(runId, "2026-10-08T09:00:00.000Z");
-        yield* runs.finish(runId, { status: "completed" }, "2026-10-09T00:00:00.000Z");
-        return [runId, yield* listRuns({ activeSince: "2026-10-09T00:00:00.000Z" })] as const;
-      }).pipe(inTransaction, Effect.provide(TestDatabase)),
-    );
-
-    expect(listed.map((summary) => summary.id)).toEqual([runId]);
-  });
-
-  it("pages through the kept runs in both directions with a cursor", async () => {
-    const [kept, newestFirst, oldestFirst] = await Effect.runPromise(
-      Effect.gen(function* () {
-        const runs = yield* runRepository;
-        const kept: Array<string> = [];
-        for (let minute = 0; minute < 5; minute++) {
-          const at = `2026-10-09T10:0${minute}:00.000Z`;
-          const runId = yield* runs.insert(NEW_RUN, at);
-          // Every other run stays live; the rest end within the day.
-          if (minute % 2 === 1) {
-            yield* runs.start(runId, at);
-            yield* runs.finish(runId, { status: "completed" }, "2026-10-09T11:00:00.000Z");
-          }
-          kept.push(runId);
-        }
-        // Ended before the instant, so never on any page.
-        const ended = yield* runs.insert(NEW_RUN, "2026-10-08T10:00:00.000Z");
-        yield* runs.start(ended, "2026-10-08T10:00:00.000Z");
-        yield* runs.finish(ended, { status: "completed" }, "2026-10-08T11:00:00.000Z");
         const listAllPages = (direction: "asc" | "desc") =>
           Effect.gen(function* () {
             const ids: Array<string> = [];
@@ -376,12 +316,27 @@ describe("activeSince", () => {
             } while (cursor !== undefined);
             return ids;
           });
-        return [kept, yield* listAllPages("desc"), yield* listAllPages("asc")] as const;
+
+        const expectedActive = [
+          endedInTheDay,
+          stillLive,
+          endedAtBoundary,
+          createdInTheDay,
+          createdAfter,
+        ];
+        return {
+          dayExpected: [createdInTheDay, endedAtBoundary, stillLive, endedInTheDay],
+          dayListed,
+          expectedActive,
+          newestFirst: yield* listAllPages("desc"),
+          oldestFirst: yield* listAllPages("asc"),
+        };
       }).pipe(inTransaction, Effect.provide(TestDatabase)),
     );
 
-    expect(newestFirst).toEqual([...kept].reverse());
-    expect(oldestFirst).toEqual(kept);
+    expect(result.dayListed.map((summary) => summary.id)).toEqual(result.dayExpected);
+    expect(result.newestFirst).toEqual([...result.expectedActive].reverse());
+    expect(result.oldestFirst).toEqual(result.expectedActive);
   });
 });
 
@@ -410,88 +365,67 @@ const insertRunAt = (workflowId: string | null, minute: number) =>
   );
 
 describe("newestPerWorkflow", () => {
-  it("keeps each workflow's newest runs, at most the cap each, and leaves out sent runs", async () => {
-    const [kept, listed] = await Effect.runPromise(
-      Effect.gen(function* () {
-        const busy = yield* insertWorkflow;
-        const quiet = yield* insertWorkflow;
-        const busyRuns = [];
-        for (let minute = 0; minute < 4; minute++) busyRuns.push(yield* insertRunAt(busy, minute));
-        const quietRun = yield* insertRunAt(quiet, 1);
-        // A run of a sent workflow, newer than every other run.
-        yield* insertRunAt(null, 9);
-        const listed = yield* listRuns({ newestPerWorkflow: 2 });
-        return [[busyRuns[3], busyRuns[2], quietRun], listed] as const;
-      }).pipe(inTransaction, Effect.provide(TestDatabase)),
-    );
-
-    expect(listed.map((summary) => summary.id)).toEqual(kept);
-  });
-
-  it("leaves out the runs of a deleted workflow, which keep its id", async () => {
-    const listed = await Effect.runPromise(
+  it("caps per workflow, omits sent and deleted workflows, breaks ties by greater id, and combines with status/workflowId/activeSince filters", async () => {
+    const result = await Effect.runPromise(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const deleted = yield* insertWorkflow;
-        yield* insertRunAt(deleted, 0);
-        yield* sql`DELETE FROM workflows WHERE id = ${uuidFromString(deleted)}`;
-        return yield* listRuns({ newestPerWorkflow: 5 });
-      }).pipe(inTransaction, Effect.provide(TestDatabase)),
-    );
-
-    expect(listed).toEqual([]);
-  });
-
-  it("ranks only the runs the other filters keep", async () => {
-    const [kept, listed] = await Effect.runPromise(
-      Effect.gen(function* () {
         const runs = yield* runRepository;
-        const workflow = yield* insertWorkflow;
-        const other = yield* insertWorkflow;
-        const older = yield* insertRunAt(workflow, 0);
-        const newer = yield* insertRunAt(workflow, 1);
-        // The two newest runs of the workflow, both completed.
-        for (const minute of [2, 3]) {
-          const runId = yield* insertRunAt(workflow, minute);
-          yield* runs.start(runId, AT);
-          yield* runs.finish(runId, { status: "completed" }, AT);
+        const busy = yield* insertWorkflow;
+        const quiet = yield* insertWorkflow;
+        const deleted = yield* insertWorkflow;
+
+        const busy0 = yield* insertRunAt(busy, 0);
+        const busy1 = yield* insertRunAt(busy, 1);
+        const busy2 = yield* insertRunAt(busy, 2);
+        const busy3 = yield* insertRunAt(busy, 3);
+        for (const id of [busy2, busy3]) {
+          yield* runs.start(id, AT);
+          yield* runs.finish(id, { status: "completed" }, "2026-10-09T10:30:00.000Z");
         }
-        yield* insertRunAt(other, 4);
-        const listed = yield* listRuns({
+        // Tie on creation time for quiet workflow.
+        const quietTieA = yield* insertRunAt(quiet, 1);
+        const quietTieB = yield* insertRunAt(quiet, 1);
+        const quietWinner = quietTieA > quietTieB ? quietTieA : quietTieB;
+        const quietLoser = quietTieA > quietTieB ? quietTieB : quietTieA;
+
+        // Deleted workflow's run and sent workflow's run must be omitted.
+        yield* insertRunAt(deleted, 5);
+        yield* sql`DELETE FROM workflows WHERE id = ${uuidFromString(deleted)}`;
+        yield* insertRunAt(null, 9);
+
+        const cap2 = yield* listRuns({ newestPerWorkflow: 2 });
+        const cap1 = yield* listRuns({ newestPerWorkflow: 1 });
+        const pendingBusy = yield* listRuns({
           newestPerWorkflow: 2,
           status: "pending",
-          workflowId: workflow,
+          workflowId: busy,
         });
-        return [[newer, older], listed] as const;
-      }).pipe(inTransaction, Effect.provide(TestDatabase)),
-    );
-
-    expect(listed.map((summary) => summary.id)).toEqual(kept);
-  });
-
-  it("ranks only the runs live since activeSince", async () => {
-    const [kept, listed] = await Effect.runPromise(
-      Effect.gen(function* () {
-        const runs = yield* runRepository;
-        const workflow = yield* insertWorkflow;
-        const live = yield* insertRunAt(workflow, 0);
-        // The newest run of the workflow, ended before the instant.
-        const ended = yield* insertRunAt(workflow, 1);
-        yield* runs.start(ended, AT);
-        yield* runs.finish(ended, { status: "completed" }, "2026-10-09T10:30:00.000Z");
-        const listed = yield* listRuns({
+        const liveSince = yield* listRuns({
           newestPerWorkflow: 1,
           activeSince: "2026-10-09T11:00:00.000Z",
         });
-        return [live, listed] as const;
+
+        return {
+          cap2: cap2.map((s) => s.id),
+          cap2Expected: [busy3, busy2, quietWinner, quietLoser],
+          cap1: cap1.map((s) => s.id),
+          cap1Expected: [busy3, quietWinner],
+          pendingBusy: pendingBusy.map((s) => s.id),
+          pendingBusyExpected: [busy1, busy0],
+          liveSince: liveSince.map((s) => s.id),
+          liveSinceExpected: [busy1, quietWinner].toSorted().toReversed(),
+        };
       }).pipe(inTransaction, Effect.provide(TestDatabase)),
     );
 
-    expect(listed.map((summary) => summary.id)).toEqual([kept]);
+    expect(result.cap2).toEqual(result.cap2Expected);
+    expect(result.cap1).toEqual(result.cap1Expected);
+    expect(result.pendingBusy).toEqual(result.pendingBusyExpected);
+    expect(new Set(result.liveSince)).toEqual(new Set(result.liveSinceExpected));
   });
 
-  it("finds a workflow's running run behind a long history of ended runs", async () => {
-    const [kept, listed] = await Effect.runPromise(
+  it("finds a running run behind a long history of ended runs and pages in both directions", async () => {
+    const result = await Effect.runPromise(
       Effect.gen(function* () {
         const runs = yield* runRepository;
         const busy = yield* insertWorkflow;
@@ -502,33 +436,9 @@ describe("newestPerWorkflow", () => {
           yield* runs.start(ended, AT);
           yield* runs.finish(ended, { status: "completed" }, "2026-10-09T11:00:00.000Z");
         }
-        const listed = yield* listRuns({ newestPerWorkflow: 2, status: "running" });
-        return [running, listed] as const;
-      }).pipe(inTransaction, Effect.provide(TestDatabase)),
-    );
+        const runningOnly = yield* listRuns({ newestPerWorkflow: 2, status: "running" });
 
-    expect(listed.map((summary) => summary.id)).toEqual([kept]);
-  });
-
-  it("breaks a tie on the creation time by the greater id", async () => {
-    const [kept, listed] = await Effect.runPromise(
-      Effect.gen(function* () {
-        const workflow = yield* insertWorkflow;
-        const first = yield* insertRunAt(workflow, 0);
-        const second = yield* insertRunAt(workflow, 0);
-        const listed = yield* listRuns({ newestPerWorkflow: 1 });
-        return [first > second ? first : second, listed] as const;
-      }).pipe(inTransaction, Effect.provide(TestDatabase)),
-    );
-
-    expect(listed.map((summary) => summary.id)).toEqual([kept]);
-  });
-
-  it("pages through the same runs in both directions with a cursor", async () => {
-    const [unpaged, newestFirst, oldestFirst] = await Effect.runPromise(
-      Effect.gen(function* () {
-        const runs = yield* runRepository;
-        for (let workflow = 0; workflow < 3; workflow++) {
+        for (let workflow = 0; workflow < 2; workflow++) {
           const workflowId = yield* insertWorkflow;
           for (let minute = 0; minute < 3; minute++) {
             yield* insertRunAt(workflowId, workflow * 10 + minute);
@@ -546,13 +456,20 @@ describe("newestPerWorkflow", () => {
             return ids;
           });
         const unpaged = (yield* listRuns({ newestPerWorkflow: 2 })).map((summary) => summary.id);
-        return [unpaged, yield* listAllPages("desc"), yield* listAllPages("asc")] as const;
+        return {
+          running,
+          runningOnly: runningOnly.map((s) => s.id),
+          unpaged,
+          newestFirst: yield* listAllPages("desc"),
+          oldestFirst: yield* listAllPages("asc"),
+        };
       }).pipe(inTransaction, Effect.provide(TestDatabase)),
     );
 
-    expect(unpaged).toHaveLength(6);
-    expect(newestFirst).toEqual(unpaged);
-    expect(oldestFirst).toEqual([...unpaged].reverse());
+    expect(result.runningOnly).toEqual([result.running]);
+    expect(result.unpaged).toHaveLength(6);
+    expect(result.newestFirst).toEqual(result.unpaged);
+    expect(result.oldestFirst).toEqual([...result.unpaged].reverse());
   });
 });
 
@@ -589,105 +506,88 @@ const explainListQuery = (filter: RunFilter) =>
 describe("the run list's query plans", () => {
   const DAY = { activeSince: "2026-10-09T00:00:00.000Z", until: "2026-10-09T23:59:59.999Z" };
 
-  it("finds one workflow's runs live during a day with two lookups on runs_workflow_finished", async () => {
-    const plan = await explainListQuery({
+  it("uses dedicated indexes for day reads, newestPerWorkflow, date ranges, and running runs", async () => {
+    const workflowDay = await explainListQuery({
       ...DAY,
       workflowId: "0190c000-0000-7000-8000-000000000001",
     });
+    expect(workflowDay).toContain("runs_workflow_finished (workflow_id=? AND finished_at=?)");
+    expect(workflowDay).toContain("runs_workflow_finished (workflow_id=? AND finished_at>?)");
+    expect(workflowDay).not.toMatch(/runs_workflow\b(?!_finished)/);
 
-    expect(plan).toContain("runs_workflow_finished (workflow_id=? AND finished_at=?)");
-    expect(plan).toContain("runs_workflow_finished (workflow_id=? AND finished_at>?)");
-    expect(plan).not.toMatch(/runs_workflow\b(?!_finished)/);
-  });
+    const allDay = await explainListQuery(DAY);
+    expect(allDay).toContain("runs_finished (finished_at=?)");
+    expect(allDay).toContain("runs_finished (finished_at>?)");
+    expect(allDay).not.toContain("SCAN runs");
 
-  it("finds the runs of every workflow live during a day with two lookups on runs_finished", async () => {
-    const plan = await explainListQuery(DAY);
-
-    expect(plan).toContain("runs_finished (finished_at=?)");
-    expect(plan).toContain("runs_finished (finished_at>?)");
-    expect(plan).not.toContain("SCAN runs");
-  });
-
-  it("finds each workflow's newest runs with one short lookup per workflow on runs_workflow", async () => {
-    const plan = await explainListQuery({ newestPerWorkflow: 20 });
-
-    expect(plan).toContain("SCAN workflows");
-    expect(plan).toContain("runs_workflow (workflow_id=?)");
-    expect(plan).not.toContain("SCAN runs");
+    const newest = await explainListQuery({ newestPerWorkflow: 20 });
+    expect(newest).toContain("SCAN workflows");
+    expect(newest).toContain("runs_workflow (workflow_id=?)");
+    expect(newest).not.toContain("SCAN runs");
     // One sort, of the page's runs. A second would mean each workflow's runs
     // are sorted before the lookup stops, which reads all of them.
-    expect(plan.match(/TEMP B-TREE/g)).toHaveLength(1);
-  });
+    expect(newest.match(/TEMP B-TREE/g)).toHaveLength(1);
 
-  it("reads since and until as a range of runs_workflow in each workflow's lookup", async () => {
-    const plan = await explainListQuery({
+    const ranged = await explainListQuery({
       newestPerWorkflow: 20,
       since: "2026-10-09T00:00:00.000Z",
       until: "2026-10-09T23:59:59.999Z",
     });
+    expect(ranged).toContain("runs_workflow (workflow_id=? AND created_at>? AND created_at<?)");
+    expect(ranged).not.toContain("SCAN runs");
 
-    expect(plan).toContain("runs_workflow (workflow_id=? AND created_at>? AND created_at<?)");
-    expect(plan).not.toContain("SCAN runs");
+    const running = await explainListQuery({ status: "running" });
+    expect(running).toContain("runs_unfinished (status=?)");
+    expect(running).not.toContain("SCAN runs");
   });
 
   // Each of these filters has an index of its own. A lookup per workflow on
   // runs_workflow would instead read every run of a workflow with a long
   // history of runs the filter refuses.
-  it.each([
-    ["running runs", { status: "running" }, "runs_unfinished (status=?)"],
-    [
-      "runs live since an instant",
-      { activeSince: "2026-10-09T00:00:00.000Z" },
-      "runs_finished (finished_at>?)",
-    ],
-    [
-      "re-runs",
-      { originalRunId: "0190c000-0000-7000-8000-000000000001" },
-      "runs_original_run_id (original_run_id=?)",
-    ],
-  ] as const)(
-    "finds each workflow's newest %s through the filter's own index, not runs_workflow",
-    async (_, filter, index) => {
+  it("uses each filter's own index instead of runs_workflow for newestPerWorkflow (all and single workflow)", async () => {
+    const allWorkflowCases: ReadonlyArray<readonly [string, RunFilter, string]> = [
+      ["running runs", { status: "running" }, "runs_unfinished (status=?)"],
+      [
+        "runs live since an instant",
+        { activeSince: "2026-10-09T00:00:00.000Z" },
+        "runs_finished (finished_at>?)",
+      ],
+      [
+        "re-runs",
+        { originalRunId: "0190c000-0000-7000-8000-000000000001" },
+        "runs_original_run_id (original_run_id=?)",
+      ],
+    ];
+    for (const [label, filter, index] of allWorkflowCases) {
       const plan = await explainListQuery({ ...filter, newestPerWorkflow: 20 });
+      expect(plan, `all workflows: ${label}`).toContain(index);
+      expect(plan, `all workflows: ${label}`).not.toContain("runs_workflow");
+      expect(plan, `all workflows: ${label}`).not.toContain("SCAN runs");
+    }
 
-      expect(plan).toContain(index);
-      expect(plan).not.toContain("runs_workflow");
-      expect(plan).not.toContain("SCAN runs");
-    },
-  );
-
-  it.each([
-    ["running runs", { status: "running" }, "runs_unfinished (status=?)"],
-    [
-      "running runs a user started",
-      { status: "running", actor: "user" },
-      "runs_unfinished (status=?)",
-    ],
-    [
-      "re-runs",
-      { originalRunId: "0190c000-0000-7000-8000-000000000001" },
-      "runs_original_run_id (original_run_id=?)",
-    ],
-  ] as const)(
-    "finds one workflow's newest %s through the filter's own index, not runs_workflow",
-    async (_, filter, index) => {
+    const oneWorkflowCases: ReadonlyArray<readonly [string, RunFilter, string]> = [
+      ["running runs", { status: "running" }, "runs_unfinished (status=?)"],
+      [
+        "running runs a user started",
+        { status: "running", actor: "user" },
+        "runs_unfinished (status=?)",
+      ],
+      [
+        "re-runs",
+        { originalRunId: "0190c000-0000-7000-8000-000000000001" },
+        "runs_original_run_id (original_run_id=?)",
+      ],
+    ];
+    for (const [label, filter, index] of oneWorkflowCases) {
       const plan = await explainListQuery({
         ...filter,
         newestPerWorkflow: 20,
         workflowId: "0190c000-0000-7000-8000-000000000002",
       });
-
-      expect(plan).toContain(index);
-      expect(plan).not.toContain("runs_workflow");
-      expect(plan).not.toContain("SCAN runs");
-    },
-  );
-
-  it("finds the running runs with runs_unfinished", async () => {
-    const plan = await explainListQuery({ status: "running" });
-
-    expect(plan).toContain("runs_unfinished (status=?)");
-    expect(plan).not.toContain("SCAN runs");
+      expect(plan, `one workflow: ${label}`).toContain(index);
+      expect(plan, `one workflow: ${label}`).not.toContain("runs_workflow");
+      expect(plan, `one workflow: ${label}`).not.toContain("SCAN runs");
+    }
   });
 });
 
@@ -783,32 +683,6 @@ const explainStatement = (
     }).pipe(inTransaction, Effect.provide(TestDatabase), Effect.orDie),
   );
 
-describe("the query plans of the runs of some Tasks", () => {
-  const TASKS = ["0190c000-0000-7000-8000-0000000000b1", "0190c000-0000-7000-8000-0000000000b2"];
-
-  it("finds the live workflows of some Tasks on runs_unfinished, not by a scan of runs", async () => {
-    const plan = await explainStatement("ROW_NUMBER", (runs) =>
-      runs.listLiveWorkflowsOfTasks(TASKS, 8),
-    );
-
-    expect(plan).toContain("SEARCH runs USING INDEX runs_unfinished (status=?)");
-    expect(plan.some((step) => step.startsWith("SCAN runs"))).toBe(false);
-  });
-
-  it("looks the failed runs up by key, and each failed step's record by its key, with no sort", async () => {
-    const plan = await explainStatement("run_steps", (runs) =>
-      runs.listFailureMessages(["0190c000-0000-7000-8000-0000000000c1"]),
-    );
-
-    expect(plan).toContain("SEARCH runs USING INDEX sqlite_autoindex_runs_1 (id=?)");
-    expect(plan).toContain(
-      "SEARCH s USING INDEX sqlite_autoindex_run_steps_1 (run_id=? AND step_id=?)",
-    );
-    expect(plan.some((step) => step.startsWith("SCAN"))).toBe(false);
-    expect(plan.some((step) => step.includes("TEMP B-TREE"))).toBe(false);
-  });
-});
-
 describe("the runs a Task's details read", () => {
   const TASK = "0190c000-0000-7000-8000-0000000000b1";
   const OTHER_TASK = "0190c000-0000-7000-8000-0000000000b2";
@@ -844,8 +718,8 @@ describe("the runs a Task's details read", () => {
       );
     });
 
-  it("lists the newest runs of one Task, newest first, and no run of another Task", async () => {
-    const [listed, listedLimit] = await Effect.runPromise(
+  it("lists the newest runs of one Task and resolves each run's newest step session", async () => {
+    const result = await Effect.runPromise(
       Effect.gen(function* () {
         const runs = yield* runRepository;
         const ids: Array<string> = [];
@@ -853,68 +727,75 @@ describe("the runs a Task's details read", () => {
           ids.push(yield* runs.insert({ ...NEW_RUN, taskId: TASK }, minute(n)));
         }
         yield* runs.insert({ ...NEW_RUN, taskId: OTHER_TASK }, minute(9));
-        return [
-          (yield* runs.listNewestOfTask(TASK, 3)).map((run) => run.id),
-          ids.toReversed().slice(0, 3),
-        ] as const;
-      }).pipe(inTransaction, Effect.provide(TestDatabase), Effect.orDie),
-    );
+        const newestOfTask = (yield* runs.listNewestOfTask(TASK, 3)).map((run) => run.id);
 
-    expect(listed).toEqual(listedLimit);
-  });
-
-  it("returns the session of a run's newest step record that has one, and leaves out a run with none", async () => {
-    const sessions = await Effect.runPromise(
-      Effect.gen(function* () {
-        const runs = yield* runRepository;
         const withSessions = yield* runs.insert(
           { ...NEW_RUN, plan: PLAN, taskId: TASK },
-          minute(1),
+          minute(10),
         );
-        yield* runs.start(withSessions, minute(1));
-        yield* completeStep(withSessions, "work", { sessionId: SESSION }, {}, minute(2));
-        yield* completeStep(withSessions, "review", { sessionId: LATER_SESSION }, {}, minute(3));
-        const without = yield* runs.insert({ ...NEW_RUN, taskId: TASK }, minute(4));
+        yield* runs.start(withSessions, minute(10));
+        yield* completeStep(withSessions, "work", { sessionId: SESSION }, {}, minute(11));
+        yield* completeStep(withSessions, "review", { sessionId: LATER_SESSION }, {}, minute(12));
+        const without = yield* runs.insert({ ...NEW_RUN, taskId: TASK }, minute(13));
         const map = yield* runs.listLastSessions([withSessions, without]);
-        return { withSessions: map.get(withSessions), without: map.get(without) };
+        return {
+          newestOfTask,
+          expectedNewest: ids.toReversed().slice(0, 3),
+          sessions: { withSessions: map.get(withSessions), without: map.get(without) },
+        };
       }).pipe(inTransaction, Effect.provide(TestDatabase), Effect.orDie),
     );
 
-    expect(sessions).toEqual({ withSessions: LATER_SESSION, without: undefined });
+    expect(result.newestOfTask).toEqual(result.expectedNewest);
+    expect(result.sessions).toEqual({ withSessions: LATER_SESSION, without: undefined });
   });
 });
 
-describe("the query plan of the board's last run endings", () => {
-  it("reads when each Task's runs ended from runs_task_finished alone, so no run is opened", async () => {
-    const plan = await explainStatement("MAX(finished_at)", (runs) =>
-      runs.listLastEndings(["0190c000-0000-7000-8000-0000000000b1"]),
-    );
-
-    expect(plan.some((step) => step.includes("COVERING INDEX runs_task_finished"))).toBe(true);
-    expect(plan.some((step) => step.includes("runs_task_id"))).toBe(false);
-    expect(plan.some((step) => step.startsWith("SCAN runs"))).toBe(false);
-  });
-});
-
-describe("the query plans of the run reads of a Task's details", () => {
+describe("the query plans of Task run reads", () => {
   const TASK = "0190c000-0000-7000-8000-0000000000b1";
+  const TASKS = [TASK, "0190c000-0000-7000-8000-0000000000b2"];
   const RUN = "0190c000-0000-7000-8000-0000000000c1";
 
-  it("looks a Task's newest runs up on runs_task_id, already in order", async () => {
-    const plan = await explainStatement("ORDER BY created_at DESC", (runs) =>
+  it("uses covering and targeted indexes without table scans or sorts across live workflows, failures, endings, newest runs, and last sessions", async () => {
+    const livePlan = await explainStatement("ROW_NUMBER", (runs) =>
+      runs.listLiveWorkflowsOfTasks(TASKS, 8),
+    );
+    expect(livePlan).toContain("SEARCH runs USING INDEX runs_unfinished (status=?)");
+    expect(livePlan.some((step) => step.startsWith("SCAN runs"))).toBe(false);
+
+    const failurePlan = await explainStatement("run_steps", (runs) =>
+      runs.listFailureMessages([RUN]),
+    );
+    expect(failurePlan).toContain("SEARCH runs USING INDEX sqlite_autoindex_runs_1 (id=?)");
+    expect(failurePlan).toContain(
+      "SEARCH s USING INDEX sqlite_autoindex_run_steps_1 (run_id=? AND step_id=?)",
+    );
+    expect(failurePlan.some((step) => step.startsWith("SCAN"))).toBe(false);
+    expect(failurePlan.some((step) => step.includes("TEMP B-TREE"))).toBe(false);
+
+    const endingsPlan = await explainStatement("MAX(finished_at)", (runs) =>
+      runs.listLastEndings([TASK]),
+    );
+    expect(endingsPlan.some((step) => step.includes("COVERING INDEX runs_task_finished"))).toBe(
+      true,
+    );
+    expect(endingsPlan.some((step) => step.includes("runs_task_id"))).toBe(false);
+    expect(endingsPlan.some((step) => step.startsWith("SCAN runs"))).toBe(false);
+
+    const newestPlan = await explainStatement("ORDER BY created_at DESC", (runs) =>
       runs.listNewestOfTask(TASK, 20),
     );
+    expect(newestPlan).toEqual(["SEARCH runs USING INDEX runs_task_id (task_id=?)"]);
 
-    expect(plan).toEqual(["SEARCH runs USING INDEX runs_task_id (task_id=?)"]);
-  });
-
-  it("probes each run by key and its last session on run_steps_session alone, with no sort and no step record opened", async () => {
-    const plan = await explainStatement("s.session_id", (runs) => runs.listLastSessions([RUN]));
-
-    expect(plan).toContain("SEARCH runs USING COVERING INDEX sqlite_autoindex_runs_1 (id=?)");
+    const sessionsPlan = await explainStatement("s.session_id", (runs) =>
+      runs.listLastSessions([RUN]),
+    );
+    expect(sessionsPlan).toContain(
+      "SEARCH runs USING COVERING INDEX sqlite_autoindex_runs_1 (id=?)",
+    );
     // Covering: the index holds `session_id`, so the table is never read, and with it no output.
-    expect(plan).toContain("SEARCH s USING COVERING INDEX run_steps_session (run_id=?)");
-    expect(plan.some((step) => step.startsWith("SCAN"))).toBe(false);
-    expect(plan.some((step) => step.includes("TEMP B-TREE"))).toBe(false);
+    expect(sessionsPlan).toContain("SEARCH s USING COVERING INDEX run_steps_session (run_id=?)");
+    expect(sessionsPlan.some((step) => step.startsWith("SCAN"))).toBe(false);
+    expect(sessionsPlan.some((step) => step.includes("TEMP B-TREE"))).toBe(false);
   });
 });

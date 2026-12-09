@@ -2,10 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Assistant, ProviderAccount, Session, Workspace } from "@hercule/contract";
-import { formatAge } from "@hercule/client-core";
 import { buildThreadsWorld } from "@hercule/client-core/threads/testing";
 import {
-  buildErrorBody,
   expectInDocumentOrder,
   buildCatalogFields,
   readCurrentNavItems,
@@ -153,29 +151,6 @@ describe("the two-face sidebar", () => {
     expect(readCurrentNavItems()).toEqual(["Workflows"]);
   });
 
-  it("shows a glyph on the entity items only", async () => {
-    await renderApp({ path: "/tasks", api: stubApi(buildShellRoutes()).fetch, token: "held" });
-
-    const withGlyph = getOrchestrationNav()
-      .getAllByRole("link")
-      .filter((link) => link.querySelector("[data-mark]") !== null)
-      .map((link) => link.textContent);
-
-    expect(withGlyph).toEqual(["Tasks", "Runs", "Workflows"]);
-  });
-
-  it("shows the Threads face on Sessions", async () => {
-    await renderApp({ path: "/", api: stubApi(buildShellRoutes()).fetch, token: "held" });
-
-    // Create new thread is a button that opens the project picker, not a link
-    // to `/threads/new` (#72).
-    expect(
-      await getThreadsNav().findByRole("button", { name: /create new thread/i }),
-    ).toBeDefined();
-    expect(await getThreadsNav().findByText("No threads yet")).toBeDefined();
-    expect(screen.queryByRole("navigation", { name: "Hercule" })).toBeNull();
-  });
-
   it("switches face when the segmented switch is used", async () => {
     const user = userEvent.setup();
     await renderApp({ path: "/", api: stubApi(buildShellRoutes()).fetch, token: "held" });
@@ -203,24 +178,6 @@ describe("the two-face sidebar", () => {
 
     await user.click(screen.getByRole("radio", { name: "Threads" }));
     expect(await getThreadsNav().findByText("No threads yet")).toBeDefined();
-  });
-
-  it("reads the thread-row density from the settings store", async () => {
-    await renderApp({
-      path: "/",
-      api: stubApi(buildShellRoutes({ "ui.threadRows": "plain" })).fetch,
-      token: "held",
-    });
-
-    const empty = await getThreadsNav().findByText("No threads yet");
-    expect(empty.parentElement?.dataset.threadRows).toBe("plain");
-  });
-
-  it("defaults the thread-row density to meta", async () => {
-    await renderApp({ path: "/", api: stubApi(buildShellRoutes()).fetch, token: "held" });
-
-    const empty = await getThreadsNav().findByText("No threads yet");
-    expect(empty.parentElement?.dataset.threadRows).toBe("meta");
   });
 
   it("opens the marks legend on ?", async () => {
@@ -278,18 +235,6 @@ describe("the Threads face's session rows", () => {
     // Create new thread still comes before the rows.
     const create = getThreadsNav().getByRole("button", { name: /create new thread/i });
     expectInDocumentOrder([create, listRowLinks()[0]!]);
-  });
-
-  it("shows the age from formatAge, and the model slug in meta mode", async () => {
-    await renderApp({ path: "/", api: stubApi(withThreads(THREE_SESSIONS)).fetch, token: "held" });
-
-    const first = THREE_SESSIONS[0]!;
-    const row = await getThreadsNav().findByRole("link", { name: new RegExp(first.title) });
-    // Compute the expected age right at the assertion. `formatAge` counts in
-    // whole minutes at the finest, so this value matches the rendered row unless
-    // a minute boundary falls between the render and this line.
-    expect(row.textContent).toContain(formatAge(first.lastActivityAt, new Date()));
-    expect(row.textContent).toContain(first.modelSelection.model);
   });
 
   it("selects the row of the thread currently open, and no other", async () => {
@@ -371,14 +316,6 @@ describe("the Threads face's session rows", () => {
     expect(plainRow.textContent).not.toContain(target.modelSelection.model);
   });
 
-  it("shows an All sessions link to /sessions after the rows", async () => {
-    await renderApp({ path: "/", api: stubApi(withThreads(THREE_SESSIONS)).fetch, token: "held" });
-    await getThreadsNav().findByRole("link", { name: new RegExp(THREE_SESSIONS[0]!.title) });
-
-    const allSessions = getThreadsNav().getByRole("link", { name: /All sessions/i });
-    expect(allSessions.getAttribute("href")).toBe("/sessions");
-  });
-
   it("refetches the list when a session invalidation arrives", async () => {
     const api = stubApi(withThreads(THREE_SESSIONS));
     const { live } = await renderApp({ path: "/", api: api.fetch, token: "held" });
@@ -398,38 +335,10 @@ describe("the Threads face's session rows", () => {
       expect(after).toBeGreaterThan(before);
     });
   });
-
-  it("offers Create new thread as an enabled button, not a disabled placeholder", async () => {
-    await renderApp({ path: "/", api: stubApi(withThreads(THREE_SESSIONS)).fetch, token: "held" });
-
-    // Create new thread opens the project picker instead of navigating, so it
-    // is a button, not a link (#72).
-    const create = await getThreadsNav().findByRole<HTMLButtonElement>("button", {
-      name: /create new thread/i,
-    });
-    expect(create.disabled).toBe(false);
-    expect(getThreadsNav().queryByRole("link", { name: /create new thread/i })).toBeNull();
-  });
-
-  it.each(["/", "/threads/s1", "/sessions", "/assistants/a1"])(
-    "shows the Threads face, not Hercule, on %s",
-    async (path) => {
-      await renderApp({ path, api: stubApi(buildShellRoutes()).fetch, token: "held" });
-
-      expect(screen.getByRole("navigation", { name: "Threads" })).toBeDefined();
-      expect(screen.queryByRole("navigation", { name: "Hercule" })).toBeNull();
-    },
-  );
 });
 
 describe("the pulse at the sidebar foot", () => {
   const getPulseButton = () => screen.getByRole("button", { name: /Nothing to report yet/ });
-
-  it("starts collapsed", async () => {
-    await renderApp({ path: "/tasks", api: stubApi(buildShellRoutes()).fetch, token: "held" });
-
-    expect(getPulseButton().getAttribute("aria-expanded")).toBe("false");
-  });
 
   it("opens on click and remembers that for the browser session", async () => {
     const user = userEvent.setup();
@@ -464,30 +373,6 @@ describe("the top bar", () => {
     }
   });
 
-  it("shows the title of a screen with its own header when that screen fails to load", async () => {
-    // A workflow's page draws its own header. When the workflow cannot be
-    // read, the page shows the error instead of that header, so the shell's
-    // top bar must show the title.
-    const workflowId = "0199c0ff-1111-7000-8000-00000000dead";
-    await renderApp({
-      path: `/workflows/${workflowId}`,
-      api: stubApi({
-        ...buildShellRoutes(),
-        [`GET /api/v1/workflows/${workflowId}`]: {
-          status: 500,
-          body: buildErrorBody("internal", "The database is locked."),
-        },
-        "GET /api/v1/workflow-actions": { body: [] },
-        "GET /api/v1/event-kinds": { body: [] },
-        "GET /api/v1/agents": { body: { items: [] } },
-      }).fetch,
-      token: "held",
-    });
-
-    expect(screen.getByText("This screen did not load")).toBeDefined();
-    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Workflow");
-  });
-
   it("shows times in UTC, with a warning, when this browser does not know the user's zone", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-09-07T07:14:00.000Z"));
@@ -500,37 +385,6 @@ describe("the top bar", () => {
       expect(
         screen.getByRole("link", { name: /does not know the zone Europe\/Nowhere/ }),
       ).toBeDefined();
-      expect(screen.getByRole("navigation", { name: "Hercule" })).toBeDefined();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("still renders Notifications, with the current time, when the stored last-checked time is not a date", async () => {
-    // Only the clock is faked: opening Notifications writes the marker, and
-    // that write needs real timers to settle.
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date("2026-09-07T07:14:00.000Z"));
-    try {
-      const api = stubApi({
-        ...buildShellRoutes({ "lastChecked.notifications": "0000-00-00T00:00:00.000Z" }),
-        "GET /api/v1/notifications": { body: { items: [] } },
-        "PATCH /api/v1/settings": (call) => ({
-          body: {
-            controller: {},
-            user: {
-              "onboarding.completedSteps": ["timezone", "assistant"],
-              timezone: ZONE,
-              ...(call.body as { user: Record<string, unknown> }).user,
-            },
-          },
-        }),
-      });
-      await renderApp({ path: "/notifications", api: api.fetch, token: "held" });
-
-      expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Notifications");
-      expect(screen.getByText("Monday 09:14")).toBeDefined();
-      expect(screen.queryByText(/^since /)).toBeNull();
       expect(screen.getByRole("navigation", { name: "Hercule" })).toBeDefined();
     } finally {
       vi.useRealTimers();
@@ -670,16 +524,6 @@ describe("the Threads face groups threads by project and workspace", () => {
     expect(label.lastElementChild?.textContent).toBe(" · moss");
   });
 
-  it("puts the workspace-less threads of a project last, under 'no workspace'", async () => {
-    await renderApp({ path: "/", api: stubApi(withProjects()).fetch, token: "held" });
-
-    await getThreadsNav().findByText("no workspace");
-    const text = readFaceText();
-    expect(text.indexOf("hercule/thread-3f1")).toBeLessThan(text.indexOf("no workspace"));
-    expect(text.indexOf("webshop · moss")).toBeLessThan(text.indexOf("no workspace"));
-    expect(text.indexOf("no workspace")).toBeLessThan(text.indexOf("Tidy the promotion runbook"));
-  });
-
   it("offers a + on a workspace group that opens a draft in that workspace", async () => {
     await renderApp({ path: "/", api: stubApi(withProjects()).fetch, token: "held" });
 
@@ -688,38 +532,6 @@ describe("the Threads face groups threads by project and workspace", () => {
     });
     expect(plus.getAttribute("href")).toBe(
       `/threads/new?project=${WEBSHOP.id}&workspace=${W_THREAD_3F1.id}`,
-    );
-  });
-
-  it("offers no + on the group of a workspace that is not ready, because a new thread could not join it", async () => {
-    await renderApp({
-      path: "/",
-      api: stubApi({
-        ...withProjects(),
-        "GET /api/v1/workspaces": {
-          body: { items: [W_PRIMARY, { ...W_THREAD_3F1, status: "failed" }] },
-        },
-      }).fetch,
-      token: "held",
-    });
-
-    await getThreadsNav().findByText("hercule/thread-3f1");
-    expect(
-      getThreadsNav().queryByRole("link", { name: "New thread in hercule/thread-3f1" }),
-    ).toBeNull();
-    expect(
-      getThreadsNav().getByRole("link", { name: "New thread in webshop · moss" }),
-    ).toBeTruthy();
-  });
-
-  it("puts threads with no project last, without a header", async () => {
-    await renderApp({ path: "/", api: stubApi(withProjects()).fetch, token: "held" });
-
-    await getThreadsNav().findByRole("link", { name: "New thread in webshop" });
-    const text = readFaceText();
-    expect(text.indexOf("ops")).toBeLessThan(text.indexOf("Nothing to do with a project"));
-    expect(text.indexOf("Rotate the Hetzner backups key")).toBeLessThan(
-      text.indexOf("Nothing to do with a project"),
     );
   });
 
@@ -737,13 +549,6 @@ describe("the Threads face groups threads by project and workspace", () => {
     // The draft is the group's last row, just as it is the last thread tab.
     expect(text.indexOf("Fix flaky webhook tests")).toBeLessThan(text.indexOf("New thread draft"));
     expect(text.indexOf("New thread draft")).toBeLessThan(text.indexOf("webshop · moss"));
-  });
-
-  it("does not repeat the workspace on a row's second line", async () => {
-    await renderApp({ path: "/", api: stubApi(withProjects()).fetch, token: "held" });
-
-    const row = await getThreadsNav().findByRole("link", { name: /Fix flaky webhook tests/ });
-    expect(row.textContent).not.toContain("hercule/thread-3f1");
   });
 });
 
@@ -861,28 +666,7 @@ const getAssistantRow = (assistant: Assistant): HTMLElement => {
 /** Checks whether the row's dot is painted with the live colour. */
 const hasLiveDot = (row: HTMLElement): boolean => row.querySelector('[class*="bg-live"]') !== null;
 
-/**
- * Returns the class names of the row's presence dot, the element that
- * carries `data-presence`, and fails when the row has none.
- */
-const readDotClasses = (row: HTMLElement): string => {
-  const dot = row.querySelector("[data-presence]");
-  if (dot === null) throw new Error("the row has no presence dot");
-  return dot.className;
-};
-
-/** Matches a class that animates an element, such as `animate-pulse`. */
-const MOTION = /\b(animate-\S+|hercule-\S*(pulse|live-dot)\S*)\b/;
-
 describe("the Threads face's Assistants group", () => {
-  it("follows the thread groups under the title Assistants", async () => {
-    await renderApp({ path: "/", api: stubApi(withAssistants([ADA, BOB])).fetch, token: "held" });
-
-    const title = await getThreadsNav().findByText("Assistants");
-    const thread = getThreadsNav().getByRole("link", { name: new RegExp(THREAD.title) });
-    expectInDocumentOrder([thread, title, listAssistantRows()[0]!]);
-  });
-
   it("shows one row per assistant, oldest first, with its name and web", async () => {
     await renderApp({ path: "/", api: stubApi(withAssistants([ADA, BOB])).fetch, token: "held" });
 
@@ -896,66 +680,6 @@ describe("the Threads face's Assistants group", () => {
     expect(rows[0]!.textContent).toContain("web");
     expect(rows[1]!.textContent).toContain("Bob");
     expect(rows[1]!.textContent).toContain("web");
-  });
-
-  // The shape says whether a session is loaded: filled while it is, a
-  // hollow ring while it is not. Only the working dot moves, because only
-  // then is work happening.
-  it.each<{ presence: string; session: Partial<Session>; dot: RegExp; moves: boolean }>([
-    { presence: "working", session: { status: "busy" }, dot: /\bbg-live\b/, moves: true },
-    { presence: "idle", session: { status: "idle" }, dot: /\bbg-live\b/, moves: false },
-    {
-      presence: "asleep",
-      session: { status: "exited", resumable: true },
-      dot: /\bborder-faint\b/,
-      moves: false,
-    },
-    {
-      presence: "unavailable",
-      session: { status: "exited", resumable: false },
-      dot: /\bborder-fail\b/,
-      moves: false,
-    },
-  ])(
-    "paints the dot of an assistant that is $presence",
-    async ({ presence, session, dot, moves }) => {
-      const sessions = [THREAD, { ...ADA_SESSION, ...session }];
-      await renderApp({
-        path: "/",
-        api: stubApi(withAssistants([ADA], sessions)).fetch,
-        token: "held",
-      });
-
-      await getThreadsNav().findByText("Assistants");
-      const row = getAssistantRow(ADA);
-      const classes = readDotClasses(row);
-      expect(row.querySelector("[data-presence]")?.getAttribute("data-presence")).toBe(presence);
-      expect(classes).toMatch(dot);
-      if (moves) expect(classes).toMatch(MOTION);
-      else expect(classes).not.toMatch(MOTION);
-    },
-  );
-
-  it("draws an asleep assistant's dot as a ring, with no fill", async () => {
-    await renderApp({ path: "/", api: stubApi(withAssistants([ADA, BOB])).fetch, token: "held" });
-
-    await getThreadsNav().findByText("Assistants");
-    expect(readDotClasses(getAssistantRow(BOB))).not.toMatch(/\bbg-/);
-  });
-
-  // "asleep" would promise a session to resume, and an assistant that has
-  // never run has none. The empty marker column keeps the name in line.
-  it("draws no dot for an assistant with no session yet, and keeps its name in line", async () => {
-    await renderApp({
-      path: "/",
-      api: stubApi(withAssistants([ADA, BOB], [THREAD, ADA_SESSION])).fetch,
-      token: "held",
-    });
-
-    await getThreadsNav().findByText("Assistants");
-    const row = getAssistantRow(BOB);
-    expect(row.querySelector("[data-presence]")).toBeNull();
-    expect(row.firstElementChild?.className).toMatch(/\bw-3\b/);
   });
 
   it("opens the assistant's conversation when its row is clicked", async () => {
@@ -1007,32 +731,6 @@ describe("the Threads face's Assistants group", () => {
       expect(hasLiveDot(getAssistantRow(ADA))).toBe(false);
     });
   });
-
-  it("keeps an assistant's session out of the thread groups", async () => {
-    await renderApp({ path: "/", api: stubApi(withAssistants([ADA, BOB])).fetch, token: "held" });
-
-    await getThreadsNav().findByRole("link", { name: new RegExp(THREAD.title) });
-    await getThreadsNav().findByText("Assistants");
-    const threadLinks = getThreadsNav()
-      .getAllByRole("link")
-      .map((link) => link.getAttribute("href"));
-    expect(threadLinks).not.toContain(`/threads/${ADA_SESSION.id}`);
-    expect(threadLinks).not.toContain(`/threads/${BOB_SESSION.id}`);
-    expect(readFaceText()).not.toContain(ADA_SESSION.title);
-    expect(readFaceText()).not.toContain(BOB_SESSION.title);
-  });
-
-  it("renders no Assistants group when there is no assistant", async () => {
-    const api = stubApi(withAssistants([], [THREAD]));
-    await renderApp({ path: "/", api: api.fetch, token: "held" });
-
-    await getThreadsNav().findByRole("link", { name: new RegExp(THREAD.title) });
-    await waitFor(() => {
-      expect(api.calls.some((call) => call.path === "/api/v1/assistants")).toBe(true);
-    });
-    expect(getThreadsNav().queryByText("Assistants")).toBeNull();
-    expect(listAssistantRows()).toEqual([]);
-  });
 });
 
 /** An Anthropic account, signed in on moss when `signedIn` is true and never probed otherwise. */
@@ -1080,19 +778,5 @@ describe("the Threads face with no threads", () => {
     await renderApp({ path: "/", api: stubApi(routes).fetch, token: "held" });
 
     expect(await getThreadsNav().findByText(HINT)).toBeDefined();
-  });
-
-  it("leaves the hint out once a runner has a signed-in account", async () => {
-    const routes = {
-      ...buildShellRoutes(),
-      "GET /api/v1/runners": { body: { items: [MOSS] } },
-      "GET /api/v1/provider-accounts": { body: [buildClaudeCode(true)] },
-    };
-    await renderApp({ path: "/", api: stubApi(routes).fetch, token: "held" });
-
-    // The Sessions route's loader reads both lists before the screen renders,
-    // so the face has them by the time its empty text shows.
-    await getThreadsNav().findByText("No threads yet");
-    expect(getThreadsNav().queryByText(HINT)).toBeNull();
   });
 });

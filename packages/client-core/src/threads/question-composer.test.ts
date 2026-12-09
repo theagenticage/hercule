@@ -93,8 +93,8 @@ const ALL_ANSWERED = buildTypedDraft(QUESTIONS, {
   Notes: "x",
 });
 
-describe("findComposerQuestion", () => {
-  it("stays a message composer without a Request, and on every Request that is not a question", () => {
+describe("question-composer", () => {
+  it("resolves composer question visibility for blocking, secret, async, answered, and non-question requests", () => {
     const approval: SessionRequest = {
       requestId: "req-2",
       itemId: "tool-2",
@@ -102,38 +102,26 @@ describe("findComposerQuestion", () => {
       decisions: ["allow", "deny"],
       detail: { command: "ls" },
     };
-
     expect(findComposerQuestion(null, EMPTY_REQUEST_DRAFT)).toBeNull();
     expect(findComposerQuestion(approval, EMPTY_REQUEST_DRAFT)).toBeNull();
-  });
 
-  it("answers the shown question of a blocking question, without the user unfolding anything", () => {
-    const found = findComposerQuestion(REQUEST, buildDraft({ shownQuestionIndex: 2 }));
-
-    expect(found).toMatchObject({ requestId: "req-1", questions: QUESTIONS, question: FEATURES });
-  });
-
-  it("stays a message composer while the shown question is secret", () => {
+    expect(findComposerQuestion(REQUEST, buildDraft({ shownQuestionIndex: 2 }))).toMatchObject({
+      requestId: "req-1",
+      questions: QUESTIONS,
+      question: FEATURES,
+    });
     expect(findComposerQuestion(REQUEST, buildDraft({ shownQuestionIndex: 1 }))).toBeNull();
-  });
 
-  it("leaves an async question alone while it is folded, and answers it once it is unfolded", () => {
     const asyncRequest = buildQuestionRequest(REQUEST.detail.questions, { async: true });
-
     expect(findComposerQuestion(asyncRequest, buildDraft({ unfolded: false }))).toBeNull();
     expect(findComposerQuestion(asyncRequest, buildDraft({ unfolded: true }))?.question).toEqual(
       STORAGE,
     );
-  });
 
-  it("keeps the question once its answers are sent, locked", () => {
-    const found = findComposerQuestion(REQUEST, buildDraft({ answered: true }));
+    const locked = findComposerQuestion(REQUEST, buildDraft({ answered: true }));
+    expect(locked?.question).toEqual(STORAGE);
+    expect(locked?.locked).toBe(true);
 
-    expect(found?.question).toEqual(STORAGE);
-    expect(found?.locked).toBe(true);
-  });
-
-  it("carries the answer's key, its typed text, the lock, the failure and the stepper", () => {
     const untouched = findComposerQuestion(REQUEST, buildDraft())!;
     const typed = findComposerQuestion(
       REQUEST,
@@ -143,7 +131,6 @@ describe("findComposerQuestion", () => {
         failure: "The controller refused.",
       }),
     )!;
-
     expect(untouched).toMatchObject({
       answerKey: "req-1:Storage",
       text: "",
@@ -157,28 +144,29 @@ describe("findComposerQuestion", () => {
     });
     expect(typed.stepper).toMatchObject({ ready: true, stepLabel: NEXT_QUESTION_LABEL });
   });
-});
 
-describe("typeAnswerInRequestDraft", () => {
-  it("types into the question it is given, not the one the draft shows, and leaves the rest of an untouched draft alone", () => {
+  it("types into a specific question without mutating the draft, and describes folded questions", () => {
     const draft = buildDraft({ shownQuestionIndex: 3, unfolded: true });
-
     const typed = typeAnswerInRequestDraft(draft, QUESTIONS, STORAGE, "late edit");
-
     expect(typed).toEqual({
       ...draft,
       question: { ...buildQuestionDraft(QUESTIONS), Storage: { picks: [], text: "late edit" } },
     });
     expect(draft.question).toBeNull();
-  });
-});
 
-describe("the step controls", () => {
-  it("labels the step Next until the last question, then Send answers, and shows Previous from the second", () => {
+    const one = buildQuestionRequest([REQUEST.detail.questions[0]], { async: true });
+    expect(describeFoldedQuestion(one)).toBe("The agent asked a question. It keeps working.");
+
+    const two = buildQuestionRequest([REQUEST.detail.questions[0], REQUEST.detail.questions[1]!], {
+      async: true,
+    });
+    expect(describeFoldedQuestion(two)).toBe("The agent asked 2 questions. It keeps working.");
+  });
+
+  it("computes step labels, placeholders, readiness, navigation, and per-answer length limits", () => {
     const steppers = QUESTIONS.map((_, index) =>
       buildQuestionStepper(buildDraft({ shownQuestionIndex: index }), QUESTIONS),
     );
-
     expect(steppers.map((stepper) => stepper.stepLabel)).toEqual([
       "Next",
       "Next",
@@ -186,115 +174,120 @@ describe("the step controls", () => {
       "Send answers",
     ]);
     expect(steppers.map((stepper) => stepper.showsPrevious)).toEqual([false, true, true, true]);
-  });
-
-  it("invites the user to type their own answer beside options, and just to type when there are none", () => {
     expect(buildQuestionStepper(buildDraft(), QUESTIONS).placeholder).toBe(
       "Or type your own answer",
     );
     expect(buildQuestionStepper(buildDraft({ shownQuestionIndex: 3 }), QUESTIONS).placeholder).toBe(
       "Type your answer",
     );
-  });
 
-  const PICKED = pickQuestionOption(buildQuestionDraft(QUESTIONS), STORAGE, "IndexedDB", "");
-  /** Builds a draft that shows question `at`, after the user typed `texts` (by header). */
-  const typed = (
-    texts: Readonly<Record<string, string>>,
-    at = 0,
-    extra: Partial<RequestDraft> = {},
-  ) =>
-    buildDraft({ question: buildTypedDraft(QUESTIONS, texts), shownQuestionIndex: at, ...extra });
-  const BIG = (length: number) => "a".repeat(length);
-  const OVER = "This answer is longer than 4,096 characters.";
-  const SHOW_1 = { kind: "show", index: 1 };
-  const SHOW_2 = { kind: "show", index: 2 };
-  // The first answer in ALL_ANSWERED is " x ", so SEND also proves the answers are trimmed.
-  const SEND = { kind: "send", answers: { Storage: "x", Token: "x", Features: ["x"], Notes: "x" } };
+    const PICKED = pickQuestionOption(buildQuestionDraft(QUESTIONS), STORAGE, "IndexedDB", "");
+    const typed = (
+      texts: Readonly<Record<string, string>>,
+      at = 0,
+      extra: Partial<RequestDraft> = {},
+    ) =>
+      buildDraft({ question: buildTypedDraft(QUESTIONS, texts), shownQuestionIndex: at, ...extra });
+    const BIG = (length: number) => "a".repeat(length);
+    const OVER = "This answer is longer than 4,096 characters.";
+    const SHOW_1 = { kind: "show", index: 1 };
+    const SHOW_2 = { kind: "show", index: 2 };
+    // The first answer in ALL_ANSWERED is " x ", so SEND also proves the answers are trimmed.
+    const SEND = {
+      kind: "send",
+      answers: { Storage: "x", Token: "x", Features: ["x"], Notes: "x" },
+    };
 
-  // One row per situation: the stepper's `ready` and `notice`, then what "next" and "previous"
-  // do. Previous works exactly when its result is not null, so `canGoBack` is checked against it.
-  const cases: readonly (readonly [
-    string,
-    RequestDraft,
-    boolean,
-    string | null,
-    unknown,
-    unknown,
-  ])[] = [
-    ["untouched, first question", buildDraft(), false, null, null, null],
-    ["blank text, first question", typed({ Storage: "  \n " }), false, null, null, null],
-    ["typed text, first question", typed({ Storage: " mine " }), true, null, SHOW_1, null],
-    ["a pick, first question", buildDraft({ question: PICKED.question }), true, null, SHOW_1, null],
-    ["blank middle question", buildDraft({ shownQuestionIndex: 2 }), false, null, null, SHOW_1],
-    [
-      "last question, an earlier one unanswered",
-      typed({ Notes: "x" }, 3),
-      false,
-      null,
-      null,
-      SHOW_2,
-    ],
-    [
-      "last question, blank after the others",
-      buildDraft({
-        question: { ...ALL_ANSWERED, Notes: { picks: [], text: " \n" } },
-        shownQuestionIndex: 3,
-      }),
-      false,
-      null,
-      null,
-      SHOW_2,
-    ],
-    [
-      "last question, all answered",
-      buildDraft({ question: ALL_ANSWERED, shownQuestionIndex: 3 }),
-      true,
-      null,
-      SEND,
-      SHOW_2,
-    ],
-    [
-      "answers already sent",
-      buildDraft({ question: ALL_ANSWERED, shownQuestionIndex: 3, answered: true }),
-      false,
-      null,
-      null,
-      null,
-    ],
-    ["answer of 4,096 characters", typed({ Storage: BIG(4096) }), true, null, SHOW_1, null],
-    [
-      "4,096 characters and spaces",
-      typed({ Storage: `  ${BIG(4096)}\n\n` }),
-      true,
-      null,
-      SHOW_1,
-      null,
-    ],
-    ["answer of 4,097 characters", typed({ Storage: BIG(4097) }), false, OVER, null, null],
-    [
-      "4,097 on the middle question, Previous still works",
-      typed({ Features: BIG(4097) }, 2),
-      false,
-      OVER,
-      null,
-      SHOW_1,
-    ],
-  ];
+    const cases: readonly (readonly [
+      string,
+      RequestDraft,
+      boolean,
+      string | null,
+      unknown,
+      unknown,
+    ])[] = [
+      ["untouched, first question", buildDraft(), false, null, null, null],
+      ["blank text, first question", typed({ Storage: "  \n " }), false, null, null, null],
+      ["typed text, first question", typed({ Storage: " mine " }), true, null, SHOW_1, null],
+      [
+        "a pick, first question",
+        buildDraft({ question: PICKED.question }),
+        true,
+        null,
+        SHOW_1,
+        null,
+      ],
+      ["blank middle question", buildDraft({ shownQuestionIndex: 2 }), false, null, null, SHOW_1],
+      [
+        "last question, an earlier one unanswered",
+        typed({ Notes: "x" }, 3),
+        false,
+        null,
+        null,
+        SHOW_2,
+      ],
+      [
+        "last question, blank after the others",
+        buildDraft({
+          question: { ...ALL_ANSWERED, Notes: { picks: [], text: " \n" } },
+          shownQuestionIndex: 3,
+        }),
+        false,
+        null,
+        null,
+        SHOW_2,
+      ],
+      [
+        "last question, all answered",
+        buildDraft({ question: ALL_ANSWERED, shownQuestionIndex: 3 }),
+        true,
+        null,
+        SEND,
+        SHOW_2,
+      ],
+      [
+        "answers already sent",
+        buildDraft({ question: ALL_ANSWERED, shownQuestionIndex: 3, answered: true }),
+        false,
+        null,
+        null,
+        null,
+      ],
+      ["answer of 4,096 characters", typed({ Storage: BIG(4096) }), true, null, SHOW_1, null],
+      [
+        "4,096 characters and spaces",
+        typed({ Storage: `  ${BIG(4096)}\n\n` }),
+        true,
+        null,
+        SHOW_1,
+        null,
+      ],
+      ["answer of 4,097 characters", typed({ Storage: BIG(4097) }), false, OVER, null, null],
+      [
+        "4,097 on the middle question, Previous still works",
+        typed({ Features: BIG(4097) }, 2),
+        false,
+        OVER,
+        null,
+        SHOW_1,
+      ],
+    ];
 
-  it.each(cases)("%s", (_name, draft, ready, notice, next, previous) => {
-    expect(buildQuestionStepper(draft, QUESTIONS)).toMatchObject({
-      ready,
-      notice,
-      canGoBack: previous !== null,
-    });
-    expect(decideQuestionStep(draft, QUESTIONS, "next")).toEqual(next);
-    expect(decideQuestionStep(draft, QUESTIONS, "previous")).toEqual(previous);
+    for (const [name, draft, ready, notice, next, previous] of cases) {
+      expect(buildQuestionStepper(draft, QUESTIONS), name).toMatchObject({
+        ready,
+        notice,
+        canGoBack: previous !== null,
+      });
+      expect(decideQuestionStep(draft, QUESTIONS, "next"), `${name} next`).toEqual(next);
+      expect(decideQuestionStep(draft, QUESTIONS, "previous"), `${name} previous`).toEqual(
+        previous,
+      );
+    }
   });
 
   it("counts headers and every answer toward the 16,384 characters of all answers, even while a question is unanswered", () => {
     const LIMIT = 4096;
-    // Four one-letter headers, so the headers add 4 characters to the total.
     const buildFreeTextQuestion = (header: string) => ({
       question: header,
       header,
@@ -322,13 +315,11 @@ describe("the step controls", () => {
       C: "a".repeat(LIMIT),
       D: "a".repeat(LIMIT - 3),
     });
-    // The last answer is still unanswered, but the others already leave no room for it.
     const room = buildTypedDraft(FOUR, {
       A: "a".repeat(LIMIT),
       B: "a".repeat(LIMIT),
       C: "a".repeat(LIMIT),
     });
-    // The user may be on the first question while the last is already typed.
     const stepperAt = (question: QuestionDraft, shownQuestionIndex: number) =>
       buildQuestionStepper(buildDraft({ question, shownQuestionIndex }), FOUR);
 
@@ -340,21 +331,5 @@ describe("the step controls", () => {
     });
     expect(stepperAt(over, 0).ready).toBe(false);
     expect(stepperAt(room, 0).notice).toBeNull();
-  });
-});
-
-describe("describeFoldedQuestion", () => {
-  it("says the agent asked a question and keeps working", () => {
-    const one = buildQuestionRequest([REQUEST.detail.questions[0]], { async: true });
-
-    expect(describeFoldedQuestion(one)).toBe("The agent asked a question. It keeps working.");
-  });
-
-  it("counts the questions when there are several", () => {
-    const two = buildQuestionRequest([REQUEST.detail.questions[0], REQUEST.detail.questions[1]!], {
-      async: true,
-    });
-
-    expect(describeFoldedQuestion(two)).toBe("The agent asked 2 questions. It keeps working.");
   });
 });

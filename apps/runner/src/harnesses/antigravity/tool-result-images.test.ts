@@ -150,7 +150,7 @@ const writeMedia = (home: string, step: number, bytes: Uint8Array = PNG_BYTES): 
 };
 
 describe("matching a read with its image", () => {
-  it("gives each image read of a batch the image of its own result, and gives a text read and a failed read nothing", () => {
+  it("matches image reads in batch/call order, across writes, early results, and late replays", () => {
     expect(
       match(
         [
@@ -173,46 +173,46 @@ describe("matching a read with its image", () => {
         ],
       ),
     ).toEqual({ blue: 2, green: 5 });
-  });
 
-  it("settles nothing until the batch has all its results, and gives two reads of one path the results in call order", () => {
-    const feed = makeFeed();
-    feed.acp([...imageRead("first", "/w/x.png"), ...imageRead("second", "/w/x.png")]);
-    feed.steps([
+    const twoSame = makeFeed();
+    twoSame.acp([...imageRead("first", "/w/x.png"), ...imageRead("second", "/w/x.png")]);
+    twoSame.steps([
       planner(1, [
         ["read_file", "/w/x.png"],
         ["read_file", "/w/x.png"],
       ]),
       imageResult(HOME, 2),
     ]);
-    expect(feed.settled).toEqual({});
-    feed.steps([imageResult(HOME, 3)]);
-    expect(feed.settled).toEqual({ first: 2, second: 3 });
-  });
+    expect(twoSame.settled).toEqual({});
+    twoSame.steps([imageResult(HOME, 3)]);
+    expect(twoSame.settled).toEqual({ first: 2, second: 3 });
 
-  it("tells apart two reads of one path with a write between them, each in its own batch", () => {
-    // A model call lies between two replies, so a batch's steps are read before the next reply's calls come.
-    const feed = makeFeed();
-    feed.acp(imageRead("before", "/w/x.png"));
-    feed.steps([readX, imageResult(HOME, 2)]);
-    feed.acp(write("write", "/w/x.png"));
-    feed.steps([planner(3, [["write_to_file", "/w/x.png"]]), result(4)]);
-    feed.acp(imageRead("after", "/w/x.png"));
-    feed.steps([planner(5, [["read_file", "/w/x.png"]]), imageResult(HOME, 6)]);
-    expect(feed.settled).toEqual({ before: 2, after: 6 });
-  });
+    const withWrite = makeFeed();
+    withWrite.acp(imageRead("before", "/w/x.png"));
+    withWrite.steps([readX, imageResult(HOME, 2)]);
+    withWrite.acp(write("write", "/w/x.png"));
+    withWrite.steps([planner(3, [["write_to_file", "/w/x.png"]]), result(4)]);
+    withWrite.acp(imageRead("after", "/w/x.png"));
+    withWrite.steps([planner(5, [["read_file", "/w/x.png"]]), imageResult(HOME, 6)]);
+    expect(withWrite.settled).toEqual({ before: 2, after: 6 });
 
-  it("keeps the match of a read whose result came before ACP completed it", () => {
-    const feed = makeFeed();
+    const earlyResult = makeFeed();
     const [started, ended] = imageRead("read", "/w/x.png");
-    feed.acp([started!]);
-    feed.steps([readX, imageResult(HOME, 2)]);
-    expect(feed.settled).toEqual({});
-    feed.acp([ended!]);
-    expect(feed.settled).toEqual({ read: 2 });
+    earlyResult.acp([started!]);
+    earlyResult.steps([readX, imageResult(HOME, 2)]);
+    expect(earlyResult.settled).toEqual({});
+    earlyResult.acp([ended!]);
+    expect(earlyResult.settled).toEqual({ read: 2 });
+
+    const lateReplay = makeFeed();
+    lateReplay.acp(imageRead("first", "/w/x.png"));
+    lateReplay.steps([readX, imageResult(HOME, 2)]);
+    lateReplay.acp([...imageRead("first", "/w/x.png"), ...imageRead("second", "/w/y.png")]);
+    lateReplay.steps([planner(3, [["read_file", "/w/y.png"]]), imageResult(HOME, 4)]);
+    expect(lateReplay.settled).toEqual({ first: 2, second: 4 });
   });
 
-  it("withholds the images of a batch whose results stopped coming, as after an interrupt", () => {
+  it("withholds images on truncated/mismatched/ambiguous batches, steers, prompt mismatches, gaps, and bad media results", () => {
     expect(
       match(
         [...imageRead("a", "/w/a.png"), ...acpCall("b", "read_file", "/w/b.png")],
@@ -226,9 +226,7 @@ describe("matching a read with its image", () => {
         ],
       ),
     ).toEqual({ a: "withheld" });
-  });
 
-  it("withholds the rest of a prompt once a batch is not its oldest waiting calls", () => {
     expect(
       match(
         [
@@ -244,62 +242,52 @@ describe("matching a read with its image", () => {
         ],
       ),
     ).toEqual({ read: "withheld", later: "withheld" });
-  });
 
-  it("never gives a later read of a path the image of an earlier one, once a batch could be two reads", () => {
-    const feed = makeFeed();
-    feed.prompt();
-    feed.acp([...imageRead("one", "/w/x.png"), ...imageRead("two", "/w/x.png")]);
-    feed.steps([userInput(0), readX, imageResult(HOME, 2)]);
-    expect(feed.settled).toEqual({ one: "withheld", two: "withheld" });
-    feed.acp(imageRead("three", "/w/x.png"));
-    feed.steps([planner(3, [["read_file", "/w/x.png"]]), imageResult(HOME, 4)]);
-    expect(feed.settled).toEqual({ one: "withheld", two: "withheld", three: "withheld" });
-  });
+    const ambig = makeFeed();
+    ambig.prompt();
+    ambig.acp([...imageRead("one", "/w/x.png"), ...imageRead("two", "/w/x.png")]);
+    ambig.steps([userInput(0), readX, imageResult(HOME, 2)]);
+    expect(ambig.settled).toEqual({ one: "withheld", two: "withheld" });
+    ambig.acp(imageRead("three", "/w/x.png"));
+    ambig.steps([planner(3, [["read_file", "/w/x.png"]]), imageResult(HOME, 4)]);
+    expect(ambig.settled).toEqual({ one: "withheld", two: "withheld", three: "withheld" });
 
-  it("never gives a read the image of a later batch when its own batch came before it was announced", () => {
-    const feed = makeFeed();
-    feed.prompt();
-    feed.steps([userInput(0), readX, imageResult(HOME, 2)]);
-    feed.acp(imageRead("one", "/w/x.png"));
-    feed.steps([planner(3, [["read_file", "/w/x.png"]]), imageResult(HOME, 4)]);
-    expect(feed.settled).toEqual({ one: "withheld" });
-  });
+    const earlyBatch = makeFeed();
+    earlyBatch.prompt();
+    earlyBatch.steps([userInput(0), readX, imageResult(HOME, 2)]);
+    earlyBatch.acp(imageRead("one", "/w/x.png"));
+    earlyBatch.steps([planner(3, [["read_file", "/w/x.png"]]), imageResult(HOME, 4)]);
+    expect(earlyBatch.settled).toEqual({ one: "withheld" });
 
-  it("never gives a read the image of a batch of an earlier prompt, however late its steps come", () => {
-    const feed = makeFeed();
-    feed.prompt();
-    feed.acp(imageRead("first", "/w/x.png"));
-    feed.prompt();
-    feed.prompt();
-    feed.acp(imageRead("third", "/w/x.png"));
-    feed.steps([userInput(0), readX, imageResult(HOME, 2)]);
-    expect(feed.settled).toEqual({ first: 2 });
-    feed.steps([userInput(3), userInput(4), planner(5, [["read_file", "/w/x.png"]])]);
-    feed.steps([imageResult(HOME, 6)]);
-    expect(feed.settled).toEqual({ first: 2, third: 6 });
-  });
+    const multiPrompt = makeFeed();
+    multiPrompt.prompt();
+    multiPrompt.acp(imageRead("first", "/w/x.png"));
+    multiPrompt.prompt();
+    multiPrompt.prompt();
+    multiPrompt.acp(imageRead("third", "/w/x.png"));
+    multiPrompt.steps([userInput(0), readX, imageResult(HOME, 2)]);
+    expect(multiPrompt.settled).toEqual({ first: 2 });
+    multiPrompt.steps([userInput(3), userInput(4), planner(5, [["read_file", "/w/x.png"]])]);
+    multiPrompt.steps([imageResult(HOME, 6)]);
+    expect(multiPrompt.settled).toEqual({ first: 2, third: 6 });
 
-  it("does not match the batch of a prompt with a call of the prompt before it, while the newer call is not yet announced", () => {
-    const feed = makeFeed();
-    feed.prompt();
-    feed.acp(imageRead("older", "/w/x.png"));
-    feed.prompt();
-    feed.steps([userInput(0), userInput(1), planner(2, [["read_file", "/w/x.png"]])]);
-    feed.steps([imageResult(HOME, 3)]);
-    expect(feed.settled).toEqual({ older: "withheld" });
-  });
+    const crossPrompt = makeFeed();
+    crossPrompt.prompt();
+    crossPrompt.acp(imageRead("older", "/w/x.png"));
+    crossPrompt.prompt();
+    crossPrompt.steps([userInput(0), userInput(1), planner(2, [["read_file", "/w/x.png"]])]);
+    crossPrompt.steps([imageResult(HOME, 3)]);
+    expect(crossPrompt.settled).toEqual({ older: "withheld" });
 
-  it("withholds the reads of the prompt before a steer and of the steer itself", () => {
-    const feed = makeFeed();
-    feed.prompt();
-    feed.acp(acpCall("before", "read_file", "/w/a.png"));
-    feed.prompt(true);
-    feed.acp([
+    const steer = makeFeed();
+    steer.prompt();
+    steer.acp(acpCall("before", "read_file", "/w/a.png"));
+    steer.prompt(true);
+    steer.acp([
       ...acpCall("before", "read_file", "/w/a.png", { status: "completed", output: IMAGE_OUTPUT }),
       ...imageRead("after", "/w/b.png"),
     ]);
-    feed.steps([
+    steer.steps([
       userInput(0),
       planner(1, [["read_file", "/w/a.png"]]),
       imageResult(HOME, 2),
@@ -307,10 +295,8 @@ describe("matching a read with its image", () => {
       planner(4, [["read_file", "/w/b.png"]]),
       imageResult(HOME, 5),
     ]);
-    expect(feed.settled).toEqual({ before: "withheld", after: "withheld" });
-  });
+    expect(steer.settled).toEqual({ before: "withheld", after: "withheld" });
 
-  it("matches nothing more after a missed step, more prompts in the transcript than were written, or a prompt that may not have reached agy", () => {
     const gap = makeFeed();
     gap.prompt();
     gap.acp(imageRead("read", "/w/x.png"));
@@ -332,9 +318,7 @@ describe("matching a read with its image", () => {
     lost.acp(imageRead("read", "/w/y.png"));
     lost.steps([userInput(0), planner(1, [["read_file", "/w/y.png"]]), imageResult(HOME, 2)]);
     expect(lost.settled).toEqual({ waiting: "withheld", read: "withheld" });
-  });
 
-  it("withholds the image of a result that has no media, two media, a media of another type, or an error", () => {
     const uri = mediaUri(HOME, 2);
     for (const step of [
       result(2),
@@ -351,15 +335,6 @@ describe("matching a read with its image", () => {
     ]) {
       expect(match(imageRead("read", "/w/x.png"), [readX, step])).toEqual({ read: "withheld" });
     }
-  });
-
-  it("matches the next batch when a late update of a matched call comes", () => {
-    const feed = makeFeed();
-    feed.acp(imageRead("first", "/w/x.png"));
-    feed.steps([readX, imageResult(HOME, 2)]);
-    feed.acp([...imageRead("first", "/w/x.png"), ...imageRead("second", "/w/y.png")]);
-    feed.steps([planner(3, [["read_file", "/w/y.png"]]), imageResult(HOME, 4)]);
-    expect(feed.settled).toEqual({ first: 2, second: 4 });
   });
 });
 
@@ -378,7 +353,7 @@ describe("reading agy's copy of an image", () => {
     expect(Buffer.from(await read(linked, 2, mediaUri(real, 2)))).toEqual(PNG_BYTES);
   });
 
-  it("refuses a file of another step, of another conversation, outside the media folder, an address that is no file, or a step that is no whole number", async () => {
+  it("refuses out-of-scope, symlinked, hardlinked, oversized, and non-image media files", async () => {
     const home = createScratchHome("agy-media");
     writeMedia(home, 2);
     const other = "11111111-2222-4333-8444-555555555555";
@@ -398,47 +373,39 @@ describe("reading agy's copy of an image", () => {
     await expect(read(home, 2, "https://example.com/step_2_media_0.png")).rejects.toThrow(
       "its address is not a file path",
     );
-    // A step that is no whole number could otherwise reach another name.
     for (const stepIndex of [2.5, -2, Number.NaN, 2 ** 60]) {
       await expect(read(home, stepIndex, mediaUri(home, 2))).rejects.toThrow(
         "its step is not a step number",
       );
     }
-  });
 
-  it("refuses a link in place of the file or of its folder", async () => {
-    const home = createScratchHome("agy-media");
-    mkdirSync(mediaFolderOf(home), { recursive: true });
-    writeFileSync(join(home, "secret.png"), PNG_BYTES);
-    symlinkSync(join(home, "secret.png"), join(mediaFolderOf(home), "step_2_media_0.png"));
-    await expect(read(home, 2, mediaUri(home, 2))).rejects.toThrow("it is a link");
+    const linkFile = createScratchHome("agy-media");
+    mkdirSync(mediaFolderOf(linkFile), { recursive: true });
+    writeFileSync(join(linkFile, "secret.png"), PNG_BYTES);
+    symlinkSync(join(linkFile, "secret.png"), join(mediaFolderOf(linkFile), "step_2_media_0.png"));
+    await expect(read(linkFile, 2, mediaUri(linkFile, 2))).rejects.toThrow("it is a link");
 
-    const linked = createScratchHome("agy-media");
-    const real = join(linked, "elsewhere");
+    const linkDir = createScratchHome("agy-media");
+    const real = join(linkDir, "elsewhere");
     mkdirSync(real);
     writeFileSync(join(real, "step_2_media_0.png"), PNG_BYTES);
-    mkdirSync(dirname(mediaFolderOf(linked)), { recursive: true });
-    symlinkSync(real, mediaFolderOf(linked));
-    await expect(read(linked, 2, mediaUri(linked, 2))).rejects.toThrow(
+    mkdirSync(dirname(mediaFolderOf(linkDir)), { recursive: true });
+    symlinkSync(real, mediaFolderOf(linkDir));
+    await expect(read(linkDir, 2, mediaUri(linkDir, 2))).rejects.toThrow(
       "its folder is a link, or is inside one",
     );
-  });
 
-  it("refuses a file with a second name, which may be another conversation's file", async () => {
-    const home = createScratchHome("agy-media");
-    linkSync(writeMedia(home, 2), join(home, "kept.png"));
-    await expect(read(home, 2, mediaUri(home, 2))).rejects.toThrow(
+    const hardlink = createScratchHome("agy-media");
+    linkSync(writeMedia(hardlink, 2), join(hardlink, "kept.png"));
+    await expect(read(hardlink, 2, mediaUri(hardlink, 2))).rejects.toThrow(
       "it has another name (a hard link)",
     );
-  });
 
-  it("refuses a file larger than an Attachment may be, and one that is not an image", async () => {
-    const home = createScratchHome("agy-media");
-    truncateSync(writeMedia(home, 2), MAX_ATTACHMENT_BYTES + 1);
-    await expect(read(home, 2, mediaUri(home, 2))).rejects.toThrow(IMAGE_TOO_LARGE);
-
-    writeMedia(home, 4, Buffer.from("not an image"));
-    await expect(read(home, 4, mediaUri(home, 4))).rejects.toThrow("it is not an image");
+    const bad = createScratchHome("agy-media");
+    truncateSync(writeMedia(bad, 2), MAX_ATTACHMENT_BYTES + 1);
+    await expect(read(bad, 2, mediaUri(bad, 2))).rejects.toThrow(IMAGE_TOO_LARGE);
+    writeMedia(bad, 4, Buffer.from("not an image"));
+    await expect(read(bad, 4, mediaUri(bad, 4))).rejects.toThrow("it is not an image");
   });
 });
 

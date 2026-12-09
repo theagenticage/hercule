@@ -26,7 +26,6 @@ import {
   buildSession,
 } from "./workspaces.testing";
 
-/** Returns a timestamp `minute` minutes after 09:00. */
 const at = (minute: number): string =>
   new Date(Date.parse("2026-09-10T09:00:00.000Z") + minute * 60_000).toISOString();
 
@@ -38,13 +37,11 @@ const ask: OpenRequest = {
   detail: { command: "git push" },
 };
 
-/** The fields of a session whose agent ended a turn at minute `ended`, which the user saw through minute `seen`. */
 const turn = (ended: number, seen: number): Partial<Session> => ({
   lastTurnEndedAt: at(ended),
   seenThroughAt: at(seen),
 });
 
-/** Returns a Thread in no workspace, so a group of its own, created at `created` minutes. */
 const thread = (id: string, created: number, over: Partial<Session> = {}): Session =>
   buildSession({
     id,
@@ -54,7 +51,6 @@ const thread = (id: string, created: number, over: Partial<Session> = {}): Sessi
     ...over,
   });
 
-/** Returns the rows of `sessions`, in the order the presentation lists them. */
 const describeRows = (
   sessions: readonly Session[],
   runners: readonly Runner[] = [MOSS],
@@ -69,72 +65,51 @@ const describeRows = (
     accounts: [buildProviderAccount(ANTHROPIC_IDENTITY)],
   }).groupRows;
 
-/** Returns the lead ids of `rows`, in order. */
 const leads = (rows: readonly GroupRow[]): string[] => rows.map((row) => row.leadId);
 
 const BUSY: Partial<Session> = { status: "busy" };
+const sameGroup = (session: Session): Session => ({ ...session, workspaceId: "w-1" });
 
-describe("a row's attention", () => {
-  const tierOf = (sessions: readonly Session[]) => describeRows(sessions)[0]!.attention.tier;
+describe("sidebar-order", () => {
+  it("computes row attention tier, recencyAt, and unreadAt across statuses, offline runners, and ended agents", () => {
+    const tierOf = (sessions: readonly Session[]) => describeRows(sessions)[0]!.attention.tier;
 
-  it("puts a row that waits on the user in the waiting tier, even when it is unread", () => {
     expect(tierOf([thread("s", 0, { openRequests: [ask], ...turn(5, 2) })])).toBe("waiting");
-  });
-
-  it("puts a row with a result the user has not seen in the unread tier", () => {
     expect(tierOf([thread("s", 0, turn(5, 2))])).toBe("unread");
-  });
-
-  it("puts a working row with an unread member in the unread tier, not the working one", () => {
     expect(tierOf([thread("lead", 0, BUSY), thread("partner", 1, turn(5, 2))].map(sameGroup))).toBe(
       "unread",
     );
-  });
-
-  it("puts a row whose agent is queued, starting or busy in the working tier", () => {
     for (const status of ["queued", "starting", "busy"] as const) {
-      expect(tierOf([thread("s", 0, { status })])).toBe("working");
+      expect(tierOf([thread("s", 0, { status })]), status).toBe("working");
     }
-  });
-
-  it("puts an idle row, a read row and a row of an offline or ended session in the rest tier", () => {
     expect(tierOf([thread("s", 0)])).toBe("rest");
     expect(tierOf([thread("s", 0, turn(5, 5))])).toBe("rest");
     expect(tierOf([thread("s", 0, { status: "exited" })])).toBe("rest");
-  });
 
-  it("puts a busy row on an offline machine in the rest tier, because nothing works there now", () => {
-    const row = describeRows([thread("s", 0, BUSY)], [{ ...MOSS, connectivity: "offline" }])[0]!;
+    const offlineRow = describeRows(
+      [thread("s", 0, BUSY)],
+      [{ ...MOSS, connectivity: "offline" }],
+    )[0]!;
+    expect(offlineRow.pose).toBe("away");
+    expect(offlineRow.attention.tier).toBe("rest");
 
-    expect(row.pose).toBe("away");
-    expect(row.attention.tier).toBe("rest");
-  });
-
-  it("dates the row by the later of its start and its counted sessions' turn ends", () => {
-    const quiet = describeRows([thread("s", 0, turn(3, 5))])[0]!.attention;
-    const later = describeRows([thread("s", 0, turn(8, 5))])[0]!.attention;
-
-    expect(quiet.recencyAt).toBe(Date.parse(at(3)));
-    expect(later.recencyAt).toBe(Date.parse(at(8)));
+    expect(describeRows([thread("s", 0, turn(3, 5))])[0]!.attention.recencyAt).toBe(
+      Date.parse(at(3)),
+    );
+    expect(describeRows([thread("s", 0, turn(8, 5))])[0]!.attention.recencyAt).toBe(
+      Date.parse(at(8)),
+    );
     expect(describeRows([thread("s", 4)])[0]!.attention.recencyAt).toBe(Date.parse(at(4)));
-  });
+    expect(describeRows([thread("s", 0)])[0]!.attention.unreadAt).toBeNull();
 
-  it("dates the unread time by the newest turn end among the sessions that make the row unread", () => {
-    const row = describeRows(
+    const multiUnread = describeRows(
       [thread("lead", 0, turn(9, 9)), thread("a", 1, turn(5, 2)), thread("b", 2, turn(7, 2))].map(
         sameGroup,
       ),
     )[0]!;
+    expect(multiUnread.attention.unreadAt).toBe(Date.parse(at(7)));
+    expect(multiUnread.attention.recencyAt).toBe(Date.parse(at(9)));
 
-    expect(row.attention.unreadAt).toBe(Date.parse(at(7)));
-    expect(row.attention.recencyAt).toBe(Date.parse(at(9)));
-  });
-
-  it("has no unread time for a row that is not unread", () => {
-    expect(describeRows([thread("s", 0)])[0]!.attention.unreadAt).toBeNull();
-  });
-
-  it("counts an ended Agent session while the row is live, and leaves it out of a row with none counted", () => {
     const ended = buildSession({
       id: "reviewer",
       agentId: "a-1",
@@ -149,151 +124,122 @@ describe("a row's attention", () => {
       thread("lead", 0, { workspaceId: "w-1", done: { at: at(3), by: "user" } }),
       ended,
     ])[0]!;
-
     expect(live.attention).toMatchObject({
       tier: "unread",
       recencyAt: Date.parse(at(6)),
       unreadAt: Date.parse(at(6)),
     });
-    expect(gone.attention).toMatchObject({ tier: "rest", unreadAt: null });
-    expect(gone.attention.recencyAt).toBe(Date.parse(at(0)));
-  });
-});
-
-/** Puts a session in the workspace `w-1`, so the sessions of one test form one group. */
-const sameGroup = (session: Session): Session => ({ ...session, workspaceId: "w-1" });
-
-describe("orderByTier", () => {
-  it("orders waiting, then unread, then rest, then working", () => {
-    const rows = describeRows([
-      thread("working", 4, BUSY),
-      thread("rest", 3),
-      thread("unread", 2, turn(5, 1)),
-      thread("waiting", 1, { openRequests: [ask] }),
-    ]);
-
-    expect(leads(orderByTier(rows))).toEqual(["waiting", "unread", "rest", "working"]);
+    expect(gone.attention).toMatchObject({
+      tier: "rest",
+      unreadAt: null,
+      recencyAt: Date.parse(at(0)),
+    });
   });
 
-  it("orders unread rows by their newest unseen turn end, whatever else happened", () => {
-    const rows = describeRows([
-      thread("older", 9, turn(10, 1)),
-      thread("newer", 0, turn(20, 1)),
-      thread("middle", 5, turn(15, 1)),
-    ]);
+  it("orders rows by tier, unseen turn end, recency, and deterministic key tie-break without mutating input or moving while streaming", () => {
+    expect(
+      leads(
+        orderByTier(
+          describeRows([
+            thread("working", 4, BUSY),
+            thread("rest", 3),
+            thread("unread", 2, turn(5, 1)),
+            thread("waiting", 1, { openRequests: [ask] }),
+          ]),
+        ),
+      ),
+    ).toEqual(["waiting", "unread", "rest", "working"]);
 
-    expect(leads(orderByTier(rows))).toEqual(["newer", "middle", "older"]);
-  });
+    expect(
+      leads(
+        orderByTier(
+          describeRows([
+            thread("older", 9, turn(10, 1)),
+            thread("newer", 0, turn(20, 1)),
+            thread("middle", 5, turn(15, 1)),
+          ]),
+        ),
+      ),
+    ).toEqual(["newer", "middle", "older"]);
 
-  it("orders the other tiers by recency, from a start or from a turn end", () => {
-    const rows = describeRows([
-      thread("started", 10),
-      thread("ended-later", 0, turn(12, 12)),
-      thread("oldest", 1),
-    ]);
+    expect(
+      leads(
+        orderByTier(
+          describeRows([
+            thread("started", 10),
+            thread("ended-later", 0, turn(12, 12)),
+            thread("oldest", 1),
+          ]),
+        ),
+      ),
+    ).toEqual(["ended-later", "started", "oldest"]);
 
-    expect(leads(orderByTier(rows))).toEqual(["ended-later", "started", "oldest"]);
-  });
-
-  it("does not reorder rows when an agent streams, which moves only its activity time", () => {
-    const sessions = [thread("a", 0), thread("b", 1), thread("c", 2)];
-    const before = leads(orderByTier(describeRows(sessions)));
-    const streaming = sessions.map((session) =>
-      session.id === "a"
-        ? { ...session, status: "busy" as const, lastActivityAt: at(60) }
-        : session,
+    const base = [thread("a", 0), thread("b", 1), thread("c", 2)];
+    const streaming = base.map((s) =>
+      s.id === "a" ? { ...s, status: "busy" as const, lastActivityAt: at(60) } : s,
     );
-    const after = leads(orderByTier(describeRows(streaming)));
+    expect(leads(orderByTier(describeRows(base)))).toEqual(["c", "b", "a"]);
+    expect(leads(orderByTier(describeRows(streaming)))).toEqual(["c", "b", "a"]);
 
-    expect(before).toEqual(["c", "b", "a"]);
-    expect(after).toEqual(["c", "b", "a"]);
-  });
-
-  it("breaks a tie by key, so the order never depends on the input order", () => {
-    const sessions = [thread("b", 0), thread("a", 0), thread("c", 0)];
-    const forward = leads(orderByTier(describeRows(sessions)));
-    const backward = leads(orderByTier(describeRows(sessions.toReversed())));
-
-    expect(forward).toEqual(backward);
+    const tied = [thread("b", 0), thread("a", 0), thread("c", 0)];
+    const forward = leads(orderByTier(describeRows(tied)));
+    expect(forward).toEqual(leads(orderByTier(describeRows(tied.toReversed()))));
     expect(forward).toEqual(
-      describeRows(sessions)
+      describeRows(tied)
         .toSorted((a, b) => (a.key < b.key ? -1 : 1))
         .map((row) => row.leadId),
     );
+
+    const input = describeRows([thread("a", 0), thread("b", 1, BUSY)]);
+    const copy = [...input];
+    orderByTier(input);
+    expect(input).toEqual(copy);
   });
 
-  it("returns the rows it was given, leaving the input as it was", () => {
-    const rows = describeRows([thread("a", 0), thread("b", 1, BUSY)]);
-    const copy = [...rows];
-    orderByTier(rows);
+  it("filters rows by Show choice while keeping open rows and preserving relative order", () => {
+    const rows = orderByTier(
+      describeRows([
+        thread("waiting", 1, { openRequests: [ask] }),
+        thread("unread", 2, turn(5, 1)),
+        thread("rest", 3),
+        thread("working", 4, BUSY),
+        thread("working-unread", 5, { ...BUSY, ...turn(6, 1) }),
+      ]),
+    );
+    const keyOf = (lead: string): string => rows.find((row) => row.leadId === lead)!.key;
 
-    expect(rows).toEqual(copy);
-  });
-});
-
-describe("filterRowsByShow", () => {
-  const rows = orderByTier(
-    describeRows([
-      thread("waiting", 1, { openRequests: [ask] }),
-      thread("unread", 2, turn(5, 1)),
-      thread("rest", 3),
-      thread("working", 4, BUSY),
-      thread("working-unread", 5, { ...BUSY, ...turn(6, 1) }),
-    ]),
-  );
-  const keyOf = (lead: string): string => rows.find((row) => row.leadId === lead)!.key;
-
-  it("keeps every row for all", () => {
     expect(leads(filterRowsByShow(rows, "all", null))).toEqual(leads(rows));
-  });
-
-  it("drops only working rows for hideWorking, and keeps a working row that is unread", () => {
     expect(leads(filterRowsByShow(rows, "hideWorking", null)).toSorted()).toEqual([
       "rest",
       "unread",
       "waiting",
       "working-unread",
     ]);
-  });
-
-  it("keeps only waiting and unread rows for needsMe", () => {
     expect(leads(filterRowsByShow(rows, "needsMe", null)).toSorted()).toEqual([
       "unread",
       "waiting",
       "working-unread",
     ]);
-  });
-
-  it("keeps the open row whatever the choice", () => {
     expect(leads(filterRowsByShow(rows, "hideWorking", keyOf("working")))).toContain("working");
-    expect(leads(filterRowsByShow(rows, "needsMe", keyOf("rest")))).toContain("rest");
-  });
-
-  it("keeps the order of the rows it keeps", () => {
     const kept = leads(filterRowsByShow(rows, "needsMe", keyOf("rest")));
-
+    expect(kept).toContain("rest");
     expect(kept).toEqual(leads(rows).filter((lead) => kept.includes(lead)));
   });
-});
 
-describe("readSidebarPreferences", () => {
-  it("reads each unset choice as its default", () => {
+  it("reads sidebar preferences with defaults and explicit values", () => {
     expect(readSidebarPreferences({})).toEqual({
       grouping: "state",
       show: "all",
       workingOpen: false,
       snoozedOpen: false,
     });
-  });
 
-  it("reads the explicit values, a false workingOpen included", () => {
     const user: SettingsState["user"] = {
       "ui.sidebar.grouping": "project",
       "ui.sidebar.show": "needsMe",
       "ui.sidebar.workingOpen": true,
       "ui.sidebar.snoozedOpen": true,
     };
-
     expect(readSidebarPreferences(user)).toEqual({
       grouping: "project",
       show: "needsMe",

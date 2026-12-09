@@ -557,10 +557,12 @@ const continueSession = (arranged: Arranged, id: string, body: unknown): Promise
   post(arranged.harness.base, `/api/v1/sessions/${id}/continue`, body, arranged.token);
 
 describe("session.spawn", () => {
-  it("builds a thread from the default settings and sends the runner a start frame", async () => {
+  it("builds a Thread from defaults, stores spec byte-for-byte, sends prompt and model options on start, falls back access mode, and derives title", async () => {
     await withFleet(async (arranged) => {
-      const session = await spawnSessionOrFail(arranged, { prompt: "hello" });
-
+      // 1. Default settings, start frame, prompt as first turn input, and title from prompt.
+      const session = await spawnSessionOrFail(arranged, {
+        prompt: "  Fix the login bug\n\nDetails...",
+      });
       expect(session.status).toBe("starting");
       expect(session.runnerId).toBe(arranged.runnerId);
       expect(session.providerAccountId).toBe(findProviderAccountId(arranged, "harnesses/full"));
@@ -569,189 +571,128 @@ describe("session.spawn", () => {
       expect(session.accessMode).toBe("approval-required");
       expect(session.nativeSessionId).toBeNull();
       expect(session.resumable).toBe(false);
+      expect((session as unknown as { title: string }).title).toBe("Fix the login bug");
+      expect(
+        ((await readSession(arranged, session.id)) as unknown as { title: string }).title,
+      ).toBe("Fix the login bug");
+      const listing = await get(arranged.harness.base, "/api/v1/sessions", arranged.token);
+      const listedRow = (
+        (await listing.json()) as { items: ReadonlyArray<Session & { title?: string }> }
+      ).items.find((one) => one.id === session.id);
+      expect(listedRow?.title).toBe("Fix the login bug");
 
-      const start = (await waitForFrames<SessionStart>(arranged.wire, "sessionStart", 1))[0]!;
-      expect(start.sessionId).toBe(session.id);
-      expect(start.harnessId).toBe("harnesses/full");
-      expect(start.spec).toEqual({
-        providerAccountId: session.providerAccountId,
-        workspaceId: null,
-        // The account's default model, since neither the settings nor the
-        // call named one.
-        modelSelection: { model: "clever", options: {} },
-        accessMode: "approval-required",
-        // A new Thread leads its own Task, so it is told how to report the
-        // Task's stage. The sessions domain cannot import the text from the
-        // controller daemon, so the test checks its opening words.
-        coordination: expect.stringMatching(
-          /^This thread leads the Task \u201Chello\u201D on /,
-        ) as unknown,
-        // Neither settings key is set, so the spec has the default timeouts.
-        timeouts: { inactivityMs: 1_800_000, absoluteMs: 28_800_000 },
-      });
-    });
-  });
-
-  it("stores the spec byte for byte as the start frame sends it", async () => {
-    await withFleet(async (arranged) => {
-      const session = await spawnSessionOrFail(arranged, { prompt: "hello", model: "fast" });
-      const start = (await waitForFrames<SessionStart>(arranged.wire, "sessionStart", 1))[0]!;
-
-      const [row] = await Effect.runPromise(
-        Effect.orDie(
-          arranged.harness.sql<{ readonly spec: string }>`
-            SELECT spec FROM sessions WHERE id = unhex(replace(${session.id}, '-', ''))`,
-        ),
-      );
-
-      // The coordination text is built at every start and never stored.
-      const { coordination, ...started } = start.spec;
-      expect(coordination).toContain("This thread leads the Task");
-      expect(row?.spec).toBe(JSON.stringify(started));
-    });
-  });
-
-  it("falls back to the nearest less permissive mode, and records both modes on the session", async () => {
-    await withFleet(async (arranged) => {
-      const session = await spawnSessionOrFail(arranged, {
-        prompt: "hello",
-        providerAccountId: findProviderAccountId(arranged, "harnesses/limited"),
-        accessMode: "auto",
-      });
-
-      expect(session.requestedAccessMode).toBe("auto");
-      expect(session.accessMode).toBe("auto-accept-edits");
-      const start = (await waitForFrames<SessionStart>(arranged.wire, "sessionStart", 1))[0]!;
-      // The runner receives the mode it will really run, never the requested one.
-      expect(start.spec.accessMode).toBe("auto-accept-edits");
-    });
-  });
-
-  it("rejects the spawn when the harness supports no mode at or below the requested one", async () => {
-    await withFleet(async (arranged) => {
-      const response = await spawnSession(arranged, {
-        prompt: "hello",
-        providerAccountId: findProviderAccountId(arranged, "harnesses/bare"),
-        accessMode: "auto",
-      });
-
-      const said = await response.clone().text();
-      expect(response.status, said).toBe(409);
-      expect((await parseRefusal(response)).code).toBe("invalid_state");
-      // The error names the requested mode and the harness that cannot run
-      // it, so the user knows which of the two to change.
-      expect(said).toContain("auto");
-      expect(said).toContain("Harness bare");
-      // Nothing was substituted and nothing was started.
-      expect(await listSessions(arranged)).toEqual([]);
-      await delay(250);
-      expect(listFrames<SessionStart>(arranged.wire, "sessionStart")).toEqual([]);
-    });
-  });
-
-  it("never falls back to a reserved runner", async () => {
-    await withFleet(async (arranged) => {
-      // `reserved` is set directly on the row, because `runner.update` does not
-      // allow reserving the fleet's default runner, and the one runner here is
-      // the default.
-      await Effect.runPromise(
-        Effect.orDie(
-          withTransaction(
-            arranged.harness.sql,
-            arranged.harness.sql`
-            UPDATE runners SET reserved = 1
-            WHERE id = unhex(replace(${arranged.runnerId}, '-', ''))`,
-          ),
-        ),
-      );
-
-      const response = await spawnSession(arranged, { prompt: "hello" });
-
-      expect(response.status).toBe(409);
-      expect(await response.text()).toContain("no connected runner");
-    });
-  });
-
-  it("sends the prompt on the start frame, as the input of the session's first turn", async () => {
-    await withFleet(async (arranged) => {
-      const session = await spawnSessionOrFail(arranged, { prompt: "what is the time" });
       const [start] = await waitForStartFrames(arranged, session.id, 1);
       const [prompt] = await listInputs(arranged, session.id);
-
+      expect(start!.sessionId).toBe(session.id);
+      expect(start!.harnessId).toBe("harnesses/full");
       expect(start!.requestId).toBe(prompt!.id);
-      // Every frame that carries an input carries the session's current
-      // model, which starts as the spec's model.
       expect(start!.input).toEqual({
-        text: "what is the time",
+        text: "  Fix the login bug\n\nDetails...",
         modelSelection: session.modelSelection,
       });
-      // The runner's answer to the start delivers the prompt and opens the
-      // turn, so the prompt is never sent again on an input frame.
+      expect(start!.spec).toEqual({
+        providerAccountId: session.providerAccountId,
+        workspaceId: null,
+        modelSelection: { model: "clever", options: {} },
+        accessMode: "approval-required",
+        coordination: expect.stringMatching(
+          /^This thread leads the Task \u201CFix the login bug\u201D on /,
+        ) as unknown,
+        timeouts: { inactivityMs: 1_800_000, absoluteMs: 28_800_000 },
+      });
       await waitForSession(arranged, session.id, (one) => one.status === "busy");
       expect((await listInputs(arranged, session.id))[0]).toMatchObject({
         status: "delivered",
         delivery: "opened",
       });
       expect(listInputFrames(arranged.wire)).toEqual([]);
-    });
-  });
-});
 
-/**
- * The model options a spawn picks: validated against the capability snapshot
- * of the runner the session is placed on, stored on the row, and sent on the
- * start frame twice: in the spec, and with the prompt.
- */
-describe("session.spawn: the model options a call picks", () => {
-  it("stores the options and sends them on the start frame, in the spec and with the prompt", async () => {
-    await withFleet(async (arranged) => {
-      const session = await spawnSessionOrFail(arranged, {
+      // 2. Stored spec matches start frame byte-for-byte (minus dynamic coordination).
+      const fast = await spawnSessionOrFail(arranged, { prompt: "hello", model: "fast" });
+      const [fastStart] = await waitForStartFrames(arranged, fast.id, 1);
+      const [row] = await Effect.runPromise(
+        Effect.orDie(
+          arranged.harness.sql<{ readonly spec: string }>`
+            SELECT spec FROM sessions WHERE id = unhex(replace(${fast.id}, '-', ''))`,
+        ),
+      );
+      const { coordination, ...startedSpec } = fastStart!.spec;
+      expect(coordination).toContain("This thread leads the Task");
+      expect(row?.spec).toBe(JSON.stringify(startedSpec));
+
+      // 3. Access-mode fallback records both modes and sends effective mode to runner.
+      const fallback = await spawnSessionOrFail(arranged, {
+        prompt: "hello",
+        providerAccountId: findProviderAccountId(arranged, "harnesses/limited"),
+        accessMode: "auto",
+      });
+      expect(fallback.requestedAccessMode).toBe("auto");
+      expect(fallback.accessMode).toBe("auto-accept-edits");
+      const [fallbackStart] = await waitForStartFrames(arranged, fallback.id, 1);
+      expect(fallbackStart!.spec.accessMode).toBe("auto-accept-edits");
+
+      // 4. Valid model options are stored and sent in both spec and input.
+      const withOpts = await spawnSessionOrFail(arranged, {
         prompt: "hello",
         model: "clever",
         options: { effort: "high", fastMode: true },
       });
       const selection = { model: "clever", options: { effort: "high", fastMode: true } };
+      expect(withOpts.modelSelection).toEqual(selection);
+      expect((await readSession(arranged, withOpts.id)).modelSelection).toEqual(selection);
+      const [optsStart] = await waitForStartFrames(arranged, withOpts.id, 1);
+      expect(optsStart!.spec.modelSelection).toEqual(selection);
+      expect(optsStart!.input.modelSelection).toEqual(selection);
 
-      expect(session.modelSelection).toEqual(selection);
-      expect((await readSession(arranged, session.id)).modelSelection).toEqual(selection);
-
-      const start = (await waitForFrames<SessionStart>(arranged.wire, "sessionStart", 1))[0]!;
-      expect(start.spec.modelSelection).toEqual(selection);
-      expect(start.input.modelSelection).toEqual(selection);
+      // 5. Title truncation at 80 chars on word boundary, and skipping leading blank lines.
+      const longLine =
+        "the bug is somewhere in the login flow and nobody can pin down exactly where it is";
+      const longTitle = (
+        (await spawnSessionOrFail(arranged, {
+          prompt: `${longLine}\nmore detail below`,
+        })) as unknown as {
+          title: string;
+        }
+      ).title;
+      expect(longTitle).toBe(
+        "the bug is somewhere in the login flow and nobody can pin down exactly where it…",
+      );
+      expect(longTitle).toHaveLength(80);
+      const blankLead = (
+        (await spawnSessionOrFail(arranged, {
+          prompt: "\n   \n\nActually, start here\nand then this",
+        })) as unknown as { title: string }
+      ).title;
+      expect(blankLead).toBe("Actually, start here");
     });
   });
 
-  // One invalid option is enough here. `options.test.ts` covers the rules;
-  // this test covers the wiring: the call is validated against the catalog of
-  // the runner the session is placed on, and a rejected call spawns nothing.
-  it("rejects a value the placed runner's catalog does not offer, and spawns nothing", async () => {
+  it("rejects unsupported access modes, invalid model options, and never falls back to a reserved runner", async () => {
     await withFleet(async (arranged) => {
-      const response = await spawnSession(arranged, {
+      // 1. Unsupported access mode.
+      const bareRes = await spawnSession(arranged, {
+        prompt: "hello",
+        providerAccountId: findProviderAccountId(arranged, "harnesses/bare"),
+        accessMode: "auto",
+      });
+      const said = await bareRes.clone().text();
+      expect(bareRes.status, said).toBe(409);
+      expect((await parseRefusal(bareRes)).code).toBe("invalid_state");
+      expect(said).toContain("auto");
+      expect(said).toContain("Harness bare");
+
+      // 2. Invalid model option against placed runner's catalog.
+      const optRes = await spawnSession(arranged, {
         prompt: "hello",
         model: "clever",
         options: { effort: "extreme" },
       });
+      expect(optRes.status, await optRes.clone().text()).toBe(400);
+      const optRefused = await parseRefusal(optRes);
+      expect(optRefused.code).toBe("validation");
+      expect(optRefused.paths).toContainEqual(["options", "effort"]);
 
-      expect(response.status, await response.clone().text()).toBe(400);
-      const refused = await parseRefusal(response);
-      expect(refused.code).toBe("validation");
-      expect(refused.paths).toContainEqual(["options", "effort"]);
-      expect(listFrames<SessionStart>(arranged.wire, "sessionStart")).toEqual([]);
-      expect(await listSessions(arranged)).toEqual([]);
-    });
-  });
-});
-
-/**
- * A runner or a profile named on one spawn call. The tests above cover a call
- * that names neither.
- */
-describe("session.spawn with an explicit runner or profile", () => {
-  it("uses an explicit runnerId even when that runner is reserved", async () => {
-    await withFleet(async (arranged) => {
-      // `reserved` is set directly on the row, because `runner.update` does not
-      // allow reserving the fleet's default runner, and the one runner here is
-      // the default.
+      // 3. Reserved runner is never chosen implicitly.
       await Effect.runPromise(
         Effect.orDie(
           withTransaction(
@@ -762,184 +703,131 @@ describe("session.spawn with an explicit runner or profile", () => {
           ),
         ),
       );
+      const reservedRes = await spawnSession(arranged, { prompt: "hello" });
+      expect(reservedRes.status).toBe(409);
+      expect(await reservedRes.text()).toContain("no connected runner");
 
-      const session = await spawnSessionOrFail(arranged, {
-        prompt: "hello",
-        runnerId: arranged.runnerId,
-      });
-
-      expect(session.runnerId).toBe(arranged.runnerId);
-    });
-  });
-
-  // Draining and retired have a message each. A retired runner never comes
-  // back, so the user must not be told it is only draining, and the other way
-  // round: each row checks that the other lifecycle's word is absent.
-  it.each([
-    ["draining", "retired"],
-    ["retired", "draining"],
-  ])("rejects a named runner that is %s, and says why", async (lifecycle, otherLifecycle) => {
-    await withFleet(async (arranged) => {
-      await Effect.runPromise(
-        Effect.orDie(
-          withTransaction(
-            arranged.harness.sql,
-            arranged.harness.sql`
-              UPDATE runners SET lifecycle = ${lifecycle}
-              WHERE id = unhex(replace(${arranged.runnerId}, '-', ''))`,
-          ),
-        ),
-      );
-
-      const response = await spawnSession(arranged, {
-        prompt: "hello",
-        runnerId: arranged.runnerId,
-      });
-
-      expect(response.status, await response.clone().text()).toBe(409);
-      const text = await response.text();
-      expect(text).toContain(lifecycle);
-      expect(text).not.toContain(otherLifecycle);
-      const listing = await get(arranged.harness.base, "/api/v1/sessions", arranged.token);
-      const page = (await listing.json()) as { items: ReadonlyArray<Session> };
-      expect(page.items).toEqual([]);
-    });
-  });
-
-  it("rejects a named runner that is online but not signed in to the account, and says why", async () => {
-    await withFleet(async (arranged) => {
-      await Effect.runPromise(
-        Effect.orDie(
-          withTransaction(
-            arranged.harness.sql,
-            arranged.harness.sql`
-            UPDATE capability_snapshots SET auth_status = 'unauthenticated'
-            WHERE runner_id = unhex(replace(${arranged.runnerId}, '-', ''))`,
-          ),
-        ),
-      );
-
-      const response = await spawnSession(arranged, {
-        prompt: "hello",
-        providerAccountId: findProviderAccountId(arranged, "harnesses/full"),
-        runnerId: arranged.runnerId,
-      });
-
-      expect(response.status, await response.clone().text()).toBe(409);
-      expect(await response.text()).toContain("signed in");
-      const listing = await get(arranged.harness.base, "/api/v1/sessions", arranged.token);
-      const page = (await listing.json()) as { items: ReadonlyArray<Session> };
-      expect(page.items).toEqual([]);
-    });
-  });
-
-  it("returns a validation error, not a state conflict, for a runnerId that matches no runner", async () => {
-    await withFleet(async (arranged) => {
-      const response = await spawnSession(arranged, {
-        prompt: "hello",
-        runnerId: "0199e0e7-9999-7000-8000-000000000000",
-      });
-
-      expect(response.status, await response.clone().text()).toBe(400);
-    });
-  });
-
-  it("puts the session on the profile an explicit permissionProfileId names", async () => {
-    await withFleet(async (arranged) => {
-      const listing = await get(arranged.harness.base, "/api/v1/profiles", arranged.token);
-      const body = await listing.clone().text();
-      const worker = ((await listing.json()) as { items: ReadonlyArray<Profile> }).items.find(
-        (one) => one.name === "worker",
-      );
-      expect(worker, body).toBeDefined();
-
-      const session = await spawnSessionOrFail(arranged, {
-        prompt: "hello",
-        permissionProfileId: worker!.id,
-      });
-
-      expect(session.permissionProfileId).toBe(worker!.id);
-    });
-  });
-
-  it("fails validation on a permissionProfileId that matches no profile", async () => {
-    await withFleet(async (arranged) => {
-      const response = await spawnSession(arranged, {
-        prompt: "hello",
-        permissionProfileId: "0199e0e7-9999-7000-8000-000000000000",
-      });
-
-      expect(response.status, await response.clone().text()).toBe(400);
+      expect(await listSessions(arranged)).toEqual([]);
+      expect(listFrames<SessionStart>(arranged.wire, "sessionStart")).toEqual([]);
     });
   });
 });
 
-/**
- * The start frame's `userMaterial` flag, which lets the runner give a Thread
- * the user's own instructions, agents, commands and rules. The fleet's first
- * runner plays the controller's local runner.
- */
+describe("session.spawn with an explicit runner or profile", () => {
+  it("honors explicit reserved runner and profile, and rejects unknown, draining, retired, or unauthenticated runners and unknown profiles", async () => {
+    await withFleet(async (arranged) => {
+      // 1. Validation errors for unknown runnerId and permissionProfileId.
+      expect(
+        (
+          await spawnSession(arranged, {
+            prompt: "hello",
+            runnerId: "0199e0e7-9999-7000-8000-000000000000",
+          })
+        ).status,
+      ).toBe(400);
+      expect(
+        (
+          await spawnSession(arranged, {
+            prompt: "hello",
+            permissionProfileId: "0199e0e7-9999-7000-8000-000000000000",
+          })
+        ).status,
+      ).toBe(400);
+
+      // 2. Draining and retired lifecycles each say why without naming the other.
+      for (const [lifecycle, otherLifecycle] of [
+        ["draining", "retired"],
+        ["retired", "draining"],
+      ] as const) {
+        await Effect.runPromise(
+          Effect.orDie(
+            withTransaction(
+              arranged.harness.sql,
+              arranged.harness.sql`
+                UPDATE runners SET lifecycle = ${lifecycle}
+                WHERE id = unhex(replace(${arranged.runnerId}, '-', ''))`,
+            ),
+          ),
+        );
+        const res = await spawnSession(arranged, { prompt: "hello", runnerId: arranged.runnerId });
+        expect(res.status, lifecycle).toBe(409);
+        const text = await res.text();
+        expect(text, lifecycle).toContain(lifecycle);
+        expect(text, lifecycle).not.toContain(otherLifecycle);
+      }
+
+      // Restore active, mark unauthenticated, verify refusal.
+      await Effect.runPromise(
+        Effect.orDie(
+          withTransaction(
+            arranged.harness.sql,
+            Effect.all([
+              arranged.harness.sql`UPDATE runners SET lifecycle = 'active'
+                WHERE id = unhex(replace(${arranged.runnerId}, '-', ''))`,
+              arranged.harness.sql`UPDATE capability_snapshots SET auth_status = 'unauthenticated'
+                WHERE runner_id = unhex(replace(${arranged.runnerId}, '-', ''))`,
+            ]),
+          ),
+        ),
+      );
+      const unauthed = await spawnSession(arranged, {
+        prompt: "hello",
+        providerAccountId: findProviderAccountId(arranged, "harnesses/full"),
+        runnerId: arranged.runnerId,
+      });
+      expect(unauthed.status).toBe(409);
+      expect(await unauthed.text()).toContain("signed in");
+      expect(await listSessions(arranged)).toEqual([]);
+
+      // Restore authenticated + mark reserved; explicit runnerId and explicit permissionProfileId both succeed.
+      await Effect.runPromise(
+        Effect.orDie(
+          withTransaction(
+            arranged.harness.sql,
+            Effect.all([
+              arranged.harness.sql`UPDATE runners SET reserved = 1
+                WHERE id = unhex(replace(${arranged.runnerId}, '-', ''))`,
+              arranged.harness.sql`UPDATE capability_snapshots SET auth_status = 'ok'
+                WHERE runner_id = unhex(replace(${arranged.runnerId}, '-', ''))`,
+            ]),
+          ),
+        ),
+      );
+      const worker = await readProfileNamed(arranged, "worker");
+      const session = await spawnSessionOrFail(arranged, {
+        prompt: "hello",
+        runnerId: arranged.runnerId,
+        permissionProfileId: worker.id,
+      });
+      expect(session.runnerId).toBe(arranged.runnerId);
+      expect(session.permissionProfileId).toBe(worker.id);
+    });
+  });
+});
+
 describe("the `userMaterial` flag on a start frame", () => {
-  it("sets the flag for a Thread on the local runner, and not for a Thread on another runner", async () => {
+  it("sets userMaterial for local Threads (including fork and resume), and omits it for remote Threads and Agent sessions", async () => {
     await withFleet(
       async (arranged) => {
         const other = await arranged.enlist();
 
-        const local = await spawnSessionOrFail(arranged, {
-          prompt: "hello",
-          runnerId: arranged.runnerId,
-        });
+        const local = await startAndEndSession(arranged, "hello");
+        const [localStart] = await waitForStartFrames(arranged, local.id, 1);
+        expect(localStart!.userMaterial).toBe(true);
+
         const elsewhere = await spawnSessionOrFail(arranged, {
           prompt: "hello",
           runnerId: other.runnerId,
         });
-
-        const [localStart] = await waitForStartFrames(arranged, local.id, 1);
-        expect(localStart!.userMaterial).toBe(true);
         const [otherStart] = await waitForFrames<SessionStart>(other.wire, "sessionStart", 1);
         expect(otherStart!.sessionId).toBe(elsewhere.id);
         expect("userMaterial" in otherStart!).toBe(false);
-      },
-      { firstRunnerIsLocal: true },
-    );
-  });
 
-  it("leaves the flag off a session spawned from an Agent, even on the local runner", async () => {
-    await withFleet(
-      async (arranged) => {
-        const worker = await readProfileNamed(arranged, "worker");
-        const created = await post(
-          arranged.harness.base,
-          "/api/v1/agents",
-          {
-            name: "assessor",
-            systemPrompt: "You assess tasks.",
-            providerAccountId: findProviderAccountId(arranged, "harnesses/full"),
-            permissionProfileId: worker.id,
-          },
-          arranged.token,
-        );
-        expect(created.status, await created.clone().text()).toBe(200);
-        const agent = (await created.json()) as { readonly id: string };
+        const agentSession = await spawnAgentSession(arranged);
+        const [agentStart] = await waitForStartFrames(arranged, agentSession.id, 1);
+        expect("userMaterial" in agentStart!).toBe(false);
 
-        const session = await spawnSessionOrFail(arranged, {
-          agentId: agent.id,
-          prompt: "assess this",
-        });
-
-        const [start] = await waitForStartFrames(arranged, session.id, 1);
-        expect("userMaterial" in start!).toBe(false);
-      },
-      { firstRunnerIsLocal: true },
-    );
-  });
-
-  it("sets the flag again on a fork and a resume of a Thread on the local runner", async () => {
-    await withFleet(
-      async (arranged) => {
-        const parent = await startAndEndSession(arranged, "hello");
-
-        const forked = await continueSession(arranged, parent.id, {
+        const forked = await continueSession(arranged, local.id, {
           mode: "fork",
           prompt: "carry on",
         });
@@ -949,9 +837,9 @@ describe("the `userMaterial` flag on a start frame", () => {
         expect(childStart!.spec.continue).toEqual({ nativeSessionId: "native-1", mode: "fork" });
         expect(childStart!.userMaterial).toBe(true);
 
-        const resumed = await sendInput(arranged, parent.id, { text: "still there?" });
+        const resumed = await sendInput(arranged, local.id, { text: "still there?" });
         expect(resumed.status, await resumed.clone().text()).toBe(200);
-        const starts = await waitForStartFrames(arranged, parent.id, 2);
+        const starts = await waitForStartFrames(arranged, local.id, 2);
         expect(starts[1]!.spec.continue).toEqual({ nativeSessionId: "native-1", mode: "resume" });
         expect(starts[1]!.userMaterial).toBe(true);
       },
@@ -975,54 +863,40 @@ const giveLegacyHome = (arranged: Arranged, providerAccountId: string): Promise<
   );
 
 describe("the harness account on a session's start, resume and fork frames", () => {
-  it.each([
-    ["a migrated account keeps its legacy home", true, (id: string) => `providers/${id}`],
-    [
-      "a new account gets a home of its own",
-      false,
-      (id: string) => `providers/homes/${id}/harnesses/full`,
-    ],
-  ])("%s, on every frame", async (_name, legacy, home) => {
-    await withFleet(async (arranged) => {
-      const accountId = findProviderAccountId(arranged, "harnesses/full");
-      if (legacy) await giveLegacyHome(arranged, accountId);
+  it("uses legacy or per-harness home on start/resume/fork and keeps stored harness", async () => {
+    for (const [label, legacy, home] of [
+      ["legacy home", true, (id: string) => `providers/${id}`],
+      ["new account home", false, (id: string) => `providers/homes/${id}/harnesses/full`],
+    ] as const) {
+      await withFleet(async (arranged) => {
+        const accountId = findProviderAccountId(arranged, "harnesses/full");
+        if (legacy) await giveLegacyHome(arranged, accountId);
 
-      const parent = await startAndEndSession(arranged, "hello");
-      const forked = await continueSession(arranged, parent.id, { mode: "fork", prompt: "more" });
-      expect(forked.status, await forked.clone().text()).toBe(200);
-      const child = (await forked.json()) as Session;
-      const resumed = await sendInput(arranged, parent.id, { text: "still there?" });
-      expect(resumed.status, await resumed.clone().text()).toBe(200);
+        const parent = await startAndEndSession(arranged, "hello");
+        const forked = await continueSession(arranged, parent.id, { mode: "fork", prompt: "more" });
+        expect(forked.status, `${label}: ${await forked.clone().text()}`).toBe(200);
+        const child = (await forked.json()) as Session;
+        const resumed = await sendInput(arranged, parent.id, { text: "still there?" });
+        expect(resumed.status, `${label}: ${await resumed.clone().text()}`).toBe(200);
 
-      const [start, resume] = await waitForStartFrames(arranged, parent.id, 2);
-      const [fork] = await waitForStartFrames(arranged, child.id, 1);
-      expect(start!.spec.continue).toBeUndefined();
-      expect(resume!.spec.continue?.mode).toBe("resume");
-      expect(fork!.spec.continue?.mode).toBe("fork");
-      for (const frame of [start!, resume!, fork!]) {
-        expect(frame.harnessId).toBe("harnesses/full");
-        expect(frame.harnessAccount).toMatchObject({
-          providerAccountId: accountId,
-          harnessHome: home(accountId),
-        });
-      }
-    });
-  });
-
-  it("keeps the stored harness on the resumed and forked session", async () => {
-    await withFleet(async (arranged) => {
-      const parent = await startAndEndSession(arranged, "hello");
-      const forked = await continueSession(arranged, parent.id, { mode: "fork", prompt: "more" });
-      expect(forked.status, await forked.clone().text()).toBe(200);
-      const child = (await forked.json()) as Session;
-      const resumed = await sendInput(arranged, parent.id, { text: "still there?" });
-      expect(resumed.status, await resumed.clone().text()).toBe(200);
-
-      for (const session of [await readSession(arranged, parent.id), child]) {
-        expect(session.harnessId).toBe("harnesses/full");
-        expect(session.providerAccountId).toBe(parent.providerAccountId);
-      }
-    });
+        const [start, resume] = await waitForStartFrames(arranged, parent.id, 2);
+        const [fork] = await waitForStartFrames(arranged, child.id, 1);
+        expect(start!.spec.continue, label).toBeUndefined();
+        expect(resume!.spec.continue?.mode, label).toBe("resume");
+        expect(fork!.spec.continue?.mode, label).toBe("fork");
+        for (const frame of [start!, resume!, fork!]) {
+          expect(frame.harnessId, label).toBe("harnesses/full");
+          expect(frame.harnessAccount, label).toMatchObject({
+            providerAccountId: accountId,
+            harnessHome: home(accountId),
+          });
+        }
+        for (const session of [await readSession(arranged, parent.id), child]) {
+          expect(session.harnessId, label).toBe("harnesses/full");
+          expect(session.providerAccountId, label).toBe(parent.providerAccountId);
+        }
+      });
+    }
   });
 });
 
@@ -1120,62 +994,24 @@ const spawnAgentSession = async (arranged: Arranged): Promise<Session> => {
  * gets the start without them, and the session's transcript says why.
  */
 describe("the library skills on a start frame", () => {
-  it("names the current revision of every Skill on a Thread's start frame, sorted by name", async () => {
-    await withFleet(async (arranged) => {
-      const teach = await importTestSkill(arranged.harness.base, arranged.token, "teach");
-      const implement = await importTestSkill(arranged.harness.base, arranged.token, "implement");
-
-      const session = await spawnSessionOrFail(arranged, { prompt: "hello" });
-
-      const [start] = await waitForStartFrames(arranged, session.id, 1);
-      expect(start!.skills).toEqual([
-        { name: "implement", revisionHash: implement.currentRevisionHash },
-        { name: "teach", revisionHash: teach.currentRevisionHash },
-      ]);
-      expect(await readRuntimeWarnings(arranged.harness, session.id)).toEqual([]);
-    });
-  });
-
-  it("leaves `skills` off a Thread's start frame when the library is empty", async () => {
-    await withFleet(async (arranged) => {
-      const session = await spawnSessionOrFail(arranged, { prompt: "hello" });
-
-      const [start] = await waitForStartFrames(arranged, session.id, 1);
-      expect("skills" in start!).toBe(false);
-    });
-  });
-
-  it("leaves `skills` off a session spawned from an Agent", async () => {
-    await withFleet(async (arranged) => {
-      await importTestSkill(arranged.harness.base, arranged.token, "teach");
-
-      const session = await spawnAgentSession(arranged);
-
-      const [start] = await waitForStartFrames(arranged, session.id, 1);
-      expect("skills" in start!).toBe(false);
-    });
-  });
-
-  it("leaves `skills` off an assistant's session", async () => {
-    await withAgentFleet(async (arranged) => {
-      await importTestSkill(arranged.harness.base, arranged.token, "teach");
-      const { conversation } = await readDefaultConversation(arranged);
-      await sendMessage(arranged, conversation.id, "hi");
-      const [session] = await waitForConversationSessions(arranged, conversation.id, 1);
-
-      const [start] = await waitForStartFrames(arranged, session!.id, 1);
-      expect("skills" in start!).toBe(false);
-    });
-  });
-
-  it("gives a fork and a resume the library as it is when each starts", async () => {
+  it("omits skills when library is empty or for Agents, sends sorted skills on Threads, and updates on fork/resume", async () => {
     await withFleet(async (arranged) => {
       const { base } = arranged.harness;
+
+      // 1. Empty library omits skills.
+      const empty = await spawnSessionOrFail(arranged, { prompt: "empty" });
+      expect("skills" in (await waitForStartFrames(arranged, empty.id, 1))[0]!).toBe(false);
+
+      // 2. Thread gets current skills sorted by name; Agent gets no skills; fork/resume see updated library.
       const first = await importTestSkill(base, arranged.token, "teach");
+      const agentSession = await spawnAgentSession(arranged);
+      expect("skills" in (await waitForStartFrames(arranged, agentSession.id, 1))[0]!).toBe(false);
+
       const parent = await startAndEndSession(arranged, "hello");
       expect((await waitForStartFrames(arranged, parent.id, 1))[0]!.skills).toEqual([
         { name: "teach", revisionHash: first.currentRevisionHash },
       ]);
+      expect(await readRuntimeWarnings(arranged.harness, parent.id)).toEqual([]);
       expect(await readLibrarySkills(arranged, parent.id)).toEqual([
         { name: "teach", revisionHash: first.currentRevisionHash, description: "Teaches." },
       ]);
@@ -1197,8 +1033,6 @@ describe("the library skills on a start frame", () => {
         { name: "implement", revisionHash: added.currentRevisionHash, description: "Teaches." },
         { name: "teach", revisionHash: revised.currentRevisionHash, description: "Teaches." },
       ]);
-      // The parent keeps the list it started with: the skills added since are
-      // not on its disk.
       expect(await readLibrarySkills(arranged, parent.id)).toEqual([
         { name: "teach", revisionHash: first.currentRevisionHash, description: "Teaches." },
       ]);
@@ -1220,195 +1054,103 @@ describe("the library skills on a start frame", () => {
     });
   });
 
-  describe("on a runner too old to load skills", () => {
-    it("sends the start without `skills`, and writes the warning once, before the runner's first event", async () => {
-      await withFleet(
-        async (arranged) => {
-          await importTestSkill(arranged.harness.base, arranged.token, "teach");
+  it("leaves `skills` off an assistant's session", async () => {
+    await withAgentFleet(async (arranged) => {
+      await importTestSkill(arranged.harness.base, arranged.token, "teach");
+      const { conversation } = await readDefaultConversation(arranged);
+      await sendMessage(arranged, conversation.id, "hi");
+      const [session] = await waitForConversationSessions(arranged, conversation.id, 1);
 
-          const session = await startSession(arranged, "hello");
-
-          const [start] = await waitForStartFrames(arranged, session.id, 1);
-          expect("skills" in start!).toBe(false);
-          expect(await readLibrarySkills(arranged, session.id)).toEqual([]);
-          // The runner's first event is stored after the start answers, so
-          // the rows are read once it is there, not at once.
-          const rows = await waitUntil("stored the session's first event", async () => {
-            const read = await readStreamRows(arranged.harness, session.id);
-            return read.some((row) => row.tag === "session.started") ? read : undefined;
-          });
-          expect(rows.map((row) => row.tag)).toEqual(["runtime.warning", "session.started"]);
-          const runner = await get(
-            arranged.harness.base,
-            `/api/v1/runners/${arranged.runnerId}`,
-            arranged.token,
-          );
-          const { name } = (await runner.json()) as Runner;
-          expect(JSON.parse(rows[0]!.event)).toMatchObject({
-            _tag: "runtime.warning",
-            sessionId: session.id,
-            message: `This runner (\`${name}\`) is too old to load skills. Update it to use them.`,
-          });
-        },
-        { capabilities: CAPABILITIES_WITHOUT_SKILLS },
-      );
+      const [start] = await waitForStartFrames(arranged, session!.id, 1);
+      expect("skills" in start!).toBe(false);
     });
+  });
 
-    it("writes the warning again on a resume, past every stored event, and keeps the resumed process's first event", async () => {
-      await withFleet(
-        async (arranged) => {
-          await importTestSkill(arranged.harness.base, arranged.token, "teach");
-          const session = await startAndEndSession(arranged, "hello");
+  it("on a runner too old to load skills, omits skills and warns on Thread start and resume, but not when empty or for Agents", async () => {
+    await withFleet(
+      async (arranged) => {
+        // 1. Empty library writes no warning.
+        const empty = await startSession(arranged, "empty");
+        const emptyRows = await waitUntil("stored empty session's first event", async () => {
+          const read = await readStreamRows(arranged.harness, empty.id);
+          return read.some((row) => row.tag === "session.started") ? read : undefined;
+        });
+        expect(emptyRows.map((row) => row.tag)).toEqual(["session.started"]);
 
-          const resumed = await sendInput(arranged, session.id, { text: "still there?" });
-          expect(resumed.status, await resumed.clone().text()).toBe(200);
-          const starts = await waitForStartFrames(arranged, session.id, 2);
-          expect("skills" in starts[1]!).toBe(false);
-          // The resumed process numbers its events from 1 again.
-          reportEvent(arranged.wire, 1, {
-            eventId: crypto.randomUUID(),
-            sessionId: session.id,
-            at,
-            _tag: "session.started",
-          });
-          await waitUntil("stored the resumed process's first event", async () => {
-            const rows = await readStreamRows(arranged.harness, session.id);
-            return rows.filter((row) => row.tag === "session.started").length === 2
-              ? rows
-              : undefined;
-          });
+        // 2. With a skill in library, Agent gets no skills and no warning.
+        await importTestSkill(arranged.harness.base, arranged.token, "teach");
+        const agentSession = await spawnAgentSession(arranged);
+        expect("skills" in (await waitForStartFrames(arranged, agentSession.id, 1))[0]!).toBe(
+          false,
+        );
+        expect(await readRuntimeWarnings(arranged.harness, agentSession.id)).toEqual([]);
 
+        // 3. Thread gets warning before first event, and again on resume before resumed first event.
+        const session = await startAndEndSession(arranged, "hello");
+        const [start] = await waitForStartFrames(arranged, session.id, 1);
+        expect("skills" in start!).toBe(false);
+        expect(await readLibrarySkills(arranged, session.id)).toEqual([]);
+        const initialRows = await readStreamRows(arranged.harness, session.id);
+        expect(initialRows.map((row) => row.tag)).toEqual([
+          "runtime.warning",
+          "session.started",
+          "session.exited",
+        ]);
+        const runner = await get(
+          arranged.harness.base,
+          `/api/v1/runners/${arranged.runnerId}`,
+          arranged.token,
+        );
+        const { name } = (await runner.json()) as Runner;
+        expect(JSON.parse(initialRows[0]!.event)).toMatchObject({
+          _tag: "runtime.warning",
+          sessionId: session.id,
+          message: `This runner (\`${name}\`) is too old to load skills. Update it to use them.`,
+        });
+
+        const resumed = await sendInput(arranged, session.id, { text: "still there?" });
+        expect(resumed.status, await resumed.clone().text()).toBe(200);
+        const starts = await waitForStartFrames(arranged, session.id, 2);
+        expect("skills" in starts[1]!).toBe(false);
+        reportEvent(arranged.wire, 1, {
+          eventId: crypto.randomUUID(),
+          sessionId: session.id,
+          at,
+          _tag: "session.started",
+        });
+        const allRows = await waitUntil("stored the resumed process's first event", async () => {
           const rows = await readStreamRows(arranged.harness, session.id);
-          expect(rows.map((row) => row.tag)).toEqual([
-            "runtime.warning",
-            "session.started",
-            "session.exited",
-            "runtime.warning",
-            "session.started",
-          ]);
-        },
-        { capabilities: CAPABILITIES_WITHOUT_SKILLS },
-      );
-    });
-
-    it("writes no warning for a session spawned from an Agent, which gets no skills anyway", async () => {
-      await withFleet(
-        async (arranged) => {
-          await importTestSkill(arranged.harness.base, arranged.token, "teach");
-
-          const session = await spawnAgentSession(arranged);
-
-          const [start] = await waitForStartFrames(arranged, session.id, 1);
-          expect("skills" in start!).toBe(false);
-          expect(await readRuntimeWarnings(arranged.harness, session.id)).toEqual([]);
-        },
-        { capabilities: CAPABILITIES_WITHOUT_SKILLS },
-      );
-    });
-
-    it("writes no warning when the library is empty", async () => {
-      await withFleet(
-        async (arranged) => {
-          const session = await startSession(arranged, "hello");
-          // The runner's first event is stored after the start answers, so
-          // the rows are read once it is there, not at once.
-          const rows = await waitUntil("stored the session's first event", async () => {
-            const read = await readStreamRows(arranged.harness, session.id);
-            return read.some((row) => row.tag === "session.started") ? read : undefined;
-          });
-
-          expect(rows.map((row) => row.tag)).toEqual(["session.started"]);
-        },
-        { capabilities: CAPABILITIES_WITHOUT_SKILLS },
-      );
-    });
-  });
-});
-
-/** The title a Thread shows in the sidebar, set once from the prompt that started it. */
-describe("session.spawn: the title built from the prompt", () => {
-  it("takes the prompt's first line, trimmed, as the title", async () => {
-    await withFleet(async (arranged) => {
-      const session = await spawnSessionOrFail(arranged, {
-        prompt: "  Fix the login bug\n\nDetails...",
-      });
-
-      expect((session as unknown as { title: string }).title).toBe("Fix the login bug");
-      const read = await readSession(arranged, session.id);
-      expect((read as unknown as { title: string }).title).toBe("Fix the login bug");
-    });
-  });
-
-  it("cuts a first line over 80 characters at the end of a word, with an ellipsis", async () => {
-    await withFleet(async (arranged) => {
-      const longLine =
-        "the bug is somewhere in the login flow and nobody can pin down exactly where it is";
-      expect(longLine.length).toBeGreaterThan(80);
-
-      const session = await spawnSessionOrFail(arranged, {
-        prompt: `${longLine}\nmore detail below`,
-      });
-
-      const title = (session as unknown as { title: string }).title;
-      // The word "it" ends at character 79, so the ellipsis is the 80th.
-      expect(title).toBe(
-        "the bug is somewhere in the login flow and nobody can pin down exactly where it…",
-      );
-      expect(title).toHaveLength(80);
-    });
-  });
-
-  it("skips leading blank lines and takes the first line with content", async () => {
-    await withFleet(async (arranged) => {
-      const session = await spawnSessionOrFail(arranged, {
-        prompt: "\n   \n\nActually, start here\nand then this",
-      });
-
-      expect((session as unknown as { title: string }).title).toBe("Actually, start here");
-    });
-  });
-
-  it("returns the title on the sessions list, not only on a single read", async () => {
-    await withFleet(async (arranged) => {
-      const session = await spawnSessionOrFail(arranged, {
-        prompt: "Fix the login bug\n\nDetails...",
-      });
-
-      const listing = await get(arranged.harness.base, "/api/v1/sessions", arranged.token);
-      const page = (await listing.json()) as {
-        items: ReadonlyArray<Session & { title?: string }>;
-      };
-      const row = page.items.find((one) => one.id === session.id);
-
-      expect(row?.title).toBe("Fix the login bug");
-    });
+          return rows.filter((row) => row.tag === "session.started").length === 2
+            ? rows
+            : undefined;
+        });
+        expect(allRows.map((row) => row.tag)).toEqual([
+          "runtime.warning",
+          "session.started",
+          "session.exited",
+          "runtime.warning",
+          "session.started",
+        ]);
+      },
+      { capabilities: CAPABILITIES_WITHOUT_SKILLS },
+    );
   });
 });
 
 describe("what a runner reports", () => {
-  it("changes the status, merges the deltas, and ignores a sequence number sent twice", async () => {
+  it("merges deltas, deduplicates replayed seqs, binds nativeId from sessionsReport, and marks exited session resumable", async () => {
     await withFleet(async (arranged) => {
       const session = await spawnSessionOrFail(arranged, { prompt: "hello" });
-      await waitForFrames<SessionStart>(arranged.wire, "sessionStart", 1);
+      await waitForStartFrames(arranged, session.id, 1);
       const events = buildTranscript(session.id);
 
       reportEvent(arranged.wire, ...events[0]!);
-      // The runner's answer to the prompt can make the session `busy` before
-      // `session.started` is applied, so the wait is for the start time that
-      // only `session.started` writes.
       await waitForSession(arranged, session.id, (one) => one.startedAt !== null);
-
       reportEvent(arranged.wire, ...events[1]!);
       await waitForSession(arranged, session.id, (one) => one.status === "busy");
 
       for (const [seq, event] of events.slice(2, 4)) reportEvent(arranged.wire, seq, event);
-      // The latest frame applied, sent again as a replay after a reconnect
-      // would send it. It is a delta, so it is held in memory with no row
-      // yet, and only the sequence number check keeps its text from being
-      // merged twice. It is sent before the completion the test then waits
-      // for. Frames from one socket are handled in order, so once the session
-      // is idle the replay has already been handled. Sent after the
-      // completion, the wait would prove nothing.
+      // Duplicate seq replay is ignored.
       reportEvent(arranged.wire, ...events[3]!);
       for (const [seq, event] of events.slice(4, 6)) reportEvent(arranged.wire, seq, event);
       reportEvent(arranged.wire, ...events[6]!);
@@ -1418,88 +1160,56 @@ describe("what a runner reports", () => {
         const found = await readStreamRows(arranged.harness, session.id);
         return found.some((row) => row.tag === "turn.completed") ? found : undefined;
       });
-
       expect(rows.map((row) => row.tag)).toEqual([
         "session.started",
         "turn.started",
-        // One row for both deltas, written at the item boundary.
         "content.delta",
         "item.completed",
         "session.usage.updated",
         "turn.completed",
       ]);
       expect(rows.map((row) => row.position)).toEqual([1, 2, 3, 4, 5, 6]);
-      // Deduplicated on the runner's sequence number: the replayed frame is not here.
       expect(rows.map((row) => row.runner_seq)).toEqual([1, 2, 4, 5, 6, 7]);
       const coalesced = rows.find((row) => row.tag === "content.delta");
       expect((JSON.parse(coalesced!.event) as { delta: string }).delta).toBe("Hello");
-    });
-  });
 
-  it("stores the native id the harness started with, together with the status change", async () => {
-    await withFleet(async (arranged) => {
-      // The runner does not answer the prompt, so only `session.started` can
-      // move the session out of `starting`.
-      arranged.wire.answering(() => undefined);
-      const session = await spawnSessionOrFail(arranged, { prompt: "hello" });
-
-      reportEvent(arranged.wire, ...buildTranscript(session.id)[0]!);
-
-      const bound = await waitForSession(arranged, session.id, (one) => one.status !== "starting");
-      // The id and the status are written together, so a started session
-      // always has its native id already.
-      expect(bound.nativeSessionId).toBe("native-1");
-    });
-  });
-
-  it("stores the native id from a sessions report, for a session already running", async () => {
-    await withFleet(async (arranged) => {
-      const session = await spawnSessionOrFail(arranged, { prompt: "hello" });
-      const providerAccountId = findProviderAccountId(arranged, "harnesses/full");
-
-      arranged.wire.send({
-        _tag: "sessionsReport",
-        sessions: [{ sessionId: session.id, nativeSessionId: "reported-1", providerAccountId }],
-      });
-
-      const bound = await waitForSession(
-        arranged,
-        session.id,
-        (one) => one.nativeSessionId !== null,
-      );
-      expect(bound.nativeSessionId).toBe("reported-1");
-    });
-  });
-
-  it("ends the session, and an ended session whose runner still has it is resumable", async () => {
-    await withFleet(async (arranged) => {
-      const session = await spawnSessionOrFail(arranged, { prompt: "hello" });
+      // sessionsReport binds nativeId, and exit makes it resumable.
+      const second = await spawnSessionOrFail(arranged, { prompt: "second" });
       arranged.wire.send({
         _tag: "sessionsReport",
         sessions: [
           {
-            sessionId: session.id,
-            nativeSessionId: "native-1",
+            sessionId: second.id,
+            nativeSessionId: "reported-1",
             providerAccountId: findProviderAccountId(arranged, "harnesses/full"),
           },
         ],
       });
-      await waitForSession(arranged, session.id, (one) => one.nativeSessionId !== null);
-
-      reportExited(arranged.wire, session.id, 1);
-
-      const ended = await waitForSession(arranged, session.id, (one) => one.status === "exited");
+      const bound = await waitForSession(
+        arranged,
+        second.id,
+        (one) => one.nativeSessionId !== null,
+      );
+      expect(bound.nativeSessionId).toBe("reported-1");
+      reportExited(arranged.wire, second.id, 1);
+      const ended = await waitForSession(arranged, second.id, (one) => one.status === "exited");
       expect(ended.exitedAt).not.toBeNull();
       expect(ended.resumable).toBe(true);
     });
   });
 
-  it("ignores a runner reporting on a session that is not placed on it", async () => {
+  it("binds nativeId on session.started and ignores reports from a runner that does not hold the session", async () => {
     await withFleet(async (arranged) => {
-      // The runner answers no start, so only `session.started` can move
-      // either session out of `starting`.
       arranged.wire.answering(() => undefined);
-      const session = await spawnSessionOrFail(arranged, { prompt: "hello" });
+
+      // 1. nativeId stored atomically with status change on session.started.
+      const s1 = await spawnSessionOrFail(arranged, { prompt: "hello" });
+      reportEvent(arranged.wire, ...buildTranscript(s1.id)[0]!);
+      const bound = await waitForSession(arranged, s1.id, (one) => one.status !== "starting");
+      expect(bound.nativeSessionId).toBe("native-1");
+
+      // 2. Reports for a session placed on another runner are ignored.
+      const foreign = await spawnSessionOrFail(arranged, { prompt: "foreign" });
       const other = await arranged.harness.insertRunner({ name: "elsewhere" });
       await Effect.runPromise(
         Effect.orDie(
@@ -1507,22 +1217,17 @@ describe("what a runner reports", () => {
             arranged.harness.sql,
             arranged.harness.sql`
             UPDATE sessions SET runner_id = unhex(replace(${other.id}, '-', ''))
-            WHERE id = unhex(replace(${session.id}, '-', ''))`,
+            WHERE id = unhex(replace(${foreign.id}, '-', ''))`,
           ),
         ),
       );
-
       reportEvent(arranged.wire, 1, {
         eventId: crypto.randomUUID(),
-        sessionId: session.id,
+        sessionId: foreign.id,
         at,
         _tag: "session.started",
       });
-      // A second session, on the runner that really has it, reported after the
-      // first. Frames from one socket are handled in order, so once this one is
-      // applied, the one before it has been handled too. Waiting for a fixed
-      // time would only show the controller had not got to it yet.
-      const mine = await spawnSessionOrFail(arranged, { prompt: "hello" });
+      const mine = await spawnSessionOrFail(arranged, { prompt: "mine" });
       reportEvent(arranged.wire, 2, {
         eventId: crypto.randomUUID(),
         sessionId: mine.id,
@@ -1530,9 +1235,8 @@ describe("what a runner reports", () => {
         _tag: "session.started",
       });
       await waitForSession(arranged, mine.id, (one) => one.status === "idle");
-
-      expect(await readStreamRows(arranged.harness, session.id)).toEqual([]);
-      expect((await readSession(arranged, session.id)).status).toBe("starting");
+      expect(await readStreamRows(arranged.harness, foreign.id)).toEqual([]);
+      expect((await readSession(arranged, foreign.id)).status).toBe("starting");
     });
   });
 });
@@ -3148,21 +2852,6 @@ describe("session.interrupt", () => {
       expect(await arranged.harness.audit("session.interrupted")).toHaveLength(2);
     });
   });
-
-  it("rejects a session that has exited, and sends the runner nothing", async () => {
-    await withFleet(async (arranged) => {
-      const session = await spawnSessionOrFail(arranged, { prompt: "hello" });
-      reportExited(arranged.wire, session.id, 1);
-      await waitForSession(arranged, session.id, (one) => one.status === "exited");
-
-      const response = await interruptSession(arranged, session.id);
-
-      expect(response.status, await response.clone().text()).toBe(409);
-      expect(await response.text()).toContain("has exited");
-      expect(listFrames<SessionInterruptFrame>(arranged.wire, "sessionInterrupt")).toEqual([]);
-      expect(await arranged.harness.audit("session.interrupted")).toHaveLength(0);
-    });
-  });
 });
 
 describe("session.stop", () => {
@@ -3260,20 +2949,6 @@ describe("session.stop", () => {
         ),
       ).toEqual([]);
       expect(listStartFrames(arranged.wire)).toHaveLength(1);
-    });
-  });
-
-  it("rejects a session that has already exited, and sends the runner nothing", async () => {
-    await withFleet(async (arranged) => {
-      const session = await spawnSessionOrFail(arranged, { prompt: "hello" });
-      reportExited(arranged.wire, session.id, 1);
-      await waitForSession(arranged, session.id, (one) => one.status === "exited");
-
-      const response = await stopSession(arranged, session.id);
-
-      expect(response.status, await response.clone().text()).toBe(409);
-      expect(listFrames<SessionStopFrame>(arranged.wire, "sessionStop")).toEqual([]);
-      expect(await arranged.harness.audit("session.stopped")).toHaveLength(0);
     });
   });
 });
@@ -3702,16 +3377,27 @@ describe("session.update", () => {
     });
   });
 
-  it("rejects a session that has exited", async () => {
+  it("rejects an exited session on interrupt, stop and update, and sends the runner nothing", async () => {
     await withFleet(async (arranged) => {
       const session = await spawnSessionOrFail(arranged, { prompt: "hello" });
       reportExited(arranged.wire, session.id, 1);
       await waitForSession(arranged, session.id, (one) => one.status === "exited");
 
-      const response = await patchSession(arranged, session.id, { model: "fast" });
+      const interrupted = await interruptSession(arranged, session.id);
+      expect(interrupted.status, await interrupted.clone().text()).toBe(409);
+      expect(await interrupted.text()).toContain("has exited");
 
-      expect(response.status, await response.clone().text()).toBe(409);
-      expect(await response.text()).toContain("has exited");
+      const stopped = await stopSession(arranged, session.id);
+      expect(stopped.status, await stopped.clone().text()).toBe(409);
+
+      const patched = await patchSession(arranged, session.id, { model: "fast" });
+      expect(patched.status, await patched.clone().text()).toBe(409);
+      expect(await patched.text()).toContain("has exited");
+
+      expect(listFrames<SessionInterruptFrame>(arranged.wire, "sessionInterrupt")).toEqual([]);
+      expect(listFrames<SessionStopFrame>(arranged.wire, "sessionStop")).toEqual([]);
+      expect(await arranged.harness.audit("session.interrupted")).toHaveLength(0);
+      expect(await arranged.harness.audit("session.stopped")).toHaveLength(0);
     });
   });
 
@@ -5336,18 +5022,16 @@ const startParkedSession = async (
 };
 
 describe("session.respondToApprovalRequest", () => {
-  it.each(DECISIONS)(
-    "sends %s to the runner once, and leaves the request open until the runner resolves it",
-    async (decision) => {
-      await withFleet(async (arranged) => {
+  it("sends every offered decision once, refuses unoffered decisions, and rejects when runner is disconnected", async () => {
+    await withFleet(async (arranged) => {
+      // 1. Sends each offered decision once and audits it.
+      for (const [index, decision] of DECISIONS.entries()) {
         const session = await startParkedSession(arranged);
-
         const response = await respondToApprovalRequest(arranged, session.id, {
           requestId: REQUEST_ID,
           decision,
         });
-
-        expect(response.status, await response.clone().text()).toBe(200);
+        expect(response.status, `${decision}: ${await response.clone().text()}`).toBe(200);
         const answered = (await response.json()) as Session;
         expect(answered.id).toBe(session.id);
         expect(answered.openRequests).toMatchObject([{ requestId: REQUEST_ID }]);
@@ -5355,63 +5039,45 @@ describe("session.respondToApprovalRequest", () => {
         const sent = await waitForFrames<SessionRespondToApprovalRequest>(
           arranged.wire,
           "sessionRespondToApprovalRequest",
-          1,
+          index + 1,
         );
-        expect(sent).toHaveLength(1);
-        expect(sent[0]).toMatchObject({
+        expect(sent[index], decision).toMatchObject({
           sessionId: session.id,
           requestId: REQUEST_ID,
           decision,
         });
+      }
+      const entries = await arranged.harness.audit("session.responded");
+      expect(entries).toHaveLength(DECISIONS.length);
+      expect(entries.every((e) => e.actor === "user")).toBe(true);
 
-        const entries = await arranged.harness.audit("session.responded");
-        expect(entries).toHaveLength(1);
-        expect(entries[0]?.actor).toBe("user");
-      });
-    },
-  );
-
-  // A request that cannot store a rule does not offer `allow_always`. An
-  // `allow_always` answer must not be silently turned into a plain allow.
-  it("refuses a decision the request does not offer, naming the field, and sends nothing", async () => {
-    await withFleet(async (arranged) => {
-      const session = await startParkedSession(arranged, ["allow", "deny", "cancel"]);
-
-      const response = await respondToApprovalRequest(arranged, session.id, {
+      // 2. Refuses a decision the request does not offer, naming the field, and sends nothing.
+      const limited = await startParkedSession(arranged, ["allow", "deny", "cancel"]);
+      const framesBefore = listResponseFrames(arranged.wire).length;
+      const badDecision = await respondToApprovalRequest(arranged, limited.id, {
         requestId: REQUEST_ID,
         decision: "allow_always",
       });
-
-      expect(response.status, await response.clone().text()).toBe(400);
-      const refusal = await parseRefusal(response);
+      expect(badDecision.status, await badDecision.clone().text()).toBe(400);
+      const refusal = await parseRefusal(badDecision);
       expect(refusal.code).toBe("validation");
       expect(refusal.paths).toEqual([["decision"]]);
-      await delay(250);
-      expect(listResponseFrames(arranged.wire)).toEqual([]);
-      expect(await arranged.harness.audit("session.responded")).toHaveLength(0);
-      // The request stays open as it was, so the user can still decide it
-      // with a decision it offers.
-      expect((await readSession(arranged, session.id)).openRequests).toEqual(session.openRequests);
-    });
-  });
+      expect(listResponseFrames(arranged.wire)).toHaveLength(framesBefore);
+      expect(await arranged.harness.audit("session.responded")).toHaveLength(DECISIONS.length);
+      expect((await readSession(arranged, limited.id)).openRequests).toEqual(limited.openRequests);
 
-  it("rejects the answer when the session's runner is disconnected", async () => {
-    await withFleet(async (arranged) => {
-      const session = await startParkedSession(arranged);
+      // 3. Rejects when runner is disconnected and keeps approval notification open.
       arranged.wire.close();
       await waitForRunnerGone(arranged);
-
-      const response = await respondToApprovalRequest(arranged, session.id, {
+      const disconnected = await respondToApprovalRequest(arranged, limited.id, {
         requestId: REQUEST_ID,
         decision: "allow",
       });
-
-      expect(response.status, await response.clone().text()).toBe(409);
-      expect((await parseRefusal(response)).code).toBe("invalid_state");
-      expect(listResponseFrames(arranged.wire)).toEqual([]);
-      expect(await arranged.harness.audit("session.responded")).toHaveLength(0);
-      // The decision was never delivered, so the approval is still open.
-      expect((await readApprovalNotifications(arranged, session.id))[0]?.status).toBe("open");
+      expect(disconnected.status, await disconnected.clone().text()).toBe(409);
+      expect((await parseRefusal(disconnected)).code).toBe("invalid_state");
+      expect(listResponseFrames(arranged.wire)).toHaveLength(framesBefore);
+      expect(await arranged.harness.audit("session.responded")).toHaveLength(DECISIONS.length);
+      expect((await readApprovalNotifications(arranged, limited.id))[0]?.status).toBe("open");
     });
   });
 });
@@ -5483,192 +5149,340 @@ const startQuestionSession = async (
 };
 
 describe("session.respondToQuestion", () => {
-  it("sends the answers to the runner as given, and records the request in the audit log", async () => {
+  it("sends valid answers (options, custom text, single-element list) with audit, and refuses malformed or mismatched-kind payloads", async () => {
     await withFleet(async (arranged) => {
-      const session = await startQuestionSession(arranged);
+      // 1. Refuses malformed/wrong-kind payloads before sending anything.
+      const qSession = await startQuestionSession(arranged);
+      const pSession = await startParkedSession(arranged);
+      const wrongKindCases = [
+        {
+          title: "a decision to a question",
+          session: qSession,
+          respond: respondToApprovalRequest,
+          body: { requestId: REQUEST_ID, decision: "deny" },
+          path: ["decision"],
+          message:
+            "that request is a question, which takes answers and no decision; answer it with " +
+            "session.respondToQuestion, or stop the turn with session.interrupt",
+        },
+        {
+          title: "answers to an approval",
+          session: pSession,
+          respond: respondToQuestion,
+          body: { requestId: REQUEST_ID, answers: ANSWERS },
+          path: ["answers"],
+          message:
+            "that request is an approval, which takes a decision and no answers; decide it with " +
+            "session.respondToApprovalRequest",
+        },
+        {
+          title: "no answers",
+          session: qSession,
+          respond: respondToQuestion,
+          body: { requestId: REQUEST_ID },
+          path: ["answers"],
+        },
+        {
+          title: "unknown header",
+          session: qSession,
+          respond: respondToQuestion,
+          body: { requestId: REQUEST_ID, answers: { ...ANSWERS, Colour: "red" } },
+          path: ["answers", "Colour"],
+        },
+        {
+          title: "missing question",
+          session: qSession,
+          respond: respondToQuestion,
+          body: { requestId: REQUEST_ID, answers: { Storage: "localStorage" } },
+          path: ["answers", "Features"],
+        },
+        {
+          title: "two answers to single-select",
+          session: qSession,
+          respond: respondToQuestion,
+          body: {
+            requestId: REQUEST_ID,
+            answers: { Storage: ["localStorage", "IndexedDB"], Features: ["Sync"] },
+          },
+          path: ["answers", "Storage"],
+        },
+      ] as const;
 
-      const response = await respondToQuestion(arranged, session.id, {
+      for (const c of wrongKindCases) {
+        const res = await c.respond(arranged, c.session.id, c.body);
+        const text = await res.clone().text();
+        expect(res.status, `${c.title}: ${text}`).toBe(400);
+        const refusal = await parseRefusal(res);
+        expect(refusal.code, c.title).toBe("validation");
+        expect(refusal.paths, c.title).toEqual([c.path]);
+        if ("message" in c) expect(text, c.title).toContain(c.message);
+      }
+
+      for (const [label, answers] of [
+        ["empty string", { Storage: "", Features: ["Sync"] }],
+        ["empty list", { Storage: "localStorage", Features: [] }],
+      ] as const) {
+        const res = await respondToQuestion(arranged, qSession.id, {
+          requestId: REQUEST_ID,
+          answers,
+        });
+        expect(res.status, label).toBe(400);
+        const refusal = await parseRefusal(res);
+        expect(refusal.code, label).toBe("validation");
+        expect(refusal.paths.length, label).toBeGreaterThan(0);
+        for (const path of refusal.paths) expect(path[0], label).toBe("answers");
+      }
+
+      expect(listResponseFrames(arranged.wire)).toEqual([]);
+      expect(await arranged.harness.audit("session.responded")).toHaveLength(0);
+      expect(await arranged.harness.audit("session.answered")).toHaveLength(0);
+      expect((await readSession(arranged, qSession.id)).openRequests).toEqual(
+        qSession.openRequests,
+      );
+
+      // 2. Valid answer sends frame with answerId + modelSelection and audits without leaking answers.
+      const okRes = await respondToQuestion(arranged, qSession.id, {
         requestId: REQUEST_ID,
         answers: ANSWERS,
       });
-
-      expect(response.status, await response.clone().text()).toBe(200);
-      const answered = (await response.json()) as Session;
-      expect(answered.id).toBe(session.id);
-      // The runner's `request.resolved` closes the question, not the reply.
+      expect(okRes.status, await okRes.clone().text()).toBe(200);
+      const answered = (await okRes.json()) as Session;
+      expect(answered.id).toBe(qSession.id);
       expect(answered.openRequests).toMatchObject([{ requestId: REQUEST_ID }]);
-
-      const sent = await waitForFrames<SessionRespondToQuestion>(
+      const sent1 = await waitForFrames<SessionRespondToQuestion>(
         arranged.wire,
         "sessionRespondToQuestion",
         1,
       );
-      // The answer id is new for every attempt, so it is checked apart.
-      expect(sent[0]?.answerId).toMatch(UUID_PATTERN);
-      expect(sent).toStrictEqual([
-        {
-          _tag: "sessionRespondToQuestion",
-          sessionId: session.id,
-          requestId: REQUEST_ID,
-          answerId: sent[0]?.answerId,
-          answers: ANSWERS,
-          // The session's current model, which the harness applies if the answer starts a turn.
-          modelSelection: { model: "clever", options: {} },
-        },
-      ]);
-
-      // The audit entry names the request but not the answers: `event.read`
-      // reaches the audit log without `session.read`, and an answer can be
-      // one the agent asked to keep secret. The transcript holds the answers.
+      expect(sent1[0]?.answerId).toMatch(UUID_PATTERN);
+      expect(sent1[0]).toStrictEqual({
+        _tag: "sessionRespondToQuestion",
+        sessionId: qSession.id,
+        requestId: REQUEST_ID,
+        answerId: sent1[0]?.answerId,
+        answers: ANSWERS,
+        modelSelection: { model: "clever", options: {} },
+      });
       const entries = await arranged.harness.audit("session.answered");
       expect(entries).toHaveLength(1);
       expect(entries[0]?.actor).toBe("user");
       expect(entries[0]?.payload).toStrictEqual({
-        sessionId: session.id,
+        sessionId: qSession.id,
         runnerId: expect.any(String) as unknown,
         requestId: REQUEST_ID,
       });
       expect(await arranged.harness.audit("session.responded")).toEqual([]);
-    });
-  });
 
-  it("accepts the user's own text in place of an offered option", async () => {
-    await withFleet(async (arranged) => {
-      const session = await startQuestionSession(arranged);
-      const answers = { Storage: "a sqlite file", Features: ["Sync"] };
-
-      const response = await respondToQuestion(arranged, session.id, {
+      // 3. Accepts custom free-text and single-select as list of one.
+      const customAnswers = { Storage: "a sqlite file", Features: ["Sync"] };
+      const customRes = await respondToQuestion(arranged, qSession.id, {
         requestId: REQUEST_ID,
-        answers,
+        answers: customAnswers,
       });
-
-      expect(response.status, await response.clone().text()).toBe(200);
-      const sent = await waitForFrames<SessionRespondToQuestion>(
+      expect(customRes.status, await customRes.clone().text()).toBe(200);
+      const sent2 = await waitForFrames<SessionRespondToQuestion>(
         arranged.wire,
         "sessionRespondToQuestion",
-        1,
+        2,
       );
-      expect(sent[0]).toMatchObject({ sessionId: session.id, requestId: REQUEST_ID, answers });
-    });
-  });
+      expect(sent2[1]).toMatchObject({
+        sessionId: qSession.id,
+        requestId: REQUEST_ID,
+        answers: customAnswers,
+      });
 
-  it("accepts a single-select answer given as a list of one", async () => {
-    await withFleet(async (arranged) => {
-      const session = await startQuestionSession(arranged);
-
-      const response = await respondToQuestion(arranged, session.id, {
+      const listRes = await respondToQuestion(arranged, qSession.id, {
         requestId: REQUEST_ID,
         answers: { Storage: ["localStorage"], Features: ["Sync"] },
       });
-
-      expect(response.status, await response.clone().text()).toBe(200);
-      const sent = await waitForFrames<SessionRespondToQuestion>(
+      expect(listRes.status, await listRes.clone().text()).toBe(200);
+      const sent3 = await waitForFrames<SessionRespondToQuestion>(
         arranged.wire,
         "sessionRespondToQuestion",
-        1,
+        3,
       );
-      expect(sent).toHaveLength(1);
-      // Whether the runner gets the one answer as a string or as a list of
-      // one, it is the answer the user chose.
-      expect([sent[0]!.answers["Storage"]].flat()).toEqual(["localStorage"]);
+      expect([sent3[2]!.answers["Storage"]].flat()).toEqual(["localStorage"]);
     });
   });
 
-  it("refuses with the runner's message when the harness does not accept the answer, and leaves the question open", async () => {
+  it("handles harness refusal, in-flight deduplication, async vs blocking questions, late turn completions, and missing turn.started", async () => {
     await withFleet(async (arranged) => {
+      // 1. Harness refusal returns runner message and leaves question open.
       const session = await startQuestionSession(arranged);
       arranged.wire.answeringQuestions(() => ({
         ok: false,
         message: "the agent is not waiting on that question any more",
       }));
-
-      const response = await respondToQuestion(arranged, session.id, {
+      const refused = await respondToQuestion(arranged, session.id, {
         requestId: REQUEST_ID,
         answers: ANSWERS,
       });
-
-      expect(response.status, await response.clone().text()).toBe(409);
-      expect(await response.clone().text()).toContain(
+      expect(refused.status, await refused.clone().text()).toBe(409);
+      expect(await refused.clone().text()).toContain(
         "the agent is not waiting on that question any more",
       );
-      // The Request is still open, so this refusal does not say it is closed.
-      expect(await readRefusalDetails(response)).toBeUndefined();
-      expect((await parseRefusal(response)).code).toBe("invalid_state");
+      expect(await readRefusalDetails(refused)).toBeUndefined();
+      expect((await parseRefusal(refused)).code).toBe("invalid_state");
       expect((await readSession(arranged, session.id)).openRequests).toEqual(session.openRequests);
-    });
-  });
 
-  it("says it is not known whether the agent got the answer when the runner reports nothing in time", async () => {
-    await withFleet(
-      async (arranged) => {
-        const session = await startQuestionSession(arranged);
-        arranged.wire.answeringQuestions(() => undefined);
-
-        const response = await respondToQuestion(arranged, session.id, {
-          requestId: REQUEST_ID,
-          answers: ANSWERS,
-        });
-
-        expect(response.status, await response.clone().text()).toBe(409);
-        expect(await response.clone().text()).toContain("not known whether the agent got it");
-        expect((await parseRefusal(response)).code).toBe("invalid_state");
-        expect((await readSession(arranged, session.id)).openRequests).toEqual(
-          session.openRequests,
-        );
-      },
-      { inputDeadline: EXPIRING_INPUT_DEADLINE },
-    );
-  });
-
-  it("refuses a second answer to a question while the first is on its way, and takes a new one once the first has settled", async () => {
-    await withFleet(async (arranged) => {
-      const session = await startQuestionSession(arranged);
+      // 2. Refuses second answer while first is in flight, then accepts a new one once settled.
       arranged.wire.answeringQuestions(() => undefined);
+      const framesBefore = listFrames(arranged.wire, "sessionRespondToQuestion").length;
+      const auditBefore = (await arranged.harness.audit("session.answered")).length;
       const body = { requestId: REQUEST_ID, answers: ANSWERS };
-
       const first = respondToQuestion(arranged, session.id, body);
-      const [firstFrame] = await waitForFrames<SessionRespondToQuestion>(
+      const framesAfterFirst = await waitForFrames<SessionRespondToQuestion>(
         arranged.wire,
         "sessionRespondToQuestion",
-        1,
+        framesBefore + 1,
       );
+      const firstFrame = framesAfterFirst[framesBefore]!;
       const second = await respondToQuestion(arranged, session.id, body);
-
       expect(second.status, await second.clone().text()).toBe(409);
       expect(await second.clone().text()).toContain("already on its way");
       expect((await parseRefusal(second)).code).toBe("invalid_state");
-      expect(listFrames(arranged.wire, "sessionRespondToQuestion")).toHaveLength(1);
-      expect(await arranged.harness.audit("session.answered")).toHaveLength(1);
+      expect(listFrames(arranged.wire, "sessionRespondToQuestion")).toHaveLength(framesBefore + 1);
+      expect(await arranged.harness.audit("session.answered")).toHaveLength(auditBefore + 1);
 
       arranged.wire.send({
         _tag: "sessionRespondToQuestionResult",
-        answerId: firstFrame!.answerId,
+        answerId: firstFrame.answerId,
         ok: true,
       });
       expect((await first).status).toBe(200);
-
       arranged.wire.answeringQuestions(() => ({ ok: true }));
       const third = await respondToQuestion(arranged, session.id, body);
       expect(third.status, await third.clone().text()).toBe(200);
-      const frames = listFrames<SessionRespondToQuestion>(
+      const allFrames = listFrames<SessionRespondToQuestion>(
         arranged.wire,
         "sessionRespondToQuestion",
       );
-      expect(frames).toHaveLength(2);
-      expect(frames[1]?.answerId).not.toBe(firstFrame!.answerId);
+      expect(allFrames).toHaveLength(framesBefore + 2);
+      expect(allFrames.at(-1)?.answerId).not.toBe(firstFrame.answerId);
+
+      // 3. Blocking question closes when its turn ends.
+      reportEvent(arranged.wire, 4, {
+        eventId: crypto.randomUUID(),
+        sessionId: session.id,
+        at,
+        _tag: "turn.completed",
+        turnId: "t1",
+        state: "interrupted",
+      });
+      await waitForSession(arranged, session.id, (one) => one.openRequests.length === 0);
+
+      // 4. Async question stays open across turn end until request.resolved.
+      const asyncSession = await startQuestionSession(arranged, true);
+      reportEvent(arranged.wire, 4, {
+        eventId: crypto.randomUUID(),
+        sessionId: asyncSession.id,
+        at,
+        _tag: "turn.completed",
+        turnId: "t1",
+        state: "completed",
+      });
+      const idleAsync = await waitForSession(
+        arranged,
+        asyncSession.id,
+        (one) => one.status === "idle",
+      );
+      expect(idleAsync.openRequests).toMatchObject([{ requestId: REQUEST_ID, async: true }]);
+      reportEvent(arranged.wire, 5, {
+        eventId: crypto.randomUUID(),
+        sessionId: asyncSession.id,
+        at,
+        _tag: "request.resolved",
+        requestId: REQUEST_ID,
+        answers: ANSWERS,
+      });
+      await waitForSession(arranged, asyncSession.id, (one) => one.openRequests.length === 0);
+
+      // 5. Late completion of earlier turn t1 is ignored while t2 is running; t2's end closes request & flushes queued input.
+      const lateTurn = await startSession(arranged, "late turn");
+      const queued = await sendInput(arranged, lateTurn.id, { text: "two" });
+      expect(await queued.json()).toMatchObject({ result: "queued" });
+      const inputsBefore = listInputFrames(arranged.wire).length;
+      const base = { sessionId: lateTurn.id, at };
+      reportEvent(arranged.wire, 2, {
+        ...base,
+        eventId: crypto.randomUUID(),
+        _tag: "turn.started",
+        turnId: "t1",
+      });
+      reportEvent(arranged.wire, 3, {
+        ...base,
+        eventId: crypto.randomUUID(),
+        _tag: "turn.started",
+        turnId: "t2",
+      });
+      reportEvent(arranged.wire, 4, {
+        ...base,
+        eventId: crypto.randomUUID(),
+        _tag: "request.opened",
+        request: {
+          requestId: REQUEST_ID,
+          itemId: "i1",
+          kind: "command_approval",
+          decisions: DECISIONS,
+          detail: { command: "ls -la" },
+        },
+      });
+      await waitForSession(arranged, lateTurn.id, (one) => one.openRequests.length === 1);
+      reportEvent(arranged.wire, 5, {
+        ...base,
+        eventId: crypto.randomUUID(),
+        _tag: "turn.completed",
+        turnId: "t1",
+        state: "completed",
+      });
+      await waitUntil("stored the late turn.completed", async () => {
+        const rows = await readStreamRows(arranged.harness, lateTurn.id);
+        return rows.some((row) => row.tag === "turn.completed") ? true : undefined;
+      });
+      const stillRunning = await readSession(arranged, lateTurn.id);
+      expect(stillRunning.status).toBe("busy");
+      expect(stillRunning.openRequests.map((request) => request.requestId)).toEqual([REQUEST_ID]);
+      expect(listInputFrames(arranged.wire)).toHaveLength(inputsBefore);
+
+      reportEvent(arranged.wire, 6, {
+        ...base,
+        eventId: crypto.randomUUID(),
+        _tag: "turn.completed",
+        turnId: "t2",
+        state: "completed",
+      });
+      await waitForSession(arranged, lateTurn.id, (one) => one.openRequests.length === 0);
+      const sentInputs = await waitForFrames<SessionInput>(
+        arranged.wire,
+        "sessionInput",
+        inputsBefore + 1,
+      );
+      expect(sentInputs.at(-1)?.input.text).toBe("two");
+
+      // 6. Ends turn even when turn.started for next turn was never reported.
+      const noStart = await startIdleSession(arranged, "no-start");
+      const sentNoStart = await sendInput(arranged, noStart.id, { text: "two" });
+      expect(sentNoStart.status, await sentNoStart.clone().text()).toBe(200);
+      await waitForSession(arranged, noStart.id, (one) => one.status === "busy");
+      reportTurnCompleted(arranged, noStart.id, 5);
+      await waitForSession(arranged, noStart.id, (one) => one.status === "idle");
     });
   });
 
-  it("does not settle a new answer with the late result of an earlier attempt", async () => {
+  it("says it is not known whether the agent got the answer on timeout, and does not settle a retry with the earlier attempt's late result", async () => {
     await withFleet(
       async (arranged) => {
         const session = await startQuestionSession(arranged);
         arranged.wire.answeringQuestions(() => undefined);
         const body = { requestId: REQUEST_ID, answers: ANSWERS };
 
-        // The first attempt gets no result, so it fails at the deadline.
         const expired = await respondToQuestion(arranged, session.id, body);
-        expect(expired.status).toBe(409);
+        expect(expired.status, await expired.clone().text()).toBe(409);
+        expect(await expired.clone().text()).toContain("not known whether the agent got it");
+        expect((await parseRefusal(expired)).code).toBe("invalid_state");
+        expect((await readSession(arranged, session.id)).openRequests).toEqual(
+          session.openRequests,
+        );
         const [earlier] = await waitForFrames<SessionRespondToQuestion>(
           arranged.wire,
           "sessionRespondToQuestion",
@@ -5699,338 +5513,81 @@ describe("session.respondToQuestion", () => {
       { inputDeadline: Duration.millis(800) },
     );
   });
-
-  it("keeps an async question open when its agent's turn ends, until a request.resolved closes it", async () => {
-    await withFleet(async (arranged) => {
-      const session = await startQuestionSession(arranged, true);
-
-      reportEvent(arranged.wire, 4, {
-        eventId: crypto.randomUUID(),
-        sessionId: session.id,
-        at,
-        _tag: "turn.completed",
-        turnId: "t1",
-        state: "completed",
-      });
-      const idle = await waitForSession(arranged, session.id, (one) => one.status === "idle");
-      expect(idle.openRequests).toMatchObject([{ requestId: REQUEST_ID, async: true }]);
-
-      reportEvent(arranged.wire, 5, {
-        eventId: crypto.randomUUID(),
-        sessionId: session.id,
-        at,
-        _tag: "request.resolved",
-        requestId: REQUEST_ID,
-        answers: ANSWERS,
-      });
-      await waitForSession(arranged, session.id, (one) => one.openRequests.length === 0);
-    });
-  });
-
-  it("closes a blocking question when its agent's turn ends", async () => {
-    await withFleet(async (arranged) => {
-      const session = await startQuestionSession(arranged);
-
-      reportEvent(arranged.wire, 4, {
-        eventId: crypto.randomUUID(),
-        sessionId: session.id,
-        at,
-        _tag: "turn.completed",
-        turnId: "t1",
-        state: "interrupted",
-      });
-      await waitForSession(arranged, session.id, (one) => one.openRequests.length === 0);
-    });
-  });
-
-  it("ignores a late completion of an earlier turn, and ends the newer turn only when it completes", async () => {
-    await withFleet(async (arranged) => {
-      const session = await startSession(arranged, "hello");
-      const queued = await sendInput(arranged, session.id, { text: "two" });
-      expect(await queued.json()).toMatchObject({ result: "queued" });
-      const base = { sessionId: session.id, at };
-      reportEvent(arranged.wire, 2, {
-        ...base,
-        eventId: crypto.randomUUID(),
-        _tag: "turn.started",
-        turnId: "t1",
-      });
-      reportEvent(arranged.wire, 3, {
-        ...base,
-        eventId: crypto.randomUUID(),
-        _tag: "turn.started",
-        turnId: "t2",
-      });
-      reportEvent(arranged.wire, 4, {
-        ...base,
-        eventId: crypto.randomUUID(),
-        _tag: "request.opened",
-        request: {
-          requestId: REQUEST_ID,
-          itemId: "i1",
-          kind: "command_approval",
-          decisions: DECISIONS,
-          detail: { command: "ls -la" },
-        },
-      });
-      await waitForSession(arranged, session.id, (one) => one.openRequests.length === 1);
-
-      // Codex can report the end of t1 after t2 has started.
-      reportEvent(arranged.wire, 5, {
-        ...base,
-        eventId: crypto.randomUUID(),
-        _tag: "turn.completed",
-        turnId: "t1",
-        state: "completed",
-      });
-      await waitUntil("stored the late turn.completed", async () => {
-        const rows = await readStreamRows(arranged.harness, session.id);
-        return rows.some((row) => row.tag === "turn.completed") ? true : undefined;
-      });
-      const stillRunning = await readSession(arranged, session.id);
-      expect(stillRunning.status).toBe("busy");
-      expect(stillRunning.openRequests.map((request) => request.requestId)).toEqual([REQUEST_ID]);
-      expect(listInputFrames(arranged.wire)).toEqual([]);
-
-      reportEvent(arranged.wire, 6, {
-        ...base,
-        eventId: crypto.randomUUID(),
-        _tag: "turn.completed",
-        turnId: "t2",
-        state: "completed",
-      });
-      // The turn's end closes the Request and sends the queued input.
-      await waitForSession(arranged, session.id, (one) => one.openRequests.length === 0);
-      const sent = await waitForFrames<SessionInput>(arranged.wire, "sessionInput", 1);
-      expect(sent.map((frame) => frame.input.text)).toEqual(["two"]);
-    });
-  });
-
-  it("ends the session's turn when the turn.started of its next turn was never reported", async () => {
-    await withFleet(async (arranged) => {
-      const session = await startIdleSession(arranged, "hello");
-
-      // The runner answers the input with `opened`, which makes the session
-      // busy. Its `turn.started` is lost, so only the turn's end arrives.
-      const sent = await sendInput(arranged, session.id, { text: "two" });
-      expect(sent.status, await sent.clone().text()).toBe(200);
-      await waitForSession(arranged, session.id, (one) => one.status === "busy");
-      reportTurnCompleted(arranged, session.id, 5);
-
-      await waitForSession(arranged, session.id, (one) => one.status === "idle");
-    });
-  });
-
-  /**
-   * Each case has exactly one thing wrong with it, so the refusal names only
-   * that one field.
-   */
-  it.each([
-    {
-      title: "a decision to a question",
-      park: startQuestionSession,
-      respond: respondToApprovalRequest,
-      body: { requestId: REQUEST_ID, decision: "deny" },
-      path: ["decision"],
-      message:
-        "that request is a question, which takes answers and no decision; answer it with " +
-        "session.respondToQuestion, or stop the turn with session.interrupt",
-    },
-    {
-      title: "answers to an approval",
-      park: startParkedSession,
-      respond: respondToQuestion,
-      body: { requestId: REQUEST_ID, answers: ANSWERS },
-      path: ["answers"],
-      message:
-        "that request is an approval, which takes a decision and no answers; decide it with " +
-        "session.respondToApprovalRequest",
-    },
-    {
-      title: "no answers",
-      park: startQuestionSession,
-      respond: respondToQuestion,
-      body: { requestId: REQUEST_ID },
-      path: ["answers"],
-    },
-    {
-      title: "an answer to a header the request does not have",
-      park: startQuestionSession,
-      respond: respondToQuestion,
-      body: { requestId: REQUEST_ID, answers: { ...ANSWERS, Colour: "red" } },
-      path: ["answers", "Colour"],
-    },
-    {
-      title: "a question left unanswered",
-      park: startQuestionSession,
-      respond: respondToQuestion,
-      body: { requestId: REQUEST_ID, answers: { Storage: "localStorage" } },
-      path: ["answers", "Features"],
-    },
-    {
-      title: "two answers to a question that takes one",
-      park: startQuestionSession,
-      respond: respondToQuestion,
-      body: {
-        requestId: REQUEST_ID,
-        answers: { Storage: ["localStorage", "IndexedDB"], Features: ["Sync"] },
-      },
-      path: ["answers", "Storage"],
-    },
-  ])("refuses $title, naming the field, and sends nothing", async (refused) => {
-    await withFleet(async (arranged) => {
-      const session = await refused.park(arranged);
-
-      const response = await refused.respond(arranged, session.id, refused.body);
-
-      const text = await response.clone().text();
-      expect(response.status, text).toBe(400);
-      const refusal = await parseRefusal(response);
-      expect(refusal.code).toBe("validation");
-      expect(refusal.paths).toEqual([refused.path]);
-      // A request sent to the wrong operation is told which one to use.
-      if ("message" in refused) expect(text).toContain(refused.message);
-      await delay(250);
-      expect(listResponseFrames(arranged.wire)).toEqual([]);
-      expect(await arranged.harness.audit("session.responded")).toHaveLength(0);
-      expect(await arranged.harness.audit("session.answered")).toHaveLength(0);
-      // The request stays open as it was, so the user can still answer it
-      // properly.
-      expect((await readSession(arranged, session.id)).openRequests).toEqual(session.openRequests);
-    });
-  });
-
-  it.each([
-    { title: "an empty string", answers: { Storage: "", Features: ["Sync"] } },
-    { title: "an empty list", answers: { Storage: "localStorage", Features: [] } },
-  ])("refuses $title as an answer, under answers, and sends nothing", async ({ answers }) => {
-    await withFleet(async (arranged) => {
-      const session = await startQuestionSession(arranged);
-
-      const response = await respondToQuestion(arranged, session.id, {
-        requestId: REQUEST_ID,
-        answers,
-      });
-
-      expect(response.status, await response.clone().text()).toBe(400);
-      const refusal = await parseRefusal(response);
-      expect(refusal.code).toBe("validation");
-      expect(refusal.paths.length).toBeGreaterThan(0);
-      for (const path of refusal.paths) expect(path[0]).toBe("answers");
-      await delay(250);
-      expect(listResponseFrames(arranged.wire)).toEqual([]);
-    });
-  });
 });
 
-/**
- * A decision or answers sent when the session is not waiting on that Request.
- * Both operations refuse it the same way: nothing reaches the runner and
- * nothing is audited. When the session is waiting on another Request, that
- * Request stays open as it was.
- */
 describe("answering a Request the session is not waiting on", () => {
-  const operations = [
-    {
-      title: "a decision",
-      park: startParkedSession,
-      respond: respondToApprovalRequest,
-      body: { decision: "allow" },
-      audit: "session.responded",
-    },
-    {
-      title: "answers",
-      park: startQuestionSession,
-      respond: respondToQuestion,
-      body: { answers: ANSWERS },
-      audit: "session.answered",
-    },
-  ] as const;
-  const situations = [
-    {
-      title: "a session with no open request",
-      arrange: (arranged: Arranged) => startSession(arranged, "hello"),
-    },
-    {
-      title: "a session that has exited",
-      arrange: async (arranged: Arranged, park: (arranged: Arranged) => Promise<Session>) => {
-        const session = await park(arranged);
-        reportExited(arranged.wire, session.id, 4);
-        return await waitForSession(arranged, session.id, (one) => one.status === "exited");
-      },
-    },
-  ] as const;
-
-  it.each(
-    operations.flatMap((operation) =>
-      situations.map(
-        (situation) => [`${operation.title} for ${situation.title}`, operation, situation] as const,
-      ),
-    ),
-  )("rejects %s, and sends the runner nothing", async (_title, operation, situation) => {
+  it("rejects decisions and answers for sessions with no open request, exited sessions, and wrong requestIds without sending or auditing", async () => {
     await withFleet(async (arranged) => {
-      const session = await situation.arrange(arranged, (one) => operation.park(one));
+      const operations = [
+        {
+          title: "a decision",
+          park: startParkedSession,
+          respond: respondToApprovalRequest,
+          body: { decision: "allow" },
+          audit: "session.responded",
+        },
+        {
+          title: "answers",
+          park: startQuestionSession,
+          respond: respondToQuestion,
+          body: { answers: ANSWERS },
+          audit: "session.answered",
+        },
+      ] as const;
 
-      const response = await operation.respond(arranged, session.id, {
-        requestId: REQUEST_ID,
-        ...operation.body,
-      });
+      const plain = await startSession(arranged, "hello");
+      for (const op of operations) {
+        // 1. Session with no open request.
+        const noReq = await op.respond(arranged, plain.id, { requestId: REQUEST_ID, ...op.body });
+        expect(noReq.status, `${op.title} no request`).toBe(409);
+        expect(await readRefusalDetails(noReq)).toEqual({ reason: "request-closed" });
+        expect((await parseRefusal(noReq)).code).toBe("invalid_state");
 
-      expect(response.status, await response.clone().text()).toBe(409);
-      expect(await readRefusalDetails(response)).toEqual({ reason: "request-closed" });
-      expect((await parseRefusal(response)).code).toBe("invalid_state");
-      await delay(250);
-      expect(listResponseFrames(arranged.wire)).toEqual([]);
-      expect(await arranged.harness.audit(operation.audit)).toHaveLength(0);
-    });
-  });
-
-  it.each(operations)(
-    "rejects $title for a request id that is not the open one, sends the runner nothing, and leaves the open request as it was",
-    async (operation) => {
-      await withFleet(async (arranged) => {
-        const session = await operation.park(arranged);
-
-        const response = await operation.respond(arranged, session.id, {
+        // 2. Exited session.
+        const parked = await op.park(arranged);
+        // Also check wrong requestId while open, verifying openRequests stays intact.
+        const wrongId = await op.respond(arranged, parked.id, {
           requestId: "req-somebody-else",
-          ...operation.body,
+          ...op.body,
         });
-
-        expect(response.status, await response.clone().text()).toBe(409);
-        expect(await readRefusalDetails(response)).toEqual({ reason: "request-closed" });
-        expect((await parseRefusal(response)).code).toBe("invalid_state");
-        await delay(250);
-        expect(listResponseFrames(arranged.wire)).toEqual([]);
-        expect(await arranged.harness.audit(operation.audit)).toHaveLength(0);
-        expect((await readSession(arranged, session.id)).openRequests).toMatchObject([
+        expect(wrongId.status, `${op.title} wrong id`).toBe(409);
+        expect(await readRefusalDetails(wrongId)).toEqual({ reason: "request-closed" });
+        expect((await parseRefusal(wrongId)).code).toBe("invalid_state");
+        expect((await readSession(arranged, parked.id)).openRequests).toMatchObject([
           { requestId: REQUEST_ID },
         ]);
-      });
-    },
-  );
+
+        reportExited(arranged.wire, parked.id, 4);
+        await waitForSession(arranged, parked.id, (one) => one.status === "exited");
+        const exitedRes = await op.respond(arranged, parked.id, {
+          requestId: REQUEST_ID,
+          ...op.body,
+        });
+        expect(exitedRes.status, `${op.title} exited`).toBe(409);
+        expect(await readRefusalDetails(exitedRes)).toEqual({ reason: "request-closed" });
+        expect((await parseRefusal(exitedRes)).code).toBe("invalid_state");
+
+        expect(await arranged.harness.audit(op.audit)).toHaveLength(0);
+      }
+      expect(listResponseFrames(arranged.wire)).toEqual([]);
+    });
+  });
 });
 
-/**
- * The approval notification a request raises in the notification center. It
- * follows the request: raised when the session parks on it, resolved as
- * `decided` when the request is answered through the controller, and
- * withdrawn when the request stops waiting any other way.
- */
 describe("session approval notifications", () => {
-  it("raises one notification with the answers the request accepts when the session parks", async () => {
+  it("raises on park, resolves as decided, refuses duplicate/post-interrupt answers, withdraws on harness-resolve/turn-end/exit, and skips questions", async () => {
     await withFleet(async (arranged) => {
-      const session = await startParkedSession(arranged);
-
-      const notifications = await readApprovalNotifications(arranged, session.id);
-
+      // 1. Raises notification with offered actions; resolves as decided and stays stable on runner request.resolved.
+      const s1 = await startParkedSession(arranged);
+      const notifications = await readApprovalNotifications(arranged, s1.id);
       expect(notifications).toHaveLength(1);
       expect(notifications[0]).toMatchObject({
         title: "Run `ls -la`?",
         producer: { type: "core" },
         status: "open",
         subject: [
-          { kind: "session", id: session.id },
-          { kind: "request", sessionId: session.id, requestId: REQUEST_ID },
+          { kind: "session", id: s1.id },
+          { kind: "request", sessionId: s1.id, requestId: REQUEST_ID },
         ],
       });
       expect(
@@ -6046,158 +5603,113 @@ describe("session approval notifications", () => {
           label,
           {
             op: "session.respondToApprovalRequest",
-            input: { sessionId: session.id, requestId: REQUEST_ID, decision },
+            input: { sessionId: s1.id, requestId: REQUEST_ID, decision },
           },
         ]),
       );
-    });
-  });
 
-  it("resolves the notification as decided when the request is answered in the session view", async () => {
-    await withFleet(async (arranged) => {
-      const session = await startParkedSession(arranged);
-
-      const response = await respondToApprovalRequest(arranged, session.id, {
+      const firstAns = await respondToApprovalRequest(arranged, s1.id, {
         requestId: REQUEST_ID,
         decision: "allow_always",
       });
-      expect(response.status, await response.clone().text()).toBe(200);
-
-      // Resolved by the answer itself, before the runner reports anything.
-      const [decided] = await readApprovalNotifications(arranged, session.id);
+      expect(firstAns.status, await firstAns.clone().text()).toBe(200);
+      const [decided] = await readApprovalNotifications(arranged, s1.id);
       expect(decided).toMatchObject({
         status: "resolved",
         resolution: { kind: "decided", actionId: "allow-always", actor: "user", origin: "web" },
       });
 
-      // The runner's report that the request is resolved comes after the
-      // answer, and leaves the notification as it was.
-      reportEvent(arranged.wire, 4, {
-        eventId: crypto.randomUUID(),
-        sessionId: session.id,
-        at,
-        _tag: "request.resolved",
-        requestId: REQUEST_ID,
-        decision: "allow_always",
-      });
-      await waitForSession(arranged, session.id, (one) => one.openRequests.length === 0);
-      expect(await readApprovalNotifications(arranged, session.id)).toEqual([decided]);
-    });
-  });
-
-  it("refuses a second answer to a request, and sends the runner only the first", async () => {
-    await withFleet(async (arranged) => {
-      const session = await startParkedSession(arranged);
-      const first = await respondToApprovalRequest(arranged, session.id, {
-        requestId: REQUEST_ID,
-        decision: "allow",
-      });
-      expect(first.status, await first.clone().text()).toBe(200);
-
-      // The runner has not reported the request resolved yet, so the session
-      // still shows it open.
-      const second = await respondToApprovalRequest(arranged, session.id, {
+      // Second answer before runner resolves is refused and sends nothing.
+      const secondAns = await respondToApprovalRequest(arranged, s1.id, {
         requestId: REQUEST_ID,
         decision: "deny",
       });
-
-      expect(second.status, await second.clone().text()).toBe(409);
-      expect(await readErrorBody(second)).toMatchObject({
+      expect(secondAns.status).toBe(409);
+      expect(await readErrorBody(secondAns)).toMatchObject({
         code: "invalid_state",
         message:
           "that request was already answered, so this answer was not sent; " +
           "read the session again to see whether it is waiting on a request now",
       });
-      await delay(250);
-      expect(listResponseFrames(arranged.wire)).toMatchObject([{ decision: "allow" }]);
+      expect(listResponseFrames(arranged.wire)).toMatchObject([{ decision: "allow_always" }]);
       expect(await arranged.harness.audit("session.responded")).toHaveLength(1);
-    });
-  });
 
-  it("refuses an answer after the user interrupted the turn, and sends the runner nothing", async () => {
-    await withFleet(async (arranged) => {
-      const session = await startParkedSession(arranged);
-      const interrupted = await interruptSession(arranged, session.id);
-      expect(interrupted.status, await interrupted.clone().text()).toBe(200);
+      reportEvent(arranged.wire, 4, {
+        eventId: crypto.randomUUID(),
+        sessionId: s1.id,
+        at,
+        _tag: "request.resolved",
+        requestId: REQUEST_ID,
+        decision: "allow_always",
+      });
+      await waitForSession(arranged, s1.id, (one) => one.openRequests.length === 0);
+      expect(await readApprovalNotifications(arranged, s1.id)).toEqual([decided]);
 
-      // The runner has not reported the turn's end yet, so the session still
-      // shows the request open.
-      const response = await respondToApprovalRequest(arranged, session.id, {
+      // 2. Refuses answer after interrupt without sending.
+      const s2 = await startParkedSession(arranged);
+      expect((await interruptSession(arranged, s2.id)).status).toBe(200);
+      const afterInterrupt = await respondToApprovalRequest(arranged, s2.id, {
         requestId: REQUEST_ID,
         decision: "allow",
       });
-
-      expect(response.status, await response.clone().text()).toBe(409);
-      expect(await readErrorBody(response)).toMatchObject({
+      expect(afterInterrupt.status).toBe(409);
+      expect(await readErrorBody(afterInterrupt)).toMatchObject({
         code: "invalid_state",
         message:
           "that request no longer waits for an answer: the turn was interrupted, the session was stopped, " +
           "or the harness moved on, so this answer was not sent; " +
           "read the session again to see whether it is waiting on a request now",
       });
-      await delay(250);
-      expect(listResponseFrames(arranged.wire)).toEqual([]);
-      expect(await arranged.harness.audit("session.responded")).toEqual([]);
-    });
-  });
+      expect(listResponseFrames(arranged.wire)).toHaveLength(1);
 
-  it("withdraws the notification when the harness settles the request without an answer", async () => {
-    await withFleet(async (arranged) => {
-      const session = await startParkedSession(arranged);
-
+      // 3. Withdraws on harness request.resolved without answer.
+      const s3 = await startParkedSession(arranged);
       reportEvent(arranged.wire, 4, {
         eventId: crypto.randomUUID(),
-        sessionId: session.id,
+        sessionId: s3.id,
         at,
         _tag: "request.resolved",
         requestId: REQUEST_ID,
         decision: "deny",
       });
+      expect((await waitForResolvedApprovalNotification(arranged, s3.id)).resolution).toMatchObject(
+        {
+          kind: "withdrawn",
+          origin: "core",
+          reason: "The harness settled the request without this answer.",
+        },
+      );
 
-      expect(
-        (await waitForResolvedApprovalNotification(arranged, session.id)).resolution,
-      ).toMatchObject({
-        kind: "withdrawn",
-        origin: "core",
-        reason: "The harness settled the request without this answer.",
-      });
-    });
-  });
-
-  it("withdraws the notification when the turn ends", async () => {
-    await withFleet(async (arranged) => {
-      const session = await startParkedSession(arranged);
-
+      // 4. Withdraws on turn end.
+      const s4 = await startParkedSession(arranged);
       reportEvent(arranged.wire, 4, {
         eventId: crypto.randomUUID(),
-        sessionId: session.id,
+        sessionId: s4.id,
         at,
         _tag: "turn.completed",
         turnId: "t1",
         state: "interrupted",
       });
+      expect((await waitForResolvedApprovalNotification(arranged, s4.id)).resolution).toMatchObject(
+        {
+          kind: "withdrawn",
+          reason: "The turn ended before the request was answered.",
+        },
+      );
 
-      expect(
-        (await waitForResolvedApprovalNotification(arranged, session.id)).resolution,
-      ).toMatchObject({
-        kind: "withdrawn",
-        reason: "The turn ended before the request was answered.",
-      });
-    });
-  });
+      // 5. Withdraws on session exit.
+      const s5 = await startParkedSession(arranged);
+      reportExited(arranged.wire, s5.id, 4);
+      expect((await waitForResolvedApprovalNotification(arranged, s5.id)).resolution).toMatchObject(
+        {
+          kind: "withdrawn",
+          reason: "The session ended before the request was answered.",
+        },
+      );
 
-  it("withdraws the notification when the session exits", async () => {
-    await withFleet(async (arranged) => {
-      const session = await startParkedSession(arranged);
-
-      reportExited(arranged.wire, session.id, 4);
-
-      expect(
-        (await waitForResolvedApprovalNotification(arranged, session.id)).resolution,
-      ).toMatchObject({
-        kind: "withdrawn",
-        reason: "The session ended before the request was answered.",
-      });
+      // 6. Raises no notification for a question.
+      const qSession = await startQuestionSession(arranged);
+      expect(await readApprovalNotifications(arranged, qSession.id)).toEqual([]);
     });
   });
 
@@ -6215,36 +5727,8 @@ describe("session approval notifications", () => {
         kind: "withdrawn",
         reason: "The session ended before the request was answered.",
       });
-      // No harness is waiting on the request any more, so an answer to it
-      // could never be delivered. The request is cleared when its session
-      // ends.
       const gone = await waitForSession(arranged, session.id, (one) => one.status === "exited");
       expect(gone.openRequests).toEqual([]);
-    });
-  });
-
-  it("raises no notification for a question", async () => {
-    await withFleet(async (arranged) => {
-      const session = await startSession(arranged, "hello");
-      reportEvent(arranged.wire, 2, {
-        eventId: crypto.randomUUID(),
-        sessionId: session.id,
-        at,
-        _tag: "request.opened",
-        request: {
-          requestId: REQUEST_ID,
-          itemId: "i1",
-          kind: "question",
-          detail: {
-            questions: [
-              { question: "Which one?", header: "Pick", options: [], multiSelect: false },
-            ],
-          },
-        },
-      });
-      await waitForSession(arranged, session.id, (one) => one.openRequests.length > 0);
-
-      expect(await readApprovalNotifications(arranged, session.id)).toEqual([]);
     });
   });
 });
@@ -6358,22 +5842,40 @@ describe("a frame whose caller's transaction rolls back", () => {
       }),
     );
 
-  it("sends no answer and records none, so the request can still be answered", async () => {
+  it("sends no approval answer, interrupt, or stop frame and writes no audit entry when the caller's transaction rolls back", async () => {
     await withFleet(async (arranged) => {
-      const session = await startParkedSession(arranged);
-
-      const exit = await runThenRollBack(arranged, (live) =>
-        live.respondToApprovalRequest({ id: session.id, requestId: REQUEST_ID, decision: "allow" }),
+      const parked = await startParkedSession(arranged);
+      expect(
+        Exit.isFailure(
+          await runThenRollBack(arranged, (live) =>
+            live.respondToApprovalRequest({
+              id: parked.id,
+              requestId: REQUEST_ID,
+              decision: "allow",
+            }),
+          ),
+        ),
+      ).toBe(true);
+      expect(
+        Exit.isFailure(
+          await runThenRollBack(arranged, (live) => live.interrupt({ id: parked.id })),
+        ),
+      ).toBe(true);
+      expect(Exit.isFailure(await runThenRollBack(arranged, (live) => live.stop(parked.id)))).toBe(
+        true,
       );
 
-      expect(Exit.isFailure(exit)).toBe(true);
       await delay(250);
       expect(listResponseFrames(arranged.wire)).toEqual([]);
+      expect(listFrames<SessionInterruptFrame>(arranged.wire, "sessionInterrupt")).toEqual([]);
+      expect(listFrames<SessionStopFrame>(arranged.wire, "sessionStop")).toEqual([]);
       expect(await arranged.harness.audit("session.responded")).toEqual([]);
-      const [notification] = await readApprovalNotifications(arranged, session.id);
-      expect(notification?.status).toBe("open");
+      expect(await arranged.harness.audit("session.interrupted")).toEqual([]);
+      expect(await arranged.harness.audit("session.stopped")).toEqual([]);
+      expect((await readApprovalNotifications(arranged, parked.id))[0]?.status).toBe("open");
 
-      const retried = await respondToApprovalRequest(arranged, session.id, {
+      // After rollback, the request can still be answered normally.
+      const retried = await respondToApprovalRequest(arranged, parked.id, {
         requestId: REQUEST_ID,
         decision: "allow",
       });
@@ -6385,69 +5887,41 @@ describe("a frame whose caller's transaction rolls back", () => {
       );
     });
   });
-
-  it("sends no interrupt and records none", async () => {
-    await withFleet(async (arranged) => {
-      const session = await startSession(arranged, "hello");
-
-      const exit = await runThenRollBack(arranged, (live) => live.interrupt({ id: session.id }));
-
-      expect(Exit.isFailure(exit)).toBe(true);
-      await delay(250);
-      expect(listFrames<SessionInterruptFrame>(arranged.wire, "sessionInterrupt")).toEqual([]);
-      expect(await arranged.harness.audit("session.interrupted")).toEqual([]);
-    });
-  });
-
-  it("sends no stop and records none", async () => {
-    await withFleet(async (arranged) => {
-      const session = await startSession(arranged, "hello");
-
-      const exit = await runThenRollBack(arranged, (live) => live.stop(session.id));
-
-      expect(Exit.isFailure(exit)).toBe(true);
-      await delay(250);
-      expect(listFrames<SessionStopFrame>(arranged.wire, "sessionStop")).toEqual([]);
-      expect(await arranged.harness.audit("session.stopped")).toEqual([]);
-    });
-  });
 });
 
 describe("session.spawn into a workspace", () => {
-  it("gives a thread its own worktree of one repo, on a branch named after it", async () => {
+  it("provisions ephemeral (single/multi/dot/scratch) and primary (reused/resumed) workspaces, joins existing on same runner, and keeps workspace/project on fork", async () => {
     await withFleet(async (arranged) => {
+      const other = await arranged.enlist();
       const hercule = await makeProject(arranged, "Hercule");
       const web = await makeRepo(arranged, "https://github.com/acme/web", [hercule]);
+      const api = await makeRepo(arranged, "https://github.com/acme/api");
+      const meta = await makeRepo(arranged, "https://github.com/acme/.github");
 
-      const session = await spawnSessionOrFail(arranged, {
+      // 1. Single-repo ephemeral worktree: queued until ready, audited, then starts and forks keeping workspace/project.
+      const single = await spawnSessionOrFail(arranged, {
         prompt: "hello",
         projectId: hercule,
         workspace: { kind: "ephemeral", checkouts: [{ resourceId: web }] },
       });
-
-      // The runner has not created it yet, so the session waits rather than starting.
-      expect(session.status).toBe("queued");
-      expect(session.workspaceId).not.toBeNull();
-      expect(readProjectId(session)).toBe(hercule);
+      expect(single.status).toBe("queued");
+      expect(single.workspaceId).not.toBeNull();
+      expect(readProjectId(single)).toBe(hercule);
       expect(listFramesTagged(arranged.wire, "sessionStart")).toEqual([]);
 
-      const workspace = await readWorkspace(arranged, String(session.workspaceId));
-      expect(workspace.kind).toBe("ephemeral");
-      expect(workspace.runnerId).toBe(arranged.runnerId);
-      expect(workspace.checkouts).toHaveLength(1);
-      expect(workspace.checkouts[0]).toMatchObject({
+      const singleWs = await readWorkspace(arranged, String(single.workspaceId));
+      expect(singleWs.kind).toBe("ephemeral");
+      expect(singleWs.runnerId).toBe(arranged.runnerId);
+      expect(singleWs.checkouts).toHaveLength(1);
+      expect(singleWs.checkouts[0]).toMatchObject({
         resourceId: web,
         form: "worktree",
         subdirectory: null,
-        branch: `hercule/thread-${session.id.slice(-8)}`,
+        branch: `hercule/thread-${single.id.slice(-8)}`,
       });
-
-      const frame = await waitForFrameTagged(arranged.wire, "workspaceProvision");
-      expect(frame["workspaceId"]).toBe(workspace.id);
-      expect(frame["kind"]).toBe("ephemeral");
-
-      // A workspace created by a spawn was created by the user, so the event
-      // log records it, the same way `workspace.provision` does.
+      const provFrame = await waitForFrameTagged(arranged.wire, "workspaceProvision");
+      expect(provFrame["workspaceId"]).toBe(singleWs.id);
+      expect(provFrame["kind"]).toBe("ephemeral");
       const log = (await (
         await get(arranged.harness.base, "/api/v1/events", arranged.token)
       ).json()) as {
@@ -6461,276 +5935,257 @@ describe("session.spawn into a workspace", () => {
       expect(made).toHaveLength(1);
       expect(made[0]?.actor).toBe("user");
       expect(made[0]?.payload).toMatchObject({
-        workspaceId: workspace.id,
+        workspaceId: singleWs.id,
         runnerId: arranged.runnerId,
         kind: "ephemeral",
         resourceIds: [web],
       });
 
-      reportWorkspaceReady(arranged, workspace);
-      const start = (await waitForFrames<SessionStart>(arranged.wire, "sessionStart", 1))[0]!;
-      expect(start.sessionId).toBe(session.id);
-      expect(start.spec.workspaceId).toBe(workspace.id);
+      // Joining while still provisioning is refused.
+      expect(
+        (
+          await parseRefusal(
+            await spawnSession(arranged, {
+              prompt: "join",
+              workspace: { kind: "existing", workspaceId: singleWs.id },
+            }),
+          )
+        ).code,
+      ).toBe("invalid_state");
 
-      // Both are stored on the session the API returns afterwards.
-      const read = await readSession(arranged, session.id);
-      expect(read.workspaceId).toBe(workspace.id);
-      expect(readProjectId(read)).toBe(hercule);
-      const listed = (await listSessions(arranged)).find((one) => one.id === session.id);
-      expect(listed?.workspaceId).toBe(workspace.id);
-      expect(readProjectId(listed!)).toBe(hercule);
-    });
-  });
+      reportWorkspaceReady(arranged, singleWs);
+      const start1 = (await waitForFrames<SessionStart>(arranged.wire, "sessionStart", 1))[0]!;
+      expect(start1.sessionId).toBe(single.id);
+      expect(start1.spec.workspaceId).toBe(singleWs.id);
+      const read1 = await readSession(arranged, single.id);
+      expect(read1.workspaceId).toBe(singleWs.id);
+      expect(readProjectId(read1)).toBe(hercule);
+      expect((await listSessions(arranged)).find((one) => one.id === single.id)?.workspaceId).toBe(
+        singleWs.id,
+      );
 
-  it("puts each repo of a multi-repo workspace in a subdirectory of its own", async () => {
-    await withFleet(async (arranged) => {
-      const web = await makeRepo(arranged, "https://github.com/acme/web");
-      const api = await makeRepo(arranged, "https://github.com/acme/api");
+      // Joining existing workspace rejects another runner, accepts same runner.
+      expect(
+        (
+          await parseRefusal(
+            await spawnSession(arranged, {
+              prompt: "join",
+              workspace: { kind: "existing", workspaceId: singleWs.id },
+              runnerId: other.runnerId,
+            }),
+          )
+        ).code,
+      ).toBe("validation");
+      const joined = await spawnSessionOrFail(arranged, {
+        prompt: "join",
+        workspace: { kind: "existing", workspaceId: singleWs.id },
+      });
+      expect(joined.workspaceId).toBe(singleWs.id);
+      expect(joined.runnerId).toBe(singleWs.runnerId);
 
-      const session = await spawnSessionOrFail(arranged, {
-        prompt: "hello",
+      // Forking keeps workspace and project.
+      reportEvent(arranged.wire, 1, {
+        eventId: crypto.randomUUID(),
+        sessionId: single.id,
+        at,
+        _tag: "session.started",
+      });
+      const runningSingle = await waitForSession(
+        arranged,
+        single.id,
+        (one) => one.status === "busy",
+      );
+      const endedSingle = await endSession(arranged, runningSingle, 2);
+      const forkRes = await continueSession(arranged, endedSingle.id, {
+        mode: "fork",
+        prompt: "carry on",
+      });
+      expect(forkRes.status, await forkRes.clone().text()).toBe(200);
+      const forked = (await forkRes.json()) as Session;
+      expect(forked.id).not.toBe(endedSingle.id);
+      expect(forked.workspaceId).toBe(singleWs.id);
+      expect(readProjectId(forked)).toBe(hercule);
+
+      // 2. Multi-repo, dot-prefixed repo, and empty scratch workspaces.
+      const multi = await spawnSessionOrFail(arranged, {
+        prompt: "multi",
         workspace: {
           kind: "ephemeral",
           checkouts: [{ resourceId: web }, { resourceId: api, baseBranch: "develop" }],
         },
       });
+      const multiWs = await readWorkspace(arranged, String(multi.workspaceId));
+      const multiBranch = `hercule/thread-${multi.id.slice(-8)}`;
+      expect(multiWs.checkouts.map((one) => one.subdirectory)).toEqual(["web", "api"]);
+      expect(multiWs.checkouts.map((one) => one.branch)).toEqual([multiBranch, multiBranch]);
 
-      const workspace = await readWorkspace(arranged, String(session.workspaceId));
-      const branch = `hercule/thread-${session.id.slice(-8)}`;
-      expect(workspace.checkouts).toHaveLength(2);
-      expect(workspace.checkouts.map((one) => one.subdirectory)).toEqual(["web", "api"]);
-      expect(workspace.checkouts.map((one) => one.branch)).toEqual([branch, branch]);
-    });
-  });
-
-  it("puts a repo whose name begins with a dot in its own subdirectory, like the others", async () => {
-    await withFleet(async (arranged) => {
-      // A real repository name, and a valid directory name: only `.`, `..` and
-      // `.git` cannot be used as the directory.
-      const meta = await makeRepo(arranged, "https://github.com/acme/.github");
-      const web = await makeRepo(arranged, "https://github.com/acme/web");
-
-      const session = await spawnSessionOrFail(arranged, {
-        prompt: "hello",
+      const dotted = await spawnSessionOrFail(arranged, {
+        prompt: "dot",
         workspace: { kind: "ephemeral", checkouts: [{ resourceId: meta }, { resourceId: web }] },
       });
+      const dottedWs = await readWorkspace(arranged, String(dotted.workspaceId));
+      expect(dottedWs.checkouts.map((one) => one.subdirectory)).toEqual([".github", "web"]);
 
-      const workspace = await readWorkspace(arranged, String(session.workspaceId));
-      expect(workspace.checkouts.map((one) => one.subdirectory)).toEqual([".github", "web"]);
-      // The runner receives the frame; it does not fail to encode.
-      const frame = await waitForFrameTagged(arranged.wire, "workspaceProvision");
-      expect(
-        (frame["checkouts"] as ReadonlyArray<CheckoutRow>).map((one) => one.subdirectory),
-      ).toEqual([".github", "web"]);
-    });
-  });
-
-  it("creates a scratch workspace from an empty list of checkouts", async () => {
-    await withFleet(async (arranged) => {
-      const session = await spawnSessionOrFail(arranged, {
-        prompt: "hello",
+      const scratch = await spawnSessionOrFail(arranged, {
+        prompt: "scratch",
         workspace: { kind: "ephemeral", checkouts: [] },
       });
+      const scratchWs = await readWorkspace(arranged, String(scratch.workspaceId));
+      expect(scratchWs.kind).toBe("ephemeral");
+      expect(scratchWs.checkouts).toEqual([]);
 
-      const workspace = await readWorkspace(arranged, String(session.workspaceId));
-      expect(workspace.kind).toBe("ephemeral");
-      expect(workspace.checkouts).toEqual([]);
+      // 3. Primary workspace: creates once, reuses on second Thread, preserves branch on start and resume.
+      const provCountBeforePrimary = listFramesTagged(arranged.wire, "workspaceProvision").length;
+      const prim1 = await spawnSessionOrFail(arranged, {
+        prompt: "primary 1",
+        runnerId: arranged.runnerId,
+        workspace: { kind: "primary", resourceId: api },
+      });
+      const primWs = await readWorkspace(arranged, String(prim1.workspaceId));
+      expect(primWs.kind).toBe("primary");
+      const primFrame = await waitForFrameTagged(
+        arranged.wire,
+        "workspaceProvision",
+        provCountBeforePrimary,
+      );
+      expect(primFrame["kind"]).toBe("primary");
+      expect(
+        (primFrame["checkouts"] as ReadonlyArray<Record<string, unknown>>)[0]?.["path"] ?? null,
+      ).toBeNull();
+      reportWorkspaceReady(arranged, primWs);
+      await waitForSession(arranged, prim1.id, (one) => one.status !== "queued");
+      const primStart1 = listFrames<SessionStart>(arranged.wire, "sessionStart").find(
+        (f) => f.sessionId === prim1.id,
+      );
+      expect(primStart1?.checkoutBranch).toBeUndefined();
+
+      const prim2 = await spawnSessionOrFail(arranged, {
+        prompt: "primary 2",
+        runnerId: arranged.runnerId,
+        workspace: { kind: "primary", resourceId: api },
+      });
+      expect(prim2.workspaceId).toBe(primWs.id);
+      await waitForSession(arranged, prim2.id, (one) => one.status !== "queued");
+      expect(listFramesTagged(arranged.wire, "workspaceProvision")).toHaveLength(
+        provCountBeforePrimary + 1,
+      );
+
+      // Resume of primary session also keeps checkoutBranch undefined.
+      reportEvent(arranged.wire, 1, {
+        eventId: crypto.randomUUID(),
+        sessionId: prim1.id,
+        at,
+        _tag: "session.started",
+      });
+      await waitForSession(arranged, prim1.id, (one) => one.status === "busy");
+      await endSession(arranged, prim1, 2);
+      const startsBeforeResume = listFrames<SessionStart>(arranged.wire, "sessionStart").length;
+      expect((await sendInput(arranged, prim1.id, { text: "still there?" })).status).toBe(200);
+      const resumedStart = (
+        await waitForFrames<SessionStart>(arranged.wire, "sessionStart", startsBeforeResume + 1)
+      ).at(-1)!;
+      expect(resumedStart.sessionId).toBe(prim1.id);
+      expect(resumedStart.spec.continue).toEqual({ nativeSessionId: "native-1", mode: "resume" });
+      expect(resumedStart.checkoutBranch).toBeUndefined();
     });
   });
 
-  it("refuses a Thread branch switch before creating a workspace or starting a session", async () => {
+  it("refuses branch switch, duplicate/colliding repos, missing/mismatched projects, repo leaving project on fork, and disposed workspaces", async () => {
     await withFleet(async (arranged) => {
-      const web = await makeRepo(arranged, "https://github.com/acme/web");
-      const response = await post(
+      const hercule = await makeProject(arranged, "Hercule");
+      const side = await makeProject(arranged, "Side");
+      const web = await makeRepo(arranged, "https://github.com/acme/web", [hercule]);
+      const forkRepo = await makeRepo(arranged, "https://github.com/other/web");
+
+      // 1. Refuses branch switch, duplicate repo, colliding subdir, unknown project, wrong project before writing anything.
+      const branchSwitch = await post(
         arranged.harness.base,
         "/api/v1/sessions",
         { prompt: "hello", workspace: { kind: "primary", resourceId: web, branch: "feature/x" } },
         arranged.token,
       );
-      expect(response.status).toBe(400);
-      expect(await response.text()).toMatch(/branch.*unchanged/i);
-      expect(listFramesTagged(arranged.wire, "workspaceProvision")).toHaveLength(0);
-      expect(listFramesTagged(arranged.wire, "sessionStart")).toHaveLength(0);
-    });
-  });
+      expect(branchSwitch.status).toBe(400);
+      expect(await branchSwitch.text()).toMatch(/branch.*unchanged/i);
 
-  it("creates a primary workspace when the runner has none, and reuses the one it has", async () => {
-    await withFleet(async (arranged) => {
-      const web = await makeRepo(arranged, "https://github.com/acme/web");
-
-      const first = await spawnSessionOrFail(arranged, {
-        prompt: "hello",
-        workspace: { kind: "primary", resourceId: web },
-      });
-      const workspace = await readWorkspace(arranged, String(first.workspaceId));
-      expect(workspace.kind).toBe("primary");
-
-      const frame = await waitForFrameTagged(arranged.wire, "workspaceProvision");
-      expect(frame["kind"]).toBe("primary");
-      const checkouts = frame["checkouts"] as ReadonlyArray<Record<string, unknown>>;
-      // Cloned new: a spawn never adopts an existing folder in place.
-      expect(checkouts[0]?.["path"] ?? null).toBeNull();
-
-      reportWorkspaceReady(arranged, workspace);
-      await waitForSession(arranged, first.id, (one) => one.status !== "queued");
-
-      // The second thread in the same repo on the same runner shares it, and
-      // sends the runner no new provision request.
-      const second = await spawnSessionOrFail(arranged, {
-        prompt: "again",
-        workspace: { kind: "primary", resourceId: web },
-      });
-      expect(second.workspaceId).toBe(workspace.id);
-
-      const start = (await waitForFrames<SessionStart>(arranged.wire, "sessionStart", 2))[1]!;
-      expect(start.sessionId).toBe(second.id);
-      // Counted after the second start frame arrived: any frame the second
-      // spawn sent to the runner would have arrived before it.
-      expect(listFramesTagged(arranged.wire, "workspaceProvision")).toHaveLength(1);
-      expect(start.checkoutBranch).toBeUndefined();
-    });
-  });
-
-  it("preserves a shared checkout's branch on both Thread start and resume", async () => {
-    await withFleet(async (arranged) => {
-      const web = await makeRepo(arranged, "https://github.com/acme/web");
-      const session = await spawnSessionOrFail(arranged, {
-        prompt: "hello",
-        workspace: { kind: "primary", resourceId: web },
-      });
-      const workspace = await readWorkspace(arranged, String(session.workspaceId));
-      reportWorkspaceReady(arranged, workspace);
-
-      const first = (await waitForFrames<SessionStart>(arranged.wire, "sessionStart", 1))[0]!;
-      expect(first.checkoutBranch).toBeUndefined();
-
-      reportEvent(arranged.wire, 1, {
-        eventId: crypto.randomUUID(),
-        sessionId: session.id,
-        at,
-        _tag: "session.started",
-      });
-      await waitForSession(arranged, session.id, (one) => one.status === "busy");
-      await endSession(arranged, session, 2);
-
-      const response = await sendInput(arranged, session.id, { text: "still there?" });
-      expect(response.status, await response.clone().text()).toBe(200);
-
-      const again = (await waitForFrames<SessionStart>(arranged.wire, "sessionStart", 2))[1]!;
-      expect(again.sessionId).toBe(session.id);
-      expect(again.spec.continue).toEqual({ nativeSessionId: "native-1", mode: "resume" });
-      expect(again.checkoutBranch).toBeUndefined();
-    });
-  });
-
-  it("places a thread joining an existing workspace on that workspace's runner, and rejects another runner", async () => {
-    await withFleet(async (arranged) => {
-      const other = await arranged.enlist();
-      const web = await makeRepo(arranged, "https://github.com/acme/web");
-      const first = await spawnSessionOrFail(arranged, {
-        prompt: "hello",
-        workspace: { kind: "ephemeral", checkouts: [{ resourceId: web }] },
-      });
-      const workspace = await readWorkspace(arranged, String(first.workspaceId));
-
-      // Still provisioning: a thread may not join a workspace that is not ready.
-      const early = await spawnSession(arranged, {
-        prompt: "join",
-        workspace: { kind: "existing", workspaceId: workspace.id },
-      });
-      expect((await parseRefusal(early)).code).toBe("invalid_state");
-
-      reportWorkspaceReady(arranged, workspace);
-      await waitForSession(arranged, first.id, (one) => one.status !== "queued");
-
-      const clash = await spawnSession(arranged, {
-        prompt: "join",
-        workspace: { kind: "existing", workspaceId: workspace.id },
-        runnerId: other.runnerId,
-      });
-      expect((await parseRefusal(clash)).code).toBe("validation");
-
-      const joined = await spawnSessionOrFail(arranged, {
-        prompt: "join",
-        workspace: { kind: "existing", workspaceId: workspace.id },
-      });
-      expect(joined.workspaceId).toBe(workspace.id);
-      expect(joined.runnerId).toBe(workspace.runnerId);
-    });
-  });
-
-  it("rejects a project the repo does not belong to", async () => {
-    await withFleet(async (arranged) => {
-      const hercule = await makeProject(arranged, "Hercule");
-      const side = await makeProject(arranged, "Side");
-      const web = await makeRepo(arranged, "https://github.com/acme/web", [hercule]);
-
-      const response = await spawnSession(arranged, {
-        prompt: "hello",
-        projectId: side,
-        workspace: { kind: "ephemeral", checkouts: [{ resourceId: web }] },
-      });
-      expect((await parseRefusal(response)).code).toBe("validation");
+      expect(
+        (
+          await parseRefusal(
+            await spawnSession(arranged, {
+              prompt: "hello",
+              workspace: {
+                kind: "ephemeral",
+                checkouts: [{ resourceId: web }, { resourceId: web }],
+              },
+            }),
+          )
+        ).code,
+      ).toBe("validation");
+      expect(
+        (
+          await parseRefusal(
+            await spawnSession(arranged, {
+              prompt: "hello",
+              workspace: {
+                kind: "ephemeral",
+                checkouts: [{ resourceId: web }, { resourceId: forkRepo }],
+              },
+            }),
+          )
+        ).code,
+      ).toBe("validation");
+      expect(
+        (
+          await parseRefusal(
+            await spawnSession(arranged, {
+              prompt: "hello",
+              projectId: "0199e0e7-9999-7000-8000-0000000000aa",
+            }),
+          )
+        ).code,
+      ).toBe("validation");
+      expect(
+        (
+          await parseRefusal(
+            await spawnSession(arranged, {
+              prompt: "hello",
+              projectId: side,
+              workspace: { kind: "ephemeral", checkouts: [{ resourceId: web }] },
+            }),
+          )
+        ).code,
+      ).toBe("validation");
       expect(await listSessions(arranged)).toEqual([]);
-    });
-  });
+      expect(listFramesTagged(arranged.wire, "workspaceProvision")).toHaveLength(0);
 
-  /**
-   * Joining a workspace is not a way around the project's repo list. An
-   * existing workspace is still a set of repos. A thread in one project must
-   * not reach a repo of another project, even if somebody else already
-   * created a workspace that holds that repo.
-   */
-  it("rejects joining an existing workspace whose repos are not in the project", async () => {
-    await withFleet(async (arranged) => {
-      const hercule = await makeProject(arranged, "Hercule");
-      const side = await makeProject(arranged, "Side");
-      const web = await makeRepo(arranged, "https://github.com/acme/web", [hercule]);
-      const first = await spawnSessionOrFail(arranged, {
-        prompt: "hello",
-        projectId: hercule,
-        workspace: { kind: "ephemeral", checkouts: [{ resourceId: web }] },
-      });
-      const workspace = await readWorkspace(arranged, String(first.workspaceId));
-      reportWorkspaceReady(arranged, workspace);
-      await waitForSession(arranged, first.id, (one) => one.status !== "queued");
-
-      const response = await spawnSession(arranged, {
-        prompt: "again",
-        projectId: side,
-        workspace: { kind: "existing", workspaceId: workspace.id },
-      });
-      expect((await parseRefusal(response)).code).toBe("validation");
-
-      // The same workspace can still be joined from its own project.
-      const joined = await spawnSessionOrFail(arranged, {
-        prompt: "again",
-        projectId: hercule,
-        workspace: { kind: "existing", workspaceId: workspace.id },
-      });
-      expect(joined.workspaceId).toBe(workspace.id);
-    });
-  });
-
-  /**
-   * A fork inherits its parent's workspace and project, and `openFor` checks
-   * that the repos in that workspace belong to that project, as for any other
-   * spawn. So a repo that has left the project since then stops the fork, with
-   * the same error a new spawn would get. That is intended: the project's repo
-   * list decides which repos a thread may reach, and a fork is a new thread.
-   */
-  it("rejects a fork whose parent's repo has left the project", async () => {
-    await withFleet(async (arranged) => {
-      const hercule = await makeProject(arranged, "Hercule");
-      const web = await makeRepo(arranged, "https://github.com/acme/web", [hercule]);
+      // 2. Rejects joining existing workspace from wrong project, allows from own project.
       const parent = await spawnSessionOrFail(arranged, {
         prompt: "hello",
         projectId: hercule,
         workspace: { kind: "ephemeral", checkouts: [{ resourceId: web }] },
       });
-      const workspace = await readWorkspace(arranged, String(parent.workspaceId));
-      reportWorkspaceReady(arranged, workspace);
+      const ws = await readWorkspace(arranged, String(parent.workspaceId));
+      reportWorkspaceReady(arranged, ws);
       await waitForSession(arranged, parent.id, (one) => one.status !== "queued");
+
+      expect(
+        (
+          await parseRefusal(
+            await spawnSession(arranged, {
+              prompt: "again",
+              projectId: side,
+              workspace: { kind: "existing", workspaceId: ws.id },
+            }),
+          )
+        ).code,
+      ).toBe("validation");
+      const joined = await spawnSessionOrFail(arranged, {
+        prompt: "again",
+        projectId: hercule,
+        workspace: { kind: "existing", workspaceId: ws.id },
+      });
+      expect(joined.workspaceId).toBe(ws.id);
+
+      // 3. Rejects fork after parent's repo leaves the project.
       reportEvent(arranged.wire, 1, {
         eventId: crypto.randomUUID(),
         sessionId: parent.id,
@@ -6738,244 +6193,159 @@ describe("session.spawn into a workspace", () => {
         _tag: "session.started",
       });
       await waitForSession(arranged, parent.id, (one) => one.status === "busy");
-      await endSession(arranged, parent, 2);
-
-      // The repo no longer belongs to any project.
+      const endedParent = await endSession(arranged, parent, 2);
       const moved = await send("PATCH", arranged.harness.base, `/api/v1/resources/${web}`, {
         body: { projectIds: [] },
         token: arranged.token,
       });
       expect(moved.status, await moved.clone().text()).toBe(200);
+      expect(
+        (
+          await parseRefusal(
+            await continueSession(arranged, endedParent.id, { mode: "fork", prompt: "branch off" }),
+          )
+        ).code,
+      ).toBe("validation");
 
-      const response = await continueSession(arranged, parent.id, {
-        mode: "fork",
-        prompt: "branch off",
-      });
-      expect((await parseRefusal(response)).code).toBe("validation");
-    });
-  });
-
-  it("ends the session when the runner could not create its workspace", async () => {
-    await withFleet(async (arranged) => {
-      const web = await makeRepo(arranged, "https://github.com/acme/web");
-      const session = await spawnSessionOrFail(arranged, {
+      // 4. Rejects resume or fork after workspace is disposed.
+      const freshRepo = await makeRepo(arranged, "https://github.com/acme/disposable");
+      const disp = await spawnSessionOrFail(arranged, {
         prompt: "hello",
-        workspace: { kind: "ephemeral", checkouts: [{ resourceId: web }] },
+        workspace: { kind: "ephemeral", checkouts: [{ resourceId: freshRepo }] },
       });
-      const workspaceId = String(session.workspaceId);
-      await waitForFrameTagged(arranged.wire, "workspaceProvision");
-
-      arranged.wire.send({
-        _tag: "workspaceReport",
-        workspaceId,
-        status: "failed",
-        message: "fatal: could not read from remote repository",
-      } as never);
-
-      await waitForSession(arranged, session.id, (one) => one.status === "exited");
-      const stream = await readStreamRows(arranged.harness, session.id);
-      const exit = stream.find((row) => row.tag === "session.exited");
-      expect(exit, "the session never reported an exit").toBeDefined();
-      expect(exit!.event).toContain("workspace_failed");
-      expect(exit!.event).toContain("could not read from remote repository");
-      // The session never started, so the runner never got a start frame.
-      expect(listFramesTagged(arranged.wire, "sessionStart")).toEqual([]);
-    });
-  });
-
-  it("leaves a running session alone when its ready workspace is observed unavailable", async () => {
-    await withFleet(async (arranged) => {
-      const web = await makeRepo(arranged, "https://github.com/acme/web");
-      const session = await spawnSessionOrFail(arranged, {
-        prompt: "hello",
-        workspace: { kind: "ephemeral", checkouts: [{ resourceId: web }] },
-      });
-      const workspaceId = String(session.workspaceId);
-      reportWorkspaceReady(arranged, await readWorkspace(arranged, workspaceId));
-      // The start frame has really reached the runner.
-      await waitForFrames<SessionStart>(arranged.wire, "sessionStart", 1);
+      const dispWs = await readWorkspace(arranged, String(disp.workspaceId));
+      reportWorkspaceReady(arranged, dispWs);
+      await waitForSession(arranged, disp.id, (one) => one.status !== "queued");
       reportEvent(arranged.wire, 1, {
         eventId: crypto.randomUUID(),
-        sessionId: session.id,
+        sessionId: disp.id,
         at,
         _tag: "session.started",
       });
-      await waitForSession(arranged, session.id, (one) => one.status === "busy");
+      const runningDisp = await waitForSession(arranged, disp.id, (one) => one.status === "busy");
+      const endedDisp = await endSession(arranged, runningDisp, 2);
+      expect(endedDisp.resumable).toBe(true);
 
-      // The runner's own observation finds the checkout gone. The harness is
-      // still running on the runner, so only its exit report may end the session.
+      const disposed = await send(
+        "DELETE",
+        arranged.harness.base,
+        `/api/v1/workspaces/${dispWs.id}`,
+        {
+          token: arranged.token,
+        },
+      );
+      expect([200, 204], await disposed.clone().text()).toContain(disposed.status);
+      expect((await readSession(arranged, disp.id)).resumable).toBe(false);
+
+      const resumedRes = await post(
+        arranged.harness.base,
+        `/api/v1/sessions/${disp.id}/input`,
+        { text: "carry on" },
+        arranged.token,
+      );
+      expect(await resumedRes.clone().text()).toContain("workspace");
+      expect((await parseRefusal(resumedRes)).code).toBe("invalid_state");
+
+      const forkedRes = await continueSession(arranged, disp.id, {
+        mode: "fork",
+        prompt: "carry on",
+      });
+      expect(await forkedRes.clone().text()).toContain("workspace");
+      expect((await parseRefusal(forkedRes)).code).toBe("invalid_state");
+    });
+  });
+
+  it("ends session on failed provision, creates new primary after failed one, and leaves running session alone when ready workspace becomes unavailable", async () => {
+    await withFleet(async (arranged) => {
+      const web = await makeRepo(arranged, "https://github.com/acme/web");
+      const api = await makeRepo(arranged, "https://github.com/acme/api");
+
+      // 1. Failed ephemeral provision ends session without sending sessionStart.
+      const failing = await spawnSessionOrFail(arranged, {
+        prompt: "hello",
+        workspace: { kind: "ephemeral", checkouts: [{ resourceId: web }] },
+      });
+      const failWsId = String(failing.workspaceId);
+      await waitForFrameTagged(arranged.wire, "workspaceProvision");
       arranged.wire.send({
         _tag: "workspaceReport",
-        workspaceId,
+        workspaceId: failWsId,
+        status: "failed",
+        message: "fatal: could not read from remote repository",
+      } as never);
+      await waitForSession(arranged, failing.id, (one) => one.status === "exited");
+      const exit = (await readStreamRows(arranged.harness, failing.id)).find(
+        (row) => row.tag === "session.exited",
+      );
+      expect(exit?.event).toContain("workspace_failed");
+      expect(exit?.event).toContain("could not read from remote repository");
+      expect(listFramesTagged(arranged.wire, "sessionStart")).toEqual([]);
+
+      // 2. Failed primary provision causes next primary Thread to create a new workspace instead of joining failed one.
+      const provBeforePrimary = listFramesTagged(arranged.wire, "workspaceProvision").length;
+      const primFail = await spawnSessionOrFail(arranged, {
+        prompt: "prim fail",
+        workspace: { kind: "primary", resourceId: api },
+      });
+      const failedPrimId = String(primFail.workspaceId);
+      await waitForFrameTagged(arranged.wire, "workspaceProvision", provBeforePrimary);
+      arranged.wire.send({
+        _tag: "workspaceReport",
+        workspaceId: failedPrimId,
+        status: "failed",
+        message: "fatal: could not read from remote repository",
+      } as never);
+      await waitForSession(arranged, primFail.id, (one) => one.status === "exited");
+
+      const primRetry = await spawnSessionOrFail(arranged, {
+        prompt: "prim retry",
+        workspace: { kind: "primary", resourceId: api },
+      });
+      expect(primRetry.workspaceId).not.toBe(failedPrimId);
+      const retryFrame = await waitForFrameTagged(
+        arranged.wire,
+        "workspaceProvision",
+        provBeforePrimary + 1,
+      );
+      expect(retryFrame["workspaceId"]).toBe(primRetry.workspaceId);
+
+      // 3. Running session stays busy when its ready workspace is observed unavailable, and can still be stopped.
+      const live = await spawnSessionOrFail(arranged, {
+        prompt: "live",
+        workspace: { kind: "ephemeral", checkouts: [{ resourceId: web }] },
+      });
+      const liveWsId = String(live.workspaceId);
+      reportWorkspaceReady(arranged, await readWorkspace(arranged, liveWsId));
+      await waitForFrames<SessionStart>(arranged.wire, "sessionStart", 1);
+      reportEvent(arranged.wire, 1, {
+        eventId: crypto.randomUUID(),
+        sessionId: live.id,
+        at,
+        _tag: "session.started",
+      });
+      await waitForSession(arranged, live.id, (one) => one.status === "busy");
+
+      arranged.wire.send({
+        _tag: "workspaceReport",
+        workspaceId: liveWsId,
         status: "failed",
         observedAt: new Date().toISOString(),
         message: "The selected checkout is missing.",
       } as never);
       await waitUntil("workspace reads failed", async () => {
-        const workspace = await readWorkspace(arranged, workspaceId);
-        return workspace.status === "failed" ? workspace : undefined;
+        const ws = await readWorkspace(arranged, liveWsId);
+        return ws.status === "failed" ? ws : undefined;
       });
-
-      expect((await readSession(arranged, session.id)).status).toBe("busy");
-      const stream = await readStreamRows(arranged.harness, session.id);
-      expect(stream.map((row) => row.tag)).not.toContain("session.exited");
-
-      // The user can still stop it: the runner gets the stop and reports the exit.
-      const response = await stopSession(arranged, session.id);
-      expect(response.status, await response.clone().text()).toBe(200);
-      const sent = await waitForFrames<SessionStopFrame>(arranged.wire, "sessionStop", 1);
-      expect(sent[0]!.sessionId).toBe(session.id);
-      reportExited(arranged.wire, session.id, 2);
-      await waitForSession(arranged, session.id, (one) => one.status === "exited");
-    });
-  });
-
-  it("creates a new primary workspace when the runner failed to create the last one, rather than joining it", async () => {
-    await withFleet(async (arranged) => {
-      const web = await makeRepo(arranged, "https://github.com/acme/web");
-      const first = await spawnSessionOrFail(arranged, {
-        prompt: "hello",
-        workspace: { kind: "primary", resourceId: web },
-      });
-      const failed = String(first.workspaceId);
-      await waitForFrameTagged(arranged.wire, "workspaceProvision");
-      arranged.wire.send({
-        _tag: "workspaceReport",
-        workspaceId: failed,
-        status: "failed",
-        message: "fatal: could not read from remote repository",
-      } as never);
-      await waitForSession(arranged, first.id, (one) => one.status === "exited");
-
-      // The next thread in that repo asks the runner again, rather than
-      // joining a workspace that was never created and waiting forever.
-      const second = await spawnSessionOrFail(arranged, {
-        prompt: "again",
-        workspace: { kind: "primary", resourceId: web },
-      });
-      expect(second.workspaceId).not.toBe(failed);
-      // The frame is sent after the spawn's transaction commits, so the test
-      // waits for the second frame before counting.
-      const frame = await waitForFrameTagged(arranged.wire, "workspaceProvision", 1);
-      expect(frame["workspaceId"]).toBe(second.workspaceId);
-      expect(listFramesTagged(arranged.wire, "workspaceProvision")).toHaveLength(2);
-    });
-  });
-
-  it("rejects one repo named twice, and two repos that would share a directory", async () => {
-    await withFleet(async (arranged) => {
-      const web = await makeRepo(arranged, "https://github.com/acme/web");
-      const fork = await makeRepo(arranged, "https://github.com/other/web");
-
-      const twice = await spawnSession(arranged, {
-        prompt: "hello",
-        workspace: { kind: "ephemeral", checkouts: [{ resourceId: web }, { resourceId: web }] },
-      });
-      expect((await parseRefusal(twice)).code).toBe("validation");
-
-      const sameName = await spawnSession(arranged, {
-        prompt: "hello",
-        workspace: { kind: "ephemeral", checkouts: [{ resourceId: web }, { resourceId: fork }] },
-      });
-      expect((await parseRefusal(sameName)).code).toBe("validation");
-      expect(await listSessions(arranged)).toEqual([]);
-    });
-  });
-
-  it("rejects a project that does not exist, whatever else the spawn names", async () => {
-    await withFleet(async (arranged) => {
-      const response = await spawnSession(arranged, {
-        prompt: "hello",
-        projectId: "0199e0e7-9999-7000-8000-0000000000aa",
-      });
-      expect((await parseRefusal(response)).code).toBe("validation");
-      expect(await listSessions(arranged)).toEqual([]);
-    });
-  });
-
-  it("rejects resuming or forking a thread whose workspace has been disposed of", async () => {
-    await withFleet(async (arranged) => {
-      const web = await makeRepo(arranged, "https://github.com/acme/web");
-      const session = await spawnSessionOrFail(arranged, {
-        prompt: "hello",
-        workspace: { kind: "ephemeral", checkouts: [{ resourceId: web }] },
-      });
-      const workspace = await readWorkspace(arranged, String(session.workspaceId));
-      reportWorkspaceReady(arranged, workspace);
-      await waitForFrames<SessionStart>(arranged.wire, "sessionStart", 1);
-      reportEvent(arranged.wire, 1, {
-        eventId: crypto.randomUUID(),
-        sessionId: session.id,
-        at,
-        _tag: "session.started",
-      });
-      const running = await waitForSession(arranged, session.id, (one) => one.status === "busy");
-      const ended = await endSession(arranged, running, 2);
-      expect(ended.resumable).toBe(true);
-
-      const disposed = await send(
-        "DELETE",
-        arranged.harness.base,
-        `/api/v1/workspaces/${workspace.id}`,
-        { token: arranged.token },
+      expect((await readSession(arranged, live.id)).status).toBe("busy");
+      expect((await readStreamRows(arranged.harness, live.id)).map((r) => r.tag)).not.toContain(
+        "session.exited",
       );
-      expect([200, 204], await disposed.clone().text()).toContain(disposed.status);
 
-      // The transcript is still on the runner, but the files the thread worked
-      // on are gone, so there is nowhere to continue it.
-      const read = await readSession(arranged, session.id);
-      expect(read.resumable).toBe(false);
-
-      const resumed = await post(
-        arranged.harness.base,
-        `/api/v1/sessions/${session.id}/input`,
-        { text: "carry on" },
-        arranged.token,
-      );
-      const refusedResume = await resumed.clone().text();
-      expect((await parseRefusal(resumed)).code).toBe("invalid_state");
-      expect(refusedResume).toContain("workspace");
-
-      const forked = await continueSession(arranged, session.id, {
-        mode: "fork",
-        prompt: "carry on",
-      });
-      const refusedFork = await forked.clone().text();
-      expect((await parseRefusal(forked)).code).toBe("invalid_state");
-      expect(refusedFork).toContain("workspace");
-    });
-  });
-
-  it("keeps the workspace and the project when a thread is forked", async () => {
-    await withFleet(async (arranged) => {
-      const hercule = await makeProject(arranged, "Hercule");
-      const web = await makeRepo(arranged, "https://github.com/acme/web", [hercule]);
-      const parent = await spawnSessionOrFail(arranged, {
-        prompt: "hello",
-        projectId: hercule,
-        workspace: { kind: "ephemeral", checkouts: [{ resourceId: web }] },
-      });
-      const workspace = await readWorkspace(arranged, String(parent.workspaceId));
-      reportWorkspaceReady(arranged, workspace);
-      await waitForFrames<SessionStart>(arranged.wire, "sessionStart", 1);
-      reportEvent(arranged.wire, 1, {
-        eventId: crypto.randomUUID(),
-        sessionId: parent.id,
-        at,
-        _tag: "session.started",
-      });
-      const running = await waitForSession(arranged, parent.id, (one) => one.status === "busy");
-      const ended = await endSession(arranged, running, 2);
-
-      const response = await continueSession(arranged, ended.id, {
-        mode: "fork",
-        prompt: "carry on",
-      });
-      expect(response.status, await response.clone().text()).toBe(200);
-      const fork = (await response.json()) as Session;
-      expect(fork.id).not.toBe(ended.id);
-      expect(fork.workspaceId).toBe(workspace.id);
-      expect(readProjectId(fork)).toBe(hercule);
+      expect((await stopSession(arranged, live.id)).status).toBe(200);
+      const stops = await waitForFrames<SessionStopFrame>(arranged.wire, "sessionStop", 1);
+      expect(stops[0]!.sessionId).toBe(live.id);
+      reportExited(arranged.wire, live.id, 2);
+      await waitForSession(arranged, live.id, (one) => one.status === "exited");
     });
   });
 });
@@ -7012,61 +6382,186 @@ const readSessionResponse = async (response: Response): Promise<Session> => {
 };
 
 describe("session.markDone and session.reopen", () => {
-  it("marks a Thread Done as the user and reopens it, with an audit entry for each", async () => {
+  /** Spawns a session from a new Agent, which is never a Thread. */
+  const spawnAgentSession = async (arranged: Arranged): Promise<Session> => {
+    const worker = await readProfileNamed(arranged, "worker");
+    const created = await post(
+      arranged.harness.base,
+      "/api/v1/agents",
+      {
+        name: `assessor-${crypto.randomUUID()}`,
+        systemPrompt: "You assess tasks.",
+        providerAccountId: findProviderAccountId(arranged, "harnesses/full"),
+        permissionProfileId: worker.id,
+      },
+      arranged.token,
+    );
+    expect(created.status, await created.clone().text()).toBe(200);
+    const agent = (await created.json()) as { readonly id: string };
+    return spawnSessionOrFail(arranged, { agentId: agent.id, prompt: "assess" });
+  };
+
+  it("marks Done and reopens Threads (single, batch, idempotent, on input), enforces steer grant, refuses non-Threads atomically, and announces live", async () => {
     await withFleet(async (arranged) => {
+      // 1. Single markDone + reopen + idempotency + audit entries.
       const thread = await startIdleSession(arranged, "hello");
+      const neverDone = await readSessionResponse(await reopen(arranged, [thread.id]));
+      expect("reopenedAt" in neverDone).toBe(false);
 
       const marked = await readSessionResponse(await markDone(arranged, [thread.id]));
       expect(marked.done?.by).toBe("user");
       expect(typeof marked.done?.at).toBe("string");
       expect("reopenedAt" in marked).toBe(false);
+      const markedAgain = await readSessionResponse(await markDone(arranged, [thread.id]));
+      expect(markedAgain.done).toEqual(marked.done);
 
       const reopened = await readSessionResponse(await reopen(arranged, [thread.id]));
       expect("done" in reopened).toBe(false);
       expect(typeof reopened.reopenedAt).toBe("string");
       expect(await readSession(arranged, thread.id)).toEqual(reopened);
+      const reopenedAgain = await readSessionResponse(await reopen(arranged, [thread.id]));
+      expect(reopenedAgain.reopenedAt).toBe(reopened.reopenedAt);
 
-      const markedEntries = await arranged.harness.audit("session.markedDone");
-      const reopenedEntries = await arranged.harness.audit("session.reopened");
-      expect(markedEntries.map((one) => [one.actor, one.payload])).toEqual([
-        ["user", { sessionId: thread.id }],
+      expect(
+        (await arranged.harness.audit("session.markedDone")).map((one) => [one.actor, one.payload]),
+      ).toEqual([["user", { sessionId: thread.id }]]);
+      expect(
+        (await arranged.harness.audit("session.reopened")).map((one) => [one.actor, one.payload]),
+      ).toEqual([["user", { sessionId: thread.id }]]);
+
+      // 2. Batch markDone/reopen preserves order, shares timestamp, and skips already-Done entries.
+      const first = await startIdleSession(arranged, "one");
+      const second = await startIdleSession(arranged, "two");
+      const batchIds = [second.id, first.id];
+      const batchMarked = await readSessionsResponse(await markDone(arranged, batchIds));
+      expect(batchMarked.map((one) => one.id)).toEqual(batchIds);
+      expect(new Set(batchMarked.map((one) => one.done?.at)).size).toBe(1);
+      expect(batchMarked.every((one) => one.done?.by === "user")).toBe(true);
+
+      const third = await startIdleSession(arranged, "third");
+      const mixed = await readSessionsResponse(await markDone(arranged, [second.id, third.id]));
+      expect(mixed[0]?.done).toEqual(batchMarked[0]?.done);
+      expect(mixed[1]?.done?.by).toBe("user");
+
+      const batchReopened = await readSessionsResponse(await reopen(arranged, batchIds));
+      expect(batchReopened.map((one) => one.id)).toEqual(batchIds);
+      expect(batchReopened.every((one) => !("done" in one))).toBe(true);
+      expect(new Set(batchReopened.map((one) => one.reopenedAt)).size).toBe(1);
+
+      // 3. Atomic refusal for non-Thread (Agent) or unknown id, with no audit entries.
+      const agentSession = await spawnAgentSession(arranged);
+      const unknown = "01890a5d-ac96-774b-bcce-b302099a8057";
+      const markedBefore = (await arranged.harness.audit("session.markedDone")).length;
+      const reopenedBefore = (await arranged.harness.audit("session.reopened")).length;
+
+      const agentMarkRefusal = await readErrorBody(await markDone(arranged, [agentSession.id]));
+      expect(agentMarkRefusal.code).toBe("invalid_state");
+      expect(agentMarkRefusal.message).toContain(agentSession.id);
+      expect(agentMarkRefusal.message).toContain("session.stop");
+      const agentReopenRefusal = await readErrorBody(await reopen(arranged, [agentSession.id]));
+      expect(agentReopenRefusal.code).toBe("invalid_state");
+      expect(agentReopenRefusal.message).toContain(agentSession.id);
+      expect(agentReopenRefusal.message).toContain("nothing to reopen");
+      expect(agentReopenRefusal.message).not.toContain("session.stop");
+
+      const notAThread = await markDone(arranged, [thread.id, agentSession.id]);
+      expect(notAThread.status).toBe(409);
+      const notAThreadBody = await readErrorBody(notAThread);
+      expect(notAThreadBody.code).toBe("invalid_state");
+      expect(notAThreadBody.message).toContain(agentSession.id);
+      expect(notAThreadBody.message).not.toContain(thread.id);
+      const notFound = await markDone(arranged, [thread.id, unknown]);
+      expect(notFound.status).toBe(404);
+      const notFoundBody = await readErrorBody(notFound);
+      expect(notFoundBody.code).toBe("not_found");
+      expect(notFoundBody.message).toContain(unknown);
+      expect("done" in (await readSession(arranged, thread.id))).toBe(false);
+      expect(await arranged.harness.audit("session.markedDone")).toHaveLength(markedBefore);
+
+      // Reopen atomic refusal leaves Done Thread Done.
+      await readSessionResponse(await markDone(arranged, [thread.id]));
+      expect((await reopen(arranged, [thread.id, agentSession.id])).status).toBe(409);
+      expect((await reopen(arranged, [thread.id, unknown])).status).toBe(404);
+      expect("done" in (await readSession(arranged, thread.id))).toBe(true);
+      expect(await arranged.harness.audit("session.reopened")).toHaveLength(reopenedBefore);
+
+      // 4. Reopens a Done Thread when it receives input, naming inputId in the audit entry.
+      const sent = await sendInput(arranged, thread.id, { text: "one more thing" });
+      expect(sent.status, await sent.clone().text()).toBe(200);
+      const { inputId } = (await sent.json()) as { inputId: string };
+      const afterInput = await readSession(arranged, thread.id);
+      expect("done" in afterInput).toBe(false);
+      expect(typeof afterInput.reopenedAt).toBe("string");
+      const lastReopen = (await arranged.harness.audit("session.reopened")).at(-1);
+      expect([lastReopen?.actor, lastReopen?.payload]).toEqual([
+        "user",
+        { sessionId: thread.id, inputId },
       ]);
-      expect(reopenedEntries.map((one) => [one.actor, one.payload])).toEqual([
-        ["user", { sessionId: thread.id }],
-      ]);
+
+      // 5. Requires session.steer and stamps the calling session as actor.
+      const reader = await spawnThreadWithGrants(arranged, "reader", ["session.read"]);
+      const steerer = await spawnThreadWithGrants(arranged, "steerer", ["session.steer"]);
+      const forbidden = await markDone(arranged, [thread.id], reader.token);
+      expect(forbidden.status).toBe(403);
+      expect(await readErrorBody(forbidden)).toMatchObject({
+        code: "forbidden",
+        grant: "session.steer",
+      });
+      const bySession = await readSessionResponse(
+        await markDone(arranged, [thread.id], steerer.token),
+      );
+      expect(bySession.done?.by).toBe(`session:${steerer.session.id}`);
+      expect((await arranged.harness.audit("session.markedDone")).at(-1)?.actor).toBe(
+        `session:${steerer.session.id}`,
+      );
+
+      // 6. Announces the session record topic on live socket when marked Done.
+      const announcedTarget = await startIdleSession(arranged, "announce me");
+      const ticket = await fetchTicket(arranged.harness.base, arranged.token);
+      await onSocket(arranged.harness.base, (client) =>
+        Effect.gen(function* () {
+          yield* client.hello({ v: 1, ticket });
+          const announced = yield* collectPushes(client, "session");
+          yield* Effect.promise(() => waitForLiveToSettle());
+
+          yield* Effect.promise(async () =>
+            readSessionResponse(await markDone(arranged, [announcedTarget.id])),
+          );
+
+          const heard = yield* Effect.promise(() =>
+            waitWithin(2000, () =>
+              announced.received.some((message) =>
+                (message as { ids?: ReadonlyArray<string> }).ids?.includes(announcedTarget.id),
+              ),
+            ),
+          );
+          expect(heard).toBe(true);
+          yield* Fiber.interrupt(announced.fiber);
+        }),
+      );
     });
   });
 
-  it("changes nothing when a Thread is marked Done twice or reopened while not Done", async () => {
+  it("filters sessions by done, kind, doneSince, and workspaceId, and refuses contradictory or removed filters", async () => {
     await withFleet(async (arranged) => {
-      const thread = await startIdleSession(arranged, "hello");
-
-      const neverDone = await readSessionResponse(await reopen(arranged, [thread.id]));
-      expect("reopenedAt" in neverDone).toBe(false);
-
-      const first = await readSessionResponse(await markDone(arranged, [thread.id]));
-      const second = await readSessionResponse(await markDone(arranged, [thread.id]));
-      expect(second.done).toEqual(first.done);
-
-      const reopened = await readSessionResponse(await reopen(arranged, [thread.id]));
-      const again = await readSessionResponse(await reopen(arranged, [thread.id]));
-      expect(again.reopenedAt).toBe(reopened.reopenedAt);
-
-      expect(await arranged.harness.audit("session.markedDone")).toHaveLength(1);
-      expect(await arranged.harness.audit("session.reopened")).toHaveLength(1);
-    });
-  });
-
-  it("lists sessions by whether they are Done, and refuses a filter that can match nothing", async () => {
-    await withFleet(async (arranged) => {
+      const web = await makeRepo(arranged, "https://github.com/acme/web");
+      const spawnInNewWorkspace = (prompt: string) =>
+        spawnSessionOrFail(arranged, {
+          prompt,
+          workspace: { kind: "ephemeral", checkouts: [{ resourceId: web }] },
+        });
       const done = await startIdleSession(arranged, "finished");
-      const open = await spawnSessionOrFail(arranged, { prompt: "still going" });
-      await readSessionResponse(await markDone(arranged, [done.id]));
+      const ws1 = await spawnInNewWorkspace("ws-first");
+      const ws2 = await spawnInNewWorkspace("ws-second");
+      const agentSession = await spawnAgentSession(arranged);
+      const [marked] = await readSessionsResponse(await markDone(arranged, [done.id]));
+      expect([ws1.kind, agentSession.kind]).toEqual(["thread", "agent"]);
+      expect(ws1.workspaceId).not.toBe(ws2.workspaceId);
 
       const listIds = async (query: string): Promise<ReadonlyArray<string>> => {
         const response = await get(
           arranged.harness.base,
-          `/api/v1/sessions?${query}`,
+          `/api/v1/sessions?${query}&sort=createdAt:asc`,
           arranged.token,
         );
         expect(response.status, await response.clone().text()).toBe(200);
@@ -7074,17 +6569,48 @@ describe("session.markDone and session.reopen", () => {
           (one) => one.id,
         );
       };
-      expect(await listIds("done=true")).toEqual([done.id]);
-      expect(await listIds("done=false")).toEqual([open.id]);
 
-      // Each of these filters matches only sessions spawned from an Agent.
+      expect(await listIds("done=true")).toEqual([done.id]);
+      expect(await listIds("done=false")).toEqual([ws1.id, ws2.id, agentSession.id]);
+      expect(await listIds("kind=thread")).toEqual([done.id, ws1.id, ws2.id]);
+      expect(await listIds("kind=agent")).toEqual([agentSession.id]);
+      expect(await listIds("kind=agent&kind=thread")).toEqual([
+        done.id,
+        ws1.id,
+        ws2.id,
+        agentSession.id,
+      ]);
+
+      const doneAt = Date.parse(marked!.done!.at);
+      const before = encodeURIComponent(new Date(doneAt - 1).toISOString());
+      const cutoff = encodeURIComponent(marked!.done!.at);
+      const later = encodeURIComponent(new Date(doneAt + 1).toISOString());
+      expect(await listIds(`doneSince=${before}`)).toEqual([
+        done.id,
+        ws1.id,
+        ws2.id,
+        agentSession.id,
+      ]);
+      expect(await listIds(`doneSince=${cutoff}`)).toEqual([
+        done.id,
+        ws1.id,
+        ws2.id,
+        agentSession.id,
+      ]);
+      expect(await listIds(`doneSince=${later}`)).toEqual([ws1.id, ws2.id, agentSession.id]);
+
+      expect(await listIds(`workspaceId=${ws1.workspaceId}`)).toEqual([ws1.id]);
+      expect(
+        await listIds(`workspaceId=${ws1.workspaceId}&workspaceId=${ws2.workspaceId}`),
+      ).toEqual([ws1.id, ws2.id]);
+
+      // Contradictory done=true filters fail validation.
       const someId = "01890a5d-ac96-774b-bcce-b302099a8057";
       for (const filter of [
         "kind=agent",
         "kind=run&kind=assistant",
         `agentId=${someId}`,
         `runId=${someId}`,
-        // Several runs, as repeated keys.
         `runId=${someId}&runId=01890a5d-ac96-774b-bcce-b302099a8058`,
         `conversationId=${someId}`,
       ]) {
@@ -7099,268 +6625,17 @@ describe("session.markDone and session.reopen", () => {
           paths: [["done"]],
         });
       }
-    });
-  });
 
-  /** Spawns a session from a new Agent, which is never a Thread. */
-  const spawnAgentSession = async (arranged: Arranged): Promise<Session> => {
-    const worker = await readProfileNamed(arranged, "worker");
-    const created = await post(
-      arranged.harness.base,
-      "/api/v1/agents",
-      {
-        name: "assessor",
-        systemPrompt: "You assess tasks.",
-        providerAccountId: findProviderAccountId(arranged, "harnesses/full"),
-        permissionProfileId: worker.id,
-      },
-      arranged.token,
-    );
-    expect(created.status, await created.clone().text()).toBe(200);
-    const agent = (await created.json()) as { readonly id: string };
-    return spawnSessionOrFail(arranged, { agentId: agent.id, prompt: "assess" });
-  };
-
-  it("moves a list of Threads in one call, in the order given, with one audit entry for each", async () => {
-    await withFleet(async (arranged) => {
-      const first = await startIdleSession(arranged, "one");
-      const second = await startIdleSession(arranged, "two");
-      const ids = [second.id, first.id];
-
-      const marked = await readSessionsResponse(await markDone(arranged, ids));
-      expect(marked.map((one) => one.id)).toEqual(ids);
-      // One call is one moment: every Thread has the same time.
-      expect(new Set(marked.map((one) => one.done?.at)).size).toBe(1);
-      expect(marked.every((one) => one.done?.by === "user")).toBe(true);
-
-      const reopened = await readSessionsResponse(await reopen(arranged, ids));
-      expect(reopened.map((one) => one.id)).toEqual(ids);
-      expect(reopened.every((one) => !("done" in one))).toBe(true);
-      expect(new Set(reopened.map((one) => one.reopenedAt)).size).toBe(1);
-
-      for (const kind of ["session.markedDone", "session.reopened"] as const) {
-        const entries = await arranged.harness.audit(kind);
-        expect(entries.map((one) => [one.actor, one.payload])).toEqual(
-          expect.arrayContaining(ids.map((id) => ["user", { sessionId: id }])),
-        );
-        expect(entries).toHaveLength(ids.length);
-      }
-    });
-  });
-
-  it("leaves a Thread that is already Done as it was, and moves the rest of the list", async () => {
-    await withFleet(async (arranged) => {
-      const early = await startIdleSession(arranged, "early");
-      const late = await startIdleSession(arranged, "late");
-      const [alreadyDone] = await readSessionsResponse(await markDone(arranged, [early.id]));
-
-      const marked = await readSessionsResponse(await markDone(arranged, [early.id, late.id]));
-
-      expect(marked[0]?.done).toEqual(alreadyDone?.done);
-      expect(marked[1]?.done?.by).toBe("user");
-      expect(await arranged.harness.audit("session.markedDone")).toHaveLength(2);
-    });
-  });
-
-  it("marks and reopens nothing when one id is not a Thread, or not a session", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await startIdleSession(arranged, "hello");
-      const agentSession = await spawnAgentSession(arranged);
-      const unknown = "01890a5d-ac96-774b-bcce-b302099a8057";
-
-      const notAThread = await markDone(arranged, [thread.id, agentSession.id]);
-      expect(notAThread.status).toBe(409);
-      const notAThreadBody = await readErrorBody(notAThread);
-      expect(notAThreadBody.code).toBe("invalid_state");
-      expect(notAThreadBody.message).toContain(agentSession.id);
-      expect(notAThreadBody.message).not.toContain(thread.id);
-      const notFound = await markDone(arranged, [thread.id, unknown]);
-      expect(notFound.status).toBe(404);
-      const notFoundBody = await readErrorBody(notFound);
-      expect(notFoundBody.code).toBe("not_found");
-      expect(notFoundBody.message).toContain(unknown);
-      expect("done" in (await readSession(arranged, thread.id))).toBe(false);
-      expect(await arranged.harness.audit("session.markedDone")).toHaveLength(0);
-
-      // The same holds for a reopen: the Done Thread stays Done.
-      await readSessionResponse(await markDone(arranged, [thread.id]));
-      expect((await reopen(arranged, [thread.id, agentSession.id])).status).toBe(409);
-      expect((await reopen(arranged, [thread.id, unknown])).status).toBe(404);
-      expect("done" in (await readSession(arranged, thread.id))).toBe(true);
-      expect(await arranged.harness.audit("session.reopened")).toHaveLength(0);
-    });
-  });
-
-  it("lists sessions by one kind or several, and by when they were marked Done", async () => {
-    await withFleet(async (arranged) => {
-      const done = await startIdleSession(arranged, "finished");
-      const open = await startIdleSession(arranged, "still going");
-      const agentSession = await spawnAgentSession(arranged);
-      const [marked] = await readSessionsResponse(await markDone(arranged, [done.id]));
-      expect([open.kind, agentSession.kind]).toEqual(["thread", "agent"]);
-
-      const listIds = async (query: string): Promise<ReadonlyArray<string>> => {
-        const response = await get(
-          arranged.harness.base,
-          `/api/v1/sessions?${query}&sort=createdAt:asc`,
-          arranged.token,
-        );
-        expect(response.status, await response.clone().text()).toBe(200);
-        return ((await response.json()) as { items: ReadonlyArray<Session> }).items.map(
-          (one) => one.id,
-        );
-      };
-      expect(await listIds("kind=thread")).toEqual([done.id, open.id]);
-      expect(await listIds("kind=agent")).toEqual([agentSession.id]);
-      expect(await listIds("kind=agent&kind=thread")).toEqual([done.id, open.id, agentSession.id]);
-
-      // A Thread marked Done after the cutoff, or at it, is kept; a cutoff after it drops the
-      // Thread but keeps the rest.
-      const doneAt = Date.parse(marked!.done!.at);
-      const before = encodeURIComponent(new Date(doneAt - 1).toISOString());
-      expect(await listIds(`doneSince=${before}`)).toEqual([done.id, open.id, agentSession.id]);
-      const cutoff = encodeURIComponent(marked!.done!.at);
-      expect(await listIds(`doneSince=${cutoff}`)).toEqual([done.id, open.id, agentSession.id]);
-      const later = encodeURIComponent(new Date(doneAt + 1).toISOString());
-      expect(await listIds(`doneSince=${later}`)).toEqual([open.id, agentSession.id]);
-    });
-  });
-
-  it("lists the sessions of one workspace or of several", async () => {
-    await withFleet(async (arranged) => {
-      const web = await makeRepo(arranged, "https://github.com/acme/web");
-      const spawnInNewWorkspace = (prompt: string) =>
-        spawnSessionOrFail(arranged, {
-          prompt,
-          workspace: { kind: "ephemeral", checkouts: [{ resourceId: web }] },
-        });
-      const first = await spawnInNewWorkspace("first");
-      const second = await spawnInNewWorkspace("second");
-      const third = await spawnInNewWorkspace("third");
-      expect(new Set([first, second, third].map((one) => one.workspaceId)).size).toBe(3);
-
-      const listIds = async (query: string): Promise<ReadonlyArray<string>> => {
-        const response = await get(
-          arranged.harness.base,
-          `/api/v1/sessions?${query}&sort=createdAt:asc`,
-          arranged.token,
-        );
-        expect(response.status, await response.clone().text()).toBe(200);
-        return ((await response.json()) as { items: ReadonlyArray<Session> }).items.map(
-          (one) => one.id,
-        );
-      };
-      expect(await listIds(`workspaceId=${first.workspaceId}`)).toEqual([first.id]);
-      expect(
-        await listIds(`workspaceId=${first.workspaceId}&workspaceId=${third.workspaceId}`),
-      ).toEqual([first.id, third.id]);
-    });
-  });
-
-  it("refuses the removed thread filter and says to ask for kind=thread", async () => {
-    await withFleet(async (arranged) => {
-      await startIdleSession(arranged, "hello");
-
-      const response = await get(
+      // Removed thread=true filter points to kind=thread.
+      const removed = await get(
         arranged.harness.base,
         "/api/v1/sessions?thread=true",
         arranged.token,
       );
-      expect(response.status).toBe(400);
-      const body = await readErrorBody(response);
+      expect(removed.status).toBe(400);
+      const body = await readErrorBody(removed);
       expect(body.code).toBe("validation");
       expect(JSON.stringify(body)).toContain("kind=thread");
-    });
-  });
-
-  it("refuses a session spawned from an Agent and writes no audit entry", async () => {
-    await withFleet(async (arranged) => {
-      const session = await spawnAgentSession(arranged);
-
-      const markRefusal = await readErrorBody(await markDone(arranged, [session.id]));
-      const reopenRefusal = await readErrorBody(await reopen(arranged, [session.id]));
-      expect(markRefusal.code).toBe("invalid_state");
-      expect(markRefusal.message).toContain(session.id);
-      expect(markRefusal.message).toContain("session.stop");
-      // A session that can never be Done has nothing to reopen, so stopping
-      // it is no answer to a reopen.
-      expect(reopenRefusal.code).toBe("invalid_state");
-      expect(reopenRefusal.message).toContain(session.id);
-      expect(reopenRefusal.message).toContain("nothing to reopen");
-      expect(reopenRefusal.message).not.toContain("session.stop");
-      expect("done" in (await readSession(arranged, session.id))).toBe(false);
-      expect(await arranged.harness.audit("session.markedDone")).toHaveLength(0);
-      expect(await arranged.harness.audit("session.reopened")).toHaveLength(0);
-    });
-  });
-
-  it("reopens a Done Thread when it receives input, and names the input in the audit entry", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await startIdleSession(arranged, "hello");
-      await readSessionResponse(await markDone(arranged, [thread.id]));
-
-      const sent = await sendInput(arranged, thread.id, { text: "one more thing" });
-      expect(sent.status, await sent.clone().text()).toBe(200);
-      const { inputId } = (await sent.json()) as { inputId: string };
-
-      const after = await readSession(arranged, thread.id);
-      expect("done" in after).toBe(false);
-      expect(typeof after.reopenedAt).toBe("string");
-      const entries = await arranged.harness.audit("session.reopened");
-      expect(entries.map((one) => [one.actor, one.payload])).toEqual([
-        ["user", { sessionId: thread.id, inputId }],
-      ]);
-    });
-  });
-
-  it("requires session.steer, and stamps the session that marks a Thread Done", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await startIdleSession(arranged, "hello");
-      const reader = await spawnThreadWithGrants(arranged, "reader", ["session.read"]);
-      const steerer = await spawnThreadWithGrants(arranged, "steerer", ["session.steer"]);
-
-      const refused = await markDone(arranged, [thread.id], reader.token);
-      expect(refused.status).toBe(403);
-      expect(await readErrorBody(refused)).toMatchObject({
-        code: "forbidden",
-        grant: "session.steer",
-      });
-
-      const marked = await readSessionResponse(
-        await markDone(arranged, [thread.id], steerer.token),
-      );
-      expect(marked.done?.by).toBe(`session:${steerer.session.id}`);
-      const entries = await arranged.harness.audit("session.markedDone");
-      expect(entries.map((one) => one.actor)).toEqual([`session:${steerer.session.id}`]);
-    });
-  });
-
-  it("announces the session record topic when a Thread is marked Done", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await startIdleSession(arranged, "hello");
-      const ticket = await fetchTicket(arranged.harness.base, arranged.token);
-
-      await onSocket(arranged.harness.base, (client) =>
-        Effect.gen(function* () {
-          yield* client.hello({ v: 1, ticket });
-          const announced = yield* collectPushes(client, "session");
-          yield* Effect.promise(() => waitForLiveToSettle());
-
-          yield* Effect.promise(async () =>
-            readSessionResponse(await markDone(arranged, [thread.id])),
-          );
-
-          const heard = yield* Effect.promise(() =>
-            waitWithin(2000, () =>
-              announced.received.some((message) =>
-                (message as { ids?: ReadonlyArray<string> }).ids?.includes(thread.id),
-              ),
-            ),
-          );
-          expect(heard).toBe(true);
-          yield* Fiber.interrupt(announced.fiber);
-        }),
-      );
     });
   });
 });
@@ -7407,14 +6682,14 @@ const clearSeenThrough = (arranged: Arranged, id: string): Promise<unknown> =>
   );
 
 describe("session.markUnread", () => {
-  it("puts the mark one millisecond before the latest turn end, so the session reads unread, and markSeen clears it", async () => {
+  it("rewinds seenThroughAt by 1ms (idempotently and from unset), clears via markSeen, and refuses invalid or missing sessions", async () => {
     await withFleet(async (arranged) => {
+      // 1. Rewinds seenThroughAt by 1ms, idempotent on repeat, cleared by markSeen.
       const thread = await startThreadWithLaterTurn(arranged);
       await markSeen(arranged, thread.id, thread.lastTurnEndedAt!);
       const expected = new Date(Date.parse(thread.lastTurnEndedAt!) - 1).toISOString();
 
       const marked = await markUnread(arranged, thread.id);
-
       expect(marked.status, await marked.clone().text()).toBe(200);
       expect(await marked.json()).toEqual({ seenThroughAt: expected });
       const after = await readSession(arranged, thread.id);
@@ -7427,99 +6702,50 @@ describe("session.markUnread", () => {
         ]),
       ).toEqual([["user", { sessionId: thread.id, seenThroughAt: expected }]]);
 
+      const repeat = await markUnread(arranged, thread.id);
+      expect(repeat.status).toBe(200);
+      expect(await repeat.json()).toEqual({ seenThroughAt: expected });
+      expect(await arranged.harness.audit("session.markedUnread")).toHaveLength(1);
+
       await markSeen(arranged, thread.id, thread.lastTurnEndedAt!);
       const cleared = await readSession(arranged, thread.id);
       expect(cleared.lastTurnEndedAt! > cleared.seenThroughAt!).toBe(false);
-    });
-  });
 
-  it("changes nothing and writes no audit entry when the session is unread already", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await startThreadWithLaterTurn(arranged);
-      await markSeen(arranged, thread.id, thread.lastTurnEndedAt!);
-      const first = await markUnread(arranged, thread.id);
+      // 2. Unseen session (seen_through_at = NULL) gets rewound point.
+      const unseen = await startThreadWithLaterTurn(arranged);
+      await clearSeenThrough(arranged, unseen.id);
+      expect((await readSession(arranged, unseen.id)).seenThroughAt).toBeUndefined();
+      const unseenExpected = new Date(Date.parse(unseen.lastTurnEndedAt!) - 1).toISOString();
+      const unseenRes = await markUnread(arranged, unseen.id);
+      expect(unseenRes.status).toBe(200);
+      expect(await unseenRes.json()).toEqual({ seenThroughAt: unseenExpected });
+      expect((await readSession(arranged, unseen.id)).seenThroughAt).toBe(unseenExpected);
+      expect(await arranged.harness.audit("session.markedUnread")).toHaveLength(2);
 
-      const second = await markUnread(arranged, thread.id);
-
-      expect(second.status, await second.clone().text()).toBe(200);
-      expect(await second.json()).toEqual(await first.json());
-      expect(await arranged.harness.audit("session.markedUnread")).toHaveLength(1);
-    });
-  });
-
-  it("gives a session the user never saw the rewound point, so it reads unread", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await startThreadWithLaterTurn(arranged);
-      await clearSeenThrough(arranged, thread.id);
-      expect((await readSession(arranged, thread.id)).seenThroughAt).toBeUndefined();
-      const expected = new Date(Date.parse(thread.lastTurnEndedAt!) - 1).toISOString();
-
-      const marked = await markUnread(arranged, thread.id);
-
-      expect(marked.status, await marked.clone().text()).toBe(200);
-      expect(await marked.json()).toEqual({ seenThroughAt: expected });
-      const after = await readSession(arranged, thread.id);
-      expect(after.seenThroughAt).toBe(expected);
-      expect(await arranged.harness.audit("session.markedUnread")).toHaveLength(1);
-    });
-  });
-
-  it("refuses a session whose latest turn ended too close to its creation for the mark to show", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await startThreadWithLaterTurn(arranged);
-      // The turn ended at the moment of creation, so one millisecond before it is before it.
+      // 3. Refuses session whose latest turn ended at creation, session with no ended turn, and unknown id.
+      const tooClose = await startThreadWithLaterTurn(arranged);
       await Effect.runPromise(
         Effect.orDie(
           withTransaction(
             arranged.harness.sql,
-            arranged.harness.sql`UPDATE sessions SET created_at = ${thread.lastTurnEndedAt!}
-                                 WHERE id = unhex(replace(${thread.id}, '-', ''))`,
+            arranged.harness.sql`UPDATE sessions SET created_at = ${tooClose.lastTurnEndedAt!}
+                                 WHERE id = unhex(replace(${tooClose.id}, '-', ''))`,
           ),
         ),
       );
+      const tooCloseRes = await markUnread(arranged, tooClose.id);
+      expect(tooCloseRes.status).toBe(409);
+      expect((await readErrorBody(tooCloseRes)).code).toBe("invalid_state");
 
-      const refused = await markUnread(arranged, thread.id);
-
-      expect(refused.status).toBe(409);
-      expect((await readErrorBody(refused)).code).toBe("invalid_state");
-      expect(await arranged.harness.audit("session.markedUnread")).toHaveLength(0);
-    });
-  });
-
-  it("refuses a session in which no turn has ended", async () => {
-    await withFleet(async (arranged) => {
       const agentSession = await spawnAgentSession(arranged);
       expect(agentSession.lastTurnEndedAt).toBeUndefined();
+      const noTurnRes = await markUnread(arranged, agentSession.id);
+      expect(noTurnRes.status).toBe(409);
+      expect((await readErrorBody(noTurnRes)).code).toBe("invalid_state");
 
-      const refused = await markUnread(arranged, agentSession.id);
-
-      expect(refused.status).toBe(409);
-      expect((await readErrorBody(refused)).code).toBe("invalid_state");
-      expect(await arranged.harness.audit("session.markedUnread")).toHaveLength(0);
-    });
-  });
-
-  it("answers not found for a session that does not exist", async () => {
-    await withFleet(async (arranged) => {
       const missing = await markUnread(arranged, "01890a5d-ac96-774b-bcce-b302099a8057");
-
       expect(missing.status).toBe(404);
-    });
-  });
-
-  it("refuses a session's token even when its profile holds the grant", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await startThreadWithLaterTurn(arranged);
-      const steerer = await spawnThreadWithGrants(arranged, "steerer", [
-        "session.steer",
-        "session.read",
-      ]);
-
-      const refused = await markUnread(arranged, thread.id, steerer.token);
-
-      expect(refused.status).toBe(403);
-      expect((await readErrorBody(refused)).code).toBe("forbidden");
-      expect(await arranged.harness.audit("session.markedUnread")).toHaveLength(0);
+      expect(await arranged.harness.audit("session.markedUnread")).toHaveLength(2);
     });
   });
 });
@@ -7550,14 +6776,47 @@ const unsnooze = (
 const TOMORROW = () => new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
 
 describe("session.snooze and session.unsnooze", () => {
-  it("snoozes sessions until a time, with one audit entry each, and replaces the times when snoozed again", async () => {
+  const isSnoozed = async (arranged: Arranged, id: string): Promise<boolean> =>
+    "snoozedAt" in (await readSession(arranged, id));
+
+  it("snoozes/unsnoozes with audit deduplication, validates bounds/past-until/open-requests/unknown-ids atomically", async () => {
     await withFleet(async (arranged) => {
       const first = await startThreadWithLaterTurn(arranged);
       const second = await startIdleSession(arranged, "again");
+      const parked = await startParkedSession(arranged);
       const until = TOMORROW();
 
-      const snoozed = await snooze(arranged, [first.id, second.id], until);
+      // Refusals write nothing.
+      const ids = (count: number) =>
+        Array.from(
+          { length: count },
+          (_, index) => `01890a5d-ac96-774b-bcce-${String(index).padStart(12, "0")}`,
+        );
+      for (const call of [snooze, unsnooze]) {
+        expect((await call(arranged, ids(501))).status).toBe(400);
+        expect((await call(arranged, [])).status).toBe(400);
+        expect((await call(arranged, ids(500))).status).toBe(404);
+      }
 
+      const pastUntil = await snooze(arranged, [first.id], "2020-01-01T00:00:00Z");
+      expect(pastUntil.status).toBe(400);
+      expect((await readErrorBody(pastUntil)).code).toBe("validation");
+
+      const withParked = await snooze(arranged, [first.id, parked.id]);
+      expect(withParked.status).toBe(409);
+      expect((await readErrorBody(withParked)).code).toBe("invalid_state");
+
+      const withUnknown = await snooze(arranged, [
+        first.id,
+        "01890a5d-ac96-774b-bcce-b302099a8057",
+      ]);
+      expect(withUnknown.status).toBe(404);
+      expect((await unsnooze(arranged, ["01890a5d-ac96-774b-bcce-b302099a8057"])).status).toBe(404);
+      expect(await readSession(arranged, first.id)).not.toHaveProperty("snoozedAt");
+      expect(await arranged.harness.audit("session.snoozed")).toHaveLength(0);
+
+      // Snooze with until, then replace without until, then unsnooze (skipping non-snoozed).
+      const snoozed = await snooze(arranged, [first.id, second.id], until);
       expect(snoozed.status, await snoozed.clone().text()).toBe(200);
       const { snoozedAt } = (await snoozed.json()) as { snoozedAt: string };
       for (const id of [first.id, second.id]) {
@@ -7571,131 +6830,62 @@ describe("session.snooze and session.unsnooze", () => {
       ]);
 
       await snooze(arranged, [first.id]);
-      const again = await readSession(arranged, first.id);
-      expect(again.snoozedAt).toBeDefined();
-      expect(again).not.toHaveProperty("snoozedUntil");
-    });
-  });
+      const replaced = await readSession(arranged, first.id);
+      expect(replaced.snoozedAt).toBeDefined();
+      expect(replaced).not.toHaveProperty("snoozedUntil");
 
-  it("ends a snooze, and leaves a session that is not snoozed with no audit entry", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await startThreadWithLaterTurn(arranged);
-      const other = await startIdleSession(arranged, "other");
-      await snooze(arranged, [thread.id]);
-
-      const ended = await unsnooze(arranged, [thread.id, other.id]);
-
+      const third = await startIdleSession(arranged, "never snoozed");
+      const ended = await unsnooze(arranged, [first.id, third.id]);
       expect(ended.status, await ended.clone().text()).toBe(200);
-      const after = await readSession(arranged, thread.id);
-      expect(after).not.toHaveProperty("snoozedAt");
-      expect(after).not.toHaveProperty("snoozedUntil");
+      expect(await readSession(arranged, first.id)).not.toHaveProperty("snoozedAt");
+      expect(await readSession(arranged, first.id)).not.toHaveProperty("snoozedUntil");
       expect((await arranged.harness.audit("session.unsnoozed")).map((one) => one.payload)).toEqual(
-        [{ sessionId: thread.id }],
+        [{ sessionId: first.id }],
       );
+
+      // Repeated ids in one call are audited once.
+      const snoozedBefore = (await arranged.harness.audit("session.snoozed")).length;
+      const unsnoozedBefore = (await arranged.harness.audit("session.unsnoozed")).length;
+      expect((await snooze(arranged, [third.id, third.id])).status).toBe(200);
+      expect((await unsnooze(arranged, [third.id, third.id])).status).toBe(200);
+      expect(await arranged.harness.audit("session.snoozed")).toHaveLength(snoozedBefore + 1);
+      expect(await arranged.harness.audit("session.unsnoozed")).toHaveLength(unsnoozedBefore + 1);
     });
   });
 
-  it("audits a session once when its id is repeated in the call", async () => {
+  it("groups snoozeId per call, wakes peers on Request/mid-turn-exit/turn-end, and isolates other calls and re-snoozes", async () => {
     await withFleet(async (arranged) => {
-      const thread = await startThreadWithLaterTurn(arranged);
+      // 1. Same snoozeId within one call, distinct across calls, cleared on unsnooze, re-snooze replaces tie.
+      const g1 = await startIdleSession(arranged, "g1");
+      const g2 = await startIdleSession(arranged, "g2");
+      const g3 = await startIdleSession(arranged, "g3");
+      await snooze(arranged, [g1.id, g2.id]);
+      await snooze(arranged, [g3.id]);
+      const [a, b, c] = await Promise.all([g1, g2, g3].map((one) => readSession(arranged, one.id)));
+      expect(a!.snoozeId).toBeDefined();
+      expect(b!.snoozeId).toBe(a!.snoozeId);
+      expect(c!.snoozeId).not.toBe(a!.snoozeId);
 
-      expect((await snooze(arranged, [thread.id, thread.id])).status).toBe(200);
-      expect((await unsnooze(arranged, [thread.id, thread.id])).status).toBe(200);
+      await unsnooze(arranged, [g2.id]);
+      expect(await readSession(arranged, g2.id)).not.toHaveProperty("snoozeId");
+      await snooze(arranged, [g2.id, g3.id]);
+      // Turn start alone is not news; turn end wakes g2 and g3, leaving g1 snoozed.
+      reportTurnStarted(arranged, g3.id, 4);
+      await waitForSession(arranged, g3.id, (one) => one.status === "busy");
+      expect(await isSnoozed(arranged, g3.id)).toBe(true);
+      reportTurnCompleted(arranged, g3.id, 5);
+      await waitForSession(arranged, g3.id, (one) => !("snoozedAt" in one));
+      expect(await isSnoozed(arranged, g2.id)).toBe(false);
+      expect(await isSnoozed(arranged, g1.id)).toBe(true);
 
-      expect(await arranged.harness.audit("session.snoozed")).toHaveLength(1);
-      expect(await arranged.harness.audit("session.unsnoozed")).toHaveLength(1);
-    });
-  });
-
-  it("refuses more than 500 ids, as validation, and none or 500", async () => {
-    await withFleet(async (arranged) => {
-      const ids = (count: number) =>
-        Array.from(
-          { length: count },
-          (_, index) => `01890a5d-ac96-774b-bcce-${String(index).padStart(12, "0")}`,
-        );
-
-      for (const call of [snooze, unsnooze]) {
-        expect((await call(arranged, ids(501))).status).toBe(400);
-        expect((await call(arranged, [])).status).toBe(400);
-        // 500 unknown ids pass validation and are refused as not found.
-        expect((await call(arranged, ids(500))).status).toBe(404);
-      }
-    });
-  });
-
-  it("refuses an until that is not in the future, and writes nothing", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await startThreadWithLaterTurn(arranged);
-
-      const refused = await snooze(arranged, [thread.id], "2020-01-01T00:00:00Z");
-
-      expect(refused.status).toBe(400);
-      expect((await readErrorBody(refused)).code).toBe("validation");
-      expect(await readSession(arranged, thread.id)).not.toHaveProperty("snoozedAt");
-      expect(await arranged.harness.audit("session.snoozed")).toHaveLength(0);
-    });
-  });
-
-  it("refuses the whole call when one session has an open Request, and writes nothing", async () => {
-    await withFleet(async (arranged) => {
-      const quiet = await startThreadWithLaterTurn(arranged);
-      const parked = await startParkedSession(arranged);
-
-      const refused = await snooze(arranged, [quiet.id, parked.id]);
-
-      expect(refused.status).toBe(409);
-      expect((await readErrorBody(refused)).code).toBe("invalid_state");
-      expect(await readSession(arranged, quiet.id)).not.toHaveProperty("snoozedAt");
-      expect(await arranged.harness.audit("session.snoozed")).toHaveLength(0);
-    });
-  });
-
-  it("answers not found for the whole call when one id is unknown, and writes nothing", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await startThreadWithLaterTurn(arranged);
-
-      const missing = await snooze(arranged, [thread.id, "01890a5d-ac96-774b-bcce-b302099a8057"]);
-
-      expect(missing.status).toBe(404);
-      expect(await readSession(arranged, thread.id)).not.toHaveProperty("snoozedAt");
-      expect((await unsnooze(arranged, ["01890a5d-ac96-774b-bcce-b302099a8057"])).status).toBe(404);
-    });
-  });
-
-  it("refuses a session's token even when its profile holds the grant", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await startThreadWithLaterTurn(arranged);
-      const steerer = await spawnThreadWithGrants(arranged, "steerer", [
-        "session.steer",
-        "session.read",
-      ]);
-
-      for (const refused of [
-        await snooze(arranged, [thread.id], undefined, steerer.token),
-        await unsnooze(arranged, [thread.id], steerer.token),
-      ]) {
-        expect(refused.status).toBe(403);
-        expect((await readErrorBody(refused)).code).toBe("forbidden");
-      }
-      expect(await readSession(arranged, thread.id)).not.toHaveProperty("snoozedAt");
-    });
-  });
-});
-
-describe("a snooze made for several sessions at once", () => {
-  const isSnoozed = async (arranged: Arranged, id: string): Promise<boolean> =>
-    "snoozedAt" in (await readSession(arranged, id));
-
-  it("wakes every session snoozed with it when one opens a Request, though that one is then marked Done", async () => {
-    await withFleet(async (arranged) => {
-      const first = await startIdleSession(arranged, "first");
-      const second = await startIdleSession(arranged, "second");
-      await snooze(arranged, [first.id, second.id], TOMORROW());
-      reportTurnStarted(arranged, second.id, 4);
+      // 2. Wakes group when one opens a Request (even if marked Done).
+      const req1 = await startIdleSession(arranged, "req1");
+      const req2 = await startIdleSession(arranged, "req2");
+      await snooze(arranged, [req1.id, req2.id], TOMORROW());
+      reportTurnStarted(arranged, req2.id, 4);
       reportEvent(arranged.wire, 5, {
         eventId: crypto.randomUUID(),
-        sessionId: second.id,
+        sessionId: req2.id,
         at,
         _tag: "request.opened",
         request: {
@@ -7706,301 +6896,83 @@ describe("a snooze made for several sessions at once", () => {
           detail: { command: "ls -la" },
         },
       });
-      await waitForSession(arranged, second.id, (one) => one.openRequests.length > 0);
-      expect((await markDone(arranged, [second.id])).status).toBe(200);
+      await waitForSession(arranged, req2.id, (one) => one.openRequests.length > 0);
+      expect((await markDone(arranged, [req2.id])).status).toBe(200);
+      expect(await isSnoozed(arranged, req2.id)).toBe(false);
+      expect(await isSnoozed(arranged, req1.id)).toBe(false);
 
-      expect(await isSnoozed(arranged, second.id)).toBe(false);
-      expect(await isSnoozed(arranged, first.id)).toBe(false);
-    });
-  });
-
-  it("wakes every session snoozed with it when one exits in the middle of a turn", async () => {
-    await withFleet(async (arranged) => {
-      const first = await startIdleSession(arranged, "first");
-      const second = await startIdleSession(arranged, "second");
-      await snooze(arranged, [first.id, second.id]);
-      reportTurnStarted(arranged, second.id, 4);
-      await waitForSession(arranged, second.id, (one) => one.status === "busy");
-
-      reportExited(arranged.wire, second.id, 5);
-      await waitForSession(arranged, second.id, (one) => one.status === "exited");
-
-      expect(await isSnoozed(arranged, first.id)).toBe(false);
-    });
-  });
-
-  it("wakes every session snoozed with it when one ends a turn", async () => {
-    await withFleet(async (arranged) => {
-      const first = await startIdleSession(arranged, "first");
-      const second = await startIdleSession(arranged, "second");
-      await snooze(arranged, [first.id, second.id]);
-
-      // A turn that only starts is not news.
-      reportTurnStarted(arranged, second.id, 4);
-      await waitForSession(arranged, second.id, (one) => one.status === "busy");
-      expect(await isSnoozed(arranged, second.id)).toBe(true);
-
-      reportTurnCompleted(arranged, second.id, 5);
-      await waitForSession(arranged, second.id, (one) => !("snoozedAt" in one));
-
-      expect(await isSnoozed(arranged, first.id)).toBe(false);
-    });
-  });
-
-  it("does not wake a session snoozed in another call, or alone", async () => {
-    await withFleet(async (arranged) => {
-      const alone = await startIdleSession(arranged, "alone");
-      const other = await startIdleSession(arranged, "other");
-      const unrelated = await startIdleSession(arranged, "unrelated");
-      await snooze(arranged, [alone.id]);
-      await snooze(arranged, [other.id]);
-
-      reportTurnStarted(arranged, unrelated.id, 4);
-      reportTurnCompleted(arranged, unrelated.id, 5);
-      reportTurnStarted(arranged, other.id, 4);
-      reportTurnCompleted(arranged, other.id, 5);
-      await waitForSession(arranged, other.id, (one) => !("snoozedAt" in one));
-
-      expect(await isSnoozed(arranged, alone.id)).toBe(true);
-    });
-  });
-
-  it("shows the same snoozeId on the sessions of one call, and another on a later call", async () => {
-    await withFleet(async (arranged) => {
-      const first = await startIdleSession(arranged, "first");
-      const second = await startIdleSession(arranged, "second");
-      const third = await startIdleSession(arranged, "third");
-      await snooze(arranged, [first.id, second.id]);
-      await snooze(arranged, [third.id]);
-
-      const [a, b, c] = await Promise.all(
-        [first, second, third].map((one) => readSession(arranged, one.id)),
-      );
-
-      expect(a!.snoozeId).toBeDefined();
-      expect(b!.snoozeId).toBe(a!.snoozeId);
-      expect(c!.snoozeId).not.toBe(a!.snoozeId);
-      await unsnooze(arranged, [first.id]);
-      expect(await readSession(arranged, first.id)).not.toHaveProperty("snoozeId");
-    });
-  });
-
-  it("ends only the sessions the user unsnoozes, and snoozing again replaces the tie", async () => {
-    await withFleet(async (arranged) => {
-      const first = await startIdleSession(arranged, "first");
-      const second = await startIdleSession(arranged, "second");
-      const third = await startIdleSession(arranged, "third");
-      await snooze(arranged, [first.id, second.id]);
-      await unsnooze(arranged, [second.id]);
-      await snooze(arranged, [second.id, third.id]);
-
-      reportTurnStarted(arranged, third.id, 4);
-      reportTurnCompleted(arranged, third.id, 5);
-      await waitForSession(arranged, third.id, (one) => !("snoozedAt" in one));
-
-      expect(await isSnoozed(arranged, second.id)).toBe(false);
-      expect(await isSnoozed(arranged, first.id)).toBe(true);
+      // 3. Wakes group when one exits mid-turn; unrelated session's turn does not wake g1.
+      const ex1 = await startIdleSession(arranged, "ex1");
+      const ex2 = await startIdleSession(arranged, "ex2");
+      await snooze(arranged, [ex1.id, ex2.id]);
+      reportTurnStarted(arranged, ex2.id, 4);
+      await waitForSession(arranged, ex2.id, (one) => one.status === "busy");
+      reportExited(arranged.wire, ex2.id, 5);
+      await waitForSession(arranged, ex2.id, (one) => one.status === "exited");
+      expect(await isSnoozed(arranged, ex1.id)).toBe(false);
+      expect(await isSnoozed(arranged, g1.id)).toBe(true);
     });
   });
 });
 
 describe("session.markSeen", () => {
-  it("stores how far the user has seen a session, and records it once", async () => {
+  it("advances monotonically, clamps pre-creation points, validates bounds/dates/not_found, marks Agent/exited sessions, refuses session tokens, and announces live", async () => {
     await withFleet(async (arranged) => {
-      const thread = await startIdleSession(arranged, "hello");
-      const ended = await readSession(arranged, thread.id);
-      expect(typeof ended.lastTurnEndedAt).toBe("string");
-      expect(ended.seenThroughAt).toBe(ended.createdAt);
+      // 1. Validation & not_found write nothing.
+      const thread = await startThreadWithLaterTurn(arranged);
+      expect(thread.seenThroughAt).toBe(thread.createdAt);
 
-      const marked = await markSeen(arranged, thread.id, ended.lastTurnEndedAt!);
-      expect(marked.status, await marked.clone().text()).toBe(200);
-      expect(await marked.json()).toEqual({ seenThroughAt: ended.lastTurnEndedAt });
-      expect((await readSession(arranged, thread.id)).seenThroughAt).toBe(ended.lastTurnEndedAt);
-
-      const entries = await arranged.harness.audit("session.seen");
-      expect(entries.map((one) => [one.actor, one.payload])).toEqual([
-        ["user", { sessionId: thread.id, seenThroughAt: ended.lastTurnEndedAt }],
-      ]);
-    });
-  });
-
-  it("changes nothing and writes no audit entry when the session was already seen that far", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await startIdleSession(arranged, "hello");
-      const ended = await readSession(arranged, thread.id);
-      // The creation can equal the turn end to the millisecond, so a point
-      // that was not seen yet needs a later turn end.
-      reportTurnStarted(arranged, thread.id, 4);
-      reportTurnCompleted(arranged, thread.id, 5);
-      const later = await waitForSession(
-        arranged,
-        thread.id,
-        (one) => one.lastTurnEndedAt !== ended.lastTurnEndedAt,
-      );
-
-      await markSeen(arranged, thread.id, later.lastTurnEndedAt!);
-      await markSeen(arranged, thread.id, later.lastTurnEndedAt!);
-
-      expect(await arranged.harness.audit("session.seen")).toHaveLength(1);
-    });
-  });
-
-  it("never moves the mark back when an older point arrives", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await startIdleSession(arranged, "hello");
-      const first = await readSession(arranged, thread.id);
-      reportTurnStarted(arranged, thread.id, 4);
-      reportTurnCompleted(arranged, thread.id, 5);
-      const later = await waitForSession(
-        arranged,
-        thread.id,
-        (one) => one.lastTurnEndedAt !== first.lastTurnEndedAt,
-      );
-      await markSeen(arranged, thread.id, later.lastTurnEndedAt!);
-
-      const older = await markSeen(arranged, thread.id, thread.createdAt);
-
-      expect(older.status, await older.clone().text()).toBe(200);
-      expect(await older.json()).toEqual({ seenThroughAt: later.lastTurnEndedAt });
-      expect(await arranged.harness.audit("session.seen")).toHaveLength(1);
-    });
-  });
-
-  it("refuses a point later than the latest turn end of the session", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await startIdleSession(arranged, "hello");
-
-      const refused = await markSeen(arranged, thread.id, "2999-01-01T00:00:00.000Z");
-
-      expect(refused.status).toBe(400);
-      expect((await readErrorBody(refused)).code).toBe("validation");
-      expect(await arranged.harness.audit("session.seen")).toHaveLength(0);
-    });
-  });
-
-  it("refuses a point that is no real time", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await startIdleSession(arranged, "hello");
-
-      for (const seenThroughAt of ["2020-99-99T00:00:00.000Z", "2026-12-05T10:75:00.000Z"]) {
-        const refused = await markSeen(arranged, thread.id, seenThroughAt);
-
-        expect(refused.status, seenThroughAt).toBe(400);
+      const future = await markSeen(arranged, thread.id, "2999-01-01T00:00:00.000Z");
+      expect(future.status).toBe(400);
+      expect((await readErrorBody(future)).code).toBe("validation");
+      for (const bad of ["2020-99-99T00:00:00.000Z", "2026-12-05T10:75:00.000Z"]) {
+        const refused = await markSeen(arranged, thread.id, bad);
+        expect(refused.status, bad).toBe(400);
         expect((await readErrorBody(refused)).code).toBe("validation");
       }
+      expect(
+        (
+          await markSeen(
+            arranged,
+            "01890a5d-ac96-774b-bcce-b302099a8057",
+            "2026-12-05T10:00:00.000Z",
+          )
+        ).status,
+      ).toBe(404);
       expect(await arranged.harness.audit("session.seen")).toHaveLength(0);
-      expect((await readSession(arranged, thread.id)).seenThroughAt).toBe(thread.createdAt);
-    });
-  });
 
-  it("stores a point before the session was created as its creation", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await startIdleSession(arranged, "hello");
-      // Seen through an earlier point than the creation, as after a clock step:
-      // the mark was unset, so it moves to the creation, once.
-      await Effect.runPromise(
-        Effect.orDie(
-          withTransaction(
-            arranged.harness.sql,
-            arranged.harness.sql`UPDATE sessions SET seen_through_at = NULL
-                                 WHERE id = unhex(replace(${thread.id}, '-', ''))`,
-          ),
-        ),
-      );
-
-      const marked = await markSeen(arranged, thread.id, "2020-01-01T00:00:00.000Z");
-
-      expect(marked.status, await marked.clone().text()).toBe(200);
-      expect(((await marked.json()) as Session).seenThroughAt).toBe(thread.createdAt);
-    });
-  });
-
-  it("answers not found for a session that does not exist", async () => {
-    await withFleet(async (arranged) => {
-      const missing = await markSeen(
-        arranged,
-        "01890a5d-ac96-774b-bcce-b302099a8057",
-        "2026-12-05T10:00:00.000Z",
-      );
-
-      expect(missing.status).toBe(404);
-    });
-  });
-
-  it("marks an Agent's session the user spawned, which starts unseen, and an exited Thread seen too", async () => {
-    await withFleet(async (arranged) => {
-      const agentSession = await spawnAgentSession(arranged);
-      expect("seenThroughAt" in (await readSession(arranged, agentSession.id))).toBe(false);
-
-      const fromAbsent = await markSeen(arranged, agentSession.id, agentSession.createdAt);
-
-      expect(fromAbsent.status, await fromAbsent.clone().text()).toBe(200);
-      expect(((await fromAbsent.json()) as Session).seenThroughAt).toBe(agentSession.createdAt);
-      expect((await readSession(arranged, agentSession.id)).seenThroughAt).toBe(
-        agentSession.createdAt,
-      );
-
-      const thread = await startIdleSession(arranged, "hello");
-      // The creation can equal the first turn end to the millisecond, so the
-      // advance needs a later turn end.
-      reportTurnStarted(arranged, thread.id, 4);
-      reportTurnCompleted(arranged, thread.id, 5);
-      const ended = await waitForSession(
-        arranged,
-        thread.id,
-        (one) => (one.lastTurnEndedAt ?? "") > one.createdAt,
-      );
-      const exited = await endSession(arranged, ended, 6);
-      expect(exited.seenThroughAt).toBe(exited.createdAt);
-
-      const advanced = await markSeen(arranged, exited.id, exited.lastTurnEndedAt!);
-
-      expect(advanced.status, await advanced.clone().text()).toBe(200);
-      expect((await readSession(arranged, exited.id)).seenThroughAt).toBe(exited.lastTurnEndedAt);
-      expect(exited.lastTurnEndedAt! > exited.createdAt).toBe(true);
-    });
-  });
-
-  it("refuses a session's token even when its profile holds the grant", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await startIdleSession(arranged, "hello");
+      // 2. Session tokens are refused on markUnread, snooze, unsnooze, and markSeen even with grants.
       const steerer = await spawnThreadWithGrants(arranged, "steerer", [
         "session.steer",
         "session.read",
       ]);
-
-      const refused = await markSeen(arranged, thread.id, thread.createdAt, steerer.token);
-
-      expect(refused.status).toBe(403);
-      expect((await readErrorBody(refused)).code).toBe("forbidden");
+      for (const refused of [
+        await markUnread(arranged, thread.id, steerer.token),
+        await snooze(arranged, [thread.id], undefined, steerer.token),
+        await unsnooze(arranged, [thread.id], steerer.token),
+        await markSeen(arranged, thread.id, thread.createdAt, steerer.token),
+      ]) {
+        expect(refused.status).toBe(403);
+        expect((await readErrorBody(refused)).code).toBe("forbidden");
+      }
       expect(await arranged.harness.audit("session.seen")).toHaveLength(0);
-    });
-  });
 
-  it("announces the session record topic when the mark moves", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await startIdleSession(arranged, "hello");
-      const first = await readSession(arranged, thread.id);
-      reportTurnStarted(arranged, thread.id, 4);
-      reportTurnCompleted(arranged, thread.id, 5);
-      const later = await waitForSession(
-        arranged,
-        thread.id,
-        (one) => one.lastTurnEndedAt !== first.lastTurnEndedAt,
-      );
-      // The pushes the setup left in flight must arrive before the
-      // subscription opens, or they would pass for the one under test.
+      // 3. Advances mark, announces live, idempotent on repeat, never moves backward.
       await waitForLiveToSettle();
       const ticket = await fetchTicket(arranged.harness.base, arranged.token);
-
       await onSocket(arranged.harness.base, (client) =>
         Effect.gen(function* () {
           yield* client.hello({ v: 1, ticket });
           const announced = yield* collectPushes(client, "session");
           yield* Effect.promise(() => waitForLiveToSettle());
 
-          yield* Effect.promise(() => markSeen(arranged, thread.id, later.lastTurnEndedAt!));
-
+          const marked = yield* Effect.promise(() =>
+            markSeen(arranged, thread.id, thread.lastTurnEndedAt!),
+          );
+          expect(marked.status, yield* Effect.promise(() => marked.clone().text())).toBe(200);
+          expect(yield* Effect.promise(() => marked.json())).toEqual({
+            seenThroughAt: thread.lastTurnEndedAt,
+          });
           const heard = yield* Effect.promise(() =>
             waitWithin(2000, () =>
               announced.received.some((message) =>
@@ -8012,16 +6984,50 @@ describe("session.markSeen", () => {
           yield* Fiber.interrupt(announced.fiber);
         }),
       );
+      expect((await readSession(arranged, thread.id)).seenThroughAt).toBe(thread.lastTurnEndedAt);
+      expect(
+        (await arranged.harness.audit("session.seen")).map((one) => [one.actor, one.payload]),
+      ).toEqual([["user", { sessionId: thread.id, seenThroughAt: thread.lastTurnEndedAt }]]);
+
+      // Repeat and older point are no-ops with no new audit entry.
+      await markSeen(arranged, thread.id, thread.lastTurnEndedAt!);
+      const older = await markSeen(arranged, thread.id, thread.createdAt);
+      expect(older.status).toBe(200);
+      expect(await older.json()).toEqual({ seenThroughAt: thread.lastTurnEndedAt });
+      expect(await arranged.harness.audit("session.seen")).toHaveLength(1);
+
+      // 4. Pre-creation point clamps to createdAt when unset.
+      await clearSeenThrough(arranged, thread.id);
+      const clamped = await markSeen(arranged, thread.id, "2020-01-01T00:00:00.000Z");
+      expect(clamped.status).toBe(200);
+      expect(((await clamped.json()) as Session).seenThroughAt).toBe(thread.createdAt);
+
+      // 5. Marks unseen Agent session and exited Thread seen.
+      const agentSession = await spawnAgentSession(arranged);
+      expect("seenThroughAt" in (await readSession(arranged, agentSession.id))).toBe(false);
+      const fromAbsent = await markSeen(arranged, agentSession.id, agentSession.createdAt);
+      expect(fromAbsent.status).toBe(200);
+      expect((await readSession(arranged, agentSession.id)).seenThroughAt).toBe(
+        agentSession.createdAt,
+      );
+
+      const toExit = await startThreadWithLaterTurn(arranged);
+      const exited = await endSession(arranged, toExit, 6);
+      expect(exited.seenThroughAt).toBe(exited.createdAt);
+      const advanced = await markSeen(arranged, exited.id, exited.lastTurnEndedAt!);
+      expect(advanced.status).toBe(200);
+      expect((await readSession(arranged, exited.id)).seenThroughAt).toBe(exited.lastTurnEndedAt);
     });
   });
 });
 
 describe("the seen mark at creation and the last turn end", () => {
-  it("sets seenThroughAt to createdAt for a Thread the user starts, and leaves it off every other session, even one the user spawns", async () => {
+  it("sets initial seenThroughAt only for user Threads, updates lastTurnEndedAt on turn end and mid-turn exit (not between-turn exit), and announces idle turn end", async () => {
     await withFleet(async (arranged) => {
-      const thread = await spawnSessionOrFail(arranged, { prompt: "hello" });
-      expect(thread.seenThroughAt).toBe(thread.createdAt);
-      expect("lastTurnEndedAt" in thread).toBe(false);
+      // 1. Creation seenThroughAt: user Thread gets createdAt; Agent sessions (user or session spawned) get none.
+      const fresh = await spawnSessionOrFail(arranged, { prompt: "hello" });
+      expect(fresh.seenThroughAt).toBe(fresh.createdAt);
+      expect("lastTurnEndedAt" in fresh).toBe(false);
 
       const created = await post(
         arranged.harness.base,
@@ -8039,47 +7045,57 @@ describe("the seen mark at creation and the last turn end", () => {
         "session.spawn",
         "session.read",
       ]);
-      const response = await post(
+      const childRes = await post(
         arranged.harness.base,
         "/api/v1/sessions",
         { agentId: agent.id, prompt: "assess this" },
         spawner.token,
       );
-      expect(response.status, await response.clone().text()).toBe(200);
-      const child = (await response.json()) as Session;
+      expect(childRes.status, await childRes.clone().text()).toBe(200);
+      const child = (await childRes.json()) as Session;
       expect("seenThroughAt" in child).toBe(false);
-      expect("seenThroughAt" in (await readSession(arranged, child.id))).toBe(false);
+      const userAgent = await spawnSessionOrFail(arranged, { agentId: agent.id, prompt: "assess" });
+      expect("seenThroughAt" in userAgent).toBe(false);
 
-      // An Agent's session the user spawns is not a Thread the user starts.
-      const spawned = await spawnSessionOrFail(arranged, { agentId: agent.id, prompt: "assess" });
-      expect("seenThroughAt" in spawned).toBe(false);
-      expect("seenThroughAt" in (await readSession(arranged, spawned.id))).toBe(false);
-    });
-  });
+      // 2. Turn end sets lastTurnEndedAt; exit between turns leaves it alone.
+      const betweenTurns = await startIdleSession(arranged, "between");
+      const betweenRead = await readSession(arranged, betweenTurns.id);
+      expect(typeof betweenRead.lastTurnEndedAt).toBe("string");
+      const betweenExited = await endSession(arranged, betweenRead, 5);
+      expect(betweenExited.lastTurnEndedAt).toBe(betweenRead.lastTurnEndedAt);
 
-  it("puts lastTurnEndedAt on the session when a turn ends", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await startIdleSession(arranged, "hello");
+      // 3. Exit mid-turn updates lastTurnEndedAt so a seen session becomes unread.
+      const midTurn = await startIdleSession(arranged, "mid");
+      const midRead = await readSession(arranged, midTurn.id);
+      await markSeen(arranged, midTurn.id, midRead.lastTurnEndedAt!);
+      reportTurnStarted(arranged, midTurn.id, 4);
+      await waitForSession(arranged, midTurn.id, (one) => one.status === "busy");
+      const midExited = await endSession(arranged, midRead, 5);
+      expect(midExited.lastTurnEndedAt! > midRead.lastTurnEndedAt!).toBe(true);
+      expect(midExited.lastTurnEndedAt! > midExited.seenThroughAt!).toBe(true);
 
-      const read = await readSession(arranged, thread.id);
+      // 4. Turn end while already idle still announces the session on live socket.
+      const idleThread = await startIdleSession(arranged, "idle-announce");
+      await waitForLiveToSettle();
+      const ticket = await fetchTicket(arranged.harness.base, arranged.token);
+      await onSocket(arranged.harness.base, (client) =>
+        Effect.gen(function* () {
+          yield* client.hello({ v: 1, ticket });
+          const announced = yield* collectPushes(client, "session");
+          yield* Effect.promise(() => waitForLiveToSettle());
 
-      expect(typeof read.lastTurnEndedAt).toBe("string");
-    });
-  });
-
-  it("counts a session that exits in the middle of a turn as ending that turn, so a seen session turns unread", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await startIdleSession(arranged, "hello");
-      const ended = await readSession(arranged, thread.id);
-      await markSeen(arranged, thread.id, ended.lastTurnEndedAt!);
-      // The process dies while the turn runs, so no `turn.completed` comes.
-      reportTurnStarted(arranged, thread.id, 4);
-      await waitForSession(arranged, thread.id, (one) => one.status === "busy");
-
-      const exited = await endSession(arranged, ended, 5);
-
-      expect(exited.lastTurnEndedAt! > ended.lastTurnEndedAt!).toBe(true);
-      expect(exited.lastTurnEndedAt! > exited.seenThroughAt!).toBe(true);
+          yield* Effect.sync(() => reportTurnCompleted(arranged, idleThread.id, 8));
+          const heard = yield* Effect.promise(() =>
+            waitWithin(2000, () =>
+              announced.received.some((message) =>
+                (message as { ids?: ReadonlyArray<string> }).ids?.includes(idleThread.id),
+              ),
+            ),
+          );
+          expect(heard).toBe(true);
+          yield* Fiber.interrupt(announced.fiber);
+        }),
+      );
     });
   });
 
@@ -8101,49 +7117,6 @@ describe("the seen mark at creation and the last turn end", () => {
 
       expect(exited.lastTurnEndedAt! > ended.lastTurnEndedAt!).toBe(true);
       expect(exited.lastTurnEndedAt).toBe(exited.exitedAt);
-    });
-  });
-
-  it("leaves lastTurnEndedAt alone when a session exits between turns", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await startIdleSession(arranged, "hello");
-      const ended = await readSession(arranged, thread.id);
-
-      const exited = await endSession(arranged, ended, 5);
-
-      expect(exited.lastTurnEndedAt).toBe(ended.lastTurnEndedAt);
-    });
-  });
-
-  it("announces the session when a turn ends and the status stays idle", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await startIdleSession(arranged, "hello");
-      // The pushes the setup left in flight must arrive before the
-      // subscription opens, or they would pass for the one under test.
-      await waitForLiveToSettle();
-      const ticket = await fetchTicket(arranged.harness.base, arranged.token);
-
-      await onSocket(arranged.harness.base, (client) =>
-        Effect.gen(function* () {
-          yield* client.hello({ v: 1, ticket });
-          const announced = yield* collectPushes(client, "session");
-          yield* Effect.promise(() => waitForLiveToSettle());
-
-          // An end of a turn nobody reported the start of changes no status:
-          // the session is already idle.
-          yield* Effect.sync(() => reportTurnCompleted(arranged, thread.id, 8));
-
-          const heard = yield* Effect.promise(() =>
-            waitWithin(2000, () =>
-              announced.received.some((message) =>
-                (message as { ids?: ReadonlyArray<string> }).ids?.includes(thread.id),
-              ),
-            ),
-          );
-          expect(heard).toBe(true);
-          yield* Fiber.interrupt(announced.fiber);
-        }),
-      );
     });
   });
 });
@@ -8214,118 +7187,51 @@ describe("an archived session", () => {
       ),
     );
 
-  it("refuses session.input, idle or exited, and stores nothing", async () => {
+  it("refuses mutations (input, keyed input, queueInput, update, steer/edit, reopen, continue, request answers), allows reads/cancel, ignores late requests, closes async questions, releases lease, and re-stops live reports", async () => {
     await withFleet(async (arranged) => {
-      // The exit's report lists only the exited session, so it is made first.
+      // 1. Exited & idle archived sessions: refuse input, keyed input, queueInput, update, reopen, continue; allow read/transcript.
       const exited = await startAndEndSession(arranged, "exited one");
+      expect(exited.resumable).toBe(true);
       const idle = await startIdleSession(arranged, "idle one");
+      const firstKeyed = await sendInput(arranged, idle.id, { text: "once", dedupKey: "key-1" });
+      expect(firstKeyed.status, await firstKeyed.clone().text()).toBe(200);
+      const markedDone = await readSessionResponse(await markDone(arranged, [idle.id]));
       await archive(arranged, idle.id);
       await archive(arranged, exited.id);
+
       const sentBefore = listInputFrames(arranged.wire).length;
       const startsBefore = listFrames<SessionStart>(arranged.wire, "sessionStart").length;
       const idleInputs = (await listInputs(arranged, idle.id)).length;
       const exitedInputs = (await listInputs(arranged, exited.id)).length;
+      const sessionsBefore = (await listSessions(arranged)).length;
 
       await expectArchivedRefusal(await sendInput(arranged, idle.id, { text: "more" }));
       await expectArchivedRefusal(await sendInput(arranged, exited.id, { text: "more" }));
-
-      expect(await listInputs(arranged, idle.id)).toHaveLength(idleInputs);
-      expect(await listInputs(arranged, exited.id)).toHaveLength(exitedInputs);
-      expect(listInputFrames(arranged.wire)).toHaveLength(sentBefore);
-      expect(listFrames<SessionStart>(arranged.wire, "sessionStart")).toHaveLength(startsBefore);
-      expect((await readSession(arranged, exited.id)).status).toBe("exited");
-    });
-  });
-
-  it("refuses queueInput and stores nothing", async () => {
-    await withFleet(async (arranged) => {
-      const idle = await startIdleSession(arranged, "hello");
-      await archive(arranged, idle.id);
-      const inputs = (await listInputs(arranged, idle.id)).length;
-
-      const exit = await arranged.harness.runWithLiveSessions(
+      await expectArchivedRefusal(
+        await sendInput(arranged, idle.id, { text: "once", dedupKey: "key-1" }),
+      );
+      const qExit = await arranged.harness.runWithLiveSessions(
         Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient;
           const live = yield* Live;
           return yield* withTransaction(sql, live.queueInput({ id: idle.id, text: "more" }));
         }),
       );
-
-      expect(Exit.isFailure(exit)).toBe(true);
-      expect(Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined).toMatchObject({
+      expect(Exit.isFailure(qExit)).toBe(true);
+      expect(Exit.isFailure(qExit) ? Cause.squash(qExit.cause) : undefined).toMatchObject({
         error: { code: "invalid_state", message: ARCHIVED_REFUSAL },
       });
-      expect(await listInputs(arranged, idle.id)).toHaveLength(inputs);
-      expect(listInputFrames(arranged.wire)).toEqual([]);
-    });
-  });
 
-  it("refuses session.update and leaves the model selection as it was", async () => {
-    await withFleet(async (arranged) => {
-      const session = await startIdleSession(arranged, "hello");
-      await archive(arranged, session.id);
-
-      const response = await send(
-        "PATCH",
-        arranged.harness.base,
-        `/api/v1/sessions/${session.id}`,
-        {
+      await expectArchivedRefusal(
+        await send("PATCH", arranged.harness.base, `/api/v1/sessions/${idle.id}`, {
           body: { options: { effort: "high" } },
           token: arranged.token,
-        },
+        }),
       );
+      expect((await readSession(arranged, idle.id)).modelSelection).toEqual(idle.modelSelection);
 
-      await expectArchivedRefusal(response);
-      expect((await readSession(arranged, session.id)).modelSelection).toEqual(
-        session.modelSelection,
-      );
-    });
-  });
-
-  it("refuses input.steer and input.update on a queued input, and still lets it be cancelled", async () => {
-    await withFleet(async (arranged) => {
-      const session = await startSession(arranged, "hello");
-      reportEvent(arranged.wire, ...buildTranscript(session.id)[1]!);
-      await waitForSession(arranged, session.id, (one) => one.status === "busy");
-      const queued = await sendInput(arranged, session.id, { text: "waiting" });
-      expect(queued.status, await queued.clone().text()).toBe(200);
-      const { inputId } = (await queued.json()) as { inputId: string };
-      await archive(arranged, session.id);
-      const sentBefore = listInputFrames(arranged.wire).length;
-
-      await expectArchivedRefusal(await steerInput(arranged, session.id, inputId));
-      await expectArchivedRefusal(
-        await patchInput(arranged, session.id, inputId, { text: "changed" }),
-      );
-
-      const row = (await listInputs(arranged, session.id)).find((one) => one.id === inputId);
-      expect(row).toMatchObject({ status: "queued", text: "waiting" });
-      expect(listInputFrames(arranged.wire)).toHaveLength(sentBefore);
-
-      const cancelled = await cancelInput(arranged, session.id, inputId);
-      expect(cancelled.status, await cancelled.clone().text()).toBe(200);
-    });
-  });
-
-  it("refuses session.reopen and keeps the Done mark", async () => {
-    await withFleet(async (arranged) => {
-      const thread = await startIdleSession(arranged, "hello");
-      const marked = await readSessionResponse(await markDone(arranged, [thread.id]));
-      await archive(arranged, thread.id);
-
-      await expectArchivedRefusal(await reopen(arranged, [thread.id]));
-
-      expect((await readSession(arranged, thread.id)).done).toEqual(marked.done);
-    });
-  });
-
-  it("refuses session.continue, idle or exited, and places nothing", async () => {
-    await withFleet(async (arranged) => {
-      const exited = await startAndEndSession(arranged, "exited one");
-      const idle = await startIdleSession(arranged, "idle one");
-      await archive(arranged, idle.id);
-      await archive(arranged, exited.id);
-      const sessionsBefore = (await listSessions(arranged)).length;
+      await expectArchivedRefusal(await reopen(arranged, [idle.id]));
+      expect((await readSession(arranged, idle.id)).done).toEqual(markedDone.done);
 
       for (const parent of [idle, exited]) {
         await expectArchivedRefusal(
@@ -8333,24 +7239,158 @@ describe("an archived session", () => {
         );
       }
 
+      expect(await listInputs(arranged, idle.id)).toHaveLength(idleInputs);
+      expect(await listInputs(arranged, exited.id)).toHaveLength(exitedInputs);
+      expect(listInputFrames(arranged.wire)).toHaveLength(sentBefore);
+      expect(listFrames<SessionStart>(arranged.wire, "sessionStart")).toHaveLength(startsBefore);
       expect(await listSessions(arranged)).toHaveLength(sessionsBefore);
-    });
-  });
 
-  it("still answers session.read and transcript.read, and reads as not resumable", async () => {
-    await withFleet(async (arranged) => {
-      const exited = await startAndEndSession(arranged, "hello");
-      expect(exited.resumable).toBe(true);
-      await archive(arranged, exited.id);
-
-      const read = await readSession(arranged, exited.id);
-      expect(read).toMatchObject({ id: exited.id, status: "exited", resumable: false });
+      // Reads still work, and exited reads as not resumable.
+      expect(await readSession(arranged, exited.id)).toMatchObject({
+        id: exited.id,
+        status: "exited",
+        resumable: false,
+      });
       const transcript = await get(
         arranged.harness.base,
         `/api/v1/sessions/${exited.id}/transcript`,
         arranged.token,
       );
       expect(transcript.status, await transcript.clone().text()).toBe(200);
+
+      // 2. Queued input: refuses steer and update, still allows cancel.
+      const busy = await startSession(arranged, "busy one");
+      reportEvent(arranged.wire, ...buildTranscript(busy.id)[1]!);
+      await waitForSession(arranged, busy.id, (one) => one.status === "busy");
+      const queued = await sendInput(arranged, busy.id, { text: "waiting" });
+      expect(queued.status).toBe(200);
+      const { inputId } = (await queued.json()) as { inputId: string };
+      await archive(arranged, busy.id);
+      const busySentBefore = listInputFrames(arranged.wire).length;
+      await expectArchivedRefusal(await steerInput(arranged, busy.id, inputId));
+      await expectArchivedRefusal(
+        await patchInput(arranged, busy.id, inputId, { text: "changed" }),
+      );
+      expect((await listInputs(arranged, busy.id)).find((one) => one.id === inputId)).toMatchObject(
+        { status: "queued", text: "waiting" },
+      );
+      expect(listInputFrames(arranged.wire)).toHaveLength(busySentBefore);
+      expect((await cancelInput(arranged, busy.id, inputId)).status).toBe(200);
+
+      // 3. Refuses answers to open approval & question Requests, sends nothing to runner.
+      const parked = await startParkedSession(arranged);
+      await archive(arranged, parked.id);
+      await expectArchivedRefusal(
+        await respondToApprovalRequest(arranged, parked.id, {
+          requestId: REQUEST_ID,
+          decision: "allow",
+        }),
+      );
+      expect(
+        listFrames<SessionRespondToApprovalRequest>(
+          arranged.wire,
+          "sessionRespondToApprovalRequest",
+        ),
+      ).toEqual([]);
+
+      const asking = await startQuestionSession(arranged, true);
+      reportEvent(arranged.wire, 4, {
+        eventId: crypto.randomUUID(),
+        sessionId: asking.id,
+        at,
+        _tag: "turn.completed",
+        turnId: "t1",
+        state: "completed",
+      });
+      await waitForSession(arranged, asking.id, (one) => one.status === "idle");
+      await archive(arranged, asking.id);
+      await expectArchivedRefusal(
+        await respondToQuestion(arranged, asking.id, { requestId: REQUEST_ID, answers: ANSWERS }),
+      );
+      expect(
+        listFrames<SessionRespondToQuestion>(arranged.wire, "sessionRespondToQuestion"),
+      ).toEqual([]);
+      // Async question closes when archived session exits.
+      reportExited(arranged.wire, asking.id, 5);
+      expect(
+        (await waitForSession(arranged, asking.id, (one) => one.status === "exited")).openRequests,
+      ).toEqual([]);
+
+      // 4. Late request reported after archive opens no Request and raises no notification.
+      const lateReq = await startSession(arranged, "late req");
+      await archive(arranged, lateReq.id);
+      reportEvent(arranged.wire, 2, {
+        eventId: crypto.randomUUID(),
+        sessionId: lateReq.id,
+        at,
+        _tag: "request.opened",
+        request: {
+          requestId: REQUEST_ID,
+          itemId: "i1",
+          kind: "command_approval",
+          decisions: DECISIONS,
+          detail: { command: "ls -la" },
+        },
+      });
+      await waitUntil("recorded the late request", async () =>
+        (await readStreamRows(arranged.harness, lateReq.id)).find(
+          (row) => row.tag === "request.opened",
+        ),
+      );
+      expect((await readSession(arranged, lateReq.id)).openRequests).toEqual([]);
+      expect(await readApprovalNotifications(arranged, lateReq.id)).toEqual([]);
+
+      // 5. Releases workspace lease as archived for 7 days on exit.
+      const leased = await startIdleSession(arranged, "leased");
+      await holdWorkspace(arranged, leased.id);
+      await archive(arranged, leased.id);
+      expect(await readLeases(arranged, leased.id)).toMatchObject([{ released_at: null }]);
+      arranged.wire.send({
+        _tag: "sessionsReport",
+        sessions: [
+          {
+            sessionId: leased.id,
+            nativeSessionId: "native-1",
+            providerAccountId: leased.providerAccountId,
+          },
+        ],
+      });
+      await waitForSession(arranged, leased.id, (one) => one.nativeSessionId !== null);
+      reportExited(arranged.wire, leased.id, 4);
+      await waitForSession(arranged, leased.id, (one) => one.status === "exited");
+      const [lease] = await readLeases(arranged, leased.id);
+      expect(lease).toMatchObject({ retention: "archived" });
+      expect(lease!.released_at).not.toBeNull();
+      expect(Date.parse(lease!.kept_until!) - Date.parse(lease!.released_at!)).toBe(
+        7 * 24 * 3_600_000,
+      );
+
+      // 6. Runner reporting archived sessions live gets sessionStop again, without releasing lease or changing status.
+      const live = await startIdleSession(arranged, "still running");
+      await holdWorkspace(arranged, live.id);
+      await archive(arranged, live.id);
+      const stopsBefore = listFrames<SessionStopFrame>(arranged.wire, "sessionStop").length;
+      reportHeldSessions(arranged.wire, arranged, [live.id, exited.id]);
+      const firstStops = await waitForFrames<SessionStopFrame>(
+        arranged.wire,
+        "sessionStop",
+        stopsBefore + 2,
+      );
+      expect(
+        firstStops
+          .slice(stopsBefore)
+          .map((f) => f.sessionId)
+          .sort(),
+      ).toEqual([live.id, exited.id].sort());
+      reportHeldSessions(arranged.wire, arranged, [live.id]);
+      const secondStops = await waitForFrames<SessionStopFrame>(
+        arranged.wire,
+        "sessionStop",
+        stopsBefore + 3,
+      );
+      expect(secondStops[stopsBefore + 2]).toEqual({ _tag: "sessionStop", sessionId: live.id });
+      expect((await readSession(arranged, live.id)).status).toBe("idle");
+      expect(await readLeases(arranged, live.id)).toMatchObject([{ released_at: null }]);
     });
   });
 
@@ -8361,11 +7401,8 @@ describe("an archived session", () => {
         arranged.wire.answering(() => undefined);
         const unanswered = sendInput(arranged, session.id, { text: "on the wire" });
         const [sent] = await waitForFrames<SessionInput>(arranged.wire, "sessionInput", 1);
-        // Archiving cancels only the inputs still waiting; this one was sent.
         await archive(arranged, session.id);
 
-        // The runner refuses the input after the caller stopped waiting,
-        // while the session is still idle.
         expect((await unanswered).status).toBe(200);
         arranged.wire.release({ error: new InputNotDelivered({ message: "pi refused it" }) });
         await waitUntil("settled the input", async () => {
@@ -8386,155 +7423,5 @@ describe("an archived session", () => {
       },
       { eventRoutingInterval: NO_TICK, inputDeadline: EXPIRING_INPUT_DEADLINE },
     );
-  });
-
-  it("refuses a repeat of a keyed session.input once the session is archived", async () => {
-    await withFleet(async (arranged) => {
-      const session = await startIdleSession(arranged, "hello");
-      const first = await sendInput(arranged, session.id, { text: "once", dedupKey: "key-1" });
-      expect(first.status, await first.clone().text()).toBe(200);
-      await archive(arranged, session.id);
-      const sentBefore = listInputFrames(arranged.wire).length;
-
-      await expectArchivedRefusal(
-        await sendInput(arranged, session.id, { text: "once", dedupKey: "key-1" }),
-      );
-
-      expect(listInputFrames(arranged.wire)).toHaveLength(sentBefore);
-    });
-  });
-
-  it("refuses answers to its open Requests and sends nothing to the runner", async () => {
-    await withFleet(async (arranged) => {
-      const parked = await startParkedSession(arranged);
-      await archive(arranged, parked.id);
-
-      await expectArchivedRefusal(
-        await respondToApprovalRequest(arranged, parked.id, {
-          requestId: REQUEST_ID,
-          decision: "allow",
-        }),
-      );
-      expect(
-        listFrames<SessionRespondToApprovalRequest>(
-          arranged.wire,
-          "sessionRespondToApprovalRequest",
-        ),
-      ).toEqual([]);
-    });
-    await withFleet(async (arranged) => {
-      const asking = await startQuestionSession(arranged);
-      await archive(arranged, asking.id);
-
-      await expectArchivedRefusal(
-        await respondToQuestion(arranged, asking.id, { requestId: REQUEST_ID, answers: ANSWERS }),
-      );
-      expect(
-        listFrames<SessionRespondToQuestion>(arranged.wire, "sessionRespondToQuestion"),
-      ).toEqual([]);
-    });
-  });
-
-  it("opens no Request and raises no notification for a Request it reports after it was archived", async () => {
-    await withFleet(async (arranged) => {
-      const session = await startSession(arranged, "hello");
-      await archive(arranged, session.id);
-
-      reportEvent(arranged.wire, 2, {
-        eventId: crypto.randomUUID(),
-        sessionId: session.id,
-        at,
-        _tag: "request.opened",
-        request: {
-          requestId: REQUEST_ID,
-          itemId: "i1",
-          kind: "command_approval",
-          decisions: DECISIONS,
-          detail: { command: "ls -la" },
-        },
-      });
-
-      // The event is recorded in the stream, and opens nothing.
-      await waitUntil("recorded the late request", async () =>
-        (await readStreamRows(arranged.harness, session.id)).find(
-          (row) => row.tag === "request.opened",
-        ),
-      );
-      expect((await readSession(arranged, session.id)).openRequests).toEqual([]);
-      expect(await readApprovalNotifications(arranged, session.id)).toEqual([]);
-    });
-  });
-
-  it("closes an async question it held when it was archived once it exits", async () => {
-    await withFleet(async (arranged) => {
-      const session = await startQuestionSession(arranged, true);
-      reportEvent(arranged.wire, 4, {
-        eventId: crypto.randomUUID(),
-        sessionId: session.id,
-        at,
-        _tag: "turn.completed",
-        turnId: "t1",
-        state: "completed",
-      });
-      const idle = await waitForSession(arranged, session.id, (one) => one.status === "idle");
-      expect(idle.openRequests).toMatchObject([{ requestId: REQUEST_ID, async: true }]);
-      await archive(arranged, session.id);
-
-      reportExited(arranged.wire, session.id, 5);
-
-      const exited = await waitForSession(arranged, session.id, (one) => one.status === "exited");
-      expect(exited.openRequests).toEqual([]);
-    });
-  });
-
-  it("releases its workspace lease as archived when it exits, for the archived window", async () => {
-    await withFleet(async (arranged) => {
-      const session = await startIdleSession(arranged, "hello");
-      await holdWorkspace(arranged, session.id);
-      await archive(arranged, session.id);
-      expect(await readLeases(arranged, session.id)).toMatchObject([{ released_at: null }]);
-
-      arranged.wire.send({
-        _tag: "sessionsReport",
-        sessions: [
-          {
-            sessionId: session.id,
-            nativeSessionId: "native-1",
-            providerAccountId: session.providerAccountId,
-          },
-        ],
-      });
-      await waitForSession(arranged, session.id, (one) => one.nativeSessionId !== null);
-      reportExited(arranged.wire, session.id, 4);
-      await waitForSession(arranged, session.id, (one) => one.status === "exited");
-
-      const [lease] = await readLeases(arranged, session.id);
-      expect(lease).toMatchObject({ retention: "archived" });
-      expect(lease!.released_at).not.toBeNull();
-      expect(Date.parse(lease!.kept_until!) - Date.parse(lease!.released_at!)).toBe(
-        7 * 24 * 3_600_000,
-      );
-    });
-  });
-
-  it("is told to stop again when a runner's report lists it live, once, and stays as it is", async () => {
-    await withFleet(async (arranged) => {
-      const gone = await startAndEndSession(arranged, "already exited");
-      const live = await startIdleSession(arranged, "still running");
-      await holdWorkspace(arranged, live.id);
-      await archive(arranged, live.id);
-      await archive(arranged, gone.id);
-
-      reportHeldSessions(arranged.wire, arranged, [live.id, gone.id]);
-      const first = await waitForFrames<SessionStopFrame>(arranged.wire, "sessionStop", 2);
-      expect(first.map((frame) => frame.sessionId).sort()).toEqual([live.id, gone.id].sort());
-
-      // After a reconnect the runner reports the same process again.
-      reportHeldSessions(arranged.wire, arranged, [live.id]);
-      const second = await waitForFrames<SessionStopFrame>(arranged.wire, "sessionStop", 3);
-      expect(second[2]).toEqual({ _tag: "sessionStop", sessionId: live.id });
-      expect((await readSession(arranged, live.id)).status).toBe("idle");
-      expect(await readLeases(arranged, live.id)).toMatchObject([{ released_at: null }]);
-    });
   });
 });

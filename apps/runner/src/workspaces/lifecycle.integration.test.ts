@@ -63,95 +63,99 @@ const makeRemainingFile = (cwd: string, kind: "tracked" | "untracked" | "ignored
 };
 
 describe("safe managed disposal", () => {
-  it("refuses a mismatched pending removal snapshot without deleting another workspace", async () => {
-    const fixture = await createManaged();
-    writeFileSync(join(fixture.cwd, "human-notes.txt"), "preserve this workspace\n");
-    const registry = makeRegistry(fixture.storageDir);
-    const victim = Effect.runSync(registry.held(fixture.frame.workspaceId))!;
-    const before = snapshotContents(victim.root);
-    const sourceBefore = snapshotContents(fixture.common);
-    const instruction = {
-      _tag: "workspaceDispose" as const,
-      workspaceId: createId(),
-      discardChanges: true,
-    };
-    await Effect.runPromise(
-      registry.recordRemoval({
-        workspaceId: instruction.workspaceId,
-        instruction,
-        phase: "pending",
-        workspace: victim,
-      }),
-    );
-
-    const restarted = makeTestWorkspaces({ storageDir: fixture.storageDir });
-    const report = await Effect.runPromise(restarted.dispose(instruction));
-    expect(report.workspaceId).toBe(instruction.workspaceId);
-    expect(report.status, report.message).toBe("failed");
-    expect(report.message).toMatch(/record|registry|workspace|match|preserve/i);
-    expect(snapshotContents(victim.root)).toBe(before);
-    expect(snapshotContents(fixture.common)).toBe(sourceBefore);
-    expect(Effect.runSync(restarted.resolve(victim.workspaceId))?.cwd).toBe(fixture.cwd);
-  });
-
-  it("refuses a legacy workspace record that points at a source cache instead of its own root", async () => {
-    const storageDir = createTemporaryDir("hercule-misbound-cache-home-");
-    const cache = join(storageDir, "cache");
-    runGitOrThrow(storageDir, "init", "--bare", cache);
-    writeFileSync(join(cache, "source-notes.txt"), "preserve the source repository\n");
-    const before = snapshotContents(cache);
-    const workspaceId = createId();
-    writeFileSync(
-      join(storageDir, "workspaces.json"),
-      JSON.stringify([{ workspaceId, kind: "ephemeral", root: cache, checkouts: [] }]),
-    );
-
-    const report = await Effect.runPromise(
-      makeTestWorkspaces({ storageDir }).dispose({
-        _tag: "workspaceDispose",
-        workspaceId,
+  it("refuses misbound records (mismatched pending snapshot, source cache, or another workspace's root)", async () => {
+    // 1. Mismatched pending removal snapshot.
+    {
+      const fixture = await createManaged();
+      writeFileSync(join(fixture.cwd, "human-notes.txt"), "preserve this workspace\n");
+      const registry = makeRegistry(fixture.storageDir);
+      const victim = Effect.runSync(registry.held(fixture.frame.workspaceId))!;
+      const before = snapshotContents(victim.root);
+      const sourceBefore = snapshotContents(fixture.common);
+      const instruction = {
+        _tag: "workspaceDispose" as const,
+        workspaceId: createId(),
         discardChanges: true,
-      }),
-    );
-    expect(report.status, report.message).toBe("failed");
-    expect(report.message).toMatch(/record|registry|root|ownership|managed|preserve/i);
-    expect(snapshotContents(cache)).toBe(before);
-    expect(runGitOrThrow(cache, "rev-parse", "--is-bare-repository")).toBe("true");
+      };
+      await Effect.runPromise(
+        registry.recordRemoval({
+          workspaceId: instruction.workspaceId,
+          instruction,
+          phase: "pending",
+          workspace: victim,
+        }),
+      );
+
+      const restarted = makeTestWorkspaces({ storageDir: fixture.storageDir });
+      const report = await Effect.runPromise(restarted.dispose(instruction));
+      expect(report.workspaceId).toBe(instruction.workspaceId);
+      expect(report.status, report.message).toBe("failed");
+      expect(report.message).toMatch(/record|registry|workspace|match|preserve/i);
+      expect(snapshotContents(victim.root)).toBe(before);
+      expect(snapshotContents(fixture.common)).toBe(sourceBefore);
+      expect(Effect.runSync(restarted.resolve(victim.workspaceId))?.cwd).toBe(fixture.cwd);
+    }
+
+    // 2. Legacy record pointing at source cache.
+    {
+      const storageDir = createTemporaryDir("hercule-misbound-cache-home-");
+      const cache = join(storageDir, "cache");
+      runGitOrThrow(storageDir, "init", "--bare", cache);
+      writeFileSync(join(cache, "source-notes.txt"), "preserve the source repository\n");
+      const before = snapshotContents(cache);
+      const workspaceId = createId();
+      writeFileSync(
+        join(storageDir, "workspaces.json"),
+        JSON.stringify([{ workspaceId, kind: "ephemeral", root: cache, checkouts: [] }]),
+      );
+
+      const report = await Effect.runPromise(
+        makeTestWorkspaces({ storageDir }).dispose({
+          _tag: "workspaceDispose",
+          workspaceId,
+          discardChanges: true,
+        }),
+      );
+      expect(report.status, report.message).toBe("failed");
+      expect(report.message).toMatch(/record|registry|root|ownership|managed|preserve/i);
+      expect(snapshotContents(cache)).toBe(before);
+      expect(runGitOrThrow(cache, "rev-parse", "--is-bare-repository")).toBe("true");
+    }
+
+    // 3. Record pointing at another managed workspace's root.
+    {
+      const fixture = await createManaged();
+      writeFileSync(join(fixture.cwd, "human-notes.txt"), "the other workspace owns these files\n");
+      const root = Effect.runSync(fixture.manager.resolve(fixture.frame.workspaceId))!.root;
+      const before = snapshotContents(root);
+      const sourceBefore = snapshotContents(fixture.common);
+      const workspaceId = createId();
+      writeFileSync(
+        join(fixture.storageDir, "workspaces.json"),
+        JSON.stringify([
+          ...Effect.runSync(makeRegistry(fixture.storageDir).all()),
+          { workspaceId, kind: "ephemeral", root, checkouts: [] },
+        ]),
+      );
+
+      const restarted = makeTestWorkspaces({ storageDir: fixture.storageDir });
+      const report = await Effect.runPromise(
+        restarted.dispose({
+          _tag: "workspaceDispose",
+          workspaceId,
+          discardChanges: true,
+        }),
+      );
+      expect(report.status, report.message).toBe("failed");
+      expect(report.message).toMatch(/record|registry|root|ownership|managed|preserve/i);
+      expect(snapshotContents(root)).toBe(before);
+      expect(snapshotContents(fixture.common)).toBe(sourceBefore);
+      expect(Effect.runSync(restarted.resolve(fixture.frame.workspaceId))?.cwd).toBe(fixture.cwd);
+    }
   });
 
-  it("refuses a workspace record that points at another managed workspace's root", async () => {
-    const fixture = await createManaged();
-    writeFileSync(join(fixture.cwd, "human-notes.txt"), "the other workspace owns these files\n");
-    const root = Effect.runSync(fixture.manager.resolve(fixture.frame.workspaceId))!.root;
-    const before = snapshotContents(root);
-    const sourceBefore = snapshotContents(fixture.common);
-    const workspaceId = createId();
-    writeFileSync(
-      join(fixture.storageDir, "workspaces.json"),
-      JSON.stringify([
-        ...Effect.runSync(makeRegistry(fixture.storageDir).all()),
-        { workspaceId, kind: "ephemeral", root, checkouts: [] },
-      ]),
-    );
-
-    const restarted = makeTestWorkspaces({ storageDir: fixture.storageDir });
-    const report = await Effect.runPromise(
-      restarted.dispose({
-        _tag: "workspaceDispose",
-        workspaceId,
-        discardChanges: true,
-      }),
-    );
-    expect(report.status, report.message).toBe("failed");
-    expect(report.message).toMatch(/record|registry|root|ownership|managed|preserve/i);
-    expect(snapshotContents(root)).toBe(before);
-    expect(snapshotContents(fixture.common)).toBe(sourceBefore);
-    expect(Effect.runSync(restarted.resolve(fixture.frame.workspaceId))?.cwd).toBe(fixture.cwd);
-  });
-
-  it.each(["tracked", "untracked", "ignored"] as const)(
-    "retains %s files on ordinary removal and removes them only after explicit discard",
-    async (kind) => {
+  it("retains tracked, untracked, and ignored files on ordinary removal and removes them only after explicit discard", async () => {
+    for (const kind of ["tracked", "untracked", "ignored"] as const) {
       const fixture = await createManaged();
       const path = makeRemainingFile(fixture.cwd, kind);
       const before = snapshotContents(fixture.cwd);
@@ -163,11 +167,11 @@ describe("safe managed disposal", () => {
           workspaceId: fixture.frame.workspaceId,
         }),
       );
-      expect(refusal.status).toBe("failed");
-      expect(refusal.message).toMatch(/changes|files|dirty|preserve|discard|ignored/i);
-      expect(snapshotContents(fixture.cwd)).toBe(before);
-      expect(readFileSync(path, "utf8")).toBe(`unfinished ${kind} work\n`);
-      expect(Effect.runSync(fixture.manager.resolve(fixture.frame.workspaceId))?.cwd).toBe(
+      expect(refusal.status, kind).toBe("failed");
+      expect(refusal.message, kind).toMatch(/changes|files|dirty|preserve|discard|ignored/i);
+      expect(snapshotContents(fixture.cwd), kind).toBe(before);
+      expect(readFileSync(path, "utf8"), kind).toBe(`unfinished ${kind} work\n`);
+      expect(Effect.runSync(fixture.manager.resolve(fixture.frame.workspaceId))?.cwd, kind).toBe(
         fixture.cwd,
       );
 
@@ -178,11 +182,11 @@ describe("safe managed disposal", () => {
           discardChanges: true,
         }),
       );
-      expect(discarded.status, discarded.message).toBe("deleted");
-      expect(existsSync(fixture.cwd)).toBe(false);
-      expect(existsSync(fixture.common)).toBe(true);
-      expect(runGitOrThrow(fixture.common, "rev-parse", `refs/heads/${branch}`)).toBe(commit);
-      expect(runGitOrThrow(fixture.common, "worktree", "list", "--porcelain")).not.toContain(
+      expect(discarded.status, `${kind}: ${discarded.message}`).toBe("deleted");
+      expect(existsSync(fixture.cwd), kind).toBe(false);
+      expect(existsSync(fixture.common), kind).toBe(true);
+      expect(runGitOrThrow(fixture.common, "rev-parse", `refs/heads/${branch}`), kind).toBe(commit);
+      expect(runGitOrThrow(fixture.common, "worktree", "list", "--porcelain"), kind).not.toContain(
         `worktree ${fixture.cwd}`,
       );
       expect(
@@ -193,17 +197,20 @@ describe("safe managed disposal", () => {
             discardChanges: true,
           }),
         ),
+        `${kind} replay`,
       ).toMatchObject({ status: "deleted" });
-    },
-  );
+    }
+  });
 
-  it("tells the lifecycle observer when a removal begins, then whether it failed or completed", async () => {
+  it("notifies the lifecycle observer and signals metrics on both failed and completed disposes", async () => {
     const fixture = await createManaged();
     makeRemainingFile(fixture.cwd, "untracked");
     const calls: Array<string> = [];
     const note = (name: string) => () => Effect.sync(() => void calls.push(name));
+    const removals = Effect.runSync(Queue.unbounded<void>());
     const observed = makeTestWorkspaces({
       storageDir: fixture.storageDir,
+      workspaceRemovals: removals,
       observer: {
         workspaceReady: note("ready"),
         beginChange: note("began"),
@@ -222,39 +229,15 @@ describe("safe managed disposal", () => {
 
     expect((await dispose()).status).toBe("failed");
     expect(calls).toEqual(["began", "ended"]);
+    expect(Effect.runSync(Queue.size(removals))).toBe(1);
 
     expect((await dispose(true)).status).toBe("deleted");
     expect(calls).toEqual(["began", "ended", "began", "forgot"]);
+    expect(Effect.runSync(Queue.size(removals))).toBe(2);
   });
 
-  it("signals the metrics report each time a dispose ends, whether it failed or completed", async () => {
-    const fixture = await createManaged();
-    makeRemainingFile(fixture.cwd, "untracked");
-    const removals = Effect.runSync(Queue.unbounded<void>());
-    const manager = makeTestWorkspaces({
-      storageDir: fixture.storageDir,
-      workspaceRemovals: removals,
-    });
-    const dispose = (discardChanges?: true) =>
-      Effect.runPromise(
-        manager.dispose({
-          _tag: "workspaceDispose",
-          workspaceId: fixture.frame.workspaceId,
-          ...(discardChanges === undefined ? {} : { discardChanges }),
-        }),
-      );
-    const countSignals = () => Effect.runSync(Queue.size(removals));
-
-    expect((await dispose()).status).toBe("failed");
-    expect(countSignals()).toBe(1);
-
-    expect((await dispose(true)).status).toBe("deleted");
-    expect(countSignals()).toBe(2);
-  });
-
-  it.each(["dirty second checkout", "root file"] as const)(
-    "preflights every checkout and root before removing anything with a %s",
-    async (kind) => {
+  it("preflights every checkout and root before removing anything with a dirty second checkout or root file", async () => {
+    for (const kind of ["dirty second checkout", "root file"] as const) {
       const remotes = [makeRemote(), makeRemote()];
       const storageDir = createTemporaryDir("hercule-lifecycle-multi-home-");
       const manager = makeTestWorkspaces({ storageDir });
@@ -281,14 +264,14 @@ describe("safe managed disposal", () => {
           workspaceId: frame.workspaceId,
         }),
       );
-      expect(refused.status).toBe("failed");
-      expect(refused.message).toMatch(/changes|files|root|dirty|preserve|discard/i);
-      expect(snapshotContents(root)).toBe(before);
-      expect(existsSync(join(root, "repo-0", ".git"))).toBe(true);
-      expect(existsSync(join(root, "repo-1", ".git"))).toBe(true);
-      expect(Effect.runSync(manager.resolve(frame.workspaceId))).toBeDefined();
-    },
-  );
+      expect(refused.status, kind).toBe("failed");
+      expect(refused.message, kind).toMatch(/changes|files|root|dirty|preserve|discard/i);
+      expect(snapshotContents(root), kind).toBe(before);
+      expect(existsSync(join(root, "repo-0", ".git")), kind).toBe(true);
+      expect(existsSync(join(root, "repo-1", ".git")), kind).toBe(true);
+      expect(Effect.runSync(manager.resolve(frame.workspaceId)), kind).toBeDefined();
+    }
+  });
 
   it("reports a partial removal honestly when a later checkout changes after clean preflight", async () => {
     const remotes = [makeRemote(), makeRemote()];

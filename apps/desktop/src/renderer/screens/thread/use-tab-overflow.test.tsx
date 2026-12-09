@@ -180,7 +180,7 @@ function Pill({
 }
 
 describe("the pill settles", () => {
-  it("limits the open tab and the crumb's name once, with no work's name and no hidden tab", () => {
+  it("limits the open tab and crumb name once, and writes nothing on repeat measurements", () => {
     // The open tab is 20 + 158 = 178 px. With the crumb's 20 px of chrome and the room of 180,
     // the buttons' 28 px do not fit, so the crumb's name goes and the tab shortens.
     roomWidth = 180;
@@ -191,12 +191,7 @@ describe("the pill settles", () => {
     expect(nav.style.getPropertyValue("--open-tab-max-width")).toBe("132px");
     expect(container.querySelector<HTMLElement>(".proj-name")!.style.maxWidth).toBe("0px");
     expect(reports).toBeLessThanOrEqual(3);
-  });
 
-  it("writes nothing when it measures again", () => {
-    roomWidth = 180;
-    const { container } = render(<Pill openKey="a" tabs={[["a", 158]]} />);
-    settle();
     const before = container.innerHTML;
     const write = vi.spyOn(CSSStyleDeclaration.prototype, "setProperty");
     const remove = vi.spyOn(CSSStyleDeclaration.prototype, "removeProperty");

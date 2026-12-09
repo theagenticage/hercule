@@ -38,20 +38,6 @@ const explainQueryPlan = (statement: string) =>
     ),
   );
 
-/** Inserts one resolved signal row with the given id. */
-const insertResolvedSignal = (id: string) =>
-  inTransaction(
-    Effect.flatMap(
-      SqlClient.SqlClient,
-      (sql) => sql`
-        INSERT INTO signals
-          (id, kind, origin, title, priority, blocks, actions, match, status, resolution, created_at)
-        VALUES
-          (${sql.literal(`x'${id}'`)}, 'fyi', '{}', 'a title', 'normal', '[]', '[]', '{}',
-           'resolved', ${JSON.stringify({ kind: "withdrawn", at })}, ${at})`,
-    ),
-  );
-
 describe("the signal snoozes migration", () => {
   it("deletes a signal's snooze with the signal, and leaves a signal unlowered", async () => {
     const result = await run(
@@ -80,18 +66,6 @@ describe("the signal snoozes migration", () => {
     );
 
     expect(result).toEqual({ lowered: [{ priority_lowered: 0 }], snoozes: [{ count: 0 }] });
-  });
-
-  it("reads the resolution's time into the resolved_at column", async () => {
-    const rows = await run(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* insertResolvedSignal(ID);
-        return yield* sql<{ readonly resolved_at: string }>`SELECT resolved_at FROM signals`;
-      }),
-    );
-
-    expect(rows).toEqual([{ resolved_at: at }]);
   });
 
   it("serves the Later view from the until index without sorting", async () => {

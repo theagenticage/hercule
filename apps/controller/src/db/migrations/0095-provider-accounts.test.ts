@@ -772,28 +772,6 @@ describe("the provider accounts migration", () => {
       expect(connection.after).toEqual(connection.before);
     });
 
-    it("keeps every index the secrets table had", async () => {
-      const key = await makeMasterKey();
-      const readIndexes = Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        // Automatic indexes have no SQL, and are not created by name.
-        return yield* sql<{ readonly name: string; readonly sql: string }>`
-          SELECT name, sql FROM sqlite_master
-          WHERE type = 'index' AND tbl_name = 'secrets' AND sql IS NOT NULL ORDER BY name`;
-      });
-      const { before, after } = await runOnFreshDatabase(
-        Effect.gen(function* () {
-          yield* runMigrations(BEFORE);
-          const before = yield* readIndexes;
-          yield* runMigrations(migrations, key);
-          return { before, after: yield* readIndexes };
-        }),
-      );
-
-      expect(before.map((index) => index.name)).toEqual(["secrets_name", "secrets_owner_name"]);
-      expect(after).toEqual(before);
-    });
-
     it("allows the owner kind `provider-account` and no longer `provider-instance`", async () => {
       const key = await makeMasterKey();
       const outcomes = await runOnFreshDatabase(

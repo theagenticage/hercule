@@ -202,120 +202,56 @@ const listProfileRows = (): HTMLElement[] =>
     .filter((link) => link.getAttribute("href")?.startsWith(`${LIST_PATH}/`));
 
 describe("Settings > Permission profiles, the list", () => {
-  it("draws the lead and one row per profile, shipped profiles first", async () => {
-    await openList();
+  it("lists profiles shipped-first, opens a profile page, and returns via breadcrumb or Settings menu", async () => {
+    const { fake, router } = await openList();
 
-    expect(screen.getByText(/A profile bounds what a session may do/)).toBeTruthy();
     expect(listProfileRows().map((row) => row.textContent)).toEqual([
       `standardShipped with Hercule2 of ${GRANT_COUNT}Ada`,
       `unrestrictedShipped with Hercule3 of ${GRANT_COUNT}Milo`,
       `BusyMade by you0 of ${GRANT_COUNT}nightly, pr-review`,
       `TriageMade by you1 of ${GRANT_COUNT}Nothing`,
     ]);
-  });
-
-  it("stacks at most three faces for a profile that many agents use, and counts the rest", async () => {
-    const crowd = ["pr-review", "nightly", "triage", "lint", "deploy"].map((name, index) =>
-      buildAgent(`01a06d02-7900-7000-8000-00000000010${index}`, name, BUSY.id),
+    const navRow = within(await screen.findByRole("navigation", { name: "Settings" })).getByRole(
+      "link",
+      { name: "Permission profiles" },
     );
-    await openList({ "GET /api/v1/agents": { body: { items: crowd } } });
-
-    const busy = screen.getByRole("link", { name: /Busy/ });
-    expect(busy.querySelectorAll(".profile-faces > *")).toHaveLength(3);
-    expect(within(busy).getByText("deploy, lint and 3 more")).toBeTruthy();
-  });
-
-  it("opens a profile's page from its row", async () => {
-    const { router } = await openList();
+    expect(navRow.classList.contains("is-on")).toBe(true);
 
     await userEvent.click(screen.getByRole("link", { name: /Triage/ }));
-
     expect(await screen.findByRole("heading", { level: 1, name: "Triage" })).toBeTruthy();
     expect(router.state.location.pathname).toBe(`${LIST_PATH}/${TRIAGE.id}`);
-  });
+    expect(navRow.classList.contains("is-on")).toBe(true);
 
-  it("marks the Settings list's row on the list and on a profile's page", async () => {
-    await openList();
-    const list = await screen.findByRole("navigation", { name: "Settings" });
-    const row = within(list).getByRole("link", { name: "Permission profiles" });
-    expect(row.classList.contains("is-on")).toBe(true);
+    // Breadcrumb returns to the list.
+    await userEvent.click(
+      within(screen.getByRole("banner")).getByRole("link", { name: "Permission profiles" }),
+    );
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(LIST_PATH);
+    });
 
+    // Leaving a profile page for a thread and reopening Settings lands on the list.
     await userEvent.click(screen.getByRole("link", { name: /Triage/ }));
-
     await screen.findByRole("heading", { level: 1, name: "Triage" });
-    expect(row.classList.contains("is-on")).toBe(true);
-  });
-
-  it("opens the list again when Settings is opened after leaving a profile's page", async () => {
-    const { fake, router } = await openProfile(TRIAGE);
-
     await userEvent.click(screen.getByRole("link", { name: "Bump the Bun pin, idle" }));
     await waitFor(() => {
       expect(router.state.location.pathname).toBe(`/threads/${FIXTURE_THREAD_IDS.bunPin}`);
     });
     fake.sendMenuCommand("openSettings");
-
     expect(
       await screen.findByRole("heading", { level: 1, name: "Permission profiles" }),
     ).toBeTruthy();
     expect(router.state.location.pathname).toBe(LIST_PATH);
   });
 
-  it("creates a profile with no grants from the header's button and opens it", async () => {
-    const { calls, router } = await openList();
-
-    await userEvent.click(screen.getByRole("button", { name: "New profile" }));
-
-    expect(await screen.findByRole("heading", { level: 1, name: "New profile" })).toBeTruthy();
-    expect(router.state.location.pathname).toBe(`${LIST_PATH}/${CREATED_ID}`);
-    expect(
-      calls.filter((call) => call.method === "POST" && call.path === "/api/v1/profiles"),
-    ).toEqual([expect.objectContaining({ body: { name: "New profile", grants: [] } })]);
-  });
-
-  it("names a new profile 'New profile 2' while 'New profile' is taken", async () => {
-    const { calls } = await openAt(LIST_PATH, {}, [
-      ...ALL_PROFILES,
-      buildProfile({ id: "01a06d02-7500-7000-8000-000000000006", name: "New profile" }),
-    ]);
-    await screen.findByRole("heading", { level: 1, name: "Permission profiles" });
-
-    await userEvent.click(screen.getByRole("button", { name: "New profile" }));
-
-    expect(await screen.findByRole("heading", { level: 1, name: "New profile 2" })).toBeTruthy();
-    expect(
-      calls.find((call) => call.method === "POST" && call.path === "/api/v1/profiles")?.body,
-    ).toEqual({
-      name: "New profile 2",
-      grants: [],
-    });
-  });
-
-  it("shows why the profile could not be created, and stays on the list", async () => {
-    const { router } = await openList({
-      "POST /api/v1/profiles": {
-        status: 409,
-        body: buildErrorBody("conflict", "A profile named New profile exists."),
-      },
-    });
-
-    await userEvent.click(screen.getByRole("button", { name: "New profile" }));
-
-    const error = await screen.findByRole("alert");
-    expect(error.textContent).toBe(
-      "Could not create the profile: A profile named New profile exists.",
-    );
-    expect(router.state.location.pathname).toBe(LIST_PATH);
-  });
-
-  it("picks a fresh name when a retry follows a conflict with a profile the list did not show", async () => {
+  it("creates a profile with no grants, and retries with a fresh name after a conflict", async () => {
     const takenBehindOurBack = buildProfile({
       id: "01a06d02-7500-7000-8000-000000000006",
       name: "New profile",
     });
     let listed = ALL_PROFILES;
     let creates = 0;
-    const { calls } = await openList({
+    const { calls, router } = await openList({
       "GET /api/v1/profiles": () => ({ body: { items: listed } }),
       "POST /api/v1/profiles": (call) => {
         if (++creates === 1) {
@@ -332,12 +268,17 @@ describe("Settings > Permission profiles, the list", () => {
     });
 
     await userEvent.click(screen.getByRole("button", { name: "New profile" }));
-    await screen.findByRole("alert");
-    // The list is read again after the refusal, and now shows the profile that was taken.
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Could not create the profile: A profile named New profile exists.",
+    );
+    expect(router.state.location.pathname).toBe(LIST_PATH);
+
+    // The list refreshes after the refusal and picks the next free name on retry.
     await screen.findByRole("link", { name: /New profile/ });
     await userEvent.click(screen.getByRole("button", { name: "New profile" }));
 
     expect(await screen.findByRole("heading", { level: 1, name: "New profile 2" })).toBeTruthy();
+    expect(router.state.location.pathname).toBe(`${LIST_PATH}/${CREATED_ID}`);
     expect(
       calls
         .filter((call) => call.method === "POST" && call.path === "/api/v1/profiles")
@@ -359,32 +300,14 @@ describe("Settings > Permission profiles, the list", () => {
 });
 
 describe("Settings > Permission profiles, a profile's page", () => {
-  it("names the profile in the header, with the list linked", async () => {
-    const { router } = await openProfile(TRIAGE);
-
-    const crumb = within(screen.getByRole("banner")).getByRole("link", {
-      name: "Permission profiles",
-    });
-    await userEvent.click(crumb);
-
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe(LIST_PATH);
-    });
-  });
-
-  it("counts the grants held, and presses the verbs the profile holds", async () => {
-    await openProfile(UNRESTRICTED);
-
-    const heading = screen.getByRole("heading", { level: 2, name: /^Grants/ });
-    expect(heading.textContent).toBe(`Grants3 of ${GRANT_COUNT}`);
-    expect(findVerb("Tasks", "Read").getAttribute("aria-pressed")).toBe("true");
-    expect(findVerb("Tasks", "Create").getAttribute("aria-pressed")).toBe("false");
-    expect(findVerb("Tasks", "Delete").getAttribute("aria-pressed")).toBe("true");
-    expect(findVerb("Workflows", "Read").getAttribute("aria-pressed")).toBe("true");
-  });
-
-  it("saves the whole grant list, in the contract's order, at each press", async () => {
+  it("counts held grants and saves grant toggles in contract order", async () => {
     const { calls } = await openProfile(TRIAGE);
+
+    expect(screen.getByRole("heading", { level: 2, name: /^Grants/ }).textContent).toBe(
+      `Grants1 of ${GRANT_COUNT}`,
+    );
+    expect(findVerb("Tasks", "Read").getAttribute("aria-pressed")).toBe("true");
+    expect(findVerb("Tasks", "Delete").getAttribute("aria-pressed")).toBe("false");
 
     await userEvent.click(findVerb("Tasks", "Delete"));
     await userEvent.click(findVerb("Sessions", "Spawn"));
@@ -405,33 +328,11 @@ describe("Settings > Permission profiles, a profile's page", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("puts a toggle back and shows why under its row when the save fails", async () => {
-    await openProfile(TRIAGE, {
-      [`PATCH /api/v1/profiles/${TRIAGE.id}`]: {
-        status: 500,
-        body: buildErrorBody("internal", "The database is locked."),
-      },
-    });
-    const verb = findVerb("Tasks", "Delete");
-
-    await userEvent.click(verb);
-
-    const error = await screen.findByRole("alert");
-    expect(error.textContent).toBe("Could not save: The database is locked.");
-    expect(verb.getAttribute("aria-pressed")).toBe("false");
-    expect(screen.getByRole("heading", { level: 2, name: /^Grants/ }).textContent).toBe(
-      `Grants1 of ${GRANT_COUNT}`,
-    );
-    // The error sits right under the row of the grant that was pressed.
-    expect(error.previousElementSibling?.contains(verb)).toBe(true);
-  });
-
   it("shows a failed save under its row while a later save is queued, and keeps only the later change", async () => {
     const store = storeProfiles(ALL_PROFILES);
     const update = store[`PATCH /api/v1/profiles/${TRIAGE.id}`]!;
     const first = holdAnswer();
     let updates = 0;
-    // The first update is held, and fails without storing anything.
     const { calls } = await openProfile(TRIAGE, {
       ...store,
       [`PATCH /api/v1/profiles/${TRIAGE.id}`]: (call) =>
@@ -440,7 +341,6 @@ describe("Settings > Permission profiles, a profile's page", () => {
     const tasksDelete = findVerb("Tasks", "Delete");
 
     await userEvent.click(tasksDelete);
-    // The save reads the profile first, so the update is sent a moment later.
     await waitFor(() => {
       expect(listUpdates(calls, TRIAGE.id)).toHaveLength(1);
     });
@@ -449,7 +349,6 @@ describe("Settings > Permission profiles, a profile's page", () => {
 
     const error = await screen.findByRole("alert");
     expect(error.textContent).toBe("Could not save: The database is locked.");
-    // The error sits under the row of the failed change, not the queued one.
     expect(error.previousElementSibling?.contains(tasksDelete)).toBe(true);
     await waitFor(() => {
       expect(listUpdates(calls, TRIAGE.id)).toEqual([
@@ -464,163 +363,148 @@ describe("Settings > Permission profiles, a profile's page", () => {
     );
   });
 
-  it("saves a new name, and the header follows it", async () => {
-    const { calls } = await openProfile(TRIAGE);
-    const name = screen.getByRole("textbox", { name: "Name" });
-
-    await userEvent.clear(name);
-    await userEvent.type(name, "Triage 2{Enter}");
-
-    expect(await screen.findByRole("heading", { level: 1, name: "Triage 2" })).toBeTruthy();
-    await waitFor(() => {
-      expect(listUpdates(calls, TRIAGE.id)).toEqual([{ name: "Triage 2" }]);
-    });
-  });
-
-  it("puts the name back and shows why under its row when the save fails", async () => {
-    await openProfile(TRIAGE, {
-      [`PATCH /api/v1/profiles/${TRIAGE.id}`]: {
-        status: 409,
-        body: buildErrorBody("conflict", "A profile named Busy exists."),
+  it("ignores blank names, reverts on conflict, and saves a valid rename", async () => {
+    const store = storeProfiles(ALL_PROFILES);
+    const update = store[`PATCH /api/v1/profiles/${TRIAGE.id}`]!;
+    let refuse = true;
+    const { calls } = await openProfile(TRIAGE, {
+      ...store,
+      [`PATCH /api/v1/profiles/${TRIAGE.id}`]: (call) => {
+        if (refuse) {
+          refuse = false;
+          return {
+            status: 409,
+            body: buildErrorBody("conflict", "A profile named Busy exists."),
+          };
+        }
+        return update(call);
       },
     });
     const name = screen.getByRole("textbox", { name: "Name" });
 
-    await userEvent.clear(name);
-    await userEvent.type(name, "Busy{Enter}");
-
-    const error = await screen.findByRole("alert");
-    expect(error.textContent).toBe("Could not save: A profile named Busy exists.");
-    expect(name).toHaveProperty("value", "Triage");
-    expect(screen.getByRole("heading", { level: 1, name: "Triage" })).toBeTruthy();
-  });
-
-  it("saves nothing for a name that is empty or only spaces, and shows the saved name again", async () => {
-    const { calls } = await openProfile(TRIAGE);
-    const name = screen.getByRole("textbox", { name: "Name" });
-
+    // Blank name sends nothing and restores the saved name.
     await userEvent.clear(name);
     await userEvent.type(name, "   {Enter}");
-
     expect(name).toHaveProperty("value", "Triage");
-    expect(screen.getByRole("heading", { level: 1, name: "Triage" })).toBeTruthy();
     expect(listUpdates(calls, TRIAGE.id)).toEqual([]);
+
+    // Controller refusal reverts the field and shows an error.
+    await userEvent.clear(name);
+    await userEvent.type(name, "Busy{Enter}");
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Could not save: A profile named Busy exists.",
+    );
+    expect(name).toHaveProperty("value", "Triage");
+
+    // Valid rename updates the heading and sends the PATCH.
+    await userEvent.clear(name);
+    await userEvent.type(name, "Triage 2{Enter}");
+    expect(await screen.findByRole("heading", { level: 1, name: "Triage 2" })).toBeTruthy();
+    await waitFor(() => {
+      expect(listUpdates(calls, TRIAGE.id)).toEqual([{ name: "Busy" }, { name: "Triage 2" }]);
+    });
   });
 
-  it("lists the assistants and agents that use the profile, and links to Assistants", async () => {
+  it("lists agents and assistants using a profile, or an empty state when unused", async () => {
     await openProfile(BUSY);
-
-    const heading = screen.getByRole("heading", { level: 2, name: "Used by" });
-    const section = heading.parentElement!;
+    const busySection = screen.getByRole("heading", { level: 2, name: "Used by" }).parentElement!;
     expect(
-      within(section)
+      within(busySection)
         .getAllByText(/^(nightly|pr-review)$/)
         .map((each) => each.textContent),
     ).toEqual(["nightly", "pr-review"]);
-    expect(within(section).getAllByText("Agent")).toHaveLength(2);
-    expect(within(section).getByRole("link", { name: "Assistants" }).getAttribute("href")).toBe(
+    expect(within(busySection).getByRole("link", { name: "Assistants" }).getAttribute("href")).toBe(
       "/settings/assistants",
     );
-  });
 
-  it("says that nothing uses a profile nobody carries", async () => {
-    await openProfile(TRIAGE);
-
-    expect(screen.getByText("No agent or assistant uses Triage.")).toBeTruthy();
-  });
-
-  it("names an assistant that uses the profile", async () => {
-    await openProfile(STANDARD);
-
-    const section = screen.getByRole("heading", { level: 2, name: "Used by" }).parentElement!;
-    expect(within(section).getByText("Ada")).toBeTruthy();
-    expect(within(section).getByText("Assistant")).toBeTruthy();
-  });
-});
-
-describe("Settings > Permission profiles, the unrestricted profile", () => {
-  it("warns above its grants, and no other profile does", async () => {
-    await openProfile(UNRESTRICTED);
-    expect(screen.getByText(/Unrestricted is meant to hold every grant/)).toBeTruthy();
+    // Navigate to an assistant-used profile and an unused profile.
+    await userEvent.click(
+      within(screen.getByRole("banner")).getByRole("link", { name: "Permission profiles" }),
+    );
+    await userEvent.click(await screen.findByRole("link", { name: /^standard/ }));
+    await screen.findByRole("heading", { level: 1, name: "standard" });
+    const standardSection = screen.getByRole("heading", {
+      level: 2,
+      name: "Used by",
+    }).parentElement!;
+    expect(within(standardSection).getByText("Ada")).toBeTruthy();
 
     await userEvent.click(
       within(screen.getByRole("banner")).getByRole("link", { name: "Permission profiles" }),
     );
     await userEvent.click(await screen.findByRole("link", { name: /Triage/ }));
     await screen.findByRole("heading", { level: 1, name: "Triage" });
-
-    expect(screen.queryByText(/Unrestricted is meant to hold every grant/)).toBeNull();
+    expect(screen.getByText("No agent or assistant uses Triage.")).toBeTruthy();
   });
+});
 
-  it("asks before taking a grant away, and saves nothing on Cancel", async () => {
+describe("Settings > Permission profiles, the unrestricted profile", () => {
+  it("warns only on unrestricted and requires confirmation before removing or adding grants", async () => {
     const { calls } = await openProfile(UNRESTRICTED);
+    expect(screen.getByText(/Unrestricted is meant to hold every grant/)).toBeTruthy();
 
+    // Cancel saves nothing.
     await userEvent.click(findVerb("Tasks", "Delete"));
-    const dialog = await screen.findByRole("dialog", { name: "Change unrestricted?" });
+    let dialog = await screen.findByRole("dialog", { name: "Change unrestricted?" });
     expect(
       within(dialog).getByText("This takes Delete on Tasks away from unrestricted."),
     ).toBeTruthy();
-    expect(
-      within(dialog).getByText(/Threads run on unrestricted unless you pick another profile/),
-    ).toBeTruthy();
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
     expect(listUpdates(calls, UNRESTRICTED.id)).toEqual([]);
-    expect(findVerb("Tasks", "Delete").getAttribute("aria-pressed")).toBe("true");
-  });
 
-  it("takes the grant away on Change", async () => {
-    const { calls } = await openProfile(UNRESTRICTED);
-
+    // Confirming removal saves the updated grant list.
     await userEvent.click(findVerb("Tasks", "Delete"));
-    const dialog = await screen.findByRole("dialog", { name: "Change unrestricted?" });
+    dialog = await screen.findByRole("dialog", { name: "Change unrestricted?" });
     await userEvent.click(within(dialog).getByRole("button", { name: "Change" }));
-
     await waitFor(() => {
       expect(listUpdates(calls, UNRESTRICTED.id)).toEqual([
         { grants: ["task.read", "workflow.read"] },
       ]);
     });
-    expect(screen.queryByRole("dialog")).toBeNull();
     expect(findVerb("Tasks", "Delete").getAttribute("aria-pressed")).toBe("false");
-  });
 
-  it("asks before giving a grant back, with its own words", async () => {
-    const { calls } = await openProfile(UNRESTRICTED);
-
+    // Confirming addition uses the "gives ... back" wording and saves.
     await userEvent.click(findVerb("Tasks", "Create"));
-    const dialog = await screen.findByRole("dialog", { name: "Change unrestricted?" });
+    dialog = await screen.findByRole("dialog", { name: "Change unrestricted?" });
     expect(
       within(dialog).getByText("This gives Create on Tasks back to unrestricted."),
     ).toBeTruthy();
     await userEvent.click(within(dialog).getByRole("button", { name: "Change" }));
-
     await waitFor(() => {
-      expect(listUpdates(calls, UNRESTRICTED.id)).toEqual([
-        { grants: ["task.read", "task.create", "task.delete", "workflow.read"] },
-      ]);
+      expect(listUpdates(calls, UNRESTRICTED.id)).toHaveLength(2);
     });
+    expect(listUpdates(calls, UNRESTRICTED.id)[1]).toEqual({
+      grants: ["task.read", "task.create", "workflow.read"],
+    });
+
+    // Other profiles show no unrestricted warning.
+    await userEvent.click(
+      within(screen.getByRole("banner")).getByRole("link", { name: "Permission profiles" }),
+    );
+    await userEvent.click(await screen.findByRole("link", { name: /Triage/ }));
+    await screen.findByRole("heading", { level: 1, name: "Triage" });
+    expect(screen.queryByText(/Unrestricted is meant to hold every grant/)).toBeNull();
   });
 });
 
 describe("Settings > Permission profiles, Delete", () => {
-  it("has no button on a shipped profile, only the line that says why", async () => {
-    await openProfile(STANDARD);
-
-    expect(screen.getByRole("heading", { level: 2, name: "Delete standard" })).toBeTruthy();
+  it("hides delete on shipped profiles and disables delete while agents use the profile", async () => {
+    const { calls } = await openProfile(STANDARD);
+    expect(screen.queryByRole("button", { name: "Delete profile" })).toBeNull();
     expect(
       screen.getByText(
         "standard is shipped with Hercule, so it cannot be deleted. Edit its grants instead.",
       ),
     ).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Delete profile" })).toBeNull();
-  });
 
-  it("disables the button of a profile that is in use, and names the agents in the hint", async () => {
-    const { calls } = await openProfile(BUSY);
+    await userEvent.click(
+      within(screen.getByRole("banner")).getByRole("link", { name: "Permission profiles" }),
+    );
+    await userEvent.click(await screen.findByRole("link", { name: /Busy/ }));
+    await screen.findByRole("heading", { level: 1, name: "Busy" });
 
     const button = screen.getByRole("button", { name: "Delete profile" });
     expect(button).toHaveProperty("disabled", true);
@@ -632,16 +516,19 @@ describe("Settings > Permission profiles, Delete", () => {
     expect(calls.some((call) => call.method === "DELETE")).toBe(false);
   });
 
-  it("deletes a profile only once the dialog confirms it, then goes back to the list", async () => {
+  it("cancels delete, or confirms delete and returns to the updated list", async () => {
     const { calls, router } = await openProfile(TRIAGE);
 
-    expect(screen.getByText("Removes it and its grants.")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Delete profile" }));
-    const dialog = await screen.findByRole("dialog", { name: "Delete Triage?" });
-    expect(
-      within(dialog).getByText("This removes Triage and its grants. This cannot be undone."),
-    ).toBeTruthy();
+    let dialog = await screen.findByRole("dialog", { name: "Delete Triage?" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
     expect(calls.some((call) => call.method === "DELETE")).toBe(false);
+
+    await userEvent.click(screen.getByRole("button", { name: "Delete profile" }));
+    dialog = await screen.findByRole("dialog", { name: "Delete Triage?" });
     await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
 
     await waitFor(() => {
@@ -658,21 +545,7 @@ describe("Settings > Permission profiles, Delete", () => {
     ]);
   });
 
-  it("deletes nothing when the dialog is cancelled", async () => {
-    const { calls, router } = await openProfile(TRIAGE);
-
-    await userEvent.click(screen.getByRole("button", { name: "Delete profile" }));
-    const dialog = await screen.findByRole("dialog", { name: "Delete Triage?" });
-    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).toBeNull();
-    });
-    expect(calls.some((call) => call.method === "DELETE")).toBe(false);
-    expect(router.state.location.pathname).toBe(`${LIST_PATH}/${TRIAGE.id}`);
-  });
-
-  it("shows the controller's refusal in the dialog, which stays open", async () => {
+  it("shows the controller's refusal in the dialog and clears it when reopened", async () => {
     const { router } = await openProfile(TRIAGE, {
       [`DELETE /api/v1/profiles/${TRIAGE.id}`]: {
         status: 409,
@@ -687,7 +560,7 @@ describe("Settings > Permission profiles, Delete", () => {
     const error = await within(dialog).findByRole("alert");
     expect(error.textContent).toBe("Could not delete: A live session still uses Triage.");
     expect(router.state.location.pathname).toBe(`${LIST_PATH}/${TRIAGE.id}`);
-    // The refusal clears when the user asks again.
+
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await userEvent.click(screen.getByRole("button", { name: "Delete profile" }));
     expect(

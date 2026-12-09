@@ -43,9 +43,6 @@ const run = <A, E>(effect: Effect.Effect<A, E, TaskService | SqlClient.SqlClient
     ),
   );
 
-const runError = <A, E>(effect: Effect.Effect<A, E, TaskService | SqlClient.SqlClient>) =>
-  run(Effect.flip(effect));
-
 /** Writes a project and returns its id. */
 const insertProject = (name: string) =>
   Effect.gen(function* () {
@@ -104,32 +101,36 @@ const fillCell = (
   });
 
 describe("task.move", () => {
-  it.each([
-    ["first, when afterTaskId is null", null, ["moved", "a", "b", "c"]],
-    ["after the card afterTaskId names", "a", ["a", "moved", "b", "c"]],
-    ["after the last card", "c", ["a", "b", "c", "moved"]],
-    ["last, when afterTaskId is absent", undefined, ["a", "b", "c", "moved"]],
-  ] as const)("puts a Task from another stage %s", async (_name, after, expected) => {
-    const result = await run(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        const cell = yield* fillCell(["a", "b", "c"], "building");
-        const moved = yield* createInCell("moved", "planned");
-        const placed = yield* tasks.move({
-          id: moved.id,
-          stage: "building",
-          ...(after === undefined ? {} : { afterTaskId: after === null ? null : cell[after]! }),
-        });
-        return {
-          placed,
-          building: yield* readCellTitles(null, "building"),
-          planned: yield* readCellTitles(null, "planned"),
-        };
-      }),
-    );
-    expect(result.building).toEqual(expected);
-    expect(result.planned).toEqual([]);
-    expect(result.placed).toMatchObject({ stage: "building", status: "in-progress" });
+  it("places a Task from another stage at first, middle, after-last, or default-last", async () => {
+    const cases = [
+      ["first, when afterTaskId is null", null, ["moved", "a", "b", "c"]],
+      ["after the card afterTaskId names", "a", ["a", "moved", "b", "c"]],
+      ["after the last card", "c", ["a", "b", "c", "moved"]],
+      ["last, when afterTaskId is absent", undefined, ["a", "b", "c", "moved"]],
+    ] as const;
+
+    for (const [name, after, expected] of cases) {
+      const result = await run(
+        Effect.gen(function* () {
+          const tasks = yield* TaskService;
+          const cell = yield* fillCell(["a", "b", "c"], "building");
+          const moved = yield* createInCell("moved", "planned");
+          const placed = yield* tasks.move({
+            id: moved.id,
+            stage: "building",
+            ...(after === undefined ? {} : { afterTaskId: after === null ? null : cell[after]! }),
+          });
+          return {
+            placed,
+            building: yield* readCellTitles(null, "building"),
+            planned: yield* readCellTitles(null, "planned"),
+          };
+        }),
+      );
+      expect(result.building, name).toEqual(expected);
+      expect(result.planned, name).toEqual([]);
+      expect(result.placed, name).toMatchObject({ stage: "building", status: "in-progress" });
+    }
   });
 
   it("moves a Task to another project's cell and to No project, and leaves the other cells alone", async () => {
@@ -238,123 +239,94 @@ describe("task.move", () => {
   });
 
   describe("refusals", () => {
-    it("fails with Validation when afterTaskId is the moving Task itself", async () => {
-      const error = await runError(
-        Effect.gen(function* () {
-          const task = yield* createInCell("alone", "planned");
-          return yield* Effect.flatMap(TaskService, (tasks) =>
-            tasks.move({ id: task.id, afterTaskId: task.id }),
-          );
-        }),
-      );
-      expect(error).toMatchObject({
-        error: { code: "validation", details: { issues: [{ path: ["afterTaskId"] }] } },
-      });
-    });
-
-    it("fails with Validation when afterTaskId is a card of another stage or another project", async () => {
-      const errors = await run(
+    it("refuses self/cross-cell afterTaskId, missing/deleted targets, non-board stages, and finished Task without stage", async () => {
+      const result = await run(
         Effect.gen(function* () {
           const tasks = yield* TaskService;
           const project = yield* insertProject("Northwind Storefront");
           const here = yield* createInCell("here", "planned");
           const otherStage = yield* createInCell("other stage", "building");
           const otherProject = yield* createInCell("other project", "planned", project);
-          return [
+          const deleted = yield* createInCell("deleted", "planned");
+          yield* tasks.delete(deleted.id);
+          const finished = yield* createInCell("finished", "planned");
+          yield* tasks.update({ taskId: finished.id, stage: "done" });
+          const badStage = (stage: string) =>
+            tasks.move({ id: here.id, stage: stage as "planned" });
+
+          const selfErr = yield* Effect.flip(tasks.move({ id: here.id, afterTaskId: here.id }));
+          const crossCell = [
             yield* Effect.flip(tasks.move({ id: here.id, afterTaskId: otherStage.id })),
             yield* Effect.flip(tasks.move({ id: here.id, afterTaskId: otherProject.id })),
             yield* Effect.flip(
               tasks.move({ id: otherStage.id, stage: "planned", afterTaskId: otherProject.id }),
             ),
           ];
-        }),
-      );
-      for (const error of errors) {
-        expect(error).toMatchObject({ error: { code: "validation" } });
-      }
-    });
-
-    it("fails with NotFound for a Task, a project or an afterTaskId that does not exist, or is deleted", async () => {
-      const errors = await run(
-        Effect.gen(function* () {
-          const tasks = yield* TaskService;
-          const task = yield* createInCell("real", "planned");
-          const deleted = yield* createInCell("deleted", "planned");
-          yield* tasks.delete(deleted.id);
-          return [
+          const notFounds = [
             yield* Effect.flip(tasks.move({ id: UNKNOWN_ID, stage: "building" })),
             yield* Effect.flip(tasks.move({ id: deleted.id, stage: "building" })),
-            yield* Effect.flip(tasks.move({ id: task.id, projectId: UNKNOWN_ID })),
-            yield* Effect.flip(tasks.move({ id: task.id, afterTaskId: UNKNOWN_ID })),
-            yield* Effect.flip(tasks.move({ id: task.id, afterTaskId: deleted.id })),
+            yield* Effect.flip(tasks.move({ id: here.id, projectId: UNKNOWN_ID })),
+            yield* Effect.flip(tasks.move({ id: here.id, afterTaskId: UNKNOWN_ID })),
+            yield* Effect.flip(tasks.move({ id: here.id, afterTaskId: deleted.id })),
           ];
+          const finishedRefused = yield* Effect.flip(
+            tasks.move({ id: finished.id, afterTaskId: null }),
+          );
+          const finishedRestored = yield* tasks.move({ id: finished.id, stage: "planned" });
+          const nonBoard = [
+            yield* Effect.flip(badStage("done")),
+            yield* Effect.flip(badStage("dropped")),
+          ];
+          return {
+            selfErr,
+            crossCell,
+            notFounds,
+            finishedRefused,
+            finishedRestored,
+            nonBoard,
+            titles: yield* readCellTitles(null, "planned"),
+          };
         }),
       );
-      for (const error of errors) expect(error).toMatchObject({ error: { code: "not_found" } });
-    });
-
-    it("refuses to move a finished Task that is given no stage, and puts one that is given a stage last in that cell", async () => {
-      const result = await run(
-        Effect.gen(function* () {
-          const tasks = yield* TaskService;
-          yield* fillCell(["a", "b"], "planned");
-          const finished = yield* createInCell("finished", "planned");
-          yield* tasks.update({ taskId: finished.id, stage: "done" });
-          const refused = yield* Effect.flip(tasks.move({ id: finished.id, afterTaskId: null }));
-          const restored = yield* tasks.move({ id: finished.id, stage: "planned" });
-          return { refused, restored, titles: yield* readCellTitles(null, "planned") };
-        }),
-      );
-      expect(result.refused).toMatchObject({
+      expect(result.selfErr).toMatchObject({
+        error: { code: "validation", details: { issues: [{ path: ["afterTaskId"] }] } },
+      });
+      for (const error of [...result.crossCell, ...result.nonBoard]) {
+        expect(error).toMatchObject({ error: { code: "validation" } });
+      }
+      for (const error of result.notFounds) {
+        expect(error).toMatchObject({ error: { code: "not_found" } });
+      }
+      expect(result.finishedRefused).toMatchObject({
         error: { code: "validation", details: { issues: [{ path: ["stage"] }] } },
       });
-      expect(result.restored.stage).toBe("planned");
-      expect(result.titles).toEqual(["a", "b", "finished"]);
-    });
-
-    it("refuses a move to done or dropped, which the board has no column for", async () => {
-      const errors = await run(
-        Effect.gen(function* () {
-          const tasks = yield* TaskService;
-          const task = yield* createInCell("real", "planned");
-          const bad = (stage: string) => tasks.move({ id: task.id, stage: stage as "planned" });
-          return [yield* Effect.flip(bad("done")), yield* Effect.flip(bad("dropped"))];
-        }),
-      );
-      for (const error of errors) expect(error).toMatchObject({ error: { code: "validation" } });
+      expect(result.finishedRestored.stage).toBe("planned");
+      expect(result.titles).toEqual(["here", "finished"]);
     });
   });
 
   describe("the events of a move", () => {
-    it("writes one task.updated that lists the stage, the status and the rank for a move to another column", async () => {
-      const events = await run(
+    it("reports stage+status+boardRank across columns, and boardRank alone within a column", async () => {
+      const result = await run(
         Effect.gen(function* () {
           const tasks = yield* TaskService;
           const cell = yield* fillCell(["a", "b"], "building");
           const moved = yield* createInCell("moved", "planned");
           yield* TestClock.adjust(60_000);
           yield* tasks.move({ id: moved.id, stage: "building", afterTaskId: cell["a"]! });
-          return yield* readEventsOfKind("task.updated");
-        }),
-      );
-      expect(events).toHaveLength(1);
-      expect(events[0]?.actor).toBe("user");
-      const changes = (events[0]?.payload as { changes: Record<string, unknown> }).changes;
-      expect(Object.keys(changes).toSorted()).toEqual(["boardRank", "stage", "status"]);
-    });
-
-    it("writes one task.updated that lists only the rank for a move inside a column", async () => {
-      const events = await run(
-        Effect.gen(function* () {
-          const tasks = yield* TaskService;
-          const cell = yield* fillCell(["a", "b", "c"], "planned");
           yield* TestClock.adjust(60_000);
-          yield* tasks.move({ id: cell["c"]!, afterTaskId: null });
+          yield* tasks.move({ id: moved.id, afterTaskId: null });
           return yield* readEventsOfKind("task.updated");
         }),
       );
-      expect(events).toHaveLength(1);
-      expect(Object.keys((events[0]?.payload as { changes: object }).changes)).toEqual([
+      expect(result).toHaveLength(2);
+      expect(result[0]?.actor).toBe("user");
+      expect(
+        Object.keys(
+          (result[0]?.payload as { changes: Record<string, unknown> }).changes,
+        ).toSorted(),
+      ).toEqual(["boardRank", "stage", "status"]);
+      expect(Object.keys((result[1]?.payload as { changes: object }).changes)).toEqual([
         "boardRank",
       ]);
     });
@@ -434,22 +406,8 @@ describe("task.move", () => {
   });
 
   describe("a Task that was merged into another", () => {
-    it("moves the survivor when the move is an ordinary one", async () => {
+    it("moves the survivor normally, and refuses when refuseIfMerged is set", async () => {
       const result = await run(
-        Effect.gen(function* () {
-          const tasks = yield* TaskService;
-          const source = yield* createInCell("source", "planned");
-          const survivor = yield* createInCell("survivor", "building");
-          yield* tasks.merge(source.id, { intoTaskId: survivor.id });
-          yield* tasks.move({ id: source.id, stage: "exploring" });
-          return yield* tasks.read(survivor.id);
-        }),
-      );
-      expect(result.stage).toBe("exploring");
-    });
-
-    it("is refused, and the survivor stays, when the move is an Undo's (refuseIfMerged)", async () => {
-      const { refusal, survivor } = await run(
         Effect.gen(function* () {
           const tasks = yield* TaskService;
           const source = yield* createInCell("source", "planned");
@@ -458,11 +416,15 @@ describe("task.move", () => {
           const refusal = yield* Effect.flip(
             tasks.move({ id: source.id, stage: "exploring", refuseIfMerged: true }),
           );
-          return { refusal, survivor: yield* tasks.read(survivor.id) };
+          const beforeNormal = yield* tasks.read(survivor.id);
+          yield* tasks.move({ id: source.id, stage: "exploring" });
+          const afterNormal = yield* tasks.read(survivor.id);
+          return { refusal, beforeNormal, afterNormal };
         }),
       );
-      expect(refusal).toMatchObject({ error: { code: "not_found" } });
-      expect(survivor.stage).toBe("building");
+      expect(result.refusal).toMatchObject({ error: { code: "not_found" } });
+      expect(result.beforeNormal.stage).toBe("building");
+      expect(result.afterNormal.stage).toBe("exploring");
     });
   });
 });

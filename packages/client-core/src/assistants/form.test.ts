@@ -41,8 +41,8 @@ const ADA: Assistant = {
   updatedAt: AT,
 };
 
-describe("buildAssistantDraft", () => {
-  it("holds the assistant's stored values for the fields the form edits", () => {
+describe("assistant form helpers", () => {
+  it("builds draft from stored assistant including model slug without options", () => {
     expect(buildAssistantDraft(ADA)).toEqual({
       name: "Ada",
       systemPrompt: "You are Ada.",
@@ -53,53 +53,36 @@ describe("buildAssistantDraft", () => {
       reply: "turn-end",
       model: null,
     });
+
+    const withModel = { ...ADA, model: { model: "claude-sonnet-5", options: { effort: "high" } } };
+    expect(buildAssistantDraft(withModel).model).toBe("claude-sonnet-5");
   });
 
-  it("holds the model's slug, without its options", () => {
-    const assistant = { ...ADA, model: { model: "claude-sonnet-5", options: { effort: "high" } } };
-
-    expect(buildAssistantDraft(assistant).model).toBe("claude-sonnet-5");
-  });
-});
-
-describe("mergeAssistantEdits", () => {
-  it("records a new value on top of the other edits", () => {
+  it("merges edits and forgets fields reverted to stored values", () => {
     expect(mergeAssistantEdits(ADA, { name: "Ada L" }, { reply: "segments" })).toEqual({
       name: "Ada L",
       reply: "segments",
     });
-  });
-
-  it("replaces an earlier edit of the same field", () => {
     expect(mergeAssistantEdits(ADA, { name: "Ada L" }, { name: "Ada Lovelace" })).toEqual({
       name: "Ada Lovelace",
     });
-  });
-
-  it("forgets a model edit that is back at the stored model", () => {
     expect(mergeAssistantEdits(ADA, { model: "claude-opus-5" }, { model: null })).toEqual({});
-  });
-
-  it("drops a field whose new value equals the stored value, and keeps the others", () => {
     expect(mergeAssistantEdits(ADA, { name: "Ada L", reply: "segments" }, { name: "Ada" })).toEqual(
       { reply: "segments" },
     );
   });
-});
 
-describe("buildAssistantUpdate", () => {
-  it("is empty when nothing changed", () => {
+  it("builds minimal update payload for changed fields, exact whitespace, model/harness resets, and no-op reverts", () => {
     expect(buildAssistantUpdate(ADA, buildAssistantDraft(ADA))).toEqual({});
-  });
+    expect(
+      buildAssistantUpdate(ADA, {
+        ...buildAssistantDraft(ADA),
+        name: "Ada Lovelace",
+        reply: "segments",
+      }),
+    ).toEqual({ name: "Ada Lovelace", reply: "segments" });
 
-  it("holds only the changed fields", () => {
-    const draft = { ...buildAssistantDraft(ADA), name: "Ada Lovelace", reply: "segments" as const };
-
-    expect(buildAssistantUpdate(ADA, draft)).toEqual({ name: "Ada Lovelace", reply: "segments" });
-  });
-
-  it("holds every field the form edits when all of them changed", () => {
-    const draft = {
+    const allChanged = {
       name: "Bob",
       systemPrompt: "You are Bob.",
       providerAccountId: "01a06d02-1000-7000-8000-000000000002",
@@ -109,82 +92,52 @@ describe("buildAssistantUpdate", () => {
       reply: "segments" as const,
       model: "claude-sonnet-5",
     };
+    expect(buildAssistantUpdate(ADA, allChanged)).toEqual(allChanged);
+    expect(buildAssistantUpdate(ADA, { ...buildAssistantDraft(ADA), name: "Ada " })).toEqual({
+      name: "Ada ",
+    });
 
-    expect(buildAssistantUpdate(ADA, draft)).toEqual(draft);
-  });
-
-  it("counts whitespace as a change, because values are compared exactly", () => {
-    const draft = { ...buildAssistantDraft(ADA), name: "Ada " };
-
-    expect(buildAssistantUpdate(ADA, draft)).toEqual({ name: "Ada " });
-  });
-
-  it("sends no model when the draft keeps the stored one", () => {
-    const assistant = { ...ADA, model: { model: "claude-sonnet-5", options: { effort: "high" } } };
-    const draft = { ...buildAssistantDraft(assistant), name: "Ada L" };
-
-    expect(buildAssistantUpdate(assistant, draft)).toEqual({ name: "Ada L" });
-  });
-
-  it("sends a changed model, and null to go back to the account's default", () => {
-    const assistant = { ...ADA, model: { model: "claude-sonnet-5", options: {} } };
-
+    const withModel = { ...ADA, model: { model: "claude-sonnet-5", options: { effort: "high" } } };
     expect(
-      buildAssistantUpdate(assistant, {
-        ...buildAssistantDraft(assistant),
+      buildAssistantUpdate(withModel, { ...buildAssistantDraft(withModel), name: "Ada L" }),
+    ).toEqual({ name: "Ada L" });
+    expect(
+      buildAssistantUpdate(withModel, {
+        ...buildAssistantDraft(withModel),
         model: "claude-opus-5",
       }),
     ).toEqual({ model: "claude-opus-5" });
     expect(
-      buildAssistantUpdate(assistant, { ...buildAssistantDraft(assistant), model: null }),
+      buildAssistantUpdate(withModel, { ...buildAssistantDraft(withModel), model: null }),
     ).toEqual({ model: null });
-  });
 
-  it("sends harnessId null to put the assistant back on its account's default harness", () => {
-    const assistant = { ...ADA, harnessId: "pi/pi" };
-    const draft = { ...buildAssistantDraft(assistant), harnessId: null };
-
-    expect(buildAssistantUpdate(assistant, draft)).toEqual({ harnessId: null });
-  });
-
-  it("leaves out a field changed and then changed back", () => {
-    const draft = { ...buildAssistantDraft(ADA), accessMode: "auto-accept-edits" as const };
-
-    expect(buildAssistantUpdate(ADA, draft)).toEqual({});
-  });
-});
-
-describe("dropSavedEdits", () => {
-  it("drops every edit the save sent", () => {
+    const withHarness = { ...ADA, harnessId: "pi/pi" };
     expect(
-      dropSavedEdits({ name: "Ada L", reply: "segments" }, { name: "Ada L", reply: "segments" }),
+      buildAssistantUpdate(withHarness, { ...buildAssistantDraft(withHarness), harnessId: null }),
+    ).toEqual({ harnessId: null });
+
+    expect(
+      buildAssistantUpdate(ADA, { ...buildAssistantDraft(ADA), accessMode: "auto-accept-edits" }),
     ).toEqual({});
   });
 
-  it("keeps an edit typed after the save was sent", () => {
+  it("drops saved edits while keeping newer or unsent edits, and describes when changes apply", () => {
+    expect(
+      dropSavedEdits({ name: "Ada L", reply: "segments" }, { name: "Ada L", reply: "segments" }),
+    ).toEqual({});
     expect(
       dropSavedEdits(
         { name: "Ada Lovelace", reply: "segments" },
         { name: "Ada L", reply: "segments" },
       ),
     ).toEqual({ name: "Ada Lovelace" });
-  });
-
-  it("drops a saved model edit, including one back to the default model", () => {
     expect(dropSavedEdits({ model: null, name: "Ada L" }, { model: null })).toEqual({
       name: "Ada L",
     });
-  });
-
-  it("keeps an edit the save did not send", () => {
     expect(dropSavedEdits({ name: "Ada L", accessMode: "auto" }, { name: "Ada L" })).toEqual({
       accessMode: "auto",
     });
-  });
-});
 
-describe("describeWhenAssistantChangesApply", () => {
-  it("names the assistant whose session a resume or a new session picks the change up in", () => {
     expect(describeWhenAssistantChangesApply("Ada")).toBe(
       "Reply applies at once. Access mode and permission profile apply when Ada's session next resumes, after it is unloaded for being idle or is stopped. The other fields apply only to a new session.",
     );

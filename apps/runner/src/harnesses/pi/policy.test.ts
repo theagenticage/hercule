@@ -101,54 +101,34 @@ const TABLE: Readonly<
 };
 
 describe("which tools each access mode parks", () => {
-  for (const [mode, tools] of Object.entries(TABLE)) {
-    for (const [tool, parks] of Object.entries(tools)) {
-      it(`${parks ? "parks" : "runs"} ${tool} under ${mode}`, () => {
-        expect(requiresApproval(mode as AccessMode, tool)).toBe(parks);
-      });
+  it("matches the access-mode table for every built-in, Hercule, and MCP tool", () => {
+    for (const [mode, tools] of Object.entries(TABLE)) {
+      for (const [tool, parks] of Object.entries(tools)) {
+        expect(requiresApproval(mode as AccessMode, tool), `${mode} / ${tool}`).toBe(parks);
+      }
+      // `requiresApproval` spells both Hercule tool names out itself because it
+      // is copied into the extension as source. Check both constants match.
+      expect(requiresApproval(mode as AccessMode, SUBMIT_RESULT_TOOL), `${mode} / submit`).toBe(
+        false,
+      );
+      expect(requiresApproval(mode as AccessMode, SUBAGENT_TOOL), `${mode} / subagent`).toBe(false);
     }
-  }
-});
+  });
 
-describe("the submit_result tool", () => {
-  for (const mode of Object.keys(TABLE) as ReadonlyArray<AccessMode>) {
-    it(`runs without asking under ${mode}`, () => {
-      // `requiresApproval` spells the tool name out itself, because it is
-      // copied into the extension as source and cannot import anything. This
-      // test checks that its spelling matches the registered tool name.
-      expect(requiresApproval(mode, SUBMIT_RESULT_TOOL)).toBe(false);
-    });
-  }
-});
-
-describe("the subagent tool", () => {
-  for (const mode of Object.keys(TABLE) as ReadonlyArray<AccessMode>) {
-    it(`runs without asking under ${mode}`, () => {
-      // Spelled out in `requiresApproval` for the same reason as
-      // `submit_result`. This test checks that the spelling matches the
-      // registered tool name.
-      expect(requiresApproval(mode, SUBAGENT_TOOL)).toBe(false);
-    });
-  }
-});
-
-describe("an access mode this build does not know", () => {
-  // An unrecognised mode asks about everything, even a read.
-  for (const tool of ["read", "grep", "find", "ls", "bash", "write"] as const) {
-    it(`parks ${tool}`, () => {
-      expect(requiresApproval("supervised" as AccessMode, tool)).toBe(true);
-    });
-  }
+  it("parks every tool under an access mode this build does not know", () => {
+    for (const tool of ["read", "grep", "find", "ls", "bash", "write"] as const) {
+      expect(requiresApproval("supervised" as AccessMode, tool), tool).toBe(true);
+    }
+  });
 });
 
 describe("the access mode a launched pi is given", () => {
-  for (const mode of ["approval-required", "auto-accept-edits", "full-access"] as const) {
-    it(`passes ${mode} to pi in its environment`, async () => {
+  it("passes each access mode to pi in its environment", async () => {
+    for (const mode of ["approval-required", "auto-accept-edits", "full-access"] as const) {
       const run = await startTestSession({}, { ...SPEC, accessMode: mode });
-
-      expect(run.child.env["HERCULE_ACCESS_MODE"]).toBe(mode);
-    });
-  }
+      expect(run.child.env["HERCULE_ACCESS_MODE"], mode).toBe(mode);
+    }
+  });
 
   it("never parks a shell command on a full-access session", async () => {
     const run = await startTestSession({}, { ...SPEC, accessMode: "full-access" });

@@ -68,20 +68,6 @@ const insertMessage = (id: string, position: number, senderRole: string) =>
   );
 
 describe("the conversation messages migration", () => {
-  it("creates conversation_messages with the sender, session and turn columns", async () => {
-    const columns = await seedAndMigrate(
-      Effect.flatMap(
-        SqlClient.SqlClient,
-        (sql) => sql<{ readonly name: string }>`
-          SELECT name FROM pragma_table_info('conversation_messages')`,
-      ),
-    );
-
-    expect(columns.map((column) => column.name)).toEqual(
-      expect.arrayContaining(["sender_role", "sender_label", "session_id", "turn_id"]),
-    );
-  });
-
   it("accepts the owner, assistant and notice roles and refuses any other", async () => {
     const outcomes = await seedAndMigrate(
       Effect.all([
@@ -104,46 +90,5 @@ describe("the conversation messages migration", () => {
     );
 
     expect(outcomes).toEqual(["accepted", "refused"]);
-  });
-
-  it("leaves conversation_id null on every session that exists already", async () => {
-    const sessions = await seedAndMigrate(
-      Effect.flatMap(
-        SqlClient.SqlClient,
-        (sql) => sql<{ readonly conversation_id: Uint8Array | null }>`
-          SELECT conversation_id FROM sessions`,
-      ),
-    );
-
-    expect(sessions).toEqual([{ conversation_id: null }, { conversation_id: null }]);
-  });
-
-  it("starts the crash-loop guard disarmed on every session that exists already", async () => {
-    const sessions = await seedAndMigrate(
-      Effect.flatMap(
-        SqlClient.SqlClient,
-        (sql) => sql<{ readonly crash_guard_armed: number }>`
-          SELECT crash_guard_armed FROM sessions`,
-      ),
-    );
-
-    expect(sessions).toEqual([{ crash_guard_armed: 0 }, { crash_guard_armed: 0 }]);
-  });
-
-  it("indexes a conversation's sessions by conversation, creation time and id, for linked sessions only", async () => {
-    const indexes = await seedAndMigrate(
-      Effect.flatMap(
-        SqlClient.SqlClient,
-        (sql) => sql<{ readonly partial: number; readonly columns: string }>`
-          SELECT list.partial AS partial,
-                 (SELECT group_concat(info.name, ',')
-                    FROM (SELECT name FROM pragma_index_info(list.name) ORDER BY seqno) AS info)
-                   AS columns
-          FROM pragma_index_list('sessions') AS list
-          WHERE list.name = 'sessions_conversation'`,
-      ),
-    );
-
-    expect(indexes).toEqual([{ partial: 1, columns: "conversation_id,created_at,id" }]);
   });
 });

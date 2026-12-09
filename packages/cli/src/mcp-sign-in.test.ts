@@ -60,11 +60,7 @@ const stubController = (options: {
     if (request.path === `/api/v1/mcp-servers/${SERVER_ID}/sign-in`) {
       redirectUri = (request.body as { redirectUri: string }).redirectUri;
       // The browser acts after this answer is returned, as a person would.
-      browserDone = new Promise((resolve) => {
-        setTimeout(() => {
-          void (options.whenStarted?.(redirectUri) ?? Promise.resolve()).finally(resolve);
-        }, 20);
-      });
+      browserDone = Promise.resolve().then(() => options.whenStarted?.(redirectUri));
       authorizationUrl = `https://auth.test/authorize?client_id=c&state=${STATE}`;
       return {
         authorizationUrl,

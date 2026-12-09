@@ -143,12 +143,12 @@ describe("worktrees in the selected repository", () => {
     expect(runGitOrThrow(mainPath, "rev-parse", "--is-bare-repository")).toBe("false");
   });
 
-  it.each([
-    { kind: "current" },
-    { kind: "local", branch: "local-work" },
-  ] satisfies ReadonlyArray<StartingRevision>)(
-    "starts from exact unpushed local commit for %j without fetching or copying dirty files",
-    async (startingRevision) => {
+  it("starts from exact unpushed local commit for current and local revisions without fetching or copying dirty files", async () => {
+    const revisions: ReadonlyArray<StartingRevision> = [
+      { kind: "current" },
+      { kind: "local", branch: "local-work" },
+    ];
+    for (const startingRevision of revisions) {
       const fixture = await createExisting();
       writeFileSync(join(fixture.source, "README.md"), "dirty tracked only in source\n");
       writeFileSync(join(fixture.source, "untracked.txt"), "private source work\n");
@@ -168,7 +168,7 @@ describe("worktrees in the selected repository", () => {
 
       const report = await Effect.runPromise(fixture.manager.provision(frame));
 
-      expect(checkoutReport(report)).toMatchObject({
+      expect(checkoutReport(report), startingRevision.kind).toMatchObject({
         baseCommit: fixture.localCommit,
         headCommit: fixture.localCommit,
         startingRevision,
@@ -186,8 +186,8 @@ describe("worktrees in the selected repository", () => {
       );
       expect(runGitOrThrow(cwd, "branch", "--show-current")).not.toBe("local-work");
       expect(readFileSync(fixture.trace, "utf8")).not.toMatch(/built-in: git (?:fetch|clone)/);
-    },
-  );
+    }
+  });
 
   it("uses a legacy standalone main repository's unpushed local revision without converting or fetching it", async () => {
     const remote = makeRemote();
@@ -328,9 +328,8 @@ describe("worktrees in the selected repository", () => {
     );
   });
 
-  it.each(["fetch unavailable", "remote branch absent"])(
-    "refuses %s without falling back to an identically named local branch",
-    async (failure) => {
+  it("refuses unavailable fetch or absent remote branch without falling back to an identically named local branch", async () => {
+    for (const failure of ["fetch unavailable", "remote branch absent"] as const) {
       const fixture = await createExisting();
       if (failure === "fetch unavailable")
         renameSync(fixture.remote.path, `${fixture.remote.path}.unavailable`);
@@ -346,12 +345,12 @@ describe("worktrees in the selected repository", () => {
         ],
       });
       const report = await Effect.runPromise(fixture.manager.provision(frame));
-      expect(report.status).toBe("failed");
-      expect(report.message).toMatch(/fetch|remote|branch|revision/i);
-      expect(Effect.runSync(fixture.manager.resolve(frame.workspaceId))).toBeUndefined();
-      expect(runGitOrThrow(fixture.source, "rev-parse", "HEAD")).toBe(fixture.localCommit);
-    },
-  );
+      expect(report.status, failure).toBe("failed");
+      expect(report.message, failure).toMatch(/fetch|remote|branch|revision/i);
+      expect(Effect.runSync(fixture.manager.resolve(frame.workspaceId)), failure).toBeUndefined();
+      expect(runGitOrThrow(fixture.source, "rev-parse", "HEAD"), failure).toBe(fixture.localCommit);
+    }
+  });
 
   it("refreshes a changed remote default rather than retaining origin/HEAD from an earlier fetch", async () => {
     const remote = makeRemote();
@@ -457,57 +456,54 @@ describe("worktrees in the selected repository", () => {
 });
 
 describe("repository coordination", () => {
-  it.each([0, 1, 2])(
-    "bootstraps an absent repository exactly once for concurrent workspaces, trial %s",
-    async () => {
-      const remote = makeRemote();
-      const storageDir = createTemporaryDir("hercule-concurrent-first-home-");
-      const bin = join(storageDir, "bin");
-      mkdirSync(bin);
-      const entered = join(storageDir, "bootstrap-entered");
-      const release = join(storageDir, "release-bootstrap");
-      const log = join(storageDir, "clone-calls");
-      const git = Bun.which("git")!;
-      writeFileSync(
-        join(bin, "git"),
-        `#!/bin/sh\ncase " $* " in\n*' clone '*)\nprintf 'clone\\n' >> ${quoteShell(log)}\nprintf '%s\\n' "$$" > ${quoteShell(entered)}\nwhile [ ! -f ${quoteShell(release)} ]; do sleep 0.01; done\n;;\nesac\nexec ${quoteShell(git)} "$@"\n`,
-        { mode: 0o700 },
-      );
-      const manager = makeTestWorkspaces({
-        storageDir,
-        gitEnv: { PATH: `${bin}:${process.env["PATH"] ?? "/usr/bin:/bin"}` },
-      });
-      const resourceId = createId();
-      const first = buildProvisionFrame({
-        kind: "ephemeral",
-        checkouts: [revisionCheckout(resourceId, remote.url)],
-      });
-      const second = buildProvisionFrame({
-        kind: "ephemeral",
-        checkouts: [revisionCheckout(resourceId, remote.url)],
-      });
-      const pendingFirst = Effect.runPromise(manager.provision(first));
-      let pendingSecond: Promise<WorkspaceReport> | undefined;
-      let pendingDuplicate: Promise<WorkspaceReport> | undefined;
-      try {
-        await waitForMarker(entered);
-        pendingSecond = Effect.runPromise(manager.provision(second));
-        pendingDuplicate = Effect.runPromise(manager.provision(first));
-      } finally {
-        writeFileSync(release, "release\n");
-      }
-      const reports = await Promise.all([pendingFirst, pendingSecond, pendingDuplicate]);
-      expect(reports.map((report) => report.status)).toEqual(["ready", "ready", "ready"]);
-      expect(reports[2]).toEqual(reports[0]);
-      expect(readFileSync(log, "utf8").trim().split("\n")).toHaveLength(1);
-      const firstPath = Effect.runSync(manager.resolve(first.workspaceId))!.cwd;
-      const secondPath = Effect.runSync(manager.resolve(second.workspaceId))!.cwd;
-      expect(commonDirectory(firstPath)).toBe(commonDirectory(secondPath));
-      expect(
-        runGitOrThrow(firstPath, "worktree", "list", "--porcelain").match(/^worktree /gm),
-      ).toHaveLength(3);
-    },
-  );
+  it("bootstraps an absent repository exactly once for concurrent workspaces", async () => {
+    const remote = makeRemote();
+    const storageDir = createTemporaryDir("hercule-concurrent-first-home-");
+    const bin = join(storageDir, "bin");
+    mkdirSync(bin);
+    const entered = join(storageDir, "bootstrap-entered");
+    const release = join(storageDir, "release-bootstrap");
+    const log = join(storageDir, "clone-calls");
+    const git = Bun.which("git")!;
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/sh\ncase " $* " in\n*' clone '*)\nprintf 'clone\\n' >> ${quoteShell(log)}\nprintf '%s\\n' "$$" > ${quoteShell(entered)}\nwhile [ ! -f ${quoteShell(release)} ]; do sleep 0.01; done\n;;\nesac\nexec ${quoteShell(git)} "$@"\n`,
+      { mode: 0o700 },
+    );
+    const manager = makeTestWorkspaces({
+      storageDir,
+      gitEnv: { PATH: `${bin}:${process.env["PATH"] ?? "/usr/bin:/bin"}` },
+    });
+    const resourceId = createId();
+    const first = buildProvisionFrame({
+      kind: "ephemeral",
+      checkouts: [revisionCheckout(resourceId, remote.url)],
+    });
+    const second = buildProvisionFrame({
+      kind: "ephemeral",
+      checkouts: [revisionCheckout(resourceId, remote.url)],
+    });
+    const pendingFirst = Effect.runPromise(manager.provision(first));
+    let pendingSecond: Promise<WorkspaceReport> | undefined;
+    let pendingDuplicate: Promise<WorkspaceReport> | undefined;
+    try {
+      await waitForMarker(entered);
+      pendingSecond = Effect.runPromise(manager.provision(second));
+      pendingDuplicate = Effect.runPromise(manager.provision(first));
+    } finally {
+      writeFileSync(release, "release\n");
+    }
+    const reports = await Promise.all([pendingFirst, pendingSecond, pendingDuplicate]);
+    expect(reports.map((report) => report.status)).toEqual(["ready", "ready", "ready"]);
+    expect(reports[2]).toEqual(reports[0]);
+    expect(readFileSync(log, "utf8").trim().split("\n")).toHaveLength(1);
+    const firstPath = Effect.runSync(manager.resolve(first.workspaceId))!.cwd;
+    const secondPath = Effect.runSync(manager.resolve(second.workspaceId))!.cwd;
+    expect(commonDirectory(firstPath)).toBe(commonDirectory(secondPath));
+    expect(
+      runGitOrThrow(firstPath, "worktree", "list", "--porcelain").match(/^worktree /gm),
+    ).toHaveLength(3);
+  });
 
   it("coordinates linked and symlinked aliases of one common directory while an independent repository completes", async () => {
     const first = await createExisting();
@@ -595,12 +591,12 @@ describe("repository coordination", () => {
 });
 
 describe("revision and coordination recovery boundaries", () => {
-  it.each([
-    { kind: "current" },
-    { kind: "local", branch: "main" },
-  ] satisfies ReadonlyArray<StartingRevision>)(
-    "rejects cold managed %j before cloning, fetching or initializing a cache",
-    async (startingRevision) => {
+  it("rejects cold managed current and local revisions before cloning, fetching or initializing a cache", async () => {
+    const revisions: ReadonlyArray<StartingRevision> = [
+      { kind: "current" },
+      { kind: "local", branch: "main" },
+    ];
+    for (const startingRevision of revisions) {
       const remote = makeRemote();
       const storageDir = createTemporaryDir("hercule-cold-local-home-");
       const trace = join(storageDir, "git-trace");
@@ -612,16 +608,16 @@ describe("revision and coordination recovery boundaries", () => {
         checkouts: [revisionCheckout(resourceId, remote.url, startingRevision)],
       });
       const report = await Effect.runPromise(manager.provision(frame));
-      expect(report.status).toBe("failed");
-      expect(report.message).toMatch(/local.*repository|remote.*establish/i);
+      expect(report.status, startingRevision.kind).toBe("failed");
+      expect(report.message, startingRevision.kind).toMatch(/local.*repository|remote.*establish/i);
       expect(existsSync(join(storageDir, "cache", `${resourceId}.git`))).toBe(false);
       expect(existsSync(join(storageDir, "workspaces", frame.workspaceId))).toBe(false);
       expect(Effect.runSync(manager.resolve(frame.workspaceId))).toBeUndefined();
       expect(readFileSync(trace, "utf8")).not.toMatch(/built-in: git (?:clone|fetch|init)/);
       const restarted = makeTestWorkspaces({ storageDir, gitEnv: { GIT_TRACE: trace } });
       expect(await Effect.runPromise(restarted.provision(frame))).toEqual(report);
-    },
-  );
+    }
+  });
 
   it("preserves a human file at the workspace root when a later repository cannot be created", async () => {
     const first = makeRemote();
@@ -797,14 +793,13 @@ describe(".workspaceinclude preserves tracked files", () => {
     expect(readFileSync(join(source, "README.md"), "utf8")).toBe("dirty tracked source\n");
   });
 
-  it.each([
-    ["managed", "current"],
-    ["managed", "local"],
-    ["existing", "current"],
-    ["existing", "local"],
-  ] as const)(
-    "copies only listed untracked files from %s main with a %s starting revision",
-    async (mode, revisionKind) => {
+  it("copies only listed untracked files from managed and existing mains across current and local revisions", async () => {
+    for (const [mode, revisionKind] of [
+      ["managed", "current"],
+      ["managed", "local"],
+      ["existing", "current"],
+      ["existing", "local"],
+    ] as const) {
       const attached = mode === "existing" ? await createExisting() : undefined;
       const remote = attached?.remote ?? makeRemote();
       const resourceId = attached?.resourceId ?? createId();
@@ -865,31 +860,39 @@ describe(".workspaceinclude preserves tracked files", () => {
         ],
       });
 
+      const label = `${mode}/${revisionKind}`;
       const report = checkoutReport(await Effect.runPromise(manager.provision(work)));
       const destination = Effect.runSync(manager.resolve(work.workspaceId))!.cwd;
-      expect.soft(report.baseCommit).toBe(baseCommit);
-      expect.soft(report.headCommit).toBe(baseCommit);
-      expect.soft(readFileSync(join(destination, "README.md"), "utf8")).toBe(committedReadme);
+      expect.soft(report.baseCommit, label).toBe(baseCommit);
+      expect.soft(report.headCommit, label).toBe(baseCommit);
       expect
-        .soft(readFileSync(join(destination, "mixed", "tracked.txt"), "utf8"))
+        .soft(readFileSync(join(destination, "README.md"), "utf8"), label)
+        .toBe(committedReadme);
+      expect
+        .soft(readFileSync(join(destination, "mixed", "tracked.txt"), "utf8"), label)
         .toBe("committed nested file\n");
       expect
-        .soft(readFileSync(join(destination, "mixed", "untracked.txt"), "utf8"))
+        .soft(readFileSync(join(destination, "mixed", "untracked.txt"), "utf8"), label)
         .toBe("explicit local file\n");
-      expect.soft(readFileSync(join(destination, ".env"), "utf8")).toBe("EXPLICIT_IGNORED=local\n");
-      expect.soft(existsSync(join(destination, "unlisted.txt"))).toBe(false);
       expect
-        .soft(readFileSync(join(source, "README.md"), "utf8"))
+        .soft(readFileSync(join(destination, ".env"), "utf8"), label)
+        .toBe("EXPLICIT_IGNORED=local\n");
+      expect.soft(existsSync(join(destination, "unlisted.txt")), label).toBe(false);
+      expect
+        .soft(readFileSync(join(source, "README.md"), "utf8"), label)
         .toBe("dirty tracked readme stays in main\n");
       expect
-        .soft(readFileSync(join(source, "mixed", "tracked.txt"), "utf8"))
+        .soft(readFileSync(join(source, "mixed", "tracked.txt"), "utf8"), label)
         .toBe("unstaged tracked changes stay in main\n");
-      expect.soft(runGitOrThrow(source, "rev-parse", "HEAD")).toBe(baseCommit);
-      expect.soft(runGitOrThrow(source, "write-tree")).toBe(sourceIndex);
-      expect.soft(runGitOrThrow(source, "status", "--porcelain=v1")).toBe(sourceStatus);
+      expect.soft(runGitOrThrow(source, "rev-parse", "HEAD"), label).toBe(baseCommit);
+      expect.soft(runGitOrThrow(source, "write-tree"), label).toBe(sourceIndex);
+      expect.soft(runGitOrThrow(source, "status", "--porcelain=v1"), label).toBe(sourceStatus);
       expect
-        .soft(sourceFiles.map((path) => readFileSync(join(source, path))))
+        .soft(
+          sourceFiles.map((path) => readFileSync(join(source, path))),
+          label,
+        )
         .toEqual(sourceContents);
-    },
-  );
+    }
+  });
 });

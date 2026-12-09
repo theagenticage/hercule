@@ -51,8 +51,6 @@ const desktopRenderer = "apps/desktop/src/renderer";
 /** The settings of the `react` project, which renders React on jsdom. */
 const reactOnJsdom = {
   environment: "jsdom",
-  // Stylesheets are processed rather than stubbed, so a test can read the
-  // one its workspace ships as its source.
   css: true,
   // Testing Library registers its auto-cleanup only when a global `afterEach`
   // exists, so without this a second render in one file sees the first one
@@ -126,6 +124,9 @@ const nodeExclude = [
   "**/dist/**",
   // Agent worktrees are whole copies of this repository.
   "**/.claude/**",
+  // Vendored upstream code (copied unchanged from T3 Code); our boundary wrapper
+  // in `packages/acp/src/` is tested directly.
+  "packages/acp/vendor/**",
   ...reactSources.map((folder) => `${folder}/**`),
   ...binaryTests,
   "apps/desktop/**",
@@ -155,7 +156,9 @@ const findTestsThatReplaceModulesOrGlobals = (): Array<string> =>
         typeof entry === "string" ? entry : entry.name,
       ),
   }).filter((file) =>
-    /\bvi\.(mock|doMock|stubGlobal)\(|\bspyOn\(globalThis\b/.test(readFileSync(file, "utf8")),
+    /\bvi\.(mock|doMock|resetModules|stubGlobal)\(|\bspyOn\((globalThis|window|document|navigator)\b|Object\.defineProperty\((window|document|navigator|globalThis)\b/.test(
+      readFileSync(file, "utf8"),
+    ),
   );
 
 const isolatedTests = findTestsThatReplaceModulesOrGlobals();
@@ -170,11 +173,16 @@ const isolatedTests = findTestsThatReplaceModulesOrGlobals();
  */
 const HANG_LIMIT_MS = 60_000;
 
+/** Runtime anti-flake trap that rejects real-time waits in non-legacy test files. */
+const timerTrapSetup = "scripts/test-timer-trap.ts";
+
 /** Migrates the database every controller test copies, once per test run. */
 const templateDatabaseSetup = "apps/controller/src/db/template.global-setup.ts";
 
 export default defineConfig({
   test: {
+    // Retries hide flakes instead of fixing them (docs/testing-doctrine.md P7).
+    retry: 0,
     // `--shard` splits the files by their recorded run time, not by name.
     sequence: { sequencer: WeighedShardSequencer },
     projects: [
@@ -185,6 +193,7 @@ export default defineConfig({
           testTimeout: HANG_LIMIT_MS,
           hookTimeout: HANG_LIMIT_MS,
           isolate: false,
+          setupFiles: [timerTrapSetup],
           globalSetup: [templateDatabaseSetup],
           include: ["**/*.test.{ts,tsx}"],
           exclude: [...nodeExclude, ...isolatedTests],
@@ -196,6 +205,7 @@ export default defineConfig({
           environment: "node",
           testTimeout: HANG_LIMIT_MS,
           hookTimeout: HANG_LIMIT_MS,
+          setupFiles: [timerTrapSetup],
           globalSetup: [templateDatabaseSetup],
           include: isolatedTests,
           exclude: nodeExclude,
@@ -205,21 +215,40 @@ export default defineConfig({
         test: {
           name: "react",
           ...reactOnJsdom,
+          isolate: false,
           testTimeout: HANG_LIMIT_MS,
           hookTimeout: HANG_LIMIT_MS,
-          setupFiles: ["packages/ui/src/test-setup.ts"],
+          setupFiles: [timerTrapSetup, "packages/ui/src/test-setup.ts"],
           include: [
             ...reactSources.map((folder) => `${folder}/**/*.test.{ts,tsx}`),
             ...bothEngineTests,
           ],
+          exclude: isolatedTests,
+        },
+      },
+      {
+        test: {
+          name: "react-isolated",
+          ...reactOnJsdom,
+          isolate: true,
+          testTimeout: HANG_LIMIT_MS,
+          hookTimeout: HANG_LIMIT_MS,
+          setupFiles: [timerTrapSetup, "packages/ui/src/test-setup.ts"],
+          include: isolatedTests.filter(
+            (file) =>
+              reactSources.some((folder) => file.startsWith(`${folder}/`)) ||
+              bothEngineTests.includes(file),
+          ),
         },
       },
       {
         test: {
           name: "desktop-main",
           environment: "node",
+          isolate: false,
           testTimeout: HANG_LIMIT_MS,
           hookTimeout: HANG_LIMIT_MS,
+          setupFiles: [timerTrapSetup],
           // A tested module must not import `electron`: under plain Node the
           // package's main export is the path to the Electron binary, so
           // `import { app } from "electron"` is undefined. Keep the logic
@@ -230,11 +259,29 @@ export default defineConfig({
             `${desktopRenderer}/**`,
             "apps/desktop/out/**",
             "apps/desktop/dist/**",
+            ...isolatedTests,
           ],
+        },
+      },
+      {
+        test: {
+          name: "desktop-main-isolated",
+          environment: "node",
+          isolate: true,
+          testTimeout: HANG_LIMIT_MS,
+          hookTimeout: HANG_LIMIT_MS,
+          setupFiles: [timerTrapSetup],
+          include: isolatedTests.filter(
+            (file) =>
+              file.startsWith("apps/desktop/") &&
+              file.endsWith(".test.ts") &&
+              !file.startsWith(`${desktopRenderer}/`),
+          ),
         },
       },
       // Its config sits in the desktop app, which has the React Compiler's plugins.
       "apps/desktop/vitest.renderer.config.ts",
+      "apps/desktop/vitest.renderer-isolated.config.ts",
       {
         test: {
           name: "binary",

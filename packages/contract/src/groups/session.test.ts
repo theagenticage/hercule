@@ -31,18 +31,12 @@ const request = {
 const decode = Schema.decodeUnknownSync(SessionRequest);
 
 describe("SessionRequest", () => {
-  it("accepts a Request of the session's own agent, which names no subagent", () => {
+  it("accepts requests from the own agent or a subagent, with or without subagentName", () => {
     expect(decode(request)).toEqual(request);
-  });
-
-  it("carries the id and the name of the subagent that asked", () => {
-    const asked = { ...request, subagentId: "agent-a1", subagentName: "Read the docs" };
-    expect(decode(asked)).toEqual(asked);
-  });
-
-  it("accepts a subagent's Request whose subagent has no name yet", () => {
-    const asked = { ...request, subagentId: "agent-a1" };
-    expect(decode(asked)).toEqual(asked);
+    const named = { ...request, subagentId: "agent-a1", subagentName: "Read the docs" };
+    expect(decode(named)).toEqual(named);
+    const unnamed = { ...request, subagentId: "agent-a1" };
+    expect(decode(unnamed)).toEqual(unnamed);
   });
 });
 
@@ -133,29 +127,26 @@ describe("role in session.spawn", () => {
     expect(Schema.decodeUnknownSync(SessionSpawnInput)(input)).toEqual(input);
   });
 
-  it.each([
-    ["empty", ""],
-    ["blank", "   "],
-    ["over the longest length", "a".repeat(MAX_ROLE_LENGTH + 1)],
-    ["with a line break", "code\nreview"],
-    ["with a leading space", " review"],
-    ["with a trailing space", "review "],
-    ["with an escape character", "re\u001Bview"],
-    ["with a tab", "code\treview"],
-    ["with a right-to-left override", "re\u202Eview"],
-    ["with a zero-width space", "re\u200Bview"],
-    ["with a tag character", "re\u{E0041}view"],
-  ])("refuses a role that is %s, at the role field", (_name, role) => {
-    const exit = decode(spawn(role));
-    expect(exit._tag).toBe("Failure");
-    expect(String(exit)).toContain(`["role"]`);
-  });
-
-  it("tells the caller why a role with surrounding whitespace is refused", () => {
+  it("refuses invalid roles at the role field with clear reasons", () => {
+    const invalid: ReadonlyArray<readonly [string, string]> = [
+      ["empty", ""],
+      ["blank", "   "],
+      ["over the longest length", "a".repeat(MAX_ROLE_LENGTH + 1)],
+      ["with a line break", "code\nreview"],
+      ["with a leading space", " review"],
+      ["with a trailing space", "review "],
+      ["with an escape character", "re\u001Bview"],
+      ["with a tab", "code\treview"],
+      ["with a right-to-left override", "re\u202Eview"],
+      ["with a zero-width space", "re\u200Bview"],
+      ["with a tag character", "re\u{E0041}view"],
+    ];
+    for (const [label, role] of invalid) {
+      const exit = decode(spawn(role));
+      expect(exit._tag, label).toBe("Failure");
+      expect(String(exit), label).toContain(`["role"]`);
+    }
     expect(String(decode(spawn(" review")))).toContain("must not start or end with whitespace");
-  });
-
-  it("tells the caller why a role with an invisible character is refused", () => {
     expect(String(decode(spawn("re\u200Bview")))).toContain(
       "must not hold control or invisible formatting characters",
     );
@@ -177,37 +168,35 @@ describe("text and images in a session prompt or input", () => {
     },
   ] as const;
 
-  it.each(payloads)("$name takes text alone, images alone, or both", ({ schema, base, field }) => {
-    const decode = Schema.decodeUnknownSync(schema);
-    for (const payload of [
-      { ...base, [field]: "Look at this" },
-      { ...base, [field]: "", attachments: [image] },
-      { ...base, [field]: "Look at this", attachments: [image] },
-    ])
-      expect(decode(payload)).toEqual(payload);
-  });
+  it("accepts text alone, images alone, or both across every prompt/input schema, and refuses empty text without images", () => {
+    for (const { name, schema, base, field } of payloads) {
+      const decodeSync = Schema.decodeUnknownSync(schema);
+      for (const payload of [
+        { ...base, [field]: "Look at this" },
+        { ...base, [field]: "", attachments: [image] },
+        { ...base, [field]: "Look at this", attachments: [image] },
+      ]) {
+        expect(decodeSync(payload), `${name} valid`).toEqual(payload);
+      }
 
-  it.each(payloads)(
-    "$name refuses empty text with no images, at the text field",
-    ({ name, schema, base, field }) => {
-      const decode = Schema.decodeUnknownExit(schema);
+      const decodeExit = Schema.decodeUnknownExit(schema);
       for (const payload of [
         { ...base, [field]: "" },
         { ...base, [field]: "", attachments: [] },
       ]) {
-        const exit = decode(payload);
-        expect(exit._tag).toBe("Failure");
-        expect(String(exit)).toContain(
+        const exit = decodeExit(payload);
+        expect(exit._tag, `${name} empty`).toBe("Failure");
+        expect(String(exit), `${name} message`).toContain(
           name === "session.spawn"
             ? "A prompt needs text, an image, or context."
             : name === "session.input"
               ? "A prompt needs text, an image, or Review Comments."
               : "A prompt needs text or at least one image.",
         );
-        expect(String(exit)).toContain(`["${field}"]`);
+        expect(String(exit), `${name} field`).toContain(`["${field}"]`);
       }
-    },
-  );
+    }
+  });
 
   it("input.update takes empty text, which the service checks against the stored input", () => {
     const decode = Schema.decodeUnknownSync(InputUpdatePayload);
@@ -247,22 +236,25 @@ describe("context in session.spawn", () => {
     expect(decode({ prompt: "" })._tag).toBe("Failure");
   });
 
-  it.each([
-    ["an empty list", [], "at least 1"],
-    ["a repeated thing", [thing(first), thing(first)], "remove the repeated entity id"],
-    ["a kind it does not know", [{ kind: "wiki", entityId: first }], "kind"],
-    [
-      "more than fifty things",
-      Array.from({ length: 51 }, (_, index) =>
-        thing(`0199e0e7-1111-7000-8000-${String(index).padStart(12, "0")}`),
-      ),
-      "50",
-    ],
-  ])("refuses context with %s, at the context field", (_name, context, reason) => {
-    const exit = decode({ prompt: "Compare these", context });
-    expect(exit._tag).toBe("Failure");
-    expect(String(exit)).toContain(`["context"]`);
-    expect(String(exit)).toContain(reason);
+  it("refuses invalid context lists at the context field", () => {
+    const invalid: ReadonlyArray<readonly [string, unknown, string]> = [
+      ["an empty list", [], "at least 1"],
+      ["a repeated thing", [thing(first), thing(first)], "remove the repeated entity id"],
+      ["a kind it does not know", [{ kind: "wiki", entityId: first }], "kind"],
+      [
+        "more than fifty things",
+        Array.from({ length: 51 }, (_, index) =>
+          thing(`0199e0e7-1111-7000-8000-${String(index).padStart(12, "0")}`),
+        ),
+        "50",
+      ],
+    ];
+    for (const [label, context, reason] of invalid) {
+      const exit = decode({ prompt: "Compare these", context });
+      expect(exit._tag, label).toBe("Failure");
+      expect(String(exit), label).toContain(`["context"]`);
+      expect(String(exit), label).toContain(reason);
+    }
   });
 });
 
@@ -301,50 +293,34 @@ describe("Review Comments on session.input", () => {
   const first = "0199e0e7-1111-7000-8000-000000000011";
   const second = "0199e0e7-1111-7000-8000-000000000012";
 
-  it("takes blank words when the message carries Review Comments", () => {
+  it("accepts Review Comments on session.input and refuses duplicates, empty/over-cap lists, or wrong schemas", () => {
+    const decodeInput = Schema.decodeUnknownExit(SessionInputPayload);
     const payload = { text: "", context: [comment(first), comment(second)] };
     expect(Schema.decodeUnknownSync(SessionInputPayload)(payload)).toEqual(payload);
-  });
 
-  it("refuses a comment listed twice", () => {
-    const exit = Schema.decodeUnknownExit(SessionInputPayload)({
-      text: "",
-      context: [comment(first), comment(first)],
-    });
-    expect(String(exit)).toContain("Each Review Comment can be listed once in context");
-  });
-
-  it("refuses an empty list and more than 50 comments", () => {
-    const decode = Schema.decodeUnknownExit(SessionInputPayload);
-    expect(decode({ text: "words", context: [] })._tag).toBe("Failure");
+    expect(String(decodeInput({ text: "", context: [comment(first), comment(first)] }))).toContain(
+      "Each Review Comment can be listed once in context",
+    );
+    expect(decodeInput({ text: "words", context: [] })._tag).toBe("Failure");
     const many = Array.from({ length: 51 }, (_, index) =>
       comment(`0199e0e7-1111-7000-8000-${String(index).padStart(12, "0")}`),
     );
-    expect(decode({ text: "words", context: many })._tag).toBe("Failure");
-  });
-
-  it("refuses an entity reference, which only session.spawn takes", () => {
-    const exit = Schema.decodeUnknownExit(SessionInputPayload)({
-      text: "words",
-      context: [{ kind: "entity", entityId: first }],
-    });
-    expect(exit._tag).toBe("Failure");
-  });
-
-  it("is refused on a bound answer, which carries no Review Comments", () => {
-    const exit = Schema.decodeUnknownExit(SessionInputCall)({
-      sessionId: first,
-      text: "words",
-      context: [comment(second)],
-    });
-    expect(exit._tag).toBe("Failure");
-  });
-
-  it("is refused on session.spawn, whose context takes entity references only", () => {
-    const exit = Schema.decodeUnknownExit(SessionSpawnInput)({
-      prompt: "words",
-      context: [comment(first)],
-    });
-    expect(exit._tag).toBe("Failure");
+    expect(decodeInput({ text: "words", context: many })._tag).toBe("Failure");
+    expect(
+      decodeInput({ text: "words", context: [{ kind: "entity", entityId: first }] })._tag,
+    ).toBe("Failure");
+    expect(
+      Schema.decodeUnknownExit(SessionInputCall)({
+        sessionId: first,
+        text: "words",
+        context: [comment(second)],
+      })._tag,
+    ).toBe("Failure");
+    expect(
+      Schema.decodeUnknownExit(SessionSpawnInput)({
+        prompt: "words",
+        context: [comment(first)],
+      })._tag,
+    ).toBe("Failure");
   });
 });

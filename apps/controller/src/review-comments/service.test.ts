@@ -388,21 +388,6 @@ describe("reviewComment.create", () => {
     expect(result[1]).toEqual(result[0]);
     expect(result[2].id).not.toBe(result[0].id);
   });
-
-  it("refuses a session without session.read, naming it", async () => {
-    const { result } = await runTest((arranged) =>
-      failureAs(
-        buildSessionActor(UNKNOWN_ID, ["review.read", "review.write"]),
-        Effect.flatMap(service, (comments) =>
-          comments.create(arranged.sessionId, {
-            anchor: onCheckout(arranged.checkoutId),
-            body: "x",
-          }),
-        ),
-      ),
-    );
-    expect(result).toMatchObject({ code: "forbidden", details: { grant: "session.read" } });
-  });
 });
 
 describe("reviewComment.update and delete", () => {

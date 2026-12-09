@@ -17,12 +17,9 @@ const click = (): boolean => {
   return reached.mock.calls.length > 0;
 };
 
-/** Blocks the thread for `ms`, as a handler does that re-renders a large board. */
-const blockFor = (ms: number): void => {
-  const start = performance.now();
-  while (performance.now() - start < ms) {
-    // Nothing else can run while this does, timers included.
-  }
+/** Advances the fake wall clock without yielding to timers, as a slow handler does. */
+const advanceWallClockWithoutTimers = (ms: number): void => {
+  vi.setSystemTime(Date.now() + ms);
 };
 
 afterEach(() => {
@@ -53,15 +50,17 @@ describe("swallowNextClick", () => {
   it("swallows the click right after a drop handler that takes longer than 50 ms", () => {
     // The browser sends the click as soon as the handler returns, and the timer
     // cannot fire before that, so the click is swallowed.
+    vi.useFakeTimers();
     swallowNextClick(true);
-    blockFor(80);
+    advanceWallClockWithoutTimers(80);
 
     expect(click()).toBe(false);
   });
 
   it("swallows the click right after a release handler that takes longer than 50 ms", () => {
+    vi.useFakeTimers();
     swallowNextClick(false);
-    window.addEventListener("pointerup", () => blockFor(80), { once: true });
+    window.addEventListener("pointerup", () => advanceWallClockWithoutTimers(80), { once: true });
     window.dispatchEvent(new Event("pointerup"));
 
     expect(click()).toBe(false);

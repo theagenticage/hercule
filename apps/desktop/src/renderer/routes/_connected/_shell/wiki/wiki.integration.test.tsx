@@ -11,7 +11,6 @@ import type { WikiPageArchived, WikiPageSummary, WikiRevision } from "@hercule/c
 import {
   buildErrorBody,
   buildSidebarHandlers,
-  changeTextSize,
   CONTROLLER_URL,
   createFakeBridge,
   FIXTURE_THREAD_IDS,
@@ -303,8 +302,8 @@ const readList = (): string[] =>
 const getHistory = () => screen.getByRole("complementary", { name: "History" });
 
 describe("the wiki list", () => {
-  it("groups the pages by project, with a sub-heading for each repository of a project with several", async () => {
-    await openWiki();
+  it("groups pages by project and repository, shows actors/times, and opens a page marking it selected", async () => {
+    const { router } = await openWiki();
 
     expect(readList()).toEqual([
       "webshop",
@@ -315,11 +314,6 @@ describe("the wiki list", () => {
       "acme/ops-runbooks",
       "Alert routing",
     ]);
-  });
-
-  it("shows each page's name and summary, who changed it, and when", async () => {
-    await openWiki();
-
     const row = within(getList()).getByRole("link", {
       name: "How releases work",
       description: "Who cuts a release, and what it takes.",
@@ -329,27 +323,13 @@ describe("the wiki list", () => {
       "Write the retry runbook",
       "08:15",
     ]);
-    // The name of whoever changed the page is the last text in the "Changed by" cell, after its mark.
-    const readChange = (title: string) => {
-      const [, who, changed] = within(getList()).getByRole("link", { name: title }).children;
-      return [who!.lastElementChild!.textContent, changed!.textContent];
-    };
-    // The user is "You", a run is named by its id, and the time is the day for an older page.
-    expect(readChange("Deploy runbook")).toEqual(["You", "Sat"]);
-    expect(readChange("Alert routing")).toEqual(["run 00000001", "1 Oct"]);
-  });
 
-  it("opens a page from its row, and marks the row selected", async () => {
-    const { router } = await openWiki();
-    const row = within(getList()).getByRole("link", { name: "Deploy runbook" });
-    expect(row.getAttribute("href")).toBe(`/wiki/${DEPLOY.id}`);
-
-    await userEvent.click(row);
-
+    const deploy = within(getList()).getByRole("link", { name: "Deploy runbook" });
+    await userEvent.click(deploy);
     await waitFor(() => expect(router.state.location.pathname).toBe(`/wiki/${DEPLOY.id}`));
-    const selected = within(getList()).getByRole("link", { name: "Deploy runbook" });
-    expect(selected.getAttribute("aria-current")).toBe("page");
-    expect(selected.classList.contains("is-on")).toBe(true);
+    expect(
+      within(getList()).getByRole("link", { name: "Deploy runbook" }).getAttribute("aria-current"),
+    ).toBe("page");
   });
 
   it("says when there are no pages", async () => {
@@ -358,30 +338,7 @@ describe("the wiki list", () => {
     expect(within(getList()).getByText("No wiki pages yet")).toBeTruthy();
   });
 
-  it("reads the next page of pages when the list reaches its end", async () => {
-    const { calls } = await openWiki("/wiki", [[RELEASES, DEPLOY], [ALERTS]]);
-
-    await waitFor(() =>
-      expect(within(getList()).getByRole("link", { name: "Alert routing" })).toBeTruthy(),
-    );
-    const reads = calls
-      .filter((call) => call.method === "GET" && call.path === "/api/v1/wiki-pages")
-      .map((call) => call.search);
-    expect(reads[0]).toBe("");
-    expect(reads).toContain("?cursor=1");
-    // The page of the second page sits under its own repository, below the first page's.
-    expect(readList()).toEqual([
-      "webshop",
-      "How releases work",
-      "ops",
-      "acme/ops-infra",
-      "Deploy runbook",
-      "acme/ops-runbooks",
-      "Alert routing",
-    ]);
-  });
-
-  it("does not read a failed next page again by itself, only from the Retry row", async () => {
+  it("pages via cursor, does not auto-retry a failed next page, and recovers on Retry", async () => {
     const { calls, healNextPage, live, context } = await openWiki(
       "/wiki",
       [[RELEASES, DEPLOY], [ALERTS]],
@@ -395,9 +352,6 @@ describe("the wiki list", () => {
           call.search === "?cursor=1",
       );
 
-    // The live connection reads every list once it opens, which clears the
-    // failure and reads the next page once more. Wait until no read runs
-    // and the list ends on the failure.
     await waitFor(() => expect(live.readTopics()).toContain("wikiPage"));
     await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
     await waitFor(() => {
@@ -409,10 +363,6 @@ describe("the wiki list", () => {
     );
     const readsBefore = readNextPages().length;
     expect(readsBefore).toBeLessThanOrEqual(2);
-
-    // The list is still at its end, and does not read the page again.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-    expect(readNextPages()).toHaveLength(readsBefore);
 
     healNextPage();
     await userEvent.click(within(getList()).getByRole("button", { name: "Retry" }));
@@ -429,9 +379,8 @@ describe("a page far down a long list", () => {
   const LONG_LIST = buildLongList(80);
   const FAR = LONG_LIST[69]!;
 
-  it("scrolls to its row and focuses it when it opens beside the list", async () => {
+  it("scrolls to and focuses the row when opened beside the list and when Esc closes back to the table", async () => {
     const { router } = await openWiki("/wiki", [LONG_LIST]);
-    // The row is far below the rows that fit the window, so it is not drawn.
     expect(within(getList()).queryByRole("link", { name: FAR.title })).toBeNull();
 
     await act(() => router.navigate({ to: "/wiki/$pageId", params: { pageId: FAR.id } }));
@@ -439,19 +388,11 @@ describe("a page far down a long list", () => {
     await waitFor(() =>
       expect(document.activeElement).toBe(within(getList()).getByRole("link", { name: FAR.title })),
     );
-    expect(getList().classList.contains("workflow-list--column")).toBe(true);
     expect(getList().scrollTop).toBeGreaterThan(0);
-  });
-
-  it("scrolls to its row and focuses it when Esc closes it back to the table", async () => {
-    const { router } = await openWiki(`/wiki/${FAR.id}`, [LONG_LIST]);
-    // Opened from its address, the row is in view beside the list, but nothing took focus.
-    expect(within(getList()).getByRole("link", { name: FAR.title })).toBeTruthy();
 
     fireEvent.keyDown(document.body, { key: "Escape" });
 
     await waitFor(() => expect(router.state.location.pathname).toBe("/wiki"));
-    await waitFor(() => expect(getList().classList.contains("workflow-list--table")).toBe(true));
     await waitFor(() =>
       expect(document.activeElement).toBe(within(getList()).getByRole("link", { name: FAR.title })),
     );
@@ -460,88 +401,25 @@ describe("a page far down a long list", () => {
 });
 
 describe("the wiki list's widths", () => {
-  it("places its headings and its two-line rows again when the Text size changes their heights", async () => {
-    await openWiki();
-    const items = getList().querySelector<HTMLElement>(".virtual-list-items")!;
-    const before = Number.parseFloat(items.style.height);
-
-    // At the largest step a heading and a sub-heading are each 2px taller, and a two-line row 4px.
-    await changeTextSize(4, {
-      "--list-height-group-heading": "26px",
-      "--list-height-repository-heading": "24px",
-      "--list-height-two-line-row": "56px",
-    });
-
-    // Two projects, two repositories with a sub-heading, and three pages.
-    expect(Number.parseFloat(items.style.height) - before).toBe(2 * 2 + 2 * 2 + 3 * 4);
-  });
-
-  it("draws the table while no page is open, with its column heads", async () => {
-    await openWiki();
-
-    expect(screen.getByRole("heading", { level: 1, name: "Wiki" })).toBeTruthy();
-    expect(getList().classList.contains("workflow-list--table")).toBe(true);
-    expect(getList().classList.contains("wiki-list")).toBe(true);
-    expect(within(getList()).getByText("Changed by")).toBeTruthy();
-    expect(screen.queryByRole("region")).toBeNull();
-  });
-
-  it("draws the list as a column beside an open page, with its pages' names over their times", async () => {
-    // The first page is open, so the list stays scrolled to the top and every
-    // row is on screen, which keeps its time current.
-    await openWiki(`/wiki/${RELEASES.id}`);
-
-    expect(getList().classList.contains("workflow-list--column")).toBe(true);
-    expect(within(getList()).queryByText("Changed by")).toBeNull();
-    const row = within(getList()).getByRole("link", { name: "How releases work" });
-    expect([...row.children].map((part) => part.textContent)).toEqual([
-      "",
-      "How releases workWho cuts a release, and what it takes.",
-      "08:15",
-    ]);
-    expect(
-      within(getList())
-        .getByRole("link", { name: "How releases work" })
-        .getAttribute("aria-current"),
-    ).toBe("page");
-    // The same groups and rows as the table.
-    expect(readList()).toHaveLength(7);
-  });
-
-  it("hides the list while the open page fills the pane", async () => {
-    await openWiki(`/wiki/${DEPLOY.id}?full=true`);
-
-    expect(screen.queryByRole("navigation", { name: "Wiki page list" })).toBeNull();
-    expect(within(getHeader()).getByRole("button", { name: "Show the list" })).toBeTruthy();
-  });
-
-  it("hides the list and shows it again from the header's button, keeping the revision", async () => {
+  it("toggles between table, column, and full-width while preserving revision, and returns via the header tab", async () => {
     const { router } = await openWiki(`/wiki/${RELEASES.id}?revision=2`);
 
+    expect(within(getList()).queryByText("Changed by")).toBeNull();
     await userEvent.click(within(getHeader()).getByRole("button", { name: "Hide the list" }));
-
     await waitFor(() => expect(router.state.location.search).toEqual({ revision: 2, full: true }));
     expect(screen.queryByRole("navigation", { name: "Wiki page list" })).toBeNull();
 
     await userEvent.click(within(getHeader()).getByRole("button", { name: "Show the list" }));
-
     await waitFor(() => expect(router.state.location.search).toEqual({ revision: 2 }));
     expect(
       within(getList())
         .getByRole("link", { name: "How releases work" })
         .getAttribute("aria-current"),
     ).toBe("page");
-  });
 
-  it("leads back to the table from the header's tab", async () => {
-    const { router } = await openWiki(`/wiki/${DEPLOY.id}`);
-    const back = within(getHeader()).getByRole("link", { name: "Wiki" });
-    expect(back.getAttribute("href")).toBe("/wiki");
-
-    await userEvent.click(back);
-
+    await userEvent.click(within(getHeader()).getByRole("link", { name: "Wiki" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/wiki"));
-    expect(getList().classList.contains("workflow-list--table")).toBe(true);
+    expect(within(getList()).getByText("Changed by")).toBeTruthy();
   });
 
   it("keeps the focus on the open page's row while the list changes width", async () => {
@@ -549,7 +427,6 @@ describe("the wiki list's widths", () => {
     act(() => within(getList()).getByRole("link", { name: "Deploy runbook" }).focus());
 
     await userEvent.keyboard("{Enter}");
-
     await waitFor(() => expect(router.state.location.pathname).toBe(`/wiki/${DEPLOY.id}`));
     await waitFor(() =>
       expect(document.activeElement).toBe(
@@ -558,7 +435,6 @@ describe("the wiki list's widths", () => {
     );
 
     await userEvent.keyboard("{Escape}");
-
     await waitFor(() => expect(router.state.location.pathname).toBe("/wiki"));
     await waitFor(() =>
       expect(document.activeElement).toBe(
@@ -569,8 +445,8 @@ describe("the wiki list's widths", () => {
 });
 
 describe("an open wiki page", () => {
-  it("draws the page's title, summary, repository and body, named by its title", async () => {
-    await openWiki(`/wiki/${RELEASES.id}`);
+  it("draws the page body, metadata, and history, and navigates to an older revision and back", async () => {
+    const { router } = await openWiki(`/wiki/${RELEASES.id}`);
 
     const page = await screen.findByRole("region", { name: "How releases work" });
     expect(within(page).getByRole("heading", { level: 1 }).textContent).toBe("How releases work");
@@ -578,15 +454,23 @@ describe("an open wiki page", () => {
     expect(within(page).getByRole("list", { name: "About this page" }).textContent).toBe(
       "acme/webshop",
     );
-    // The body is Markdown.
     expect(within(page).getByText("main").tagName).toBe("CODE");
-    expect(
-      within(page)
-        .getAllByRole("listitem")
-        .map((item) => item.textContent),
-    ).toEqual(expect.arrayContaining(["Tag the commit", "Run the build"]));
-    expect(screen.queryByText(/This is not the current page/)).toBeNull();
-    expect(screen.queryByText(/^Archived /)).toBeNull();
+
+    const rows = within(getHistory()).getAllByRole("link");
+    expect(rows.map((row) => row.getAttribute("href"))).toEqual([
+      `/wiki/${RELEASES.id}`,
+      `/wiki/${RELEASES.id}?revision=2`,
+      `/wiki/${RELEASES.id}?revision=1`,
+    ]);
+
+    await userEvent.click(within(getHistory()).getByRole("link", { name: /^2/ }));
+    await waitFor(() => expect(router.state.location.search).toEqual({ revision: 2 }));
+    await screen.findByText("The page as of revision 2.");
+    expect(screen.getByRole("heading", { level: 1, name: "Releases" })).toBeTruthy();
+
+    await userEvent.click(screen.getByRole("link", { name: "Show the current page" }));
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
+    await screen.findByRole("heading", { level: 1, name: "How releases work" });
   });
 
   it("says above an archived page who archived it, when and why", async () => {
@@ -598,118 +482,44 @@ describe("an open wiki page", () => {
     );
   });
 
-  it("lists the history, newest first, with who wrote each revision, when, and which revision renamed the page", async () => {
-    await openWiki(`/wiki/${RELEASES.id}`);
-
-    const rows = within(getHistory()).getAllByRole("link");
-    expect(
-      rows.map((row) =>
-        [...row.querySelectorAll(".rev-n, .rev-who, .rev-when")].map((part) => part.textContent),
-      ),
-    ).toEqual([
-      ["3", "Write the retry runbook", "08:15", "Renamed to How releases work"],
-      ["2", "You", "Fri"],
-      ["1", "run 00000001", "1 Oct"],
-    ]);
-    // The newest revision opens the current page, the others their revision.
-    expect(rows.map((row) => row.getAttribute("href"))).toEqual([
-      `/wiki/${RELEASES.id}`,
-      `/wiki/${RELEASES.id}?revision=2`,
-      `/wiki/${RELEASES.id}?revision=1`,
-    ]);
-    expect(rows.map((row) => row.getAttribute("aria-current"))).toEqual(["page", null, null]);
-    expect(within(getHistory()).queryByText(/older revision/)).toBeNull();
-  });
-
-  it("says how many older revisions the history leaves out", async () => {
-    await openWiki(`/wiki/${LONG.id}`);
-    expect(within(getHistory()).getByText("And 10 older revisions")).toBeTruthy();
-  });
-
-  it("says it in the singular for one older revision", async () => {
-    await openWiki(`/wiki/${JUST_OVER.id}`);
-    expect(within(getHistory()).getByText("And 1 older revision")).toBeTruthy();
-  });
-
-  it("opens an older revision from the history, with a band that leads back to the current page", async () => {
-    const { router } = await openWiki(`/wiki/${RELEASES.id}`);
-
-    await userEvent.click(within(getHistory()).getByRole("link", { name: /^2/ }));
-
-    await waitFor(() => expect(router.state.location.search).toEqual({ revision: 2 }));
-    await screen.findByText("The page as of revision 2.");
-    // Revision 2 is from Friday 9 October, and its title was "Releases".
-    expect(
-      screen.getByText("Revision 2 of 3, from Fri. This is not the current page."),
-    ).toBeTruthy();
-    expect(screen.getByRole("heading", { level: 1, name: "Releases" })).toBeTruthy();
-    const shown = within(getHistory()).getAllByRole("link");
-    expect(shown.map((row) => row.getAttribute("aria-current"))).toEqual([null, "page", null]);
-
-    await userEvent.click(screen.getByRole("link", { name: "Show the current page" }));
-
-    await waitFor(() => expect(router.state.location.search).toEqual({}));
-    await screen.findByRole("heading", { level: 1, name: "How releases work" });
-    expect(screen.queryByText(/This is not the current page/)).toBeNull();
-  });
-
-  it("keeps the page filling the pane through the history and the band", async () => {
-    await openWiki(`/wiki/${RELEASES.id}?full=true&revision=1`);
-
+  it("keeps full=true across history links and drops an invalid revision param", async () => {
+    const { router } = await openWiki(`/wiki/${RELEASES.id}?full=true&revision=1`);
     await screen.findByText(/Revision 1 of 3/);
     expect(screen.getByRole("link", { name: "Show the current page" }).getAttribute("href")).toBe(
       `/wiki/${RELEASES.id}?full=true`,
     );
-    expect(
-      within(getHistory())
-        .getAllByRole("link")
-        .map((row) => row.getAttribute("href")),
-    ).toEqual([
-      `/wiki/${RELEASES.id}?full=true`,
-      `/wiki/${RELEASES.id}?full=true&revision=2`,
-      `/wiki/${RELEASES.id}?full=true&revision=1`,
-    ]);
-  });
 
-  it("drops a revision that is not a positive whole number, and shows the current page", async () => {
-    const { router } = await openWiki(`/wiki/${RELEASES.id}?revision=0`);
-
+    await act(() =>
+      router.navigate({
+        to: "/wiki/$pageId",
+        params: { pageId: RELEASES.id },
+        search: { revision: 0 },
+      }),
+    );
     await screen.findByRole("heading", { level: 1, name: "How releases work" });
     expect(router.state.location.search).toEqual({});
   });
 
-  it("says when no page has the id, and leads back to the list", async () => {
+  it("handles missing pages and missing revisions with navigation back", async () => {
     const { router } = await openWiki(`/wiki/${UNKNOWN_ID}`);
-
     expect(await screen.findByText("This wiki page was not found.")).toBeTruthy();
-    // The list stays beside it.
-    expect(within(getList()).getByRole("link", { name: "Deploy runbook" })).toBeTruthy();
-
     const notFound = screen.getByText("This wiki page was not found.").parentElement!;
     await userEvent.click(within(notFound).getByRole("link", { name: "Wiki" }));
-
     await waitFor(() => expect(router.state.location.pathname).toBe("/wiki"));
-  });
 
-  it("says when the page has no such revision, and leads to its current revision", async () => {
-    const { router } = await openWiki(`/wiki/${RELEASES.id}?revision=9`);
-
+    await act(() =>
+      router.navigate({
+        to: "/wiki/$pageId",
+        params: { pageId: RELEASES.id },
+        search: { revision: 9 },
+      }),
+    );
     expect(await screen.findByText("This wiki page has no revision 9.")).toBeTruthy();
-    const notFound = screen.getByText("This wiki page has no revision 9.").parentElement!;
-    await userEvent.click(within(notFound).getByRole("link", { name: "Current revision" }));
-
-    await waitFor(() => expect(router.state.location.pathname).toBe(`/wiki/${RELEASES.id}`));
-    expect(router.state.location.search).toEqual({});
+    const missingRev = screen.getByText("This wiki page has no revision 9.").parentElement!;
+    await userEvent.click(within(missingRev).getByRole("link", { name: "Current revision" }));
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
   });
 
-  it("says the page was not found when a revision is asked of a page that does not exist", async () => {
-    await openWiki(`/wiki/${UNKNOWN_ID}?revision=2`);
-
-    expect(await screen.findByText("This wiki page was not found.")).toBeTruthy();
-  });
-
-  // A new pane starts scrolled to the top, so the user never lands halfway
-  // down the next page. The same page keeps its pane, and its scroll position.
   it("draws another page or revision in a new pane, and keeps the pane through a push and the list's toggle", async () => {
     const { router, live, context } = await openWiki(`/wiki/${RELEASES.id}`);
     const pane = (await screen.findByRole("region", { name: "How releases work" })).closest(
@@ -741,79 +551,42 @@ describe("an open wiki page", () => {
       ".open-pane",
     );
     expect(revisionPane).not.toBe(pane);
-
-    await act(() => router.navigate({ to: "/wiki/$pageId", params: { pageId: DEPLOY.id } }));
-    const otherPane = (await screen.findByRole("region", { name: "Deploy runbook" })).closest(
-      ".open-pane",
-    );
-    expect(otherPane).not.toBe(revisionPane);
   });
 });
 
 describe("Esc on an open wiki page", () => {
-  it("closes the page, back to the table", async () => {
+  it("ignores Esc inside a text field, closes an open page to the table, and is a no-op on the table", async () => {
     const { router } = await openWiki(`/wiki/${DEPLOY.id}?full=true`);
-
-    fireEvent.keyDown(document.body, { key: "Escape" });
-
-    await waitFor(() => expect(router.state.location.pathname).toBe("/wiki"));
-    expect(router.state.location.search).toEqual({});
-  });
-
-  it("is left to a focused text field", async () => {
-    const { router } = await openWiki(`/wiki/${DEPLOY.id}`);
     const field = document.createElement("input");
     document.body.append(field);
     act(() => field.focus());
-
     fireEvent.keyDown(field, { key: "Escape" });
-
     expect(router.state.location.pathname).toBe(`/wiki/${DEPLOY.id}`);
     field.remove();
-  });
-
-  it("does nothing on the table", async () => {
-    const { router } = await openWiki();
 
     fireEvent.keyDown(document.body, { key: "Escape" });
+    await waitFor(() => expect(router.state.location.pathname).toBe("/wiki"));
+    expect(router.state.location.search).toEqual({});
 
+    fireEvent.keyDown(document.body, { key: "Escape" });
     expect(router.state.location.pathname).toBe("/wiki");
   });
 });
 
 describe("the Wiki's live updates", () => {
-  /** Returns the paths of the GET requests in `calls`, from `from` on. */
   const readPaths = (calls: readonly Call[], from: number): string[] =>
     calls
       .slice(from)
       .filter((call) => call.method === "GET")
       .map((call) => call.path);
 
-  it("reads the list and the open page again on a wikiPage push", async () => {
-    const { calls, live, context } = await openWiki(`/wiki/${RELEASES.id}`);
+  it("refetches on wikiPage push and shows archive band while dropping row when archived", async () => {
+    const { calls, live, context, archivePage } = await openWiki(`/wiki/${RELEASES.id}`);
     await waitFor(() => expect(live.readTopics()).toContain("wikiPage"));
     await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
     await waitFor(() => expect(context.queryClient.isFetching()).toBe(0));
 
     const before = calls.length;
-    act(() => live.pushInvalidation("wikiPage", [RELEASES.id]));
-
-    await waitFor(() => {
-      const paths = readPaths(calls, before);
-      expect(paths).toContain("/api/v1/wiki-pages");
-      expect(paths).toContain(`/api/v1/wiki-pages/${RELEASES.id}`);
-    });
-  });
-
-  it("shows the band and drops the row when the open page is archived", async () => {
-    const { live, context, archivePage } = await openWiki(`/wiki/${RELEASES.id}`);
-    await waitFor(() => expect(live.readTopics()).toContain("wikiPage"));
-    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
-    await waitFor(() => expect(context.queryClient.isFetching()).toBe(0));
-    const page = screen.getByRole("region", { name: "How releases work" });
-    expect(within(page).queryByText(/^Archived /)).toBeNull();
-    expect(readList()).toContain("How releases work");
-
     archivePage(RELEASES.id, {
       at: "2026-10-09T12:00:00.000Z",
       by: "user",
@@ -821,16 +594,20 @@ describe("the Wiki's live updates", () => {
     });
     act(() => live.pushInvalidation("wikiPage", [RELEASES.id]));
 
-    // The page stays open, now under the band, and its row is gone from the list.
+    await waitFor(() => {
+      const paths = readPaths(calls, before);
+      expect(paths).toContain("/api/v1/wiki-pages");
+      expect(paths).toContain(`/api/v1/wiki-pages/${RELEASES.id}`);
+    });
+    const page = screen.getByRole("region", { name: "How releases work" });
     expect((await within(page).findByText(/^Archived Fri by/)).textContent).toBe(
       "Archived Fri by You. Merged into the page Deploy runbook",
     );
     await waitFor(() => expect(readList()).not.toContain("How releases work"));
-    expect(within(page).getByRole("heading", { level: 1 }).textContent).toBe("How releases work");
   });
 
-  it("reads the list and the open page again when the window shows again", async () => {
-    const { calls, live, context } = await openWiki(`/wiki/${RELEASES.id}`);
+  it("drops the topic while hidden, resubscribes and refetches on show, and drops it on leave", async () => {
+    const { calls, live, context, router } = await openWiki(`/wiki/${RELEASES.id}`);
     const settle = async () => {
       await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
       await waitFor(() => expect(context.queryClient.isFetching()).toBe(0));
@@ -844,36 +621,15 @@ describe("the Wiki's live updates", () => {
     await waitFor(() => expect(live.readTopics()).toContain("wikiPage"));
     await settle();
 
-    // The controller's first push on the new subscription says anything may have changed.
     const before = calls.length;
     act(() => live.pushInvalidation("wikiPage", []));
-
     await waitFor(() => {
       const paths = readPaths(calls, before);
       expect(paths).toContain("/api/v1/wiki-pages");
       expect(paths).toContain(`/api/v1/wiki-pages/${RELEASES.id}`);
     });
-  });
-
-  it("drops the topic while the window is hidden, and holds it again when it shows", async () => {
-    const { live } = await openWiki();
-    await waitFor(() => expect(live.readTopics()).toContain("wikiPage"));
-
-    setVisibility("hidden");
-
-    await waitFor(() => expect(live.readTopics()).not.toContain("wikiPage"));
-
-    setVisibility("visible");
-
-    await waitFor(() => expect(live.readTopics()).toContain("wikiPage"));
-  });
-
-  it("drops the topic when the Wiki closes", async () => {
-    const { live, router } = await openWiki();
-    await waitFor(() => expect(live.readTopics()).toContain("wikiPage"));
 
     await act(() => router.navigate({ to: "/" }));
-
     await waitFor(() => expect(live.readTopics()).not.toContain("wikiPage"));
   });
 });

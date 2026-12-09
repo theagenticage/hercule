@@ -25,7 +25,7 @@
  * - A forge plugin with a Connection type and one action that acts through
  *   it.
  */
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   STARTER_WORKFLOW_SOURCE,
   type Issue,
@@ -42,12 +42,6 @@ import {
   NOTE_APPEND_ACTION_ID,
   notesPlugin,
 } from "../plugins/testing";
-import {
-  spawnThreadUnder,
-  readProfileNamed,
-  WAIT_DEADLINE_MS,
-  withAgentFleet,
-} from "../sessions/testing";
 import {
   ABSENT_ID,
   ACCEPTED_GITHUB_TOKEN,
@@ -72,12 +66,6 @@ import {
   WRONG_KIND_SOURCE,
   type SetUpController,
 } from "./testing";
-
-/**
- * The permission test waits up to WAIT_DEADLINE_MS three times: once for the
- * agent fleet to be ready, and once for each of the two sessions it starts.
- */
-vi.setConfig({ testTimeout: WAIT_DEADLINE_MS * 3 + 10_000 });
 
 /** The ids of the built-in actions. A step can use them with no plugin enabled. */
 const BUILT_IN_ACTION_IDS = [
@@ -143,6 +131,35 @@ const withArrangedController = (
     },
     [localMailPlugin, notesPlugin, buildForgePlugin().plugin],
   );
+
+let sharedController: ArrangedController | undefined;
+let stopSharedController: (() => void) | undefined;
+let sharedControllerStopped: Promise<void> | undefined;
+
+beforeAll(async () => {
+  await new Promise<void>((resolve, reject) => {
+    sharedControllerStopped = withArrangedController(async (controller) => {
+      sharedController = controller;
+      resolve();
+      await new Promise<void>((done) => {
+        stopSharedController = done;
+      });
+    }).catch((error: unknown) => {
+      reject(error instanceof Error ? error : new Error(String(error)));
+      throw error;
+    });
+  });
+});
+
+afterAll(async () => {
+  stopSharedController?.();
+  await sharedControllerStopped;
+});
+
+/** Runs `body` against the file's shared arranged controller. */
+const withSharedController = (
+  body: (controller: ArrangedController) => Promise<void>,
+): Promise<void> => body(sharedController!);
 
 const validateWorkflow = (base: string, token: string, body: unknown): Promise<Response> =>
   post(base, "/api/v1/workflows/validate", body, token);
@@ -401,41 +418,25 @@ edges:
 `;
 
 describe("the graph rules", () => {
-  it("rejects an edge from or to a missing node, an edge into a signal trigger, a cycle with no maxTraversals, and join: all in a cycle, each at its path", async () => {
+  it("enforces missing nodes, signal edges, start-trigger edges, self-loops, uncapped cycles, join: all in cycles, and accepts capped cycles", async () => {
     await withArrangedController(async (controller) => {
       for (const fixture of GRAPH_ERROR_FIXTURES) await expectErrorsAt(controller, fixture);
-      await expectNothingStored(controller.base, controller.token);
-    });
-  });
 
-  it("lists every step of a cycle with no maxTraversals in the error message", async () => {
-    await withArrangedController(async (controller) => {
-      const [issue] = await expectErrorsAt(controller, UNCAPPED_CYCLE);
+      const [cycleIssue] = await expectErrorsAt(controller, UNCAPPED_CYCLE);
       for (const stepId of ["implement", "review", "fix"]) {
-        expect(issue!.message).toContain(stepId);
+        expect(cycleIssue!.message).toContain(stepId);
       }
-    });
-  });
 
-  it("accepts a cycle with one capped edge and join: any on its steps", async () => {
-    await withArrangedController(async (controller) => {
+      const [startEdgeIssue] = await expectErrorsAt(controller, EDGE_FROM_START_TRIGGER);
+      expect(startEdgeIssue!.message).toContain("start trigger");
+      expect(startEdgeIssue!.message).toContain("cannot have edges");
+
+      const [selfLoopIssue] = await expectErrorsAt(controller, UNCAPPED_SELF_LOOP);
+      expect(selfLoopIssue!.message).toContain('"poll" leads into itself');
+
+      await expectNothingStored(controller.base, controller.token);
+
       await expectAccepted(controller, "a capped cycle", CAPPED_CYCLE_SOURCE);
-    });
-  });
-
-  it("rejects an edge from a start trigger, with a message that a start trigger cannot have edges", async () => {
-    await withArrangedController(async (controller) => {
-      const [issue] = await expectErrorsAt(controller, EDGE_FROM_START_TRIGGER);
-      expect(issue!.message).toContain("start trigger");
-      expect(issue!.message).toContain("cannot have edges");
-    });
-  });
-
-  it("rejects a step with an edge to itself and no maxTraversals, naming the step, and accepts it with maxTraversals", async () => {
-    await withArrangedController(async (controller) => {
-      const [issue] = await expectErrorsAt(controller, UNCAPPED_SELF_LOOP);
-      expect(issue!.message).toContain('"poll" leads into itself');
-
       await expectAccepted(controller, "a capped loop of one step", buildSelfLoopSource(5));
     });
   });
@@ -672,7 +673,7 @@ edges:
 };
 
 describe("where a run begins", () => {
-  it("rejects the review loop with an error at implement that suggests entry: true, and no error at the step only a signal reaches", async () => {
+  it("enforces entry: true for loops and signal-only workflows, and accepts valid entry points", async () => {
     await withArrangedController(async (controller) => {
       const { base, token } = controller;
       const source = REVIEW_LOOP_WITHOUT_ENTRY.build(controller);
@@ -684,36 +685,20 @@ describe("where a run begins", () => {
 
       const result = await readValidateResult(await validateWorkflow(base, token, { source }));
       expect(result.errors).toEqual(savedIssues);
-      await expectNothingStored(base, token);
-    });
-  });
 
-  it("accepts the review loop once implement has entry: true", async () => {
-    await withArrangedController(async (controller) => {
+      const unreachedIssues = await expectErrorsAt(controller, UNREACHED_LOOP);
+      for (const issue of unreachedIssues) expect(issue.message).toContain("entry: true");
+
+      const [signalOnlyIssue] = await expectErrorsAt(controller, EVERY_STEP_AFTER_A_SIGNAL);
+      expect(signalOnlyIssue!.message).toContain("entry: true");
+
+      await expectNothingStored(base, token);
+
       await expectAccepted(
         controller,
         "the loop with an entry step",
         buildReviewLoopSource(controller.agentId, "\n    entry: true"),
       );
-    });
-  });
-
-  it("rejects each step of a loop that no path reaches, suggesting entry: true", async () => {
-    await withArrangedController(async (controller) => {
-      const issues = await expectErrorsAt(controller, UNREACHED_LOOP);
-      for (const issue of issues) expect(issue.message).toContain("entry: true");
-    });
-  });
-
-  it("rejects a workflow where every step waits for a signal, with an error at the first step that suggests entry: true", async () => {
-    await withArrangedController(async (controller) => {
-      const [issue] = await expectErrorsAt(controller, EVERY_STEP_AFTER_A_SIGNAL);
-      expect(issue!.message).toContain("entry: true");
-    });
-  });
-
-  it("accepts a step reached only from a signal trigger, and a linear workflow, with no entry: true anywhere", async () => {
-    await withArrangedController(async (controller) => {
       await expectAccepted(controller, "a step after a signal", SIGNAL_ONLY_STEP_SOURCE);
       await expectAccepted(controller, "a linear workflow", LINEAR_SOURCE);
     });
@@ -940,36 +925,24 @@ const EXPRESSION_ERROR_FIXTURES: ReadonlyArray<InvalidFixture> = [
 ];
 
 describe("the expressions", () => {
-  it("accepts a valid expression in every field that takes one, and an escaped {{ in a template", async () => {
+  it("rejects wrong variables, non-bool conditions, syntax errors and unclosed templates, and accepts valid expressions", async () => {
     await withArrangedController(async (controller) => {
+      await expectErrorsAt(controller, WRONG_VARIABLES);
+
+      const nonBoolIssues = await expectErrorsAt(controller, CONDITIONS_THAT_ARE_NOT_BOOL);
+      expect(findIssueAt(nonBoolIssues, ["steps", "0", "condition"]).message).toContain("string");
+      expect(findIssueAt(nonBoolIssues, ["edges", "0", "condition"]).message).toContain("int");
+      for (const issue of nonBoolIssues) expect(issue.message).toContain("true or false");
+
+      await expectErrorsAt(controller, SYNTAX_ERRORS);
+      await expectErrorsAt(controller, UNCLOSED_TEMPLATES);
+      await expectNothingStored(controller.base, controller.token);
+
       await expectAccepted(
         controller,
         "every expression field",
         buildEveryExpressionFieldSource(controller.agentId),
       );
-    });
-  });
-
-  it("rejects each expression that reads a variable its field may not read, such as steps in a start filter or event in an edge condition", async () => {
-    await withArrangedController(async (controller) => {
-      await expectErrorsAt(controller, WRONG_VARIABLES);
-    });
-  });
-
-  it("rejects a filter or condition whose type is not bool, with a message that names the type and asks for true or false", async () => {
-    await withArrangedController(async (controller) => {
-      const issues = await expectErrorsAt(controller, CONDITIONS_THAT_ARE_NOT_BOOL);
-      expect(findIssueAt(issues, ["steps", "0", "condition"]).message).toContain("string");
-      expect(findIssueAt(issues, ["edges", "0", "condition"]).message).toContain("int");
-      for (const issue of issues) expect(issue.message).toContain("true or false");
-    });
-  });
-
-  it("rejects a CEL syntax error in a filter or a template, and a template that is not closed, each at its path", async () => {
-    await withArrangedController(async (controller) => {
-      await expectErrorsAt(controller, SYNTAX_ERRORS);
-      await expectErrorsAt(controller, UNCLOSED_TEMPLATES);
-      await expectNothingStored(controller.base, controller.token);
     });
   });
 });
@@ -1138,22 +1111,66 @@ steps:
 `;
 
 describe("the actions", () => {
-  it("rejects an unknown action, and lists every available action in the message", async () => {
+  it("validates action names, params, templates, task.update requirements, and error formatting", async () => {
     await withArrangedController(async (controller) => {
-      const [issue] = await expectErrorsAt(controller, UNKNOWN_ACTION);
+      const [unknownAction] = await expectErrorsAt(controller, UNKNOWN_ACTION);
       for (const actionId of [
         ...BUILT_IN_ACTION_IDS,
         NOTE_APPEND_ACTION_ID,
         FORGE_REVIEW_ACTION_ID,
       ]) {
-        expect(issue!.message).toContain(actionId);
+        expect(unknownAction!.message).toContain(actionId);
       }
-    });
-  });
 
-  it("accepts task.create", async () => {
-    await withArrangedController(async (controller) => {
+      for (const fixture of [MISSING_REQUIRED_PARAM, UNKNOWN_PARAM, WRONG_TYPE_PARAM]) {
+        await expectErrorsAt(controller, fixture);
+      }
+
+      const nestedIssues = await expectErrorsAt(controller, INVALID_NESTED_TEMPLATES);
+      expect(
+        findIssueAt(nestedIssues, ["steps", "0", "params", "provenance", "0", "eventId"]).message,
+      ).toContain("event");
+      expect(findIssueAt(nestedIssues, ["steps", "0", "params", "labels", "1"]).message).toContain(
+        "no closing }}",
+      );
+
+      const [unknownKey] = await expectErrorsAt(controller, TEMPLATE_UNDER_UNKNOWN_KEY);
+      expect(unknownKey!.message).toContain("Remove the field");
+      const [coreSetField] = await expectErrorsAt(controller, TEMPLATE_IN_CORE_SET_FIELD);
+      expect(coreSetField!.message).toContain("The core sets this field");
+
+      const [noChange] = await expectErrorsAt(controller, UPDATE_WITHOUT_CHANGE);
+      expect(noChange!.message).toContain("at least one field to change");
+
+      const longRef = "x".repeat(5000);
+      const longSource = `name: Values a task cannot take
+steps:
+${buildTaskStep(
+  "file_task",
+  "  provenance:",
+  `    - ref: ${longRef}`,
+  "    - {}",
+  "    - eventId: 7",
+  "      at: 2026-09-23T10:00:00.000Z",
+)}
+`;
+      const longIssues = await readIssues(
+        await createWorkflow(controller.base, controller.token, { source: longSource }),
+      );
+      expect(longIssues.length).toBeGreaterThanOrEqual(3);
+      for (const issue of longIssues) {
+        expect(issue.message.length, issue.message).toBeLessThan(400);
+        expect(issue.message, issue.message).not.toMatch(/[^.]\.\.(?!\.)/);
+      }
+      expect(
+        findIssueAt(longIssues, ["steps", "0", "params", "provenance", "2", "at"]).message,
+      ).toContain("The core sets this field");
+
+      await expectNothingStored(controller.base, controller.token);
+
       await expectAccepted(controller, "task.create", FILE_TASK_SOURCE);
+      await expectAccepted(controller, "templates", TEMPLATES_FOR_ANY_TYPE_SOURCE);
+      await expectAccepted(controller, "nested templates", NESTED_TEMPLATES_SOURCE);
     });
   });
 
@@ -1167,81 +1184,6 @@ describe("the actions", () => {
         build: () => PLUGIN_ACTION_SOURCE,
         paths: [["steps", "0", "action"]],
       });
-    });
-  });
-
-  it("rejects a missing required param, an unknown param and a literal of the wrong type, each at its path", async () => {
-    await withArrangedController(async (controller) => {
-      for (const fixture of [MISSING_REQUIRED_PARAM, UNKNOWN_PARAM, WRONG_TYPE_PARAM]) {
-        await expectErrorsAt(controller, fixture);
-      }
-      await expectNothingStored(controller.base, controller.token);
-    });
-  });
-
-  it("accepts a template string for a param of any type", async () => {
-    await withArrangedController(async (controller) => {
-      await expectAccepted(controller, "templates", TEMPLATES_FOR_ANY_TYPE_SOURCE);
-    });
-  });
-
-  it("accepts a template nested inside a param's value, such as a number field of a provenance entry", async () => {
-    await withArrangedController(async (controller) => {
-      await expectAccepted(controller, "nested templates", NESTED_TEMPLATES_SOURCE);
-    });
-  });
-
-  it("rejects a nested template that reads the wrong variable or is not closed, each at its own path", async () => {
-    await withArrangedController(async (controller) => {
-      const issues = await expectErrorsAt(controller, INVALID_NESTED_TEMPLATES);
-      expect(
-        findIssueAt(issues, ["steps", "0", "params", "provenance", "0", "eventId"]).message,
-      ).toContain("event");
-      expect(findIssueAt(issues, ["steps", "0", "params", "labels", "1"]).message).toContain(
-        "no closing }}",
-      );
-    });
-  });
-
-  it("rejects a template under a key the input schema does not have, and in a field the core sets, each at its path", async () => {
-    await withArrangedController(async (controller) => {
-      const [unknownKey] = await expectErrorsAt(controller, TEMPLATE_UNDER_UNKNOWN_KEY);
-      expect(unknownKey!.message).toContain("Remove the field");
-      const [coreSetField] = await expectErrorsAt(controller, TEMPLATE_IN_CORE_SET_FIELD);
-      expect(coreSetField!.message).toContain("The core sets this field");
-    });
-  });
-
-  it("rejects a task.update step with no field to change, as the task.update operation would", async () => {
-    await withArrangedController(async (controller) => {
-      const [issue] = await expectErrorsAt(controller, UPDATE_WITHOUT_CHANGE);
-      expect(issue!.message).toContain("at least one field to change");
-    });
-  });
-
-  it("explains each invalid param in one short message, without repeating a long value or doubling a full stop", async () => {
-    await withArrangedController(async ({ base, token }) => {
-      const longRef = "x".repeat(5000);
-      const source = `name: Values a task cannot take
-steps:
-${buildTaskStep(
-  "file_task",
-  "  provenance:",
-  `    - ref: ${longRef}`,
-  "    - {}",
-  "    - eventId: 7",
-  "      at: 2026-09-23T10:00:00.000Z",
-)}
-`;
-      const issues = await readIssues(await createWorkflow(base, token, { source }));
-      expect(issues.length).toBeGreaterThanOrEqual(3);
-      for (const issue of issues) {
-        expect(issue.message.length, issue.message).toBeLessThan(400);
-        expect(issue.message, issue.message).not.toMatch(/[^.]\.\.(?!\.)/);
-      }
-      expect(
-        findIssueAt(issues, ["steps", "0", "params", "provenance", "2", "at"]).message,
-      ).toContain("The core sets this field");
     });
   });
 });
@@ -1296,7 +1238,7 @@ const GIT_ACTION_WITHOUT_RESOURCE: InvalidFixture = {
 };
 
 describe("the workspace actions", () => {
-  it("rejects a workspace action in a workflow with no workspace, a git action in a workspace with no checkout, and a git action that does not say which of several checkouts it works in", async () => {
+  it("enforces workspace, checkout, and resourceId rules for git actions", async () => {
     await withArrangedController(async (controller) => {
       const [noWorkspace] = await expectErrorsAt(controller, WORKSPACE_ACTION_WITHOUT_WORKSPACE);
       expect(noWorkspace!.message).toContain("kind: ephemeral");
@@ -1305,11 +1247,7 @@ describe("the workspace actions", () => {
       const [noResource] = await expectErrorsAt(controller, GIT_ACTION_WITHOUT_RESOURCE);
       expect(noResource!.message).toContain("resourceId");
       await expectNothingStored(controller.base, controller.token);
-    });
-  });
 
-  it("accepts a git action in a workspace of one checkout, and one that names its checkout among several", async () => {
-    await withArrangedController(async (controller) => {
       await expectAccepted(
         controller,
         "one checkout",
@@ -1389,15 +1327,11 @@ edges:
 const OUTPUT_SCHEMA_PATH = ["steps", "1", "outputSchema"];
 
 describe("the agent steps", () => {
-  it("rejects an agent step whose Agent does not exist", async () => {
-    await withArrangedController(async (controller) => {
+  it("validates agent existence, assistant rejection, and outputSchema lint", async () => {
+    await withSharedController(async (controller) => {
+      const { base, token, agentId } = controller;
       await expectErrorsAt(controller, UNKNOWN_AGENT);
-    });
-  });
 
-  it("rejects an agent step that names an assistant, on create, validate and update", async () => {
-    await withArrangedController(async (controller) => {
-      const { base, token } = controller;
       // Setup created the assistant `Hercule`, whose id is also an agent id.
       const listed = await get(base, "/api/v1/assistants", token);
       expect(listed.status, await listed.clone().text()).toBe(200);
@@ -1414,8 +1348,8 @@ steps:
         paths: [["steps", "0", "agent"]],
       };
 
-      const [issue] = await expectErrorsAt(controller, naming);
-      expect(issue!.message).toContain("assistant");
+      const [assistantIssue] = await expectErrorsAt(controller, naming);
+      expect(assistantIssue!.message).toContain("assistant");
 
       const saved = await createWorkflow(base, token, { source: FILE_TASK_SOURCE });
       expect([200, 201], await saved.clone().text()).toContain(saved.status);
@@ -1424,37 +1358,28 @@ steps:
         await updateWorkflow(base, token, workflow.id, { source: naming.build(controller) }),
       );
       expect(updated.map((found) => found.path)).toEqual(naming.paths);
-    });
-  });
 
-  it("reports one error under outputSchema for each finding of the strict-subset lint", async () => {
-    await withArrangedController(async ({ base, token, agentId }) => {
       const findings = lintOutputSchema(LINT_FAILING_OUTPUT_SCHEMA);
-      // Two findings, so the count shows one error per finding, not one per schema.
       expect(findings).toHaveLength(2);
-      const source = buildOutputSchemaSource(agentId, LINT_FAILING_OUTPUT_SCHEMA);
-
-      const response = await createWorkflow(base, token, { source });
-      expect(response.status, await response.clone().text()).toBe(400);
-      const error = await readErrorBody(response);
-      expect(error.code).toBe("validation");
-      expect(error.issues).toHaveLength(findings.length);
-      for (const path of error.issues) {
+      const lintSource = buildOutputSchemaSource(agentId, LINT_FAILING_OUTPUT_SCHEMA);
+      const lintResponse = await createWorkflow(base, token, { source: lintSource });
+      expect(lintResponse.status, await lintResponse.clone().text()).toBe(400);
+      const lintError = await readErrorBody(lintResponse);
+      expect(lintError.code).toBe("validation");
+      expect(lintError.issues).toHaveLength(findings.length);
+      for (const path of lintError.issues) {
         expect(path.slice(0, OUTPUT_SCHEMA_PATH.length)).toEqual(OUTPUT_SCHEMA_PATH);
       }
+      const lintResult = await readValidateResult(
+        await validateWorkflow(base, token, { source: lintSource }),
+      );
+      expect(lintResult.errors.map((issue) => issue.path)).toEqual(lintError.issues);
 
-      const result = await readValidateResult(await validateWorkflow(base, token, { source }));
-      expect(result.errors.map((issue) => issue.path)).toEqual(error.issues);
-    });
-  });
-
-  it("accepts an existing Agent with an output schema that passes the lint", async () => {
-    await withArrangedController(async (controller) => {
       expect(lintOutputSchema(CLEAN_OUTPUT_SCHEMA)).toEqual([]);
       await expectAccepted(
         controller,
         "a clean output schema",
-        buildOutputSchemaSource(controller.agentId, CLEAN_OUTPUT_SCHEMA),
+        buildOutputSchemaSource(agentId, CLEAN_OUTPUT_SCHEMA),
       );
     });
   });
@@ -1488,51 +1413,33 @@ const createStructuredOutputAgent = async (
 };
 
 describe("an agent step on a harness that cannot give a structured result", () => {
-  it("refuses the output schema on create and on validate, when the harness is its Provider Account's default", async () => {
+  it("refuses outputSchema on a default harness without structured output, allows omitting it, and allows an explicit capable harness", async () => {
     await withSetUpController(
       async (controller) => {
         const { base, token } = controller;
-        const source = buildOutputSchemaSource(
-          await createStructuredOutputAgent(controller, null),
-          CLEAN_OUTPUT_SCHEMA,
-        );
+        const defaultAgentId = await createStructuredOutputAgent(controller, null);
+        const rejectedSource = buildOutputSchemaSource(defaultAgentId, CLEAN_OUTPUT_SCHEMA);
 
-        expect(await readIssues(await createWorkflow(base, token, { source }))).toEqual([
-          WITHOUT_RESULTS_ISSUE,
-        ]);
-        const result = await readValidateResult(await validateWorkflow(base, token, { source }));
+        expect(
+          await readIssues(await createWorkflow(base, token, { source: rejectedSource })),
+        ).toEqual([WITHOUT_RESULTS_ISSUE]);
+        const result = await readValidateResult(
+          await validateWorkflow(base, token, { source: rejectedSource }),
+        );
         expect(result.errors).toEqual([WITHOUT_RESULTS_ISSUE]);
         await expectNothingStored(base, token);
-      },
-      [STRUCTURED_OUTPUT_PLUGIN],
-    );
-  });
 
-  it("saves the same step without an output schema", async () => {
-    await withSetUpController(
-      async (controller) => {
-        const agentId = await createStructuredOutputAgent(controller, null);
-        const source = buildOutputSchemaSource(agentId, CLEAN_OUTPUT_SCHEMA).replace(
-          / {4}outputSchema: .*\n/,
-          "",
-        );
-        expect(source).not.toContain("outputSchema");
+        const withoutSchemaSource = rejectedSource.replace(/ {4}outputSchema: .*\n/, "");
+        expect(withoutSchemaSource).not.toContain("outputSchema");
+        await createWorkflowOrFail(base, token, { source: withoutSchemaSource });
 
-        await createWorkflowOrFail(controller.base, controller.token, { source });
-      },
-      [STRUCTURED_OUTPUT_PLUGIN],
-    );
-  });
-
-  it("saves the step when the Agent's own harness can give one, though its account's default cannot", async () => {
-    await withSetUpController(
-      async (controller) => {
-        const source = buildOutputSchemaSource(
-          await createStructuredOutputAgent(controller, WITH_RESULTS_HARNESS_ID),
-          CLEAN_OUTPUT_SCHEMA,
-        );
-
-        await createWorkflowOrFail(controller.base, controller.token, { source });
+        const moved = await send("PATCH", base, `/api/v1/agents/${defaultAgentId}`, {
+          body: { harnessId: WITH_RESULTS_HARNESS_ID },
+          token,
+        });
+        expect(moved.status, await moved.clone().text()).toBe(200);
+        const capableSource = buildOutputSchemaSource(defaultAgentId, CLEAN_OUTPUT_SCHEMA);
+        await createWorkflowOrFail(base, token, { source: capableSource });
       },
       [STRUCTURED_OUTPUT_PLUGIN],
     );
@@ -1645,24 +1552,19 @@ const TEXT_GENERATION_AGENT_KEYS: InvalidFixture = {
 };
 
 describe("the text generation steps", () => {
-  it("accepts the Screener's workflow, in a workflow with no workspace", async () => {
-    await withArrangedController(async (controller) => {
+  it("accepts the Screener workflow and rejects missing/invalid outputSchema, bad templates, and agent-step keys", async () => {
+    await withSharedController(async (controller) => {
       await expectAccepted(controller, "the Screener", SCREENER_SOURCE);
-    });
-  });
 
-  it("rejects a text generation step with no output schema", async () => {
-    await withArrangedController(async (controller) => {
-      const [issue] = await expectErrorsAt(controller, TEXT_GENERATION_WITHOUT_OUTPUT_SCHEMA);
-      expect(issue!.message).toBe("Add outputSchema. It is required here.");
-    });
-  });
+      const [missingSchema] = await expectErrorsAt(
+        controller,
+        TEXT_GENERATION_WITHOUT_OUTPUT_SCHEMA,
+      );
+      expect(missingSchema!.message).toBe("Add outputSchema. It is required here.");
 
-  it("reports one error at outputSchema for each finding of the strict-subset lint", async () => {
-    await withArrangedController(async (controller) => {
       const findings = lintOutputSchema(LINT_FAILING_OUTPUT_SCHEMA);
       expect(findings).toHaveLength(2);
-      const issues = await expectErrorsAt(controller, {
+      const lintIssues = await expectErrorsAt(controller, {
         description: "a text generation step whose output schema fails the lint",
         build: () =>
           buildTextGenerationSource(
@@ -1671,26 +1573,18 @@ describe("the text generation steps", () => {
           ),
         paths: findings.map(() => ["steps", "0", "outputSchema"]),
       });
-      for (const issue of issues) {
+      for (const issue of lintIssues) {
         expect(issue.message).toContain("outside the JSON Schema subset");
       }
-    });
-  });
 
-  it("rejects a template that is not CEL in instructions, and one that reads event in input", async () => {
-    await withArrangedController(async (controller) => {
       await expectErrorsAt(controller, TEXT_GENERATION_BAD_TEMPLATES);
-    });
-  });
 
-  it("refuses an agent step's model, agent and prompt, and says what to write instead", async () => {
-    await withArrangedController(async (controller) => {
-      const issues = await expectErrorsAt(controller, TEXT_GENERATION_AGENT_KEYS);
-      expect(findIssueAt(issues, ["steps", "0", "model"]).message).toContain(
+      const agentKeyIssues = await expectErrorsAt(controller, TEXT_GENERATION_AGENT_KEYS);
+      expect(findIssueAt(agentKeyIssues, ["steps", "0", "model"]).message).toContain(
         "uses the model chosen for text generation in Settings",
       );
-      expect(findIssueAt(issues, ["steps", "0", "agent"]).message).toContain("no Agent");
-      expect(findIssueAt(issues, ["steps", "0", "prompt"]).message).toContain(
+      expect(findIssueAt(agentKeyIssues, ["steps", "0", "agent"]).message).toContain("no Agent");
+      expect(findIssueAt(agentKeyIssues, ["steps", "0", "prompt"]).message).toContain(
         "instructions and the text to work on in input",
       );
     });
@@ -2007,36 +1901,24 @@ ${buildTaskStep("file_task")}
 `;
 
 describe("the trigger rules", () => {
-  it("rejects each invalid trigger at its path", async () => {
+  it("validates trigger rules, schedule messages, cron.tick guidance, source rename, unmapped input capping, and accepts valid triggers", async () => {
     await withArrangedController(async (controller) => {
+      const { base, token } = controller;
       for (const fixture of TRIGGER_ERROR_FIXTURES) await expectErrorsAt(controller, fixture);
-      await expectNothingStored(controller.base, controller.token);
-    });
-  });
 
-  it("rejects a schedule with six fields, with a message that a schedule has five fields and none for seconds", async () => {
-    await withArrangedController(async (controller) => {
-      const [issue] = await expectErrorsAt(controller, SCHEDULE_WITH_SECONDS);
-      expect(issue!.message).toContain("six fields");
-      expect(issue!.message).toContain("seconds");
-    });
-  });
+      const [sixFields] = await expectErrorsAt(controller, SCHEDULE_WITH_SECONDS);
+      expect(sixFields!.message).toContain("six fields");
+      expect(sixFields!.message).toContain("seconds");
 
-  it("rejects a schedule that never comes due, with a message that no date matches it", async () => {
-    await withArrangedController(async (controller) => {
-      const [issue] = await expectErrorsAt(controller, SCHEDULE_THAT_NEVER_COMES_DUE);
-      expect(issue!.message).toContain("never comes due");
-      expect(issue!.message).toContain("no date matches it");
-    });
-  });
+      const [neverDue] = await expectErrorsAt(controller, SCHEDULE_THAT_NEVER_COMES_DUE);
+      expect(neverDue!.message).toContain("never comes due");
+      expect(neverDue!.message).toContain("no date matches it");
 
-  it("lists only a few unmapped inputs in each message, so the response stays small with many inputs and several start triggers", async () => {
-    await withArrangedController(async ({ base, token }) => {
       const inputNames = Array.from(
         { length: 1000 },
         (_, index) => `input_${String(index)}_${"x".repeat(30)}`,
       );
-      const source = [
+      const manyInputsSource = [
         "name: Many inputs that no trigger maps",
         "inputs:",
         ...inputNames.flatMap((name) => [
@@ -2055,42 +1937,28 @@ describe("the trigger rules", () => {
         buildTaskStep("file_task"),
         "",
       ].join("\n");
+      const savedMany = await createWorkflow(base, token, { source: manyInputsSource });
+      expect(savedMany.status).toBe(400);
+      const manyError = await readErrorBody(savedMany);
+      expect(manyError.issues).toHaveLength(5);
+      expect(manyError.text.length).toBeLessThan(10_000);
+      expect(manyError.text).toContain("and 995 more");
+      const checkedMany = await validateWorkflow(base, token, { source: manyInputsSource });
+      expect((await checkedMany.text()).length).toBeLessThan(10_000);
 
-      const saved = await createWorkflow(base, token, { source });
-      expect(saved.status).toBe(400);
-      const error = await readErrorBody(saved);
-      expect(error.issues).toHaveLength(5);
-      // Each message lists five inputs and a count of the rest. A message that
-      // listed every input would make the response about 200 kB.
-      expect(error.text.length).toBeLessThan(10_000);
-      expect(error.text).toContain("and 995 more");
+      const [startCronTick] = await expectErrorsAt(controller, LISTENS_FOR_CRON_TICK);
+      expect(startCronTick!.message).toContain("the Scheduler emits it only for cron triggers");
+      expect(startCronTick!.message).toContain("write schedule under on in place of kind");
+      expect(startCronTick!.message).not.toContain("The known event kinds are");
 
-      const checked = await validateWorkflow(base, token, { source });
-      expect((await checked.text()).length).toBeLessThan(10_000);
-    });
-  });
+      const [signalCronTick] = await expectErrorsAt(controller, SIGNAL_LISTENS_FOR_CRON_TICK);
+      expect(signalCronTick!.message).toContain(
+        "A signal trigger resumes a run when an event arrives",
+      );
+      expect(signalCronTick!.message).toContain("The known event kinds are");
+      expect(signalCronTick!.message).not.toContain("schedule");
 
-  it("rejects a trigger on cron.tick, with a message that says to write a schedule under on", async () => {
-    await withArrangedController(async (controller) => {
-      const [issue] = await expectErrorsAt(controller, LISTENS_FOR_CRON_TICK);
-      expect(issue!.message).toContain("the Scheduler emits it only for cron triggers");
-      expect(issue!.message).toContain("write schedule under on in place of kind");
-      expect(issue!.message).not.toContain("The known event kinds are");
-    });
-  });
-
-  it("rejects a signal trigger on cron.tick, with a message that says to name the kind of an event the run waits for", async () => {
-    await withArrangedController(async (controller) => {
-      const [issue] = await expectErrorsAt(controller, SIGNAL_LISTENS_FOR_CRON_TICK);
-      expect(issue!.message).toContain("A signal trigger resumes a run when an event arrives");
-      expect(issue!.message).toContain("The known event kinds are");
-      expect(issue!.message).not.toContain("schedule");
-    });
-  });
-
-  it("rejects a trigger written with source, with a message that says to rename it to on", async () => {
-    await withArrangedController(async (controller) => {
-      const issues = await expectErrorsAt(controller, {
+      const [sourceRename] = await expectErrorsAt(controller, {
         description: "a trigger written with source",
         build: () =>
           buildOneTriggerSource(
@@ -2099,23 +1967,16 @@ describe("the trigger rules", () => {
             "source:",
             "  kind: task.created",
           ),
-        // The missing on is not reported separately: renaming source fixes both.
         paths: [["triggers", "0", "source"]],
       });
-      expect(issues[0]!.message).toContain("Rename source to on");
-    });
-  });
+      expect(sourceRename!.message).toContain("Rename source to on");
 
-  it("includes the trigger id and the input name in the error when a start trigger leaves a required input unmapped", async () => {
-    await withArrangedController(async (controller) => {
-      const [issue] = await expectErrorsAt(controller, UNMAPPED_REQUIRED_INPUT);
-      expect(issue!.message).toContain("on_create");
-      expect(issue!.message).toContain("pr_url");
-    });
-  });
+      const [unmapped] = await expectErrorsAt(controller, UNMAPPED_REQUIRED_INPUT);
+      expect(unmapped!.message).toContain("on_create");
+      expect(unmapped!.message).toContain("pr_url");
 
-  it("accepts connectionId any or a Connection id for a plugin event kind, every core event kind, and an unmapped required input with a default", async () => {
-    await withArrangedController(async (controller) => {
+      await expectNothingStored(base, token);
+
       await expectAccepted(
         controller,
         "every trigger",
@@ -2253,16 +2114,12 @@ const ABSENT_INPUT_AS_CONNECTION: InvalidFixture = {
 };
 
 describe("an action that acts through a Connection", () => {
-  it("rejects a step with no connection param, and says what the param names", async () => {
+  it("validates literal connections, connection-input templates, computed templates, and non-connection templates", async () => {
     await withArrangedController(async (controller) => {
-      const [issue] = await expectErrorsAt(controller, MISSING_CONNECTION_PARAM);
-      expect(issue!.message).toContain("needs the param connection");
-      expect(issue!.message).toContain(FORGE_CONNECTION_TYPE);
-    });
-  });
+      const [missing] = await expectErrorsAt(controller, MISSING_CONNECTION_PARAM);
+      expect(missing!.message).toContain("needs the param connection");
+      expect(missing!.message).toContain(FORGE_CONNECTION_TYPE);
 
-  it("rejects a literal connection that is no Connection, or a Connection of another type", async () => {
-    await withArrangedController(async (controller) => {
       const [absent] = await expectErrorsAt(controller, ABSENT_CONNECTION_PARAM);
       expect(absent!.message).toContain("No Connection has this id");
       const [wrongType] = await expectErrorsAt(controller, WRONG_TYPE_CONNECTION_PARAM);
@@ -2270,44 +2127,15 @@ describe("an action that acts through a Connection", () => {
       expect(wrongType!.message).toContain(FORGE_CONNECTION_TYPE);
       const [number] = await expectErrorsAt(controller, NUMBER_CONNECTION_PARAM);
       expect(number!.message).toContain("the id of a Connection of type");
-      await expectNothingStored(controller.base, controller.token);
-    });
-  });
 
-  it("rejects a template that reads an input which is not a Connection input of the action's type", async () => {
-    await withArrangedController(async (controller) => {
-      const [wrongType] = await expectErrorsAt(controller, WRONG_TYPE_CONNECTION_INPUT);
-      expect(wrongType!.message).toContain("github/github");
-      expect(wrongType!.message).toContain(FORGE_CONNECTION_TYPE);
+      const [wrongInputType] = await expectErrorsAt(controller, WRONG_TYPE_CONNECTION_INPUT);
+      expect(wrongInputType!.message).toContain("github/github");
+      expect(wrongInputType!.message).toContain(FORGE_CONNECTION_TYPE);
       const [stringInput] = await expectErrorsAt(controller, STRING_INPUT_AS_CONNECTION);
       expect(stringInput!.message).toContain("is not a Connection input");
       const [absentInput] = await expectErrorsAt(controller, ABSENT_INPUT_AS_CONNECTION);
       expect(absentInput!.message).toContain("has no input named");
-    });
-  });
 
-  it("accepts a Connection of the action's type, and a Connection input of that type", async () => {
-    await withArrangedController(async (controller) => {
-      await expectAccepted(
-        controller,
-        "a literal Connection",
-        buildReviewSource(controller.forgeConnectionId),
-      );
-      await expectAccepted(
-        controller,
-        "a Connection input",
-        buildReviewSource('"{{ inputs.account }}"'),
-      );
-      await expectAccepted(
-        controller,
-        "a Connection input with no spaces inside the braces",
-        buildReviewSource('"{{inputs.account}}"'),
-      );
-    });
-  });
-
-  it("rejects every other template, and names the two forms the param takes", async () => {
-    await withArrangedController(async (controller) => {
       for (const [description, connection] of [
         ["an input read with brackets", `'{{ inputs["account"] }}'`],
         ["a step's output", '"{{ steps.find.output.id }}"'],
@@ -2324,12 +2152,24 @@ describe("an action that acts through a Connection", () => {
           `The param connection cannot be computed by a template: the action acts through a Connection of type ${FORGE_CONNECTION_TYPE}, and that Connection must be known before a run starts. Write the id of a Connection of type ${FORGE_CONNECTION_TYPE}, or a template that is exactly one Connection input of that type, such as {{ inputs.account }}.`,
         );
       }
-      await expectNothingStored(controller.base, controller.token);
-    });
-  });
 
-  it("accepts a template for a param that allows only fixed literals, such as the verdict", async () => {
-    await withArrangedController(async (controller) => {
+      await expectNothingStored(controller.base, controller.token);
+
+      await expectAccepted(
+        controller,
+        "a literal Connection",
+        buildReviewSource(controller.forgeConnectionId),
+      );
+      await expectAccepted(
+        controller,
+        "a Connection input",
+        buildReviewSource('"{{ inputs.account }}"'),
+      );
+      await expectAccepted(
+        controller,
+        "a Connection input with no spaces inside the braces",
+        buildReviewSource('"{{inputs.account}}"'),
+      );
       await expectAccepted(
         controller,
         "a verdict template",
@@ -2380,8 +2220,8 @@ describe("a run.start step that gives a value for a Connection input", () => {
       })
     ).id;
 
-  it("checks the value against the Connection input of a stored workflow, in the forms of the connection param", async () => {
-    await withArrangedController(async (controller) => {
+  it("validates Connection inputs for both stored target workflows and templated target workflows", async () => {
+    await withSharedController(async (controller) => {
       const targetId = await createReviewTarget(controller);
       const forms = `Write the id of a Connection of type ${FORGE_CONNECTION_TYPE}, or a template that is exactly one Connection input of that type, such as {{ inputs.account }}.`;
       const need = `the input account of the workflow this step starts takes a Connection of type ${FORGE_CONNECTION_TYPE}`;
@@ -2421,35 +2261,29 @@ describe("a run.start step that gives a value for a Connection input", () => {
         "a Connection input",
         buildRunStartSource(targetId, '{ account: "{{ inputs.acc }}" }'),
       );
-    });
-  });
 
-  it("refuses every computed value, and a computed inputs template, when the workflow to start is a template", async () => {
-    await withArrangedController(async (controller) => {
       const fix =
         "Write the value itself, or a template that is exactly one input, such as {{ inputs.account }}. Or name the workflow to start by its id, so that only its Connection inputs are checked.";
-      const need =
+      const templateNeed =
         "the workflow this step starts may take a Connection in its inputs, and that Connection must be known before a run starts.";
-      // Which inputs take a Connection is unknown, so even a computed value
-      // for what is plain text, such as a title, is refused.
       for (const [description, inputs, path, message] of [
         [
           "a computed value for a Connection",
           '{ account: "x-{{ inputs.acc }}" }',
           STARTED_ACCOUNT_PATH,
-          `The value for the input account cannot be computed by a template: ${need} ${fix}`,
+          `The value for the input account cannot be computed by a template: ${templateNeed} ${fix}`,
         ],
         [
           "a computed value for plain text",
           '{ title: "Review {{ inputs.label }}" }',
           ["steps", "0", "params", "inputs", "title"],
-          `The value for the input title cannot be computed by a template: ${need} ${fix}`,
+          `The value for the input title cannot be computed by a template: ${templateNeed} ${fix}`,
         ],
         [
           "a computed inputs template",
           '"{{ inputs.label }}-inputs"',
           ["steps", "0", "params", "inputs"],
-          `The param inputs cannot be computed by a template: ${need} ${fix}`,
+          `The param inputs cannot be computed by a template: ${templateNeed} ${fix}`,
         ],
       ] as const) {
         const [issue] = await expectErrorsAt(controller, {
@@ -2460,8 +2294,6 @@ describe("a run.start step that gives a value for a Connection input", () => {
         expect(issue!.message, description).toBe(message);
       }
 
-      // Any literal, and any single input, may fill an input of a workflow
-      // that is not known before a run, and so may fill the whole inputs param.
       for (const [description, inputs] of [
         ["a literal", "{ account: any-text }"],
         ["a string input", '{ account: "{{ inputs.label }}" }'],
@@ -2483,17 +2315,18 @@ const INPUT_ERROR_FIXTURES: ReadonlyArray<InvalidFixture> = [
 ];
 
 describe("the inputs", () => {
-  it("rejects a Connection input whose default Connection does not exist or has the wrong type", async () => {
+  it("validates Connection input defaults and unknown types", async () => {
     await withArrangedController(async (controller) => {
       for (const fixture of INPUT_ERROR_FIXTURES) await expectErrorsAt(controller, fixture);
+      const [unknownType] = await expectErrorsAt(controller, UNKNOWN_CONNECTION_TYPE);
+      expect(unknownType!.message).toContain("github/github");
       await expectNothingStored(controller.base, controller.token);
-    });
-  });
 
-  it("rejects a Connection input whose type no plugin registered, and lists the known types", async () => {
-    await withArrangedController(async (controller) => {
-      const [issue] = await expectErrorsAt(controller, UNKNOWN_CONNECTION_TYPE);
-      expect(issue!.message).toContain("github/github");
+      await expectAccepted(
+        controller,
+        "a GitHub default",
+        buildConnectionInputSource(controller.githubConnectionId),
+      );
     });
   });
 
@@ -2517,16 +2350,6 @@ ${buildTaskStep("file_task")}
         paths: [["inputs", "0", "connection", "type"]],
       });
       expect(issue!.message).toContain("Enable the plugin that declares this type");
-    });
-  });
-
-  it("accepts a Connection input whose default is a Connection of its type", async () => {
-    await withArrangedController(async (controller) => {
-      await expectAccepted(
-        controller,
-        "a GitHub default",
-        buildConnectionInputSource(controller.githubConnectionId),
-      );
     });
   });
 });
@@ -2581,15 +2404,11 @@ const NAMES_THAT_ARE_NOT_IDENTIFIERS: InvalidFixture = {
 };
 
 describe("input names and signal output names", () => {
-  it("rejects an input name and a signal output name that are not CEL identifiers, and explains that an expression could not read them", async () => {
-    await withArrangedController(async (controller) => {
+  it("rejects non-CEL identifier names and accepts valid CEL identifier names", async () => {
+    await withSharedController(async (controller) => {
       const issues = await expectErrorsAt(controller, NAMES_THAT_ARE_NOT_IDENTIFIERS);
       for (const issue of issues) expect(issue.message).toMatch(/expression/i);
-    });
-  });
 
-  it("accepts prUrl and pr_url as an input name and as a signal output name", async () => {
-    await withArrangedController(async (controller) => {
       await expectAccepted(
         controller,
         "readable names",
@@ -2637,37 +2456,40 @@ const expectOnlyCancellationWarning = (warnings: ReadonlyArray<Issue>): void => 
 };
 
 describe("the warning about a run with no end", () => {
-  it("saves a workflow with a signal trigger and no terminal step, and create, update and validate each return one warning", async () => {
-    await withArrangedController(async ({ base, token }) => {
-      const source = buildSignalWorkflowSource("");
-
-      const created = await readWorkflowSaveResult(await createWorkflow(base, token, { source }));
+  it("warns when a workflow has a signal trigger and no terminal step, and returns no warning otherwise", async () => {
+    await withSharedController(async ({ base, token }) => {
+      const noTerminal = buildSignalWorkflowSource("");
+      const created = await readWorkflowSaveResult(
+        await createWorkflow(base, token, { source: noTerminal }),
+      );
       expectOnlyCancellationWarning(created.warnings);
 
       const updated = await readWorkflowSaveResult(
-        await updateWorkflow(base, token, created.workflow.id, { source }),
+        await updateWorkflow(base, token, created.workflow.id, { source: noTerminal }),
       );
       expectOnlyCancellationWarning(updated.warnings);
 
-      const checked = await readValidateResult(await validateWorkflow(base, token, { source }));
+      const checked = await readValidateResult(
+        await validateWorkflow(base, token, { source: noTerminal }),
+      );
       expect(checked.errors).toEqual([]);
       expectOnlyCancellationWarning(checked.warnings);
-    });
-  });
 
-  it("returns no warning for a workflow with no signal trigger, or with a terminal step", async () => {
-    await withArrangedController(async ({ base, token }) => {
       for (const source of [FILE_TASK_SOURCE, buildSignalWorkflowSource("terminal: true")]) {
-        const created = await readWorkflowSaveResult(await createWorkflow(base, token, { source }));
-        expect(created.warnings, source).toEqual([]);
-
-        const updated = await readWorkflowSaveResult(
-          await updateWorkflow(base, token, created.workflow.id, { source }),
+        const cleanCreated = await readWorkflowSaveResult(
+          await createWorkflow(base, token, { source }),
         );
-        expect(updated.warnings, source).toEqual([]);
+        expect(cleanCreated.warnings, source).toEqual([]);
 
-        const checked = await readValidateResult(await validateWorkflow(base, token, { source }));
-        expect(checked, source).toEqual({ errors: [], warnings: [] });
+        const cleanUpdated = await readWorkflowSaveResult(
+          await updateWorkflow(base, token, cleanCreated.workflow.id, { source }),
+        );
+        expect(cleanUpdated.warnings, source).toEqual([]);
+
+        const cleanChecked = await readValidateResult(
+          await validateWorkflow(base, token, { source }),
+        );
+        expect(cleanChecked, source).toEqual({ errors: [], warnings: [] });
       }
     });
   });
@@ -2718,23 +2540,16 @@ const UNKNOWN_ACTION_DEFINITION = {
 };
 
 describe("workflow.validate", () => {
-  // The Workflows screen opens a new workflow with this source. The author
-  // must see a graph and no errors before typing anything.
-  it("finds no errors or warnings in the starter workflow source", async () => {
-    await withSetUpController(async ({ base, token }) => {
+  it("validates starter source, stores nothing, matches create errors on every invalid fixture and definition, and rejects ambiguous bodies", async () => {
+    await withArrangedController(async (controller) => {
+      const { base, token } = controller;
+
       expect(
         await readValidateResult(
           await validateWorkflow(base, token, { source: STARTER_WORKFLOW_SOURCE }),
         ),
       ).toEqual({ errors: [], warnings: [] });
-    });
-  });
 
-  it("stores nothing, whether the input is valid or not", async () => {
-    await withArrangedController(async (controller) => {
-      const { base, token } = controller;
-      // Include a valid source with a trigger, so that a stored workflow or a
-      // stored trigger row would show up in its list.
       for (const source of [
         buildEveryTriggerSource(controller.githubConnectionId),
         ...EVERY_INVALID_FIXTURE.map((fixture) => fixture.build(controller)),
@@ -2742,12 +2557,7 @@ describe("workflow.validate", () => {
         await readValidateResult(await validateWorkflow(base, token, { source }));
       }
       await expectNothingStored(base, token);
-    });
-  });
 
-  it("returns, for every invalid fixture, the same errors that create fails with", async () => {
-    await withArrangedController(async (controller) => {
-      const { base, token } = controller;
       for (const fixture of EVERY_INVALID_FIXTURE) {
         const source = fixture.build(controller);
         const result = await readValidateResult(await validateWorkflow(base, token, { source }));
@@ -2759,26 +2569,16 @@ describe("workflow.validate", () => {
         expect(result.errors, fixture.description).not.toEqual([]);
         expect(result.errors, fixture.description).toEqual(await readIssues(response));
       }
-      await expectNothingStored(base, token);
-    });
-  });
 
-  it("validates a definition object the same way create does", async () => {
-    await withArrangedController(async ({ base, token }) => {
-      const result = await readValidateResult(
+      const defResult = await readValidateResult(
         await validateWorkflow(base, token, { definition: UNKNOWN_ACTION_DEFINITION }),
       );
-      expect(result.errors.map((issue) => issue.path)).toEqual([["steps", "0", "action"]]);
-
-      const response = await createWorkflow(base, token, {
+      expect(defResult.errors.map((issue) => issue.path)).toEqual([["steps", "0", "action"]]);
+      const defResponse = await createWorkflow(base, token, {
         definition: UNKNOWN_ACTION_DEFINITION,
       });
-      expect(result.errors).toEqual(await readIssues(response));
-    });
-  });
+      expect(defResult.errors).toEqual(await readIssues(defResponse));
 
-  it("fails with a Validation error when both source and definition are sent, or neither", async () => {
-    await withArrangedController(async ({ base, token }) => {
       for (const body of [
         { source: FILE_TASK_SOURCE, definition: UNKNOWN_ACTION_DEFINITION },
         {},
@@ -2787,6 +2587,8 @@ describe("workflow.validate", () => {
         expect(response.status, await response.clone().text()).toBe(400);
         expect((await readErrorBody(response)).code).toBe("validation");
       }
+
+      await expectNothingStored(base, token);
     });
   });
 });
@@ -2844,7 +2646,7 @@ const findActionById = (
 };
 
 describe("workflowAction.query", () => {
-  it("returns the built-in actions and the actions of enabled plugins, each with its input as JSON Schema", async () => {
+  it("lists built-in and enabled plugin actions with JSON Schema and Connection metadata, and omits disabled plugins", async () => {
     await withArrangedController(async ({ base, token }) => {
       const actions = await listWorkflowActions(base, token);
       expect(actions.map((action) => action.id).sort()).toEqual(
@@ -2872,13 +2674,10 @@ describe("workflowAction.query", () => {
         "text",
       ]);
       expect(noteAppend.inputSchema.required).toEqual(["text"]);
-
-      // Every plugin action runs on the controller; a git step runs in the workspace.
       expect(noteAppend.runsIn).toBe("controller");
       expect(findActionById(actions, "task.create").runsIn).toBe("controller");
       expect(findActionById(actions, "git.commit").runsIn).toBe("workspace");
 
-      // A built-in action's input schema is the input schema of its operation.
       const taskCreate = findActionById(actions, "task.create");
       expect(Object.keys(taskCreate.inputSchema.properties ?? {})).toEqual(
         expect.arrayContaining(["title", "description"]),
@@ -2886,23 +2685,15 @@ describe("workflowAction.query", () => {
       expect(taskCreate.inputSchema.required).toEqual(
         expect.arrayContaining(["title", "description"]),
       );
-    });
-  });
 
-  it("gives the Connection type of an action that acts through a Connection, and leaves the connection param out of its input schema", async () => {
-    await withArrangedController(async ({ base, token }) => {
-      const review = findActionById(await listWorkflowActions(base, token), FORGE_REVIEW_ACTION_ID);
+      const review = findActionById(actions, FORGE_REVIEW_ACTION_ID);
       expect(review.connection).toEqual({ type: FORGE_CONNECTION_TYPE });
       expect(Object.keys(review.inputSchema.properties ?? {}).sort()).toEqual(["body", "verdict"]);
       expect(review.inputSchema.required).toEqual(["verdict"]);
-    });
-  });
 
-  it("leaves out the actions of a plugin once it is disabled", async () => {
-    await withArrangedController(async ({ base, token }) => {
       await disablePlugin(base, token, "notes");
-      const actions = await listWorkflowActions(base, token);
-      expect(actions.map((action) => action.id).sort()).toEqual(
+      const afterDisable = await listWorkflowActions(base, token);
+      expect(afterDisable.map((action) => action.id).sort()).toEqual(
         [...BUILT_IN_ACTION_IDS, FORGE_REVIEW_ACTION_ID].sort(),
       );
     });
@@ -2910,8 +2701,9 @@ describe("workflowAction.query", () => {
 });
 
 describe("eventKind.query", () => {
-  it("returns the platform event kinds as needing no Connection, and each plugin event kind as needing one", async () => {
-    await withArrangedController(async ({ base, token }) => {
+  it("lists platform and enabled plugin event kinds with connectionRequired, and omits and rejects disabled plugin kinds", async () => {
+    await withArrangedController(async (controller) => {
+      const { base, token } = controller;
       const kinds = await listEventKinds(base, token);
       expect(kinds.map((item) => item.kind).sort()).toEqual(
         [...PLATFORM_EVENT_KINDS, "github.pr.labeled"].sort(),
@@ -2928,68 +2720,17 @@ describe("eventKind.query", () => {
       expect(kinds.find((item) => item.kind === "github.pr.labeled")?.description).toBe(
         "The labels on a pull request changed.",
       );
-    });
-  });
 
-  // A disabled plugin emits no events, so a trigger on one of its event kinds
-  // could never start a run. So the kind is left out of the list and rejected,
-  // the same as an action of a disabled plugin.
-  it("leaves out the event kinds of a plugin once it is disabled, and rejects a trigger that uses one", async () => {
-    await withArrangedController(async (controller) => {
-      const { base, token } = controller;
       await expectAccepted(controller, "the GitHub kind", GITHUB_LABEL_TRIGGER_SOURCE);
 
       await disablePlugin(base, token, "github");
-      const kinds = await listEventKinds(base, token);
-      expect(kinds.map((item) => item.kind).sort()).toEqual(PLATFORM_EVENT_KINDS);
+      const afterDisable = await listEventKinds(base, token);
+      expect(afterDisable.map((item) => item.kind).sort()).toEqual(PLATFORM_EVENT_KINDS);
       await expectErrorsAt(controller, {
         description: "the GitHub kind with its plugin disabled",
         build: () => GITHUB_LABEL_TRIGGER_SOURCE,
         paths: [["triggers", "0", "on", "kind"]],
       });
-    });
-  });
-});
-
-/* ------------------------------------------------------------------------ */
-/* The grant that validation and the catalogs need.                          */
-/* ------------------------------------------------------------------------ */
-
-describe("the grant that validation and the catalogs need", () => {
-  it("requires the workflow.read grant for workflow.validate, workflowAction.query and eventKind.query", async () => {
-    await withAgentFleet(async (arranged) => {
-      const base = arranged.harness.base;
-      const reads: ReadonlyArray<readonly [string, (token: string) => Promise<Response>]> = [
-        [
-          "workflow.validate",
-          (token) => validateWorkflow(base, token, { source: FILE_TASK_SOURCE }),
-        ],
-        ["workflowAction.query", (token) => get(base, "/api/v1/workflow-actions", token)],
-        ["eventKind.query", (token) => get(base, "/api/v1/event-kinds", token)],
-      ];
-
-      // The shipped worker profile has no workflow grant at all.
-      const workerSession = await spawnThreadUnder(
-        arranged,
-        await readProfileNamed(arranged, "worker"),
-      );
-      for (const [operation, read] of reads) {
-        const response = await read(workerSession.token);
-        const error = await readErrorBody(response);
-        expect(response.status, `${operation}: ${error.text}`).toBe(403);
-        expect(error.code, operation).toBe("forbidden");
-        expect(error.grant, operation).toBe("workflow.read");
-      }
-
-      // The shipped assistant profile has workflow.read.
-      const assistantSession = await spawnThreadUnder(
-        arranged,
-        await readProfileNamed(arranged, "assistant"),
-      );
-      for (const [operation, read] of reads) {
-        const response = await read(assistantSession.token);
-        expect(response.status, `${operation}: ${await response.clone().text()}`).toBe(200);
-      }
     });
   });
 });

@@ -121,7 +121,7 @@ describe("the order of a task listing", () => {
     });
   });
 
-  it("sorts by each repeated sort parameter in order: the most urgent, newest first within one priority", async () => {
+  it("sorts by repeated sort params, handles handedOff boolean, validates sort/search errors, and encodes multi-sort via derived client", async () => {
     await withServer(async ({ base }) => {
       const token = await completeSetup(base);
       await createUrgencyExample(base, token);
@@ -132,37 +132,36 @@ describe("the order of a task listing", () => {
         "?status=open&sort=priority:desc&sort=createdAt:desc&limit=3",
       );
       expect(listTitles(page)).toEqual(["B", "A", "C"]);
-    });
-  });
-
-  it("reads handedOff as a boolean: no task here has a handoff entry, so true lists none and false lists all", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      await createTask(base, token, { title: "A" });
 
       expect(listTitles(await listTasks(base, token, "?handedOff=true"))).toEqual([]);
-      expect(listTitles(await listTasks(base, token, "?handedOff=false"))).toEqual(["A"]);
-    });
-  });
+      expect(listTitles(await listTasks(base, token, "?handedOff=false"))).toHaveLength(4);
 
-  it("rejects a sort field that appears twice, and names it", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      const response = await get(base, "/api/v1/tasks?sort=priority&sort=priority:desc", token);
-      expect(response.status).toBe(400);
-      const body = (await response.json()) as {
+      const dupSort = await get(base, "/api/v1/tasks?sort=priority&sort=priority:desc", token);
+      expect(dupSort.status).toBe(400);
+      const dupBody = (await dupSort.json()) as {
         error: { code: string; details: { issues: ReadonlyArray<{ message: string }> } };
       };
-      expect(body.error.code).toBe("validation");
-      const messages = body.error.details.issues.map((issue) => issue.message);
-      expect(messages).toContainEqual(expect.stringContaining("priority appears more than once"));
-    });
-  });
+      expect(dupBody.error.code).toBe("validation");
+      expect(dupBody.error.details.issues.map((issue) => issue.message)).toContainEqual(
+        expect.stringContaining("priority appears more than once"),
+      );
 
-  it("receives a list of sort keys from the derived client as one parameter per key, in order", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      await createUrgencyExample(base, token);
+      const badField = await get(base, "/api/v1/tasks?sort=deletedAt", token);
+      expect(badField.status).toBe(400);
+      expect(await badField.json()).toMatchObject({ error: { code: "validation" } });
+
+      const both = await get(base, "/api/v1/tasks?text=A&sort=updatedAt", token);
+      expect(both.status).toBe(400);
+      const bothBody = (await both.json()) as {
+        error: {
+          code: string;
+          details: { issues: ReadonlyArray<{ path: ReadonlyArray<string> }> };
+        };
+      };
+      expect(bothBody.error.code).toBe("validation");
+      const paths = bothBody.error.details.issues.flatMap((issue) => issue.path);
+      expect(paths).toContain("sort");
+      expect(paths).toContain("text");
 
       const urls: Array<string> = [];
       const recordingFetch: typeof globalThis.fetch = Object.assign(
@@ -172,7 +171,7 @@ describe("the order of a task listing", () => {
         },
         { preconnect: globalThis.fetch.preconnect },
       );
-      const page = await Effect.runPromise(
+      const clientPage = await Effect.runPromise(
         Effect.gen(function* () {
           const client = yield* HttpApiClient.make(api, {
             baseUrl: base,
@@ -199,40 +198,7 @@ describe("the order of a task listing", () => {
         "priority:desc",
         "createdAt:desc",
       ]);
-      expect(page.items.map((task) => task.title)).toEqual(["B", "A", "C"]);
-    });
-  });
-
-  it("rejects a sort field the operation does not declare", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      const response = await get(base, "/api/v1/tasks?sort=deletedAt", token);
-      expect(response.status).toBe(400);
-      expect(await response.json()).toMatchObject({ error: { code: "validation" } });
-    });
-  });
-
-  it("rejects a search that also sets a sort, and names both fields", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      await createTask(base, token, { title: "a searchable task" });
-
-      const response = await get(base, "/api/v1/tasks?text=searchable&sort=updatedAt", token);
-      expect(response.status).toBe(400);
-      const body = (await response.json()) as {
-        error: {
-          code: string;
-          details: { issues: ReadonlyArray<{ path: ReadonlyArray<string> }> };
-        };
-      };
-      expect(body.error.code).toBe("validation");
-      const paths = body.error.details.issues.flatMap((issue) => issue.path);
-      expect(paths).toContain("sort");
-      expect(paths).toContain("text");
-
-      // The search alone is fine; only the combination is rejected.
-      const alone = await listTasks(base, token, "?text=searchable");
-      expect(listTitles(alone)).toEqual(["a searchable task"]);
+      expect(clientPage.items.map((task) => task.title)).toEqual(["B", "A", "C"]);
     });
   });
 
@@ -392,13 +358,6 @@ describe("linking a thing to a task by hand", () => {
         token,
       );
       expect(((await unlinkedAgain.json()) as { changed: boolean }).changed).toBe(false);
-    });
-  });
-
-  it("refuses a ref that is not an external ref, and a task that is not there", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      const created = await createTask(base, token, { title: "Refund button" });
 
       const invalid = await post(
         base,

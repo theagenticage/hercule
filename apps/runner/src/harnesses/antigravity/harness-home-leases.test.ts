@@ -15,105 +15,56 @@ const expectRefused = (result: LeaseResult): string => {
   return result.message;
 };
 
-describe("read leases", () => {
-  it("can be held by many sessions and probes at once", () => {
-    const leases = makeHarnessHomeLeases();
-
-    expectHeld(leases.acquireRead(HOME, "session"));
-    expectHeld(leases.acquireRead(HOME, "session"));
-    expectHeld(leases.acquireRead(HOME, "probe"));
-  });
-
-  it("are refused while a sign-in holds the home, and the message names the sign-in", () => {
-    const leases = makeHarnessHomeLeases();
-    expectHeld(leases.acquireExclusive(HOME));
-
-    expect(expectRefused(leases.acquireRead(HOME, "session"))).toContain("sign-in");
-    expect(expectRefused(leases.acquireRead(HOME, "probe"))).toContain("sign-in");
-  });
-
-  it("are granted again once the sign-in is released", () => {
-    const leases = makeHarnessHomeLeases();
-    const release = expectHeld(leases.acquireExclusive(HOME));
-
-    release();
-
-    expectHeld(leases.acquireRead(HOME, "session"));
-  });
-});
-
-describe("the exclusive lease", () => {
-  it("is refused while sessions or a probe run, and the message counts them", () => {
+describe("harness home leases", () => {
+  it("allows concurrent read leases, blocks reads during exclusive lease, and normalizes paths per home", () => {
     const leases = makeHarnessHomeLeases();
     expectHeld(leases.acquireRead(HOME, "session"));
     expectHeld(leases.acquireRead(HOME, "session"));
     expectHeld(leases.acquireRead(HOME, "probe"));
-
-    const message = expectRefused(leases.acquireExclusive(HOME));
-
-    expect(message).toBe(
-      "Cannot sign in now: 2 sessions and a check of this account run on this runner. Stop the sessions, wait for the check to end, and try again.",
-    );
-  });
-
-  it("names only the sessions when only sessions run", () => {
-    const leases = makeHarnessHomeLeases();
-    expectHeld(leases.acquireRead(HOME, "session"));
-
-    expect(expectRefused(leases.acquireExclusive(HOME))).toBe(
-      "Cannot sign in now: 1 session of this account runs on this runner. Stop the session and try again.",
-    );
-  });
-
-  it("names only the check when only a probe runs", () => {
-    const leases = makeHarnessHomeLeases();
-    expectHeld(leases.acquireRead(HOME, "probe"));
-
-    expect(expectRefused(leases.acquireExclusive(HOME))).toBe(
-      "Cannot sign in now: a check of this account runs on this runner. Wait for the check to end and try again.",
-    );
-  });
-
-  it("is granted once every read lease is released, and a repeated release changes nothing", () => {
-    const leases = makeHarnessHomeLeases();
-    const releaseFirst = expectHeld(leases.acquireRead(HOME, "session"));
-    const releaseSecond = expectHeld(leases.acquireRead(HOME, "session"));
-
-    releaseFirst();
-    releaseFirst();
-    expectRefused(leases.acquireExclusive(HOME));
-    releaseSecond();
-
-    expectHeld(leases.acquireExclusive(HOME));
-  });
-
-  it("is held by one sign-in at a time", () => {
-    const leases = makeHarnessHomeLeases();
-    const release = expectHeld(leases.acquireExclusive(HOME));
-
-    expect(expectRefused(leases.acquireExclusive(HOME))).toContain("in progress");
-    release();
-    expectHeld(leases.acquireExclusive(HOME));
-  });
-
-  it("cannot be released twice into someone else's lease", () => {
-    const leases = makeHarnessHomeLeases();
-    const releaseOld = expectHeld(leases.acquireExclusive(HOME));
-    releaseOld();
-    expectHeld(leases.acquireExclusive(HOME));
-
-    releaseOld();
-
-    expectRefused(leases.acquireRead(HOME, "session"));
-  });
-});
-
-describe("two homes", () => {
-  it("do not affect each other, and a path is the same home however it is written", () => {
-    const leases = makeHarnessHomeLeases();
-    expectHeld(leases.acquireRead(HOME, "session"));
-
     expectHeld(leases.acquireExclusive(OTHER_HOME));
     expectRefused(leases.acquireExclusive(`${HOME}/../antigravity`));
+
+    const leases2 = makeHarnessHomeLeases();
+    const release = expectHeld(leases2.acquireExclusive(HOME));
+    expect(expectRefused(leases2.acquireRead(HOME, "session"))).toContain("sign-in");
+    expect(expectRefused(leases2.acquireRead(HOME, "probe"))).toContain("sign-in");
+    release();
+    expectHeld(leases2.acquireRead(HOME, "session"));
+  });
+
+  it("reports session/probe counts on exclusive refusal, enforces idempotent release, and prevents stale releases", () => {
+    const both = makeHarnessHomeLeases();
+    expectHeld(both.acquireRead(HOME, "session"));
+    expectHeld(both.acquireRead(HOME, "session"));
+    expectHeld(both.acquireRead(HOME, "probe"));
+    expect(expectRefused(both.acquireExclusive(HOME))).toBe(
+      "Cannot sign in now: 2 sessions and a check of this account run on this runner. Stop the sessions, wait for the check to end, and try again.",
+    );
+
+    const oneSession = makeHarnessHomeLeases();
+    expectHeld(oneSession.acquireRead(HOME, "session"));
+    expect(expectRefused(oneSession.acquireExclusive(HOME))).toBe(
+      "Cannot sign in now: 1 session of this account runs on this runner. Stop the session and try again.",
+    );
+
+    const oneProbe = makeHarnessHomeLeases();
+    expectHeld(oneProbe.acquireRead(HOME, "probe"));
+    expect(expectRefused(oneProbe.acquireExclusive(HOME))).toBe(
+      "Cannot sign in now: a check of this account runs on this runner. Wait for the check to end and try again.",
+    );
+
+    const releaseTest = makeHarnessHomeLeases();
+    const releaseFirst = expectHeld(releaseTest.acquireRead(HOME, "session"));
+    const releaseSecond = expectHeld(releaseTest.acquireRead(HOME, "session"));
+    releaseFirst();
+    releaseFirst();
+    expectRefused(releaseTest.acquireExclusive(HOME));
+    releaseSecond();
+    const releaseExcl = expectHeld(releaseTest.acquireExclusive(HOME));
+    expect(expectRefused(releaseTest.acquireExclusive(HOME))).toContain("in progress");
+    releaseExcl();
+    expectHeld(releaseTest.acquireExclusive(HOME));
+    releaseExcl();
+    expectRefused(releaseTest.acquireRead(HOME, "session"));
   });
 });

@@ -1,8 +1,3 @@
-/**
- * Tests the undo line: that the title comes last and gives way first when the
- * words do not fit, that Undo drops its key hint only after that, and that
- * the line stays while the pointer or the focus is on it.
- */
 import type { JSX } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
@@ -10,7 +5,6 @@ import { useUndoLine } from "../../app/use-undo-line";
 import { createUndoStack } from "../../app/undo-stack";
 import { cutTitleAtWord, UndoLine } from "./undo-line";
 
-/** Makes the line's words `width` characters wide at most: one pixel a character. */
 function fitCharacters(width: number): void {
   const text = (element: HTMLElement): number => element.textContent.length;
   vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (
@@ -30,63 +24,50 @@ afterEach(() => {
 });
 
 describe("cutTitleAtWord", () => {
-  it("cuts at the last word that ends at 8 letters or later", () => {
+  it("cuts at word boundaries >= 8 chars, splits long first words, and strips trailing punctuation", () => {
     expect(cutTitleAtWord("Fix the delivery slot lookups", 20)).toBe("Fix the delivery");
-  });
-
-  it("cuts inside a word when the first word is the only one in reach", () => {
     expect(cutTitleAtWord("Supercalifragilistic thing", 12)).toBe("Supercalifra");
-  });
-
-  it("leaves no punctuation at the end of the cut", () => {
     expect(cutTitleAtWord("Checkout revamp: phase two", 17)).toBe("Checkout revamp");
   });
 });
 
 describe("UndoLine", () => {
-  const line = (title: string, onUndo: (() => void) | null = () => undefined): JSX.Element => (
+  const line = (title: string): JSX.Element => (
     <UndoLine
       text="Handed to Review PR"
       title={title}
-      onUndo={onUndo}
+      onUndo={() => undefined}
       action={null}
       undoKey="⌘Z"
       isShown
     />
   );
 
-  it("puts the title last, in quotes", () => {
-    render(line("Cache delivery slot lookups"));
-
-    expect(screen.getByRole("status").querySelector(".undo-text")?.textContent).toBe(
+  it("fits full title, truncates at word boundary, drops title under 12 chars, then sets data-tight", () => {
+    const full = render(line("Cache delivery slot lookups"));
+    expect(screen.getByRole("status").textContent).toContain(
       "Handed to Review PR: “Cache delivery slot lookups”",
     );
-  });
+    full.unmount();
 
-  it("shortens the title first, at a word", () => {
     fitCharacters(44);
-    render(line("Cache delivery slot lookups for five minutes"));
-
+    const shortened = render(line("Cache delivery slot lookups for five minutes"));
     const words = screen.getByRole("status").querySelector(".undo-text")?.textContent ?? "";
     expect(words.startsWith("Handed to Review PR: “Cache delivery")).toBe(true);
     expect(words.endsWith("…”")).toBe(true);
     expect(words.length).toBeLessThanOrEqual(44);
-  });
+    shortened.unmount();
 
-  it("leaves the title out when 12 letters of it do not fit, and keeps Undo's key", () => {
     fitCharacters(25);
-    render(line("Cache delivery slot lookups"));
-
+    const bare = render(line("Cache delivery slot lookups"));
     expect(screen.getByRole("status").querySelector(".undo-text")?.textContent).toBe(
       "Handed to Review PR",
     );
     expect(screen.getByRole("status").hasAttribute("data-tight")).toBe(false);
-  });
+    bare.unmount();
 
-  it("drops Undo's key hint only when even the bare words do not fit", () => {
     fitCharacters(10);
     render(line("Cache delivery slot lookups"));
-
     expect(screen.getByRole("status").hasAttribute("data-tight")).toBe(true);
   });
 });
@@ -119,40 +100,30 @@ describe("UndoLine held by the pointer or the focus", () => {
   }
   const shownLine = (): Element => screen.getByRole("status", { hidden: true });
 
-  it("stays while the pointer is on it, and goes 3 seconds after the pointer leaves", () => {
-    render(<Page stack={createUndoStack<string>()} />);
-    fireEvent.click(screen.getByText("say"));
-    expect(shownLine().className).toContain("is-on");
-
-    fireEvent.pointerEnter(shownLine());
-    act(() => {
-      vi.advanceTimersByTime(60_000);
-    });
-    expect(shownLine().className).toContain("is-on");
-
-    fireEvent.pointerLeave(shownLine());
-    act(() => {
-      vi.advanceTimersByTime(2_900);
-    });
-    expect(shownLine().className).toContain("is-on");
-    act(() => {
-      vi.advanceTimersByTime(200);
-    });
-    expect(shownLine().className).not.toContain("is-on");
-  });
-
-  it("stays while the focus is on it, also when the pointer leaves", () => {
+  it("holds open while pointer or focus is on it, and dismisses 3s after both leave", () => {
     render(<Page stack={createUndoStack<string>()} />);
     fireEvent.click(screen.getByText("say"));
     const line = shownLine();
+    expect(line.className).toContain("is-on");
 
+    // Held by pointer, then focus keeps it alive after pointer leaves.
     fireEvent.pointerEnter(line);
     fireEvent.focus(line);
     fireEvent.pointerLeave(line);
     act(() => {
       vi.advanceTimersByTime(60_000);
     });
-
     expect(line.className).toContain("is-on");
+
+    // Blur releases the hold: dismisses after 3s.
+    fireEvent.blur(line);
+    act(() => {
+      vi.advanceTimersByTime(2_900);
+    });
+    expect(line.className).toContain("is-on");
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(line.className).not.toContain("is-on");
   });
 });

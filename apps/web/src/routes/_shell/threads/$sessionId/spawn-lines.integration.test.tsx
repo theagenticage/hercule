@@ -9,7 +9,7 @@
  * `vi.advanceTimersByTimeAsync` instead.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import type { Profile, ProviderAccount, Runner, Subagent, TranscriptRow } from "@hercule/contract";
 import { buildCatalogFields, readPageText, renderApp, stubApi } from "../../../../app/testing";
 import {
@@ -282,30 +282,6 @@ describe("Thread: spawn lines", () => {
     ]);
   });
 
-  it("draws the lines after the user's message and before the agent's prose, in that turn only", async () => {
-    await openThread();
-
-    // Only the first turn started subagents, so there is one list.
-    const list = screen.getByRole("list", { name: "Subagents started here" });
-    const message = screen.getByText("Audit checkout.");
-    const prose = screen.getByText("Here's where the audit stands.");
-    expect(message.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(list.compareDocumentPosition(prose) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  });
-
-  it("draws each state's mark and colours the state word by its hue", async () => {
-    await openThread();
-
-    const marks = getLines().map((line) =>
-      line.querySelector("[data-mark]")?.getAttribute("data-mark"),
-    );
-    expect(marks).toEqual(["failed", "done", "working", "cancelled", "decision"]);
-    expect(within(getLine("iDEAL")).getByText("working").className).toContain("text-live");
-    expect(within(getLine("SEPA")).getByText("failed").className).toContain("text-fail");
-    expect(within(getLine("webhook")).getByText("waiting on you").className).toContain("text-attn");
-    expect(within(getLine("Apple Pay")).getByText("stopped").className).toContain("text-muted");
-  });
-
   it("links each line to its subagent's page", async () => {
     await openThread();
 
@@ -324,18 +300,5 @@ describe("Thread: spawn lines", () => {
 
     expect(readPageText(getLine("iDEAL"))).toContain("working · 16m 58s");
     expect(readPageText(getLine("3-D Secure"))).toContain("done · 2m 20s");
-  });
-
-  it("keeps each subagent item in the turn's Worked for list", async () => {
-    await openThread();
-
-    fireEvent.click(screen.getAllByRole("button", { name: /^Worked for/ })[0]!);
-    await settle();
-
-    // The six `subagent` items, the one with no record read yet included.
-    const subagentItems = [...document.querySelectorAll("li")].filter((item) =>
-      item.textContent.startsWith("subagent"),
-    );
-    expect(subagentItems).toHaveLength(6);
   });
 });

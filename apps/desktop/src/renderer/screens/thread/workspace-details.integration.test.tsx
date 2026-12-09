@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it } from "vitest";
 import type { Workspace } from "@hercule/contract";
@@ -91,19 +91,31 @@ const openDetails = async (workspace: Workspace = retained, thread: ThreadRecord
   };
 };
 
-it("shows actual branch, starting revision, immutable base commit, runner and manual retention", async () => {
-  await openDetails();
+it("shows branch, starting revision, base commit, runner, manual retention, and observation timestamp/age across refresh", async () => {
+  const observedAt = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+  const { calls } = await openDetails({ ...retained, observedAt });
   const details = within(screen.getByRole("dialog", { name: "Workspace details" }));
+
   expect(await details.findByText(/base commit/i)).toBeTruthy();
   expect(await details.findByText(new RegExp(BASE_COMMIT.slice(0, 8)))).toBeTruthy();
   expect(details.getAllByText(/fresh-local-branch/).length).toBeGreaterThan(0);
   expect(details.getByText(/unpublished-source/)).toBeTruthy();
   expect(details.getByText(/^Runner$/i)).toBeTruthy();
   expect(details.getByText(/manual retention|kept until.*(discard|remove)/i)).toBeTruthy();
-  expect(details.getByRole("button", { name: /^Refresh$/ })).toBeTruthy();
+
+  const timestamp = details.getByText(/last observed/i).nextElementSibling?.textContent ?? "";
+  expect(timestamp).toMatch(/\d{1,2}:\d{2}/);
+  expect(
+    details.getByText(/2\s*(?:hours?|h)\b|120\s*minutes?/i, { selector: "span:not([hidden])" }),
+  ).toBeTruthy();
+  const operation = `/api/v1/workspaces/${retained.id}/inspect`;
+  await waitFor(() => expect(callsTo(calls, "POST", operation)).toHaveLength(1));
+  await userEvent.click(details.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(callsTo(calls, "POST", operation)).toHaveLength(2));
+  expect(details.getByText(/last observed/i).nextElementSibling?.textContent).toBe(timestamp);
 });
 
-it("shows the deadline of automatic retention", async () => {
+it("shows automatic retention deadline or actionable retention message", async () => {
   await openDetails({
     ...retained,
     retentionPolicy: "automatic",
@@ -111,66 +123,71 @@ it("shows the deadline of automatic retention", async () => {
     message: null,
   });
   expect(screen.getByText(/9 Apr|Apr 9|2030-04-09|9 April|April 9/)).toBeTruthy();
-});
+  cleanup();
 
-it("shows the actionable reason automatic cleanup retained a workspace", async () => {
-  const message =
-    "Ignored files remain. Preserve them or explicitly discard changes. Automatic cleanup will not retry.";
   await openDetails({
     ...retained,
     retentionPolicy: "automatic",
     keptUntil: null,
-    message,
+    message:
+      "Ignored files remain. Preserve them or explicitly discard changes. Automatic cleanup will not retry.",
   });
   expect(screen.getByText(/Ignored files remain/)).toBeTruthy();
   expect(screen.queryByText(/deleted shortly/i)).toBeNull();
 });
 
-it("explains dirty-file loss and sends an explicit managed discard choice", async () => {
-  const { calls } = await openDetails();
-  expect(callsTo(calls, "DELETE", `/api/v1/workspaces/${retained.id}`)).toHaveLength(0);
+it("confirms managed discard via DELETE and adopted checkout detach via POST without DELETE", async () => {
+  const managed = await openDetails();
+  expect(callsTo(managed.calls, "DELETE", `/api/v1/workspaces/${retained.id}`)).toHaveLength(0);
   await userEvent.click(screen.getByRole("button", { name: /^Discard workspace$/ }));
   expect(
     screen.getByText(/uncommitted.*(lost|deleted|removed)|changes.*(lost|deleted|removed)/i),
   ).toBeTruthy();
-  const confirmation = screen.queryByRole("dialog", { name: /discard/i });
-  if (confirmation !== null) {
-    expect(callsTo(calls, "DELETE", `/api/v1/workspaces/${retained.id}`)).toHaveLength(0);
+  const discardConfirm = screen.queryByRole("dialog", { name: /discard/i });
+  if (discardConfirm !== null) {
+    expect(callsTo(managed.calls, "DELETE", `/api/v1/workspaces/${retained.id}`)).toHaveLength(0);
     await userEvent.click(
-      within(confirmation).getByRole("button", { name: /^Discard( workspace| changes)?$/ }),
+      within(discardConfirm).getByRole("button", { name: /^Discard( workspace| changes)?$/ }),
     );
   }
   await waitFor(() =>
-    expect(callsTo(calls, "DELETE", `/api/v1/workspaces/${retained.id}`)).toHaveLength(1),
+    expect(callsTo(managed.calls, "DELETE", `/api/v1/workspaces/${retained.id}`)).toHaveLength(1),
   );
-  expect(callsTo(calls, "DELETE", `/api/v1/workspaces/${retained.id}`)[0]?.body).toEqual({
+  expect(callsTo(managed.calls, "DELETE", `/api/v1/workspaces/${retained.id}`)[0]?.body).toEqual({
     discardChanges: true,
   });
-  expect(callsTo(calls, "POST", `/api/v1/workspaces/${retained.id}/detach`)).toHaveLength(0);
-});
+  expect(callsTo(managed.calls, "POST", `/api/v1/workspaces/${retained.id}/detach`)).toHaveLength(
+    0,
+  );
+  cleanup();
 
-it("explains that detachment keeps files and never sends disposal for an attached checkout", async () => {
   const attached = {
     ...retained,
     kind: "primary" as const,
     ownership: "adopted" as const,
     path: "/human/selected checkout",
   };
-  const { calls } = await openDetails(attached);
+  const adopted = await openDetails(attached);
   expect(screen.getByText(/files.*(stay|remain|kept)|keep.*files/i)).toBeTruthy();
   expect(screen.queryByRole("button", { name: /^Discard workspace$/ })).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: /^Detach existing checkout$/ }));
-  const confirmation = screen.queryByRole("dialog", { name: /detach/i });
-  if (confirmation !== null) {
-    expect(callsTo(calls, "POST", `/api/v1/workspaces/${retained.id}/detach`)).toHaveLength(0);
+  const detachConfirm = screen.queryByRole("dialog", { name: /detach/i });
+  if (detachConfirm !== null) {
+    expect(callsTo(adopted.calls, "POST", `/api/v1/workspaces/${retained.id}/detach`)).toHaveLength(
+      0,
+    );
     await userEvent.click(
-      within(confirmation).getByRole("button", { name: /^Detach( existing checkout| checkout)?$/ }),
+      within(detachConfirm).getByRole("button", {
+        name: /^Detach( existing checkout| checkout)?$/,
+      }),
     );
   }
   await waitFor(() =>
-    expect(callsTo(calls, "POST", `/api/v1/workspaces/${retained.id}/detach`)).toHaveLength(1),
+    expect(callsTo(adopted.calls, "POST", `/api/v1/workspaces/${retained.id}/detach`)).toHaveLength(
+      1,
+    ),
   );
-  expect(callsTo(calls, "DELETE", `/api/v1/workspaces/${retained.id}`)).toHaveLength(0);
+  expect(callsTo(adopted.calls, "DELETE", `/api/v1/workspaces/${retained.id}`)).toHaveLength(0);
 });
 
 it("updates the label through workspace pushes without inspection per token or session push", async () => {
@@ -209,20 +226,19 @@ it("updates the label through workspace pushes without inspection per token or s
   expect(callsTo(calls, "POST", operation)).toHaveLength(initialInspections);
 });
 
-it("explains fresh-workspace recovery after managed setup failed instead of offering setup replay", async () => {
+it("explains recovery for failed managed setup and unavailable adopted checkout", async () => {
   await openDetails({
     ...retained,
     status: "failed",
     provisionedAt: null,
     message: "The setup command failed with exit code 7.",
   });
-  const details = within(screen.getByRole("dialog", { name: "Workspace details" }));
-  expect(details.getByText(/setup command failed with exit code 7/)).toBeTruthy();
-  expect(details.getByText(/(?:fresh|new).*workspace/i)).toBeTruthy();
-  expect(details.queryByRole("button", { name: /retry.*setup|rerun.*setup/i })).toBeNull();
-});
+  const managedDetails = within(screen.getByRole("dialog", { name: "Workspace details" }));
+  expect(managedDetails.getByText(/setup command failed with exit code 7/)).toBeTruthy();
+  expect(managedDetails.getByText(/(?:fresh|new).*workspace/i)).toBeTruthy();
+  expect(managedDetails.queryByRole("button", { name: /retry.*setup|rerun.*setup/i })).toBeNull();
+  cleanup();
 
-it("explains restoring and explicitly reattaching the same unavailable checkout", async () => {
   const path = "/human/missing checkout";
   await openDetails({
     ...retained,
@@ -232,28 +248,9 @@ it("explains restoring and explicitly reattaching the same unavailable checkout"
     status: "failed",
     message: "The selected checkout directory is unavailable.",
   });
-  const details = within(screen.getByRole("dialog", { name: "Workspace details" }));
-  expect(details.getByText(/selected checkout directory is unavailable/)).toBeTruthy();
-  expect(details.getByText(/restore.*reattach|reattach.*restor/i)).toBeTruthy();
-  expect(details.getByText(path)).toBeTruthy();
-  expect(details.queryByRole("button", { name: /^Discard workspace$/ })).toBeNull();
-});
-
-it("shows both the last observation timestamp and its age, including after refresh returns older facts", async () => {
-  const observedAt = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
-  const { calls } = await openDetails({ ...retained, observedAt });
-  const details = within(screen.getByRole("dialog", { name: "Workspace details" }));
-  const timestamp = details.getByText(/last observed/i).nextElementSibling?.textContent ?? "";
-  expect(timestamp).toMatch(/\d{1,2}:\d{2}/);
-  expect(
-    details.getByText(/2\s*(?:hours?|h)\b|120\s*minutes?/i, { selector: "span:not([hidden])" }),
-  ).toBeTruthy();
-  const operation = `/api/v1/workspaces/${retained.id}/inspect`;
-  await waitFor(() => expect(callsTo(calls, "POST", operation)).toHaveLength(1));
-  await userEvent.click(details.getByRole("button", { name: "Refresh" }));
-  await waitFor(() => expect(callsTo(calls, "POST", operation)).toHaveLength(2));
-  expect(details.getByText(/last observed/i).nextElementSibling?.textContent).toBe(timestamp);
-  expect(
-    details.getByText(/2\s*(?:hours?|h)\b|120\s*minutes?/i, { selector: "span:not([hidden])" }),
-  ).toBeTruthy();
+  const adoptedDetails = within(screen.getByRole("dialog", { name: "Workspace details" }));
+  expect(adoptedDetails.getByText(/selected checkout directory is unavailable/)).toBeTruthy();
+  expect(adoptedDetails.getByText(/restore.*reattach|reattach.*restor/i)).toBeTruthy();
+  expect(adoptedDetails.getByText(path)).toBeTruthy();
+  expect(adoptedDetails.queryByRole("button", { name: /^Discard workspace$/ })).toBeNull();
 });

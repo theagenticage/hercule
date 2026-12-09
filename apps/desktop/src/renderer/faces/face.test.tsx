@@ -48,83 +48,6 @@ describe("Face", () => {
     ],
   ] as const;
 
-  it.each(BODY_PATHS)("draws the %s body as the Bureau book does", (shape, path) => {
-    const face = renderFace({ look: { ...PLAIN, shape } });
-    const [shade, body] = face.querySelectorAll("path");
-    expect(shade?.getAttribute("d")).toBe(path);
-    expect(shade?.getAttribute("fill")).toBe("var(--who-shade)");
-    expect(body?.getAttribute("d")).toBe(path);
-    expect(body?.getAttribute("fill")).toBe("var(--who)");
-    expect(body?.getAttribute("transform")).toBe("translate(0 -2)");
-  });
-
-  it.each(POSES)("draws the %s pose as an svg in the look's hue", (pose) => {
-    const face = renderFace({
-      look: buildLook("0199a3c2-7b41-7e2a-9c3d-5f1e2a8b4c60"),
-      pose,
-      size: 22,
-    });
-    expect(face.getAttribute("class")).toBe(`cr cr--${pose}`);
-    expect(face.getAttribute("viewBox")).toBe("3 1 45 45");
-    expect(face.getAttribute("width")).toBe("22");
-    expect(face.getAttribute("height")).toBe("22");
-    expect(face.style.getPropertyValue("--hue")).toBe("var(--hue-lime)");
-  });
-
-  it.each([false, true])("hides the face from assistive technology, animated %s", (animated) => {
-    const { container } = render(
-      <Face look={PLAIN} pose="working" size={24} animated={animated} />,
-    );
-    const face = container.firstElementChild!;
-    expect(face.getAttribute("aria-hidden")).toBe("true");
-    expect(face.hasAttribute("role")).toBe(false);
-    expect(face.hasAttribute("aria-label")).toBe(false);
-  });
-
-  // Below 30 px the eyes are 1.2 times larger: the eyes' x radius is 2.4
-  // instead of 2, and the glint's radius is 0.84 instead of 0.7.
-  it.each([
-    [29, "2.4", "0.84"],
-    [30, "2", "0.7"],
-  ])(
-    "at %i px draws the idle eyes with an x radius of %s, and a glint of %s",
-    (size, rx, glint) => {
-      const face = renderFace({ pose: "idle", size });
-      const eyes = face.querySelectorAll('ellipse[fill="var(--face-ink)"]');
-      const glints = face.querySelectorAll('circle[fill="#fff"]');
-      expect(eyes).toHaveLength(2);
-      expect(glints).toHaveLength(2);
-      for (const eye of eyes) expect(eye.getAttribute("rx")).toBe(rx);
-      for (const circle of glints) expect(circle.getAttribute("r")).toBe(glint);
-    },
-  );
-
-  describe("under a tache", () => {
-    const TACHE: Look = { ...PLAIN, accessories: ["tache"] };
-
-    it("moves the mouth from y 32.6 down to y 34.4", () => {
-      // The failed mouth is a wave 0.6 below the mouth's y.
-      const failedPlain = renderFace({ pose: "failed" });
-      const failedTache = renderFace({ look: TACHE, pose: "failed" });
-      expect(failedPlain.querySelector('path[d^="M21.4 "]')?.getAttribute("d")).toBe(
-        "M21.4 33.2q1.3-1.3 2.6 0t2.6 0",
-      );
-      expect(failedTache.querySelector('path[d^="M21.4 "]')?.getAttribute("d")).toBe(
-        "M21.4 35q1.3-1.3 2.6 0t2.6 0",
-      );
-      // The waiting mouth is an "o" 0.2 below the mouth's y.
-      const waitingTache = renderFace({ look: TACHE, pose: "waiting" });
-      expect(waitingTache.querySelector('ellipse[cx="24"]')?.getAttribute("cy")).toBe("34.6");
-    });
-
-    it("hides the idle smile", () => {
-      expect(renderFace({ pose: "idle" }).querySelector('path[d^="M21.6 "]')).not.toBeNull();
-      expect(
-        renderFace({ look: TACHE, pose: "idle" }).querySelector('path[d^="M21.6 "]'),
-      ).toBeNull();
-    });
-  });
-
   // The headwear's markup from the Bureau book's `face` in crew.js, for an
   // idle face of each shape: everything after the idle mouth.
   const BOOK_HEADWEAR = [
@@ -160,77 +83,6 @@ describe("Face", () => {
     ],
   ] as const;
 
-  it.each(BOOK_HEADWEAR)("draws the %s %s as the Bureau book does", (shape, headwear, book) => {
-    const face = renderFace({ look: { ...PLAIN, shape, headwear } });
-    const smile = face.querySelector('path[d^="M21.6 "]')!;
-    const drawn: Array<string> = [];
-    for (let next = smile.nextElementSibling; next !== null; next = next.nextElementSibling) {
-      drawn.push(next.outerHTML);
-    }
-    // The browser writes an empty element with a closing tag, where crew.js writes `/>`.
-    expect(drawn.join("")).toBe(book.replace(/<(\w+)([^>]*)\/>/g, "<$1$2></$1>"));
-  });
-
-  it("draws the headwear over the accessories and under the pose's extras, as the book does", () => {
-    const face = renderFace({
-      look: { ...PLAIN, accessories: ["glasses"], headwear: "beret" },
-      pose: "waiting",
-    });
-    const tags = [...face.children].slice(-6).map((element) => element.tagName);
-    // The glasses' group, the beret's ellipse and stalk, then the raised hand's arm, hand and thumb.
-    expect(tags).toEqual(["g", "ellipse", "path", "path", "rect", "ellipse"]);
-  });
-
-  it("draws no headwear for a look without any", () => {
-    const face = renderFace({});
-    expect(face.querySelector('[fill="var(--hat)"], [stroke="var(--hat)"]')).toBeNull();
-  });
-
-  it.each(POSES)("draws the %s pose without the book's animation classes", (pose) => {
-    const face = renderFace({ pose });
-    expect(face.querySelector(".cr-eyes, .cr-wave, .cr-z")).toBeNull();
-  });
-
-  it.each(POSES.filter((pose) => pose !== "working"))(
-    "with animated, draws the %s face exactly as without",
-    (pose) => {
-      expect(renderFace({ pose, animated: true }).outerHTML).toBe(renderFace({ pose }).outerHTML);
-    },
-  );
-
-  it("marks the still working face's two paws with the book's cr-tap classes", () => {
-    const paws = renderFace({ pose: "working" }).querySelectorAll(".cr-tap");
-    expect([...paws].map((paw) => paw.getAttribute("class"))).toEqual([
-      "cr-tap",
-      "cr-tap cr-tap--2",
-    ]);
-  });
-
-  it("with animated, draws the working face's paws each in its own svg, in a span face.css moves", () => {
-    const still = renderFace({ pose: "working" });
-    const { container } = render(<Face look={PLAIN} pose="working" size={34} animated />);
-    const face = container.firstElementChild as HTMLElement;
-    expect(face.tagName).toBe("SPAN");
-    expect(face.getAttribute("class")).toBe("cr cr--working cr--animated");
-    expect(face.style.getPropertyValue("--hue")).toBe("var(--hue-iris)");
-    const [drawing, leftPaw, rightPaw, ...rest] = face.children;
-    expect(rest).toEqual([]);
-
-    // The first svg is the still face without its paws' group, which comes last.
-    still.lastElementChild!.remove();
-    expect(drawing?.outerHTML).toBe(
-      `<svg viewBox="3 1 45 45" width="34" height="34">${still.innerHTML}</svg>`,
-    );
-    const paint =
-      'fill="var(--who-shade)" stroke="var(--face-ink)" stroke-opacity=".25" stroke-width=".6"';
-    expect(leftPaw?.outerHTML).toBe(
-      `<span class="cr-tap"><svg viewBox="3 1 45 45" width="34" height="34"><g ${paint}><ellipse cx="18" cy="40.4" rx="2.8" ry="1.9"></ellipse></g></svg></span>`,
-    );
-    expect(rightPaw?.outerHTML).toBe(
-      `<span class="cr-tap cr-tap--2"><svg viewBox="3 1 45 45" width="34" height="34"><g ${paint}><ellipse cx="30" cy="40.4" rx="2.8" ry="1.9"></ellipse></g></svg></span>`,
-    );
-  });
-
   // The number of elements in the Bureau book's `face` in crew.js, root
   // included, for the seeds of look.test.ts, in the order of `POSES`. The app
   // draws fewer, because it leaves out two groups that exist only to animate:
@@ -257,17 +109,154 @@ describe("Face", () => {
     ],
   ] as const;
 
-  it.each(BOOK_ELEMENT_COUNTS)(
-    "draws the face of seed %j (%s) with the book's elements, minus its animation groups",
-    (seed, _look, bookCounts) => {
-      const look = buildLook(seed);
-      const counts = POSES.map(
-        (pose) => renderFace({ look, pose }).querySelectorAll("*").length + 1,
+  it("draws every body shape and headwear as the Bureau book does, with proper layering", () => {
+    for (const [shape, path] of BODY_PATHS) {
+      const face = renderFace({ look: { ...PLAIN, shape } });
+      const [shade, body] = face.querySelectorAll("path");
+      expect(shade?.getAttribute("d"), `${shape} shade`).toBe(path);
+      expect(shade?.getAttribute("fill"), `${shape} shade fill`).toBe("var(--who-shade)");
+      expect(body?.getAttribute("d"), `${shape} body`).toBe(path);
+      expect(body?.getAttribute("fill"), `${shape} body fill`).toBe("var(--who)");
+      expect(body?.getAttribute("transform"), `${shape} body transform`).toBe("translate(0 -2)");
+      cleanup();
+    }
+
+    for (const [shape, headwear, book] of BOOK_HEADWEAR) {
+      const face = renderFace({ look: { ...PLAIN, shape, headwear } });
+      const smile = face.querySelector('path[d^="M21.6 "]')!;
+      const drawn: Array<string> = [];
+      for (let next = smile.nextElementSibling; next !== null; next = next.nextElementSibling) {
+        drawn.push(next.outerHTML);
+      }
+      // The browser writes an empty element with a closing tag, where crew.js writes `/>`.
+      expect(drawn.join(""), `${shape} ${headwear}`).toBe(
+        book.replace(/<(\w+)([^>]*)\/>/g, "<$1$2></$1>"),
       );
+      cleanup();
+    }
+
+    // Headwear sits over accessories and under pose extras.
+    const layered = renderFace({
+      look: { ...PLAIN, accessories: ["glasses"], headwear: "beret" },
+      pose: "waiting",
+    });
+    const tags = [...layered.children].slice(-6).map((element) => element.tagName);
+    expect(tags).toEqual(["g", "ellipse", "path", "path", "rect", "ellipse"]);
+    cleanup();
+
+    // No headwear for a look without any.
+    expect(renderFace({}).querySelector('[fill="var(--hat)"], [stroke="var(--hat)"]')).toBeNull();
+  });
+
+  it("draws every pose in the look's hue, hides from assistive technology, and omits animation classes", () => {
+    const look = buildLook("0199a3c2-7b41-7e2a-9c3d-5f1e2a8b4c60");
+    for (const pose of POSES) {
+      const face = renderFace({ look, pose, size: 22 });
+      expect(face.getAttribute("class"), pose).toBe(`cr cr--${pose}`);
+      expect(face.getAttribute("viewBox"), pose).toBe("3 1 45 45");
+      expect(face.getAttribute("width"), pose).toBe("22");
+      expect(face.getAttribute("height"), pose).toBe("22");
+      expect(face.style.getPropertyValue("--hue"), pose).toBe("var(--hue-lime)");
+      expect(face.querySelector(".cr-eyes, .cr-wave, .cr-z"), pose).toBeNull();
+      cleanup();
+    }
+
+    for (const animated of [false, true]) {
+      const { container } = render(
+        <Face look={PLAIN} pose="working" size={24} animated={animated} />,
+      );
+      const face = container.firstElementChild!;
+      expect(face.getAttribute("aria-hidden"), `animated=${animated}`).toBe("true");
+      expect(face.hasAttribute("role"), `animated=${animated}`).toBe(false);
+      expect(face.hasAttribute("aria-label"), `animated=${animated}`).toBe(false);
+      cleanup();
+    }
+  });
+
+  it("scales eyes below 30 px and shifts or hides the mouth under a tache", () => {
+    // Below 30 px the eyes are 1.2 times larger: rx 2.4 instead of 2, glint 0.84 instead of 0.7.
+    for (const [size, rx, glint] of [
+      [29, "2.4", "0.84"],
+      [30, "2", "0.7"],
+    ] as const) {
+      const face = renderFace({ pose: "idle", size });
+      const eyes = face.querySelectorAll('ellipse[fill="var(--face-ink)"]');
+      const glints = face.querySelectorAll('circle[fill="#fff"]');
+      expect(eyes, `size ${size}`).toHaveLength(2);
+      expect(glints, `size ${size}`).toHaveLength(2);
+      for (const eye of eyes) expect(eye.getAttribute("rx"), `size ${size}`).toBe(rx);
+      for (const circle of glints) expect(circle.getAttribute("r"), `size ${size}`).toBe(glint);
+      cleanup();
+    }
+
+    const TACHE: Look = { ...PLAIN, accessories: ["tache"] };
+    // The failed mouth is a wave 0.6 below the mouth's y (32.6 -> 34.4 under a tache).
+    const failedPlain = renderFace({ pose: "failed" });
+    const failedTache = renderFace({ look: TACHE, pose: "failed" });
+    expect(failedPlain.querySelector('path[d^="M21.4 "]')?.getAttribute("d")).toBe(
+      "M21.4 33.2q1.3-1.3 2.6 0t2.6 0",
+    );
+    expect(failedTache.querySelector('path[d^="M21.4 "]')?.getAttribute("d")).toBe(
+      "M21.4 35q1.3-1.3 2.6 0t2.6 0",
+    );
+    // The waiting mouth is an "o" 0.2 below the mouth's y.
+    const waitingTache = renderFace({ look: TACHE, pose: "waiting" });
+    expect(waitingTache.querySelector('ellipse[cx="24"]')?.getAttribute("cy")).toBe("34.6");
+    // Tache hides the idle smile.
+    expect(renderFace({ pose: "idle" }).querySelector('path[d^="M21.6 "]')).not.toBeNull();
+    expect(renderFace({ look: TACHE, pose: "idle" }).querySelector('path[d^="M21.6 "]')).toBeNull();
+  });
+
+  it("animates only the working pose's paws", () => {
+    for (const pose of POSES.filter((p) => p !== "working")) {
+      expect(renderFace({ pose, animated: true }).outerHTML, pose).toBe(
+        renderFace({ pose }).outerHTML,
+      );
+      cleanup();
+    }
+
+    const still = renderFace({ pose: "working" });
+    const paws = still.querySelectorAll(".cr-tap");
+    expect([...paws].map((paw) => paw.getAttribute("class"))).toEqual([
+      "cr-tap",
+      "cr-tap cr-tap--2",
+    ]);
+
+    const { container } = render(<Face look={PLAIN} pose="working" size={34} animated />);
+    const face = container.firstElementChild as HTMLElement;
+    expect(face.tagName).toBe("SPAN");
+    expect(face.getAttribute("class")).toBe("cr cr--working cr--animated");
+    expect(face.style.getPropertyValue("--hue")).toBe("var(--hue-iris)");
+    const [drawing, leftPaw, rightPaw, ...rest] = face.children;
+    expect(rest).toEqual([]);
+
+    // The first svg is the still face without its paws' group, which comes last.
+    still.lastElementChild!.remove();
+    expect(drawing?.outerHTML).toBe(
+      `<svg viewBox="3 1 45 45" width="34" height="34">${still.innerHTML}</svg>`,
+    );
+    const paint =
+      'fill="var(--who-shade)" stroke="var(--face-ink)" stroke-opacity=".25" stroke-width=".6"';
+    expect(leftPaw?.outerHTML).toBe(
+      `<span class="cr-tap"><svg viewBox="3 1 45 45" width="34" height="34"><g ${paint}><ellipse cx="18" cy="40.4" rx="2.8" ry="1.9"></ellipse></g></svg></span>`,
+    );
+    expect(rightPaw?.outerHTML).toBe(
+      `<span class="cr-tap cr-tap--2"><svg viewBox="3 1 45 45" width="34" height="34"><g ${paint}><ellipse cx="30" cy="40.4" rx="2.8" ry="1.9"></ellipse></g></svg></span>`,
+    );
+  });
+
+  it("matches the Bureau book element counts for all seeded looks across poses", () => {
+    for (const [seed, label, bookCounts] of BOOK_ELEMENT_COUNTS) {
+      const look = buildLook(seed);
+      const counts = POSES.map((pose) => {
+        const count = renderFace({ look, pose }).querySelectorAll("*").length + 1;
+        cleanup();
+        return count;
+      });
       const expected = POSES.map(
         (pose, index) => bookCounts[index]! - (pose === "waiting" ? 2 : 1),
       );
-      expect(counts).toEqual(expected);
-    },
-  );
+      expect(counts, `${seed} (${label})`).toEqual(expected);
+    }
+  });
 });

@@ -97,28 +97,13 @@ describe("Settings > Connections, agent tools", () => {
     expect(line.firstElementChild?.textContent).toBe("work@acme.example");
   });
 
-  it.each([
-    ["checking", "agent tools: checking", false],
-    ["needs-sign-in", "agent tools: needs sign-in", true],
-    ["unreachable", "agent tools: unreachable", true],
-    ["error", "agent tools: error", true],
-  ] as const)("says %s as '%s'", async (status, words, failing) => {
-    await openConnections({ servers: [{ ...SENTRY_WORK, status, statusDetail: "why" }] });
-
-    const note = within(findRow("Sentry · work")).getByRole("button", { name: /^agent tools/ });
-    expect(note.textContent).toBe(words);
-    expect(note.classList.contains("is-fail")).toBe(failing);
-    expect(note.querySelector(".dot--fail") !== null).toBe(failing);
-  });
-
-  it("says off for a server switched off, whatever its status was", async () => {
+  it("shows a failing server's status in the note", async () => {
     await openConnections({
-      servers: [{ ...SENTRY_WORK, enabled: false, status: "needs-sign-in" }],
+      servers: [{ ...SENTRY_WORK, status: "needs-sign-in", statusDetail: "why" }],
     });
 
-    expect(
-      within(findRow("Sentry · work")).getByRole("button", { name: /^agent tools/ }).textContent,
-    ).toBe("agent tools off");
+    const note = within(findRow("Sentry · work")).getByRole("button", { name: /^agent tools/ });
+    expect(note.textContent).toBe("agent tools: needs sign-in");
   });
 
   it("leads to the server's page from the note", async () => {

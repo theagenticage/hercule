@@ -154,9 +154,9 @@ const deleteOrFail = async ({ base, token }: SetUpController, path: string): Pro
 };
 
 describe("a workflow whose plugin is disabled", () => {
-  it("is marked invalid and raises one notification that names the error", async () => {
+  it("marks invalid with one notification, blocks triggers and run.start, clears on re-enable or fixed save, and re-notifies only after revalidation", async () => {
     await withNotesController(async (controller) => {
-      const { base, token } = controller;
+      const { harness, base, token } = controller;
       const workflowId = await saveEnabledWorkflow(controller, NOTE_SOURCE);
       expect((await readWorkflow(controller, workflowId)).invalidSince).toBeUndefined();
 
@@ -164,7 +164,6 @@ describe("a workflow whose plugin is disabled", () => {
 
       const workflow = await readWorkflow(controller, workflowId);
       expect(workflow.invalidSince).toEqual(expect.any(String));
-      // The workflow stays enabled: the mark is separate from the user's switch.
       expect(workflow.enabled).toBe(true);
       const summary = (await (await get(base, "/api/v1/workflows", token)).json()) as {
         items: ReadonlyArray<{ id: string; invalidSince?: string }>;
@@ -183,49 +182,15 @@ describe("a workflow whose plugin is disabled", () => {
         { kind: "workflow.invalidated", actor: "system" },
       ]);
 
-      // Another change validates every workflow again. This one is still
-      // invalid, so it keeps its mark and raises no second notification.
+      // Another change revalidates everything; already-invalid workflow keeps its mark and raises no second notification.
       await deleteOrFail(controller, `/api/v1/agents/${await createAgent(base, token)}`);
       expect((await readWorkflow(controller, workflowId)).invalidSince).toBe(workflow.invalidSince);
       expect(await listInvalidNotifications(controller, workflowId)).toHaveLength(1);
-    });
-  });
 
-  it("loses the mark when the plugin is enabled again, and raises a new notification only after that", async () => {
-    await withNotesController(async (controller) => {
-      const { base, token } = controller;
-      const workflowId = await saveEnabledWorkflow(controller, NOTE_SOURCE);
-
-      await disablePlugin(base, token, "notes");
-      expect(await listInvalidNotifications(controller, workflowId)).toHaveLength(1);
-
-      await enablePlugin(controller, "notes");
-      expect((await readWorkflow(controller, workflowId)).invalidSince).toBeUndefined();
-      // The first notification stays: it reported what happened.
-      expect(await listInvalidNotifications(controller, workflowId)).toHaveLength(1);
-
-      await disablePlugin(base, token, "notes");
-      expect((await readWorkflow(controller, workflowId)).invalidSince).toEqual(expect.any(String));
-      expect(await listInvalidNotifications(controller, workflowId)).toHaveLength(2);
-      expect(await listValidityEntries(controller)).toEqual([
-        { kind: "workflow.invalidated", actor: "system" },
-        { kind: "workflow.revalidated", actor: "system" },
-        { kind: "workflow.invalidated", actor: "system" },
-      ]);
-    });
-  });
-
-  it("starts no run from its trigger and refuses run.start until the plugin is enabled again", async () => {
-    await withNotesController(async (controller) => {
-      const { harness, base, token } = controller;
-      const workflowId = await saveEnabledWorkflow(controller, NOTE_SOURCE);
-      await disablePlugin(base, token, "notes");
-
+      // While invalid, triggers skip it and run.start refuses it.
       const whileInvalid = await emitLabeledEvent(base, token, { added: ["triage"] });
       await waitUntilRouted(harness, whileInvalid);
       expect((await queryRuns(base, token, `workflowId=${workflowId}`)).items).toEqual([]);
-      // The router skipped the trigger. Had it matched, the run start would
-      // have been refused and reported as a trigger error.
       const triggerErrors = await get(base, "/api/v1/notifications?kind=core.trigger-error", token);
       expect(triggerErrors.status, await triggerErrors.clone().text()).toBe(200);
       expect(((await triggerErrors.json()) as { items: ReadonlyArray<unknown> }).items).toEqual([]);
@@ -236,8 +201,10 @@ describe("a workflow whose plugin is disabled", () => {
       expect(refusal.message).toContain("this workflow cannot run as it is saved now");
       expect(refusal.text).toContain(NOTE_APPEND_ACTION_ID);
 
-      // The trigger was stopped only while the workflow was invalid.
+      // Re-enabling clears the mark, preserves the prior notification, and allows triggers to fire.
       await enablePlugin(controller, "notes");
+      expect((await readWorkflow(controller, workflowId)).invalidSince).toBeUndefined();
+      expect(await listInvalidNotifications(controller, workflowId)).toHaveLength(1);
       const afterEnable = await emitLabeledEvent(base, token, { added: ["triage"] });
       const runs = await waitUntil(`a run started by the event ${afterEnable}`, async () => {
         const { items } = await queryRuns(base, token, `workflowId=${workflowId}`);
@@ -246,31 +213,33 @@ describe("a workflow whose plugin is disabled", () => {
       expect(runs.map((run) => run.origin)).toEqual([
         expect.objectContaining({ kind: "trigger", eventId: afterEnable }),
       ]);
-    });
-  });
 
-  it("loses the mark when a fixed source is saved", async () => {
-    await withNotesController(async (controller) => {
-      const { base, token } = controller;
-      const workflowId = await saveEnabledWorkflow(controller, NOTE_SOURCE);
+      // Disabling again raises a second notification, and saving a fixed source clears the mark.
       await disablePlugin(base, token, "notes");
+      expect((await readWorkflow(controller, workflowId)).invalidSince).toEqual(expect.any(String));
+      expect(await listInvalidNotifications(controller, workflowId)).toHaveLength(2);
+      expect(await listValidityEntries(controller)).toEqual([
+        { kind: "workflow.invalidated", actor: "system" },
+        { kind: "workflow.revalidated", actor: "system" },
+        { kind: "workflow.invalidated", actor: "system" },
+      ]);
 
-      const response = await updateWorkflow(base, token, workflowId, { source: FIXED_SOURCE });
-      expect(response.status, await response.clone().text()).toBe(200);
-      const { workflow } = (await response.json()) as { workflow: Workflow };
-
-      expect(workflow.invalidSince).toBeUndefined();
+      const fixedResponse = await updateWorkflow(base, token, workflowId, { source: FIXED_SOURCE });
+      expect(fixedResponse.status, await fixedResponse.clone().text()).toBe(200);
+      expect(
+        ((await fixedResponse.json()) as { workflow: Workflow }).workflow.invalidSince,
+      ).toBeUndefined();
       expect((await readWorkflow(controller, workflowId)).invalidSince).toBeUndefined();
     });
   });
 });
 
-describe("a workflow whose Agent is deleted", () => {
-  it("is marked invalid and raises one notification", async () => {
+describe("a workflow whose Agent or default Connection is deleted", () => {
+  it("is marked invalid and raises one notification in each case", async () => {
     await withNotesController(async (controller) => {
       const { base, token } = controller;
       const agentId = await createAgent(base, token);
-      const workflowId = await saveEnabledWorkflow(
+      const agentWorkflowId = await saveEnabledWorkflow(
         controller,
         buildLabeledSource(
           [
@@ -281,27 +250,18 @@ describe("a workflow whose Agent is deleted", () => {
           ].join("\n"),
         ),
       );
-
       await deleteOrFail(controller, `/api/v1/agents/${agentId}`);
+      expect((await readWorkflow(controller, agentWorkflowId)).invalidSince).toEqual(
+        expect.any(String),
+      );
+      const agentNotifications = await listInvalidNotifications(controller, agentWorkflowId);
+      expect(agentNotifications).toHaveLength(1);
+      expect(agentNotifications[0]!.body).toContain("steps.0.agent: No Agent has this id.");
 
-      expect((await readWorkflow(controller, workflowId)).invalidSince).toEqual(expect.any(String));
-      const notifications = await listInvalidNotifications(controller, workflowId);
-      expect(notifications).toHaveLength(1);
-      expect(notifications[0]!.body).toContain("steps.0.agent: No Agent has this id.");
-    });
-  });
-});
-
-describe("a workflow whose default Connection is deleted", () => {
-  it("is marked invalid and raises one notification", async () => {
-    await withNotesController(async (controller) => {
-      const { base, token } = controller;
       const connectionId = await createConnection(base, token, "github/github", {
         pat: ACCEPTED_GITHUB_TOKEN,
       });
-      // A Connection input's default does not hold the Connection in place,
-      // so the delete succeeds and the workflow stops validating.
-      const workflowId = await saveEnabledWorkflow(
+      const connectionWorkflowId = await saveEnabledWorkflow(
         controller,
         [
           `name: ${WORKFLOW_NAME}`,
@@ -316,11 +276,11 @@ describe("a workflow whose default Connection is deleted", () => {
           "",
         ].join("\n"),
       );
-
       await deleteOrFail(controller, `/api/v1/connections/${connectionId}`);
-
-      expect((await readWorkflow(controller, workflowId)).invalidSince).toEqual(expect.any(String));
-      expect(await listInvalidNotifications(controller, workflowId)).toHaveLength(1);
+      expect((await readWorkflow(controller, connectionWorkflowId)).invalidSince).toEqual(
+        expect.any(String),
+      );
+      expect(await listInvalidNotifications(controller, connectionWorkflowId)).toHaveLength(1);
     });
   });
 });
@@ -487,41 +447,27 @@ describe("a workflow whose Agent runs in its account's default harness", () => {
 // operation with an interrupt that lands as soon as its first transaction
 // commits, as a hang-up does, and then reads the workflow over HTTP.
 describe("a client that hangs up at the commit of a change that invalidates a workflow", () => {
-  it("still leaves the workflow marked when it disables the plugin", async () => {
-    await withNotesController(async (controller) => {
-      const workflowId = await saveEnabledWorkflow(controller, NOTE_SOURCE);
-
-      const exit = await controller.harness.runInterruptedAtCommit(
-        Effect.flatMap(Plugins, (plugins) => plugins.disable("notes")),
-      );
-
-      expect(Exit.hasInterrupts(exit)).toBe(true);
-
-      expect((await readWorkflow(controller, workflowId)).invalidSince).toEqual(expect.any(String));
-    });
-  });
-
-  it("still starts the plugin and clears the mark when it enables the plugin", async () => {
-    await withNotesController(async (controller) => {
-      const workflowId = await saveEnabledWorkflow(controller, NOTE_SOURCE);
-      await disablePlugin(controller.base, controller.token, "notes");
-      expect((await readWorkflow(controller, workflowId)).invalidSince).toEqual(expect.any(String));
-
-      const exit = await controller.harness.runInterruptedAtCommit(
-        Effect.flatMap(Plugins, (plugins) => plugins.enable("notes")),
-      );
-
-      expect(Exit.hasInterrupts(exit)).toBe(true);
-
-      expect((await readWorkflow(controller, workflowId)).invalidSince).toBeUndefined();
-    });
-  });
-
-  it("still leaves the workflow marked when it deletes the Agent the workflow names", async () => {
+  it("still marks or clears validity when interrupted at commit of plugin toggle, agent delete, or connection delete", async () => {
     await withNotesController(async (controller) => {
       const { base, token } = controller;
+      const pluginWorkflowId = await saveEnabledWorkflow(controller, NOTE_SOURCE);
+
+      const disableExit = await controller.harness.runInterruptedAtCommit(
+        Effect.flatMap(Plugins, (plugins) => plugins.disable("notes")),
+      );
+      expect(Exit.hasInterrupts(disableExit)).toBe(true);
+      expect((await readWorkflow(controller, pluginWorkflowId)).invalidSince).toEqual(
+        expect.any(String),
+      );
+
+      const enableExit = await controller.harness.runInterruptedAtCommit(
+        Effect.flatMap(Plugins, (plugins) => plugins.enable("notes")),
+      );
+      expect(Exit.hasInterrupts(enableExit)).toBe(true);
+      expect((await readWorkflow(controller, pluginWorkflowId)).invalidSince).toBeUndefined();
+
       const agentId = await createAgent(base, token);
-      const workflowId = await saveEnabledWorkflow(
+      const agentWorkflowId = await saveEnabledWorkflow(
         controller,
         buildLabeledSource(
           [
@@ -532,24 +478,18 @@ describe("a client that hangs up at the commit of a change that invalidates a wo
           ].join("\n"),
         ),
       );
-
-      const exit = await controller.harness.runInterruptedAtCommit(
+      const agentExit = await controller.harness.runInterruptedAtCommit(
         Effect.flatMap(AgentService, (agents) => agents.delete(agentId)),
       );
+      expect(Exit.hasInterrupts(agentExit)).toBe(true);
+      expect((await readWorkflow(controller, agentWorkflowId)).invalidSince).toEqual(
+        expect.any(String),
+      );
 
-      expect(Exit.hasInterrupts(exit)).toBe(true);
-
-      expect((await readWorkflow(controller, workflowId)).invalidSince).toEqual(expect.any(String));
-    });
-  });
-
-  it("still leaves the workflow marked when it deletes the Connection the workflow names", async () => {
-    await withNotesController(async (controller) => {
-      const { base, token } = controller;
       const connectionId = await createConnection(base, token, "github/github", {
         pat: ACCEPTED_GITHUB_TOKEN,
       });
-      const workflowId = await saveEnabledWorkflow(
+      const connectionWorkflowId = await saveEnabledWorkflow(
         controller,
         [
           `name: ${WORKFLOW_NAME}`,
@@ -564,14 +504,13 @@ describe("a client that hangs up at the commit of a change that invalidates a wo
           "",
         ].join("\n"),
       );
-
-      const exit = await controller.harness.runInterruptedAtCommit(
+      const connectionExit = await controller.harness.runInterruptedAtCommit(
         Effect.flatMap(ConnectionService, (connections) => connections.delete(connectionId)),
       );
-
-      expect(Exit.hasInterrupts(exit)).toBe(true);
-
-      expect((await readWorkflow(controller, workflowId)).invalidSince).toEqual(expect.any(String));
+      expect(Exit.hasInterrupts(connectionExit)).toBe(true);
+      expect((await readWorkflow(controller, connectionWorkflowId)).invalidSince).toEqual(
+        expect.any(String),
+      );
     });
   });
 

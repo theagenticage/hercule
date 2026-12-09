@@ -69,73 +69,48 @@ describe("secret.*", () => {
       expect(deleted).toHaveLength(1);
       expect(deleted[0]?.actor).toBe("user");
       expect(JSON.stringify(deleted[0]?.payload)).not.toContain(VALUE);
-    });
-  });
 
-  it("returns 404 for a name that was never stored", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      const response = await send("DELETE", base, buildSecretsPath(OWNER, "absent"), { token });
+      // Refusals: missing name (404), core owner write (400), connection owner write/delete (400),
+      // separator in owner id (400), unauthenticated (401).
+      const absent = await send("DELETE", base, buildSecretsPath(OWNER, "absent"), { token });
+      expect(absent.status, "delete absent").toBe(404);
+      expect(await absent.json()).toMatchObject({ error: { code: "not_found" } });
 
-      expect(response.status).toBe(404);
-      expect(await response.json()).toMatchObject({ error: { code: "not_found" } });
-    });
-  });
+      const coreWrite = await send(
+        "PUT",
+        base,
+        buildSecretsPath("core/controller", "signing-key"),
+        {
+          body: { value: VALUE },
+          token,
+        },
+      );
+      expect(coreWrite.status, "core owner write").toBe(400);
+      expect(await coreWrite.json()).toMatchObject({ error: { code: "validation" } });
 
-  it("rejects a write to the core owner, which is the controller's own key material", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      const response = await send("PUT", base, buildSecretsPath("core/controller", "signing-key"), {
-        body: { value: VALUE },
-        token,
-      });
-
-      expect(response.status).toBe(400);
-      expect(await response.json()).toMatchObject({ error: { code: "validation" } });
-    });
-  });
-
-  it("rejects a write or a delete of a Connection's credentials, which would skip the account check", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      const path = buildSecretsPath("connection/0198e4b0-0000-7000-8000-000000000002", "pat");
-
-      const written = await send("PUT", base, path, { body: { value: VALUE }, token });
-      expect(written.status).toBe(400);
-      expect(await written.json()).toMatchObject({
+      const connPath = buildSecretsPath("connection/0198e4b0-0000-7000-8000-000000000002", "pat");
+      const connWrite = await send("PUT", base, connPath, { body: { value: VALUE }, token });
+      expect(connWrite.status, "connection write").toBe(400);
+      expect(await connWrite.json()).toMatchObject({
         error: { code: "validation", message: expect.stringContaining("same account") as unknown },
       });
-
-      const removed = await send("DELETE", base, path, { token });
-      expect(removed.status).toBe(400);
-      expect(await removed.json()).toMatchObject({
+      const connDel = await send("DELETE", base, connPath, { token });
+      expect(connDel.status, "connection delete").toBe(400);
+      expect(await connDel.json()).toMatchObject({
         error: {
           code: "validation",
           message: expect.stringContaining("deleting the Connection") as unknown,
         },
       });
-    });
-  });
 
-  it("rejects an owner id that contains the separator the encryption binding uses", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      const response = await send("PUT", base, buildSecretsPath("plugin/a%7Cb", "k"), {
+      const sepWrite = await send("PUT", base, buildSecretsPath("plugin/a%7Cb", "k"), {
         body: { value: VALUE },
         token,
       });
+      expect(sepWrite.status, "separator in owner id").toBe(400);
+      expect(await sepWrite.json()).toMatchObject({ error: { code: "validation" } });
 
-      expect(response.status).toBe(400);
-      expect(await response.json()).toMatchObject({ error: { code: "validation" } });
-    });
-  });
-
-  it("needs a credential, like every operation after setup", async () => {
-    await withServer(async ({ base }) => {
-      await completeSetup(base);
-      const response = await send("GET", base, "/api/v1/secrets");
-
-      expect(response.status).toBe(401);
+      expect((await send("GET", base, "/api/v1/secrets")).status, "unauthenticated").toBe(401);
     });
   });
 });

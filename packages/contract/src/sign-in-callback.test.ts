@@ -40,22 +40,30 @@ describe("parseCallbackQuery", () => {
     expect(parseCallbackQuery("code=c1&state=s1#done")).toMatchObject({ code: "c1", state: "s1" });
   });
 
-  it.each([
-    ["a repeated parameter", "code=a&state=s&code=b", "a parameter appears twice"],
-    ["a repeated state", "code=a&state=s&state=t", "a parameter appears twice"],
-    ["a repeated parameter of another name", "code=a&state=s&x=1&x=2", "a parameter appears twice"],
-    ["no state", "code=a", "there is no state"],
-    ["an empty state", "code=a&state=", "there is no state"],
-    ["no code and no error", "state=s", "both a code and an error, or neither"],
-    ["both a code and an error", "code=a&error=access_denied&state=s", "both a code and an error"],
-    ["an empty code", "code=&state=s", "both a code and an error, or neither"],
-    ["an empty query", "", "there is no state"],
-    ["text that only starts like an address", "http://[bad", "this is not an address"],
-  ])("refuses %s", (_name, text, message) => {
-    expect(refusal(text)).toContain(message);
-  });
-
-  it("never puts the text in the reason, because it holds a code", () => {
+  it("refuses malformed, duplicate, or incomplete callback queries without leaking secrets", () => {
+    const cases: ReadonlyArray<readonly [string, string, string]> = [
+      ["a repeated parameter", "code=a&state=s&code=b", "a parameter appears twice"],
+      ["a repeated state", "code=a&state=s&state=t", "a parameter appears twice"],
+      [
+        "a repeated parameter of another name",
+        "code=a&state=s&x=1&x=2",
+        "a parameter appears twice",
+      ],
+      ["no state", "code=a", "there is no state"],
+      ["an empty state", "code=a&state=", "there is no state"],
+      ["no code and no error", "state=s", "both a code and an error, or neither"],
+      [
+        "both a code and an error",
+        "code=a&error=access_denied&state=s",
+        "both a code and an error",
+      ],
+      ["an empty code", "code=&state=s", "both a code and an error, or neither"],
+      ["an empty query", "", "there is no state"],
+      ["text that only starts like an address", "http://[bad", "this is not an address"],
+    ];
+    for (const [label, text, message] of cases) {
+      expect(refusal(text), label).toContain(message);
+    }
     expect(refusal("code=SECRET-CODE&state=s&state=t")).not.toContain("SECRET-CODE");
   });
 });

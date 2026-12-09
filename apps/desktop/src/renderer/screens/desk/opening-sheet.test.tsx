@@ -9,7 +9,6 @@ const PLACES: SheetPlaces = {
   destination: { left: 600, top: 58, width: 468, height: 700 },
 };
 
-/** Draws a sheet with a button inside, which a test can press for focus. */
 const draw = (isOpen: boolean, onClosed: () => void, contentKey = "a") => (
   <OpeningSheet
     isOpen={isOpen}
@@ -26,7 +25,7 @@ const draw = (isOpen: boolean, onClosed: () => void, contentKey = "a") => (
 );
 
 describe("OpeningSheet", () => {
-  it("is a dialog named by its label that stays usable while open, and inert once closing", async () => {
+  it("stays usable while open, becomes inert and calls onClosed once when closing, and cancels close if reopened", async () => {
     const onClosed = vi.fn();
     const { rerender } = render(draw(true, onClosed));
     const sheet = screen.getByRole("dialog", { name: "Details" });
@@ -34,40 +33,29 @@ describe("OpeningSheet", () => {
     expect(sheet.getAttribute("aria-modal")).toBe("false");
 
     rerender(draw(false, onClosed));
+    rerender(draw(true, onClosed));
+    expect(sheet.hasAttribute("inert")).toBe(false);
+    expect(onClosed).not.toHaveBeenCalled();
 
+    rerender(draw(false, onClosed));
     expect(sheet.hasAttribute("inert")).toBe(true);
     await waitFor(() => {
       expect(onClosed).toHaveBeenCalledTimes(1);
     });
   });
 
-  it("never calls onClosed for a sheet that was opened again while it closed", async () => {
-    const onClosed = vi.fn();
-    const { rerender } = render(draw(true, onClosed));
-
-    rerender(draw(false, onClosed));
-    rerender(draw(true, onClosed));
-    // Give a late call the time to come.
-    await new Promise((resolve) => setTimeout(resolve, 150));
-
-    expect(onClosed).not.toHaveBeenCalled();
-    expect(screen.getByRole("dialog").hasAttribute("inert")).toBe(false);
-  });
-
-  it("does not take the focus when it opens, and keeps it in the sheet across a swap if it was there", () => {
+  it("does not steal focus on open, and moves focus to the swapped heading if focus was inside", () => {
     const onClosed = vi.fn();
     const { rerender } = render(draw(true, onClosed));
     expect(document.activeElement).toBe(document.body);
 
     screen.getByRole("button", { name: "Inside" }).focus();
     rerender(draw(true, onClosed, "b"));
-
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Words of b" }));
   });
 });
 
 describe("OpeningSheet that follows its content", () => {
-  /** A ResizeObserver a test can fire by hand. */
   const watchers: Array<() => void> = [];
   class FakeResizeObserver {
     constructor(callback: () => void) {
@@ -83,13 +71,12 @@ describe("OpeningSheet that follows its content", () => {
     vi.restoreAllMocks();
   });
 
-  /** Draws a sheet whose one element of words is `height` tall, and counts how often the places are read. */
   const drawFollowing = (followsContent: boolean) => {
     vi.stubGlobal("ResizeObserver", FakeResizeObserver);
     let height = 100;
     vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(() => height);
     const readPlaces = vi.fn(() => PLACES);
-    render(
+    const view = render(
       <OpeningSheet
         isOpen
         contentKey="a"
@@ -103,6 +90,7 @@ describe("OpeningSheet that follows its content", () => {
     );
     return {
       readPlaces,
+      unmount: view.unmount,
       grow: (to: number): void => {
         height = to;
         for (const watcher of watchers) watcher();
@@ -110,30 +98,22 @@ describe("OpeningSheet that follows its content", () => {
     };
   };
 
-  it("reads the places again when its words grow after it was measured, so a late read is not clipped", () => {
-    const { readPlaces, grow } = drawFollowing(true);
-    const readsWhenOpened = readPlaces.mock.calls.length;
+  it("re-measures only when followsContent is true and content height changes", () => {
+    const following = drawFollowing(true);
+    const initialReads = following.readPlaces.mock.calls.length;
 
-    grow(260);
+    following.grow(100);
+    expect(following.readPlaces.mock.calls.length).toBe(initialReads);
 
-    expect(readPlaces.mock.calls.length).toBe(readsWhenOpened + 1);
-  });
+    following.grow(260);
+    expect(following.readPlaces.mock.calls.length).toBe(initialReads + 1);
+    following.unmount();
 
-  it("does not read the places again when the words keep their height", () => {
-    const { readPlaces, grow } = drawFollowing(true);
-    const readsWhenOpened = readPlaces.mock.calls.length;
-
-    grow(100);
-
-    expect(readPlaces.mock.calls.length).toBe(readsWhenOpened);
-  });
-
-  it("leaves a sheet whose height the page decides alone", () => {
-    const { readPlaces, grow } = drawFollowing(false);
-    const readsWhenOpened = readPlaces.mock.calls.length;
-    grow(260);
-
+    watchers.length = 0;
+    const fixed = drawFollowing(false);
+    const fixedReads = fixed.readPlaces.mock.calls.length;
+    fixed.grow(260);
     expect(watchers).toHaveLength(0);
-    expect(readPlaces.mock.calls.length).toBe(readsWhenOpened);
+    expect(fixed.readPlaces.mock.calls.length).toBe(fixedReads);
   });
 });

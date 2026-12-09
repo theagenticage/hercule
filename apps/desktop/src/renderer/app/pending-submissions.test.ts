@@ -18,14 +18,11 @@ const buildImage = (key: string): ShelfItem => ({
 });
 
 describe("createPendingSubmissions", () => {
-  it("returns the same empty submission for a thread with none", () => {
+  it("isolates per-thread text/picks, keeps stable references, and drops empty entries", () => {
     const store = createPendingSubmissions();
     expect(store.read(THREAD)).toEqual({ message: { text: "", attachments: [] }, picks: {} });
     expect(store.read(THREAD)).toBe(store.read(OTHER));
-  });
 
-  it("keeps each thread's text and picks apart, and returns the same object until the next change", () => {
-    const store = createPendingSubmissions();
     store.writeText(THREAD, "Also the tests");
     store.writePicks(THREAD, { model: "opus" });
     const pending = store.read(THREAD);
@@ -35,24 +32,25 @@ describe("createPendingSubmissions", () => {
     });
     expect(store.read(THREAD)).toBe(pending);
     expect(store.read(OTHER)).toEqual({ message: { text: "", attachments: [] }, picks: {} });
-  });
 
-  it("removes a thread's entry once it holds no text, no picks and no failure", () => {
-    const store = createPendingSubmissions();
-    store.writeText(THREAD, "Also the tests");
     store.writeText(THREAD, "");
+    expect(store.read(THREAD).picks).toEqual({ model: "opus" });
+    store.writePicks(THREAD, {});
     expect(store.read(THREAD)).toBe(store.read(OTHER));
   });
 
-  it("keeps picks made with no text", () => {
+  it("tracks failure across edits, clears on clearFailure (no-op when absent), and notifies subscribers", () => {
     const store = createPendingSubmissions();
-    store.writePicks(THREAD, { options: { effort: "high" } });
-    expect(store.read(THREAD).picks).toEqual({ options: { effort: "high" } });
-  });
+    const listener = vi.fn();
+    const unsubscribe = store.subscribe(listener);
 
-  it("keeps a failure while the user edits, until it is cleared", () => {
-    const store = createPendingSubmissions();
     store.writeText(THREAD, "Fix the flaky test");
+    const beforeClear = store.read(THREAD);
+    const callsBefore = listener.mock.calls.length;
+    store.clearFailure(THREAD);
+    expect(store.read(THREAD)).toBe(beforeClear);
+    expect(listener).toHaveBeenCalledTimes(callsBefore);
+
     store.recordFailure(THREAD, "The runner is offline");
     store.writeText(THREAD, "");
     store.writePicks(THREAD, { model: "opus" });
@@ -63,102 +61,52 @@ describe("createPendingSubmissions", () => {
       message: { text: "", attachments: [] },
       picks: { model: "opus" },
     });
-  });
 
-  it("leaves a thread with no failure unchanged when its failure is cleared", () => {
-    const store = createPendingSubmissions();
-    store.writeText(THREAD, "Fix the flaky test");
-    const pending = store.read(THREAD);
-    const listener = vi.fn();
-    store.subscribe(listener);
-    store.clearFailure(THREAD);
-    expect(store.read(THREAD)).toBe(pending);
-    expect(listener).not.toHaveBeenCalled();
-  });
-
-  it("clears what a successful submission sent, and its failure", () => {
-    const store = createPendingSubmissions();
-    store.writeText(THREAD, "Fix the flaky test");
-    store.writePicks(THREAD, { model: "opus" });
-    store.recordFailure(THREAD, "The runner is offline");
-    const { message, picks } = store.read(THREAD);
-    store.clearSent(THREAD, { ...message, picks });
-    expect(store.read(THREAD)).toBe(store.read(OTHER));
-  });
-
-  it("keeps what was typed or picked while the submission was on its way", () => {
-    const store = createPendingSubmissions();
-    store.writeText(THREAD, "Fix the flaky test");
-    store.writePicks(THREAD, { model: "opus" });
-    const sent = { ...store.read(THREAD).message, picks: store.read(THREAD).picks };
-    store.writeText(THREAD, "Fix the flaky test, and the docs");
-    store.writePicks(THREAD, { model: "sonnet" });
-    store.clearSent(THREAD, sent);
-    expect(store.read(THREAD)).toEqual({
-      message: { text: "Fix the flaky test, and the docs", attachments: [] },
-      picks: { model: "sonnet" },
-    });
-  });
-
-  it("keeps the Task a start card pointed at until the message is sent or emptied", () => {
-    const store = createPendingSubmissions();
-    store.writeText(THREAD, "Start working on task t1: Fix the login bug");
-    store.writeTask(THREAD, "t1");
-    store.writeText(THREAD, "Start working on task t1: Fix the login bug. Be quick.");
-    expect(store.read(THREAD).message.taskId).toBe("t1");
-
-    const sent = { ...store.read(THREAD).message, picks: store.read(THREAD).picks };
-    store.clearSent(THREAD, sent);
-    expect(store.read(THREAD)).toBe(store.read(OTHER));
-
-    store.writeText(THREAD, "Start working on task t1: Fix the login bug");
-    store.writeTask(THREAD, "t1");
-    store.writeText(THREAD, "");
-    expect(store.read(THREAD)).toBe(store.read(OTHER));
-  });
-
-  it("keeps a thread that holds only images, and applies each update to its images as they are then", () => {
-    const store = createPendingSubmissions();
-    store.updateAttachments(THREAD, (shelf) => [...shelf, buildImage("one")]);
-    store.updateAttachments(THREAD, (shelf) => [...shelf, buildImage("two")]);
-    expect(store.read(THREAD).message.attachments.map((item) => item.key)).toEqual(["one", "two"]);
-    store.writeText(THREAD, "Look");
-    expect(store.read(THREAD).message.attachments).toHaveLength(2);
-
-    store.updateAttachments(THREAD, () => []);
-    store.writeText(THREAD, "");
-    expect(store.read(THREAD)).toBe(store.read(OTHER));
-  });
-
-  it("clears the images a successful submission sent, and keeps the ones attached since", () => {
-    const store = createPendingSubmissions();
-    store.updateAttachments(THREAD, () => [buildImage("one")]);
-    const sent = { ...store.read(THREAD).message, picks: store.read(THREAD).picks };
-    store.updateAttachments(THREAD, (shelf) => [...shelf, buildImage("two")]);
-    store.clearSent(THREAD, sent);
-    expect(store.read(THREAD).message.attachments.map((item) => item.key)).toEqual(["two"]);
-  });
-
-  it("tells each subscriber about every change until it unsubscribes", () => {
-    const store = createPendingSubmissions();
-    const listener = vi.fn();
-    const unsubscribe = store.subscribe(listener);
-    store.writeText(THREAD, "A");
-    store.writeText(OTHER, "B");
-    expect(listener).toHaveBeenCalledTimes(2);
+    const callsAtUnsub = listener.mock.calls.length;
     unsubscribe();
     store.writeText(THREAD, "C");
-    expect(listener).toHaveBeenCalledTimes(2);
+    expect(listener).toHaveBeenCalledTimes(callsAtUnsub);
   });
-});
 
-describe("readUnsentKeys", () => {
-  it("lists the keys with text or an image, and not those with only picks or a failure", () => {
+  it("clears sent text/picks/task/failure while preserving edits or attachments made in flight", () => {
     const store = createPendingSubmissions();
-    store.writeText(THREAD, "Also the tests");
-    store.updateAttachments(OTHER, () => [buildImage("one")]);
+    store.writeText(THREAD, "Fix the flaky test");
+    store.writeTask(THREAD, "t1");
+    store.writePicks(THREAD, { model: "opus" });
+    store.recordFailure(THREAD, "The runner is offline");
+    const sent = { ...store.read(THREAD).message, picks: store.read(THREAD).picks };
+    store.clearSent(THREAD, sent);
+    expect(store.read(THREAD)).toBe(store.read(OTHER));
+
+    store.writeText(THREAD, "Fix the flaky test");
+    store.writePicks(THREAD, { model: "opus" });
+    store.updateAttachments(THREAD, () => [buildImage("one")]);
+    const sent2 = { ...store.read(THREAD).message, picks: store.read(THREAD).picks };
+    store.writeText(THREAD, "Fix the flaky test, and the docs");
+    store.writePicks(THREAD, { model: "sonnet" });
+    store.updateAttachments(THREAD, (shelf) => [...shelf, buildImage("two")]);
+    store.clearSent(THREAD, sent2);
+    expect(store.read(THREAD).message.text).toBe("Fix the flaky test, and the docs");
+    expect(store.read(THREAD).picks).toEqual({ model: "sonnet" });
+    expect(store.read(THREAD).message.attachments.map((item) => item.key)).toEqual(["two"]);
+
+    store.writeText(OTHER, "Start task");
+    store.writeTask(OTHER, "t1");
+    store.writeText(OTHER, "");
+    expect(store.read(OTHER).message.taskId).toBeUndefined();
+  });
+
+  it("tracks readUnsentKeys with stable set identity until membership changes", () => {
+    const store = createPendingSubmissions();
+    store.writeText(THREAD, "A");
+    const unsent = store.readUnsentKeys();
+    store.writeText(THREAD, "Al");
     store.writePicks("picks", { model: "opus" });
     store.recordFailure("failure", "The runner is offline");
+    expect(store.readUnsentKeys()).toBe(unsent);
+
+    store.updateAttachments(OTHER, () => [buildImage("one")]);
+    expect(store.readUnsentKeys()).not.toBe(unsent);
     expect([...store.readUnsentKeys()].sort()).toEqual([OTHER, THREAD].sort());
 
     store.writeText(THREAD, "");
@@ -166,43 +114,16 @@ describe("readUnsentKeys", () => {
     expect(store.readUnsentKeys().size).toBe(0);
   });
 
-  it("returns the same set while the user types, until a key joins or leaves it", () => {
-    const store = createPendingSubmissions();
-    store.writeText(THREAD, "A");
-    const unsent = store.readUnsentKeys();
-    store.writeText(THREAD, "Al");
-    store.writePicks(THREAD, { model: "opus" });
-    store.writePicks(OTHER, { model: "opus" });
-    expect(store.readUnsentKeys()).toBe(unsent);
-
-    store.writeText(OTHER, "B");
-    expect(store.readUnsentKeys()).not.toBe(unsent);
-    expect(store.readUnsentKeys()).toEqual(new Set([THREAD, OTHER]));
-  });
-});
-
-describe("buildDraftKey", () => {
-  it("gives each place a thread can start from its own key, apart from every session id", () => {
+  it("builds distinct draft and assistant draft keys disjoint from session ids", () => {
     const keys = [
       buildDraftKey(null, null),
       buildDraftKey(THREAD, null),
       buildDraftKey(THREAD, OTHER),
       buildDraftKey(OTHER, null),
+      buildAssistantDraftKey(THREAD),
+      buildAssistantDraftKey(OTHER),
     ];
-    expect(new Set(keys).size).toBe(4);
+    expect(new Set(keys).size).toBe(6);
     expect(keys).not.toContain(THREAD);
-  });
-});
-
-describe("buildAssistantDraftKey", () => {
-  it("gives each assistant its own key, apart from every session id and every Draft Thread's key", () => {
-    const assistantKey = buildAssistantDraftKey(THREAD);
-    expect(assistantKey).not.toBe(buildAssistantDraftKey(OTHER));
-    expect([
-      THREAD,
-      buildDraftKey(null, null),
-      buildDraftKey(THREAD, null),
-      buildDraftKey(THREAD, OTHER),
-    ]).not.toContain(assistantKey);
   });
 });

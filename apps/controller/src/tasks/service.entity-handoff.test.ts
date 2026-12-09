@@ -159,36 +159,40 @@ const createTask = (stage: TaskStage, refs: ReadonlyArray<ExternalRef> = [REF]) 
   );
 
 describe("the stage revision", () => {
-  it.each([
-    ["an update that names the stage the Task has", "planned", { stage: "planned" }, 1],
-    ["an update that moves the stage", "planned", { stage: "building" }, 1],
-    ["a status that moves the stage", "planned", { status: "in-progress" }, 1],
-    ["a move that names the stage the Task has", "planned", { move: { stage: "planned" } }, 1],
-    ["a move to another stage", "planned", { move: { stage: "building" } }, 1],
-    ["a title edit", "planned", { title: "Renamed" }, 0],
-    ["a status the stage already reads as", "building", { status: "in-progress" }, 0],
-    ["a move inside the cell", "planned", { move: { afterTaskId: null } }, 0],
-  ] as const)("after %s rises by %i", async (_name, stage, change, rise) => {
-    const result = await run(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        const task = yield* createTask(stage);
-        yield* TestClock.adjust(60_000);
-        if ("move" in change) yield* tasks.move({ id: task.id, ...change.move });
-        else yield* tasks.update({ taskId: task.id, ...change });
-        return {
-          task,
-          after: yield* tasks.read(task.id),
-          revision: yield* readStageRevision(task.id),
-          events: yield* readEventsOfKind("task.updated"),
-        };
-      }),
-    );
-    expect(result.revision).toBe(rise);
-    // A decision that kept the stage leaves nothing else behind: no event, no new time.
-    if ("stage" in change && change.stage === stage) {
-      expect(result.events).toEqual([]);
-      expect(result.after.updatedAt).toBe(result.task.updatedAt);
+  it("rises on every stage decision and on nothing else", async () => {
+    const cases = [
+      ["an update that names the stage the Task has", "planned", { stage: "planned" }, 1],
+      ["an update that moves the stage", "planned", { stage: "building" }, 1],
+      ["a status that moves the stage", "planned", { status: "in-progress" }, 1],
+      ["a move that names the stage the Task has", "planned", { move: { stage: "planned" } }, 1],
+      ["a move to another stage", "planned", { move: { stage: "building" } }, 1],
+      ["a title edit", "planned", { title: "Renamed" }, 0],
+      ["a status the stage already reads as", "building", { status: "in-progress" }, 0],
+      ["a move inside the cell", "planned", { move: { afterTaskId: null } }, 0],
+    ] as const;
+
+    for (const [name, stage, change, rise] of cases) {
+      const result = await run(
+        Effect.gen(function* () {
+          const tasks = yield* TaskService;
+          const task = yield* createTask(stage);
+          yield* TestClock.adjust(60_000);
+          if ("move" in change) yield* tasks.move({ id: task.id, ...change.move });
+          else yield* tasks.update({ taskId: task.id, ...change });
+          return {
+            task,
+            after: yield* tasks.read(task.id),
+            revision: yield* readStageRevision(task.id),
+            events: yield* readEventsOfKind("task.updated"),
+          };
+        }),
+      );
+      expect(result.revision, name).toBe(rise);
+      // A decision that kept the stage leaves nothing else behind: no event, no new time.
+      if ("stage" in change && change.stage === stage) {
+        expect(result.events, name).toEqual([]);
+        expect(result.after.updatedAt, name).toBe(result.task.updatedAt);
+      }
     }
   });
 });
@@ -241,10 +245,11 @@ describe("recordHandoff for a card", () => {
     expect(result.created).toHaveLength(1);
   });
 
-  it("moves a Task at exploring or planned to building, and raises the revision", async () => {
+  it("moves exploring/planned to building, keeps other stages, follows merged ids, and raises revision", async () => {
     const results = await run(
       Effect.gen(function* () {
-        const out: Array<unknown> = [];
+        const tasks = yield* TaskService;
+        const moved: Array<unknown> = [];
         for (const stage of ["exploring", "planned"] as const) {
           const task = yield* createTask(stage);
           const before = yield* readStageRevision(task.id);
@@ -252,62 +257,57 @@ describe("recordHandoff for a card", () => {
             taskId: task.id,
             entry: { ref: REF, runId: newId() },
           });
-          out.push({
+          moved.push({
             stageBefore: recorded.stageBefore,
             stage: recorded.task.stage,
             created: recorded.created,
             rose: recorded.stageRevision - before,
           });
         }
-        return out;
-      }),
-    );
-    expect(results).toEqual([
-      { stageBefore: "exploring", stage: "building", created: false, rose: 1 },
-      { stageBefore: "planned", stage: "building", created: false, rose: 1 },
-    ]);
-  });
 
-  it("keeps a Task at any other stage where it is, and still raises the revision", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const task = yield* createTask("in-review");
-        const before = yield* readStageRevision(task.id);
-        const recorded = yield* recordHandoff({
-          taskId: task.id,
+        const inReview = yield* createTask("in-review");
+        const eventsBefore = (yield* readEventsOfKind("task.updated")).length;
+        const beforeReview = yield* readStageRevision(inReview.id);
+        const kept = yield* recordHandoff({
+          taskId: inReview.id,
           entry: { ref: REF, runId: newId() },
         });
-        const events = yield* readEventsOfKind("task.updated");
-        return { recorded, rose: recorded.stageRevision - before, events };
-      }),
-    );
-    expect(result.recorded).toMatchObject({
-      stageBefore: "in-review",
-      task: { stage: "in-review" },
-    });
-    expect(result.rose).toBe(1);
-    // The entry is a change of the Task; the stage is not listed in it.
-    expect(
-      result.events.map((event) => Object.keys((event.payload as { changes: object }).changes)),
-    ).toEqual([["provenance"]]);
-  });
+        const keptEvents = (yield* readEventsOfKind("task.updated")).slice(eventsBefore);
 
-  it("writes to the survivor when the id was merged", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
         const survivor = yield* createTask("planned", [OTHER_REF]);
         const source = yield* createTask("planned", [REF]);
         yield* tasks.merge(source.id, { intoTaskId: survivor.id });
-        const recorded = yield* recordHandoff({
+        const viaMerge = yield* recordHandoff({
           taskId: source.id,
           entry: { ref: REF, runId: newId() },
         });
-        return { recorded, survivorId: survivor.id };
+
+        return {
+          moved,
+          kept,
+          keptRose: kept.stageRevision - beforeReview,
+          keptEvents,
+          viaMerge,
+          survivorId: survivor.id,
+        };
       }),
     );
-    expect(result.recorded.task.id).toBe(result.survivorId);
-    expect(result.recorded.task.stage).toBe("building");
+    expect(results.moved).toEqual([
+      { stageBefore: "exploring", stage: "building", created: false, rose: 1 },
+      { stageBefore: "planned", stage: "building", created: false, rose: 1 },
+    ]);
+    expect(results.kept).toMatchObject({
+      stageBefore: "in-review",
+      task: { stage: "in-review" },
+    });
+    expect(results.keptRose).toBe(1);
+    expect(
+      results.keptEvents.map((event) =>
+        Object.keys((event.payload as { changes: object }).changes),
+      ),
+    ).toEqual([["provenance"]]);
+    expect(results.viaMerge.task.id).toBe(results.survivorId);
+    expect(results.viaMerge.task.stage).toBe("building");
   });
 
   it("refuses a caller who is not the user, even one who holds the grants", async () => {
@@ -381,66 +381,70 @@ describe("reverseEntityHandoff", () => {
     expect(result.gone).toBe(true);
   });
 
-  it.each([
-    ["a Thread joined it", (taskId: string) => insertSession(taskId, AFTER_HANDOFF), "joined"],
-    [
-      "a second run joined it",
-      (taskId: string) => insertRun(newId(), taskId, AFTER_HANDOFF),
-      "joined",
-    ],
-    [
-      // The second handoff also decides the stage again. The work that joined is the cause named.
-      "a second workflow was handed the same thing",
-      (taskId: string) =>
+  it("keeps a Task the handoff made when anything has happened to it", async () => {
+    const blockers = [
+      ["a Thread joined it", (taskId: string) => insertSession(taskId, AFTER_HANDOFF), "joined"],
+      [
+        "a second run joined it",
+        (taskId: string) => insertRun(newId(), taskId, AFTER_HANDOFF),
+        "joined",
+      ],
+      [
+        // The second handoff also decides the stage again. The work that joined is the cause named.
+        "a second workflow was handed the same thing",
+        (taskId: string) =>
+          Effect.gen(function* () {
+            const runId = newId();
+            yield* insertRun(runId, taskId, AFTER_HANDOFF);
+            yield* recordHandoff({ taskId, entry: { ref: REF, runId } });
+          }),
+        "joined",
+      ],
+      [
+        "it was edited",
+        (taskId: string) =>
+          Effect.flatMap(TaskService, (tasks) => tasks.update({ taskId, title: "Renamed" })),
+        "edited",
+      ],
+      [
+        "it was dragged to another stage",
+        (taskId: string) =>
+          Effect.flatMap(TaskService, (tasks) => tasks.move({ id: taskId, stage: "in-review" })),
+        "moved",
+      ],
+      [
+        "its stage was set to the one it has",
+        (taskId: string) =>
+          Effect.flatMap(TaskService, (tasks) => tasks.update({ taskId, stage: "building" })),
+        "moved",
+      ],
+      [
+        "it links another ref",
+        (taskId: string) => insertLink(taskId, OTHER_REF),
+        "links something else",
+      ],
+    ] as const;
+
+    for (const [name, change, reason] of blockers) {
+      const result = await run(
         Effect.gen(function* () {
-          const runId = newId();
-          yield* insertRun(runId, taskId, AFTER_HANDOFF);
-          yield* recordHandoff({ taskId, entry: { ref: REF, runId } });
+          const handoff = yield* handOffNewTask;
+          yield* change(handoff.taskId);
+          return { reversal: yield* reverse(handoff), gone: yield* isGone(handoff.taskId) };
         }),
-      "joined",
-    ],
-    [
-      "it was edited",
-      (taskId: string) =>
-        Effect.flatMap(TaskService, (tasks) => tasks.update({ taskId, title: "Renamed" })),
-      "edited",
-    ],
-    [
-      "it was dragged to another stage",
-      (taskId: string) =>
-        Effect.flatMap(TaskService, (tasks) => tasks.move({ id: taskId, stage: "in-review" })),
-      "moved",
-    ],
-    [
-      "its stage was set to the one it has",
-      (taskId: string) =>
-        Effect.flatMap(TaskService, (tasks) => tasks.update({ taskId, stage: "building" })),
-      "moved",
-    ],
-    [
-      "it links another ref",
-      (taskId: string) => insertLink(taskId, OTHER_REF),
-      "links something else",
-    ],
-  ])("keeps a Task the handoff made when %s", async (_name, change, reason) => {
-    const result = await run(
-      Effect.gen(function* () {
-        const handoff = yield* handOffNewTask;
-        yield* change(handoff.taskId);
-        return { reversal: yield* reverse(handoff), gone: yield* isGone(handoff.taskId) };
-      }),
-    );
-    expectStays(result.reversal, reason);
-    expect(result.gone).toBe(false);
+      );
+      expectStays(result.reversal, reason);
+      expect(result.gone, name).toBe(false);
+    }
   });
 
-  it.each([
-    ["new", handOffNewTask, true],
-    // The Task does not link the thing yet, so the handoff links it and writes a fact.
-    ["continued", handOffContinuedTask("planned", []), false],
-  ] as const)(
-    "takes a %s Task back after a fact has moved its card, because a fact is not a stage decision",
-    async (_name, handOff, taskRemoved) => {
+  it("takes a new or continued Task back after a fact has moved its card, because a fact is not a stage decision", async () => {
+    const cases = [
+      ["new", handOffNewTask, true],
+      // The Task does not link the thing yet, so the handoff links it and writes a fact.
+      ["continued", handOffContinuedTask("planned", []), false],
+    ] as const;
+    for (const [name, handOff, taskRemoved] of cases) {
       const result = await run(
         Effect.gen(function* () {
           const tasks = yield* TaskService;
@@ -461,55 +465,47 @@ describe("reverseEntityHandoff", () => {
           return { moved, revisionBefore, revisionAfter, reversal, gone, stageAfter };
         }),
       );
-      expect(result.moved.stage).toBe("in-review");
-      expect(result.revisionAfter).toBe(result.revisionBefore);
-      expect(result.reversal).toEqual({
+      expect(result.moved.stage, name).toBe("in-review");
+      expect(result.revisionAfter, name).toBe(result.revisionBefore);
+      expect(result.reversal, name).toEqual({
         reversed: true,
         taskRemoved,
         stageRestored: !taskRemoved,
         failureRestored: false,
       });
-      expect(result.gone).toBe(taskRemoved);
-      expect(result.stageAfter).toBe(taskRemoved ? undefined : "planned");
-    },
-  );
+      expect(result.gone, name).toBe(taskRemoved);
+      expect(result.stageAfter, name).toBe(taskRemoved ? undefined : "planned");
+    }
+  });
 
-  it("keeps a Task that was merged into another, and never touches the survivor", async () => {
+  it("keeps a Task that was merged, deleted, or finished", async () => {
     const result = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
-        const handoff = yield* handOffNewTask;
+        const merged = yield* handOffNewTask;
         const survivor = yield* createTask("planned", [OTHER_REF]);
-        yield* tasks.merge(handoff.taskId, { intoTaskId: survivor.id });
+        yield* tasks.merge(merged.taskId, { intoTaskId: survivor.id });
+        const deleted = yield* handOffNewTask;
+        yield* tasks.delete(deleted.taskId);
+        const finished = yield* handOffContinuedTask("planned");
+        yield* tasks.update({ taskId: finished.taskId, stage: "done" });
         return {
-          reversal: yield* reverse(handoff),
+          merged: yield* reverse(merged),
+          deleted: yield* reverse(deleted),
+          finished: yield* reverse(finished),
           survivor: yield* tasks.read(survivor.id),
           survivorId: survivor.id,
         };
       }),
     );
-    expectStays(result.reversal, "merged");
+    expectStays(result.merged, "merged");
     expect(result.survivor.id).toBe(result.survivorId);
+    expectStays(result.deleted, "deleted");
+    expectStays(result.finished, "finished");
   });
 
-  it("keeps a Task that was deleted, finished, or never existed", async () => {
-    const reasons = await run(
-      Effect.gen(function* () {
-        const tasks = yield* TaskService;
-        const deleted = yield* handOffNewTask;
-        yield* tasks.delete(deleted.taskId);
-        const finished = yield* handOffContinuedTask("planned");
-        yield* tasks.update({ taskId: finished.taskId, stage: "done" });
-        return [yield* reverse(deleted), yield* reverse(finished)];
-      }),
-    );
-    expectStays(reasons[0]!, "deleted");
-    expectStays(reasons[1]!, "finished");
-  });
-
-  it.each([["exploring"], ["planned"], ["in-review"]] as const)(
-    "puts a continued Task at %s back at that stage",
-    async (stage) => {
+  it("puts a continued Task at exploring, planned, or in-review back at that stage", async () => {
+    for (const stage of ["exploring", "planned", "in-review"] as const) {
       const result = await run(
         Effect.gen(function* () {
           const tasks = yield* TaskService;
@@ -518,15 +514,15 @@ describe("reverseEntityHandoff", () => {
           return { reversal, task: yield* tasks.read(handoff.taskId) };
         }),
       );
-      expect(result.reversal).toEqual({
+      expect(result.reversal, stage).toEqual({
         reversed: true,
         taskRemoved: false,
         stageRestored: true,
         failureRestored: false,
       });
-      expect(result.task.stage).toBe(stage);
-    },
-  );
+      expect(result.task.stage, stage).toBe(stage);
+    }
+  });
 
   it("lets a continued Task keep its earlier Threads and runs, and refuses one that came after", async () => {
     const result = await run(
@@ -627,8 +623,8 @@ describe("reverseEntityHandoff", () => {
     expect(result.task.stage).toBe("in-review");
   });
 
-  it("brings back the failure the run's start ended", async () => {
-    const result = await run(
+  it("brings back the failure the run's start ended, unless newer handling came in between", async () => {
+    const restored = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
         const repository = yield* taskRepository;
@@ -646,18 +642,16 @@ describe("reverseEntityHandoff", () => {
         return { during, reversal, after: yield* repository.readFailureState(task.id) };
       }),
     );
-    expect(result.during).toMatchObject({ _tag: "Some", value: { failedRunId: undefined } });
-    expect(result.reversal).toEqual({
+    expect(restored.during).toMatchObject({ _tag: "Some", value: { failedRunId: undefined } });
+    expect(restored.reversal).toEqual({
       reversed: true,
       taskRemoved: false,
       stageRestored: true,
       failureRestored: true,
     });
-    expect(result.after).toMatchObject({ _tag: "Some", value: { failedRunId: FAILED_RUN } });
-  });
+    expect(restored.after).toMatchObject({ _tag: "Some", value: { failedRunId: FAILED_RUN } });
 
-  it("does not overwrite a failure when newer handling came in between", async () => {
-    const result = await run(
+    const fenced = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
         const repository = yield* taskRepository;
@@ -676,12 +670,12 @@ describe("reverseEntityHandoff", () => {
         return { reversal, after: yield* repository.readFailureState(task.id) };
       }),
     );
-    expect(result.reversal).toMatchObject({
+    expect(fenced.reversal).toMatchObject({
       reversed: true,
       stageRestored: true,
       failureRestored: false,
     });
-    expect(result.after).toMatchObject({ _tag: "Some", value: { failedRunId: NEWER_RUN } });
+    expect(fenced.after).toMatchObject({ _tag: "Some", value: { failedRunId: NEWER_RUN } });
   });
 
   it("refuses a caller who is not the user", async () => {
@@ -724,89 +718,77 @@ describe("readAttention", () => {
     Effect.map(tasks.readAttention(), (attention) => attention.anyFailure),
   );
 
-  it("is false with no failure, and true while a live Task shows one", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const empty = yield* readAnyFailure;
-        yield* createTask("building");
-        const plain = yield* readAnyFailure;
-        yield* failTask();
-        return { empty, plain, failed: yield* readAnyFailure };
-      }),
-    );
-    expect(result).toEqual({ empty: false, plain: false, failed: true });
-  });
-
-  it("stays true after a drag, and ends with Try again, Done, Drop or delete", async () => {
+  it("tracks live failures across drag, Try again, Done, Drop, delete, and merge", async () => {
     const result = await run(
       Effect.gen(function* () {
         const tasks = yield* TaskService;
+        const sql = yield* SqlClient.SqlClient;
+        const empty = yield* readAnyFailure;
+        yield* createTask("building");
+        const plain = yield* readAnyFailure;
+
         const steps: Array<boolean> = [];
         const task = yield* failTask();
+        const failed = yield* readAnyFailure;
         yield* tasks.move({ id: task.id, stage: "in-review" });
         steps.push(yield* readAnyFailure);
         yield* tasks.recordRunStart({ taskId: task.id, runId: newId() });
         steps.push(yield* readAnyFailure);
         for (const end of ["done", "dropped", "deleted"] as const) {
-          const failed = yield* failTask();
-          if (end === "deleted") yield* tasks.delete(failed.id);
-          else yield* tasks.update({ taskId: failed.id, stage: end });
+          const one = yield* failTask();
+          if (end === "deleted") yield* tasks.delete(one.id);
+          else yield* tasks.update({ taskId: one.id, stage: end });
           steps.push(yield* readAnyFailure);
         }
-        return steps;
-      }),
-    );
-    expect(result).toEqual([true, false, false, false, false]);
-  });
-
-  it("does not count a merged Task", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        const failed = yield* failTask();
+        const merged = yield* failTask();
         const survivor = yield* createTask("planned");
         yield* withTransaction(
           sql,
           sql`UPDATE tasks SET merged_into_id = ${uuidFromString(survivor.id)}
-              WHERE id = ${uuidFromString(failed.id)}`,
+              WHERE id = ${uuidFromString(merged.id)}`,
         );
-        return yield* readAnyFailure;
+        const afterMerge = yield* readAnyFailure;
+        return { empty, plain, failed, steps, afterMerge };
       }),
     );
-    expect(result).toBe(false);
+    expect(result).toEqual({
+      empty: false,
+      plain: false,
+      failed: true,
+      steps: [true, false, false, false, false],
+      afterMerge: false,
+    });
   });
 
-  it.each([
-    ["task.read alone", ["task.read"], "run.read"],
-    ["run.read alone", ["run.read"], "task.read"],
-  ])(
-    "refuses a session that holds %s, and names the grant it lacks",
-    async (_name, grants, missing) => {
-      const exit = await run(
-        Effect.gen(function* () {
-          yield* failTask();
-          const tasks = yield* TaskService;
-          return yield* Effect.exit(
-            Effect.provideService(tasks.readAttention(), CurrentActor, buildSessionActor(grants)),
-          );
-        }),
-      );
-      expect(JSON.stringify(exit)).toContain(`"grant":"${missing}"`);
-    },
-  );
-
-  it("lets a session that holds both grants read it", async () => {
-    const attention = await run(
+  it("requires both task.read and run.read for a session", async () => {
+    const result = await run(
       Effect.gen(function* () {
         yield* failTask();
         const tasks = yield* TaskService;
-        return yield* Effect.provideService(
+        const onlyTask = yield* Effect.exit(
+          Effect.provideService(
+            tasks.readAttention(),
+            CurrentActor,
+            buildSessionActor(["task.read"]),
+          ),
+        );
+        const onlyRun = yield* Effect.exit(
+          Effect.provideService(
+            tasks.readAttention(),
+            CurrentActor,
+            buildSessionActor(["run.read"]),
+          ),
+        );
+        const both = yield* Effect.provideService(
           tasks.readAttention(),
           CurrentActor,
           buildSessionActor(["task.read", "run.read"]),
         );
+        return { onlyTask, onlyRun, both };
       }),
     );
-    expect(attention).toEqual({ anyFailure: true });
+    expect(JSON.stringify(result.onlyTask)).toContain(`"grant":"run.read"`);
+    expect(JSON.stringify(result.onlyRun)).toContain(`"grant":"task.read"`);
+    expect(result.both).toEqual({ anyFailure: true });
   });
 });

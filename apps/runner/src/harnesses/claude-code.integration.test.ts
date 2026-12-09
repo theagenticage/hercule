@@ -26,7 +26,7 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { Duration, Effect, Schema, Stream } from "effect";
 import {
   query as sdkQuery,
@@ -2032,24 +2032,19 @@ const replayFixture = async (
   return { events: seen, eventsBeforeStop, decisions, stopTasks, interrupts };
 };
 
-describe("a recorded Claude Code run with a nested subagent, replayed", () => {
-  let events: ReadonlyArray<HarnessEvent> = [];
-  let decisions: ReadonlyMap<string, unknown> = new Map();
-  beforeAll(async () => {
-    ({ events, decisions } = await replayFixture(REPLAY_SESSION, FIXTURE));
-  });
+describe("recorded Claude Code subagent runs, replayed", () => {
+  it("replays a nested subagent run with schema-valid events, isolated transcripts, concurrent requests, and no progress noise", async () => {
+    const { events, decisions } = await replayFixture(REPLAY_SESSION, FIXTURE);
 
-  it("encodes every event with the protocol schema", () => {
+    // Encodes every event with the protocol schema.
     const encode = Schema.encodeUnknownSync(HarnessEvent);
     for (const event of events) expect(() => encode(event), JSON.stringify(event)).not.toThrow();
-  });
 
-  it("drops no frame and exits once", () => {
+    // Drops no frame and exits once.
     expect(events.filter((event) => event._tag === "runtime.warning")).toEqual([]);
     expect(events.filter((event) => event._tag === "session.exited")).toHaveLength(1);
-  });
 
-  it("gives the session's own agent one turn, from its first message to the result", () => {
+    // Gives the session's own agent one turn, from its first message to the result.
     const started = events.filter(
       (event) => event._tag === "turn.started" && isOwnAgentEvent(event),
     );
@@ -2064,8 +2059,6 @@ describe("a recorded Claude Code run with a nested subagent, replayed", () => {
       }),
     ]);
 
-    // The turn opens with the first message of the session's own agent: no
-    // earlier stream event opens it.
     const firstMessage = FIXTURE_FRAMES.find(
       (frame) => frame.type === "assistant" && frame.parent_tool_use_id === null,
     )!;
@@ -2073,15 +2066,13 @@ describe("a recorded Claude Code run with a nested subagent, replayed", () => {
     expect(carryingFirstMessage).toBeGreaterThan(0);
     expect(events[carryingFirstMessage - 1]).toBe(started[0]);
 
-    // The turn ends with the result, the last frame of the run.
     const result = FIXTURE_FRAMES.find((frame) => frame.type === "result")!;
     expect(FIXTURE_FRAMES.at(-1)).toBe(result);
     const carryingResult = findEventCarryingFrame(events, result);
     expect(carryingResult).toBeGreaterThanOrEqual(0);
     expect(events.indexOf(completed[0]!)).toBeGreaterThanOrEqual(carryingResult);
-  });
 
-  it("keeps subagent content out of the session's own agent's transcript", () => {
+    // Keeps subagent content out of the session's own agent's transcript.
     const reply = events
       .flatMap((event) =>
         event._tag === "content.delta" &&
@@ -2092,7 +2083,6 @@ describe("a recorded Claude Code run with a nested subagent, replayed", () => {
       )
       .join("");
     expect(reply).toBe("Both files (inner.txt and outer.txt) were created.");
-    // The transcript holds only the `Agent` call and the reply.
     expect(
       events.flatMap((event) =>
         event._tag === "item.started" && isOwnAgentEvent(event) ? [event.itemId] : [],
@@ -2115,11 +2105,8 @@ describe("a recorded Claude Code run with a nested subagent, replayed", () => {
         );
       }
     }
-  });
 
-  it("introduces each subagent before its own events, with its parent", () => {
-    // Outer is introduced by the session's own agent, inner by outer. Each is
-    // linked to the `Agent` call that started it, in its parent's transcript.
+    // Introduces each subagent before its own events, with its parent.
     const introductions = events.filter((event) => event._tag === "subagent.started");
     expect(introductions).toEqual([
       expect.objectContaining({
@@ -2161,43 +2148,36 @@ describe("a recorded Claude Code run with a nested subagent, replayed", () => {
       expect(introduced, subagentId).toBeGreaterThanOrEqual(0);
       expect(introduced, subagentId).toBeLessThan(firstOwn);
     }
-  });
 
-  it("gives each subagent one turn with its model and no Token Usage", () => {
-    // Claude reports no Token Usage that is exact for a subagent, so a
-    // subagent's turn ends without one.
+    // Gives each subagent one turn with its model and no Token Usage.
     for (const subagentId of [OUTER, INNER]) {
-      const started = events.filter(
+      const subStarted = events.filter(
         (event) => event._tag === "turn.started" && event.subagentId === subagentId,
       );
-      const completed = events.filter(
+      const subCompleted = events.filter(
         (event) => event._tag === "turn.completed" && event.subagentId === subagentId,
       );
-      expect(started, subagentId).toEqual([
+      expect(subStarted, subagentId).toEqual([
         expect.objectContaining({ model: "claude-sonnet-5-5" }),
       ]);
-      expect(completed, subagentId).toEqual([
+      expect(subCompleted, subagentId).toEqual([
         expect.objectContaining({
           state: "completed",
-          turnId: (started[0] as Extract<HarnessEvent, { _tag: "turn.started" }>).turnId,
+          turnId: (subStarted[0] as Extract<HarnessEvent, { _tag: "turn.started" }>).turnId,
         }),
       ]);
       for (const field of ["usage", "costUsd", "structuredResult"]) {
-        expect(completed[0], subagentId).not.toHaveProperty(field);
+        expect(subCompleted[0], subagentId).not.toHaveProperty(field);
       }
     }
     expect(
       events.filter((event) => event._tag === "session.usage.updated" && !isOwnAgentEvent(event)),
     ).toEqual([]);
-  });
 
-  it("opens both writes at once and resolves each before its agent's turn ends", () => {
+    // Opens both writes at once and resolves each before its agent's turn ends.
     for (const toolUseId of [INNER_WRITE, OUTER_WRITE, OUTER_BASH]) {
       expect(decisions.get(toolUseId), toolUseId).toMatchObject({ behavior: "allow" });
     }
-
-    // Both writes wait at once, each on its own subagent, and the answers
-    // come back in the other order.
     const innerWrite = findRequestIdForToolCall(events, INNER_WRITE);
     const outerWrite = findRequestIdForToolCall(events, OUTER_WRITE);
     const outerBash = findRequestIdForToolCall(events, OUTER_BASH);
@@ -2232,9 +2212,8 @@ describe("a recorded Claude Code run with a nested subagent, replayed", () => {
       expect(resolved, String(requestId)).toBeGreaterThanOrEqual(0);
       expect(resolved, String(requestId)).toBeLessThan(turnEnded);
     }
-  });
 
-  it("puts each tool call in the transcript of the subagent that made it", () => {
+    // Puts each tool call in the transcript of the subagent that made it.
     for (const [toolUseId, subagentId] of [
       [OUTER_WRITE, OUTER],
       [INNER_WRITE, INNER],
@@ -2251,13 +2230,9 @@ describe("a recorded Claude Code run with a nested subagent, replayed", () => {
       ).toEqual(["item.started", "item.completed"]);
       for (const item of items) expect(item, toolUseId).toMatchObject({ subagentId });
     }
-  });
 
-  it("produces nothing for progress reports", () => {
-    // The fixture holds progress reports, so the check below is not empty.
+    // Produces nothing for progress reports.
     expect(FIXTURE_FRAMES.filter((frame) => isProgressReport(frame)).length).toBeGreaterThan(0);
-    // Any event the adapter made from a progress report, other than one that
-    // opens a turn, would carry the report as its raw payload.
     expect(events.filter((event) => isProgressReport(readRawFrame(event)))).toEqual([]);
   });
 });
@@ -2340,29 +2315,12 @@ const SHELL_TASKS = ["blrg07p6w", "befpfikgv", "bw3n8gm12"];
 
 const STOP_TREE_SESSION = "0199e0e7-0000-7000-8000-00000000ff0c";
 const INTERRUPT_ALL_SESSION = "0199e0e7-0000-7000-8000-00000000ff0d";
+const BACKGROUND = "a05b29375c71392eb";
 
-/**
- * In the run, the session's own agent starts a foreground subagent, "outer",
- * which starts a background subagent, "inner". Each runs a long `Bash`
- * command. The host stops inner, then outer. After each stop the CLI still
- * sends two late messages from the stopped subagent: the rejected tool result
- * and "[Request interrupted by user for tool use]". Then the session's own
- * agent replies and its turn ends.
- */
-describe("a recorded Claude Code run whose subagents the host stopped, replayed", () => {
-  let replay: Replay;
-  beforeAll(async () => {
-    replay = await replayFixture(STOP_TREE_SESSION, STOP_SCENARIOS.get("stop-tree")!);
-  });
+describe("recorded Claude Code runs with stopped or interrupted subagents, replayed", () => {
+  it("stops nested subagents once each, ignores shell tasks, keeps stopped subagents stopped through late messages, and completes the own agent's turn", async () => {
+    const replay = await replayFixture(STOP_TREE_SESSION, STOP_SCENARIOS.get("stop-tree")!);
 
-  it("encodes every event with the protocol schema", () => {
-    const encode = Schema.encodeUnknownSync(HarnessEvent);
-    for (const event of replay.events) {
-      expect(() => encode(event), JSON.stringify(event)).not.toThrow();
-    }
-  });
-
-  it("introduces the two subagents, and no shell task as a subagent", () => {
     expect(replay.events.filter((event) => event._tag === "subagent.started")).toEqual([
       expect.objectContaining({ subagentId: STOPPED_OUTER, itemId: STOPPED_OUTER_CALL }),
       expect.objectContaining({
@@ -2378,68 +2336,34 @@ describe("a recorded Claude Code run whose subagents the host stopped, replayed"
         if ("parentSubagentId" in event) expect(event.parentSubagentId, encoded).not.toBe(task);
       }
     }
-  });
 
-  it("sends stopTask once for each subagent, and none again for inner when outer stops", () => {
     expect(replay.stopTasks).toEqual([STOPPED_INNER, STOPPED_OUTER]);
     expect(replay.interrupts).toBe(0);
-  });
 
-  it("leaves each stopped subagent stopped, through its late messages", () => {
     for (const subagentId of [STOPPED_OUTER, STOPPED_INNER]) {
       expectStopped(replay.eventsBeforeStop, subagentId);
     }
-  });
-
-  it("leaves no turn open when the run ends", () => {
     expect(listOpenTurnIds(replay.eventsBeforeStop)).toEqual([]);
-  });
 
-  it("gives the session's own agent one turn, which completes", () => {
     const started = listTurnStarts(replay.eventsBeforeStop, undefined);
     expect(started).toHaveLength(1);
     expect(listTurnEnds(replay.eventsBeforeStop, undefined)).toEqual([
       expect.objectContaining({ turnId: started[0]!.turnId, state: "completed" }),
     ]);
   });
-});
 
-const BACKGROUND = "a05b29375c71392eb";
+  it("interrupts a session when only a background subagent works, leaving it stopped and opening no new own-agent turn", async () => {
+    const replay = await replayFixture(INTERRUPT_ALL_SESSION, STOP_SCENARIOS.get("interrupt-all")!);
 
-/**
- * In the run, the session's own agent starts a background subagent and its
- * turn ends. While only the subagent works, on a long `Bash` command, the host
- * interrupts the session. The CLI stops the subagent and still sends its two
- * late messages.
- */
-describe("a recorded Claude Code run interrupted while only a subagent works, replayed", () => {
-  let replay: Replay;
-  beforeAll(async () => {
-    replay = await replayFixture(INTERRUPT_ALL_SESSION, STOP_SCENARIOS.get("interrupt-all")!);
-  });
-
-  it("encodes every event with the protocol schema", () => {
-    const encode = Schema.encodeUnknownSync(HarnessEvent);
-    for (const event of replay.events) {
-      expect(() => encode(event), JSON.stringify(event)).not.toThrow();
-    }
-  });
-
-  it("sends the harness the interrupt, because a subagent is working", () => {
     expect(replay.interrupts).toBe(1);
     expect(replay.stopTasks).toEqual([]);
-  });
-
-  it("leaves the subagent stopped, through its late messages", () => {
     expect(
       replay.events
         .filter((event) => event._tag === "subagent.started")
         .map((event) => event.subagentId),
     ).toEqual([BACKGROUND]);
     expectStopped(replay.eventsBeforeStop, BACKGROUND);
-  });
 
-  it("opens no turn of the session's own agent after its first one, and leaves nothing working", () => {
     const started = listTurnStarts(replay.eventsBeforeStop, undefined);
     expect(started).toHaveLength(1);
     expect(listTurnEnds(replay.eventsBeforeStop, undefined)).toEqual([

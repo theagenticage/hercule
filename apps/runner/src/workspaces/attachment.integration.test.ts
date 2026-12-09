@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { Effect, Result } from "effect";
 import type { SessionStart, WorkspaceProvision, WorkspaceReport } from "@hercule/protocol";
 import { resolveSessionContext, type Machine } from "../sessions/context";
@@ -105,10 +105,13 @@ const createAttachment = (linked = false, remoteName = "origin") => {
 };
 
 describe("registering an existing checkout", () => {
-  it.each([false, true])(
-    "preserves all files and Git state, including a linked worktree=%s, and normalizes a subdirectory",
-    async (linked) => {
-      const fixture = createAttachment(linked);
+  it("preserves files and Git state for clones, linked worktrees, and custom remotes while normalizing subdirectories", async () => {
+    for (const [label, linked, remoteName] of [
+      ["clone", false, "origin"],
+      ["linked worktree", true, "origin"],
+      ["custom remote", false, "upstream"],
+    ] as const) {
+      const fixture = createAttachment(linked, remoteName);
       const before = snapshotContents(fixture.world);
       const head = runGitOrThrow(fixture.path, "rev-parse", "HEAD");
       const branch = runGitOrThrow(fixture.path, "branch", "--show-current");
@@ -121,34 +124,20 @@ describe("registering an existing checkout", () => {
         manager.provision(fixture.frame),
       );
 
-      expect(report.status, report.message).toBe("ready");
-      expect(report.path).toBe(fixture.path);
-      expect(Effect.runSync(manager.resolve(fixture.frame.workspaceId))?.cwd).toBe(fixture.path);
-      expect(report.checkouts?.[0]?.branch).toBe(branch);
-      expect(runGitOrThrow(fixture.path, "rev-parse", "HEAD")).toBe(head);
-      expect(snapshotContents(fixture.world)).toBe(before);
-      expect(existsSync(fixture.setupMarker)).toBe(false);
-      expect(existsSync(join(fixture.storageDir, "cache"))).toBe(false);
-      expect(readFileSync(fixture.gitEnv.GIT_TRACE, "utf8")).not.toMatch(
+      expect(report.status, `${label}: ${report.message}`).toBe("ready");
+      expect(report.path, label).toBe(fixture.path);
+      expect(Effect.runSync(manager.resolve(fixture.frame.workspaceId))?.cwd, label).toBe(
+        fixture.path,
+      );
+      expect(report.checkouts?.[0]?.branch, label).toBe(branch);
+      expect(runGitOrThrow(fixture.path, "rev-parse", "HEAD"), label).toBe(head);
+      expect(snapshotContents(fixture.world), label).toBe(before);
+      expect(existsSync(fixture.setupMarker), label).toBe(false);
+      expect(existsSync(join(fixture.storageDir, "cache")), label).toBe(false);
+      expect(readFileSync(fixture.gitEnv.GIT_TRACE, "utf8"), label).not.toMatch(
         /built-in: git (?:clone|fetch|checkout|switch|reset)|remote set-url/,
       );
-    },
-  );
-
-  it("uses the explicitly selected remote without rewriting origin or running setup", async () => {
-    const fixture = createAttachment(false, "upstream");
-    const before = snapshotContents(fixture.world);
-
-    const report = await Effect.runPromise(
-      makeTestWorkspaces({
-        storageDir: fixture.storageDir,
-        gitEnv: fixture.gitEnv,
-      }).provision(fixture.frame),
-    );
-
-    expect(report.status, report.message).toBe("ready");
-    expect(snapshotContents(fixture.world)).toBe(before);
-    expect(existsSync(fixture.setupMarker)).toBe(false);
+    }
   });
 
   it("repeats the same attachment in place after a manager restart", async () => {
@@ -176,9 +165,8 @@ describe("registering an existing checkout", () => {
     expect(snapshotContents(fixture.world)).toBe(before);
   });
 
-  it.each(["wrong remote", "missing path", "non-Git directory"] as const)(
-    "rejects %s and preserves every candidate file",
-    async (failure) => {
+  it("rejects wrong remote, missing path, and non-Git directory while preserving candidate files", async () => {
+    for (const failure of ["wrong remote", "missing path", "non-Git directory"] as const) {
       const fixture = createAttachment();
       const plain = join(fixture.world, "plain folder");
       mkdirSync(plain);
@@ -211,14 +199,14 @@ describe("registering an existing checkout", () => {
         }),
       );
 
-      expect(report.status).toBe("failed");
-      expect(report.message).toMatch(/remote|repository|checkout|path|directory/i);
-      expect(Effect.runSync(manager.resolve(fixture.frame.workspaceId))).toBeUndefined();
-      expect(snapshotContents(fixture.world)).toBe(before);
-      expect(existsSync(fixture.setupMarker)).toBe(false);
-      expect(existsSync(join(fixture.storageDir, "cache"))).toBe(false);
-    },
-  );
+      expect(report.status, failure).toBe("failed");
+      expect(report.message, failure).toMatch(/remote|repository|checkout|path|directory/i);
+      expect(Effect.runSync(manager.resolve(fixture.frame.workspaceId)), failure).toBeUndefined();
+      expect(snapshotContents(fixture.world), failure).toBe(before);
+      expect(existsSync(fixture.setupMarker), failure).toBe(false);
+      expect(existsSync(join(fixture.storageDir, "cache")), failure).toBe(false);
+    }
+  });
 
   it("refuses concurrent conflicting paths for one resource and leaves both folders unchanged", async () => {
     const first = createAttachment();
@@ -493,63 +481,83 @@ describe("normalized attachment recovery", () => {
 });
 
 it("recovers an inspected unavailable attachment after restart while preserving its original preparation receipt", async () => {
-  const fixture = createAttachment();
-  const manager = makeTestWorkspaces({ storageDir: fixture.storageDir, gitEnv: fixture.gitEnv });
-  const prepared = await Effect.runPromise(manager.provision(fixture.frame));
-  expect(prepared.status).toBe("ready");
-  const saved = `${fixture.path}.saved`;
-  renameSync(fixture.path, saved);
-  const unavailable = await Effect.runPromise(manager.inspect(fixture.frame.workspaceId));
-  expect(unavailable.status).toBe("failed");
-  renameSync(saved, fixture.path);
-  await Bun.sleep(2);
-  const restarted = makeTestWorkspaces({ storageDir: fixture.storageDir, gitEnv: fixture.gitEnv });
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    let now = new Date("2026-10-01T10:00:00.000Z").getTime();
+    vi.setSystemTime(now);
+    const fixture = createAttachment();
+    const manager = makeTestWorkspaces({ storageDir: fixture.storageDir, gitEnv: fixture.gitEnv });
+    const prepared = await Effect.runPromise(manager.provision(fixture.frame));
+    expect(prepared.status).toBe("ready");
+    const saved = `${fixture.path}.saved`;
+    renameSync(fixture.path, saved);
+    const unavailable = await Effect.runPromise(manager.inspect(fixture.frame.workspaceId));
+    expect(unavailable.status).toBe("failed");
+    renameSync(saved, fixture.path);
+    now += 1_000;
+    vi.setSystemTime(now);
+    const restarted = makeTestWorkspaces({
+      storageDir: fixture.storageDir,
+      gitEnv: fixture.gitEnv,
+    });
 
-  const restored = await Effect.runPromise(restarted.provision(fixture.frame));
+    const restored = await Effect.runPromise(restarted.provision(fixture.frame));
 
-  expect(restored.status, restored.message).toBe("ready");
-  expect(Date.parse(restored.observedAt!)).toBeGreaterThan(Date.parse(unavailable.observedAt!));
-  expect(restored.checkouts).toEqual(prepared.checkouts);
-  expect(existsSync(fixture.setupMarker)).toBe(false);
-  const receipt = Effect.runSync(
-    makeRegistry(fixture.storageDir).held(fixture.frame.workspaceId),
-  )?.preparation;
-  expect(receipt?.phase).toBe("terminal");
-  if (receipt?.phase === "terminal") expect(receipt.report).toEqual(prepared);
-  expect(await Effect.runPromise(restarted.provision(fixture.frame))).toEqual(prepared);
+    expect(restored.status, restored.message).toBe("ready");
+    expect(Date.parse(restored.observedAt!)).toBeGreaterThan(Date.parse(unavailable.observedAt!));
+    expect(restored.checkouts).toEqual(prepared.checkouts);
+    expect(existsSync(fixture.setupMarker)).toBe(false);
+    const receipt = Effect.runSync(
+      makeRegistry(fixture.storageDir).held(fixture.frame.workspaceId),
+    )?.preparation;
+    expect(receipt?.phase).toBe("terminal");
+    if (receipt?.phase === "terminal") expect(receipt.report).toEqual(prepared);
+    expect(await Effect.runPromise(restarted.provision(fixture.frame))).toEqual(prepared);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("timestamps genuine attachment loss while refusing wrong intent without an availability observation", async () => {
-  const fixture = createAttachment();
-  const manager = makeTestWorkspaces({ storageDir: fixture.storageDir, gitEnv: fixture.gitEnv });
-  const prepared = await Effect.runPromise(manager.provision(fixture.frame));
-  expect(prepared.status).toBe("ready");
-  const wrong = await Effect.runPromise(
-    manager.provision({
-      ...fixture.frame,
-      attachment: { path: join(fixture.world, "wrong missing path"), remoteName: "origin" },
-    }),
-  );
-  expect(wrong.status).toBe("failed");
-  expect(wrong.observedAt).toBeUndefined();
-  expect(await Effect.runPromise(manager.provision(fixture.frame))).toEqual(prepared);
-  const saved = `${fixture.path}.saved`;
-  renameSync(fixture.path, saved);
-  await Bun.sleep(2);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    let now = new Date("2026-10-01T10:00:00.000Z").getTime();
+    vi.setSystemTime(now);
+    const fixture = createAttachment();
+    const manager = makeTestWorkspaces({ storageDir: fixture.storageDir, gitEnv: fixture.gitEnv });
+    const prepared = await Effect.runPromise(manager.provision(fixture.frame));
+    expect(prepared.status).toBe("ready");
+    const wrong = await Effect.runPromise(
+      manager.provision({
+        ...fixture.frame,
+        attachment: { path: join(fixture.world, "wrong missing path"), remoteName: "origin" },
+      }),
+    );
+    expect(wrong.status).toBe("failed");
+    expect(wrong.observedAt).toBeUndefined();
+    expect(await Effect.runPromise(manager.provision(fixture.frame))).toEqual(prepared);
+    const saved = `${fixture.path}.saved`;
+    renameSync(fixture.path, saved);
+    now += 1_000;
+    vi.setSystemTime(now);
 
-  const unavailable = await Effect.runPromise(manager.provision(fixture.frame));
+    const unavailable = await Effect.runPromise(manager.provision(fixture.frame));
 
-  expect(unavailable.status).toBe("failed");
-  expect(Date.parse(unavailable.observedAt!)).toBeGreaterThan(Date.parse(prepared.observedAt!));
-  renameSync(saved, fixture.path);
-  await Bun.sleep(2);
-  const restored = await Effect.runPromise(
-    makeTestWorkspaces({
-      storageDir: fixture.storageDir,
-      gitEnv: fixture.gitEnv,
-    }).provision(fixture.frame),
-  );
-  expect(restored.status, restored.message).toBe("ready");
-  expect(Date.parse(restored.observedAt!)).toBeGreaterThan(Date.parse(unavailable.observedAt!));
-  expect(existsSync(fixture.setupMarker)).toBe(false);
+    expect(unavailable.status).toBe("failed");
+    expect(Date.parse(unavailable.observedAt!)).toBeGreaterThan(Date.parse(prepared.observedAt!));
+    renameSync(saved, fixture.path);
+    now += 1_000;
+    vi.setSystemTime(now);
+    const restored = await Effect.runPromise(
+      makeTestWorkspaces({
+        storageDir: fixture.storageDir,
+        gitEnv: fixture.gitEnv,
+      }).provision(fixture.frame),
+    );
+    expect(restored.status, restored.message).toBe("ready");
+    expect(Date.parse(restored.observedAt!)).toBeGreaterThan(Date.parse(unavailable.observedAt!));
+    expect(existsSync(fixture.setupMarker)).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
 });

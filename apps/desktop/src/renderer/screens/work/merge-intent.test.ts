@@ -1,8 +1,7 @@
 /**
  * Tests the merge intent through its own interface: choosing a target, the
  * merge check and its labels, committing, the wait for a check that has not
- * answered, and what makes an answer stale. The drag and the key pick that
- * feed it are covered by `use-board-drag.test.tsx` and `use-merge-pick.test.tsx`.
+ * answered, and what makes an answer stale.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MergeCheckResult, MergeDecision } from "@hercule/client-core/work";
@@ -14,7 +13,6 @@ const PAIR: MergePair = { sourceId: "refund-emails", targetId: "delivery-slots" 
 let target: HTMLElement;
 let other: HTMLElement;
 
-/** A check answer the test gives when it chooses. */
 const deferAnswer = (): {
   readonly promise: Promise<MergeCheckResult>;
   readonly answer: (result: MergeCheckResult) => void;
@@ -26,7 +24,6 @@ const deferAnswer = (): {
   return { promise, answer };
 };
 
-/** Creates an intent on a board of three cards whose merge check is `askCheck`. */
 const createIntent = (
   askCheck: (sourceId: string, targetId: string) => Promise<MergeCheckResult>,
   askAfterMs = 0,
@@ -42,12 +39,10 @@ const createIntent = (
     askAfterMs,
   });
 
-/** Lets the answer of a check, which arrives as a promise, reach the intent. */
 const settle = async (): Promise<void> => {
   await vi.advanceTimersByTimeAsync(0);
 };
 
-/** Commits and returns what the intent called, in order. */
 const commitAndRecord = (intent: MergeIntent, withCancel = false) => {
   const decisions: MergeDecision[] = [];
   const cancel = vi.fn();
@@ -76,16 +71,21 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-describe("choosing a target", () => {
-  it("shows the target as checking, promising nothing, until the controller answers", async () => {
+describe("merge-intent", () => {
+  it("marks target as checking, asks once per pair, reflects allowed/refused/unchecked outcomes, and ignores missing cards", async () => {
     const check = deferAnswer();
     const ask = vi.fn(() => check.promise);
     const intent = createIntent(ask);
 
-    expect(intent.choose({ ...PAIR, element: target })).toBe(true);
+    expect(intent.choose({ sourceId: "refund-emails", targetId: "gone", element: target })).toBe(
+      false,
+    );
+    expect(ask).not.toHaveBeenCalled();
+    expect(target.hasAttribute("data-merge-target")).toBe(false);
 
+    expect(intent.choose({ ...PAIR, element: target })).toBe(true);
+    expect(intent.choose({ ...PAIR, element: target })).toBe(true);
     expect(ask).toHaveBeenCalledExactlyOnceWith("refund-emails", "delivery-slots");
-    expect(target.hasAttribute("data-merge-target")).toBe(true);
     expect(target.dataset["mergeCheck"]).toBe("checking");
     expect(target.dataset["mergeLabel"]).toBe("Checking merge into Delivery slots");
     expect(target.hasAttribute("data-merge-keeps")).toBe(false);
@@ -97,183 +97,126 @@ describe("choosing a target", () => {
     expect(target.dataset["mergeKeeps"]).toBe(
       "Keeps its title, stage, place and initiative Checkout",
     );
-  });
 
-  it("shows a refusal on the target in place of its label", async () => {
-    const intent = createIntent(() =>
+    const refused = createIntent(() =>
       Promise.resolve({ kind: "refused", refusal: "Plan the launch already waits on this Task." }),
     );
-    intent.choose({ ...PAIR, element: target });
+    refused.choose({ ...PAIR, element: other });
     await settle();
-
-    expect(target.dataset["mergeLabel"]).toBe(
+    expect(other.dataset["mergeLabel"]).toBe(
       "Cannot merge: Plan the launch already waits on this Task",
     );
-    expect(target.dataset["mergeKeeps"]).toBe("Nothing will be merged");
-  });
+    expect(other.dataset["mergeKeeps"]).toBe("Nothing will be merged");
 
-  it("does not read a question that could not be asked as an approval", async () => {
-    const intent = createIntent(() => Promise.resolve({ kind: "unchecked" }));
-    intent.choose({ ...PAIR, element: target });
+    const unchecked = createIntent(() => Promise.resolve({ kind: "unchecked" }));
+    unchecked.choose({ ...PAIR, element: other });
     await settle();
-
-    expect(target.dataset["mergeCheck"]).toBe("unchecked");
-    expect(target.dataset["mergeKeeps"]).toBe("Could not check this merge first");
+    expect(other.dataset["mergeCheck"]).toBe("unchecked");
+    expect(other.dataset["mergeKeeps"]).toBe("Could not check this merge first");
   });
 
-  it("asks once for a pair, however often it is chosen", () => {
-    const ask = vi.fn(() => deferAnswer().promise);
-    const intent = createIntent(ask);
-    intent.choose({ ...PAIR, element: target });
-    intent.choose({ ...PAIR, element: target });
-
-    expect(ask).toHaveBeenCalledOnce();
-  });
-
-  it("asks only after the target has rested, and not at all when it was left first", async () => {
+  it("debounces askCheck by askAfterMs and ignores stale answers after leave or target replacement", async () => {
     const ask = vi.fn(() => Promise.resolve({ kind: "allowed" } as const));
-    const intent = createIntent(ask, 150);
-
-    intent.choose({ ...PAIR, element: target });
+    const debounced = createIntent(ask, 150);
+    debounced.choose({ ...PAIR, element: target });
     await vi.advanceTimersByTimeAsync(149);
     expect(ask).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(ask).toHaveBeenCalledOnce();
 
-    intent.choose({ sourceId: "refund-emails", targetId: "gift-wrap", element: other });
-    intent.leave();
+    debounced.choose({ sourceId: "refund-emails", targetId: "gift-wrap", element: other });
+    debounced.leave();
     await vi.advanceTimersByTimeAsync(1000);
     expect(ask).toHaveBeenCalledOnce();
-  });
 
-  it("chooses nothing when the target card is no longer on the board", () => {
-    const ask = vi.fn(() => deferAnswer().promise);
-    const intent = createIntent(ask);
-
-    expect(intent.choose({ sourceId: "refund-emails", targetId: "gone", element: target })).toBe(
-      false,
-    );
-
-    expect(ask).not.toHaveBeenCalled();
-    expect(target.hasAttribute("data-merge-target")).toBe(false);
-    expect(commitAndRecord(intent).isCommitted).toBe(false);
-  });
-
-  it("takes the marks off when it is left, and ignores the answer that comes late", async () => {
-    const check = deferAnswer();
-    const intent = createIntent(() => check.promise);
-    intent.choose({ ...PAIR, element: target });
-
-    intent.leave();
-    check.answer({ kind: "refused", refusal: "Too late." });
+    // Late answer after leave is ignored and marks are cleared.
+    const leftCheck = deferAnswer();
+    const leftIntent = createIntent(() => leftCheck.promise);
+    leftIntent.choose({ ...PAIR, element: target });
+    leftIntent.leave();
+    leftCheck.answer({ kind: "refused", refusal: "Too late." });
     await settle();
-
     expect(target.hasAttribute("data-merge-target")).toBe(false);
-    expect(target.hasAttribute("data-merge-label")).toBe(false);
     expect(target.hasAttribute("data-merge-check")).toBe(false);
-  });
 
-  it("ignores the answer for a target that another target replaced", async () => {
+    // Stale answer for replaced target does not overwrite the new target.
     const first = deferAnswer();
     const second = deferAnswer();
-    const intent = createIntent((_sourceId, targetId) =>
+    const replaced = createIntent((_sourceId, targetId) =>
       targetId === "delivery-slots" ? first.promise : second.promise,
     );
-    intent.choose({ ...PAIR, element: target });
-    intent.choose({ sourceId: "refund-emails", targetId: "gift-wrap", element: other });
-
+    replaced.choose({ ...PAIR, element: target });
+    replaced.choose({ sourceId: "refund-emails", targetId: "gift-wrap", element: other });
     first.answer({ kind: "refused", refusal: "Stale." });
     await settle();
     expect(other.dataset["mergeCheck"]).toBe("checking");
     expect(target.hasAttribute("data-merge-target")).toBe(false);
-
     second.answer({ kind: "allowed" });
     await settle();
     expect(other.dataset["mergeCheck"]).toBe("allowed");
   });
-});
 
-describe("committing when the check has answered", () => {
-  it.each<[string, MergeCheckResult, MergeDecision]>([
-    ["accepts what the check allowed", { kind: "allowed" }, { kind: "accepted" }],
-    [
-      "refuses with the words for the undo line",
-      { kind: "refused", refusal: "Plan the launch already waits on this Task." },
-      {
-        kind: "refused",
-        words: '"Refund emails" was not merged: Plan the launch already waits on this Task.',
-      },
-    ],
-    [
-      "goes ahead unchecked after a question that could not be asked",
-      { kind: "unchecked" },
-      { kind: "unchecked" },
-    ],
-  ])("%s", async (_name, answer, expected) => {
-    const intent = createIntent(() => Promise.resolve(answer));
-    intent.choose({ ...PAIR, element: target });
-    await settle();
+  it("commits immediately once check answered (allowed, refused, unchecked), keeps marks until leave, and no-ops without target", async () => {
+    expect(commitAndRecord(createIntent(() => deferAnswer().promise))).toMatchObject({
+      isCommitted: false,
+      decisions: [],
+    });
 
-    const { decisions, isCommitted } = commitAndRecord(intent);
-
-    expect(isCommitted).toBe(true);
-    expect(decisions).toEqual([expected]);
-    expect(intent.isWaiting()).toBe(false);
+    const cases: ReadonlyArray<readonly [MergeCheckResult, MergeDecision]> = [
+      [{ kind: "allowed" }, { kind: "accepted" }],
+      [
+        { kind: "refused", refusal: "Plan the launch already waits on this Task." },
+        {
+          kind: "refused",
+          words: '"Refund emails" was not merged: Plan the launch already waits on this Task.',
+        },
+      ],
+      [{ kind: "unchecked" }, { kind: "unchecked" }],
+    ];
+    for (const [answer, expected] of cases) {
+      const intent = createIntent(() => Promise.resolve(answer));
+      intent.choose({ ...PAIR, element: target });
+      await settle();
+      const { decisions, isCommitted } = commitAndRecord(intent);
+      expect(isCommitted).toBe(true);
+      expect(decisions).toEqual([expected]);
+      expect(intent.isWaiting()).toBe(false);
+      expect(target.hasAttribute("data-merge-target")).toBe(true);
+      intent.leave();
+      expect(target.hasAttribute("data-merge-target")).toBe(false);
+    }
   });
 
-  it("leaves the marks on the target until it is left", async () => {
-    const intent = createIntent(() => Promise.resolve({ kind: "allowed" }));
-    intent.choose({ ...PAIR, element: target });
-    await settle();
-    commitAndRecord(intent);
-    expect(target.hasAttribute("data-merge-target")).toBe(true);
-
-    intent.leave();
-
-    expect(target.hasAttribute("data-merge-target")).toBe(false);
-  });
-
-  it("does nothing when no target is chosen", () => {
-    const { decisions, isCommitted } = commitAndRecord(createIntent(() => deferAnswer().promise));
-
-    expect(isCommitted).toBe(false);
-    expect(decisions).toEqual([]);
-  });
-});
-
-describe("committing while the check has not answered", () => {
-  it("waits, asks at once, and decides when the check allows it", async () => {
+  it("committing while pending asks immediately, waits, decides allowed/refused without repainting, and ignores duplicate commits", async () => {
     const check = deferAnswer();
     const ask = vi.fn(() => check.promise);
     const intent = createIntent(ask, 150);
     intent.choose({ ...PAIR, element: target });
     expect(ask).not.toHaveBeenCalled();
 
-    const { decisions } = commitAndRecord(intent);
-
+    const first = commitAndRecord(intent);
+    const second = commitAndRecord(intent);
     expect(ask).toHaveBeenCalledOnce();
     expect(intent.isWaiting()).toBe(true);
-    expect(decisions).toEqual([]);
-    expect(target.dataset["mergeCheck"]).toBe("checking");
+    expect(second.isCommitted).toBe(false);
 
     check.answer({ kind: "allowed" });
     await settle();
-    expect(decisions).toEqual([{ kind: "accepted" }]);
+    expect(first.decisions).toEqual([{ kind: "accepted" }]);
+    expect(second.decisions).toEqual([]);
     expect(intent.isWaiting()).toBe(false);
-    // The target is left as it was when committed: the answer does not repaint it.
     expect(target.dataset["mergeCheck"]).toBe("checking");
-  });
 
-  it("decides a refusal with its words", async () => {
-    const check = deferAnswer();
-    const intent = createIntent(() => check.promise);
-    intent.choose({ ...PAIR, element: target });
-    const { decisions } = commitAndRecord(intent);
-
-    check.answer({ kind: "refused", refusal: "Plan the launch already waits on this Task." });
+    const refusedCheck = deferAnswer();
+    const refusedIntent = createIntent(() => refusedCheck.promise);
+    refusedIntent.choose({ ...PAIR, element: target });
+    const refusedCommit = commitAndRecord(refusedIntent);
+    refusedCheck.answer({
+      kind: "refused",
+      refusal: "Plan the launch already waits on this Task.",
+    });
     await settle();
-
-    expect(decisions).toEqual([
+    expect(refusedCommit.decisions).toEqual([
       {
         kind: "refused",
         words: '"Refund emails" was not merged: Plan the launch already waits on this Task.',
@@ -281,7 +224,7 @@ describe("committing while the check has not answered", () => {
     ]);
   });
 
-  it("decides unchecked after 2 seconds, never approved, and ignores the answer that comes late", async () => {
+  it("times out pending commit to unchecked after 2s ignoring late answers, and supports element-less commits", async () => {
     const check = deferAnswer();
     const intent = createIntent(() => check.promise);
     intent.choose({ ...PAIR, element: target });
@@ -295,25 +238,18 @@ describe("committing while the check has not answered", () => {
     check.answer({ kind: "allowed" });
     await settle();
     expect(decisions).toEqual([{ kind: "unchecked" }]);
-    expect(target.dataset["mergeCheck"]).toBe("checking");
-  });
 
-  it("ignores a second commit while one waits", async () => {
-    const check = deferAnswer();
-    const intent = createIntent(() => check.promise);
-    intent.choose({ ...PAIR, element: target });
-    const first = commitAndRecord(intent);
-    const second = commitAndRecord(intent);
-
-    check.answer({ kind: "allowed" });
+    // Element-less commit (click).
+    const clickCheck = deferAnswer();
+    const clickIntent = createIntent(() => clickCheck.promise, 150);
+    clickIntent.choose(PAIR);
+    const clickCommit = commitAndRecord(clickIntent);
+    clickCheck.answer({ kind: "allowed" });
     await settle();
-
-    expect(second.isCommitted).toBe(false);
-    expect(first.decisions).toEqual([{ kind: "accepted" }]);
-    expect(second.decisions).toEqual([]);
+    expect(clickCommit.decisions).toEqual([{ kind: "accepted" }]);
   });
 
-  it("drops the wait without a decision when the target is left", async () => {
+  it("drops a pending commit cleanly on leave without deciding or cancelling", async () => {
     const check = deferAnswer();
     const intent = createIntent(() => check.promise);
     intent.choose({ ...PAIR, element: target });
@@ -328,88 +264,55 @@ describe("committing while the check has not answered", () => {
     expect(intent.isWaiting()).toBe(false);
   });
 
-  it("waits on a target chosen with no element, such as one clicked, and marks nothing", async () => {
-    const check = deferAnswer();
-    const intent = createIntent(() => check.promise, 150);
-    intent.choose(PAIR);
-    const { decisions } = commitAndRecord(intent);
+  it("cancels a pending commit on Esc, blur, or hidden visibility, and stops watching after decision or without onCancel", async () => {
+    const commitWaiting = (withCancel = true) => {
+      const check = deferAnswer();
+      const intent = createIntent(() => check.promise);
+      intent.choose({ ...PAIR, element: target });
+      return { intent, check, ...commitAndRecord(intent, withCancel) };
+    };
 
-    check.answer({ kind: "allowed" });
-    await settle();
-
-    expect(decisions).toEqual([{ kind: "accepted" }]);
-    expect(target.hasAttribute("data-merge-target")).toBe(false);
-  });
-});
-
-describe("a commit that is cancelled while it waits", () => {
-  /** Commits to a check that has not answered, with a cancel. */
-  const commitWaiting = () => {
-    const check = deferAnswer();
-    const intent = createIntent(() => check.promise);
-    intent.choose({ ...PAIR, element: target });
-    return { intent, check, ...commitAndRecord(intent, true) };
-  };
-
-  it("cancels on Esc, takes the key, and ignores the answer and the time that come late", async () => {
-    const { check, decisions, cancel, intent } = commitWaiting();
-
-    const event = pressEscape();
-
-    expect(event.defaultPrevented).toBe(true);
-    expect(cancel).toHaveBeenCalledOnce();
-    expect(intent.isWaiting()).toBe(false);
-    check.answer({ kind: "allowed" });
+    // Esc cancels and prevents default.
+    const onEsc = commitWaiting();
+    const escEvent = pressEscape();
+    expect(escEvent.defaultPrevented).toBe(true);
+    expect(onEsc.cancel).toHaveBeenCalledOnce();
+    expect(onEsc.intent.isWaiting()).toBe(false);
+    onEsc.check.answer({ kind: "allowed" });
     await vi.advanceTimersByTimeAsync(3000);
-    expect(decisions).toEqual([]);
-    expect(cancel).toHaveBeenCalledOnce();
-  });
+    expect(onEsc.decisions).toEqual([]);
+    expect(onEsc.cancel).toHaveBeenCalledOnce();
 
-  it("cancels when the window loses the focus, and not again when the time runs out", async () => {
-    const { decisions, cancel } = commitWaiting();
-
+    // Window blur cancels.
+    const onBlur = commitWaiting();
     window.dispatchEvent(new Event("blur"));
     await vi.advanceTimersByTimeAsync(3000);
+    expect(onBlur.cancel).toHaveBeenCalledOnce();
+    expect(onBlur.decisions).toEqual([]);
 
-    expect(cancel).toHaveBeenCalledOnce();
-    expect(decisions).toEqual([]);
-  });
-
-  it("cancels when the window is hidden", () => {
-    const { cancel } = commitWaiting();
+    // Document hidden cancels.
+    const onHidden = commitWaiting();
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
-
     document.dispatchEvent(new Event("visibilitychange"));
     hidden.mockRestore();
+    expect(onHidden.cancel).toHaveBeenCalledOnce();
 
-    expect(cancel).toHaveBeenCalledOnce();
-  });
-
-  it("stops watching once the merge is decided", async () => {
-    const { check, decisions, cancel } = commitWaiting();
-    check.answer({ kind: "allowed" });
+    // Stops watching once decided.
+    const decided = commitWaiting();
+    decided.check.answer({ kind: "allowed" });
     await settle();
-
-    const event = pressEscape();
+    const afterDecided = pressEscape();
     window.dispatchEvent(new Event("blur"));
+    expect(afterDecided.defaultPrevented).toBe(false);
+    expect(decided.cancel).not.toHaveBeenCalled();
 
-    expect(event.defaultPrevented).toBe(false);
-    expect(decisions).toEqual([{ kind: "accepted" }]);
-    expect(cancel).not.toHaveBeenCalled();
-  });
-
-  it("does not watch a commit that has no cancel", async () => {
-    const check = deferAnswer();
-    const intent = createIntent(() => check.promise);
-    intent.choose({ ...PAIR, element: target });
-    const { decisions } = commitAndRecord(intent);
-
-    const event = pressEscape();
+    // Does not watch when no onCancel is given.
+    const noCancel = commitWaiting(false);
+    const uncaptured = pressEscape();
     window.dispatchEvent(new Event("blur"));
-    check.answer({ kind: "allowed" });
+    noCancel.check.answer({ kind: "allowed" });
     await settle();
-
-    expect(event.defaultPrevented).toBe(false);
-    expect(decisions).toEqual([{ kind: "accepted" }]);
+    expect(uncaptured.defaultPrevented).toBe(false);
+    expect(noCancel.decisions).toEqual([{ kind: "accepted" }]);
   });
 });

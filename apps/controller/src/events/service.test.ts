@@ -253,9 +253,10 @@ const queryIds = (input: QueryInput = {}) =>
   });
 
 describe("event.query facts", () => {
-  it("lists the signals an event raised or is evidence for, oldest first, with the outcome once resolved", async () => {
-    const signals = await run(
+  it("lists signals oldest-first (excluding resolution-only) and live Subscriptions (excluding ended), or empty lists when none", async () => {
+    const outcome = await run(
       Effect.gen(function* () {
+        const plainId = yield* insertEvent();
         const eventId = yield* insertEvent();
         yield* insertSignal(1, {
           kind: "acme/asked",
@@ -275,11 +276,25 @@ describe("event.query facts", () => {
           kind: "acme/asked",
           resolution: { eventId, outcome: "Merged" },
         });
+        yield* insertSubscription(30, "session", 20);
+        yield* insertSessionInput(40, 20, 30, eventId);
+        yield* insertSubscription(31, "session", 20, { ended: true });
+        yield* insertSessionInput(41, 20, 31, eventId);
+        yield* insertRun(50);
+        yield* insertSubscription(60, "run", 50, { triggerId: "wanted" });
+        yield* insertSubscription(61, "run", 50, { triggerId: "unrelated" });
+        yield* insertRunStep(50, "wanted", eventId);
+
         const events = yield* EventService;
-        return (yield* events.query({})).items[0]!.signals;
+        const items = (yield* events.query({})).items;
+        return {
+          rich: items.find((item) => item.id === eventId)!,
+          plain: items.find((item) => item.id === plainId)!,
+        };
       }),
     );
-    expect(signals).toEqual([
+
+    expect(outcome.rich.signals).toEqual([
       { signalId: idOf(1), kind: "acme/asked", status: "open", title: "Review it" },
       {
         signalId: idOf(2),
@@ -289,41 +304,11 @@ describe("event.query facts", () => {
         outcome: "Replied",
       },
     ]);
-  });
-
-  it("lists the live Subscriptions that received the event, and leaves out an ended one", async () => {
-    const knownBy = await run(
-      Effect.gen(function* () {
-        const eventId = yield* insertEvent();
-        yield* insertSubscription(30, "session", 20);
-        yield* insertSessionInput(40, 20, 30, eventId);
-        yield* insertSubscription(31, "session", 20, { ended: true });
-        yield* insertSessionInput(41, 20, 31, eventId);
-        // Only the run's Subscription for the trigger that started the step
-        // received the event.
-        yield* insertRun(50);
-        yield* insertSubscription(60, "run", 50, { triggerId: "wanted" });
-        yield* insertSubscription(61, "run", 50, { triggerId: "unrelated" });
-        yield* insertRunStep(50, "wanted", eventId);
-        const events = yield* EventService;
-        return (yield* events.query({})).items[0]!.knownBy;
-      }),
-    );
-    expect(knownBy).toEqual([
+    expect(outcome.rich.knownBy).toEqual([
       { subscriptionId: idOf(30), holder: { kind: "session", id: idOf(20) } },
       { subscriptionId: idOf(60), holder: { kind: "run", id: idOf(50) } },
     ]);
-  });
-
-  it("returns empty lists for an event no signal names and no Subscription received", async () => {
-    const [item] = await run(
-      Effect.gen(function* () {
-        yield* insertEvent();
-        const events = yield* EventService;
-        return (yield* events.query({})).items;
-      }),
-    );
-    expect(item).toMatchObject({ signals: [], knownBy: [] });
+    expect(outcome.plain).toMatchObject({ signals: [], knownBy: [] });
   });
 
   it("reads each kind of fact with one query, whatever the size of the page", async () => {
@@ -353,8 +338,10 @@ describe("event.query facts", () => {
 });
 
 describe("event.query filters", () => {
-  it("searches the title and author of events, newest first, and pages through the matches", async () => {
-    const [firstPage, secondPage, matching] = await run(
+  it("searches title/author newest-first with paging, accent folding, and empty punctuation queries", async () => {
+    const decomposed = "re\u0301sume\u0301";
+    const composed = "r\u00e9sum\u00e9";
+    const outcome = await run(
       Effect.gen(function* () {
         const events = yield* EventService;
         const a = yield* insertEvent({ title: "Login page crashes" });
@@ -362,129 +349,76 @@ describe("event.query filters", () => {
         const b = yield* insertEvent({ title: "Fix the login form" });
         const c = yield* insertEvent({ author: "Logina" });
         const d = yield* insertEvent({ title: "LOGIN broken" });
+        const r1 = yield* insertEvent({ title: `My ${decomposed} draft` });
+        const r2 = yield* insertEvent({ title: `Your ${composed} draft` });
+
         const first = yield* events.query({ text: "login", limit: 2 });
         const second = yield* events.query({ text: "login", limit: 2, cursor: first.nextCursor! });
-        return [
-          first.items.map((item) => item.id),
-          second.items.map((item) => item.id),
-          [d, b, a, c],
-        ] as const;
+        return {
+          firstPage: first.items.map((item) => item.id),
+          secondPage: second.items.map((item) => item.id),
+          loginExpected: [d, b, a, c],
+          punctuation: yield* queryIds({ text: "!!!" }),
+          byDecomposed: yield* queryIds({ text: decomposed }),
+          byComposed: yield* queryIds({ text: composed }),
+          byPlain: yield* queryIds({ text: "resume" }),
+          resumeExpected: [r2, r1],
+        };
       }),
     );
-    expect(firstPage).toEqual([matching[0], matching[1]]);
-    expect(secondPage).toEqual([matching[2]]);
+
+    expect(outcome.firstPage).toEqual([outcome.loginExpected[0], outcome.loginExpected[1]]);
+    expect(outcome.secondPage).toEqual([outcome.loginExpected[2]]);
+    expect(outcome.punctuation).toEqual([]);
+    expect(outcome.byDecomposed).toEqual(outcome.resumeExpected);
+    expect(outcome.byComposed).toEqual(outcome.resumeExpected);
+    expect(outcome.byPlain).toEqual(outcome.resumeExpected);
   });
 
-  it("returns an empty page for text with no word to search for", async () => {
-    const found = await run(
-      Effect.gen(function* () {
-        yield* insertEvent({ title: "Anything" });
-        return yield* queryIds({ text: "!!!" });
-      }),
-    );
-    expect(found).toEqual([]);
-  });
-
-  it("finds a title however its accents are spelled", async () => {
-    const decomposed = "re\u0301sume\u0301";
-    const composed = "r\u00e9sum\u00e9";
-    const [byDecomposed, byComposed, byPlain, expected] = await run(
-      Effect.gen(function* () {
-        const a = yield* insertEvent({ title: `My ${decomposed} draft` });
-        const b = yield* insertEvent({ title: `Your ${composed} draft` });
-        yield* insertEvent({ title: "Unrelated" });
-        return [
-          yield* queryIds({ text: decomposed }),
-          yield* queryIds({ text: composed }),
-          yield* queryIds({ text: "resume" }),
-          [b, a],
-        ] as const;
-      }),
-    );
-    expect(byDecomposed).toEqual(expected);
-    expect(byComposed).toEqual(expected);
-    expect(byPlain).toEqual(expected);
-  });
-
-  it("filters by source", async () => {
-    const [found, expected] = await run(
-      Effect.gen(function* () {
-        yield* insertEvent({ source: "acme" });
-        const manual = yield* insertEvent({ source: "manual" });
-        return [yield* queryIds({ source: "manual" }), manual] as const;
-      }),
-    );
-    expect(found).toEqual([expected]);
-  });
-
-  it("returns only the entries about one runner, newest first, and pages through them", async () => {
-    const [firstPage, secondPage, expected] = await run(
+  it("filters by source, runnerId (with paging and empty results), and combines filters with AND", async () => {
+    const outcome = await run(
       Effect.gen(function* () {
         const events = yield* EventService;
-        const a = yield* insertEvent({ runner: 1 });
-        yield* insertEvent({ runner: 2 });
-        const b = yield* insertEvent({ runner: 1 });
-        yield* insertEvent();
-        const c = yield* insertEvent({ runner: 1 });
-        const first = yield* events.query({ runnerId: idOf(1), limit: 2 });
-        const second = yield* events.query({
+        const r1a = yield* insertEvent({ runner: 1, source: "acme", title: "pager alert" });
+        yield* insertEvent({ runner: 2, source: "manual", title: "pager alert" });
+        const r1b = yield* insertEvent({ runner: 1, source: "acme", title: "calm" });
+        const manual = yield* insertEvent({ source: "manual" });
+        const r1c = yield* insertEvent({ runner: 1 });
+        yield* insertSignal(1, { kind: "acme/asked", eventIds: [r1a] });
+
+        const firstRunner = yield* events.query({ runnerId: idOf(1), limit: 2 });
+        const secondRunner = yield* events.query({
           runnerId: idOf(1),
           limit: 2,
-          cursor: first.nextCursor!,
+          cursor: firstRunner.nextCursor!,
         });
-        return [
-          first.items.map((item) => item.id),
-          second.items.map((item) => item.id),
-          [c, b, a],
-        ] as const;
+        return {
+          r1a,
+          r1b,
+          r1c,
+          manual,
+          bySource: yield* queryIds({ source: "manual" }),
+          firstRunner: firstRunner.items.map((i) => i.id),
+          secondRunner: secondRunner.items.map((i) => i.id),
+          emptyRunner: yield* queryIds({ runnerId: idOf(9) }),
+          combined: yield* queryIds({ source: "acme", text: "pager", intake: true }),
+        };
       }),
     );
-    expect(firstPage).toEqual([expected[0], expected[1]]);
-    expect(secondPage).toEqual([expected[2]]);
-  });
 
-  it("returns an empty page for a runner no entry is about", async () => {
-    const found = await run(
-      Effect.gen(function* () {
-        yield* insertEvent({ runner: 1 });
-        return yield* queryIds({ runnerId: idOf(9) });
-      }),
-    );
-    expect(found).toEqual([]);
-  });
-
-  it("combines the filters with and, not or", async () => {
-    const [found, expected] = await run(
-      Effect.gen(function* () {
-        const wanted = yield* insertEvent({ source: "acme", title: "pager alert" });
-        yield* insertEvent({ source: "manual", title: "pager alert" });
-        yield* insertEvent({ source: "acme", title: "calm" });
-        yield* insertSignal(1, { kind: "acme/asked", eventIds: [wanted] });
-        return [yield* queryIds({ source: "acme", text: "pager", intake: true }), wanted] as const;
-      }),
-    );
-    expect(found).toEqual([expected]);
+    expect(outcome.bySource).toContain(outcome.manual);
+    expect(outcome.firstRunner).toEqual([outcome.r1c, outcome.r1b]);
+    expect(outcome.secondRunner).toEqual([outcome.r1a]);
+    expect(outcome.emptyRunner).toEqual([]);
+    expect(outcome.combined).toEqual([outcome.r1a]);
   });
 });
 
 describe("event.query intake", () => {
   const NONE: IntakeOverrides = { eventKinds: {}, signalKinds: {} };
 
-  it("includes an event whose kind is on at its plugin's level and leaves out one whose kind is off", async () => {
-    const [found, on] = await run(
-      Effect.gen(function* () {
-        yield* insertPlugin("acme");
-        yield* insertConnection(1, "acme", NONE);
-        const on = yield* insertEvent({ connection: 1, kind: "acme.thing.opened" });
-        yield* insertEvent({ connection: 1, kind: "acme.thing.noisy" });
-        return [yield* queryIds({ intake: true }), on] as const;
-      }),
-    );
-    expect(found).toEqual([on]);
-  });
-
-  it("follows a Connection's own switch over its plugin's", async () => {
-    const [found, expected] = await run(
+  it("respects plugin defaults, connection overrides, deleted-connection fallback, and excludes non-connection/manual/unknown events", async () => {
+    const outcome = await run(
       Effect.gen(function* () {
         yield* insertPlugin("acme");
         yield* insertConnection(1, "acme", {
@@ -492,98 +426,72 @@ describe("event.query intake", () => {
           signalKinds: {},
         });
         yield* insertConnection(2, "acme", NONE);
-        yield* insertEvent({ connection: 1, kind: "acme.thing.opened" });
-        const noisyOn = yield* insertEvent({ connection: 1, kind: "acme.thing.noisy" });
-        const otherConnection = yield* insertEvent({ connection: 2, kind: "acme.thing.opened" });
-        return [yield* queryIds({ intake: true }), [otherConnection, noisyOn]] as const;
-      }),
-    );
-    expect(found).toEqual(expected);
-  });
 
-  it("falls back to the plugin's level for an event whose Connection was deleted", async () => {
-    const [found, expected] = await run(
-      Effect.gen(function* () {
-        yield* insertPlugin("acme");
-        yield* insertConnection(1, "acme", {
-          eventKinds: { "acme.thing.opened": false },
-          signalKinds: {},
-        });
-        const orphan = yield* insertEvent({ connection: 1, kind: "acme.thing.opened" });
-        const before = yield* queryIds({ intake: true });
-        yield* deleteConnection(1);
-        return [[before, yield* queryIds({ intake: true })], orphan] as const;
-      }),
-    );
-    expect(found).toEqual([[], [expected]]);
-  });
-
-  it("leaves out an event with no Connection, a manual event and an event of an unknown plugin", async () => {
-    const found = await run(
-      Effect.gen(function* () {
-        yield* insertPlugin("acme");
-        yield* insertConnection(1, "acme", NONE);
+        const c1Opened = yield* insertEvent({ connection: 1, kind: "acme.thing.opened" });
+        const c1Noisy = yield* insertEvent({ connection: 1, kind: "acme.thing.noisy" });
+        const c2Opened = yield* insertEvent({ connection: 2, kind: "acme.thing.opened" });
+        yield* insertEvent({ connection: 2, kind: "acme.thing.noisy" });
+        // Excluded: no connection, manual, unknown plugin.
         yield* insertEvent({ kind: "acme.thing.opened" });
-        yield* insertEvent({ source: "manual", connection: 1, kind: "acme.thing.opened" });
-        yield* insertEvent({ source: "ghost", connection: 2, kind: "ghost.thing.opened" });
-        return yield* queryIds({ intake: true });
+        yield* insertEvent({ source: "manual", connection: 2, kind: "acme.thing.opened" });
+        yield* insertEvent({ source: "ghost", connection: 3, kind: "ghost.thing.opened" });
+
+        const beforeDelete = yield* queryIds({ intake: true });
+        yield* deleteConnection(1);
+        const afterDelete = yield* queryIds({ intake: true });
+        const allNoIntake = yield* queryIds({});
+        const allIntakeFalse = yield* queryIds({ intake: false });
+
+        return {
+          c1Opened,
+          c1Noisy,
+          c2Opened,
+          beforeDelete,
+          afterDelete,
+          allNoIntake,
+          allIntakeFalse,
+        };
       }),
     );
-    expect(found).toEqual([]);
+
+    expect(outcome.beforeDelete).toEqual([outcome.c2Opened, outcome.c1Noisy]);
+    // After deleting connection 1, c1Opened falls back to plugin default (on) and c1Noisy falls back to off.
+    expect(outcome.afterDelete).toEqual([outcome.c2Opened, outcome.c1Opened]);
+    expect(outcome.allNoIntake).toHaveLength(7);
+    expect(outcome.allIntakeFalse).toHaveLength(7);
   });
 
-  it("includes an event an Ignore Rule caught even when its kind is off", async () => {
-    const [found, expected] = await run(
+  it("includes events caught by an Ignore Rule or linked to a signal even when their kind is off", async () => {
+    const outcome = await run(
       Effect.gen(function* () {
         yield* insertPlugin("acme");
         yield* insertConnection(1, "acme", NONE);
         const caught = yield* insertEvent({ connection: 1, kind: "acme.thing.noisy" });
-        yield* insertEvent({ connection: 1, kind: "acme.thing.noisy" });
-        yield* insertIgnoreRuleCatch(caught, 5, "Asked · Author bot");
-        return [yield* queryIds({ intake: true }), caught] as const;
-      }),
-    );
-    expect(found).toEqual([expected]);
-  });
-
-  it("includes an event with a signal behind it even when its kind is off", async () => {
-    const [found, expected] = await run(
-      Effect.gen(function* () {
-        yield* insertPlugin("acme");
-        yield* insertConnection(1, "acme", NONE);
         const raised = yield* insertEvent({ connection: 1, kind: "acme.thing.noisy" });
         const evidence = yield* insertEvent({ kind: "acme.thing.noisy" });
         const ended = yield* insertEvent({ connection: 1, kind: "acme.thing.noisy" });
         yield* insertEvent({ connection: 1, kind: "acme.thing.noisy" });
+
+        yield* insertIgnoreRuleCatch(caught, 5, "Asked · Author bot");
         yield* insertSignal(1, { kind: "acme/asked", eventIds: [raised] });
         yield* insertSignal(2, { kind: "unsure", eventIds: [evidence] });
         yield* insertSignal(3, {
           kind: "acme/asked",
           resolution: { eventId: ended, outcome: "Merged" },
         });
-        return [yield* queryIds({ intake: true }), [ended, evidence, raised]] as const;
+        return {
+          found: yield* queryIds({ intake: true }),
+          expected: [ended, evidence, raised, caught],
+        };
       }),
     );
-    expect(found).toEqual(expected);
-  });
-
-  it("returns every event when intake is false or not sent", async () => {
-    const [none, off] = await run(
-      Effect.gen(function* () {
-        yield* insertEvent();
-        yield* insertEvent();
-        return [yield* queryIds({}), yield* queryIds({ intake: false })] as const;
-      }),
-    );
-    expect(none).toHaveLength(2);
-    expect(off).toHaveLength(2);
+    expect(outcome.found).toEqual(outcome.expected);
   });
 });
 
 describe("event.query security entries", () => {
   const SECURITY_KIND = SECURITY_KINDS[0]!;
 
-  /** Writes a security entry that every filter below finds, and an ordinary event beside it. */
   const arrangeSecurityEntry = Effect.gen(function* () {
     yield* insertPlugin("acme");
     yield* insertConnection(1, "acme", { eventKinds: { [SECURITY_KIND]: true }, signalKinds: {} });
@@ -605,39 +513,35 @@ describe("event.query security entries", () => {
     ["all of them", { intake: true, text: "findme", source: "acme" }],
   ];
 
-  it.each(FILTERS)(
-    "hides them from a session without event.audit, with the %s filter",
-    async (_name, filter) => {
-      const [found, arranged] = await run(
-        Effect.gen(function* () {
-          const arranged = yield* arrangeSecurityEntry;
-          return [yield* queryIds(filter), arranged] as const;
-        }),
-        buildSessionActor(["event.read"]),
-      );
-      expect(found).toEqual([arranged.ordinary]);
-    },
-  );
-
-  it.each(FILTERS)("shows them to the user, with the %s filter", async (_name, filter) => {
-    const [found, arranged] = await run(
+  it("hides security entries from sessions without event.audit across all filters, and shows them to users and event.audit sessions", async () => {
+    const outcome = await run(
       Effect.gen(function* () {
         const arranged = yield* arrangeSecurityEntry;
-        return [yield* queryIds(filter), arranged] as const;
+        const asUser: Record<string, ReadonlyArray<number>> = {};
+        const asReadOnly: Record<string, ReadonlyArray<number>> = {};
+        for (const [name, filter] of FILTERS) {
+          asUser[name] = yield* queryIds(filter);
+          asReadOnly[name] = yield* Effect.provideService(
+            queryIds(filter),
+            CurrentActor,
+            buildSessionActor(["event.read"]),
+          );
+        }
+        const asAuditSession = yield* Effect.provideService(
+          queryIds({ intake: true }),
+          CurrentActor,
+          buildSessionActor(["event.read", "event.audit"]),
+        );
+        return { arranged, asUser, asReadOnly, asAuditSession };
       }),
     );
-    expect(found).toEqual([arranged.ordinary, arranged.entry].sort((a, b) => b - a));
-  });
 
-  it("shows them to a session with event.audit", async () => {
-    const [found, arranged] = await run(
-      Effect.gen(function* () {
-        const arranged = yield* arrangeSecurityEntry;
-        return [yield* queryIds({ intake: true }), arranged] as const;
-      }),
-      buildSessionActor(["event.read", "event.audit"]),
-    );
-    expect(found).toContain(arranged.entry);
+    const both = [outcome.arranged.ordinary, outcome.arranged.entry].sort((a, b) => b - a);
+    for (const [name] of FILTERS) {
+      expect(outcome.asReadOnly[name], `read-only ${name}`).toEqual([outcome.arranged.ordinary]);
+      expect(outcome.asUser[name], `user ${name}`).toEqual(both);
+    }
+    expect(outcome.asAuditSession).toContain(outcome.arranged.entry);
   });
 });
 

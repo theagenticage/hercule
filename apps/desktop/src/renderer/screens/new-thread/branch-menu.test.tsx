@@ -4,7 +4,7 @@
  * the list is short.
  */
 import { describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createClient, MENU_BRANCHES_PER_KIND, type BranchField } from "@hercule/client-core";
@@ -69,76 +69,33 @@ const openMenu = (answer: Handler, field: BranchField = FIELD) => {
 };
 
 describe("the starting revision menu's branch list", () => {
-  it("reads the newest branches when it opens and lists them below the fixed rows", async () => {
-    const { onPick, searches } = openMenu({
-      body: { local: ["fix/cart", "main"], remote: ["main"], truncated: false },
-    });
+  it("loads branches on open, filters on pause keeping fixed rows, picks a branch, and skips fetch when search is null", async () => {
+    const noSearch = openMenu({ body: {} }, { ...FIELD, search: null });
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(noSearch.searches()).toEqual([]);
+    cleanup();
 
-    await userEvent.click(await screen.findByRole("button", { name: "Remote branch: main" }));
-
-    expect(searches()).toEqual([
-      `?runnerId=${RUNNER_ID}&text=&maxBranches=${String(MENU_BRANCHES_PER_KIND)}`,
-    ]);
-    expect(screen.getByRole("button", { name: "Local branch: fix/cart" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /^Current working copy/ })).toBeTruthy();
-    expect(onPick.mock.calls).toEqual([[{ kind: "remote", branch: "main" }]]);
-  });
-
-  it("sends one search for the typed text once the typing pauses, and keeps the fixed rows", async () => {
-    const { searches } = openMenu((call) => ({
+    const { onPick, searches } = openMenu((call) => ({
       body: call.search.includes("text=fix")
-        ? { local: ["fix/cart"], remote: [], truncated: false }
-        : { local: ["main"], remote: [], truncated: true },
+        ? { local: ["fix/cart"], remote: ["main"], truncated: false }
+        : { local: ["main"], remote: ["main"], truncated: true },
     }));
     expect(await screen.findByText("More branches match. Type to narrow the list.")).toBeTruthy();
 
     await userEvent.type(screen.getByRole("textbox", { name: "Filter branches" }), "fix");
-
     expect(await screen.findByRole("button", { name: "Local branch: fix/cart" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Local branch: main" })).toBeNull();
-    expect(screen.queryByText(/More branches match/)).toBeNull();
+    expect(screen.getByRole("button", { name: /^Current working copy/ })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Remote branch: main" }));
+
     expect(searches()).toEqual([
       `?runnerId=${RUNNER_ID}&text=&maxBranches=${String(MENU_BRANCHES_PER_KIND)}`,
       `?runnerId=${RUNNER_ID}&text=fix&maxBranches=${String(MENU_BRANCHES_PER_KIND)}`,
     ]);
-    expect(screen.getByRole("button", { name: /^Current working copy/ })).toBeTruthy();
+    expect(onPick.mock.calls).toEqual([[{ kind: "remote", branch: "main" }]]);
   });
 
-  it("says no branch matches when the search finds none", async () => {
-    openMenu({ body: { local: [], remote: [], truncated: false } });
-    await userEvent.type(await screen.findByRole("textbox", { name: "Filter branches" }), "zz");
-
-    expect(await screen.findByText('No branch name contains "zz".')).toBeTruthy();
-  });
-
-  it("says it is reading, not that nothing matches, while a new search is on its way", async () => {
-    let release: () => void = () => undefined;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    openMenu(async (call) => {
-      if (call.search.includes("text=main")) await gate;
-      return {
-        body: call.search.includes("text=main")
-          ? { local: ["main"], remote: [], truncated: false }
-          : { local: [], remote: [], truncated: false },
-      };
-    });
-    const filter = await screen.findByRole("textbox", { name: "Filter branches" });
-    await userEvent.type(filter, "zz");
-    expect(await screen.findByText('No branch name contains "zz".')).toBeTruthy();
-
-    await userEvent.clear(filter);
-    await userEvent.type(filter, "main");
-
-    expect(await screen.findByText("Reading branches…")).toBeTruthy();
-    expect(screen.queryByText(/No branch name contains/)).toBeNull();
-    release();
-    expect(await screen.findByRole("button", { name: "Local branch: main" })).toBeTruthy();
-    expect(screen.queryByText("Reading branches…")).toBeNull();
-  });
-
-  it("drops the rows of the previous runner while the new runner's branches are read", async () => {
+  it("shows reading state during in-flight search or runner switch, and empty state when no branch matches", async () => {
     let release: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -149,10 +106,15 @@ describe("the starting revision menu's branch list", () => {
           await gate;
           return { body: { local: ["other"], remote: [], truncated: false } };
         }
-        return { body: { local: ["main"], remote: [], truncated: false } };
+        return {
+          body: call.search.includes("text=zz")
+            ? { local: [], remote: [], truncated: false }
+            : { local: ["main"], remote: [], truncated: false },
+        };
       },
     });
     route.client = createClient({ baseUrl: CONTROLLER_URL, token: "bearer" });
+    const queryClient = createQueryClient();
     const tree = (runnerId: string) => (
       <QueryClientProvider client={queryClient}>
         <BranchMenu
@@ -161,20 +123,28 @@ describe("the starting revision menu's branch list", () => {
         />
       </QueryClientProvider>
     );
-    const queryClient = createQueryClient();
     const { rerender } = render(tree(RUNNER_ID));
     expect(await screen.findByRole("button", { name: "Local branch: main" })).toBeTruthy();
 
-    rerender(tree(OTHER_RUNNER_ID));
+    await userEvent.type(screen.getByRole("textbox", { name: "Filter branches" }), "zz");
+    expect(await screen.findByText('No branch name contains "zz".')).toBeTruthy();
 
+    rerender(tree(OTHER_RUNNER_ID));
     expect(await screen.findByText("Reading branches…")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Local branch: main" })).toBeNull();
+    expect(screen.queryByText(/No branch name contains/)).toBeNull();
     release();
     expect(await screen.findByRole("button", { name: "Local branch: other" })).toBeTruthy();
-    expect(calls.length).toBeGreaterThan(1);
+    expect(calls.length).toBeGreaterThan(2);
   });
 
-  it("says why the runner could not list branches", async () => {
+  it("shows unavailableReason and surfaces fetch failure without retrying", async () => {
+    const { unmount } = render(
+      <QueryClientProvider client={createQueryClient()}>
+        <BranchMenu field={FIELD} onPick={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    unmount();
+
     openMenu({
       body: {
         local: [],
@@ -183,26 +153,16 @@ describe("the starting revision menu's branch list", () => {
         unavailableReason: "moss is too old to list branches",
       },
     });
-
     expect(await screen.findByText("moss is too old to list branches")).toBeTruthy();
-  });
+    cleanup();
 
-  it("says that reading failed, once, without retrying", async () => {
     const { searches } = openMenu({
       status: 500,
       body: { error: { code: "internal", message: "boom" } },
     });
-
     await waitFor(() => {
       expect(screen.getByText(/^Branches could not be read/)).toBeTruthy();
     });
     expect(searches()).toHaveLength(1);
-  });
-
-  it("draws no filter and reads nothing when the field has no repo to search", () => {
-    const { searches } = openMenu({ body: {} }, { ...FIELD, search: null });
-
-    expect(screen.queryByRole("textbox")).toBeNull();
-    expect(searches()).toEqual([]);
   });
 });

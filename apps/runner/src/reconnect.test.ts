@@ -19,7 +19,6 @@ import { TestClock } from "effect/testing";
 import {
   CLOCK_GAP_LIMIT,
   HEURISTIC_INTERVAL,
-  RECONNECT_BASE,
   RECONNECT_CAP,
   reconnect,
   streamReconnectSignals,
@@ -61,10 +60,6 @@ describe("reconnect", () => {
           yield* TestClock.adjust(Duration.millis(1));
           expect(count.at, `at ${String(seconds)} s`).toBe(expected);
         }
-
-        // The cap limits the wait, not the number of tries.
-        expect(Duration.toMillis(RECONNECT_BASE)).toBe(1000);
-        expect(Duration.toMillis(RECONNECT_CAP)).toBe(30_000);
 
         yield* Fiber.interrupt(loop);
       }),

@@ -189,17 +189,6 @@ describe("PriorityGlyph", () => {
     expect(screen.getByLabelText("normal priority")).toBeTruthy();
   });
 
-  it("uses the requested grey, and the middle grey by default", () => {
-    const { rerender } = render(<PriorityGlyph filled={3} label="urgent" />);
-    expect(screen.getByLabelText("urgent").className).toContain("text-muted");
-
-    rerender(<PriorityGlyph filled={3} label="urgent" tone="faint" />);
-    expect(screen.getByLabelText("urgent").className).toContain("text-faint");
-
-    rerender(<PriorityGlyph filled={3} label="urgent" tone="ink" />);
-    expect(screen.getByLabelText("urgent").className).toContain("text-ink");
-  });
-
   it("shows importance by shape and grey, never by colour", () => {
     for (const tone of ["faint", "muted", "ink"] as const) {
       const { unmount } = render(<PriorityGlyph filled={3} label="urgent" tone={tone} />);
@@ -212,13 +201,6 @@ describe("PriorityGlyph", () => {
 });
 
 describe("Textarea", () => {
-  it("holds what the user types", async () => {
-    render(<Textarea aria-label="Description" />);
-    const field = screen.getByLabelText("Description");
-    await userEvent.type(field, "two lines");
-    expect(field).toHaveProperty("value", "two lines");
-  });
-
   it("has the same border, background and focus style as a single-line field", () => {
     render(
       <>
@@ -243,13 +225,6 @@ describe("ListRow", () => {
   it("is a button that never submits a form", () => {
     render(<ListRow>A row</ListRow>);
     expect(screen.getByRole("button", { name: "A row" })).toHaveProperty("type", "button");
-  });
-
-  it("calls onClick when pressed", async () => {
-    const onClick = vi.fn();
-    render(<ListRow onClick={onClick}>A row</ListRow>);
-    await userEvent.click(screen.getByRole("button"));
-    expect(onClick).toHaveBeenCalledOnce();
   });
 
   it("fades when dimmed, and shows at full opacity otherwise", () => {

@@ -13,15 +13,19 @@ const ICON_NAMES = Object.keys(icons).filter(
 );
 
 describe("icons", () => {
-  it.each(ICON_NAMES)("%s draws one hidden .ic svg, 16 px by default", (name) => {
-    const Icon = icons[name];
-    const { container } = render(<Icon />);
-    const svgs = container.querySelectorAll("svg");
-    expect(svgs).toHaveLength(1);
-    const svg = svgs[0]!;
-    expect(svg.getAttribute("class")).toBe("ic");
-    expect(svg.getAttribute("aria-hidden")).toBe("true");
-    expect(svg.getAttribute("width")).toBe("16");
-    expect(svg.getAttribute("height")).toBe("16");
+  it("every exported icon draws one hidden .ic svg, 16 px by default", () => {
+    expect(ICON_NAMES.length).toBeGreaterThan(0);
+    for (const name of ICON_NAMES) {
+      const Icon = icons[name];
+      const { container, unmount } = render(<Icon />);
+      const svgs = container.querySelectorAll("svg");
+      expect(svgs, name).toHaveLength(1);
+      const svg = svgs[0]!;
+      expect(svg.getAttribute("class"), name).toBe("ic");
+      expect(svg.getAttribute("aria-hidden"), name).toBe("true");
+      expect(svg.getAttribute("width"), name).toBe("16");
+      expect(svg.getAttribute("height"), name).toBe("16");
+      unmount();
+    }
   });
 });

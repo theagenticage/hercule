@@ -889,28 +889,34 @@ describe("going back to the start list", () => {
     );
   });
 
-  it.each([
-    [{ kind: "pending" } as const, "The list this thread started from is not read yet. Try again."],
-    [
-      { kind: "failed", message: "offline" } as const,
-      "Where this list started could not be read (offline).",
-    ],
-    [
-      { kind: "missing" } as const,
-      "This thread's project no longer exists, so there is no list to go back to.",
-    ],
-  ])("writes nothing and says why while the project record is %j", async (project, message) => {
-    const { client, edits } = await setup(
-      {},
-      {
-        readStartRecords: () => ({ project, defaultIds: { kind: "read", value: [] } }),
-      },
-    );
+  it("writes nothing and says why while the project record is pending, failed, or missing", async () => {
+    const cases = [
+      [
+        { kind: "pending" } as const,
+        "The list this thread started from is not read yet. Try again.",
+      ],
+      [
+        { kind: "failed", message: "offline" } as const,
+        "Where this list started could not be read (offline).",
+      ],
+      [
+        { kind: "missing" } as const,
+        "This thread's project no longer exists, so there is no list to go back to.",
+      ],
+    ] as const;
+    for (const [project, message] of cases) {
+      const { client, edits } = await setup(
+        {},
+        {
+          readStartRecords: () => ({ project, defaultIds: { kind: "read", value: [] } }),
+        },
+      );
 
-    edits.apply(THREAD, { kind: "reset" });
+      edits.apply(THREAD, { kind: "reset" });
 
-    expect(client.session.update).not.toHaveBeenCalled();
-    expect(edits.readState(THREAD).refusal).toEqual({ kind: "refused", message });
+      expect(client.session.update, project.kind).not.toHaveBeenCalled();
+      expect(edits.readState(THREAD).refusal, project.kind).toEqual({ kind: "refused", message });
+    }
   });
 
   it("does nothing for the list of a project or the default list, which have no start list", async () => {

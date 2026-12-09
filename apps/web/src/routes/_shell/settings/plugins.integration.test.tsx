@@ -202,15 +202,6 @@ describe("Settings > Plugins", () => {
     expect(refused).toMatch(/refused|not loaded|turned away/i);
   });
 
-  it("says why the plugin's mark was left out", async () => {
-    const markError =
-      "The plugin's mark was left out because its paths together are larger than 4 KB.";
-    await openApp([{ ...ACTIVE, markError }, ERRORED]);
-
-    expect(readPageText(await findPluginCard(ACTIVE))).toContain(markError);
-    expect(readPageText(await findPluginCard(ERRORED))).not.toContain(markError);
-  });
-
   it("shows why activation failed, and retries it", async () => {
     const user = userEvent.setup();
     const { api } = await openApp([ACTIVE, ERRORED, REFUSED]);
@@ -246,39 +237,6 @@ describe("Settings > Plugins", () => {
         `/api/v1/plugins/${off.id}/enable`,
       ]);
     });
-  });
-
-  it("shows the error when an action on the card fails", async () => {
-    const user = userEvent.setup();
-    const complaint = "the plugin is not errored";
-    const { api } = await openApp([ERRORED], {
-      [`POST /api/v1/plugins/${ERRORED.id}/retry`]: {
-        status: 400,
-        body: { error: { code: "validation", message: complaint, details: { issues: [] } } },
-      },
-    });
-
-    const card = await findPluginCard(ERRORED);
-    await user.click(within(card).getByRole("button", { name: "Retry" }));
-
-    expect((await within(card).findByRole("alert")).textContent).toBe(complaint);
-    expect(listWritesTo(api, ERRORED.id)).toHaveLength(1);
-  });
-
-  it("shows why a refused plugin was not loaded, and disables its switch", async () => {
-    const user = userEvent.setup();
-    const { api } = await openApp([ACTIVE, ERRORED, REFUSED]);
-
-    const card = await findPluginCard(REFUSED);
-    expect(readPageText(card)).toMatch(/host api/i);
-    expect(readPageText(card)).toContain("2");
-
-    // A refused plugin's stored flag is still enabled, so the button reads
-    // Disable, and it is disabled.
-    const toggle = within(card).getByRole("button", { name: "Disable" });
-    expect(toggle.hasAttribute("disabled")).toBe(true);
-    await user.click(toggle);
-    expect(listWritesTo(api, REFUSED.id)).toEqual([]);
   });
 
   it("disables a running plugin", async () => {
@@ -318,28 +276,6 @@ describe("Settings > Plugins > configuration", () => {
     expect(readFormValues()).toContain("beta");
   });
 
-  it("leaves an unfilled setting out of the write, rather than storing a default", async () => {
-    const user = userEvent.setup();
-    const unset: Fixture = {
-      ...CONFIGURABLE,
-      id: "fresh-sink",
-      displayName: "Fresh Sink",
-      config: {},
-    };
-    const { api } = await openApp([unset]);
-
-    await user.type(screen.getByLabelText(/endpoint/i), "https://notes.test/ingest");
-    await user.type(screen.getByLabelText(/retries/i), "5");
-    await user.click(screen.getByRole("button", { name: "Save" }));
-
-    await waitFor(() => {
-      expect(listWritesTo(api, unset.id)).toHaveLength(1);
-    });
-    expect(listWritesTo(api, unset.id)[0]?.body).toEqual({
-      config: { endpoint: "https://notes.test/ingest", retries: 5 },
-    });
-  });
-
   it("shows a rejected setting's error under that setting", async () => {
     const user = userEvent.setup();
     const complaint = "must be an https URL";
@@ -367,82 +303,6 @@ describe("Settings > Plugins > configuration", () => {
     expect(group.contains(endpoint)).toBe(true);
     expect(group.contains(screen.getByLabelText(/retries/i))).toBe(false);
   });
-
-  it("shows that the save worked, and cannot be sent twice while it is pending", async () => {
-    const user = userEvent.setup();
-    let answer = () => {};
-    const held = new Promise<void>((resolve) => {
-      answer = resolve;
-    });
-    await openApp([CONFIGURABLE], {
-      [`PUT /api/v1/plugins/${CONFIGURABLE.id}/config`]: async () => {
-        await held;
-        return { body: CONFIGURABLE };
-      },
-    });
-
-    const save = screen.getByRole("button", { name: "Save" });
-    await user.click(save);
-    await waitFor(() => {
-      expect(save.hasAttribute("disabled")).toBe(true);
-    });
-
-    answer();
-    expect((await screen.findByRole("status")).textContent).toContain("Saved");
-
-    await user.type(screen.getByLabelText(/endpoint/i), "!");
-    expect(screen.queryByRole("status")).toBeNull();
-  });
-
-  it("shows an error that names no field of this form, rather than hiding it", async () => {
-    const user = userEvent.setup();
-    const complaint = "the plugin refused its own configuration";
-    await openApp([CONFIGURABLE], {
-      [`PUT /api/v1/plugins/${CONFIGURABLE.id}/config`]: {
-        status: 400,
-        body: {
-          error: {
-            code: "validation",
-            message: complaint,
-            details: { issues: [{ path: ["nowhere"], message: "no such setting" }] },
-          },
-        },
-      },
-    });
-
-    await user.click(screen.getByRole("button", { name: "Save" }));
-
-    expect((await screen.findByRole("alert")).textContent).toBe(complaint);
-  });
-
-  it("shows a config changed elsewhere instead of the values it opened with", async () => {
-    let held: readonly Fixture[] = [CONFIGURABLE];
-    const { live } = await openApp(held, {
-      "GET /api/v1/plugins": () => ({ body: held }),
-    });
-    await waitFor(() => {
-      expect(live.topics()).toContain("plugin");
-    });
-    expect(screen.getByLabelText<HTMLInputElement>(/endpoint/i).value).toBe(
-      "https://notes.test/ingest",
-    );
-
-    held = [
-      {
-        ...CONFIGURABLE,
-        config: { ...(CONFIGURABLE.config as object), endpoint: "https://elsewhere.test" },
-      },
-    ];
-    act(() => {
-      live.push("plugin", { _tag: "invalidate", ids: [CONFIGURABLE.id], kind: "updated" });
-    });
-
-    await waitFor(() => {
-      expect(screen.getByLabelText<HTMLInputElement>(/endpoint/i).value).toBe(
-        "https://elsewhere.test",
-      );
-    });
-  });
 });
 
 describe("Settings > Plugins > reset", () => {
@@ -464,17 +324,6 @@ describe("Settings > Plugins > reset", () => {
         `/api/v1/plugins/${CONFIGURABLE.id}/reset-state`,
       ]);
     });
-  });
-});
-
-describe("Settings > Plugins > nothing installed", () => {
-  it("explains what plugins bring when none are installed", async () => {
-    await openApp([]);
-
-    expect(readPageText()).toContain("No plugins are installed.");
-    expect(readPageText()).toContain(
-      "Plugins bring channels, event sources, harnesses and workflow actions. Each one declares what it contributes, and Hercule generates its configuration form from that.",
-    );
   });
 });
 

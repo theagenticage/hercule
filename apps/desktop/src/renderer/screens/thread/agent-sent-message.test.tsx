@@ -5,7 +5,7 @@
  */
 import type { JSX } from "react";
 import { describe, expect, it } from "vitest";
-import { act, screen, within } from "@testing-library/react";
+import { act, cleanup, screen, within } from "@testing-library/react";
 import type { Session } from "@hercule/contract";
 import {
   buildErrorBody,
@@ -47,62 +47,36 @@ const ARCHIVED: Session = {
 const GONE_ID = "01a06d02-7400-7000-8000-0000000000ff";
 
 /** Returns a part that draws one message the agent of `senderSessionId` sent. */
-const drawAgentMessage = (senderSessionId: string) => (): JSX.Element => (
-  <AgentSentMessage
-    senderSessionId={senderSessionId}
-    text="Rebase onto main first."
-    attachments={[]}
-    at={SENT_AT}
-    timezone="UTC"
-    today={TODAY}
-    steered
-    sending={false}
-    skills={[]}
-    sessionId={THREAD.session.id}
-  />
-);
+const drawAgentMessage =
+  (senderSessionId: string, text = "Rebase onto main first.") =>
+  (): JSX.Element => (
+    <AgentSentMessage
+      senderSessionId={senderSessionId}
+      text={text}
+      attachments={[]}
+      at={SENT_AT}
+      timezone="UTC"
+      today={TODAY}
+      steered
+      sending={false}
+      skills={[]}
+      sessionId={THREAD.session.id}
+    />
+  );
 
 describe("a message another session's agent sent", () => {
-  it("names a thread's agent in a chip that links to its thread", async () => {
-    const { calls } = await renderThreadPart(drawAgentMessage(RUNBOOK.id), { thread: THREAD });
-
-    const message = await screen.findByRole("group", { name: `Message from ${RUNBOOK.title}` });
-    const chip = within(message).getByRole("link", { name: RUNBOOK.title });
-    expect(chip.getAttribute("href")).toBe(`/threads/${RUNBOOK.id}`);
-    expect(within(message).getByText("Rebase onto main first.")).toBeTruthy();
-    expect(within(message).getByText("Steered · 09:14")).toBeTruthy();
-    // The sidebar's list holds the thread, so naming it costs no request.
-    expect(calls.filter((call) => call.path === `/api/v1/sessions/${RUNBOOK.id}`)).toHaveLength(0);
-  });
-
-  it("draws the HTML in the message, as an agent's own message does", async () => {
-    await renderThreadPart(
-      () => (
-        <AgentSentMessage
-          senderSessionId={RUNBOOK.id}
-          text="Merge <b>now</b>"
-          attachments={[]}
-          at={SENT_AT}
-          timezone="UTC"
-          today={TODAY}
-          steered={false}
-          sending={false}
-          skills={[]}
-          sessionId={THREAD.session.id}
-        />
-      ),
+  it("names a sidebar thread's agent without refetching, renders HTML, and follows title updates", async () => {
+    const { calls, queryClient, client } = await renderThreadPart(
+      drawAgentMessage(RUNBOOK.id, "Merge <b>now</b>"),
       { thread: THREAD },
     );
 
     const message = await screen.findByRole("group", { name: `Message from ${RUNBOOK.title}` });
+    const chip = within(message).getByRole("link", { name: RUNBOOK.title });
+    expect(chip.getAttribute("href")).toBe(`/threads/${RUNBOOK.id}`);
     expect(within(message).getByText("now").tagName).toBe("STRONG");
-  });
-
-  it("follows the title of an agent the sidebar's list holds when a push changes it", async () => {
-    const { queryClient, client } = await renderThreadPart(drawAgentMessage(RUNBOOK.id), {
-      thread: THREAD,
-    });
-    await screen.findByRole("group", { name: `Message from ${RUNBOOK.title}` });
+    expect(within(message).getByText("Steered · 09:14")).toBeTruthy();
+    expect(calls.filter((call) => call.path === `/api/v1/sessions/${RUNBOOK.id}`)).toHaveLength(0);
 
     const key = threadAndAgentSessionsQuery(client).queryKey;
     const threads = queryClient.getQueryData<readonly Session[]>(key)!;
@@ -115,24 +89,23 @@ describe("a message another session's agent sent", () => {
       );
     });
 
-    const message = await screen.findByRole("group", { name: "Message from Ship the runbook" });
-    expect(within(message).getByRole("link", { name: "Ship the runbook" })).toBeTruthy();
+    const updated = await screen.findByRole("group", { name: "Message from Ship the runbook" });
+    expect(within(updated).getByRole("link", { name: "Ship the runbook" })).toBeTruthy();
   });
 
-  it("reads an agent the sidebar's lists do not hold, once", async () => {
+  it("reads an unlisted thread once and links an assistant session to its assistant page", async () => {
     const { calls } = await renderThreadPart(drawAgentMessage(ARCHIVED.id), {
       thread: THREAD,
       handlers: { [`GET /api/v1/sessions/${ARCHIVED.id}`]: { body: ARCHIVED } },
     });
 
-    const message = await screen.findByRole("group", { name: `Message from ${ARCHIVED.title}` });
-    expect(within(message).getByRole("link", { name: ARCHIVED.title }).getAttribute("href")).toBe(
+    const archived = await screen.findByRole("group", { name: `Message from ${ARCHIVED.title}` });
+    expect(within(archived).getByRole("link", { name: ARCHIVED.title }).getAttribute("href")).toBe(
       `/threads/${ARCHIVED.id}`,
     );
     expect(calls.filter((call) => call.path === `/api/v1/sessions/${ARCHIVED.id}`)).toHaveLength(1);
-  });
+    cleanup();
 
-  it("names an assistant's agent by the assistant, linked to its page", async () => {
     await renderThreadPart(drawAgentMessage(ADA_SESSION.id), {
       thread: THREAD,
       handlers: {
@@ -140,41 +113,31 @@ describe("a message another session's agent sent", () => {
         [`GET /api/v1/sessions/${ADA_SESSION.id}`]: { body: ADA_SESSION },
       },
     });
-
-    const message = await screen.findByRole("group", { name: "Message from Ada" });
-    const chip = within(message).getByRole("link", { name: "Ada" });
-    expect(chip.getAttribute("href")).toBe(`/assistants/${ADA.id}`);
+    const ada = await screen.findByRole("group", { name: "Message from Ada" });
+    expect(within(ada).getByRole("link", { name: "Ada" }).getAttribute("href")).toBe(
+      `/assistants/${ADA.id}`,
+    );
   });
 
-  it('calls an agent it cannot read "Another agent", with no link', async () => {
-    await renderThreadPart(drawAgentMessage(GONE_ID), {
-      thread: THREAD,
-      handlers: {
-        [`GET /api/v1/sessions/${GONE_ID}`]: {
-          status: 404,
-          body: buildErrorBody("not_found", "No session has this id."),
+  it('calls an unreadable agent (404 or 403) "Another agent" with no link', async () => {
+    for (const [id, status, code] of [
+      [GONE_ID, 404, "not_found"],
+      [ARCHIVED.id, 403, "forbidden"],
+    ] as const) {
+      await renderThreadPart(drawAgentMessage(id), {
+        thread: THREAD,
+        handlers: {
+          [`GET /api/v1/sessions/${id}`]: {
+            status,
+            body: buildErrorBody(code, "Unavailable."),
+          },
         },
-      },
-    });
-
-    const message = await screen.findByRole("group", { name: "Message from another agent" });
-    expect(within(message).getByText("Another agent")).toBeTruthy();
-    expect(screen.queryByRole("link")).toBeNull();
-  });
-
-  it('calls an agent the user may not read "Another agent" too', async () => {
-    await renderThreadPart(drawAgentMessage(ARCHIVED.id), {
-      thread: THREAD,
-      handlers: {
-        [`GET /api/v1/sessions/${ARCHIVED.id}`]: {
-          status: 403,
-          body: buildErrorBody("forbidden", "You may not read this session."),
-        },
-      },
-    });
-
-    await screen.findByRole("group", { name: "Message from another agent" });
-    expect(screen.queryByRole("link")).toBeNull();
+      });
+      const message = await screen.findByRole("group", { name: "Message from another agent" });
+      expect(within(message).getByText("Another agent")).toBeTruthy();
+      expect(screen.queryByRole("link")).toBeNull();
+      cleanup();
+    }
   });
 });
 

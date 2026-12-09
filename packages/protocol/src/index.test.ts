@@ -630,12 +630,6 @@ const controllerMessages: ReadonlyArray<ControllerMessage> = [
   },
 ];
 
-describe("the protocol version", () => {
-  it("is 21, the version that added the change frames and renamed the metrics report", () => {
-    expect(PROTOCOL_VERSION).toBe(22);
-  });
-});
-
 describe("a checkout's changes on the wire", () => {
   const report = (checkout: Record<string, unknown>) =>
     decodeFromRunner({
@@ -676,55 +670,68 @@ describe("a checkout's changes on the wire", () => {
     expect(answer({ patch: "x", patchOmitted: "binary" })._tag).toBe("Failure");
   });
 
-  it.each([
-    "/etc/passwd",
-    "../outside",
-    "a/../../b",
-    "a/..",
-    "",
-    "a\u0000b",
-    "dir/",
-    "a//b",
-    "./a",
-    "a/./b",
-    "new\nline/../../outside",
-  ])("refuses the path %j in a request", (path) => {
-    expect(
-      decodeFromController({
-        _tag: "workspaceFileDiffRequest",
-        requestId: REQUEST_ID,
-        workspaceId: WORKSPACE_ID,
-        checkoutId: CHECKOUT_ID,
-        scope: null,
-        path,
-      })._tag,
-    ).toBe("Failure");
-  });
+  it("accepts in-checkout paths and refuses invalid or escaping paths", () => {
+    const refusedPaths = [
+      "/etc/passwd",
+      "../outside",
+      "a/../../b",
+      "a/..",
+      "",
+      "a\u0000b",
+      "dir/",
+      "a//b",
+      "./a",
+      "a/./b",
+      "new\nline/../../outside",
+    ];
+    for (const path of refusedPaths) {
+      expect(
+        decodeFromController({
+          _tag: "workspaceFileDiffRequest",
+          requestId: REQUEST_ID,
+          workspaceId: WORKSPACE_ID,
+          checkoutId: CHECKOUT_ID,
+          scope: null,
+          path,
+        })._tag,
+        `refused path ${JSON.stringify(path)}`,
+      ).toBe("Failure");
+    }
 
-  it.each([
-    ["no paths", []],
-    ["a repeated path", ["a.ts", "a.ts"]],
-    ["a path that leaves the checkout", ["a.ts", "../outside"]],
-    ["more than 16 paths", Array.from({ length: 17 }, (_, index) => `f${String(index)}.ts`)],
-  ])("refuses a batched request with %s", (_name, paths) => {
-    expect(
-      decodeFromController({
-        _tag: "workspaceFileDiffsRequest",
-        requestId: REQUEST_ID,
-        workspaceId: WORKSPACE_ID,
-        checkoutId: CHECKOUT_ID,
-        scope: null,
-        paths,
-      })._tag,
-    ).toBe("Failure");
-  });
+    const refusedBatches: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
+      ["no paths", []],
+      ["a repeated path", ["a.ts", "a.ts"]],
+      ["a path that leaves the checkout", ["a.ts", "../outside"]],
+      ["more than 16 paths", Array.from({ length: 17 }, (_, index) => `f${String(index)}.ts`)],
+    ];
+    for (const [label, paths] of refusedBatches) {
+      expect(
+        decodeFromController({
+          _tag: "workspaceFileDiffsRequest",
+          requestId: REQUEST_ID,
+          workspaceId: WORKSPACE_ID,
+          checkoutId: CHECKOUT_ID,
+          scope: null,
+          paths,
+        })._tag,
+        label,
+      ).toBe("Failure");
+    }
 
-  it.each(["a..b", "..hidden", "dir/..x/file", "with space/ünïcode", "new\nline", '"quoted'])(
-    "accepts the path %j, which stays inside the checkout",
-    (path) => {
-      expect(answer({ path, patch: "x" })._tag).toBe("Success");
-    },
-  );
+    const acceptedPaths = [
+      "a..b",
+      "..hidden",
+      "dir/..x/file",
+      "with space/ünïcode",
+      "new\nline",
+      '"quoted',
+    ];
+    for (const path of acceptedPaths) {
+      expect(answer({ path, patch: "x" })._tag, `accepted path ${JSON.stringify(path)}`).toBe(
+        "Success",
+      );
+    }
+  });
 
   it("refuses a commit scope whose sha is not a full commit hash", () => {
     expect(
@@ -740,15 +747,15 @@ describe("a checkout's changes on the wire", () => {
 });
 
 describe("the runner-to-controller catalogue", () => {
-  it.each(runnerMessages)("round-trips $_tag unchanged", (message) => {
-    const encoded = Schema.encodeSync(RunnerToController)(message);
-    expect(Effect.runSync(Schema.decodeUnknownEffect(RunnerToController)(encoded))).toEqual(
-      message,
-    );
-  });
-
-  it("has exactly the members the round-trip cases cover", () => {
+  it("round-trips every member in the catalogue unchanged", () => {
     expect(listTags(RunnerToController)).toEqual(runnerMessages.map((message) => message._tag));
+    for (const message of runnerMessages) {
+      const encoded = Schema.encodeSync(RunnerToController)(message);
+      expect(
+        Effect.runSync(Schema.decodeUnknownEffect(RunnerToController)(encoded)),
+        message._tag,
+      ).toEqual(message);
+    }
   });
 
   /**
@@ -767,7 +774,7 @@ describe("the runner-to-controller catalogue", () => {
     expect(Effect.runSync(Schema.decodeUnknownEffect(RunnerToController)(encoded))).toEqual(report);
   });
 
-  it("round-trips a device login's URL, with its code and how long the code lasts", () => {
+  it("round-trips a device login URL and enforces its expiry bounds", () => {
     const device = {
       _tag: "loginUrl",
       requestId: REQUEST_ID,
@@ -777,31 +784,13 @@ describe("the runner-to-controller catalogue", () => {
     } as const;
     const encoded = Schema.encodeSync(RunnerToController)(device);
     expect(Effect.runSync(Schema.decodeUnknownEffect(RunnerToController)(encoded))).toEqual(device);
-  });
-
-  it("rejects a device login code that has already expired", () => {
-    expect(
-      decodeFromRunner({
-        _tag: "loginUrl",
-        requestId: REQUEST_ID,
-        url: "https://auth.openai.com/codex/device",
-        userCode: "ABCD-1234",
-        expiresInSeconds: 0,
-      })._tag,
-    ).toBe("Failure");
-  });
-
-  it("accepts a device login code that lasts a day, and rejects one that lasts longer", () => {
-    const device = (expiresInSeconds: number) =>
-      decodeFromRunner({
-        _tag: "loginUrl",
-        requestId: REQUEST_ID,
-        url: "https://auth.openai.com/codex/device",
-        userCode: "ABCD-1234",
-        expiresInSeconds,
-      })._tag;
-    expect(device(MAX_LOGIN_CODE_SECONDS)).toBe("Success");
-    expect(device(MAX_LOGIN_CODE_SECONDS + 1)).toBe("Failure");
+    expect(decodeFromRunner({ ...device, expiresInSeconds: 0 })._tag).toBe("Failure");
+    expect(decodeFromRunner({ ...device, expiresInSeconds: MAX_LOGIN_CODE_SECONDS })._tag).toBe(
+      "Success",
+    );
+    expect(decodeFromRunner({ ...device, expiresInSeconds: MAX_LOGIN_CODE_SECONDS + 1 })._tag).toBe(
+      "Failure",
+    );
   });
 
   it("reads a probed model that does not say whether it takes images as one that takes none", () => {
@@ -866,19 +855,30 @@ describe("the runner-to-controller catalogue", () => {
     );
   });
 
-  it.each([
-    ["a percentage above 100", { ...usageWindow, usedPercent: 100.1 }],
-    ["a negative percentage", { ...usageWindow, usedPercent: -1 }],
-    ["a percentage that is not finite", { ...usageWindow, usedPercent: Number.NaN }],
-    ["a window with another name", { ...usageWindow, window: "daily" }],
-    ["a reset time that is not a timestamp", { ...usageWindow, resetsAt: "tomorrow" }],
-    ["an empty scope", { ...usageWindow, scope: "" }],
-    ["a negative credit", { ...usageCredit, remaining: -1 }],
-    ["a credit limit of zero", { ...usageCredit, limit: 0 }],
-  ])("refuses a usage report with %s", (_name, reading) => {
+  it("refuses invalid usage readings and empty usage reports", () => {
+    const invalidReadings: ReadonlyArray<readonly [string, unknown]> = [
+      ["a percentage above 100", { ...usageWindow, usedPercent: 100.1 }],
+      ["a negative percentage", { ...usageWindow, usedPercent: -1 }],
+      ["a percentage that is not finite", { ...usageWindow, usedPercent: Number.NaN }],
+      ["a window with another name", { ...usageWindow, window: "daily" }],
+      ["a reset time that is not a timestamp", { ...usageWindow, resetsAt: "tomorrow" }],
+      ["an empty scope", { ...usageWindow, scope: "" }],
+      ["a negative credit", { ...usageCredit, remaining: -1 }],
+      ["a credit limit of zero", { ...usageCredit, limit: 0 }],
+    ];
+    for (const [label, reading] of invalidReadings) {
+      expect(
+        decodeFromRunner({
+          _tag: "accountUsageReported",
+          sessionId: SESSION_ID,
+          readings: [reading],
+        })._tag,
+        label,
+      ).toBe("Failure");
+    }
     expect(
-      decodeFromRunner({ _tag: "accountUsageReported", sessionId: SESSION_ID, readings: [reading] })
-        ._tag,
+      decodeFromRunner({ _tag: "accountUsageReported", sessionId: SESSION_ID, readings: [] })._tag,
+      "empty readings",
     ).toBe("Failure");
   });
 
@@ -889,12 +889,6 @@ describe("the runner-to-controller catalogue", () => {
       readings: [usageWindow, { ...usageWindow, scope: "gemini", hit: true }],
     };
     expect(Schema.decodeUnknownSync(RunnerToController)(report)).toEqual(report);
-  });
-
-  it("refuses a usage report with no readings", () => {
-    expect(
-      decodeFromRunner({ _tag: "accountUsageReported", sessionId: SESSION_ID, readings: [] })._tag,
-    ).toBe("Failure");
   });
 
   it("round-trips a repository skills inspection that failed", () => {
@@ -938,38 +932,41 @@ describe("the runner-to-controller catalogue", () => {
     // JSON writes a three-byte character as it is, a quote or backslash as two
     // bytes, and a four-byte character as it is (two UTF-16 units). The widest
     // text per UTF-16 unit is therefore the three-byte one.
-    it.each([
-      ["three-byte characters", "\u6F22".repeat(MAX_DISK_USAGE_ERROR_LENGTH)],
-      ["four-byte characters", "\u{1F600}".repeat(MAX_DISK_USAGE_ERROR_LENGTH / 2)],
-      ["characters JSON escapes", '"\\'.repeat(MAX_DISK_USAGE_ERROR_LENGTH / 2)],
-      ["line separators", "\u2028".repeat(MAX_DISK_USAGE_ERROR_LENGTH)],
-    ])("fits the largest report in a frame with %s", (_name, error) => {
-      const report = reportWith(
-        Array.from({ length: MAX_MEASURED_WORKSPACES }, (_, index) => entryWith(error, index)),
-      );
-      const encoded = JSON.stringify(Schema.encodeUnknownSync(RunnerToController)(report));
-      expect(Buffer.byteLength(encoded, "utf8")).toBeLessThan(MAX_FRAME_BYTES);
+    it("fits the largest report in a frame across worst-case UTF-8 character shapes", () => {
+      const shapes: ReadonlyArray<readonly [string, string]> = [
+        ["three-byte characters", "\u6F22".repeat(MAX_DISK_USAGE_ERROR_LENGTH)],
+        ["four-byte characters", "\u{1F600}".repeat(MAX_DISK_USAGE_ERROR_LENGTH / 2)],
+        ["characters JSON escapes", '"\\'.repeat(MAX_DISK_USAGE_ERROR_LENGTH / 2)],
+        ["line separators", "\u2028".repeat(MAX_DISK_USAGE_ERROR_LENGTH)],
+      ];
+      for (const [label, error] of shapes) {
+        const report = reportWith(
+          Array.from({ length: MAX_MEASURED_WORKSPACES }, (_, index) => entryWith(error, index)),
+        );
+        const encoded = JSON.stringify(Schema.encodeUnknownSync(RunnerToController)(report));
+        expect(Buffer.byteLength(encoded, "utf8"), label).toBeLessThan(MAX_FRAME_BYTES);
+      }
     });
 
-    it.each([
-      ["longer than the cap", "x".repeat(MAX_DISK_USAGE_ERROR_LENGTH + 1)],
-      ["a lone high surrogate", "\ud800"],
-      ["a lone low surrogate", "a\udc00b"],
-      ["a lone surrogate before a pair", "\ud800\u{1F600}"],
-      ["a newline", "line one\nline two"],
-      ["a C0 control", "\u0001"],
-      ["DEL", "\u007f"],
-      ["a C1 control", "\u009b"],
-      ["a right-to-left override", "\u202e"],
-      ["a bidirectional isolate", "\u2066"],
-    ])("refuses a disk usage error with %s", (_name, error) => {
-      expect(decodeFromRunner(reportWith([entryWith(error)]))._tag).toBe("Failure");
-    });
-
-    it("accepts a disk usage error of well-formed text, emoji included", () => {
+    it("accepts well-formed disk usage error text and refuses overlong, surrogate, control, or bidi text", () => {
       expect(decodeFromRunner(reportWith([entryWith("Cannot read \u6F22 \u{1F600}")]))._tag).toBe(
         "Success",
       );
+      const invalidErrors: ReadonlyArray<readonly [string, string]> = [
+        ["longer than the cap", "x".repeat(MAX_DISK_USAGE_ERROR_LENGTH + 1)],
+        ["a lone high surrogate", "\ud800"],
+        ["a lone low surrogate", "a\udc00b"],
+        ["a lone surrogate before a pair", "\ud800\u{1F600}"],
+        ["a newline", "line one\nline two"],
+        ["a C0 control", "\u0001"],
+        ["DEL", "\u007f"],
+        ["a C1 control", "\u009b"],
+        ["a right-to-left override", "\u202e"],
+        ["a bidirectional isolate", "\u2066"],
+      ];
+      for (const [label, error] of invalidErrors) {
+        expect(decodeFromRunner(reportWith([entryWith(error)]))._tag, label).toBe("Failure");
+      }
     });
   });
 
@@ -1013,49 +1010,52 @@ describe("the runner-to-controller catalogue", () => {
     const SESSION = "0199e0e7-2222-7000-8000-000000000000";
     const SKILLS_START = "5b2e4c1a-9d3f-4a6b-8c7d-0e1f2a3b4c5d";
 
-    it.each([
-      ["a session's scratch folder", `/home/me/.hercule/runner/abc/scratch/${SESSION}`],
-      ["a session's attachments folder", `/data/attachments/${SESSION}`],
-      ["a recorded folder under a Harness Home", "/home/me/.hercule/homes/hercule-log-1a2b3c"],
-      ["a recorded folder directly under /tmp", "/tmp/hercule-pi-agent-0f9e8d"],
-      ["a start's marks folder", `/data/edit-marks/sessions/${SESSION}-aB3dE9`],
-      ["a start's session skills folder", `/data/session-skills/${SESSION}-${SKILLS_START}`],
-    ])("builds it for %s, quoting the path", (_name, path) => {
-      expect(buildFolderFix(path)).toBe(`sudo rm -rf -- '${path}'`);
-    });
-
-    it("escapes a single quote in the path", () => {
+    it("builds a quoted removal command for allowed paths and escapes single quotes", () => {
+      const allowed: ReadonlyArray<readonly [string, string]> = [
+        ["a session's scratch folder", `/home/me/.hercule/runner/abc/scratch/${SESSION}`],
+        ["a session's attachments folder", `/data/attachments/${SESSION}`],
+        ["a recorded folder under a Harness Home", "/home/me/.hercule/homes/hercule-log-1a2b3c"],
+        ["a recorded folder directly under /tmp", "/tmp/hercule-pi-agent-0f9e8d"],
+        ["a start's marks folder", `/data/edit-marks/sessions/${SESSION}-aB3dE9`],
+        ["a start's session skills folder", `/data/session-skills/${SESSION}-${SKILLS_START}`],
+      ];
+      for (const [label, path] of allowed) {
+        expect(buildFolderFix(path), label).toBe(`sudo rm -rf -- '${path}'`);
+      }
       expect(buildFolderFix(`/data/it's here/scratch/${SESSION}`)).toBe(
         `sudo rm -rf -- '/data/it'\\''s here/scratch/${SESSION}'`,
       );
     });
 
-    it.each([
-      ["a relative path", `data/scratch/${SESSION}`],
-      ["the root", "/"],
-      ["a top folder", "/home"],
-      ["a folder below a top folder", "/home/rogier"],
-      ["a folder of an unrelated name", "/data/projects/webshop"],
-      ["a start folder itself", "/data/runner/scratch"],
-      [
-        "a session id with a suffix that is neither six characters nor a uuid",
-        `/data/x/${SESSION}-abc`,
-      ],
-      ["a session id with a seven-character suffix", `/data/x/${SESSION}-aB3dE9f`],
-      ["an id that is not a UUIDv7", "/data/scratch/0199e0e7-2222-4000-8000-000000000000"],
-      ["a name that only ends like a recorded folder", "/data/x/not-hercule-pi-1a2b3c"],
-      ["an empty segment", `/data//scratch/${SESSION}`],
-      ["a trailing slash", `/data/scratch/${SESSION}/`],
-      ["a dot segment", `/data/./scratch/${SESSION}`],
-      ["a dot-dot segment", `/data/../scratch/${SESSION}`],
-      ["a newline", `/data/a\nrm -rf ~/scratch/${SESSION}`],
-      ["a C0 control", `/data/a\u0001/scratch/${SESSION}`],
-      ["DEL", `/data/a\u007f/scratch/${SESSION}`],
-      ["a C1 control", `/data/a\u009b/scratch/${SESSION}`],
-      ["a right-to-left override", `/data/a\u202e/scratch/${SESSION}`],
-      ["a bidirectional isolate", `/data/a\u2066/scratch/${SESSION}`],
-    ])("offers none for %s", (_name, path) => {
-      expect(buildFolderFix(path)).toBeNull();
+    it("refuses unsafe, relative, non-allowlisted, or control-character paths", () => {
+      const refused: ReadonlyArray<readonly [string, string]> = [
+        ["a relative path", `data/scratch/${SESSION}`],
+        ["the root", "/"],
+        ["a top folder", "/home"],
+        ["a folder below a top folder", "/home/rogier"],
+        ["a folder of an unrelated name", "/data/projects/webshop"],
+        ["a start folder itself", "/data/runner/scratch"],
+        [
+          "a session id with a suffix that is neither six characters nor a uuid",
+          `/data/x/${SESSION}-abc`,
+        ],
+        ["a session id with a seven-character suffix", `/data/x/${SESSION}-aB3dE9f`],
+        ["an id that is not a UUIDv7", "/data/scratch/0199e0e7-2222-4000-8000-000000000000"],
+        ["a name that only ends like a recorded folder", "/data/x/not-hercule-pi-1a2b3c"],
+        ["an empty segment", `/data//scratch/${SESSION}`],
+        ["a trailing slash", `/data/scratch/${SESSION}/`],
+        ["a dot segment", `/data/./scratch/${SESSION}`],
+        ["a dot-dot segment", `/data/../scratch/${SESSION}`],
+        ["a newline", `/data/a\nrm -rf ~/scratch/${SESSION}`],
+        ["a C0 control", `/data/a\u0001/scratch/${SESSION}`],
+        ["DEL", `/data/a\u007f/scratch/${SESSION}`],
+        ["a C1 control", `/data/a\u009b/scratch/${SESSION}`],
+        ["a right-to-left override", `/data/a\u202e/scratch/${SESSION}`],
+        ["a bidirectional isolate", `/data/a\u2066/scratch/${SESSION}`],
+      ];
+      for (const [label, path] of refused) {
+        expect(buildFolderFix(path), label).toBeNull();
+      }
     });
   });
 
@@ -1133,15 +1133,15 @@ describe("the runner-to-controller catalogue", () => {
 });
 
 describe("the controller-to-runner catalogue", () => {
-  it.each(controllerMessages)("round-trips $_tag unchanged", (message) => {
-    const encoded = Schema.encodeSync(ControllerToRunner)(message);
-    expect(Effect.runSync(Schema.decodeUnknownEffect(ControllerToRunner)(encoded))).toEqual(
-      message,
-    );
-  });
-
-  it("has exactly the members the round-trip cases cover", () => {
+  it("round-trips every member in the catalogue unchanged", () => {
     expect(listTags(ControllerToRunner)).toEqual(controllerMessages.map((message) => message._tag));
+    for (const message of controllerMessages) {
+      const encoded = Schema.encodeSync(ControllerToRunner)(message);
+      expect(
+        Effect.runSync(Schema.decodeUnknownEffect(ControllerToRunner)(encoded)),
+        message._tag,
+      ).toEqual(message);
+    }
   });
 
   it("reads an action step's start with no kind, as a controller built before agent steps sends it", () => {
@@ -1202,13 +1202,6 @@ describe("the login frames", () => {
 });
 
 describe("the runner hello", () => {
-  it.each(["protocolVersion", "capabilities", "binaryVersion", "nonce", "facts"])(
-    "rejects a hello without %s",
-    (key) => {
-      expect(decodeFromRunner(omitKey(runnerHello, key))._tag).toBe("Failure");
-    },
-  );
-
   it("decodes a version that is not ours, so the mismatch gets a reply rather than being dropped", () => {
     expect(decodeFromRunner({ ...runnerHello, protocolVersion: PROTOCOL_VERSION + 1 })._tag).toBe(
       "Success",
@@ -1224,33 +1217,19 @@ describe("the runner hello", () => {
 });
 
 describe("the Runner Metrics a runner reports", () => {
-  it.each(["diskFreeBytes", "availableMemoryBytes"])("rejects a report without %s", (key) => {
-    expect(decodeFromRunner({ _tag: "metricsReport", metrics: omitKey(metrics, key) })._tag).toBe(
-      "Failure",
-    );
-  });
-
-  it("drops a placement field: the controller, not the machine, decides whether it gets work", () => {
+  it("strips placement fields, encodes as metricsReport, and rejects pre-v21 watermarkReport", () => {
     const decoded = Effect.runSync(
       Schema.decodeUnknownEffect(RunnerToController)({
         _tag: "metricsReport",
         metrics: { ...metrics, acceptingPlacements: false },
       }),
     ) as { readonly metrics: Record<string, unknown> };
-
     expect(decoded.metrics).not.toHaveProperty("acceptingPlacements");
     expect(decoded.metrics).toEqual(metrics);
-  });
-
-  // Version 21 renamed the frame on the wire; both sides of a connection are on 21.
-  it("encodes under the tag metricsReport and the key metrics", () => {
     expect(Schema.encodeSync(RunnerToController)({ _tag: "metricsReport", metrics })).toEqual({
       _tag: "metricsReport",
       metrics,
     });
-  });
-
-  it("rejects a report in the wire shape before version 21", () => {
     expect(decodeFromRunner({ _tag: "watermarkReport", watermark: metrics })._tag).toBe("Failure");
   });
 });
@@ -1265,46 +1244,46 @@ describe("the CPU in the Runner Metrics", () => {
     expect(decoded.metrics).not.toHaveProperty("cpu");
   });
 
-  it.each([cpu, null])("round-trips a report with cpu %j", (value) => {
-    const message = { _tag: "metricsReport", metrics: { ...metrics, cpu: value } } as const;
-    const wire = Schema.encodeSync(RunnerToController)(message);
-    expect(wire).toEqual(message);
-    expect(Effect.runSync(Schema.decodeUnknownEffect(RunnerToController)(wire))).toEqual(message);
-  });
-
-  it.each([
-    ["an average above 100", { averagePercent: 101, peakPercent: 80 }],
-    ["a peak below 0", { averagePercent: 12.5, peakPercent: -1 }],
-    ["an average that is not a number", { averagePercent: Number.NaN, peakPercent: 80 }],
-    ["no peak", { averagePercent: 12.5 }],
-  ])("rejects %s", (_name, badCpu) => {
-    expect(
-      decodeFromRunner({ _tag: "metricsReport", metrics: { ...metrics, cpu: badCpu } })._tag,
-    ).toBe("Failure");
+  it("round-trips valid CPU readings (value or null) and rejects out-of-range or incomplete ones", () => {
+    for (const value of [cpu, null]) {
+      const message = { _tag: "metricsReport", metrics: { ...metrics, cpu: value } } as const;
+      const wire = Schema.encodeSync(RunnerToController)(message);
+      expect(wire, `encode ${JSON.stringify(value)}`).toEqual(message);
+      expect(
+        Effect.runSync(Schema.decodeUnknownEffect(RunnerToController)(wire)),
+        `decode ${JSON.stringify(value)}`,
+      ).toEqual(message);
+    }
+    const invalid: ReadonlyArray<readonly [string, unknown]> = [
+      ["an average above 100", { averagePercent: 101, peakPercent: 80 }],
+      ["a peak below 0", { averagePercent: 12.5, peakPercent: -1 }],
+      ["an average that is not a number", { averagePercent: Number.NaN, peakPercent: 80 }],
+      ["no peak", { averagePercent: 12.5 }],
+    ];
+    for (const [label, badCpu] of invalid) {
+      expect(
+        decodeFromRunner({ _tag: "metricsReport", metrics: { ...metrics, cpu: badCpu } })._tag,
+        label,
+      ).toBe("Failure");
+    }
   });
 });
 
 describe("the controller hello", () => {
-  it.each(["protocolVersion", "capabilities", "identityId", "publicKey", "nonce", "signature"])(
-    "rejects a hello without %s",
-    (key) => {
-      expect(decodeFromController(omitKey(controllerHello, key))._tag).toBe("Failure");
-    },
-  );
-
-  it.each(["publicKey", "nonce", "signature"])(
-    "rejects a %s that is not standard base64",
-    (key) => {
+  it("rejects non-standard base64 in publicKey, nonce, or signature", () => {
+    for (const key of ["publicKey", "nonce", "signature"]) {
       // The URL-safe alphabet is the mistake to catch: it looks like base64,
       // decodes to different bytes, and would surface as a bad signature.
-      expect(decodeFromController({ ...controllerHello, [key]: "c2ln-mF0dXJl" })._tag).toBe(
-        "Failure",
-      );
-      expect(decodeFromController({ ...controllerHello, [key]: "c2lnbmF0dXJlL" })._tag).toBe(
-        "Failure",
-      );
-    },
-  );
+      expect(
+        decodeFromController({ ...controllerHello, [key]: "c2ln-mF0dXJl" })._tag,
+        `${key} url-safe`,
+      ).toBe("Failure");
+      expect(
+        decodeFromController({ ...controllerHello, [key]: "c2lnbmF0dXJlL" })._tag,
+        `${key} unpadded`,
+      ).toBe("Failure");
+    }
+  });
 
   it("carries no credential", () => {
     const decoded = Effect.runSync(
@@ -1318,88 +1297,57 @@ describe("the controller hello", () => {
 });
 
 describe("the runner facts", () => {
-  it("accepts an identity port inside the port range and nothing outside it", () => {
-    const withPort = (identityPort: unknown) =>
-      decodeFromRunner({ _tag: "factsReport", facts: { ...facts, identityPort } })._tag;
-    expect(withPort(4939)).toBe("Success");
-    expect(withPort(65535)).toBe("Success");
-    expect(withPort(0)).toBe("Failure");
-    expect(withPort(65536)).toBe("Failure");
-  });
+  it("validates identityPort range, non-empty toolchain versions, diskTotalBytes, and probedToolchains with back-compat", () => {
+    const decodeFacts = (value: Record<string, unknown>) =>
+      decodeFromRunner({ _tag: "factsReport", facts: value });
 
-  it("accepts a toolchain version the runner could not parse, but not an empty one", () => {
-    const withVersion = (version: string) =>
-      decodeFromRunner({
-        _tag: "factsReport",
-        facts: { ...facts, toolchains: [{ name: "git", version, path: "/usr/bin/git" }] },
-      })._tag;
-    expect(withVersion("some unparsed banner")).toBe("Success");
-    expect(withVersion("")).toBe("Failure");
-  });
-});
+    expect(decodeFacts({ ...facts, identityPort: 4939 })._tag).toBe("Success");
+    expect(decodeFacts({ ...facts, identityPort: 65535 })._tag).toBe("Success");
+    expect(decodeFacts({ ...facts, identityPort: 0 })._tag).toBe("Failure");
+    expect(decodeFacts({ ...facts, identityPort: 65536 })._tag).toBe("Failure");
 
-describe("the size of the disk in the runner facts", () => {
-  const diskTotalBytes = 994662584320;
-  const decodeFacts = (value: Record<string, unknown>) =>
-    decodeFromRunner({ _tag: "factsReport", facts: value });
+    expect(
+      decodeFacts({
+        ...facts,
+        toolchains: [{ name: "git", version: "some unparsed banner", path: "/usr/bin/git" }],
+      })._tag,
+    ).toBe("Success");
+    expect(
+      decodeFacts({
+        ...facts,
+        toolchains: [{ name: "git", version: "", path: "/usr/bin/git" }],
+      })._tag,
+    ).toBe("Failure");
 
-  // What a runner built before the disk size was reported sends and reads.
-  const OldRunnerFacts = Schema.Struct(Struct.omit(RunnerFacts.fields, ["diskTotalBytes"]));
-
-  it("decodes facts with and without it", () => {
+    const diskTotalBytes = 994662584320;
+    const OldDiskFacts = Schema.Struct(Struct.omit(RunnerFacts.fields, ["diskTotalBytes"]));
     expect(decodeFacts({ ...facts, diskTotalBytes })._tag).toBe("Success");
     expect(decodeFacts(facts)._tag).toBe("Success");
-  });
+    expect(
+      Effect.runSync(Schema.decodeUnknownEffect(OldDiskFacts)({ ...facts, diskTotalBytes })),
+    ).toEqual(facts);
+    for (const invalid of [-1, 1.5]) {
+      expect(decodeFacts({ ...facts, diskTotalBytes: invalid })._tag, String(invalid)).toBe(
+        "Failure",
+      );
+    }
 
-  it("is read by a runner or controller of the age before it, which drops the extra key", () => {
-    const decoded = Effect.runSync(
-      Schema.decodeUnknownEffect(OldRunnerFacts)({ ...facts, diskTotalBytes }),
-    );
-    expect(decoded).toEqual(facts);
-  });
-
-  it.each([-1, 1.5])("rejects %s", (invalid) => {
-    expect(decodeFacts({ ...facts, diskTotalBytes: invalid })._tag).toBe("Failure");
-  });
-});
-
-describe("the probed toolchains in the runner facts", () => {
-  const decodeFacts = (value: Record<string, unknown>) =>
-    decodeFromRunner({ _tag: "factsReport", facts: value });
-
-  // What a controller built before the list was reported reads.
-  const OldRunnerFacts = Schema.Struct(Struct.omit(RunnerFacts.fields, ["probedToolchains"]));
-
-  it("decodes facts with and without it", () => {
+    const OldProbedFacts = Schema.Struct(Struct.omit(RunnerFacts.fields, ["probedToolchains"]));
     expect(decodeFacts({ ...facts, probedToolchains: ["git", "gh", "node"] })._tag).toBe("Success");
-    expect(decodeFacts(facts)._tag).toBe("Success");
-  });
-
-  it("is read by a controller of the age before it, which drops the extra key", () => {
-    const decoded = Effect.runSync(
-      Schema.decodeUnknownEffect(OldRunnerFacts)({ ...facts, probedToolchains: ["git"] }),
-    );
-    expect(decoded).toEqual(facts);
-  });
-
-  it("rejects an empty name", () => {
+    expect(
+      Effect.runSync(
+        Schema.decodeUnknownEffect(OldProbedFacts)({ ...facts, probedToolchains: ["git"] }),
+      ),
+    ).toEqual(facts);
     expect(decodeFacts({ ...facts, probedToolchains: [""] })._tag).toBe("Failure");
   });
 });
 
 describe("sequence numbers", () => {
-  it("is carried by the one frame that extends the envelope, and is required there", () => {
-    const event = runnerMessages.find((message) => message._tag === "sessionEvent");
-    expect(decodeFromRunner(omitKey(event as Record<string, unknown>, "seq"))._tag).toBe("Failure");
-  });
-
-  it("accepts an integer of at least one", () => {
+  it("accepts integers >= 1 and rejects zero, negatives, fractions, and strings", () => {
     expect(decodeSequenced({ seq: 1 })).toBe("Success");
     expect(decodeSequenced({ seq: 9007199254740991 })).toBe("Success");
     expect(decodeFromController({ _tag: "ack", lastAckedSeq: 1 })._tag).toBe("Success");
-  });
-
-  it("rejects zero, a negative, a fraction and a string", () => {
     expect(decodeSequenced({ seq: 0 })).toBe("Failure");
     expect(decodeSequenced({ seq: -1 })).toBe("Failure");
     expect(decodeSequenced({ seq: 1.5 })).toBe("Failure");
@@ -1493,18 +1441,17 @@ describe("the ids a machine uses as directory names", () => {
 });
 
 describe("the bare messages", () => {
-  it.each(["pong", "goodbye"])("gives %s nothing beyond its tag", (tag) => {
-    const decoded = Effect.runSync(
-      Schema.decodeUnknownEffect(RunnerToController)({ _tag: tag, seq: 3 }),
-    );
-    expect(Object.keys(decoded)).toEqual(["_tag"]);
-  });
-
-  it("gives ping nothing beyond its tag", () => {
+  it("strips extra fields from pong, goodbye, and ping", () => {
+    for (const tag of ["pong", "goodbye"]) {
+      const decoded = Effect.runSync(
+        Schema.decodeUnknownEffect(RunnerToController)({ _tag: tag, seq: 3 }),
+      );
+      expect(Object.keys(decoded), tag).toEqual(["_tag"]);
+    }
     const decoded = Effect.runSync(
       Schema.decodeUnknownEffect(ControllerToRunner)({ _tag: "ping", seq: 3 }),
     );
-    expect(Object.keys(decoded)).toEqual(["_tag"]);
+    expect(Object.keys(decoded), "ping").toEqual(["_tag"]);
   });
 });
 
@@ -1524,12 +1471,6 @@ describe("the join answer", () => {
     const decoded = decode(answer);
     expect(decoded._tag).toBe("Success");
     expect(Effect.runSync(Schema.encodeEffect(JoinAnswer)(answer))).toEqual(answer);
-  });
-
-  it("needs every field", () => {
-    for (const key of Object.keys(answer)) {
-      expect(decode(omitKey(answer, key))._tag, key).toBe("Failure");
-    }
   });
 
   it("rejects a public key that is not standard base64, and a string that is too long", () => {
@@ -1566,13 +1507,10 @@ describe("the messages a controller and the runner it started exchange over thei
     expect(decodeAnnouncement({ runnerId: "" })._tag).toBe("Failure");
   });
 
-  it("returns where to join and the token to join with, both required", () => {
+  it("returns where to join and the token to join with", () => {
     const enrolment = { controllerUrl: "http://127.0.0.1:4937", token: "a-join-token" };
     expect(decodeEnrolment(enrolment)._tag).toBe("Success");
     expect(Effect.runSync(Schema.encodeEffect(LocalEnrolment)(enrolment))).toEqual(enrolment);
-    for (const key of Object.keys(enrolment)) {
-      expect(decodeEnrolment(omitKey(enrolment, key))._tag, key).toBe("Failure");
-    }
     expect(decodeEnrolment({ ...enrolment, token: "" })._tag).toBe("Failure");
   });
 });

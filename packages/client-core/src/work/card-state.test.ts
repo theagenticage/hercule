@@ -14,65 +14,70 @@ const waiting = (overrides: Partial<WorkCard> = {}, titles = ["Add a refund butt
     ...overrides,
   });
 
-describe("decideCardState", () => {
-  it.each([
-    ["a card with nothing to say", buildCard("x"), "open"],
-    ["a card that waits on a Task", waiting(), "blocked"],
-    ["a card at Landed", buildCard("x", { stage: "landed" }), "landed"],
-    ["a card at Landed that waits on a Task", waiting({ stage: "landed" }), "blocked"],
-    ["a blocked card with a question", waiting({ openQuestion: QUESTION }), "question"],
-    [
-      "a failed card with a question",
-      buildCard("x", { failure: FAILURE, openQuestion: QUESTION }),
-      "failed",
-    ],
-    ["a failed card that is blocked", waiting({ failure: FAILURE }), "failed"],
-    ["a failed card at Landed", buildCard("x", { stage: "landed", failure: FAILURE }), "failed"],
-  ])("reads %s", (_, card, state) => {
-    expect(decideCardState(card)).toBe(state);
-  });
-});
-
-describe("isCardWaiting", () => {
-  it.each([
-    ["a card with nothing to wait on", buildCard("x"), false],
-    ["a card that waits on a Task", waiting(), true],
-    // The look of these cards is failed and question, but they still wait.
-    ["a failed card that waits", waiting({ failure: FAILURE }), true],
-    ["a card with a question that waits", waiting({ openQuestion: QUESTION }), true],
-  ])("reads %s", (_, card, isWaiting) => {
-    expect(isCardWaiting(card)).toBe(isWaiting);
-  });
-});
-
-describe("describeCardBlockers", () => {
-  it.each([
-    ["one blocker", waiting(), "Waits on Add a refund button"],
-    [
-      "two blockers",
-      waiting({}, ["Add a refund button", "Plan the rollout"]),
-      "Waits on Add a refund button and 1 more",
-    ],
-    [
-      "more blockers than the card lists",
-      waiting({}, ["Add a refund button"], 11),
-      "Waits on Add a refund button and 11 more",
-    ],
-    ["a long title", waiting({}, ["x".repeat(50)]), `Waits on ${"x".repeat(31)}…`],
-    [
-      "a card at Landed, like any other",
-      waiting({ stage: "landed" }),
-      "Waits on Add a refund button",
-    ],
-  ])("words %s", (_, card, words) => {
-    expect(describeCardBlockers(card)).toEqual({ words, firstBlockerId: "b0" });
+describe("card state and blockers", () => {
+  it("derives card state with precedence failed > question > blocked > landed > open", () => {
+    const cases = [
+      ["a card with nothing to say", buildCard("x"), "open"],
+      ["a card that waits on a Task", waiting(), "blocked"],
+      ["a card at Landed", buildCard("x", { stage: "landed" }), "landed"],
+      ["a card at Landed that waits on a Task", waiting({ stage: "landed" }), "blocked"],
+      ["a blocked card with a question", waiting({ openQuestion: QUESTION }), "question"],
+      [
+        "a failed card with a question",
+        buildCard("x", { failure: FAILURE, openQuestion: QUESTION }),
+        "failed",
+      ],
+      ["a failed card that is blocked", waiting({ failure: FAILURE }), "failed"],
+      ["a failed card at Landed", buildCard("x", { stage: "landed", failure: FAILURE }), "failed"],
+    ] as const;
+    for (const [label, card, state] of cases) {
+      expect(decideCardState(card), label).toBe(state);
+    }
   });
 
-  it.each([
-    ["a card that waits on nothing", buildCard("x")],
-    ["a failed card, because a failure outranks", waiting({ failure: FAILURE })],
-    ["a card with a question", waiting({ openQuestion: QUESTION })],
-  ])("says nothing for %s", (_, card) => {
-    expect(describeCardBlockers(card)).toBeNull();
+  it("reports whether a card is waiting regardless of failure or question state", () => {
+    const cases = [
+      ["a card with nothing to wait on", buildCard("x"), false],
+      ["a card that waits on a Task", waiting(), true],
+      ["a failed card that waits", waiting({ failure: FAILURE }), true],
+      ["a card with a question that waits", waiting({ openQuestion: QUESTION }), true],
+    ] as const;
+    for (const [label, card, isWaiting] of cases) {
+      expect(isCardWaiting(card), label).toBe(isWaiting);
+    }
+  });
+
+  it("describes blockers with truncation and counts, and returns null when empty or outranked", () => {
+    const shown = [
+      ["one blocker", waiting(), "Waits on Add a refund button"],
+      [
+        "two blockers",
+        waiting({}, ["Add a refund button", "Plan the rollout"]),
+        "Waits on Add a refund button and 1 more",
+      ],
+      [
+        "more blockers than the card lists",
+        waiting({}, ["Add a refund button"], 11),
+        "Waits on Add a refund button and 11 more",
+      ],
+      ["a long title", waiting({}, ["x".repeat(50)]), `Waits on ${"x".repeat(31)}…`],
+      [
+        "a card at Landed, like any other",
+        waiting({ stage: "landed" }),
+        "Waits on Add a refund button",
+      ],
+    ] as const;
+    for (const [label, card, words] of shown) {
+      expect(describeCardBlockers(card), label).toEqual({ words, firstBlockerId: "b0" });
+    }
+
+    const hidden = [
+      ["a card that waits on nothing", buildCard("x")],
+      ["a failed card, because a failure outranks", waiting({ failure: FAILURE })],
+      ["a card with a question", waiting({ openQuestion: QUESTION })],
+    ] as const;
+    for (const [label, card] of hidden) {
+      expect(describeCardBlockers(card), label).toBeNull();
+    }
   });
 });

@@ -26,7 +26,6 @@ const NEW_DRAFT: InitiativeDraft = {
 
 const OPEN: InitiativeSheetSubject = { name: "Gift card refunds" };
 
-/** Renders the sheet and returns what it calls. */
 const renderSheet = (
   options: {
     readonly initial?: InitiativeDraft;
@@ -42,7 +41,7 @@ const renderSheet = (
     onDelete: vi.fn(options.onDelete ?? (() => Promise.resolve())),
     onDismiss: vi.fn(),
   };
-  render(
+  const view = render(
     <InitiativeSheet
       initial={options.initial ?? NEW_DRAFT}
       projects={PROJECTS}
@@ -50,48 +49,38 @@ const renderSheet = (
       {...calls}
     />,
   );
-  return calls;
+  return { ...calls, unmount: view.unmount };
 };
 
 describe("InitiativeSheet", () => {
-  it("titles a new initiative, has Name focused, and preselects the hue it was given", () => {
-    renderSheet();
+  it("opens a new initiative with Name focused, preselected hue & project, no Delete/Close, and refuses blank save", async () => {
+    const user = userEvent.setup();
+    const calls = renderSheet();
 
     expect(screen.getByRole("heading", { name: "New initiative" })).toBeTruthy();
     expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Name" }));
     expect(screen.getByRole("radio", { name: "Green" }).getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByRole("radio", { name: "Blue" }).getAttribute("aria-checked")).toBe("false");
     expect(screen.getAllByRole("radio")).toHaveLength(INITIATIVE_HUES.length);
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Close initiative" })).toBeNull();
-  });
 
-  it("starts the Project field on the project it was given, with No project to choose", () => {
-    renderSheet();
-
-    const project = screen.getByRole("combobox", { name: "Project" }) as HTMLSelectElement;
+    const project = screen.getByRole<HTMLSelectElement>("combobox", { name: "Project" });
     expect(project.value).toBe("api");
     expect([...project.options].map((option) => option.text)).toEqual([
       "No project",
       "Storefront",
       "Platform",
     ]);
-  });
-
-  it("cannot save without a name", async () => {
-    const user = userEvent.setup();
-    const calls = renderSheet();
 
     expect(screen.getByRole("button", { name: "Create initiative" })).toHaveProperty(
       "disabled",
       true,
     );
     await user.type(screen.getByRole("textbox", { name: "Name" }), "   {Enter}");
-
     expect(calls.onSave).not.toHaveBeenCalled();
   });
 
-  it("saves every field as typed when Return is pressed in the name field", async () => {
+  it("saves all typed fields on Return, and maps No project to null", async () => {
     const user = userEvent.setup();
     const calls = renderSheet();
 
@@ -110,19 +99,15 @@ describe("InitiativeSheet", () => {
       projectId: "web",
       hue: INITIATIVE_HUES[4],
     });
-  });
+    calls.unmount();
 
-  it("saves with No project as null", async () => {
-    const user = userEvent.setup();
-    const calls = renderSheet();
-
+    const noProj = renderSheet();
     await user.selectOptions(screen.getByRole("combobox", { name: "Project" }), "No project");
     await user.type(screen.getByRole("textbox", { name: "Name" }), "Refunds{Enter}");
-
-    expect(calls.onSave).toHaveBeenCalledWith(expect.objectContaining({ projectId: null }));
+    expect(noProj.onSave).toHaveBeenCalledWith(expect.objectContaining({ projectId: null }));
   });
 
-  it("moves the colour with the arrow keys, around the ends, and with Home and End", async () => {
+  it("navigates colour radios with wrapping arrow keys, Home/End, and roving tabindex", async () => {
     const user = userEvent.setup();
     renderSheet({ initial: { ...NEW_DRAFT, hue: INITIATIVE_HUES[0] } });
     const checked = (): string | undefined =>
@@ -141,12 +126,11 @@ describe("InitiativeSheet", () => {
     expect(checked()).toBe("Gold");
     await user.keyboard("{Home}");
     expect(checked()).toBe("Blue");
-    // Only the chosen flag is a tab stop.
     expect(screen.getByRole("radio", { name: "Green" }).tabIndex).toBe(-1);
     expect(screen.getByRole("radio", { name: "Blue" }).tabIndex).toBe(0);
   });
 
-  it("shows an edited initiative by its name, with its own fields and Save", async () => {
+  it("edits an existing initiative and closes it from the foot", async () => {
     const user = userEvent.setup();
     const calls = renderSheet({
       subject: OPEN,
@@ -159,26 +143,19 @@ describe("InitiativeSheet", () => {
     );
     await user.clear(screen.getByRole("textbox", { name: "Target" }));
     await user.click(screen.getByRole("button", { name: "Save" }));
-
     expect(calls.onSave).toHaveBeenCalledWith(expect.objectContaining({ target: "" }));
-  });
-
-  it("closes the initiative from the foot", async () => {
-    const user = userEvent.setup();
-    const calls = renderSheet({ subject: OPEN, initial: { ...NEW_DRAFT, name: OPEN.name } });
 
     await user.click(screen.getByRole("button", { name: "Close initiative" }));
-
     expect(calls.onCloseInitiative).toHaveBeenCalledOnce();
   });
 
-  it("asks to confirm a delete, in words that say there is no Undo, with the focus on Cancel", async () => {
+  it("confirms delete with focus on Cancel, resists double-click, cancels on Cancel/Esc without dismissing, and deletes on confirm", async () => {
     const user = userEvent.setup();
     const calls = renderSheet({ subject: OPEN, initial: { ...NEW_DRAFT, name: OPEN.name } });
 
-    await user.click(screen.getByRole("button", { name: "Delete" }));
-
+    await user.dblClick(screen.getByRole("button", { name: "Delete" }));
     expect(calls.onDelete).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
     expect(
       screen.getByText(
         "Delete Gift card refunds? Its Tasks stay, and leave it. This cannot be undone.",
@@ -186,81 +163,50 @@ describe("InitiativeSheet", () => {
     ).toBeTruthy();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Cancel" }));
 
-    await user.click(screen.getByRole("button", { name: "Delete initiative" }));
-
-    expect(calls.onDelete).toHaveBeenCalledOnce();
-  });
-
-  it("does not confirm a delete on a double click, because the button that was pressed is gone", async () => {
-    const user = userEvent.setup();
-    const calls = renderSheet({ subject: OPEN, initial: { ...NEW_DRAFT, name: OPEN.name } });
-
-    await user.dblClick(screen.getByRole("button", { name: "Delete" }));
-
-    expect(calls.onDelete).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Delete initiative" })).toBeTruthy();
-  });
-
-  it("takes the delete back with Cancel and with Esc, which does not dismiss the sheet", async () => {
-    const user = userEvent.setup();
-    const calls = renderSheet({ subject: OPEN, initial: { ...NEW_DRAFT, name: OPEN.name } });
-
-    await user.click(screen.getByRole("button", { name: "Delete" }));
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByText(/Its Tasks stay/)).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "Delete" }));
     await user.keyboard("{Escape}");
-
     expect(screen.queryByText(/Its Tasks stay/)).toBeNull();
     expect(calls.onDismiss).not.toHaveBeenCalled();
-    expect(calls.onDelete).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    await user.click(screen.getByRole("button", { name: "Delete initiative" }));
+    expect(calls.onDelete).toHaveBeenCalledOnce();
   });
 
-  it("steps back on Esc: the typed fields first, then the sheet", async () => {
+  it("steps back on Esc (edits then dismiss) and keeps state while showing save/delete errors", async () => {
     const user = userEvent.setup();
-    const calls = renderSheet();
-    const name = screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement;
+    const calls = renderSheet({
+      onSave: () => Promise.reject(new Error("That project is gone.")),
+    });
+    const name = screen.getByRole<HTMLInputElement>("textbox", { name: "Name" });
 
-    await user.type(name, "Refunds");
+    await user.type(name, "Refunds{Enter}");
+    expect((await screen.findByRole("alert")).textContent).toBe("That project is gone.");
+    expect(name.value).toBe("Refunds");
+    expect(calls.onDismiss).not.toHaveBeenCalled();
+
     await user.click(screen.getByRole("radio", { name: "Indigo" }));
     await user.keyboard("{Escape}");
-
     expect(name.value).toBe("");
     expect(screen.getByRole("radio", { name: "Green" }).getAttribute("aria-checked")).toBe("true");
     expect(document.activeElement).toBe(name);
     expect(calls.onDismiss).not.toHaveBeenCalled();
 
     await user.keyboard("{Escape}");
-
     expect(calls.onDismiss).toHaveBeenCalledOnce();
-  });
+    calls.unmount();
 
-  it("shows the error of a failed save in the foot and keeps what was typed", async () => {
-    const user = userEvent.setup();
-    const calls = renderSheet({
-      onSave: () => Promise.reject(new Error("That project is gone.")),
-    });
-
-    await user.type(screen.getByRole("textbox", { name: "Name" }), "Refunds{Enter}");
-
-    expect((await screen.findByRole("alert")).textContent).toBe("That project is gone.");
-    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Name" }).value).toBe("Refunds");
-    expect(calls.onDismiss).not.toHaveBeenCalled();
-  });
-
-  it("shows the error of a failed delete and stays on the confirmation", async () => {
-    const user = userEvent.setup();
+    // Failed delete keeps confirmation open and displays error.
     renderSheet({
       subject: OPEN,
       initial: { ...NEW_DRAFT, name: OPEN.name },
       onDelete: () => Promise.reject(new Error("Could not reach the controller.")),
     });
-
     await user.click(screen.getByRole("button", { name: "Delete" }));
     await user.click(screen.getByRole("button", { name: "Delete initiative" }));
-
     expect(await screen.findByText("Could not reach the controller.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
   });

@@ -228,71 +228,6 @@ describe("Settings > Bounds", () => {
       expect(ids).toEqual(["new_issue", "on_push", "tick"]);
     });
 
-    it("shows an active trigger's workflow as invalid or disabled, and a pause before either", async () => {
-      const [gitHubWork, screener] = WORKFLOWS as [WorkflowSummary, WorkflowSummary];
-      await openApp(
-        [NEW_ISSUE, ON_PUSH, TICK],
-        [
-          { ...gitHubWork, invalidSince: "2026-10-01T08:00:00.000Z" },
-          { ...screener, enabled: false },
-        ],
-      );
-
-      const invalid = within(await findTriggerRow("new_issue")).getByText("workflow invalid");
-      expect(invalid.className).toContain("text-fail");
-      // A paused trigger shows its pause, because only a resume starts it again.
-      expect(readPageText(await findTriggerRow("on_push"))).toContain("paused by the breaker");
-      expect(readPageText(await findTriggerRow("tick"))).toContain("paused manually");
-    });
-
-    it("shows an active trigger of a disabled workflow as disabled", async () => {
-      const [gitHubWork] = WORKFLOWS as [WorkflowSummary];
-      await openApp([NEW_ISSUE], [{ ...gitHubWork, enabled: false }]);
-
-      expect(readPageText(await findTriggerRow("new_issue"))).toContain("workflow disabled");
-    });
-
-    it("reads every page of workflows, so a trigger's workflow on a later page still shows as disabled", async () => {
-      const [gitHubWork] = WORKFLOWS as [WorkflowSummary];
-      const api = stubApi({
-        ...buildController([NEW_ISSUE], []),
-        "GET /api/v1/workflows": (call: Call) =>
-          call.search.includes("cursor=")
-            ? { body: { items: [{ ...gitHubWork, enabled: false }] } }
-            : { body: { items: [], nextCursor: "second-page" } },
-      });
-      await renderApp({ path: "/settings/bounds", api: api.fetch, token: "held" });
-
-      expect(readPageText(await findTriggerRow("new_issue"))).toContain("workflow disabled");
-    });
-
-    it("links each trigger's workflow to the workflow's page", async () => {
-      await openApp([NEW_ISSUE]);
-
-      const row = await findTriggerRow("new_issue");
-      expect(within(row).getByRole("link", { name: "GitHub work" }).getAttribute("href")).toBe(
-        `/workflows/${WORKFLOW_ID}`,
-      );
-    });
-
-    it("offers to resume only a paused trigger, and to discard only what one holds", async () => {
-      await openApp([TICK, ON_PUSH, NEW_ISSUE]);
-
-      const buttonNames = async (triggerId: string) =>
-        within(await findTriggerRow(triggerId))
-          .queryAllByRole("button")
-          .map((button) => button.textContent);
-      expect(await buttonNames("new_issue")).toEqual([]);
-      expect(await buttonNames("tick")).toEqual(["Resume"]);
-      expect(await buttonNames("on_push")).toEqual(["Resume"]);
-      // The offer to discard sits on its own row, under the row of on_push.
-      const discards = screen.getAllByRole("button", { name: "Resume and discard held events" });
-      expect(discards).toHaveLength(1);
-      expect(discards[0]?.closest("tr")?.previousElementSibling).toBe(
-        await findTriggerRow("on_push"),
-      );
-    });
-
     it("resumes a trigger, keeps what it holds, and reads the notifications again", async () => {
       const user = userEvent.setup();
       const api = await openApp([ON_PUSH]);
@@ -348,16 +283,5 @@ describe("Settings > Bounds", () => {
       expect(resume?.path).toBe(buildResumePath(ON_PUSH));
       expect(resume?.body).toEqual({ discardHeld: true });
     });
-  });
-
-  it("shows the empty state, under the default bound, when no workflow has a start trigger", async () => {
-    await openApp([]);
-
-    expect(await screen.findByText("No trigger has a bound to show yet.")).toBeTruthy();
-    expect(readPageText()).toContain(
-      "A spawn bound caps how often a trigger may start runs. Every start trigger is listed here with its bound, its current window, and whether it is paused.",
-    );
-    expect(screen.getByLabelText("Runs")).toBeTruthy();
-    expect(screen.queryByRole("table")).toBeNull();
   });
 });

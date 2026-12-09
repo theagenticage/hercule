@@ -31,24 +31,24 @@ import { checkUrlOnOrigin, describeClientFailure, openUpstream } from "./upstrea
 const ORIGIN = "https://mcp.example.com";
 
 describe("checkUrlOnOrigin", () => {
-  it("accepts a path and a query on the origin", () => {
+  it("accepts a path and query on the origin and refuses off-origin, credentialed, or non-http URLs", () => {
     expect(checkUrlOnOrigin(ORIGIN, "https://mcp.example.com/mcp?x=1")).toBeUndefined();
-  });
 
-  it.each([
-    ["another host", "https://evil.example.com/mcp"],
-    ["another port", "https://mcp.example.com:8443/mcp"],
-    ["another scheme", "http://mcp.example.com/mcp"],
-    ["a user name", "https://user@mcp.example.com/mcp"],
-    ["a password", "https://user:secret@mcp.example.com/mcp"],
-    ["a scheme that is not http", "ftp://mcp.example.com/mcp"],
-    ["a string that is not a URL", "not a url"],
-    ["a host that only starts like the origin", "https://mcp.example.com.evil.test/mcp"],
-  ])("refuses %s without sending", (_name, url) => {
-    expect(checkUrlOnOrigin(ORIGIN, url)).toMatchObject({
-      _tag: "UpstreamError",
-      reason: "not-on-origin",
-    });
+    for (const [name, url] of [
+      ["another host", "https://evil.example.com/mcp"],
+      ["another port", "https://mcp.example.com:8443/mcp"],
+      ["another scheme", "http://mcp.example.com/mcp"],
+      ["a user name", "https://user@mcp.example.com/mcp"],
+      ["a password", "https://user:secret@mcp.example.com/mcp"],
+      ["a scheme that is not http", "ftp://mcp.example.com/mcp"],
+      ["a string that is not a URL", "not a url"],
+      ["a host that only starts like the origin", "https://mcp.example.com.evil.test/mcp"],
+    ] as const) {
+      expect(checkUrlOnOrigin(ORIGIN, url), name).toMatchObject({
+        _tag: "UpstreamError",
+        reason: "not-on-origin",
+      });
+    }
   });
 });
 
@@ -127,52 +127,47 @@ const openUpstreamTo = (fake: FakeUpstream, firstRevision: string | null = null)
   );
 
 describe("the fallback to an older MCP revision", () => {
-  it.each([
-    ["2025-06-18", McpProtocol.v2025_06_18],
-    ["2025-03-26", McpProtocol.v2025_03_26],
-  ])(
-    "reaches a server built on the official SDK that speaks only %s, which answers server/discover with HTTP 400 and code -32000",
-    async (revision, protocol) => {
+  it("falls back for official SDK servers speaking older revisions and refuses fallback on HTTP errors", async () => {
+    for (const [revision, protocol] of [
+      ["2025-06-18", McpProtocol.v2025_06_18],
+      ["2025-03-26", McpProtocol.v2025_03_26],
+    ] as const) {
       const fake = await startFakeUpstream({
         protocols: [protocol],
         answersLikeOfficialSdk: true,
       });
       try {
         const outcome = await openUpstreamTo(fake);
-
-        expect(outcome).toMatchObject({ _tag: "Success", success: revision });
-        // The modern handshake is refused first, the way the SDK refuses it.
-        expect(fake.requests[0]).toMatchObject({ method: "server/discover", status: 400 });
-        expect(fake.requests.at(-1)?.method).not.toBe("server/discover");
+        expect(outcome, revision).toMatchObject({ _tag: "Success", success: revision });
+        expect(fake.requests[0], revision).toMatchObject({
+          method: "server/discover",
+          status: 400,
+        });
+        expect(fake.requests.at(-1)?.method, revision).not.toBe("server/discover");
       } finally {
         await fake.stop();
       }
-    },
-  );
+    }
 
-  it.each([
-    [401, "unauthorized", 1],
-    [403, "protocol", 1],
-    [429, "unreachable", 1],
-    [503, "unreachable", 1],
-    // A 404 or a 405 to server/discover shows an older server, but `initialize` gets the same answer, which ends it.
-    [404, "protocol", 2],
-    [405, "protocol", 2],
-  ])(
-    "does not fall back when the server answers HTTP %i to every request: the failure is %s, after %i request(s)",
-    async (status, reason, requestCount) => {
+    for (const [status, reason, requestCount] of [
+      [401, "unauthorized", 1],
+      [403, "protocol", 1],
+      [429, "unreachable", 1],
+      [503, "unreachable", 1],
+      [404, "protocol", 2],
+      [405, "protocol", 2],
+    ] as const) {
       const fake = await startFakeUpstream();
       fake.refuseWithStatus = status;
       try {
         const outcome = await openUpstreamTo(fake);
-
-        expect(outcome).toMatchObject({ _tag: "Failure", failure: { reason } });
-        expect(fake.requests).toHaveLength(requestCount);
+        expect(outcome, `HTTP ${status}`).toMatchObject({ _tag: "Failure", failure: { reason } });
+        expect(fake.requests, `HTTP ${status}`).toHaveLength(requestCount);
       } finally {
         await fake.stop();
       }
-    },
-  );
+    }
+  });
 });
 
 describe("openUpstream", () => {

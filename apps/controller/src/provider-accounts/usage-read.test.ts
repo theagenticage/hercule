@@ -126,101 +126,68 @@ const readOnce = async (
 };
 
 describe("ProviderAccountService.readUsageWithKey", () => {
-  it("stores the readings and clears an earlier failure when the provider accepts the key", async () => {
-    const { account, requests } = await readOnce(() => json({ used: 40 }), {
-      alreadyFailed: true,
-    });
-
-    expect(account.failure).toBeNull();
-    expect(account.usage).toMatchObject([
-      { kind: "window", window: "five-hour", usedPercent: 40, hit: false, source: "read" },
-    ]);
-    // The raw key, as the kind declares it, and no redirect is followed.
-    expect(requests.at(-1)).toEqual({
-      url: METERED_USAGE_URL,
-      headers: { authorization: "sk-live" },
-      redirect: "manual",
-    });
-  });
-
-  it("fails the account with the provider's words on a 401, and raises one notification", async () => {
-    const { account, notifications } = await readOnce(() => refusal("Key revoked"));
-
-    expect(account.failure).toMatchObject({ message: "Key revoked" });
-    expect(account.usage).toEqual([]);
-    expect(notifications).toEqual(["` Key revoked `"]);
-  });
-
-  it("raises no second notification for a refusal while the account is failed, and replaces the words", async () => {
-    const { steps } = await readInSequence([
-      () => refusal("invalid key"),
-      () => refusal("key revoked"),
-    ]);
-
-    expect(steps[1]!.account.failure).toEqual({
-      message: "key revoked",
-      failedAt: steps[0]!.account.failure?.failedAt,
-    });
-    expect(steps[1]!.notifications).toEqual(["` invalid key `"]);
-  });
-
-  it("clears the failure when the provider accepts the key again, and a later refusal notifies again", async () => {
-    const { steps } = await readInSequence([
-      () => refusal("invalid key"),
+  it("stores readings, handles 401/2xx refusals, deduplicates notifications until recovery, and falls back to status text", async () => {
+    const { steps, requests } = await readInSequence([
+      () => refusal("Key revoked"),
+      () => refusal("key replaced msg"),
       () => json({ used: 40 }),
       () => refusal("invalid again"),
     ]);
 
-    expect(steps[1]!.account.failure).toBeNull();
-    expect(steps[2]!.notifications).toEqual(["` invalid key `", "` invalid again `"]);
+    expect(steps[0]!.account.failure).toMatchObject({ message: "Key revoked" });
+    expect(steps[0]!.account.usage).toEqual([]);
+    expect(steps[0]!.notifications).toEqual(["` Key revoked `"]);
+
+    expect(steps[1]!.account.failure).toEqual({
+      message: "key replaced msg",
+      failedAt: steps[0]!.account.failure?.failedAt,
+    });
+    expect(steps[1]!.notifications).toEqual(["` Key revoked `"]);
+
+    expect(steps[2]!.account.failure).toBeNull();
+    expect(steps[2]!.account.usage).toMatchObject([
+      { kind: "window", window: "five-hour", usedPercent: 40, hit: false, source: "read" },
+    ]);
+    expect(requests[2]).toEqual({
+      url: METERED_USAGE_URL,
+      headers: { authorization: "sk-live" },
+      redirect: "manual",
+    });
+
+    expect(steps[3]!.notifications).toEqual(["` Key revoked `", "` invalid again `"]);
+
+    const empty401 = await readOnce(() => new Response("", { status: 401 }));
+    expect(empty401.account.failure).toMatchObject({ message: "Unauthorized" });
+
+    const twoXxRefusal = await readOnce(() => json({ refuse: "Authentication Failed" }));
+    expect(twoXxRefusal.account.failure).toMatchObject({ message: "Authentication Failed" });
+    expect(twoXxRefusal.account.usage).toEqual([]);
   });
 
-  it("fails the account with the status text when a 401 gives no words", async () => {
-    const { account } = await readOnce(() => new Response("", { status: 401 }));
+  it("keeps the account unchanged on transient HTTP, network, redirect, parse, and timeout errors", async () => {
+    for (const [label, answer] of [
+      ["unreachable", () => "unreachable" as const],
+      ["403", () => json({ msg: "forbidden" }, 403)],
+      ["429", () => json({ msg: "slow down" }, 429)],
+      ["500", () => new Response("oops", { status: 500 })],
+      ["302", () => new Response(null, { status: 302 })],
+      ["non-JSON", () => new Response("<html>")],
+      ["unreadable body", () => json({ surprise: true })],
+    ] as const) {
+      const { account, notifications } = await readOnce(answer);
+      expect(account.failure, label).toBeNull();
+      expect(account.usage, label).toEqual([]);
+      expect(notifications, label).toEqual([]);
+    }
 
-    expect(account.failure).toMatchObject({ message: "Unauthorized" });
-  });
-
-  it("fails the account with the plugin's words when it reads a 2xx answer as a refusal", async () => {
-    const { account } = await readOnce(() => json({ refuse: "Authentication Failed" }));
-
-    expect(account.failure).toMatchObject({ message: "Authentication Failed" });
-    expect(account.usage).toEqual([]);
-  });
-
-  it.each([
-    ["the provider cannot be reached", () => "unreachable" as const],
-    ["the provider answers 403", () => json({ msg: "forbidden" }, 403)],
-    ["the provider answers 429", () => json({ msg: "slow down" }, 429)],
-    ["the provider answers 500", () => new Response("oops", { status: 500 })],
-    ["the provider redirects", () => new Response(null, { status: 302 })],
-    ["a 2xx answer is not JSON", () => new Response("<html>")],
-    ["the plugin cannot read the answer", () => json({ surprise: true })],
-  ])("keeps the account as it is when %s", async (_name, answer) => {
-    const { account, notifications } = await readOnce(answer);
-
-    expect(account.failure).toBeNull();
-    expect(account.usage).toEqual([]);
-    expect(notifications).toEqual([]);
-  });
-
-  it("keeps a failure that was already recorded when the read does not answer", async () => {
-    const { account } = await readOnce(() => "silent", {
+    const timedOut = await readOnce(() => "silent", {
       alreadyFailed: true,
       timeout: Duration.millis(20),
     });
-
-    expect(account.failure).toMatchObject({ message: "an earlier refusal" });
+    expect(timedOut.account.failure).toMatchObject({ message: "an earlier refusal" });
   });
 
   describe("when the key is replaced while the read is in flight", () => {
-    /**
-     * Reads the usage of a Metered account whose provider answers `answer`
-     * only after the key has been replaced. When `refuseNewKey` is true, the
-     * new key is read before the first read ends, and the provider answers
-     * that read with `newKeyAnswer`, a refusal unless given. Returns the
-     * account as the user sees it afterwards.
-     */
     const readWhileKeyIsReplaced = (
       answer: () => Response,
       refuseNewKey: boolean,
@@ -234,7 +201,6 @@ describe("ProviderAccountService.readUsageWithKey", () => {
             return HttpClientResponse.fromWeb(request, json({}));
           }
           usageRequests += 1;
-          // The first usage request is the read in flight. A second one reads the new key.
           if (usageRequests > 1) {
             return HttpClientResponse.fromWeb(request, newKeyAnswer());
           }
@@ -260,127 +226,85 @@ describe("ProviderAccountService.readUsageWithKey", () => {
       );
     };
 
-    it("does not fail the new key with the refusal of the old one", async () => {
-      const account = await readWhileKeyIsReplaced(() => refusal("Key revoked"), false);
+    it("ignores the old key's refusal, expiry, readings, and empty answer once the key is replaced", async () => {
+      const refused = await readWhileKeyIsReplaced(() => refusal("Key revoked"), false);
+      expect(refused.failure).toBeNull();
 
-      expect(account.failure).toBeNull();
-    });
-
-    it("stores none of the old key's expiry", async () => {
-      const account = await readWhileKeyIsReplaced(
+      const withExpiry = await readWhileKeyIsReplaced(
         () => json({ used: 40, expires: inDays(30) }),
         false,
       );
+      expect(withExpiry.expiresAt).toBeNull();
 
-      expect(account.expiresAt).toBeNull();
-    });
+      const withNewFailure = await readWhileKeyIsReplaced(() => json({ used: 40 }), true);
+      expect(withNewFailure.usage).toEqual([]);
+      expect(withNewFailure.failure).toMatchObject({ message: "the new key is refused" });
 
-    it("stores none of the old key's readings and does not clear the new key's failure", async () => {
-      const account = await readWhileKeyIsReplaced(() => json({ used: 40 }), true);
-
-      expect(account.usage).toEqual([]);
-      expect(account.failure).toMatchObject({ message: "the new key is refused" });
-    });
-
-    it("removes none of the new key's readings when the old key's answer has none", async () => {
-      const account = await readWhileKeyIsReplaced(
+      const withEmptyOld = await readWhileKeyIsReplaced(
         () => json({ empty: true }),
         true,
         () => json({ used: 50 }),
       );
-
-      expect(account.usage).toMatchObject([
+      expect(withEmptyOld.usage).toMatchObject([
         { kind: "window", window: "five-hour", usedPercent: 50 },
       ]);
     });
   });
 
-  it("keeps a bad answer of the plugin out of the stored readings", async () => {
-    const { account, logged } = await readOnce(() => json({ used: 150 }));
+  it("handles invalid plugin outputs, sanitized throw logs, unsafe header keys, markdown-escaped notifications, and missing accounts/keys", async () => {
+    const badReading = await readOnce(() => json({ used: 150 }));
+    expect(badReading.account.usage).toEqual([]);
+    expect(badReading.account.failure).toBeNull();
+    expect(badReading.logged.join("\n")).toContain(
+      "the plugin returned something that is neither readings",
+    );
 
-    expect(account.usage).toEqual([]);
-    expect(account.failure).toBeNull();
-    expect(logged.join("\n")).toContain("the plugin returned something that is neither readings");
-  });
+    const nothing = await readOnce(() => json({ nothing: true }), { alreadyFailed: true });
+    expect(nothing.account.usage).toEqual([]);
+    expect(nothing.account.failure).toMatchObject({ message: "an earlier refusal" });
+    expect(nothing.logged.join("\n")).toContain(
+      "the plugin returned something that is neither readings",
+    );
 
-  it("treats a parser that returns nothing as an unreadable answer", async () => {
-    const { account, logged } = await readOnce(() => json({ nothing: true }), {
-      alreadyFailed: true,
-    });
-
-    expect(account.usage).toEqual([]);
-    expect(account.failure).toMatchObject({ message: "an earlier refusal" });
-    expect(logged.join("\n")).toContain("the plugin returned something that is neither readings");
-  });
-
-  it("logs what a parser threw on one line, without control characters", async () => {
-    const { logged } = await readOnce(() => json({ surprise: true }));
-
-    const line = logged.find((message) => message.includes("not a Metered answer"));
+    const thrown = await readOnce(() => json({ surprise: true }));
+    const line = thrown.logged.find((message) => message.includes("not a Metered answer"));
     expect(line).toContain("not a Metered answer second line [31mred");
     expect(line?.includes("\n")).toBe(false);
     expect(line?.includes("\u001b")).toBe(false);
-  });
 
-  it("reads nothing with a stored key that a header cannot carry, and says so", async () => {
-    const { account, requests, logged } = await readOnce(() => json({ used: 40 }), {
-      key: "sk bad\nkey",
-    });
+    const badKey = await readOnce(() => json({ used: 40 }), { key: "sk bad\nkey" });
+    expect(badKey.requests).toEqual([]);
+    expect(badKey.account.usage).toEqual([]);
+    expect(badKey.logged.join("\n")).toContain("the key holds characters a header cannot carry");
 
-    expect(requests).toEqual([]);
-    expect(account.usage).toEqual([]);
-    expect(logged.join("\n")).toContain("the key holds characters a header cannot carry");
-  });
-
-  it.each([
-    ["an image", "![x](https://evil.test/x.png)"],
-    ["a link", "[click](https://evil.test)"],
-  ])(
-    "puts %s in the provider's words into the notification as plain text",
-    async (_name, words) => {
+    for (const [label, words] of [
+      ["image", "![x](https://evil.test/x.png)"],
+      ["link", "[click](https://evil.test)"],
+    ] as const) {
       const { notifications } = await readOnce(() => json({ refuse: words }));
+      expect(notifications, label).toEqual([`\` ${words} \``]);
+    }
 
-      // Inside inline code, markdown does not become an image or a link.
-      expect(notifications).toEqual([`\` ${words} \``]);
-    },
-  );
-
-  it("does nothing for an account that does not exist", async () => {
-    const api = buildFakeProviderApi();
-    await runWithAccounts(
-      withService((service) => service.readUsageWithKey("0199e0e7-9999-7000-8000-000000000000")),
-      api.client,
-      METERED_PLUGINS,
-    );
-
-    expect(api.requests).toEqual([]);
-  });
-
-  it("sends nothing for an account without a stored key", async () => {
     const api = buildFakeProviderApi();
     await runWithAccounts(
       Effect.gen(function* () {
-        const added = yield* addAccount({
+        yield* withService((service) =>
+          service.readUsageWithKey("0199e0e7-9999-7000-8000-000000000000"),
+        );
+        const noKey = yield* addAccount({
           providerId: METERED_PROVIDER_ID,
           kind: METERED_KEY_KIND,
         });
-        yield* withService((service) => service.readUsageWithKey(added.id));
+        yield* withService((service) => service.readUsageWithKey(noKey.id));
       }),
       api.client,
       METERED_PLUGINS,
     );
-
     expect(api.requests).toEqual([]);
   });
 });
 
 describe("the readings a usage read no longer reports", () => {
-  /**
-   * Reads the usage of a new Metered account once for each of `bodies`, with a
-   * short wait before each so every read is taken at a later time. Returns the
-   * account's readings after each read, and how often each read announced the
-   * account.
-   */
   const readBodies = async (bodies: ReadonlyArray<unknown>) => {
     let next = 0;
     const api = buildFakeProviderApi(() => json(bodies[next++]));
@@ -407,8 +331,13 @@ describe("the readings a usage read no longer reports", () => {
     );
   };
 
-  it("removes a window the provider stopped reporting, and announces the account", async () => {
-    const steps = await readBodies([{ used: 40, weekly: 20 }, { used: 40 }]);
+  it("removes omitted windows and empty answers with announcements, and stores readings again when they return", async () => {
+    const steps = await readBodies([
+      { used: 40, weekly: 20 },
+      { used: 40 },
+      { empty: true },
+      { used: 41 },
+    ]);
 
     expect(steps[0]!.usage.map((reading) => reading.kind === "window" && reading.window)).toEqual([
       "five-hour",
@@ -416,20 +345,13 @@ describe("the readings a usage read no longer reports", () => {
     ]);
     expect(steps[1]!.usage).toMatchObject([{ kind: "window", window: "five-hour" }]);
     expect(steps[1]!.announced).toBe(1);
-  });
-
-  it("removes every reading when the provider accepts the key and reports none", async () => {
-    const steps = await readBodies([{ used: 40, weekly: 20 }, { empty: true }, { used: 41 }]);
-
-    expect(steps[1]!.usage).toEqual([]);
-    expect(steps[1]!.announced).toBe(1);
-    // The provider reports a window again, and it is stored again.
-    expect(steps[2]!.usage).toMatchObject([{ window: "five-hour", usedPercent: 41 }]);
+    expect(steps[2]!.usage).toEqual([]);
+    expect(steps[2]!.announced).toBe(1);
+    expect(steps[3]!.usage).toMatchObject([{ window: "five-hour", usedPercent: 41 }]);
   });
 });
 
 describe("the expiry of a key, from the usage read", () => {
-  /** Counts the notifications that warn of an expiring credential. */
   const countExpiryWarnings = Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const rows = yield* sql<{ readonly n: number }>`
@@ -437,11 +359,6 @@ describe("the expiry of a key, from the usage read", () => {
     return rows[0]!.n;
   });
 
-  /**
-   * Reads the usage of a new Metered account once for each of `bodies`, then
-   * returns the account's expiry after each read, and the announcements of
-   * the account that each read caused.
-   */
   const readBodies = async (bodies: ReadonlyArray<unknown>) => {
     let next = 0;
     const api = buildFakeProviderApi(() => json(bodies[next++]));
@@ -468,40 +385,20 @@ describe("the expiry of a key, from the usage read", () => {
     return steps;
   };
 
-  it("stores the expiry the answer reports, and announces the account even when the readings are unchanged", async () => {
+  it("stores, deduplicates, preserves, and clears key expiry with announcements", async () => {
     const expiry = inDays(30);
-
-    const steps = await readBodies([{ used: 40 }, { used: 40, expires: expiry }]);
-
-    expect(steps[0]!.expiresAt).toBeNull();
-    expect(steps[1]!.expiresAt).toBe(expiry);
-    // The readings are the same as in the first read and were announced less than 5 minutes ago.
-    expect(steps[1]!.announced).toBe(1);
-  });
-
-  it("does not announce an expiry that is the one stored", async () => {
-    const expiry = inDays(30);
-
     const steps = await readBodies([
+      { used: 40 },
       { used: 40, expires: expiry },
-      { used: 40, expires: expiry },
-    ]);
-
-    expect(steps[1]!.expiresAt).toBe(expiry);
-    expect(steps[1]!.announced).toBe(0);
-  });
-
-  it("clears the stored expiry when the answer says the key does not expire, and keeps it when the answer says nothing", async () => {
-    const expiry = inDays(30);
-
-    const steps = await readBodies([
       { used: 40, expires: expiry },
       { used: 41 },
       { used: 41, expires: null },
     ]);
 
-    expect(steps.map((step) => step.expiresAt)).toEqual([expiry, expiry, null]);
-    expect(steps[2]!.announced).toBe(1);
+    expect(steps.map((s) => s.expiresAt)).toEqual([null, expiry, expiry, expiry, null]);
+    expect(steps[1]!.announced).toBe(1);
+    expect(steps[2]!.announced).toBe(0);
+    expect(steps[4]!.announced).toBe(1);
   });
 
   it("warns again about a new expiry, but not twice about the same one", async () => {

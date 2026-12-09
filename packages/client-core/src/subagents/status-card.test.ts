@@ -18,48 +18,39 @@ const GRANDCHILD = buildSubagent({ id: "a1x", parentSubagentId: "a1" });
 const SUBAGENTS = [PARENT, CHILD, GRANDCHILD];
 
 describe("describeStatusCard", () => {
-  it("describes a running subagent the main agent started, with Stop for it and the ones below", () => {
+  it("describes running, waiting, and ended subagents with parent, tokens, and descendant stop counts", () => {
     expect(describeStatusCard(PARENT, SUBAGENTS, [], NOW)).toEqual({
       headline: "Working for 16m 2s",
       hue: "live",
       detail: "Subagent of the main agent · 6.2k tokens · takes no messages",
       stop: { label: "Stop with 2 below", title: "Also stops the 2 subagents below it" },
     });
-  });
 
-  it("names its parent, leaves unreported tokens out, and says one below in the singular", () => {
     expect(describeStatusCard(CHILD, SUBAGENTS, [], NOW)).toMatchObject({
       detail: "Subagent of Check the iDEAL redirect · takes no messages",
       stop: { label: "Stop with 1 below", title: "Also stops the subagent below it" },
     });
-  });
 
-  it("offers a plain Stop for a running subagent with none below", () => {
     expect(describeStatusCard(GRANDCHILD, SUBAGENTS, [], NOW).stop).toEqual({
       label: "Stop",
       title: undefined,
     });
-  });
 
-  it("reads Waiting on you while one of its Requests is open", () => {
     expect(
       describeStatusCard(GRANDCHILD, SUBAGENTS, [buildRequest("r-1", "a1x")], NOW),
-    ).toMatchObject({
-      headline: "Waiting on you",
-      hue: "attn",
-    });
-  });
+    ).toMatchObject({ headline: "Waiting on you", hue: "attn" });
 
-  it.each([
-    ["completed", "Done in 2m 20s", "muted"],
-    ["failed", "Failed after 2m 20s", "fail"],
-    ["stopped", "Stopped after 2m 20s", "muted"],
-  ] as const)("reads a %s subagent as %s, with no Stop", (status, headline, hue) => {
-    const ended = { ...GRANDCHILD, status, endedAt: "2026-10-05T09:02:20.000Z" };
-    expect(describeStatusCard(ended, SUBAGENTS, [], NOW)).toMatchObject({
-      headline,
-      hue,
-      stop: null,
-    });
+    for (const [status, headline, hue] of [
+      ["completed", "Done in 2m 20s", "muted"],
+      ["failed", "Failed after 2m 20s", "fail"],
+      ["stopped", "Stopped after 2m 20s", "muted"],
+    ] as const) {
+      const ended = { ...GRANDCHILD, status, endedAt: "2026-10-05T09:02:20.000Z" };
+      expect(describeStatusCard(ended, SUBAGENTS, [], NOW), status).toMatchObject({
+        headline,
+        hue,
+        stop: null,
+      });
+    }
   });
 });

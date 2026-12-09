@@ -720,78 +720,81 @@ describe("the entities feed's inventory", () => {
     expect(deleted?.repository).toEqual({ target: { remote: "github.com/acme/storefront-web" } });
   });
 
-  it.each([
-    ["a draft", { isDraft: true }, "draft"],
-    [
-      "failed checks",
-      { commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] } },
-      "failing",
-    ],
-    ["changes requested", { reviewDecision: "CHANGES_REQUESTED" }, "changes"],
-    ["an approval", { reviewDecision: "APPROVED" }, "approved"],
-    [
-      "failed checks and an approval",
-      {
-        reviewDecision: "APPROVED",
-        commits: { nodes: [{ commit: { statusCheckRollup: { state: "ERROR" } } }] },
-      },
-      "failing",
-    ],
-    ["no checks at all", { commits: { nodes: [] } }, "open"],
-  ])("gives %s the status %s", async (_, overrides, status) => {
-    const stub = stubGraphql({
-      [OPENED]: searchPages([{ nodes: [pullRequestNode(1, overrides)] }]),
-    });
+  it("maps pull request draft, checks, and review states to status, checks, and review fields", async () => {
+    const statusCases: ReadonlyArray<readonly [string, Record<string, unknown>, string]> = [
+      ["a draft", { isDraft: true }, "draft"],
+      [
+        "failed checks",
+        { commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] } },
+        "failing",
+      ],
+      ["changes requested", { reviewDecision: "CHANGES_REQUESTED" }, "changes"],
+      ["an approval", { reviewDecision: "APPROVED" }, "approved"],
+      [
+        "failed checks and an approval",
+        {
+          reviewDecision: "APPROVED",
+          commits: { nodes: [{ commit: { statusCheckRollup: { state: "ERROR" } } }] },
+        },
+        "failing",
+      ],
+      ["no checks at all", { commits: { nodes: [] } }, "open"],
+    ];
+    for (const [label, overrides, status] of statusCases) {
+      const stub = stubGraphql({
+        [OPENED]: searchPages([{ nodes: [pullRequestNode(1, overrides)] }]),
+      });
+      const { reported } = await pollEntitiesFeed(stub);
+      expect(full(reconciledKind(reported, "pull-request").observations[0]).status, label).toBe(
+        status,
+      );
+    }
 
-    const { reported } = await pollEntitiesFeed(stub);
+    const checksCases: ReadonlyArray<readonly [string, Record<string, unknown>, string | null]> = [
+      ["no checks", { commits: { nodes: [] } }, null],
+      [
+        "passing checks",
+        { commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] } },
+        "passing",
+      ],
+      [
+        "errored checks",
+        { commits: { nodes: [{ commit: { statusCheckRollup: { state: "ERROR" } } }] } },
+        "failing",
+      ],
+      [
+        "running checks",
+        { commits: { nodes: [{ commit: { statusCheckRollup: { state: "PENDING" } } }] } },
+        "pending",
+      ],
+    ];
+    for (const [label, overrides, checks] of checksCases) {
+      const stub = stubGraphql({
+        [OPENED]: searchPages([{ nodes: [pullRequestNode(1, overrides)] }]),
+      });
+      const { reported } = await pollEntitiesFeed(stub);
+      expect(
+        full(reconciledKind(reported, "pull-request").observations[0]).fields["checks"],
+        label,
+      ).toBe(checks);
+    }
 
-    expect(full(reconciledKind(reported, "pull-request").observations[0]).status).toBe(status);
-  });
-
-  it.each([
-    ["no checks", { commits: { nodes: [] } }, null],
-    [
-      "passing checks",
-      { commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] } },
-      "passing",
-    ],
-    [
-      "errored checks",
-      { commits: { nodes: [{ commit: { statusCheckRollup: { state: "ERROR" } } }] } },
-      "failing",
-    ],
-    [
-      "running checks",
-      { commits: { nodes: [{ commit: { statusCheckRollup: { state: "PENDING" } } }] } },
-      "pending",
-    ],
-  ])("reports %s as the checks field %s", async (_, overrides, checks) => {
-    const stub = stubGraphql({
-      [OPENED]: searchPages([{ nodes: [pullRequestNode(1, overrides)] }]),
-    });
-
-    const { reported } = await pollEntitiesFeed(stub);
-
-    expect(full(reconciledKind(reported, "pull-request").observations[0]).fields["checks"]).toBe(
-      checks,
-    );
-  });
-
-  it.each([
-    ["no review required", null, null],
-    ["an approval", "APPROVED", "approved"],
-    ["changes requested", "CHANGES_REQUESTED", "changes"],
-    ["a review still needed", "REVIEW_REQUIRED", "required"],
-  ])("reports %s as the review field %s", async (_, reviewDecision, review) => {
-    const stub = stubGraphql({
-      [OPENED]: searchPages([{ nodes: [pullRequestNode(1, { reviewDecision })] }]),
-    });
-
-    const { reported } = await pollEntitiesFeed(stub);
-
-    expect(full(reconciledKind(reported, "pull-request").observations[0]).fields["review"]).toBe(
-      review,
-    );
+    const reviewCases: ReadonlyArray<readonly [string, string | null, string | null]> = [
+      ["no review required", null, null],
+      ["an approval", "APPROVED", "approved"],
+      ["changes requested", "CHANGES_REQUESTED", "changes"],
+      ["a review still needed", "REVIEW_REQUIRED", "required"],
+    ];
+    for (const [label, reviewDecision, review] of reviewCases) {
+      const stub = stubGraphql({
+        [OPENED]: searchPages([{ nodes: [pullRequestNode(1, { reviewDecision })] }]),
+      });
+      const { reported } = await pollEntitiesFeed(stub);
+      expect(
+        full(reconciledKind(reported, "pull-request").observations[0]).fields["review"],
+        label,
+      ).toBe(review);
+    }
   });
 
   it("reports the repository field as the ref of the repository record, in the case the record uses", async () => {
@@ -1333,12 +1336,11 @@ describe("the entities feed's details between polls", () => {
     expect(afterComplete).toEqual(["acme/storefront-web#2"]);
   });
 
-  it.each([
-    ["the same handle", false],
-    ["a handle opened after a restart", true],
-  ])(
-    "unlists a pull request that left a complete search while its kind stays incomplete, on %s",
-    async (_, restarted) => {
+  it("unlists a pull request that left a complete search while its kind stays incomplete, with or without restart", async () => {
+    for (const [label, restarted] of [
+      ["the same handle", false],
+      ["a handle opened after a restart", true],
+    ] as const) {
       const MERGED = "github:pr:acme/storefront-web#5";
       const searches: Record<string, ReadonlyArray<unknown>> = {
         [OPENED]: searchPages([{ nodes: [pullRequestNode(3), pullRequestNode(5)] }]),
@@ -1374,16 +1376,16 @@ describe("the entities feed's details between polls", () => {
         at: START + MINUTE,
       });
 
-      expect(reconciledKind(second.reported, "pull-request")).toMatchObject({
+      expect(reconciledKind(second.reported, "pull-request"), label).toMatchObject({
         complete: false,
         listedRefs: ["github:pr:acme/storefront-web#3"],
       });
-      expect(listing.unlisted).toEqual([MERGED]);
-      expect(second.reported.refreshed.flat().map(full)).toMatchObject([
+      expect(listing.unlisted, label).toEqual([MERGED]);
+      expect(second.reported.refreshed.flat().map(full), label).toMatchObject([
         { ref: MERGED, lifecycle: "completed", status: "merged" },
       ]);
-    },
-  );
+    }
+  });
 });
 
 describe("the entities feed when GitHub's gateway fails", () => {
@@ -1481,12 +1483,11 @@ describe("the entities feed when GitHub's gateway fails", () => {
     expect(stub.requests.filter(isTargetRead)).toHaveLength(1);
   });
 
-  it.each([
-    ["in seconds", "90"],
-    ["as a date", new Date(START + 90_000).toUTCString()],
-  ])(
-    "waits as long as GitHub's gateway asks, %s, and sends the request only once",
-    async (_, retryAfter) => {
+  it("waits as long as GitHub's gateway asks in seconds or as a date, sending the request only once", async () => {
+    for (const [label, retryAfter] of [
+      ["in seconds", "90"],
+      ["as a date", new Date(START + 90_000).toUTCString()],
+    ] as const) {
       const stub = stubGraphql(
         { [OPENED]: searchPages([{ nodes: [pullRequestNode(1)] }]) },
         {
@@ -1496,13 +1497,11 @@ describe("the entities feed when GitHub's gateway fails", () => {
               : undefined,
         },
       );
-
       const { result } = await pollEntitiesFeed(stub);
-
-      expect(result).toEqual(Result.succeed({ nextAfterSeconds: 90 }));
-      expect(stub.requests.filter(isTargetRead)).toHaveLength(1);
-    },
-  );
+      expect(result, label).toEqual(Result.succeed({ nextAfterSeconds: 90 }));
+      expect(stub.requests.filter(isTargetRead), label).toHaveLength(1);
+    }
+  });
 
   it("never splits a batch on a malformed answer", async () => {
     const nodes = [1, 2, 3].map((number) => pullRequestNode(number));
@@ -1801,25 +1800,26 @@ describe("the entities feed's refresh", () => {
     });
   });
 
-  it.each([
-    ["OPEN", null, "open", "open"],
-    ["CLOSED", "COMPLETED", "completed", "closed"],
-    ["CLOSED", "NOT_PLANNED", "abandoned", "closed"],
-    ["CLOSED", "DUPLICATE", "abandoned", "closed"],
-    ["CLOSED", null, "completed", "closed"],
-  ])(
-    "reads an issue that is %s with the reason %s as %s",
-    async (state, stateReason, lifecycle, status) => {
+  it("maps every issue state and stateReason to its lifecycle and status", async () => {
+    const cases = [
+      ["OPEN", null, "open", "open"],
+      ["CLOSED", "COMPLETED", "completed", "closed"],
+      ["CLOSED", "NOT_PLANNED", "abandoned", "closed"],
+      ["CLOSED", "DUPLICATE", "abandoned", "closed"],
+      ["CLOSED", null, "completed", "closed"],
+    ] as const;
+    for (const [state, stateReason, lifecycle, status] of cases) {
       const stub = stubGraphql({}, { details: [issueNode(4, { state, stateReason })] });
-
       const { reported } = await pollEntitiesFeed(stub, {
         wanted: { issue: ["github:issue:acme/storefront-web#4"] },
       });
       expectValidGraphqlFragments(stub);
-
-      expect(full(reported.refreshed[0]?.[0])).toMatchObject({ lifecycle, status });
-    },
-  );
+      expect(full(reported.refreshed[0]?.[0]), `${state}/${String(stateReason)}`).toMatchObject({
+        lifecycle,
+        status,
+      });
+    }
+  });
 
   it("reads a repository that is wanted", async () => {
     const stub = stubGraphql({}, { details: [issueNode(4)] });

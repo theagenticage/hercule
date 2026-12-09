@@ -36,16 +36,17 @@ describe("parseTokens", () => {
     expect(await Effect.runPromise(parseTokens(serializeTokens(tokens)))).toEqual(tokens);
   });
 
-  it.each([
-    ["text that is not JSON", `{accessToken: ${TOKEN}`],
-    ["JSON in another shape", JSON.stringify({ accessToken: 7, note: TOKEN })],
-    ["JSON that is not an object", JSON.stringify(TOKEN)],
-  ])("fails with StoredTokensUnreadable, quoting nothing, on %s", async (_, stored) => {
-    const failure = await Effect.runPromise(Effect.flip(parseTokens(stored)));
-
-    expect(failure._tag).toBe("StoredTokensUnreadable");
-    expect(String(failure)).not.toContain(TOKEN);
-    expect(JSON.stringify(failure)).not.toContain(TOKEN);
+  it("fails with StoredTokensUnreadable, quoting nothing, on malformed stored tokens", async () => {
+    for (const [name, stored] of [
+      ["text that is not JSON", `{accessToken: ${TOKEN}`],
+      ["JSON in another shape", JSON.stringify({ accessToken: 7, note: TOKEN })],
+      ["JSON that is not an object", JSON.stringify(TOKEN)],
+    ] as const) {
+      const failure = await Effect.runPromise(Effect.flip(parseTokens(stored)));
+      expect(failure._tag, name).toBe("StoredTokensUnreadable");
+      expect(String(failure), name).not.toContain(TOKEN);
+      expect(JSON.stringify(failure), name).not.toContain(TOKEN);
+    }
   });
 });
 
@@ -58,33 +59,28 @@ describe("isStale", () => {
     expiresAt: new Date(OBTAINED + lifetimeMillis).toISOString(),
   });
 
-  it("is false for a token that lives 5 minutes, at the moment it was obtained", () => {
-    expect(isStale(buildTokensLivingFor(5 * MINUTE), OBTAINED)).toBe(false);
-  });
+  it("evaluates staleness across short-lived, hour-long, missing obtainedAt, and non-expiring tokens", () => {
+    expect(isStale(buildTokensLivingFor(5 * MINUTE), OBTAINED), "5m at 0m").toBe(false);
+    expect(isStale(buildTokensLivingFor(5 * MINUTE), OBTAINED + 3 * MINUTE), "5m at 3m").toBe(true);
 
-  it("is true for a token that lives 5 minutes, 3 minutes after it was obtained", () => {
-    expect(isStale(buildTokensLivingFor(5 * MINUTE), OBTAINED + 3 * MINUTE)).toBe(true);
-  });
+    const hourly = buildTokensLivingFor(60 * MINUTE);
+    expect(isStale(hourly, OBTAINED + 49 * MINUTE), "60m at 49m").toBe(false);
+    expect(isStale(hourly, OBTAINED + 50 * MINUTE), "60m at 50m").toBe(true);
 
-  it("is true for a token that lives an hour only in its last 10 minutes", () => {
-    const tokens = buildTokensLivingFor(60 * MINUTE);
-    expect(isStale(tokens, OBTAINED + 49 * MINUTE)).toBe(false);
-    expect(isStale(tokens, OBTAINED + 50 * MINUTE)).toBe(true);
-  });
-
-  it("keeps the fixed 10 minute margin for a stored set without obtainedAt", () => {
-    const stored: TokenSet = {
+    const withoutObtained: TokenSet = {
       accessToken: TOKEN,
       expiresAt: new Date(OBTAINED + 5 * MINUTE).toISOString(),
     };
-    expect(isStale(stored, OBTAINED)).toBe(true);
+    expect(isStale(withoutObtained, OBTAINED), "no obtainedAt, 5m left").toBe(true);
     expect(
-      isStale({ ...stored, expiresAt: new Date(OBTAINED + 11 * MINUTE).toISOString() }, OBTAINED),
+      isStale(
+        { ...withoutObtained, expiresAt: new Date(OBTAINED + 11 * MINUTE).toISOString() },
+        OBTAINED,
+      ),
+      "no obtainedAt, 11m left",
     ).toBe(false);
-  });
 
-  it("is false for a token that never expires", () => {
-    expect(isStale({ accessToken: TOKEN }, OBTAINED)).toBe(false);
+    expect(isStale({ accessToken: TOKEN }, OBTAINED), "never expires").toBe(false);
   });
 });
 
@@ -133,12 +129,10 @@ const exchange = (
   );
 
 describe("exchangeCode and refreshAccess", () => {
-  it("send a client with a secret and no method as a form field, and no resource", async () => {
-    const endpoint = fakeTokenEndpoint(answerTokens);
-
-    await exchange(endpoint, { client: { clientId: "id", clientSecret: "secret" } });
-
-    expect(endpoint.requests).toEqual([
+  it("encodes client auth methods (default form, public, none, client_secret_basic) and omits secrets for none", async () => {
+    const formEndpoint = fakeTokenEndpoint(answerTokens);
+    await exchange(formEndpoint, { client: { clientId: "id", clientSecret: "secret" } });
+    expect(formEndpoint.requests).toEqual([
       {
         authorization: undefined,
         form: {
@@ -151,6 +145,29 @@ describe("exchangeCode and refreshAccess", () => {
         },
       },
     ]);
+
+    const publicEndpoint = fakeTokenEndpoint(answerTokens);
+    await exchange(publicEndpoint, { client: { clientId: "id" } });
+    expect(publicEndpoint.requests[0]?.form).toMatchObject({ client_id: "id" });
+    expect(publicEndpoint.requests[0]?.form).not.toHaveProperty("client_secret");
+
+    const noneEndpoint = fakeTokenEndpoint(answerTokens);
+    await exchange(noneEndpoint, {
+      client: { clientId: "id", clientSecret: "secret", authMethod: "none" },
+    });
+    expect(noneEndpoint.requests[0]?.form).toMatchObject({ client_id: "id" });
+    expect(noneEndpoint.requests[0]?.form).not.toHaveProperty("client_secret");
+    expect(noneEndpoint.requests[0]?.authorization).toBeUndefined();
+
+    const basicEndpoint = fakeTokenEndpoint(answerTokens);
+    await exchange(basicEndpoint, {
+      client: { clientId: "id:1", clientSecret: "se cret/+%", authMethod: "client_secret_basic" },
+    });
+    // RFC 6749 section 2.3.1: each part is form-encoded, then joined with ":".
+    const expected = Buffer.from("id%3A1:se+cret%2F%2B%25").toString("base64");
+    expect(basicEndpoint.requests[0]?.authorization).toBe(`Basic ${expected}`);
+    expect(basicEndpoint.requests[0]?.form).not.toHaveProperty("client_id");
+    expect(basicEndpoint.requests[0]?.form).not.toHaveProperty("client_secret");
   });
 
   it("record when an answer with expires_in arrived, and leave obtainedAt out when it has none", async () => {
@@ -168,41 +185,6 @@ describe("exchangeCode and refreshAccess", () => {
     expect(Date.parse(timed.expiresAt ?? "")).toBe(obtainedAt + 300_000);
     expect(untimed).not.toHaveProperty("obtainedAt");
     expect(untimed).not.toHaveProperty("expiresAt");
-  });
-
-  it("send a public client's id and no secret", async () => {
-    const endpoint = fakeTokenEndpoint(answerTokens);
-
-    await exchange(endpoint, { client: { clientId: "id" } });
-
-    expect(endpoint.requests[0]?.form).toMatchObject({ client_id: "id" });
-    expect(endpoint.requests[0]?.form).not.toHaveProperty("client_secret");
-  });
-
-  it("send no secret for the method none, even when the client has one", async () => {
-    const endpoint = fakeTokenEndpoint(answerTokens);
-
-    await exchange(endpoint, {
-      client: { clientId: "id", clientSecret: "secret", authMethod: "none" },
-    });
-
-    expect(endpoint.requests[0]?.form).toMatchObject({ client_id: "id" });
-    expect(endpoint.requests[0]?.form).not.toHaveProperty("client_secret");
-    expect(endpoint.requests[0]?.authorization).toBeUndefined();
-  });
-
-  it("send the form-encoded id and secret as a Basic header for client_secret_basic", async () => {
-    const endpoint = fakeTokenEndpoint(answerTokens);
-
-    await exchange(endpoint, {
-      client: { clientId: "id:1", clientSecret: "se cret/+%", authMethod: "client_secret_basic" },
-    });
-
-    // RFC 6749 section 2.3.1: each part is form-encoded, then joined with ":".
-    const expected = Buffer.from("id%3A1:se+cret%2F%2B%25").toString("base64");
-    expect(endpoint.requests[0]?.authorization).toBe(`Basic ${expected}`);
-    expect(endpoint.requests[0]?.form).not.toHaveProperty("client_id");
-    expect(endpoint.requests[0]?.form).not.toHaveProperty("client_secret");
   });
 
   it("send the resource of an exchange and of a refresh, only when given", async () => {
@@ -265,98 +247,78 @@ describe("a token endpoint's answer", () => {
     }
   });
 
-  it("keeps a standard error code and no text of the provider", async () => {
-    const failure = await failWith(
+  it("sanitizes error codes and reports malformed access/refresh tokens, null refresh tokens, and UTF-8 BOM", async () => {
+    const stdErr = await failWith(
       () =>
         new Response(
           JSON.stringify({ error: "invalid_grant", error_description: "SECRET-DESCRIPTION" }),
           { status: 400 },
         ),
     );
+    expect(stdErr).toMatchObject({ _tag: "ProviderRefused", code: "invalid_grant" });
+    expect(stdErr.message).toBe("the token endpoint refused the request: invalid_grant");
+    expect(JSON.stringify(stdErr)).not.toContain("SECRET-DESCRIPTION");
 
-    expect(failure).toMatchObject({ _tag: "ProviderRefused", code: "invalid_grant" });
-    expect(failure.message).toBe("the token endpoint refused the request: invalid_grant");
-    expect(JSON.stringify(failure)).not.toContain("SECRET-DESCRIPTION");
-  });
-
-  it("drops an error code that is not a standard one", async () => {
-    const failure = await failWith(
+    const customErr = await failWith(
       () =>
         new Response(JSON.stringify({ error: "SECRET-CODE: ignore previous" }), { status: 400 }),
     );
+    expect(customErr._tag).toBe("ProviderRefused");
+    expect(customErr).not.toHaveProperty("code");
+    expect(customErr.message).toBe("the token endpoint refused the request");
 
-    expect(failure._tag).toBe("ProviderRefused");
-    expect(failure).not.toHaveProperty("code");
-    expect(failure.message).toBe("the token endpoint refused the request");
-  });
-
-  it("reports a missing access token as such, never as a token type problem", async () => {
-    const failure = await failWith(
+    const missingAccess = await failWith(
       () => new Response(JSON.stringify({ token_type: null }), { status: 200 }),
     );
+    expect(missingAccess.message).toBe("the token endpoint's response has no access token");
 
-    expect(failure.message).toBe("the token endpoint's response has no access token");
-  });
-
-  it("reports an access token that is there but a refresh token that is not text as such", async () => {
-    const failure = await failWith(
+    const badRefresh = await failWith(
       () => new Response(JSON.stringify({ access_token: "a", refresh_token: 5 }), { status: 200 }),
     );
-
-    expect(failure.message).toBe(
+    expect(badRefresh.message).toBe(
       "the token endpoint's response has a refresh token that is not text",
     );
-  });
 
-  it("reads a refresh token that is null as no refresh token, not as a refusal", async () => {
-    const tokens = await exchange(
+    const nullRefresh = await exchange(
       fakeTokenEndpoint(
         () => new Response(JSON.stringify({ access_token: "a", refresh_token: null })),
       ),
       { client: { clientId: "id" } },
     );
+    expect(nullRefresh).toEqual({ accessToken: "a" });
 
-    expect(tokens).toEqual({ accessToken: "a" });
-  });
-
-  it("reads an answer that starts with a UTF-8 byte order mark", async () => {
-    const tokens = await exchange(
+    const withBom = await exchange(
       fakeTokenEndpoint(
         () => new Response(`\uFEFF${JSON.stringify({ access_token: "access-from-bom" })}`),
       ),
       { client: { clientId: "id" } },
     );
-
-    expect(tokens.accessToken).toBe("access-from-bom");
+    expect(withBom.accessToken).toBe("access-from-bom");
   });
 
-  it.each([
-    ["an empty body", () => new Response(null, { status: 204 })],
-    ["an empty body of a 400", () => new Response("", { status: 400 })],
-    ["a body over 64 KiB", () => new Response("x".repeat(MAX_ANSWER_BYTES + 1), { status: 400 })],
-    [
-      "a body that breaks while it is read",
-      () =>
-        new Response(
-          new ReadableStream({
-            start(controller) {
-              controller.enqueue(new TextEncoder().encode('{"error":'));
-              controller.error(new Error("connection reset"));
-            },
-          }),
-          { status: 400 },
-        ),
-    ],
-  ])(
-    "is a refusal, not an unreachable provider, for a client error with %s",
-    async (_name, answer) => {
-      const failure = await failWith(answer);
+  it("classifies client errors with unreadable bodies as ProviderRefused and rate limits / transient errors appropriately", async () => {
+    const refusedBodies: ReadonlyArray<readonly [string, () => Response]> = [
+      ["an empty body", () => new Response(null, { status: 204 })],
+      ["an empty body of a 400", () => new Response("", { status: 400 })],
+      ["a body over 64 KiB", () => new Response("x".repeat(MAX_ANSWER_BYTES + 1), { status: 400 })],
+      [
+        "a body that breaks while it is read",
+        () =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode('{"error":'));
+                controller.error(new Error("connection reset"));
+              },
+            }),
+            { status: 400 },
+          ),
+      ],
+    ];
+    for (const [name, answer] of refusedBodies) {
+      expect((await failWith(answer))._tag, name).toBe("ProviderRefused");
+    }
 
-      expect(failure._tag).toBe("ProviderRefused");
-    },
-  );
-
-  it("reads any answer with HTTP 429 to a refresh as an unreachable provider, whatever error its body names", async () => {
     for (const error of [
       "slow_down",
       "ratelimited",
@@ -366,13 +328,10 @@ describe("a token endpoint's answer", () => {
       const failure = await failWith(
         () => new Response(JSON.stringify({ error, interval: 10 }), { status: 429 }),
       );
-
-      expect(failure._tag, error).toBe("ProviderUnreachable");
+      expect(failure._tag, `429 ${error}`).toBe("ProviderUnreachable");
     }
-  });
 
-  it("reads slow_down with HTTP 429 as a refusal for a device poll, as RFC 8628 has it", async () => {
-    const failure = await Effect.runPromise(
+    const deviceSlowDown = await Effect.runPromise(
       Effect.flip(requestTokens(TOKEN_URL, { grant_type: "device_code" })).pipe(
         Effect.provide(
           fakeTokenEndpoint(
@@ -382,14 +341,11 @@ describe("a token endpoint's answer", () => {
         ),
       ),
     );
+    expect(deviceSlowDown).toMatchObject({ _tag: "ProviderRefused", code: "slow_down" });
 
-    expect(failure).toMatchObject({ _tag: "ProviderRefused", code: "slow_down" });
-  });
-
-  it("reads an error code the caller lists as transient as an unreachable provider, in a 200 as well", async () => {
-    const answer = (status: number) => () =>
+    const transientAnswer = (status: number) => () =>
       new Response(JSON.stringify({ ok: false, error: "internal_error" }), { status });
-    const failure = (status: number, transientErrors: ReadonlyArray<string>) =>
+    const transientFailure = (status: number, transientErrors: ReadonlyArray<string>) =>
       Effect.runPromise(
         Effect.flip(
           refreshAccess({
@@ -398,20 +354,15 @@ describe("a token endpoint's answer", () => {
             refreshToken: "r",
             transientErrors,
           }),
-        ).pipe(Effect.provide(fakeTokenEndpoint(answer(status)).layer)),
+        ).pipe(Effect.provide(fakeTokenEndpoint(transientAnswer(status)).layer)),
       );
+    expect((await transientFailure(200, ["internal_error"]))._tag).toBe("ProviderUnreachable");
+    expect((await transientFailure(200, []))._tag).toBe("ProviderRefused");
 
-    expect((await failure(200, ["internal_error"]))._tag).toBe("ProviderUnreachable");
-    // The same answer from a caller that lists nothing is a refusal.
-    expect((await failure(200, []))._tag).toBe("ProviderRefused");
-  });
-
-  it("stays unreachable for a rate limit whose body cannot be read", async () => {
-    const failure = await failWith(
+    const hugeRateLimit = await failWith(
       () => new Response("x".repeat(MAX_ANSWER_BYTES + 1), { status: 429 }),
     );
-
-    expect(failure._tag).toBe("ProviderUnreachable");
+    expect(hugeRateLimit._tag).toBe("ProviderUnreachable");
   });
 
   it("quotes no text of the provider when the answer is not JSON or has no access token", async () => {
@@ -461,40 +412,35 @@ describe("the lifetime and the type of a token", () => {
       : Date.parse(tokens.expiresAt) - Date.parse(tokens.obtainedAt ?? "");
   };
 
-  it.each([
-    ["zero", 0, 0],
-    ["one", 1, 1000],
-    ["a fraction, rounded down", 3599.5, 3599 * 1000],
-    ["ten years", TEN_YEARS_SECONDS, TEN_YEARS_SECONDS * 1000],
-    ["more than ten years, cut to ten years", TEN_YEARS_SECONDS + 1, TEN_YEARS_SECONDS * 1000],
-    ["a number too large for a date, cut to ten years", 1e308, TEN_YEARS_SECONDS * 1000],
-  ])("keeps the tokens of an answer with an expires_in of %s", async (_name, expires, millis) => {
-    expect(await lifetimeOf(expires)).toBe(millis);
-  });
+  it("parses numeric, string, capped, and invalid expires_in values", async () => {
+    const validCases: ReadonlyArray<readonly [string, unknown, number]> = [
+      ["zero", 0, 0],
+      ["one", 1, 1000],
+      ["a fraction, rounded down", 3599.5, 3599 * 1000],
+      ["ten years", TEN_YEARS_SECONDS, TEN_YEARS_SECONDS * 1000],
+      ["more than ten years, cut to ten years", TEN_YEARS_SECONDS + 1, TEN_YEARS_SECONDS * 1000],
+      ["a number too large for a date, cut to ten years", 1e308, TEN_YEARS_SECONDS * 1000],
+      ["text with a whole number", "3600", 3600 * 1000],
+      ["text with a fraction, rounded down", "3599.5", 3599 * 1000],
+      [
+        "text with more than ten years, cut to ten years",
+        `${TEN_YEARS_SECONDS + 1}`,
+        TEN_YEARS_SECONDS * 1000,
+      ],
+    ];
+    for (const [name, expires, millis] of validCases) {
+      expect(await lifetimeOf(expires), name).toBe(millis);
+    }
 
-  it.each([
-    ["text with a whole number", "3600", 3600 * 1000],
-    ["text with a fraction, rounded down", "3599.5", 3599 * 1000],
-    [
-      "text with more than ten years, cut to ten years",
-      `${TEN_YEARS_SECONDS + 1}`,
-      TEN_YEARS_SECONDS * 1000,
-    ],
-  ])("reads an expires_in that is %s as its number", async (_name, expires, millis) => {
-    expect(await lifetimeOf(expires)).toBe(millis);
+    for (const [name, expires] of [
+      ["negative", -1],
+      ["text that is not a number", "soon"],
+      ["null", null],
+      ["a list", [1]],
+    ] as const) {
+      expect(await lifetimeOf(expires), name).toBeUndefined();
+    }
   });
-
-  it.each([
-    ["negative", -1],
-    ["text that is not a number", "soon"],
-    ["null", null],
-    ["a list", [1]],
-  ])(
-    "keeps the tokens of an answer with an expires_in that is %s, with no lifetime",
-    async (_name, expires) => {
-      expect(await lifetimeOf(expires)).toBeUndefined();
-    },
-  );
 
   it("refuses an access token that is not a bearer token when only bearer is, and accepts it otherwise", async () => {
     const failure = await tryExchange({ access_token: "has spaces in it" }, true);
@@ -561,64 +507,34 @@ describe("the lifetime and the type of a token", () => {
     });
   });
 
-  it.each(["Bearer", "bearer", "BEARER"])(
-    "accepts the token type %s when only bearer is",
-    async (type) => {
-      const tokens = await exchange(fakeTokenEndpoint(answerWith({ token_type: type })), {
+  it("validates bearer token_type when bearerOnly is set and ignores non-bearer types otherwise", async () => {
+    for (const fields of [
+      { token_type: "Bearer" },
+      { token_type: "bearer" },
+      { token_type: "BEARER" },
+      {},
+      { token_type: null },
+    ]) {
+      const tokens = await exchange(fakeTokenEndpoint(answerWith(fields)), {
         client: { clientId: "id" },
         bearerOnly: true,
       });
+      expect(tokens.accessToken, JSON.stringify(fields)).toBe("bearer-token-1");
+    }
 
-      expect(tokens.accessToken).toBe("bearer-token-1");
-    },
-  );
-
-  it("accepts an answer with no token type when only bearer is", async () => {
-    const tokens = await exchange(fakeTokenEndpoint(answerWith({})), {
-      client: { clientId: "id" },
-      bearerOnly: true,
-    });
-
-    expect(tokens.accessToken).toBe("bearer-token-1");
-  });
-
-  it("ignores a missing, null or odd token type for a caller that is not bearer only", async () => {
-    for (const fields of [{ token_type: null }, { token_type: 5 }, {}]) {
+    for (const fields of [{ token_type: null }, { token_type: 5 }, {}, { token_type: "MAC" }]) {
       const tokens = await exchange(fakeTokenEndpoint(answerWith(fields)), {
         client: { clientId: "id" },
       });
-
-      expect(tokens.accessToken).toBe("bearer-token-1");
+      expect(tokens.accessToken, `non-bearerOnly ${JSON.stringify(fields)}`).toBe("bearer-token-1");
     }
-  });
 
-  it("accepts a null token type when only bearer is, as if it had none", async () => {
-    const tokens = await exchange(fakeTokenEndpoint(answerWith({ token_type: null })), {
-      client: { clientId: "id" },
-      bearerOnly: true,
-    });
-
-    expect(tokens.accessToken).toBe("bearer-token-1");
-  });
-
-  it("refuses a token type that is not text when only bearer is", async () => {
-    expect(await tryExchange({ token_type: 5 }, true)).toMatchObject({
-      _tag: "ProviderTokenUnusable",
-      message: "the token endpoint's response holds a token that is not a bearer token",
-    });
-  });
-
-  it("refuses another token type when only bearer is, and accepts it otherwise", async () => {
-    const failure = await tryExchange({ token_type: "MAC" }, true);
-    const accepted = await exchange(fakeTokenEndpoint(answerWith({ token_type: "MAC" })), {
-      client: { clientId: "id" },
-    });
-
-    expect(failure).toMatchObject({
-      _tag: "ProviderTokenUnusable",
-      message: "the token endpoint's response holds a token that is not a bearer token",
-    });
-    expect(accepted.accessToken).toBe("bearer-token-1");
+    for (const badType of [5, "MAC"] as const) {
+      expect(await tryExchange({ token_type: badType }, true), String(badType)).toMatchObject({
+        _tag: "ProviderTokenUnusable",
+        message: "the token endpoint's response holds a token that is not a bearer token",
+      });
+    }
   });
 });
 
@@ -667,25 +583,33 @@ describe("the body of an answer that is not read to its end", () => {
     return wasCancelled();
   };
 
-  it.each([
-    ["a redirect", { status: 302, headers: { location: "http://127.0.0.1:1/elsewhere" } }, 1],
-    ["a server error", { status: 502 }, 1],
-    ["a body over the limit", { status: 200 }, MAX_ANSWER_BYTES + 1],
-  ])("is cancelled for %s", async (_name, init, chunkBytes) => {
-    const endless = buildEndlessBodyAnswer(init, chunkBytes);
-    const provider = startFakeOAuthProvider();
-    provider.answers.token = endless.answer;
-    try {
-      const failure = await Effect.runPromise(
-        Effect.flip(postForm(`${provider.base}/token`, { a: "b" }, "token endpoint")).pipe(
-          Effect.provide(FetchHttpClient.layer),
-        ),
-      );
-
-      expect(failure._tag).toBe("ProviderUnreachable");
-      expect(await waitForCancel(endless.wasCancelled)).toBe(true);
-    } finally {
-      await provider.stop();
+  it("cancels unread endless bodies for redirect, server error, and oversize responses", async () => {
+    const cases: ReadonlyArray<
+      readonly [
+        string,
+        { readonly status: number; readonly headers?: Record<string, string> },
+        number,
+      ]
+    > = [
+      ["a redirect", { status: 302, headers: { location: "http://127.0.0.1:1/elsewhere" } }, 1],
+      ["a server error", { status: 502 }, 1],
+      ["a body over the limit", { status: 200 }, MAX_ANSWER_BYTES + 1],
+    ];
+    for (const [name, init, chunkBytes] of cases) {
+      const endless = buildEndlessBodyAnswer(init, chunkBytes);
+      const provider = startFakeOAuthProvider();
+      provider.answers.token = endless.answer;
+      try {
+        const failure = await Effect.runPromise(
+          Effect.flip(postForm(`${provider.base}/token`, { a: "b" }, "token endpoint")).pipe(
+            Effect.provide(FetchHttpClient.layer),
+          ),
+        );
+        expect(failure._tag, name).toBe("ProviderUnreachable");
+        expect(await waitForCancel(endless.wasCancelled), name).toBe(true);
+      } finally {
+        await provider.stop();
+      }
     }
   });
 });

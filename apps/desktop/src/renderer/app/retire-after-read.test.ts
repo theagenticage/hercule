@@ -45,6 +45,10 @@ const session = (seenThroughAt: string) => ({ id: "s1", seenThroughAt }) as Sess
 /** Returns a cache that holds the list and the record of `s1`, and the pending change over `s1`. */
 const setup = async () => {
   const queryClient = createQueryClient();
+  queryClient.setDefaultOptions({
+    ...queryClient.getDefaultOptions(),
+    queries: { ...queryClient.getDefaultOptions().queries, retryDelay: 0 },
+  });
   const { client, held, read } = buildClient();
   await queryClient.fetchQuery(threadAndAgentSessionsQuery(client));
   const store = createPendingSessionChanges();
@@ -220,7 +224,7 @@ describe("retireAfterOrderedRead", () => {
 
   it("ends the change when a read fails", async () => {
     const { queryClient, client, read, store, token } = await setup();
-    read.mockRejectedValueOnce(new Error("offline"));
+    read.mockRejectedValue(new Error("offline"));
     queryClient.setQueryData(sessionQuery(client, "s1").queryKey, session("old"));
     await retireAfterOrderedRead(queryClient, store, client, ["s1"], token);
     expect(store.getSnapshot()).toHaveLength(0);

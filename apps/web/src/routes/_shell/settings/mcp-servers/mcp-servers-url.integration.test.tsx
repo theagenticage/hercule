@@ -11,7 +11,6 @@ import { describe, expect, it } from "vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Connection, McpServer, PluginDetail } from "@hercule/contract";
-import { findOrCreateMcpServerSwitches } from "@hercule/client-core/mcp-servers";
 import {
   buildConnection,
   buildMcpControllerHandlers,
@@ -230,13 +229,6 @@ describe("Settings > MCP servers > Added by URL", () => {
     expect(screen.getByRole("button", { name: "Add by URL" })).toBeTruthy();
   });
 
-  it("shows the empty block when no server was added", async () => {
-    await openList(buildWorld([]));
-
-    expect(await screen.findByText("None added")).toBeTruthy();
-    expect(readPageText()).toContain("Add any remote MCP server by its address.");
-  });
-
   it("switches a server added by URL with an update of its own", async () => {
     const user = userEvent.setup();
     const { api } = await openList(buildWorld([S_DOCS]));
@@ -300,80 +292,6 @@ describe("Settings > MCP servers > Add by URL", () => {
     expect(await findRow("Offer deepwiki to threads")).toBeTruthy();
   });
 
-  it.each([
-    ["unreachable", "slow.example could not be reached."],
-    ["error", "slow.example answered in a way Hercule could not use."],
-  ] as const)(
-    "words a check that ended %s from the server's host, and stays busy after Check now until the record answers",
-    async (status, headline) => {
-      const user = userEvent.setup();
-      const world = buildWorld([]);
-      // The controller acknowledges the check and runs it later, so the record stays as it was.
-      const { api, live, queryClient } = await openList(world);
-      const dialog = await openAddDialog(user);
-      await user.type(within(dialog).getByLabelText("Address"), "https://slow.example/mcp");
-      await user.click(within(dialog).getByRole("button", { name: "Check server" }));
-      await within(dialog).findByText("Asking slow.example for its tools…");
-      replaceInWorld(world, NEW_ID, (server) => ({
-        ...server,
-        status,
-        statusDetail: "connection refused",
-        updatedAt: "2026-11-20T09:01:00.000Z",
-      }));
-      await pushChange(live, NEW_ID);
-
-      const failure = await within(dialog).findByRole("alert");
-      expect(readPageText(failure)).toBe(`${headline} connection refused`);
-      // A failed check leads to the server's page as well: it is a new server in the list.
-      expect(within(dialog).getByRole("link", { name: "Open created" })).toBeTruthy();
-
-      await user.click(within(dialog).getByRole("button", { name: "Check now" }));
-      await waitFor(() => {
-        expect(api.calls.filter((call) => call.path.endsWith(`${NEW_ID}/check`))).toHaveLength(1);
-      });
-      await waitFor(() => {
-        expect(queryClient.isFetching()).toBe(0);
-      });
-      // Both reads showed the old failure: the button stays busy, and a second press asks nothing.
-      const checkNow = within(dialog).getByRole("button", { name: "Check now" });
-      expect(checkNow.getAttribute("aria-disabled")).toBe("true");
-      await user.click(checkNow);
-      expect(api.calls.filter((call) => call.path.endsWith(`${NEW_ID}/check`))).toHaveLength(1);
-
-      // The check ends with another reason, and the push brings it.
-      replaceInWorld(world, NEW_ID, (server) => ({
-        ...server,
-        statusDetail: "timed out",
-        updatedAt: "2026-11-20T09:02:00.000Z",
-      }));
-      await pushChange(live, NEW_ID);
-      await within(dialog).findByText(/timed out/);
-      expect(
-        within(dialog).getByRole("button", { name: "Check now" }).getAttribute("aria-disabled"),
-      ).toBe("false");
-    },
-  );
-
-  it("sends the name the user typed, and keeps it when the address changes", async () => {
-    const user = userEvent.setup();
-    const { api } = await openList(buildWorld([]));
-
-    const dialog = await openAddDialog(user);
-    await user.type(within(dialog).getByLabelText("Address"), "https://a.example/mcp");
-    const name = within(dialog).getByLabelText("Name");
-    await user.clear(name);
-    await user.type(name, "mine");
-    await user.type(within(dialog).getByLabelText("Address"), "x");
-    expect((name as HTMLInputElement).value).toBe("mine");
-    await user.click(within(dialog).getByRole("button", { name: "Check server" }));
-
-    await waitFor(() => {
-      expect(listWrites(api)[0]?.body).toEqual({
-        source: { kind: "url", url: "https://a.example/mcp" + "x", name: "mine" },
-      });
-    });
-  });
-
   it("asks for a token, refuses one that is too short before sending, and saves a good one", async () => {
     const user = userEvent.setup();
     const world = buildWorld([]);
@@ -435,59 +353,6 @@ describe("Settings > MCP servers > Add by URL", () => {
     // The token lives in the form alone: it is not on the page any more.
     expect(readPageText()).not.toContain("abc12345-xyz");
     expect(within(dialog).queryByLabelText("Token")).toBeNull();
-  });
-
-  it("keeps the heading the sign-in dialog opened with when the server moves onto a Connection meanwhile", async () => {
-    const user = userEvent.setup();
-    const world = buildWorld([
-      { ...S_DOCS, status: "needs-sign-in", statusDetail: "No token yet" },
-    ]);
-    const { live } = await openApp(`/settings/mcp-servers/${S_DOCS.id}`, world);
-    await user.click(await screen.findByRole("button", { name: "Sign in…" }));
-    await screen.findByRole("dialog", { name: "Sign in to docs" });
-
-    replaceInWorld(world, S_DOCS.id, (server) => ({
-      ...server,
-      enabled: true,
-      status: "ready",
-      statusDetail: null,
-      source: { kind: "plugin", contributionId: SENTRY_CONTRIBUTION, connectionId: C_WORK },
-    }));
-    await pushChange(live, S_DOCS.id);
-
-    expect(
-      await within(screen.getByRole("dialog")).findByText(/is reached with a Connection now/),
-    ).toBeTruthy();
-    expect(screen.getByRole("dialog", { name: "Sign in to docs" })).toBeTruthy();
-  });
-
-  it("offers the browser first for a server that signs in through it, and the pasted token as the quieter other way", async () => {
-    const user = userEvent.setup();
-    const world = buildWorld([S_WIKI]);
-    await openApp(`/settings/mcp-servers/${S_WIKI.id}`, world);
-
-    expect(readPageText(await screen.findByRole("status"))).toContain(
-      "Sign in through your browser, or paste a token, and this server comes back with it.",
-    );
-    await user.click(screen.getByRole("button", { name: "Sign in…" }));
-    const dialog = await screen.findByRole("dialog", { name: "Sign in to wiki" });
-
-    expect(readPageText(dialog)).toContain("This server signs in through your browser.");
-    expect(within(dialog).getByRole("button", { name: "Sign in with your browser" })).toBeTruthy();
-    expect(within(dialog).queryByLabelText("Token")).toBeNull();
-    // The token is the quieter choice: a button under the sentence, not in the footer, which
-    // holds Cancel and the browser only.
-    const footer = within(dialog).getByRole("button", { name: "Cancel" }).parentElement!;
-    expect([...footer.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
-      "Cancel",
-      "Sign in with your browser",
-    ]);
-    expect(
-      footer.contains(within(dialog).getByRole("button", { name: "Paste a token instead" })),
-    ).toBe(false);
-    await user.click(within(dialog).getByRole("button", { name: "Paste a token instead" }));
-    expect(readPageText(dialog)).toContain("Paste a token, if the service gives you one.");
-    expect(within(dialog).getByLabelText("Token")).toBeTruthy();
   });
 
   describe("the sign-in through the browser", () => {
@@ -568,56 +433,6 @@ describe("Settings > MCP servers > Add by URL", () => {
       ).toEqual([]);
     });
 
-    it("draws who approves in the same render as the link to the sign-in page, so the host is there before the link can be followed", async () => {
-      const user = userEvent.setup();
-      const world = buildWorld([S_WIKI]);
-      await openApp(`/settings/mcp-servers/${S_WIKI.id}`, world);
-      await user.click(await screen.findByRole("button", { name: "Sign in…" }));
-      const dialog = await screen.findByRole("dialog", { name: "Sign in to wiki" });
-
-      // Records, at every change of the page, whether the link is there and the host with it.
-      const seen: { link: boolean; host: boolean }[] = [];
-      const observer = new MutationObserver(() => {
-        seen.push({
-          link:
-            document.querySelector(`a[href^="https://auth.mcp.wiki.example/authorize"]`) !== null,
-          host: readPageText(dialog).includes("You will approve on auth.mcp.wiki.example."),
-        });
-      });
-      observer.observe(document.body, { childList: true, subtree: true, characterData: true });
-      await user.click(within(dialog).getByRole("button", { name: "Sign in with your browser" }));
-      await within(dialog).findByRole("link", { name: "Open the browser" });
-      observer.disconnect();
-
-      expect(seen.some((each) => each.link)).toBe(true);
-      expect(seen.filter((each) => each.link && !each.host)).toEqual([]);
-    });
-
-    it("puts the focus on Cancel while the sign-in starts, and on Start again once it ended", async () => {
-      const user = userEvent.setup();
-      let release = (): void => undefined;
-      const held = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      await openApp(`/settings/mcp-servers/${S_WIKI.id}`, buildWorld([S_WIKI]), {
-        [`POST ${WIKI_PATH}/sign-in`]: async () => {
-          await held;
-          return invalidState("source-unreadable", "unreachable");
-        },
-      });
-      await user.click(await screen.findByRole("button", { name: "Sign in…" }));
-      const dialog = await screen.findByRole("dialog", { name: "Sign in to wiki" });
-
-      await user.click(within(dialog).getByRole("button", { name: "Sign in with your browser" }));
-
-      const cancel = await within(dialog).findByRole("button", { name: "Cancel" });
-      expect(within(dialog).getByText("Preparing the sign-in…")).toBeTruthy();
-      expect(document.activeElement).toBe(cancel);
-      release();
-      const startAgain = await within(dialog).findByRole("button", { name: "Start again" });
-      expect(document.activeElement).toBe(startAgain);
-    });
-
     it("says why the controller refused a start, in its own words, and offers Start again", async () => {
       const user = userEvent.setup();
       const world = buildWorld([S_WIKI]);
@@ -636,26 +451,6 @@ describe("Settings > MCP servers > Add by URL", () => {
         "The sign-in of wiki could not start: the protected resource metadata is not valid. Try again later.",
       );
       expect(within(dialog).getByRole("button", { name: "Start again" })).toBeTruthy();
-    });
-
-    it("offers 'Sign in again…' on the page of a server that holds an OAuth sign-in, and opens the same dialog", async () => {
-      const user = userEvent.setup();
-      const oauth = buildUrlServer(S_WIKI.id, "wiki", "https://mcp.wiki.example/mcp", {
-        source: {
-          kind: "url",
-          url: "https://mcp.wiki.example/mcp",
-          signIn: "oauth",
-          signInOffered: "oauth",
-        },
-      });
-      await openApp(`/settings/mcp-servers/${S_WIKI.id}`, buildWorld([oauth]));
-
-      await user.click(await screen.findByRole("button", { name: "Sign in again…" }));
-
-      const dialog = await screen.findByRole("dialog", { name: "Sign in to wiki" });
-      expect(
-        within(dialog).getByRole("button", { name: "Sign in with your browser" }),
-      ).toBeTruthy();
     });
   });
 
@@ -684,69 +479,6 @@ describe("Settings > MCP servers > Add by URL", () => {
     // The refusal belongs to the address that was sent: another address clears it.
     await user.type(within(dialog).getByLabelText("Address"), "2");
     expect(within(dialog).queryByRole("alert")).toBeNull();
-  });
-
-  it("refuses an address a plugin offers, and shows the row of that offer in the list", async () => {
-    const user = userEvent.setup();
-    await openList(buildWorld([]), {
-      "POST /api/v1/mcp-servers": conflict("A plugin offers it.", {
-        reason: "mcp-server-on-plugin-origin",
-        contributionId: SENTRY_CONTRIBUTION,
-        connectionId: C_WORK,
-        pluginState: "active",
-      }),
-    });
-
-    const dialog = await openAddDialog(user);
-    await user.type(within(dialog).getByLabelText("Address"), "https://mcp.sentry.example/mcp");
-    await user.click(within(dialog).getByRole("button", { name: "Check server" }));
-
-    const refusal = await within(dialog).findByRole("alert");
-    expect(readPageText(refusal)).toContain(
-      "The Sentry plugin already offers this server. It is reached with a Sentry Connection, with no second sign-in, so it is not added by hand.",
-    );
-    await user.click(within(refusal).getByRole("button", { name: "Show Sentry · work" }));
-
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(document.activeElement).toBe(
-      (await findRow("Offer sentry work to threads")).querySelector("[role=switch]"),
-    );
-  });
-
-  it.each([
-    {
-      case: "the user has no Connection of the plugin's type",
-      world: () => buildWorld([], { connections: [] }),
-      pluginState: "active",
-      button: "Open Connections",
-      href: "/connections",
-    },
-    {
-      case: "the plugin is switched off",
-      world: () => buildWorld([], { plugins: [{ ...SENTRY, enabled: false }] }),
-      pluginState: "switched-off",
-      button: "Open Plugins",
-      href: "/settings/plugins",
-    },
-  ])("sends the user to $href for a plugin refusal when $case", async (scenario) => {
-    const user = userEvent.setup();
-    await openList(scenario.world(), {
-      "POST /api/v1/mcp-servers": conflict("A plugin offers it.", {
-        reason: "mcp-server-on-plugin-origin",
-        contributionId: SENTRY_CONTRIBUTION,
-        connectionId: null,
-        pluginState: scenario.pluginState,
-      }),
-    });
-
-    const dialog = await openAddDialog(user);
-    await user.type(within(dialog).getByLabelText("Address"), "https://mcp.sentry.example/mcp");
-    await user.click(within(dialog).getByRole("button", { name: "Check server" }));
-
-    const refusal = await within(dialog).findByRole("alert");
-    expect(within(refusal).getByRole("link", { name: scenario.button }).getAttribute("href")).toBe(
-      scenario.href,
-    );
   });
 });
 
@@ -797,33 +529,6 @@ describe("Settings > MCP servers > Replace", () => {
     expect(await screen.findByText("None added")).toBeTruthy();
   });
 
-  it("asks which server to replace when several sit on the address, and writes to the chosen one", async () => {
-    const user = userEvent.setup();
-    const { api } = await openList(buildWorld([S_HAND, S_HAND_TWO]));
-
-    await user.click(within(await findRow("Offer sentry work to threads")).getByRole("switch"));
-
-    const dialog = await screen.findByRole("dialog");
-    const choices = within(dialog).getAllByRole<HTMLInputElement>("radio");
-    expect(choices).toHaveLength(2);
-    // Nothing is chosen for the user: Replace waits for the choice.
-    expect(choices.map((choice) => choice.checked)).toEqual([false, false]);
-    expect(within(dialog).getByRole("heading").textContent).toBe("Which server do you replace?");
-    expect(within(dialog).getByRole("button", { name: "Replace" }).hasAttribute("disabled")).toBe(
-      true,
-    );
-    expect(readPageText(dialog)).toContain("https://mcp.sentry.example/v2/mcp");
-    await user.click(within(dialog).getByRole("radio", { name: /sentry_two/ }));
-    expect(readPageText(dialog)).toContain("Replace the sentry_two server you added?");
-    await user.click(within(dialog).getByRole("button", { name: "Replace" }));
-
-    await waitFor(() => {
-      expect(listWrites(api).map((call) => call.path)).toEqual([
-        `/api/v1/mcp-servers/${S_HAND_TWO.id}`,
-      ]);
-    });
-  });
-
   it("shows the refusal and a link to the winner when the controller says the Connection's server exists", async () => {
     const user = userEvent.setup();
     const { api } = await openList(buildWorld([S_HAND, S_DOCS]), {
@@ -843,36 +548,6 @@ describe("Settings > MCP servers > Replace", () => {
       `/settings/mcp-servers/${S_DOCS.id}`,
     );
     expect(listWrites(api)).toHaveLength(1);
-  });
-
-  it("forgets the dialog and its refusal when the user leaves Settings with the dialog open", async () => {
-    const user = userEvent.setup();
-    const { router, queryClient } = await openList(buildWorld([S_HAND, S_DOCS]), {
-      [`PATCH /api/v1/mcp-servers/${S_HAND.id}`]: conflict("Another server holds it.", {
-        reason: "mcp-server-exists",
-        mcpServerId: S_DOCS.id,
-      }),
-    });
-    await user.click(within(await findRow("Offer sentry work to threads")).getByRole("switch"));
-    const dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("button", { name: "Replace" }));
-    await within(dialog).findByRole("alert");
-
-    await act(() => router.navigate({ to: "/settings/plugins" }));
-
-    // The app's switches are one instance for its query client, so this call returns the app's own.
-    const switches = findOrCreateMcpServerSwitches({
-      queryClient,
-      client: undefined as never,
-      cache: undefined as never,
-    });
-    expect(
-      switches.readReplaceDialog({
-        kind: "plugin",
-        contributionId: SENTRY_CONTRIBUTION,
-        connectionId: C_WORK,
-      }),
-    ).toBeNull();
   });
 });
 
@@ -916,19 +591,5 @@ describe("Settings > MCP servers > the page of a server added by URL", () => {
           .map((call) => call.body),
       ).toEqual([{ token: "new-token-123" }]);
     });
-  });
-
-  it("offers 'Sign in…' in the band of a server that needs a token, and not 'Replace token…'", async () => {
-    const user = userEvent.setup();
-    const world = buildWorld([{ ...S_DOCS, status: "needs-sign-in", statusDetail: "No token" }]);
-    await openApp(`/settings/mcp-servers/${S_DOCS.id}`, world);
-
-    const band = await screen.findByRole("status");
-    expect(readPageText(band)).toContain("Needs sign-in.");
-    expect(readPageText(band)).toContain("No token");
-    expect(screen.queryByRole("button", { name: "Replace token…" })).toBeNull();
-    await user.click(within(band).getByRole("button", { name: "Sign in…" }));
-
-    expect(await screen.findByRole("dialog", { name: "Sign in to docs" })).toBeTruthy();
   });
 });

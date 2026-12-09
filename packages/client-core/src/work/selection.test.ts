@@ -9,54 +9,33 @@ import {
   toggleSelectedId,
 } from "./selection";
 
-describe("toggleSelectedId", () => {
-  it("adds an id that is not selected and takes out one that is, without changing the set given", () => {
+describe("selection", () => {
+  it("toggles, filters, and orders selected card ids without mutating inputs", () => {
     const none = new Set<string>();
     const one = toggleSelectedId(none, "a");
-
     expect([...one]).toEqual(["a"]);
     expect([...none]).toEqual([]);
     expect([...toggleSelectedId(one, "a")]).toEqual([]);
-  });
-});
 
-describe("keepShownSelectedIds", () => {
-  it("returns the same set when every id is shown, so nothing draws again", () => {
     const selected = new Set(["a", "b"]);
-
     expect(keepShownSelectedIds(selected, ["b", "a", "c"])).toBe(selected);
-  });
-
-  it("drops the ids the board no longer shows", () => {
     expect([...keepShownSelectedIds(new Set(["a", "b", "c"]), ["a", "c"])]).toEqual(["a", "c"]);
-  });
-});
 
-describe("listSelectedIds", () => {
-  it("lists the selected ids in the order the board draws them, not the order they were selected", () => {
     expect(listSelectedIds(new Set(["c", "a"]), ["a", "b", "c", "d"])).toEqual(["a", "c"]);
   });
-});
 
-describe("the words for a selection", () => {
-  it.each([
-    [1, "1 selected"],
-    [3, "3 selected"],
-  ])("counts %i cards", (count, words) => {
-    expect(describeSelectedCount(count)).toBe(words);
-  });
+  it("formats selection count, bulk-end, and undo-leftover wording", () => {
+    expect(describeSelectedCount(1)).toBe("1 selected");
+    expect(describeSelectedCount(3)).toBe("3 selected");
 
-  it.each([
-    [3, "done" as const, "Marked 3 Tasks Done"],
-    [12, "dropped" as const, "Dropped 12 Tasks"],
-  ])("says what ending %i cards as %s did", (count, stage, words) => {
-    expect(describeCardsEnd(count, stage)).toBe(words);
-  });
+    expect(describeCardsEnd(3, "done")).toBe("Marked 3 Tasks Done");
+    expect(describeCardsEnd(12, "dropped")).toBe("Dropped 12 Tasks");
 
-  it.each([
-    [1, "1 Task could not be put back, so it stayed as it is."],
-    [2, "2 Tasks could not be put back, so they stayed as they are."],
-  ])("says how many of a group Undo left alone (%i)", (count, words) => {
-    expect(describeCardsLeftAsTheyAre(count)).toBe(words);
+    expect(describeCardsLeftAsTheyAre(1)).toBe(
+      "1 Task could not be put back, so it stayed as it is.",
+    );
+    expect(describeCardsLeftAsTheyAre(2)).toBe(
+      "2 Tasks could not be put back, so they stayed as they are.",
+    );
   });
 });

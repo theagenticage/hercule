@@ -45,23 +45,32 @@ const readCell = (board: WorkBoard, laneId: string, stage: string): readonly str
 };
 
 describe("applyCardMove", () => {
-  it.each([
-    ["after a card of its own cell", { afterTaskId: "b" }, ["a", "b", "x", "c"]],
-    ["first, for null", { afterTaskId: null }, ["x", "a", "b", "c"]],
-    ["after the last card", { afterTaskId: "c" }, ["a", "b", "c", "x"]],
-  ])("puts a card of the same cell %s", (_, move, expected) => {
-    const board = buildBoard(
-      buildCard("a", { projectId: "depots" }),
-      buildCard("x", { projectId: "depots" }),
-      buildCard("b", { projectId: "depots" }),
-      buildCard("c", { projectId: "depots" }),
-    );
-    expect(readCell(applyCardMove(board, { taskId: "x", ...move }), "depots", "exploring")).toEqual(
-      expected,
-    );
+  it("reorders a card within its own cell, keeps boardRank, and leaves input unchanged", () => {
+    const cases = [
+      ["after a card of its own cell", { afterTaskId: "b" }, ["a", "b", "x", "c"]],
+      ["first, for null", { afterTaskId: null }, ["x", "a", "b", "c"]],
+      ["after the last card", { afterTaskId: "c" }, ["a", "b", "c", "x"]],
+    ] as const;
+    for (const [label, move, expected] of cases) {
+      const board = buildBoard(
+        buildCard("a", { projectId: "depots" }),
+        buildCard("x", { projectId: "depots" }),
+        buildCard("b", { projectId: "depots" }),
+        buildCard("c", { projectId: "depots" }),
+      );
+      expect(
+        readCell(applyCardMove(board, { taskId: "x", ...move }), "depots", "exploring"),
+        label,
+      ).toEqual(expected);
+    }
+
+    const before = listIds(BOARD.cards);
+    const moved = applyCardMove(BOARD, { taskId: "a", afterTaskId: "c" });
+    expect(moved.cards.find((card) => card.id === "a")?.boardRank).toBe("1");
+    expect(listIds(BOARD.cards)).toEqual(before);
   });
 
-  it("moves a card to another stage after a card, first, and last", () => {
+  it("moves a card across stages and projects, fills empty cells, and drops stageCause only on stage change", () => {
     const after = applyCardMove(BOARD, { taskId: "a", stage: "building", afterTaskId: "d" });
     expect(readCell(after, "depots", "building")).toEqual(["d", "a"]);
     expect(readCell(after, "depots", "exploring")).toEqual(["b", "c"]);
@@ -69,81 +78,66 @@ describe("applyCardMove", () => {
     expect(readCell(first, "depots", "building")).toEqual(["a", "d"]);
     const last = applyCardMove(BOARD, { taskId: "a", stage: "building" });
     expect(readCell(last, "depots", "building")).toEqual(["d", "a"]);
-  });
 
-  it("changes the stage and keeps the rest of the card", () => {
-    const moved = applyCardMove(BOARD, { taskId: "a", stage: "planned" }).cards.find(
+    const planned = applyCardMove(BOARD, { taskId: "a", stage: "planned" }).cards.find(
       (card) => card.id === "a",
     );
-    expect(moved).toEqual({ ...BOARD.cards[0], stage: "planned" });
-  });
+    expect(planned).toEqual({ ...BOARD.cards[0], stage: "planned" });
 
-  it("drops the cause of the stage when the move names a stage, and keeps it for a reorder", () => {
     const cause = {
       kind: "fact" as const,
       factId: 4,
       ref: "github:pull-request:6221",
       text: "Pull request #6221 merged",
     };
-    const board = buildBoard(
+    const withCause = buildBoard(
       buildCard("a", { projectId: "depots", stage: "landed", stageCause: cause }),
       buildCard("b", { projectId: "depots", stage: "landed" }),
     );
+    expect(
+      applyCardMove(withCause, { taskId: "a", stage: "building" }).cards.find(
+        (card) => card.id === "a",
+      ),
+    ).not.toHaveProperty("stageCause");
+    expect(
+      applyCardMove(withCause, { taskId: "a", afterTaskId: "b" }).cards.find(
+        (card) => card.id === "a",
+      )?.stageCause,
+    ).toEqual(cause);
 
-    const dragged = applyCardMove(board, { taskId: "a", stage: "building" });
-    const reordered = applyCardMove(board, { taskId: "a", afterTaskId: "b" });
-
-    expect(dragged.cards.find((card) => card.id === "a")).not.toHaveProperty("stageCause");
-    expect(reordered.cards.find((card) => card.id === "a")?.stageCause).toEqual(cause);
-  });
-
-  it("moves a card to another Project, and to no Project with null", () => {
     const toPricing = applyCardMove(BOARD, { taskId: "a", projectId: "pricing" });
     expect(readCell(toPricing, "pricing", "exploring")).toEqual(["e", "a"]);
     const toNone = applyCardMove(BOARD, { taskId: "a", projectId: null });
     expect(readCell(toNone, "no-project", "exploring")).toEqual(["f", "a"]);
     expect(toNone.cards.find((card) => card.id === "a")).not.toHaveProperty("projectId");
+
+    const intoEmpty = applyCardMove(BOARD, { taskId: "a", stage: "landed", afterTaskId: null });
+    expect(readCell(intoEmpty, "depots", "landed")).toEqual(["a"]);
   });
 
-  it("fills an empty cell", () => {
-    const moved = applyCardMove(BOARD, { taskId: "a", stage: "landed", afterTaskId: null });
-    expect(readCell(moved, "depots", "landed")).toEqual(["a"]);
-  });
-
-  it("keeps the boardRank of the moved card and gives it no new one", () => {
-    const moved = applyCardMove(BOARD, { taskId: "a", afterTaskId: "c" });
-    expect(moved.cards.find((card) => card.id === "a")?.boardRank).toBe("1");
-  });
-
-  it("keeps the order a second pending move expects", () => {
-    // a goes after c, then b goes first: b, c, a.
-    const board = reapplyCardMoves(BOARD, [
-      { taskId: "a", afterTaskId: "c" },
-      { taskId: "b", afterTaskId: null },
-    ]);
-    expect(readCell(board, "depots", "exploring")).toEqual(["b", "c", "a"]);
-  });
-
-  it("does not change the board it is given", () => {
-    const before = listIds(BOARD.cards);
-    applyCardMove(BOARD, { taskId: "a", afterTaskId: "c" });
-    expect(listIds(BOARD.cards)).toEqual(before);
-  });
-
-  it.each([
-    ["the card is gone", { taskId: "gone", stage: "planned" as const }],
-    ["the card it follows is gone", { taskId: "a", afterTaskId: "gone" }],
-    ["the card it follows is in another cell", { taskId: "a", afterTaskId: "d" }],
-    ["it follows itself", { taskId: "a", afterTaskId: "a" }],
-    ["it stays in its cell and names no place", { taskId: "a" }],
-    ["it names its own cell and no place", { taskId: "a", stage: "exploring" as const }],
-  ])("does nothing when %s", (_, move) => {
-    expect(applyCardMove(BOARD, move)).toBe(BOARD);
+  it("returns the board unchanged for no-op and invalid moves", () => {
+    const cases: ReadonlyArray<readonly [string, CardMove]> = [
+      ["the card is gone", { taskId: "gone", stage: "planned" }],
+      ["the card it follows is gone", { taskId: "a", afterTaskId: "gone" }],
+      ["the card it follows is in another cell", { taskId: "a", afterTaskId: "d" }],
+      ["it follows itself", { taskId: "a", afterTaskId: "a" }],
+      ["it stays in its cell and names no place", { taskId: "a" }],
+      ["it names its own cell and no place", { taskId: "a", stage: "exploring" }],
+    ];
+    for (const [label, move] of cases) {
+      expect(applyCardMove(BOARD, move), label).toBe(BOARD);
+    }
   });
 });
 
 describe("reapplyCardMoves", () => {
-  it("applies the moves in order, and skips one whose card a fresh board no longer has", () => {
+  it("applies pending moves in order, skips stale moves, and returns input for empty moves", () => {
+    const chained = reapplyCardMoves(BOARD, [
+      { taskId: "a", afterTaskId: "c" },
+      { taskId: "b", afterTaskId: null },
+    ]);
+    expect(readCell(chained, "depots", "exploring")).toEqual(["b", "c", "a"]);
+
     const fresh = buildBoard(...BOARD.cards.filter((card) => card.id !== "b"));
     const board = reapplyCardMoves(fresh, [
       { taskId: "b", stage: "planned" },
@@ -151,15 +145,13 @@ describe("reapplyCardMoves", () => {
       { taskId: "c", afterTaskId: "gone" },
     ]);
     expect(readCell(board, "depots", "exploring")).toEqual(["c", "a"]);
-  });
 
-  it("returns the board itself for no moves", () => {
     expect(reapplyCardMoves(BOARD, [])).toBe(BOARD);
   });
 });
 
 describe("readPlacement and buildRestoreMove", () => {
-  it("reads the cell and the card before it", () => {
+  it("reads placements and builds exact, fallback, first-card, and missing restore moves", () => {
     expect(readPlacement(BOARD, "b")).toEqual({
       taskId: "b",
       stage: "exploring",
@@ -169,55 +161,43 @@ describe("readPlacement and buildRestoreMove", () => {
     });
     expect(readPlacement(BOARD, "a")).toMatchObject({ afterTaskId: null });
     expect(readPlacement(BOARD, "f")).toMatchObject({ projectId: null, afterTaskId: null });
-  });
-
-  it("reads nothing for a card that is gone", () => {
     expect(readPlacement(BOARD, "gone")).toBeUndefined();
-  });
 
-  it("puts a moved card back exactly, also inside its own cell", () => {
-    const placement = readPlacement(BOARD, "b")!;
+    const placementB = readPlacement(BOARD, "b")!;
     const moved = applyCardMove(BOARD, { taskId: "b", stage: "building" });
-    const restore = buildRestoreMove(moved, placement)!;
+    const restore = buildRestoreMove(moved, placementB)!;
     expect(restore.exact).toBe(true);
     expect(readCell(applyCardMove(moved, restore.move), "depots", "exploring")).toEqual([
       "a",
       "b",
       "c",
     ]);
+
     const within = applyCardMove(BOARD, { taskId: "b", afterTaskId: "c" });
-    const back = buildRestoreMove(within, placement)!;
+    const back = buildRestoreMove(within, placementB)!;
     expect(readCell(applyCardMove(within, back.move), "depots", "exploring")).toEqual([
       "a",
       "b",
       "c",
     ]);
-  });
 
-  it("says so, and sends the card last, when the card it followed has left the cell", () => {
-    const placement = readPlacement(BOARD, "b")!;
-    const moved = applyCardMove(applyCardMove(BOARD, { taskId: "b", afterTaskId: "c" }), {
+    const anchorLeft = applyCardMove(applyCardMove(BOARD, { taskId: "b", afterTaskId: "c" }), {
       taskId: "a",
       stage: "planned",
     });
-    const restore = buildRestoreMove(moved, placement)!;
-    expect(restore.exact).toBe(false);
-    expect(restore.move).toMatchObject({ afterTaskId: "c" });
-  });
+    const fallback = buildRestoreMove(anchorLeft, placementB)!;
+    expect(fallback.exact).toBe(false);
+    expect(fallback.move).toMatchObject({ afterTaskId: "c" });
 
-  it("puts a card that was first back first", () => {
-    const placement = readPlacement(BOARD, "a")!;
-    const moved = applyCardMove(BOARD, { taskId: "a", afterTaskId: "c" });
-    expect(buildRestoreMove(moved, placement)).toMatchObject({
+    const placementA = readPlacement(BOARD, "a")!;
+    const movedA = applyCardMove(BOARD, { taskId: "a", afterTaskId: "c" });
+    expect(buildRestoreMove(movedA, placementA)).toMatchObject({
       exact: true,
       move: { afterTaskId: null },
     });
-  });
 
-  it("builds no move for a card that is gone", () => {
-    const placement = readPlacement(BOARD, "a")!;
     expect(
-      buildRestoreMove(buildBoard(...BOARD.cards.filter((card) => card.id !== "a")), placement),
+      buildRestoreMove(buildBoard(...BOARD.cards.filter((card) => card.id !== "a")), placementA),
     ).toBeUndefined();
   });
 });
@@ -232,36 +212,30 @@ describe("chooseAfterTaskId", () => {
     buildCard("c"),
   ];
 
-  it.each([
-    ["before a card that is not failed", "b", "f1"],
-    ["before the first card that is not failed", "a", null],
-    ["at the end", null, "c"],
-    ["before the last card", "c", "f2"],
-  ])("lands a card that is not failed %s", (_, nextVisibleCardId, expected) => {
-    expect(
-      chooseAfterTaskId({ storedCell: STORED, nextVisibleCardId, movingCardFailed: false }),
-    ).toBe(expected);
-  });
-
-  it.each(["f1", "f2"])(
-    "lands a card that is not failed, dropped on the floating failed card %s, before the first card that is not failed",
-    (nextVisibleCardId) => {
+  it("chooses the stored predecessor for normal, failed, only-failed, empty, and missing targets", () => {
+    const normalCases = [
+      ["before a card that is not failed", "b", "f1"],
+      ["before the first card that is not failed", "a", null],
+      ["at the end", null, "c"],
+      ["before the last card", "c", "f2"],
+      ["dropped on floating failed f1", "f1", null],
+      ["dropped on floating failed f2", "f2", null],
+      ["missing following card treated as end", "gone", "c"],
+    ] as const;
+    for (const [label, nextVisibleCardId, expected] of normalCases) {
       expect(
         chooseAfterTaskId({ storedCell: STORED, nextVisibleCardId, movingCardFailed: false }),
-      ).toBeNull();
-    },
-  );
+        label,
+      ).toBe(expected);
+    }
 
-  it("lands a failed card by the place of the failed card that follows it", () => {
     expect(
       chooseAfterTaskId({ storedCell: STORED, nextVisibleCardId: "f2", movingCardFailed: true }),
     ).toBe("b");
     expect(
       chooseAfterTaskId({ storedCell: STORED, nextVisibleCardId: "f1", movingCardFailed: true }),
     ).toBe("a");
-  });
 
-  it("lands at the end of a cell of only failed cards after all of them", () => {
     const onlyFailed = [
       buildCard("f1", { failure: FAILURE }),
       buildCard("f2", { failure: FAILURE }),
@@ -273,31 +247,28 @@ describe("chooseAfterTaskId", () => {
         movingCardFailed: false,
       }),
     ).toBe("f2");
-  });
 
-  it("lands first in an empty cell", () => {
     expect(
       chooseAfterTaskId({ storedCell: [], nextVisibleCardId: null, movingCardFailed: false }),
     ).toBeNull();
   });
-
-  it("treats a following card that is not in the cell as the end", () => {
-    expect(
-      chooseAfterTaskId({ storedCell: STORED, nextVisibleCardId: "gone", movingCardFailed: false }),
-    ).toBe("c");
-  });
 });
 
 describe("chooseTargetStage", () => {
-  it.each([
-    ["exploring", { kind: "shift-stage", direction: 1 }, "planned"],
-    ["building", { kind: "shift-stage", direction: -1 }, "planned"],
-    ["exploring", { kind: "shift-stage", direction: -1 }, undefined],
-    ["landed", { kind: "shift-stage", direction: 1 }, undefined],
-    ["building", { kind: "pick-stage", stage: "landed" }, "landed"],
-    ["building", { kind: "pick-stage", stage: "building" }, undefined],
-  ] as const)("moves a card at %s on %j to %s", (stage, change, expected) => {
-    expect(chooseTargetStage({ stage }, change)).toBe(expected);
+  it("computes the target stage for shift and pick changes", () => {
+    const cases = [
+      ["exploring", { kind: "shift-stage", direction: 1 }, "planned"],
+      ["building", { kind: "shift-stage", direction: -1 }, "planned"],
+      ["exploring", { kind: "shift-stage", direction: -1 }, undefined],
+      ["landed", { kind: "shift-stage", direction: 1 }, undefined],
+      ["building", { kind: "pick-stage", stage: "landed" }, "landed"],
+      ["building", { kind: "pick-stage", stage: "building" }, undefined],
+    ] as const;
+    for (const [stage, change, expected] of cases) {
+      expect(chooseTargetStage({ stage }, change), `${stage} ${JSON.stringify(change)}`).toBe(
+        expected,
+      );
+    }
   });
 });
 
@@ -313,107 +284,79 @@ describe("settleDropMove", () => {
     projects = PROJECTS,
   ) => settleDropMove(board, projects, { move, targetProjectId });
 
-  it("sends a drop as it is while the card it follows is still in the target cell", () => {
-    const move = { taskId: "a", stage: "building" as const, afterTaskId: "d" };
+  it("sends valid drops as-is and falls back with a note when the anchor moved or vanished", () => {
+    const direct = { taskId: "a", stage: "building" as const, afterTaskId: "d" };
+    expect(settle(BOARD, direct, "depots")).toEqual({ kind: "send", move: direct });
 
-    expect(settle(BOARD, move, "depots")).toEqual({ kind: "send", move });
-  });
-
-  it("sends a drop that names no card to follow as it is", () => {
     for (const afterTaskId of [null, undefined]) {
       const move = {
         taskId: "a",
         stage: "building" as const,
         ...(afterTaskId === undefined ? {} : { afterTaskId }),
       };
-
       expect(settle(BOARD, move, "depots")).toEqual({ kind: "send", move });
     }
-  });
 
-  it("puts the card last in the cell, and says so, when the card it follows has left the board", () => {
-    const board = withoutCard("c");
-    const settled = settle(board, { taskId: "d", stage: "exploring", afterTaskId: "c" }, "depots");
-
-    expect(settled).toEqual({
+    const boardWithoutC = withoutCard("c");
+    const anchorLeft = settle(
+      boardWithoutC,
+      { taskId: "d", stage: "exploring", afterTaskId: "c" },
+      "depots",
+    );
+    expect(anchorLeft).toEqual({
       kind: "send",
       move: { taskId: "d", stage: "exploring", afterTaskId: "b" },
       note: CARD_NOT_EXACT_NOTE,
     });
-    if (settled.kind !== "send") throw new Error("expected a move");
-    expect(readCell(applyCardMove(board, settled.move), "depots", "exploring")).toEqual([
+    if (anchorLeft.kind !== "send") throw new Error("expected a move");
+    expect(readCell(applyCardMove(boardWithoutC, anchorLeft.move), "depots", "exploring")).toEqual([
       "a",
       "b",
       "d",
     ]);
-  });
 
-  it("puts the card last when the card it follows has moved to another cell", () => {
-    const settled = settle(BOARD, { taskId: "a", stage: "building", afterTaskId: "b" }, "depots");
+    expect(
+      settle(BOARD, { taskId: "a", stage: "building", afterTaskId: "b" }, "depots"),
+    ).toMatchObject({ move: { afterTaskId: "d" }, note: CARD_NOT_EXACT_NOTE });
 
-    expect(settled).toMatchObject({ move: { afterTaskId: "d" }, note: CARD_NOT_EXACT_NOTE });
-  });
-
-  it("puts the card first, and says so, in a cell that has emptied", () => {
-    const settled = settle(
-      withoutCard("d"),
-      { taskId: "a", stage: "building", afterTaskId: "d" },
-      "depots",
-    );
-
-    expect(settled).toMatchObject({ move: { afterTaskId: null }, note: CARD_NOT_EXACT_NOTE });
-  });
-
-  it("looks for the card to follow in the lane the drop names", () => {
-    const settled = settle(
-      BOARD,
-      { taskId: "a", stage: "exploring", projectId: "pricing", afterTaskId: "b" },
-      "pricing",
-    );
+    expect(
+      settle(withoutCard("d"), { taskId: "a", stage: "building", afterTaskId: "d" }, "depots"),
+    ).toMatchObject({ move: { afterTaskId: null }, note: CARD_NOT_EXACT_NOTE });
 
     // b is in the Depot returns lane, not in Pricing rules.
-    expect(settled).toMatchObject({ move: { afterTaskId: "e" }, note: CARD_NOT_EXACT_NOTE });
+    expect(
+      settle(
+        BOARD,
+        { taskId: "a", stage: "exploring", projectId: "pricing", afterTaskId: "b" },
+        "pricing",
+      ),
+    ).toMatchObject({ move: { afterTaskId: "e" }, note: CARD_NOT_EXACT_NOTE });
   });
 
-  it("sends nothing, and says why, when the Task has left the board", () => {
-    const settled = settle(
-      withoutCard("a"),
-      { taskId: "a", stage: "building", afterTaskId: "d" },
-      "depots",
-    );
-
-    expect(settled).toEqual({
+  it("refuses drops when the Task or target Project has left", () => {
+    expect(
+      settle(withoutCard("a"), { taskId: "a", stage: "building", afterTaskId: "d" }, "depots"),
+    ).toEqual({
       kind: "refuse",
       reason: "The Task has left the board, so it was not moved.",
     });
-  });
 
-  it("sends nothing, and says why, when the Project it was dropped on is gone", () => {
-    const settled = settle(
-      BOARD,
-      { taskId: "a", stage: "exploring", projectId: "pricing", afterTaskId: null },
-      "pricing",
-      [PROJECTS[0]!],
-    );
-
-    expect(settled).toEqual({
+    expect(
+      settle(
+        BOARD,
+        { taskId: "a", stage: "exploring", projectId: "pricing", afterTaskId: null },
+        "pricing",
+        [PROJECTS[0]!],
+      ),
+    ).toEqual({
       kind: "refuse",
       reason: "The Project it was dropped on has gone, so the card was not moved.",
     });
-  });
 
-  it("sends nothing when the Project of the lane is gone, also for a drop that names no Project", () => {
-    // A drop in the card's own lane writes no projectId. The Project is deleted during the carry:
-    // the card keeps naming it, and the card it was aimed after has left.
     const board = buildBoard(buildCard("x", { projectId: "depots", boardRank: "1" }));
-    const settled = settle(
-      board,
-      { taskId: "x", stage: "exploring", afterTaskId: "y" },
-      "depots",
-      [],
-    );
-
-    expect(settled).toEqual({
+    expect(
+      settle(board, { taskId: "x", stage: "exploring", afterTaskId: "y" }, "depots", []),
+    ).toEqual({
       kind: "refuse",
       reason: "The Project it was dropped on has gone, so the card was not moved.",
     });
@@ -446,77 +389,61 @@ describe("moving a card between Initiatives", () => {
   );
   const find = (board: WorkBoard, id: string) => board.cards.find((card) => card.id === id)!;
 
-  it.each([
-    ["puts a card on an Initiative", "b", { initiativeId: "launch" }, "launch"],
-    ["takes a card off its Initiative with null", "a", { initiativeId: null }, undefined],
-    ["moves a card between Initiatives", "a", { initiativeId: "launch" }, "launch"],
-    [
-      "keeps the Initiative when the move names none",
-      "a",
-      { stage: "building" as const },
-      "platform",
-    ],
-  ])("%s", (_, id, move, expected) => {
-    expect(find(applyCardMove(onPlatform, { taskId: id, ...move }), id).initiativeId).toBe(
-      expected,
-    );
-  });
+  it("applies Initiative moves in place, across stages, and ignores no-ops", () => {
+    const cases = [
+      ["puts a card on an Initiative", "b", { initiativeId: "launch" }, "launch"],
+      ["takes a card off its Initiative with null", "a", { initiativeId: null }, undefined],
+      ["moves a card between Initiatives", "a", { initiativeId: "launch" }, "launch"],
+      [
+        "keeps the Initiative when the move names none",
+        "a",
+        { stage: "building" as const },
+        "platform",
+      ],
+    ] as const;
+    for (const [label, id, move, expected] of cases) {
+      expect(find(applyCardMove(onPlatform, { taskId: id, ...move }), id).initiativeId, label).toBe(
+        expected,
+      );
+    }
 
-  it("changes only the Initiative, in place, when the card stays in its cell with no afterTaskId", () => {
-    const moved = applyCardMove(onPlatform, { taskId: "a", initiativeId: "launch" });
-    expect(listIds(moved.cards)).toEqual(["a", "b", "c"]);
-    expect(moved).not.toBe(onPlatform);
-  });
+    const inPlace = applyCardMove(onPlatform, { taskId: "a", initiativeId: "launch" });
+    expect(listIds(inPlace.cards)).toEqual(["a", "b", "c"]);
+    expect(inPlace).not.toBe(onPlatform);
 
-  it("returns the board itself for a move that names the Initiative the card is on", () => {
     expect(applyCardMove(onPlatform, { taskId: "a", initiativeId: "platform" })).toBe(onPlatform);
-  });
 
-  it("puts the card last in the new cell when the stage changes with the Initiative", () => {
-    const moved = applyCardMove(onPlatform, {
+    const movedStage = applyCardMove(onPlatform, {
       taskId: "a",
       stage: "building",
       initiativeId: "launch",
     });
-    expect(find(moved, "a")).toMatchObject({ stage: "building", initiativeId: "launch" });
+    expect(find(movedStage, "a")).toMatchObject({ stage: "building", initiativeId: "launch" });
   });
 
-  describe("Undo", () => {
-    it("reads the Initiative a card stood on", () => {
-      expect(readPlacement(onPlatform, "a")?.initiativeId).toBe("platform");
-    });
+  it("tracks, restores, and compares placements by Initiative", () => {
+    const placementA = readPlacement(onPlatform, "a")!;
+    expect(placementA.initiativeId).toBe("platform");
 
-    it("puts a card back on the Initiative it left, and off the one it joined", () => {
-      const placement = readPlacement(onPlatform, "a")!;
-      const moved = applyCardMove(onPlatform, { taskId: "a", initiativeId: "launch" });
-      const restore = buildRestoreMove(moved, placement)!;
-      expect(restore.move).toMatchObject({ initiativeId: "platform" });
-      expect(find(applyCardMove(moved, restore.move), "a").initiativeId).toBe("platform");
+    const movedA = applyCardMove(onPlatform, { taskId: "a", initiativeId: "launch" });
+    const restoreA = buildRestoreMove(movedA, placementA)!;
+    expect(restoreA.move).toMatchObject({ initiativeId: "platform" });
+    expect(find(applyCardMove(movedA, restoreA.move), "a").initiativeId).toBe("platform");
 
-      const bPlacement = readPlacement(onPlatform, "b")!;
-      const bMoved = applyCardMove(onPlatform, { taskId: "b", initiativeId: "launch" });
-      const bRestore = buildRestoreMove(bMoved, bPlacement)!;
-      expect(bRestore.move).toMatchObject({ initiativeId: null });
-      expect(find(applyCardMove(bMoved, bRestore.move), "b").initiativeId).toBeUndefined();
-    });
+    const placementB = readPlacement(onPlatform, "b")!;
+    const movedB = applyCardMove(onPlatform, { taskId: "b", initiativeId: "launch" });
+    const restoreB = buildRestoreMove(movedB, placementB)!;
+    expect(restoreB.move).toMatchObject({ initiativeId: null });
+    expect(find(applyCardMove(movedB, restoreB.move), "b").initiativeId).toBeUndefined();
 
-    it("names no Initiative when the card is on the one it stood on, so a closed one is not asked for again", () => {
-      const placement = readPlacement(onPlatform, "a")!;
-      const moved = applyCardMove(onPlatform, { taskId: "a", stage: "building" });
-      expect(buildRestoreMove(moved, placement)?.move).not.toHaveProperty("initiativeId");
-    });
+    const movedStage = applyCardMove(onPlatform, { taskId: "a", stage: "building" });
+    expect(buildRestoreMove(movedStage, placementA)?.move).not.toHaveProperty("initiativeId");
 
-    it("names no Initiative for a card that ended, which keeps its own", () => {
-      const placement = readPlacement(onPlatform, "a")!;
-      const ended = buildBoard(...onPlatform.cards.filter((card) => card.id !== "a"));
-      expect(buildMoveToPlacement(ended, placement).move).not.toHaveProperty("initiativeId");
-    });
-  });
+    const ended = buildBoard(...onPlatform.cards.filter((card) => card.id !== "a"));
+    expect(buildMoveToPlacement(ended, placementA).move).not.toHaveProperty("initiativeId");
 
-  it("tells two places apart by Initiative", () => {
-    const place = readPlacement(onPlatform, "a")!;
-    expect(isSamePlacement(place, { ...place })).toBe(true);
-    expect(isSamePlacement(place, { ...place, initiativeId: null })).toBe(false);
-    expect(isSamePlacement(place, { ...place, afterTaskId: "z" })).toBe(false);
+    expect(isSamePlacement(placementA, { ...placementA })).toBe(true);
+    expect(isSamePlacement(placementA, { ...placementA, initiativeId: null })).toBe(false);
+    expect(isSamePlacement(placementA, { ...placementA, afterTaskId: "z" })).toBe(false);
   });
 });

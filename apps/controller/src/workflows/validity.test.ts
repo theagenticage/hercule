@@ -84,88 +84,7 @@ const revalidate = Effect.flatMap(WorkflowValidity, (validity) =>
 );
 
 describe("revalidateStoredWorkflows", () => {
-  it("leaves a valid workflow unmarked and writes nothing", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const { workflow } = yield* (yield* WorkflowService).create({
-          source: buildFileTaskSource("Valid"),
-        });
-        yield* revalidate;
-        return {
-          invalidSince: yield* readInvalidSince(workflow.id),
-          invalidated: yield* readEventsOfKind("workflow.invalidated"),
-          revalidated: yield* readEventsOfKind("workflow.revalidated"),
-        };
-      }),
-    );
-    expect(result).toEqual({ invalidSince: undefined, invalidated: [], revalidated: [] });
-  });
-
-  it("marks a workflow that stopped validating once, and clears the mark once it validates again", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const { workflow } = yield* (yield* WorkflowService).create({
-          source: buildFileTaskSource("Breaks"),
-        });
-        yield* setStoredAction(workflow.id, "gone/action");
-        yield* revalidate;
-        const markedAt = yield* readInvalidSince(workflow.id);
-        // A second pass finds the workflow still invalid and changes nothing.
-        yield* revalidate;
-        const stillMarkedAt = yield* readInvalidSince(workflow.id);
-        const bodies = yield* readNotificationBodiesAbout("core.workflow-invalid", {
-          kind: "workflow",
-          id: workflow.id,
-        });
-
-        yield* setStoredAction(workflow.id, "task.create");
-        yield* revalidate;
-        return {
-          workflowId: workflow.id,
-          markedAt,
-          stillMarkedAt,
-          bodies,
-          clearedTo: yield* readInvalidSince(workflow.id),
-          invalidated: yield* readEventsOfKind("workflow.invalidated"),
-          revalidated: yield* readEventsOfKind("workflow.revalidated"),
-        };
-      }),
-    );
-
-    expect(result.markedAt).toEqual(expect.any(String));
-    expect(result.stillMarkedAt).toBe(result.markedAt);
-    expect(result.bodies).toHaveLength(1);
-    expect(result.bodies[0]).toContain("its triggers start no runs and `run.start` refuses it");
-    expect(result.bodies[0]).toContain("gone/action");
-    expect(result.clearedTo).toBeUndefined();
-    for (const entries of [result.invalidated, result.revalidated]) {
-      expect(entries.map(({ actor, payload }) => ({ actor, payload }))).toEqual([
-        { actor: "system", payload: { workflowId: result.workflowId } },
-      ]);
-    }
-  });
-
-  it("marks only the workflows that fail", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const workflows = yield* WorkflowService;
-        const broken = (yield* workflows.create({ source: buildFileTaskSource("Broken") }))
-          .workflow;
-        const intact = (yield* workflows.create({ source: buildFileTaskSource("Intact") }))
-          .workflow;
-        yield* setStoredAction(broken.id, "gone/action");
-        yield* revalidate;
-        return {
-          broken: yield* readInvalidSince(broken.id),
-          intact: yield* readInvalidSince(intact.id),
-        };
-      }),
-    );
-    expect(result.broken).toEqual(expect.any(String));
-    expect(result.intact).toBeUndefined();
-  });
-
-  it("marks a workflow whose stored definition no longer decodes, with its schema errors, and still judges the others", async () => {
+  it("leaves valid workflows unmarked, marks failing and undecodable workflows once, and clears marks on recovery", async () => {
     const result = await run(
       Effect.gen(function* () {
         const workflows = yield* WorkflowService;
@@ -174,11 +93,20 @@ describe("revalidateStoredWorkflows", () => {
             workflows.create({ source: buildFileTaskSource(name) }),
             ({ workflow }) => workflow.id,
           );
-        const legacy = yield* create("Legacy");
-        const broken = yield* create("Broken");
         const intact = yield* create("Intact");
-        // An older controller accepted any spawn bound, so it could store one
-        // over the limit a save enforces today.
+        const broken = yield* create("Broken");
+        const legacy = yield* create("Legacy");
+
+        // All valid: writes nothing.
+        yield* revalidate;
+        const initial = {
+          intact: yield* readInvalidSince(intact),
+          invalidated: yield* readEventsOfKind("workflow.invalidated"),
+          revalidated: yield* readEventsOfKind("workflow.revalidated"),
+        };
+
+        // Break `broken` via missing action, and `legacy` via undecodable stored definition.
+        yield* setStoredAction(broken, "gone/action");
         const sql = yield* SqlClient.SqlClient;
         yield* withTransaction(
           sql,
@@ -195,29 +123,73 @@ describe("revalidateStoredWorkflows", () => {
           )}))
           WHERE id = ${uuidFromString(legacy)}`,
         );
-        yield* setStoredAction(broken, "gone/action");
+
         yield* revalidate;
+        const markedAt = yield* readInvalidSince(broken);
+        const legacyMarkedAt = yield* readInvalidSince(legacy);
+        const intactAfter = yield* readInvalidSince(intact);
+
+        // Second pass leaves already-marked workflows unchanged.
+        yield* revalidate;
+        const stillMarkedAt = yield* readInvalidSince(broken);
+        const brokenBodies = yield* readNotificationBodiesAbout("core.workflow-invalid", {
+          kind: "workflow",
+          id: broken,
+        });
+        const legacyBodies = yield* readNotificationBodiesAbout("core.workflow-invalid", {
+          kind: "workflow",
+          id: legacy,
+        });
+
+        // Fix `broken` and revalidate.
+        yield* setStoredAction(broken, "task.create");
+        yield* revalidate;
+
         return {
-          legacy: yield* readInvalidSince(legacy),
-          broken: yield* readInvalidSince(broken),
-          intact: yield* readInvalidSince(intact),
-          bodies: yield* readNotificationBodiesAbout("core.workflow-invalid", {
-            kind: "workflow",
-            id: legacy,
-          }),
+          initial,
+          broken,
+          legacy,
+          markedAt,
+          legacyMarkedAt,
+          intactAfter,
+          stillMarkedAt,
+          brokenBodies,
+          legacyBodies,
+          clearedTo: yield* readInvalidSince(broken),
+          invalidated: yield* readEventsOfKind("workflow.invalidated"),
+          revalidated: yield* readEventsOfKind("workflow.revalidated"),
         };
       }),
     );
-    expect(result.legacy).toEqual(expect.any(String));
-    expect(result.broken).toEqual(expect.any(String));
-    expect(result.intact).toBeUndefined();
-    expect(result.bodies).toHaveLength(1);
-    expect(result.bodies[0]).toContain("triggers.0.spawnBound.maxRuns");
+
+    expect(result.initial).toEqual({ intact: undefined, invalidated: [], revalidated: [] });
+    expect(result.markedAt).toEqual(expect.any(String));
+    expect(result.legacyMarkedAt).toEqual(expect.any(String));
+    expect(result.intactAfter).toBeUndefined();
+    expect(result.stillMarkedAt).toBe(result.markedAt);
+    expect(result.brokenBodies).toHaveLength(1);
+    expect(result.brokenBodies[0]).toContain(
+      "its triggers start no runs and `run.start` refuses it",
+    );
+    expect(result.brokenBodies[0]).toContain("gone/action");
+    expect(result.legacyBodies).toHaveLength(1);
+    expect(result.legacyBodies[0]).toContain("triggers.0.spawnBound.maxRuns");
+    expect(result.clearedTo).toBeUndefined();
+    expect(result.invalidated.map(({ actor, payload }) => ({ actor, payload }))).toEqual(
+      expect.arrayContaining([
+        { actor: "system", payload: { workflowId: result.broken } },
+        { actor: "system", payload: { workflowId: result.legacy } },
+      ]),
+    );
+    expect(result.invalidated).toHaveLength(2);
+    expect(result.revalidated.map(({ actor, payload }) => ({ actor, payload }))).toEqual([
+      { actor: "system", payload: { workflowId: result.broken } },
+    ]);
   });
 });
 
 describe("describeInvalidWorkflow", () => {
-  it("lists the first three errors with their paths and counts the rest", () => {
+  it("lists up to three errors as inline code and appends a remainder count only when truncated", () => {
     const errors = ["a", "b", "c", "d", "e"].map((id) => ({
       path: ["steps", id],
       message: `Step ${id} is broken.`,
@@ -230,18 +202,14 @@ describe("describeInvalidWorkflow", () => {
       "- ` steps.c: Step c is broken. `",
       "- and 2 more",
     ]);
-  });
 
-  it("adds no count when every error is listed", () => {
-    const body = describeInvalidWorkflow([{ path: ["name"], message: "Name is missing." }]);
-    expect(body.endsWith("What did not validate:\n- ` name: Name is missing. `")).toBe(true);
-  });
+    const single = describeInvalidWorkflow([{ path: ["name"], message: "Name is missing." }]);
+    expect(single.endsWith("What did not validate:\n- ` name: Name is missing. `")).toBe(true);
 
-  it("shows each error as inline code, so a quoted link or image is not rendered", () => {
-    const body = describeInvalidWorkflow([
+    const quoted = describeInvalidWorkflow([
       { path: ["steps", "a"], message: "Unknown action `[x](http://evil.example)`." },
     ]);
-    expect(body.split("\n").at(-1)).toBe(
+    expect(quoted.split("\n").at(-1)).toBe(
       "- `` steps.a: Unknown action `[x](http://evil.example)`. ``",
     );
   });

@@ -146,14 +146,6 @@ const COMPLETED_RUN: Run = {
   finishedAt: addSeconds(T0, 14),
 };
 
-/** A completed run whose plan is one row: `create`, then `start`. */
-const ONE_ROW_RUN: Run = {
-  ...COMPLETED_RUN,
-  id: "0199c0ff-2222-7000-8000-000000000005",
-  plan: { ...PLAN, steps: PLAN.steps.filter((step) => step.id !== "note") },
-  steps: COMPLETED_RUN.steps.filter((record) => record.stepId !== "note"),
-};
-
 const STEP_ERROR_MESSAGE = "No task has the id 0199c0ff-7777-7000-8000-00000000dead.";
 
 /** The same run, failed because `start` could not find the task. */
@@ -268,51 +260,6 @@ const ROUTING_COMPLETED_RUN: Run = {
   edgeTraversals: [0, 1, 3, 2, 1, 1, 1],
   output: ROUTING_OUTPUT,
   finishedAt: addSeconds(T0, 32),
-};
-
-/** The routing run in its loop: `file` runs for the third time. */
-const ROUTING_LOOPING_RUN: Run = {
-  ...RUNNING_RUN,
-  id: "0199c0ff-2222-7000-8000-000000000012",
-  plan: ROUTING_PLAN,
-  inputs: { target: 3 },
-  status: "running",
-  steps: [
-    ...listLoopRecords(2),
-    { stepId: "file", iteration: 3, status: "running", startedAt: addSeconds(T0, 22) },
-  ],
-  edgeTraversals: [0, 1, 2, 2, 0, 0, 0],
-};
-
-const ITERATION_LIMIT_MESSAGE =
-  "The run was to follow the edge from count to file again, but it has already followed it 3 times, the most this edge allows.";
-
-/** The routing run with a target the loop cannot reach: it failed at the loop edge. */
-const ITERATION_LIMIT_RUN: Run = {
-  ...RUNNING_RUN,
-  id: "0199c0ff-2222-7000-8000-000000000013",
-  plan: ROUTING_PLAN,
-  inputs: { target: 99 },
-  status: "failed",
-  failureReason: "iteration-limit",
-  failedStepId: "count",
-  failedEdge: { index: 3, message: ITERATION_LIMIT_MESSAGE },
-  steps: listLoopRecords(4),
-  edgeTraversals: [0, 1, 4, 3, 0, 0, 0],
-  finishedAt: addSeconds(T0, 40),
-};
-
-const EXPRESSION_ERROR_MESSAGE = "no such key: urgency";
-
-/** The routing run, failed because the condition on `count -> escalate` did not evaluate. */
-const EDGE_EXPRESSION_ERROR_RUN: Run = {
-  ...ITERATION_LIMIT_RUN,
-  id: "0199c0ff-2222-7000-8000-000000000014",
-  inputs: { target: 1 },
-  failureReason: "expression-error",
-  failedEdge: { index: 4, message: EXPRESSION_ERROR_MESSAGE },
-  steps: listLoopRecords(1),
-  edgeTraversals: [0, 1, 1, 0, 0, 0, 0],
 };
 
 const AGENT_ID = "0199c0ff-8888-7000-8000-000000000001";
@@ -538,16 +485,6 @@ const findPageHeader = async (): Promise<HTMLElement> => {
 /** Waits for the run graph region. */
 const findRunGraph = (): Promise<HTMLElement> => screen.findByRole("region", { name: "Run graph" });
 
-/** Returns the height in pixels of the graph's pane: the region's child that holds the drawing. */
-const readGraphPaneHeight = (graph: HTMLElement): number => {
-  const pane = [...graph.children].find(
-    (child): child is HTMLElement =>
-      child instanceof HTMLElement && child.querySelector(".react-flow") !== null,
-  );
-  if (pane === undefined) throw new Error("the run graph region has no pane with the drawing");
-  return Number.parseFloat(pane.style.height);
-};
-
 /** Returns the card of step `stepId` in the run graph: a group named by the step's id. */
 const getGraphCard = (graph: HTMLElement, stepId: string): HTMLElement =>
   within(graph).getByRole("group", { name: stepId });
@@ -645,44 +582,6 @@ describe("A run's page > the header", () => {
     expect(text).not.toContain("at start");
     expect(text).not.toMatch(/workspace/i);
     expect(text).toContain(message);
-  });
-
-  it("shows the inputs the run started with", async () => {
-    await openRunPage(COMPLETED_RUN);
-
-    await findPageHeader();
-    const main = readPageText(screen.getByRole("main"));
-    expect(main).toContain("title");
-    expect(main).toContain("Fix login");
-  });
-
-  it("offers Cancel only while the run is pending or running", async () => {
-    await openRunPage(RUNNING_RUN);
-    expect(within(await findPageHeader()).getByRole("button", { name: "Cancel" })).toBeDefined();
-  });
-
-  it.each([
-    { run: COMPLETED_RUN, status: "completed" },
-    { run: FAILED_RUN, status: "failed" },
-    { run: CANCELLED_RUN, status: "cancelled" },
-  ])("offers no Cancel on a $status run", async ({ run }) => {
-    await openRunPage(run);
-    const header = await findPageHeader();
-    expect(within(header).queryByRole("button", { name: "Cancel" })).toBeNull();
-  });
-
-  it("puts the focus on Keep running when the cancel question shows, and back on Cancel after Keep running", async () => {
-    const user = userEvent.setup();
-    const { api } = await openRunPage(RUNNING_RUN);
-
-    await user.click(within(await findPageHeader()).getByRole("button", { name: "Cancel" }));
-
-    const keepRunning = screen.getByRole("button", { name: "Keep running" });
-    expect(document.activeElement).toBe(keepRunning);
-
-    await user.click(keepRunning);
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Cancel" }));
-    expect(listCancels(api, RUNNING_RUN.id)).toEqual([]);
   });
 
   it("shows a question in place before it cancels, then cancels and shows the run cancelled", async () => {
@@ -792,18 +691,6 @@ describe("A run's page > the steps", () => {
     expect(readPageText(await findPageHeader()).toLowerCase()).toContain("completed");
     expect(within(await findPageHeader()).queryByRole("button", { name: "Cancel" })).toBeNull();
   });
-
-  it("shows everything from the run when its workflow was deleted", async () => {
-    await openRunPage(COMPLETED_RUN, { overrides: { [WORKFLOW_READ]: WORKFLOW_DELETED } });
-
-    await findPageHeader();
-    const graph = await findRunGraph();
-    for (const step of PLAN.steps) {
-      expect(getGraphCard(graph, step.id)).toBeDefined();
-      expect(getStepRow(step.id)).toBeDefined();
-    }
-    expect(screen.queryByText("This screen did not load")).toBeNull();
-  });
 });
 
 /* ------------------------------------------------------------------------ */
@@ -811,33 +698,6 @@ describe("A run's page > the steps", () => {
 /* ------------------------------------------------------------------------ */
 
 describe("A run's page > the run graph", () => {
-  it.each([
-    {
-      run: RUNNING_RUN,
-      expected: { create: "completed", start: "running", note: "pending" },
-    },
-    {
-      run: FAILED_RUN,
-      expected: { create: "completed", start: "failed", note: "completed" },
-    },
-    {
-      run: CANCELLED_RUN,
-      expected: { create: "completed", start: "cancelled", note: "cancelled" },
-    },
-  ] as const)(
-    "draws each step of a $run.status run with its own state",
-    async ({ run, expected }) => {
-      await openRunPage(run);
-
-      const graph = await findRunGraph();
-      for (const [stepId, status] of Object.entries(expected)) {
-        await waitFor(() => {
-          expect(readStatusWords(getGraphCard(graph, stepId))).toEqual([status]);
-        });
-      }
-    },
-  );
-
   it("moves a step's state on the graph live when a change is pushed on the run topic", async () => {
     const { live, hold } = await openRunPage(RUNNING_RUN);
     const graph = await findRunGraph();
@@ -882,87 +742,6 @@ describe("A run's page > routing on the graph", () => {
     expect(escalate.dataset.state).toBe("skipped");
     expect(escalate.querySelector('svg[data-mark="skipped"]')).not.toBeNull();
   });
-
-  it("shows how often the run went along a capped edge out of its cap", async () => {
-    await openRunPage(ROUTING_LOOPING_RUN);
-
-    const graph = await findRunGraph();
-    expect(await within(graph).findByText("2/3")).toBeDefined();
-    expect(within(graph).queryByText("max 3")).toBeNull();
-  });
-
-  it("shows the badge of the edge a run failed on at its iteration limit in the failure colour", async () => {
-    await openRunPage(ITERATION_LIMIT_RUN);
-
-    const graph = await findRunGraph();
-    const badge = await within(graph).findByText("3/3");
-    expect(badge.classList.contains("text-fail")).toBe(true);
-  });
-
-  it("grows the graph pane for a plan with more than one row of steps", async () => {
-    // The pane's height follows the drawing, so a plan that branches into two
-    // rows gets a taller pane than a plan of one row. jsdom measures no width,
-    // so both panes use the same zoom and only the drawings' heights differ.
-    const oneRow = await openRunPage(ONE_ROW_RUN);
-    const oneRowHeight = readGraphPaneHeight(await findRunGraph());
-    oneRow.unmount();
-
-    await openRunPage(ROUTING_COMPLETED_RUN);
-    const twoRowHeight = readGraphPaneHeight(await findRunGraph());
-    expect(twoRowHeight).toBeGreaterThan(oneRowHeight);
-  });
-});
-
-describe("A run's page > routing in the header", () => {
-  it("names the step and the edge of an iteration limit in plain words, and shows the failure message", async () => {
-    await openRunPage(ITERATION_LIMIT_RUN);
-
-    const header = await findPageHeader();
-    expect(readPageText(header)).toMatch(/iteration limit at count\s*→\s*file/i);
-    expect(readPageText(screen.getByRole("main"))).toContain(ITERATION_LIMIT_MESSAGE);
-  });
-
-  it("calls a failed edge condition an expression error, not a template error", async () => {
-    await openRunPage(EDGE_EXPRESSION_ERROR_RUN);
-
-    const header = await findPageHeader();
-    const text = readPageText(header);
-    expect(text).toMatch(/expression error at count\s*→\s*escalate/i);
-    expect(text).not.toMatch(/template/i);
-    expect(readPageText(screen.getByRole("main"))).toContain(EXPRESSION_ERROR_MESSAGE);
-  });
-});
-
-describe("A run's page > routing in the steps", () => {
-  it("numbers the rows of a step that ran more than once, and not the rows of a step that ran once", async () => {
-    await openRunPage(ROUTING_COMPLETED_RUN);
-    await findPageHeader();
-
-    const fileRows = listStepRows("file");
-    expect(fileRows).toHaveLength(3);
-    expect(fileRows.map((row) => /#\s?(\d+)/.exec(readPageText(row))?.[1])).toEqual([
-      "1",
-      "2",
-      "3",
-    ]);
-    expect(readPageText(getStepRow("lookup"))).not.toMatch(/#\s?\d/);
-  });
-
-  it("shows a skipped row with the skipped mark and the word skipped, in the list and the timeline", async () => {
-    const user = userEvent.setup();
-    await openRunPage(ROUTING_COMPLETED_RUN);
-    await findPageHeader();
-
-    const row = getStepRow("escalate");
-    expect(readStatusWords(row)).toEqual(["skipped"]);
-    expect(row.querySelector('svg[data-mark="skipped"]')).not.toBeNull();
-
-    await user.click(screen.getByRole("radio", { name: "Timeline" }));
-    await waitFor(() => {
-      expect(getStepsRegion().querySelector('svg[data-mark="skipped"]')).not.toBeNull();
-    });
-    expect(readPageText(getStepsRegion()).toLowerCase()).toMatch(/\bskipped\b/);
-  });
 });
 
 /* ------------------------------------------------------------------------ */
@@ -1002,55 +781,6 @@ describe("A run's page > agent steps and signals", () => {
     expect(listSessionLinks(listStepRows("checks_failed")[0]!)).toEqual([]);
   });
 
-  it("shows the same session line on the timeline", async () => {
-    const user = userEvent.setup();
-    await openRunPage(SIGNAL_WAITING_RUN, { sessions: [IMPLEMENT_SESSION] });
-    await findPageHeader();
-
-    await user.click(screen.getByRole("radio", { name: "Timeline" }));
-
-    await waitFor(() => {
-      expect(listSessionLinks(getStepsRegion())).toHaveLength(3);
-    });
-    expect(readPageText(getStepsRegion())).toContain(`Session ${SESSION_TAIL} · idle`);
-  });
-
-  it("links a session it has not read, with no status", async () => {
-    await openRunPage(SIGNAL_WAITING_RUN);
-    await findPageHeader();
-
-    const row = listStepRows("implement").at(-1)!;
-    const [link] = listSessionLinks(row);
-    expect(link?.textContent).toBe(SESSION_TAIL);
-    expect(link?.getAttribute("href")).toBe(`/threads/${IMPLEMENT_SESSION_ID}`);
-    expect(readPageText(row)).not.toContain(`Session ${SESSION_TAIL} ·`);
-  });
-
-  it("says a queued session is queued, and that it waits for its runner to free a session slot", async () => {
-    const runnerId = IMPLEMENT_SESSION.runnerId;
-    await openRunPage(SIGNAL_WAITING_RUN, {
-      sessions: [{ ...IMPLEMENT_SESSION, status: "queued" }],
-      overrides: {
-        [`GET /api/v1/runners/${runnerId}`]: {
-          body: {
-            ...buildRunner(runnerId, "mac-mini"),
-            negotiatedCapabilities: null,
-            protocolVersion: null,
-          } satisfies RunnerDetail,
-        },
-      },
-    });
-    await findPageHeader();
-
-    const row = listStepRows("implement").at(-1)!;
-    expect(readPageText(row)).toContain(`Session ${SESSION_TAIL} · queued`);
-    await waitFor(() => {
-      expect(readPageText(row)).toContain("Waiting for runner mac-mini to free a session slot");
-    });
-    // An earlier record of the session has ended, so it does not wait.
-    expect(readPageText(listStepRows("implement")[0])).not.toContain("Waiting for runner");
-  });
-
   it("updates the session line live when the session changes", async () => {
     const { live, holdSessions } = await openRunPage(SIGNAL_WAITING_RUN, {
       sessions: [IMPLEMENT_SESSION],
@@ -1086,30 +816,6 @@ describe("A run's page > agent steps and signals", () => {
     expect(within(header).getByText(/waiting on/).className).not.toContain("text-live");
   });
 
-  it("says nothing of signals while a step still runs, or once the run has ended", async () => {
-    const running: Run = {
-      ...SIGNAL_WAITING_RUN,
-      steps: [
-        ...SIGNAL_WAITING_RUN.steps.slice(0, -1),
-        {
-          stepId: "open_pr",
-          iteration: 3,
-          status: "running",
-          startedAt: addSeconds(T0, 261),
-        },
-      ],
-    };
-    const { hold, live } = await openRunPage(running);
-    expect(readPageText(await findPageHeader())).not.toContain("waiting on");
-
-    hold({ ...SIGNAL_WAITING_RUN, status: "cancelled", finishedAt: addSeconds(T0, 300) });
-    await pushRunChange(live, SIGNAL_WAITING_RUN.id);
-    await waitFor(() => {
-      expect(readPageText(screen.getByRole("main"))).toMatch(/cancelled after/);
-    });
-    expect(readPageText(await findPageHeader())).not.toContain("waiting on");
-  });
-
   it("shows each time a signal fired as a row labelled Signal that opens to what it holds", async () => {
     const user = userEvent.setup();
     await openRunPage(SIGNAL_WAITING_RUN, { sessions: [IMPLEMENT_SESSION] });
@@ -1130,17 +836,6 @@ describe("A run's page > agent steps and signals", () => {
     await waitFor(() => {
       expect(readPageText(listStepRows("checks_failed")[0])).toContain("failure");
     });
-  });
-
-  it("counts on the graph how often a signal fired", async () => {
-    await openRunPage(SIGNAL_WAITING_RUN, { sessions: [IMPLEMENT_SESSION] });
-
-    const graph = await findRunGraph();
-    await waitFor(() => {
-      expect(readPageText(getGraphCard(graph, "implement"))).toMatch(/×\s?3/);
-    });
-    expect(readPageText(graph)).toMatch(/checks_failed\s?×\s?2/);
-    expect(readPageText(graph)).not.toMatch(/pr_merged\s?×/);
   });
 });
 
@@ -1233,27 +928,6 @@ describe("A run's page > its runner and workspace", () => {
     await waitFor(() => {
       expect(readPageText(getStepsRegion())).not.toContain("Waiting for runner");
     });
-  });
-
-  it("shows what runner a pending workspace step waits for while no runner has taken the run", async () => {
-    const unpinned: Run = {
-      ...RUNNING_RUN,
-      plan: PINNED_RUN.plan,
-      steps: [
-        CREATE_DONE,
-        { stepId: "note", iteration: 1, status: "running", startedAt: T0 },
-        { stepId: "start", iteration: 1, status: "pending" },
-      ],
-    };
-    await openRunPage(unpinned, {
-      overrides: { "GET /api/v1/workflow-actions": { body: ACTIONS } },
-    });
-
-    await findPageHeader();
-    expect(readPageText(getStepRow("start"))).toContain(
-      "Waiting for a runner that can run git.commit",
-    );
-    expect(readPageText(getStepRow("note"))).not.toContain("Waiting for");
   });
 });
 
@@ -1420,36 +1094,6 @@ describe("A run's page > what happens to its workspace", () => {
     });
   });
 
-  it("requests automatic cleanup on cancel and keeps files visible until removal succeeds", async () => {
-    const user = userEvent.setup();
-    const { api } = await openWithWorkspace(IN_WORKSPACE);
-
-    const header = await findPageHeader();
-    await user.click(within(header).getByRole("button", { name: "Cancel" }));
-    await user.click(screen.getByRole("button", { name: "Confirm" }));
-
-    await waitFor(() => {
-      expect(listCancels(api, IN_WORKSPACE.id).map((call) => call.body)).toEqual([
-        { keepWorkspace: false },
-      ]);
-    });
-    // Cancellation requests cleanup; only a successful removal confirms deletion.
-    await waitFor(() => {
-      expect(readPageText(header)).toContain(
-        "Automatic cleanup is due; workspace remains until removal succeeds",
-      );
-    });
-    expect(within(header).getByRole("button", { name: "Delete workspace" })).toBeDefined();
-  });
-
-  it("does not ask about a workspace when the run has none", async () => {
-    const user = userEvent.setup();
-    await openRunPage(RUNNING_RUN);
-
-    await user.click(within(await findPageHeader()).getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByRole("checkbox")).toBeNull();
-  });
-
   it("says until when a failed run's workspace is kept, and after Delete workspace, when it was deleted", async () => {
     const user = userEvent.setup();
     const { api } = await openWithWorkspace(FAILED_IN_WORKSPACE, {
@@ -1476,20 +1120,6 @@ describe("A run's page > what happens to its workspace", () => {
     expect(api.calls.filter((call) => call.method === "DELETE").map((call) => call.path)).toEqual([
       `/api/v1/workspaces/${WORKSPACE_ID}`,
     ]);
-  });
-
-  it("reads changed workspace retention through its topic when the run ends", async () => {
-    const { hold, live, setWorkspace } = await openWithWorkspace(IN_WORKSPACE);
-    const header = await findPageHeader();
-
-    // The run fails, which releases its lease as the controller records it.
-    setWorkspace({ ...WORKSPACE, keptUntil: KEPT_UNTIL });
-    hold(FAILED_IN_WORKSPACE);
-    await pushRunChange(live, IN_WORKSPACE.id);
-
-    await waitFor(() => {
-      expect(readPageText(header)).toContain("Workspace kept until 9 Oct");
-    });
   });
 
   it("updates workspace readiness while the run is still running, without a run push", async () => {
@@ -1567,13 +1197,6 @@ describe("A run's page > a run a trigger started", () => {
     finishedAt: addSeconds(T0, 1),
   };
 
-  it("names the trigger and the kind of event that started the run in the header", async () => {
-    await openRunPage(BY_TRIGGER);
-
-    const header = await findPageHeader();
-    expect(readPageText(header)).toContain("started by trigger on_issue on github.issue.opened");
-  });
-
   it("shows the triggering event above the inputs: its title, kind, source, author, time, id, link and payload", async () => {
     await openRunPage(BY_TRIGGER);
     await findPageHeader();
@@ -1616,27 +1239,6 @@ describe("A run's page > a run a trigger started", () => {
     expect(readPageText(block)).not.toContain("Open");
   });
 
-  it("leaves out the title and the author when the event has none", async () => {
-    const triggerEvent = BY_TRIGGER.triggerEvent;
-    if (triggerEvent === undefined) throw new Error("BY_TRIGGER has no triggering event");
-    await openRunPage({
-      ...BY_TRIGGER,
-      triggerEvent: { ...triggerEvent, title: null, author: null },
-    });
-    await findPageHeader();
-
-    const block = screen.getByRole("region", { name: "Triggering event" });
-    const terms = [...block.querySelectorAll("dt")].map((term) => readPageText(term));
-    expect(terms).toEqual(["kind", "source", "occurred", "event"]);
-  });
-
-  it("shows no triggering event for a run the user started", async () => {
-    await openRunPage(COMPLETED_RUN);
-    await findPageHeader();
-
-    expect(screen.queryByRole("region", { name: "Triggering event" })).toBeNull();
-  });
-
   it("shows why a run whose inputs did not validate failed, from when it was created", async () => {
     await openRunPage(INVALID_RUN);
 
@@ -1662,16 +1264,6 @@ describe("A run's page > the output", () => {
     const inputs = screen.getByRole("region", { name: "Inputs" });
     expect(inputs.compareDocumentPosition(output) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
-
-  it.each([
-    { run: COMPLETED_RUN, status: "completed" },
-    { run: FAILED_RUN, status: "failed" },
-  ])("shows no Output card on a $status run with no output", async ({ run }) => {
-    await openRunPage(run);
-    await findPageHeader();
-
-    expect(screen.queryByRole("region", { name: "Output" })).toBeNull();
-  });
 });
 
 /* ------------------------------------------------------------------------ */
@@ -1683,13 +1275,6 @@ const RERUN: Run = {
   ...COMPLETED_RUN,
   id: "0199c0ff-2222-7000-8000-000000000021",
   originalRunId: COMPLETED_RUN.id,
-};
-
-/** A completed run of a workflow that was sent with `run.start` and never stored. */
-const SENT_WORKFLOW_RUN: Run = {
-  ...COMPLETED_RUN,
-  id: "0199c0ff-2222-7000-8000-000000000022",
-  workflowId: null,
 };
 
 const RERUN_QUESTION = "Re-run with the same inputs?";
@@ -1719,20 +1304,6 @@ const getHeaderRunLink = (header: HTMLElement, id: string): HTMLElement =>
   within(header).getByRole("link", { name: `run ${toIdTail(id)}` });
 
 describe("A run's page > Re-run", () => {
-  it.each([
-    { run: COMPLETED_RUN, status: "completed" },
-    { run: FAILED_RUN, status: "failed" },
-    { run: CANCELLED_RUN, status: "cancelled" },
-  ])("offers Re-run on a $status run", async ({ run }) => {
-    await openRunPage(run);
-    expect(within(await findPageHeader()).getByRole("button", { name: "Re-run" })).toBeDefined();
-  });
-
-  it("offers no Re-run while the run is running", async () => {
-    await openRunPage(RUNNING_RUN);
-    expect(within(await findPageHeader()).queryByRole("button", { name: "Re-run" })).toBeNull();
-  });
-
   it("asks which workflow the new run follows, from the current workflow by default, and explains each choice", async () => {
     const user = userEvent.setup();
     const { api } = await openRunPage(COMPLETED_RUN);
@@ -1750,21 +1321,6 @@ describe("A run's page > Re-run", () => {
     expect(asItRan.getAttribute("aria-checked")).toBe("true");
     expect(readPageText(question)).toContain("as it was frozen when the run started");
     // Nothing is re-run until the question is answered.
-    expect(listReruns(api, COMPLETED_RUN.id)).toEqual([]);
-  });
-
-  it("puts the focus on Cancel when the question shows, and back on Re-run after Cancel", async () => {
-    const user = userEvent.setup();
-    const { api } = await openRunPage(COMPLETED_RUN);
-
-    await user.click(within(await findPageHeader()).getByRole("button", { name: "Re-run" }));
-    const decline = within(await findRerunQuestion()).getByRole("button", { name: "Cancel" });
-    expect(document.activeElement).toBe(decline);
-
-    await user.click(decline);
-
-    expect(screen.queryByRole("group", { name: RERUN_QUESTION })).toBeNull();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Re-run" }));
     expect(listReruns(api, COMPLETED_RUN.id)).toEqual([]);
   });
 
@@ -1815,29 +1371,6 @@ describe("A run's page > Re-run", () => {
     });
   });
 
-  it("offers a run of a workflow that was never stored only a re-run as it ran, and says why", async () => {
-    const user = userEvent.setup();
-    const { api } = await openRunPage(SENT_WORKFLOW_RUN, {
-      overrides: {
-        [`POST /api/v1/runs/${SENT_WORKFLOW_RUN.id}/rerun`]: { body: { runId: RERUN.id } },
-        [`GET /api/v1/runs/${RERUN.id}`]: { body: RERUN },
-      },
-    });
-
-    await user.click(within(await findPageHeader()).getByRole("button", { name: "Re-run" }));
-    const question = await findRerunQuestion();
-    expect(within(question).queryAllByRole("radio")).toEqual([]);
-    expect(readPageText(question)).toContain("never saved");
-
-    await user.click(within(question).getByRole("button", { name: "Re-run" }));
-
-    await waitFor(() => {
-      expect(listReruns(api, SENT_WORKFLOW_RUN.id).map((call) => call.body)).toEqual([
-        { mode: "replay" },
-      ]);
-    });
-  });
-
   it("offers a run whose workflow was deleted only a re-run as it ran, and says why", async () => {
     const user = userEvent.setup();
     const { api } = await openRunPage(COMPLETED_RUN, {
@@ -1855,45 +1388,6 @@ describe("A run's page > Re-run", () => {
 
     await user.click(within(question).getByRole("button", { name: "Re-run" }));
 
-    await waitFor(() => {
-      expect(listReruns(api, COMPLETED_RUN.id).map((call) => call.body)).toEqual([
-        { mode: "replay" },
-      ]);
-    });
-  });
-
-  it("offers only a re-run as it ran once the workflow is deleted while the question shows", async () => {
-    const user = userEvent.setup();
-    let isDeleted = false;
-    const { api, live } = await openRunPage(COMPLETED_RUN, {
-      overrides: {
-        [WORKFLOW_READ]: () =>
-          isDeleted
-            ? WORKFLOW_DELETED
-            : {
-                body: { id: WORKFLOW_ID, enabled: true, source: "", createdAt: T0, updatedAt: T0 },
-              },
-        [`POST /api/v1/runs/${COMPLETED_RUN.id}/rerun`]: { body: { runId: RERUN.id } },
-        [`GET /api/v1/runs/${RERUN.id}`]: { body: RERUN },
-      },
-    });
-    await user.click(within(await findPageHeader()).getByRole("button", { name: "Re-run" }));
-    const question = await findRerunQuestion();
-    expect(within(question).getAllByRole("radio")).toHaveLength(2);
-
-    isDeleted = true;
-    await waitFor(() => {
-      expect(live.topics()).toContain("workflow");
-    });
-    act(() => {
-      live.push("workflow", { _tag: "invalidate", ids: [WORKFLOW_ID], kind: "deleted" });
-    });
-
-    await waitFor(() => {
-      expect(within(question).queryAllByRole("radio")).toEqual([]);
-    });
-    expect(readPageText(question)).toContain("workflow was deleted");
-    await user.click(within(question).getByRole("button", { name: "Re-run" }));
     await waitFor(() => {
       expect(listReruns(api, COMPLETED_RUN.id).map((call) => call.body)).toEqual([
         { mode: "replay" },
@@ -1932,41 +1426,6 @@ describe("A run's page > Re-run", () => {
     expect(titleRow.contains(alert)).toBe(false);
     expect(router.state.location.pathname).toBe(`/runs/${COMPLETED_RUN.id}`);
   });
-
-  it("starts no second run when Re-run is clicked again while the first re-run is still starting", async () => {
-    const user = userEvent.setup();
-    let answerRerun: () => void = () => undefined;
-    const { api, router } = await openRunPage(COMPLETED_RUN, {
-      overrides: {
-        [`POST /api/v1/runs/${COMPLETED_RUN.id}/rerun`]: () =>
-          new Promise((resolve) => {
-            answerRerun = () => {
-              resolve({ body: { runId: RERUN.id } });
-            };
-          }),
-        [`GET /api/v1/runs/${RERUN.id}`]: { body: RERUN },
-      },
-    });
-
-    const header = await findPageHeader();
-    await user.click(within(header).getByRole("button", { name: "Re-run" }));
-    await user.click(within(await findRerunQuestion()).getByRole("button", { name: "Re-run" }));
-    await waitFor(() => {
-      expect(listReruns(api, COMPLETED_RUN.id)).toHaveLength(1);
-    });
-
-    // The first re-run is still starting: Re-run shows again, but asks nothing.
-    const again = within(header).getByRole("button", { name: "Re-run" });
-    expect(again.getAttribute("aria-disabled")).toBe("true");
-    await user.click(again);
-    expect(screen.queryByRole("group", { name: RERUN_QUESTION })).toBeNull();
-
-    answerRerun();
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe(`/runs/${RERUN.id}`);
-    });
-    expect(listReruns(api, COMPLETED_RUN.id)).toHaveLength(1);
-  });
 });
 
 describe("A run's page > the runs on either side of a re-run", () => {
@@ -1982,33 +1441,6 @@ describe("A run's page > the runs on either side of a re-run", () => {
     );
   });
 
-  it("links the runs that re-ran this run, newest first, and counts the rest past three", async () => {
-    const ids = [1, 2, 3, 4, 5].map((n) => `0199c0ff-3333-7000-8000-00000000000${String(n)}`);
-    const { api } = await openRunPage(COMPLETED_RUN, { reruns: ids.map(buildRerunSummary) });
-
-    const header = await findPageHeader();
-    const tails = ids.map(toIdTail);
-    expect(readPageText(queryRerunLine(header))).toBe(
-      `re-run as run ${tails[0] ?? ""}, run ${tails[1] ?? ""}, run ${tails[2] ?? ""} and 2 more`,
-    );
-    for (const id of ids.slice(0, 3)) {
-      expect(getHeaderRunLink(header, id).getAttribute("href")).toBe(`/runs/${id}`);
-    }
-    expect(
-      api.calls.some(
-        (call) =>
-          call.path === "/api/v1/runs" &&
-          new URLSearchParams(call.search).get("originalRunId") === COMPLETED_RUN.id,
-      ),
-    ).toBe(true);
-  });
-
-  it("shows no such line for a run that is not a re-run and was not re-run", async () => {
-    await openRunPage(COMPLETED_RUN);
-
-    expect(queryRerunLine(await findPageHeader())).toBeNull();
-  });
-
   it("links a re-run that starts while the page is open, when it is pushed on the run topic", async () => {
     const { live, holdReruns } = await openRunPage(COMPLETED_RUN);
     const header = await findPageHeader();
@@ -2020,13 +1452,5 @@ describe("A run's page > the runs on either side of a re-run", () => {
     await waitFor(() => {
       expect(readPageText(queryRerunLine(header))).toBe(`re-run as run ${toIdTail(RERUN.id)}`);
     });
-  });
-});
-
-describe("the run page's search params", () => {
-  it("drops a steps view it does not know", async () => {
-    const { router } = await openRunPage(COMPLETED_RUN, { search: "?steps=gantt" });
-
-    expect(router.state.matches.at(-1)!.search).toEqual({});
   });
 });

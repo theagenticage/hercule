@@ -1,7 +1,3 @@
-/**
- * Tests the Rotation section: each select saves its limit, and the daily
- * time saves when it is a time and reverts with an error when it is not.
- */
 import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -25,46 +21,36 @@ const renderSection = () => {
 };
 
 describe("the Rotation section", () => {
-  it("saves the share of the context and the context size", async () => {
+  it("saves context share, token limit, and valid daily time on Enter", async () => {
     const onSave = renderSection();
     await userEvent.selectOptions(
       screen.getByRole("combobox", { name: "Share of the context" }),
       "80%",
     );
     expect(onSave).toHaveBeenLastCalledWith({ contextFraction: 0.8 });
+
     await userEvent.selectOptions(
       screen.getByRole("combobox", { name: "Context size in tokens" }),
       "1M",
     );
     expect(onSave).toHaveBeenLastCalledWith({ maxContextTokens: 1_000_000 });
-  });
 
-  it("saves a new daily time on Enter", async () => {
-    const onSave = renderSection();
     const field = screen.getByRole("textbox", { name: "Daily at" });
     await userEvent.clear(field);
     await userEvent.type(field, "05:30{Enter}");
-    expect(onSave).toHaveBeenCalledWith({ dailyAt: "05:30" });
+    expect(onSave).toHaveBeenLastCalledWith({ dailyAt: "05:30" });
   });
 
-  it("puts the saved daily time back on Esc", async () => {
+  it("reverts daily time on Esc and rejects invalid times with an alert", async () => {
     const onSave = renderSection();
     const field = screen.getByRole("textbox", { name: "Daily at" });
+
     await userEvent.clear(field);
     await userEvent.type(field, "05:30{Escape}");
     expect(field).toHaveProperty("value", "04:00");
     await userEvent.tab();
     expect(onSave).not.toHaveBeenCalled();
-  });
 
-  it("says the rotation is saved but not run yet", () => {
-    renderSection();
-    expect(screen.getByText(/does not rotate contexts/)).toBeTruthy();
-  });
-
-  it("reverts a daily time that is not a time, with an error", async () => {
-    const onSave = renderSection();
-    const field = screen.getByRole("textbox", { name: "Daily at" });
     await userEvent.clear(field);
     await userEvent.type(field, "25:00");
     await userEvent.tab();

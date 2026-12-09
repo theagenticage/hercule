@@ -137,20 +137,20 @@ describe("requestSentry", () => {
     expect(Result.isSuccess(result) && result.success.rateLimitResetAt).toBe(1790000000);
   });
 
-  it.each([
-    "http://sentry.io",
-    "https://example.com",
-    "https://sentry.io.example.com",
-    "https://evilsentry.io",
-    "https://sentry.io:8443",
-    "not a url",
-  ])("sends nothing to %s", async (baseUrl) => {
-    const stub = stubSentry(() => ({ status: 200, body: null }));
-
-    const result = await runAgainstStub(requestSentry({ ...REQUEST, baseUrl }), stub);
-
-    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(PluginError);
-    expect(stub.requests).toHaveLength(0);
+  it("sends nothing to disallowed or malformed base URLs", async () => {
+    for (const baseUrl of [
+      "http://sentry.io",
+      "https://example.com",
+      "https://sentry.io.example.com",
+      "https://evilsentry.io",
+      "https://sentry.io:8443",
+      "not a url",
+    ]) {
+      const stub = stubSentry(() => ({ status: 200, body: null }));
+      const result = await runAgainstStub(requestSentry({ ...REQUEST, baseUrl }), stub);
+      expect(Result.isFailure(result) && result.failure, baseUrl).toBeInstanceOf(PluginError);
+      expect(stub.requests, baseUrl).toHaveLength(0);
+    }
   });
 
   it("sends nothing when the path would replace the host", async () => {

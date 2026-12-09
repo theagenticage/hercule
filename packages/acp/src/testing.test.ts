@@ -110,39 +110,47 @@ describe("a turn", () => {
     expect(methodsAndIds().slice(3)).toEqual(["session/update", "reply 5"]);
   });
 
-  it.each([
-    {
-      name: "a request does not open the gate of a notification",
-      recording: [
-        request(1, "session/prompt"),
-        notification("out", "session/cancel"),
-        update("after the cancel"),
-      ],
-      wrong: { id: 6, method: "session/cancel" },
-      right: { method: "session/cancel" },
-    },
-    {
-      name: "a notification does not open the gate of a request",
-      recording: [
-        request(1, "session/prompt"),
-        request(2, "session/prompt"),
-        update("after the second prompt"),
-      ],
-      wrong: { method: "session/prompt" },
-      right: { id: 6, method: "session/prompt" },
-    },
-  ])("keeps waiting when $name with the same method", async ({ recording, wrong, right }) => {
-    const { sent, write, settle } = connect({ recording });
-    write({ id: 5, method: "session/prompt" });
-    await settle();
+  it("keeps waiting when request/notification kind mismatches with the same method", async () => {
+    for (const { name, recording, wrong, right } of [
+      {
+        name: "a request does not open the gate of a notification",
+        recording: [
+          request(1, "session/prompt"),
+          notification("out", "session/cancel"),
+          update("after the cancel"),
+        ],
+        wrong: { id: 6, method: "session/cancel" },
+        right: { method: "session/cancel" },
+      },
+      {
+        name: "a notification does not open the gate of a request",
+        recording: [
+          request(1, "session/prompt"),
+          request(2, "session/prompt"),
+          update("after the second prompt"),
+        ],
+        wrong: { method: "session/prompt" },
+        right: { id: 6, method: "session/prompt" },
+      },
+    ]) {
+      const { sent, write, settle } = connect({ recording });
+      write({ id: 5, method: "session/prompt" });
+      await settle();
 
-    write(wrong);
-    await settle();
-    expect(sent.filter((message) => message.method === "session/update")).toEqual([]);
+      write(wrong);
+      await settle();
+      expect(
+        sent.filter((message) => message.method === "session/update"),
+        name,
+      ).toEqual([]);
 
-    write(right);
-    await settle();
-    expect(sent.filter((message) => message.method === "session/update")).toHaveLength(1);
+      write(right);
+      await settle();
+      expect(
+        sent.filter((message) => message.method === "session/update"),
+        name,
+      ).toHaveLength(1);
+    }
   });
 
   it("sends a reply with the id of the client's request, also when it arrives after a second prompt", async () => {

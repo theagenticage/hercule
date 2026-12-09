@@ -45,6 +45,12 @@ const NO_CATALOGS: ThreadCatalogs = {
   modelProfiles: [],
 };
 
+const REVISIONS: readonly StartingRevision[] = [
+  { kind: "current" },
+  { kind: "local", branch: "unpublished-main" },
+  { kind: "remote", branch: "release" },
+];
+
 it("defaults a coding project to separate files while honoring each explicit stored choice", () => {
   expect(decideDefaultWorkspacePick([WEBSHOP], null)).toEqual({
     kind: "ephemeral",
@@ -100,80 +106,65 @@ it("keeps the actual main branch when a Thread shares its files", () => {
   ).toEqual(pick);
 });
 
-it.each<StartingRevision>([
-  { kind: "current" },
-  { kind: "local", branch: "unpublished-main" },
-  { kind: "remote", branch: "release" },
-])("preserves explicit %j in the public spawn request", (startingRevision) => {
-  const workspace = {
-    kind: "ephemeral" as const,
-    checkouts: [{ resourceId: WEBSHOP.id, startingRevision }],
-  };
-  expect(
-    buildSubmission(resolveThreadConfig(NO_CATALOGS, draft, { workspace }), {
-      text: "Use the chosen revision",
-      attachments: [],
-    }).input.workspace,
-  ).toEqual(workspace);
-});
+it("preserves, describes, and labels explicit starting revisions across spawn, branch menu, and started threads", () => {
+  for (const startingRevision of REVISIONS) {
+    const workspace = {
+      kind: "ephemeral" as const,
+      checkouts: [{ resourceId: WEBSHOP.id, startingRevision }],
+    };
 
-it.each<StartingRevision>([
-  { kind: "current" },
-  { kind: "local", branch: "unpublished-main" },
-  { kind: "remote", branch: "release" },
-])("describes explicit %j without presenting a different remote default", (startingRevision) => {
-  const workspace = {
-    kind: "ephemeral" as const,
-    checkouts: [{ resourceId: WEBSHOP.id, startingRevision }],
-  };
-  const field = buildBranchField(workspace, around);
-  const shown = [
-    field?.label,
-    field?.note,
-    joinPhraseText(field?.foot ?? []),
-    joinPhraseText(
-      buildWorkspaceLead(workspace, {
-        resources: [WEBSHOP],
-        workspaces: [PRIMARY],
-        machine: MOSS.name,
-        runnerId: MOSS.id,
-      }),
-    ),
-  ].join(" ");
-  if (startingRevision.kind === "current") expect(shown).toMatch(/current|HEAD/i);
-  if (startingRevision.kind === "local") {
-    expect(shown).toContain("unpublished-main");
-    expect(shown).not.toContain("origin/unpublished-main");
+    expect(
+      buildSubmission(resolveThreadConfig(NO_CATALOGS, draft, { workspace }), {
+        text: "Use the chosen revision",
+        attachments: [],
+      }).input.workspace,
+      startingRevision.kind,
+    ).toEqual(workspace);
+
+    const field = buildBranchField(workspace, around);
+    const shown = [
+      field?.label,
+      field?.note,
+      joinPhraseText(field?.foot ?? []),
+      joinPhraseText(
+        buildWorkspaceLead(workspace, {
+          resources: [WEBSHOP],
+          workspaces: [PRIMARY],
+          machine: MOSS.name,
+          runnerId: MOSS.id,
+        }),
+      ),
+    ].join(" ");
+    if (startingRevision.kind === "current") expect(shown).toMatch(/current|HEAD/i);
+    if (startingRevision.kind === "local") {
+      expect(shown).toContain("unpublished-main");
+      expect(shown).not.toContain("origin/unpublished-main");
+    }
+    if (startingRevision.kind === "remote")
+      expect(shown).toMatch(/origin\/release|remote.*release/i);
+
+    const recorded = buildWorkspace({
+      id: "recorded-work",
+      kind: "ephemeral",
+      checkouts: [
+        {
+          ...buildCheckout(WEBSHOP.id, "fresh-local-branch"),
+          startingRevision,
+          baseCommit: "ab".repeat(20),
+          defaultBranch: "later-default",
+        },
+      ],
+    });
+    const [label] = buildThreadWorkspaceLabel(
+      buildSession({ id: "thread", workspaceId: recorded.id }),
+      [recorded],
+    );
+    expect(label?.text, startingRevision.kind).toBe("fresh-local-branch");
+    const description = label?.kind === "branch" ? label.startedFrom : null;
+    expect(description, startingRevision.kind).not.toContain("later-default");
+    if (startingRevision.kind === "current") expect(description).toMatch(/current|commit/i);
+    if (startingRevision.kind === "local") expect(description).toContain("unpublished-main");
+    if (startingRevision.kind === "remote")
+      expect(description).toMatch(/origin\/release|remote.*release/i);
   }
-  if (startingRevision.kind === "remote") expect(shown).toMatch(/origin\/release|remote.*release/i);
-});
-
-it.each<StartingRevision>([
-  { kind: "current" },
-  { kind: "local", branch: "unpublished-main" },
-  { kind: "remote", branch: "release" },
-])("labels started files from their recorded %j instead of a later default", (startingRevision) => {
-  const workspace = buildWorkspace({
-    id: "recorded-work",
-    kind: "ephemeral",
-    checkouts: [
-      {
-        ...buildCheckout(WEBSHOP.id, "fresh-local-branch"),
-        startingRevision,
-        baseCommit: "ab".repeat(20),
-        defaultBranch: "later-default",
-      },
-    ],
-  });
-  const [label] = buildThreadWorkspaceLabel(
-    buildSession({ id: "thread", workspaceId: workspace.id }),
-    [workspace],
-  );
-  expect(label?.text).toBe("fresh-local-branch");
-  expect(label?.kind === "branch" ? label.startedFrom : null).not.toContain("later-default");
-  const description = label?.kind === "branch" ? label.startedFrom : null;
-  if (startingRevision.kind === "current") expect(description).toMatch(/current|commit/i);
-  if (startingRevision.kind === "local") expect(description).toContain("unpublished-main");
-  if (startingRevision.kind === "remote")
-    expect(description).toMatch(/origin\/release|remote.*release/i);
 });

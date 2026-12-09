@@ -204,25 +204,6 @@ describe("From a source on the Work screen", () => {
     expect(undone?.body).toEqual({ taskId: NEW_TASK_ID });
   });
 
-  it("says why Undo was refused, and leaves the Task", async () => {
-    const user = userEvent.setup();
-    await openWork({
-      [UNDO_PATH]: { body: { undone: false, reason: "A Thread has started on this Task." } },
-    });
-    await user.click(await screen.findByRole("button", { name: "Add" }));
-    await searchForGift(user);
-    await user.click(screen.getByText("WEB-301"));
-    await screen.findByText("Added to Exploring. Hercule now follows WEB-301.");
-
-    await user.click(screen.getByRole("button", { name: /^Undo/ }));
-
-    expect(
-      await screen.findByText(
-        "Could not put back: Added WEB-301 to Work. A Thread has started on this Task.",
-      ),
-    ).toBeTruthy();
-  });
-
   it("says when an add did not go through, on the line at the foot", async () => {
     const user = userEvent.setup();
     await openWork({

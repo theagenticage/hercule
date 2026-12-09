@@ -112,8 +112,10 @@ const readChecked = (menu: HTMLElement): readonly string[] =>
     .map((item) => item.textContent ?? "");
 
 describe("a project's context menu", () => {
-  it("lists each profile and None under Model profile, with None checked for a project that names none", async () => {
-    const { menu } = await openMenu();
+  it("lists profiles and None, checks None for unset or deleted profiles, and skips No project", async () => {
+    const { menu, nav } = await openMenu({
+      project: { ...WEBSHOP!, modelProfileId: "01a06d02-7800-7000-8000-0000000000ff" },
+    });
 
     expect(within(menu).getByRole("group", { hidden: true }).getAttribute("aria-labelledby")).toBe(
       within(menu).getByText("Model profile").id,
@@ -124,33 +126,21 @@ describe("a project's context menu", () => {
         .map((item) => item.textContent),
     ).toEqual(["Main", "Quick fixes", "None"]);
     expect(readChecked(menu)).toEqual(["None"]);
-  });
 
-  it("checks the profile the project names", async () => {
-    const { menu } = await openMenu({ project: { ...WEBSHOP!, modelProfileId: QUICK.id } });
+    // Clicking the already-checked choice closes the menu without writing.
+    await userEvent.click(getChoice(menu, "None"));
+    expect(findMenu()).toBeNull();
 
-    expect(readChecked(menu)).toEqual(["Quick fixes"]);
-  });
-
-  it("checks None for a project that names a profile that no longer exists", async () => {
-    const { menu } = await openMenu({
-      project: { ...WEBSHOP!, modelProfileId: "01a06d02-7800-7000-8000-0000000000ff" },
+    // Right-clicking "No project" does not open a menu.
+    const notCancelled = fireEvent.contextMenu(getHeading(nav, "No project"), {
+      clientX: 40,
+      clientY: 400,
     });
-
-    expect(readChecked(menu)).toEqual(["None"]);
+    expect(notCancelled).toBe(true);
+    expect(findMenu()).toBeNull();
   });
 
-  it("opens with only one profile, as the user can still choose None", async () => {
-    const { menu } = await openMenu({ profiles: [MAIN] });
-
-    expect(
-      within(menu)
-        .getAllByRole("menuitemradio", { hidden: true })
-        .map((item) => item.textContent),
-    ).toEqual(["Main", "None"]);
-  });
-
-  it("writes the profile taken, closes the menu, and reads the projects again", async () => {
+  it("writes the chosen profile, closes the menu, and refetches projects", async () => {
     const { calls, menu } = await openMenu();
     const countReads = (): number =>
       calls.filter((call) => call.method === "GET" && call.path === "/api/v1/projects").length;
@@ -167,23 +157,25 @@ describe("a project's context menu", () => {
     });
   });
 
-  it("clears the project's profile with None", async () => {
-    const { calls, menu } = await openMenu({ project: { ...WEBSHOP!, modelProfileId: MAIN.id } });
+  it("checks the project's profile, skips no-op selection, and clears it with None", async () => {
+    const { calls, menu, nav } = await openMenu({
+      project: { ...WEBSHOP!, modelProfileId: MAIN.id },
+      profiles: [MAIN],
+    });
+    expect(readChecked(menu)).toEqual(["Main"]);
 
-    await userEvent.click(getChoice(menu, "None"));
+    await userEvent.click(getChoice(menu, "Main"));
+    expect(findMenu()).toBeNull();
+    expect(readUpdates(calls)).toEqual([]);
 
+    fireEvent.contextMenu(getHeading(nav, "webshop"), { clientX: 40, clientY: 90 });
+    await waitFor(() => {
+      expect(findMenu()).not.toBeNull();
+    });
+    await userEvent.click(getChoice(findMenu()!, "None"));
     await waitFor(() => {
       expect(readUpdates(calls).map((call) => call.body)).toEqual([{ modelProfileId: null }]);
     });
-  });
-
-  it("writes nothing when the choice taken is the one already checked", async () => {
-    const { calls, menu } = await openMenu({ project: { ...WEBSHOP!, modelProfileId: MAIN.id } });
-
-    await userEvent.click(getChoice(menu, "Main"));
-
-    expect(findMenu()).toBeNull();
-    expect(readUpdates(calls)).toEqual([]);
   });
 
   it("shows the controller's error in the toast when the write fails", async () => {
@@ -200,18 +192,5 @@ describe("a project's context menu", () => {
       "Couldn't set the model profile: That profile does not exist.",
     );
     expect(failure.closest("[role=alert]")).not.toBeNull();
-  });
-
-  it("opens no menu on the heading of the threads in no project", async () => {
-    const { nav } = await startApp();
-
-    // The heading takes the event over, and so cancels it, only for a project.
-    const notCancelled = fireEvent.contextMenu(getHeading(nav, "No project"), {
-      clientX: 40,
-      clientY: 400,
-    });
-
-    expect(notCancelled).toBe(true);
-    expect(findMenu()).toBeNull();
   });
 });

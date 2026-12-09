@@ -363,15 +363,13 @@ describe("the join of a signal to its entity", () => {
     },
   ];
 
-  for (const joinCase of cases) {
-    it(joinCase.name, async () => {
+  it("joins open work-kind signals to their entities, keeps entities while open, and reads only full work records for Intake", async () => {
+    for (const joinCase of cases) {
       const found = await run((context) => joinCase.arrange(context));
-      expect(found).toEqual(joinCase.expected);
-    });
-  }
+      expect(found, joinCase.name).toEqual(joinCase.expected);
+    }
 
-  it("keeps an entity the sweep would delete while one signal is open, and drops it after", async () => {
-    const steps = await run(({ repository, refresh, sql }) =>
+    const pruneSteps = await run(({ repository, refresh, sql }) =>
       Effect.gen(function* () {
         yield* refresh(ACCOUNT_A, [ticket("old")], 1);
         const id = yield* raiseSignal(ticketRef("old"));
@@ -385,12 +383,10 @@ describe("the join of a signal to its entity", () => {
         return { withSignal, withoutSignal };
       }),
     );
-    expect(steps.withSignal.entities).toBe(0);
-    expect(steps.withoutSignal.entities).toBe(1);
-  });
+    expect(pruneSteps.withSignal.entities).toBe(0);
+    expect(pruneSteps.withoutSignal.entities).toBe(1);
 
-  it("reads the full records of work kinds for the Intake, and nothing else", async () => {
-    const found = await run(({ repository, refresh, reconcile }) =>
+    const intakeRecords = await run(({ repository, refresh, reconcile }) =>
       Effect.gen(function* () {
         yield* refresh(ACCOUNT_A, [ticket("a")], 1);
         yield* reconcile(ACCOUNT_A, [project], 1);
@@ -413,8 +409,8 @@ describe("the join of a signal to its entity", () => {
         ]);
       }),
     );
-    expect([...found.keys()]).toEqual([ticketRef("a")]);
-    expect(found.get(ticketRef("a"))).toMatchObject({
+    expect([...intakeRecords.keys()]).toEqual([ticketRef("a")]);
+    expect(intakeRecords.get(ticketRef("a"))).toMatchObject({
       kind: TICKET_KIND,
       identifier: "T",
       title: "Ticket a",
@@ -423,8 +419,8 @@ describe("the join of a signal to its entity", () => {
 });
 
 describe("Inbox membership and arrivals", () => {
-  it("brings a card in with an open signal and no concern, takes it out when the signal ends, and leaves the counts consistent", async () => {
-    const steps = await run(({ refresh, sql }) =>
+  it("tracks signal-driven membership, arrivals across concern/signal/dismiss transitions, distinct openKinds cap, and latest ask tie-break", async () => {
+    const membership = await run(({ refresh, sql }) =>
       Effect.gen(function* () {
         yield* refresh(ACCOUNT_A, [ticket("quiet")], 1);
         const before = yield* readInbox(3);
@@ -438,23 +434,19 @@ describe("Inbox membership and arrivals", () => {
         return { before, during, counts, after };
       }),
     );
-    expect(cardRefs(steps.before)).toEqual([]);
-    expect(cardRefs(steps.during)).toEqual([ticketRef("quiet")]);
-    expect(steps.during.total).toBe(1);
-    expect(steps.counts.savedQueries.find((query) => query.id === "everything")!.count).toBe(1);
-    expect(steps.counts.savedQueries.find((query) => query.id === "waits")!.count).toBe(1);
-    expect(cardRefs(steps.after)).toEqual([]);
-  });
+    expect(cardRefs(membership.before)).toEqual([]);
+    expect(cardRefs(membership.during)).toEqual([ticketRef("quiet")]);
+    expect(membership.during.total).toBe(1);
+    expect(membership.counts.savedQueries.find((q) => q.id === "everything")!.count).toBe(1);
+    expect(membership.counts.savedQueries.find((q) => q.id === "waits")!.count).toBe(1);
+    expect(cardRefs(membership.after)).toEqual([]);
 
-  it("makes a card that a signal alone creates an arrival, and a card it lands on no second one", async () => {
-    const steps = await run(({ repository, refresh, reconcile }) =>
+    const arrivals = await run(({ repository, refresh, reconcile }) =>
       Effect.gen(function* () {
-        // The signal came first: the refresh creates the entity and the card arrives.
         yield* raiseSignal(ticketRef("new"));
         yield* refresh(ACCOUNT_A, [ticket("new")], 3);
         const created = (yield* readSidebarCounts(3)).newestArrival;
 
-        // An entity that was off the clock gains a signal.
         yield* refresh(ACCOUNT_A, [ticket("known")], 4);
         yield* repository.recordArrivalAfter(
           ticketRef("known"),
@@ -464,7 +456,6 @@ describe("Inbox membership and arrivals", () => {
         );
         const raised = (yield* readSidebarCounts(5)).newestArrival;
 
-        // A second signal, from a second Connection, on a card on the clock already.
         yield* repository.recordArrivalAfter(
           ticketRef("known"),
           at(6),
@@ -473,7 +464,9 @@ describe("Inbox membership and arrivals", () => {
         );
         const afterSecond = (yield* readSidebarCounts(6)).newestArrival;
 
-        // A signal on a card that concerns the user already.
+        yield* reconcile(ACCOUNT_A, [ticket("known", { concerns: ["assigned"] })], 6);
+        const afterConcernOnKnown = (yield* readSidebarCounts(6)).newestArrival;
+
         yield* reconcile(ACCOUNT_A, [ticket("mine", { concerns: ["assigned"] })], 7);
         const mineArrival = (yield* readSidebarCounts(7)).newestArrival;
         yield* repository.recordArrivalAfter(
@@ -484,56 +477,18 @@ describe("Inbox membership and arrivals", () => {
         );
         const afterMine = (yield* readSidebarCounts(8)).newestArrival;
 
-        // A ref with no entity does nothing.
         yield* repository.recordArrivalAfter(ticketRef("nobody"), at(9), ASKING_KINDS, Effect.void);
-        return { created, raised, afterSecond, mineArrival, afterMine };
+        return { created, raised, afterSecond, afterConcernOnKnown, mineArrival, afterMine };
       }),
     );
-    expect(steps.created).toBe(1);
-    expect(steps.raised).toBe(2);
-    expect(steps.afterSecond).toBe(2);
-    // The card concerned the user already, but it begins to ask: that is a new arrival of "Someone waits on me".
-    expect(steps.afterMine).toBeGreaterThan(steps.mineArrival);
-  });
+    expect(arrivals.created).toBe(1);
+    expect(arrivals.raised).toBe(2);
+    expect(arrivals.afterSecond).toBe(2);
+    expect(arrivals.afterConcernOnKnown).toBe(2);
+    expect(arrivals.mineArrival).toBe(2);
+    expect(arrivals.afterMine).toBeGreaterThan(arrivals.mineArrival);
 
-  it("records no second arrival when a concern joins a card that a live ask holds, and one when an ask joins a concerned card", async () => {
-    const steps = await run(({ repository, refresh, reconcile }) =>
-      Effect.gen(function* () {
-        // Signal first: the signal brings the quiet card onto the clock, then the first concern comes.
-        yield* refresh(ACCOUNT_A, [ticket("signal-first")], 1);
-        yield* repository.recordArrivalAfter(
-          ticketRef("signal-first"),
-          at(2),
-          ASKING_KINDS,
-          raiseSignal(ticketRef("signal-first")),
-        );
-        const signalArrival = (yield* readSidebarCounts(2)).newestArrival;
-        yield* reconcile(ACCOUNT_A, [ticket("signal-first", { concerns: ["assigned"] })], 3);
-        const afterConcern = (yield* readSidebarCounts(3)).newestArrival;
-
-        // Concern first: a later signal finds the card on the clock already.
-        yield* reconcile(ACCOUNT_A, [ticket("concern-first", { concerns: ["assigned"] })], 4);
-        const concernArrival = (yield* readSidebarCounts(4)).newestArrival;
-        yield* repository.recordArrivalAfter(
-          ticketRef("concern-first"),
-          at(5),
-          ASKING_KINDS,
-          raiseSignal(ticketRef("concern-first")),
-        );
-        const afterSignal = (yield* readSidebarCounts(5)).newestArrival;
-        return { signalArrival, afterConcern, concernArrival, afterSignal };
-      }),
-    );
-    expect(steps.signalArrival).toBe(1);
-    expect(steps.afterConcern).toBe(steps.signalArrival);
-    // The concerned card is not in "Someone waits on me", so its arrival is not the newest there.
-    expect(steps.concernArrival).toBe(steps.signalArrival);
-    // A thing that only begins to ask later arrives in "Someone waits on me" then, not before.
-    expect(steps.afterSignal).toBeGreaterThan(steps.concernArrival);
-  });
-
-  it("keeps a dismissed card off the Inbox for a signal that asks nothing, and brings it back as an arrival for an ask", async () => {
-    const steps = await run(({ repository, refresh, sql }) =>
+    const dismissed = await run(({ repository, refresh, sql }) =>
       Effect.gen(function* () {
         yield* refresh(ACCOUNT_A, [ticket("hidden")], 1);
         const rows = yield* sql<{ readonly id: Uint8Array }>`
@@ -566,66 +521,46 @@ describe("Inbox membership and arrivals", () => {
         return { quiet, quietArrival, open: open[0]!.n, suggestions, back, backArrival };
       }),
     );
-    expect(cardRefs(steps.quiet)).toEqual([]);
-    expect(steps.quietArrival).toBe(0);
-    expect(steps.open).toBe(1);
-    expect(steps.suggestions).toEqual([]);
-    expect(cardRefs(steps.back)).toEqual([ticketRef("hidden")]);
-    expect(steps.back.things[0]!.dismissedAt).toBe(at(2));
-    expect(steps.backArrival).toBeGreaterThan(0);
-  });
+    expect(cardRefs(dismissed.quiet)).toEqual([]);
+    expect(dismissed.quietArrival).toBe(0);
+    expect(dismissed.open).toBe(1);
+    expect(dismissed.suggestions).toEqual([]);
+    expect(cardRefs(dismissed.back)).toEqual([ticketRef("hidden")]);
+    expect(dismissed.back.things[0]!.dismissedAt).toBe(at(2));
+    expect(dismissed.backArrival).toBeGreaterThan(0);
 
-  it("lists the distinct kinds of all the open signals on a card, and of resolved ones never", async () => {
-    const inbox = await run(({ refresh, reconcile }) =>
+    const kindsAndOrder = await run(({ refresh, reconcile }) =>
       Effect.gen(function* () {
-        yield* refresh(ACCOUNT_A, [ticket("two")], 1);
+        yield* refresh(ACCOUNT_A, [ticket("two"), ticket("many"), ticket("order")], 1);
         yield* reconcile(ACCOUNT_A, [ticket("three", { concerns: ["assigned"] })], 1);
         yield* raiseSignal(ticketRef("two"), { kind: "acme-tracker/mentioned" });
         yield* raiseSignal(ticketRef("two"), { kind: "acme-tracker/mentioned", createdAt: at(3) });
         yield* raiseSignal(ticketRef("two"), { kind: "acme-tracker/assigned" });
         yield* raiseSignal(ticketRef("two"), { kind: "acme-tracker/closed", resolved: true });
-        return yield* readInbox(5);
-      }),
-    );
-    const kindsOf = (name: string) =>
-      inbox.things.find((card) => card.ref === ticketRef(name))!.openKinds;
-    expect(kindsOf("two")).toEqual(["acme-tracker/assigned", "acme-tracker/mentioned"]);
-    expect(kindsOf("three")).toEqual([]);
-  });
-
-  it("cuts the open kinds of a card to the bound, keeping the first ones in order", async () => {
-    const inbox = await run(({ refresh }) =>
-      Effect.gen(function* () {
-        yield* refresh(ACCOUNT_A, [ticket("two")], 1);
         for (let index = MAX_ENTITY_SIGNALS + 5; index > 0; index--) {
-          yield* raiseSignal(ticketRef("two"), {
+          yield* raiseSignal(ticketRef("many"), {
             kind: `acme-tracker/kind-${String(index).padStart(3, "0")}`,
           });
         }
-        return yield* readInbox(5);
-      }),
-    );
-    const kinds = inbox.things[0]!.openKinds;
-    expect(kinds).toHaveLength(MAX_ENTITY_SIGNALS);
-    expect(kinds[0]).toBe("acme-tracker/kind-001");
-    expect(kinds.at(-1)).toBe(`acme-tracker/kind-0${String(MAX_ENTITY_SIGNALS)}`);
-  });
-
-  it("picks the latest signal by creation time, then id", async () => {
-    const latest = await run(({ refresh }) =>
-      Effect.gen(function* () {
-        yield* refresh(ACCOUNT_A, [ticket("order")], 1);
         yield* raiseSignal(ticketRef("order"), { createdAt: at(5), title: "Older id, same time" });
         const newer = yield* raiseSignal(ticketRef("order"), {
           createdAt: at(5),
           title: "Newer id, same time",
         });
         yield* raiseSignal(ticketRef("order"), { createdAt: at(4), title: "Earlier" });
-        const inbox = yield* readInbox(6);
-        return { line: inbox.things[0]!.asks[0], newer };
+        return { inbox: yield* readInbox(6), newer };
       }),
     );
-    expect(latest.line?.id).toBe(latest.newer);
+    const cardOf = (name: string) =>
+      kindsAndOrder.inbox.things.find((card) => card.ref === ticketRef(name))!;
+    expect(cardOf("two").openKinds).toEqual(["acme-tracker/assigned", "acme-tracker/mentioned"]);
+    expect(cardOf("three").openKinds).toEqual([]);
+    expect(cardOf("many").openKinds).toHaveLength(MAX_ENTITY_SIGNALS);
+    expect(cardOf("many").openKinds[0]).toBe("acme-tracker/kind-001");
+    expect(cardOf("many").openKinds.at(-1)).toBe(
+      `acme-tracker/kind-0${String(MAX_ENTITY_SIGNALS)}`,
+    );
+    expect(cardOf("order").asks[0]?.id).toBe(kindsAndOrder.newer);
   });
 
   it("sends the same number of statements for 3 cards with signals as for 40", async () => {
@@ -711,23 +646,11 @@ describe("the sentence of an ask and the lines of a detail", () => {
       };
     });
 
-  it("fills the kind's words for the signal with the asker, on the ask and on every line", async () => {
+  it("formats kind words with asker, falls back to title on missing words/person/core kind, and truncates long titles", async () => {
     const found = await run(({ repository, refresh, sql }) =>
       Effect.gen(function* () {
-        yield* refresh(ACCOUNT_A, [ticket("words")], 1);
+        yield* refresh(ACCOUNT_A, [ticket("words"), ticket("fallback"), ticket("long")], 1);
         yield* raiseSignal(ticketRef("words"), { asker: "Marta", createdAt: at(2) });
-        return yield* sentences(repository, sql, ticketRef("words"));
-      }),
-    );
-    const expected = { say: "Marta mentioned you", tone: "attention" };
-    expect(found.asks).toEqual([expected]);
-    expect(found.lines).toEqual([expected]);
-  });
-
-  it("falls back to the title when the words are missing, need a person the signal lacks, or the kind is a core kind", async () => {
-    const found = await run(({ repository, refresh, sql }) =>
-      Effect.gen(function* () {
-        yield* refresh(ACCOUNT_A, [ticket("fallback")], 1);
         yield* raiseSignal(ticketRef("fallback"), { createdAt: at(2), title: "No person" });
         yield* raiseSignal(ticketRef("fallback"), {
           createdAt: at(3),
@@ -740,34 +663,31 @@ describe("the sentence of an ask and the lines of a detail", () => {
           kind: "fyi",
           title: "A core note",
         });
-        return yield* sentences(repository, sql, ticketRef("fallback"));
-      }),
-    );
-    expect(found.lines).toEqual([
-      { say: "No person", tone: "plain" },
-      { say: "No words", tone: "plain" },
-      { say: "A core note", tone: "plain" },
-    ]);
-    // The core note asks nothing, so it is a line of the detail and no ask.
-    expect(found.asks).toEqual([
-      { say: "No words", tone: "plain" },
-      { say: "No person", tone: "plain" },
-    ]);
-  });
-
-  it("cuts a long title at a word to the length a sentence allows", async () => {
-    const found = await run(({ repository, refresh, sql }) =>
-      Effect.gen(function* () {
-        yield* refresh(ACCOUNT_A, [ticket("long")], 1);
         yield* raiseSignal(ticketRef("long"), {
           kind: "acme-tracker/unlisted",
           title: `${"word ".repeat(100)}end`,
         });
-        return yield* sentences(repository, sql, ticketRef("long"));
+        return {
+          words: yield* sentences(repository, sql, ticketRef("words")),
+          fallback: yield* sentences(repository, sql, ticketRef("fallback")),
+          long: yield* sentences(repository, sql, ticketRef("long")),
+        };
       }),
     );
-    expect(found.asks[0]!.say.length).toBeLessThanOrEqual(200);
-    expect(found.asks[0]!.say.endsWith("word…")).toBe(true);
+    const expected = { say: "Marta mentioned you", tone: "attention" };
+    expect(found.words.asks).toEqual([expected]);
+    expect(found.words.lines).toEqual([expected]);
+    expect(found.fallback.lines).toEqual([
+      { say: "No person", tone: "plain" },
+      { say: "No words", tone: "plain" },
+      { say: "A core note", tone: "plain" },
+    ]);
+    expect(found.fallback.asks).toEqual([
+      { say: "No words", tone: "plain" },
+      { say: "No person", tone: "plain" },
+    ]);
+    expect(found.long.asks[0]!.say.length).toBeLessThanOrEqual(200);
+    expect(found.long.asks[0]!.say.endsWith("word…")).toBe(true);
   });
 });
 
@@ -778,72 +698,57 @@ describe("what the detail selects", () => {
       (index) => raiseSignal(ref, options(index)),
     );
 
-  it("keeps the newest 50 open signals across two Connections, and counts the rest", async () => {
-    const detail = await run(({ repository, refresh, sql }) =>
+  it("caps at newest 50 signals (open before resolved, oldest first) and returns empty counts when none", async () => {
+    const result = await run(({ repository, refresh, sql }) =>
       Effect.gen(function* () {
-        yield* refresh(ACCOUNT_A, [ticket("busy")], 1);
+        yield* refresh(
+          ACCOUNT_A,
+          [ticket("busy"), ticket("mixed"), ticket("empty", { concerns: ["assigned"] })],
+          1,
+        );
         yield* raiseMany(ticketRef("busy"), 60, (index) => ({
           createdAt: at(10 + index),
           connectionId: index % 2 === 0 ? ACCOUNT_A : ACCOUNT_B,
           title: `Signal ${index}`,
         }));
-        return yield* readDetail(repository, sql, ticketRef("busy"), 100);
-      }),
-    );
-    expect(detail.signals).toHaveLength(50);
-    expect(detail.openCount).toBe(60);
-    expect(detail.signalCount).toBe(60);
-    // The ten oldest are left out, and the rest is in time order.
-    expect(detail.signals[0]!.title).toBe("Signal 10");
-    expect(detail.signals[49]!.title).toBe("Signal 59");
-  });
-
-  it("lets open signals push resolved ones out, and returns what it selected oldest first", async () => {
-    const detail = await run(({ repository, refresh, sql }) =>
-      Effect.gen(function* () {
-        yield* refresh(ACCOUNT_A, [ticket("mixed")], 1);
         yield* raiseMany(ticketRef("mixed"), 60, (index) => ({
           createdAt: at(10 + index),
           resolved: true,
           title: `Resolved ${index}`,
         }));
-        // Open signals sit between the resolved ones in time.
         yield* raiseMany(ticketRef("mixed"), 3, (index) => ({
           createdAt: at(20 + index * 10),
           title: `Open ${index}`,
         }));
-        return yield* readDetail(repository, sql, ticketRef("mixed"), 100);
+        return {
+          busy: yield* readDetail(repository, sql, ticketRef("busy"), 100),
+          mixed: yield* readDetail(repository, sql, ticketRef("mixed"), 100),
+          empty: yield* readDetail(repository, sql, ticketRef("empty"), 100),
+        };
       }),
     );
-    expect(detail.signals).toHaveLength(50);
-    expect(detail.openCount).toBe(3);
-    expect(detail.signalCount).toBe(63);
-    const titles = detail.signals.map((line) => line.title);
-    expect(titles.filter((title) => title.startsWith("Open"))).toEqual([
-      "Open 0",
-      "Open 1",
-      "Open 2",
-    ]);
-    // 47 resolved ones fill the room: the newest 47, Resolved 13 to Resolved 59.
-    expect(titles.filter((title) => title.startsWith("Resolved"))).toHaveLength(47);
+
+    expect(result.busy.signals).toHaveLength(50);
+    expect(result.busy.openCount).toBe(60);
+    expect(result.busy.signalCount).toBe(60);
+    expect(result.busy.signals[0]!.title).toBe("Signal 10");
+    expect(result.busy.signals[49]!.title).toBe("Signal 59");
+
+    expect(result.mixed.signals).toHaveLength(50);
+    expect(result.mixed.openCount).toBe(3);
+    expect(result.mixed.signalCount).toBe(63);
+    const titles = result.mixed.signals.map((line) => line.title);
+    expect(titles.filter((t) => t.startsWith("Open"))).toEqual(["Open 0", "Open 1", "Open 2"]);
+    expect(titles.filter((t) => t.startsWith("Resolved"))).toHaveLength(47);
     expect(titles).toContain("Resolved 59");
     expect(titles).not.toContain("Resolved 12");
-    const times = detail.signals.map((line) => line.createdAt);
+    const times = result.mixed.signals.map((line) => line.createdAt);
     expect(times).toEqual([...times].sort());
-    expect(detail.signals.find((line) => line.title === "Resolved 59")).toMatchObject({
+    expect(result.mixed.signals.find((line) => line.title === "Resolved 59")).toMatchObject({
       status: "resolved",
       outcome: "Marked done",
     });
-  });
-
-  it("returns no lines and zero counts for a thing with no signals", async () => {
-    const detail = await run(({ repository, refresh, sql }) =>
-      Effect.gen(function* () {
-        yield* refresh(ACCOUNT_A, [ticket("empty", { concerns: ["assigned"] })], 1);
-        return yield* readDetail(repository, sql, ticketRef("empty"), 2);
-      }),
-    );
-    expect(detail).toMatchObject({ signals: [], openCount: 0, signalCount: 0 });
+    expect(result.empty).toMatchObject({ signals: [], openCount: 0, signalCount: 0 });
   });
 });
 
@@ -863,67 +768,78 @@ describe("what a signal keeps wanted", () => {
       now: at(minutes),
     });
 
-  it("lists the open signals of a work kind that have no entity, for the Connection they came through", async () => {
-    const found = await run(({ repository }) =>
+  it("lists open work-kind signal refs per Connection with backoff, protects observations from prune, refreshes without concerns, and wants ancestors", async () => {
+    const basic = await run(({ repository, sql }) =>
       Effect.gen(function* () {
         yield* raiseSignal(ticketRef("mention"));
         yield* raiseSignal(ticketRef("second"));
         yield* raiseSignal(ticketRef("resolved"), { resolved: true });
         yield* raiseSignal(ticketRef("theirs"), { connectionId: ACCOUNT_B });
         yield* raiseSignal(epicRef("elsewhere"));
-        return {
-          a: yield* wanted(repository, ACCOUNT_A, 5, TICKET_PREFIX, true),
-          b: yield* wanted(repository, ACCOUNT_B, 5, TICKET_PREFIX, true),
-          withoutSignals: yield* wanted(repository, ACCOUNT_A, 5, TICKET_PREFIX, false),
-        };
-      }),
-    );
-    expect(found.a).toEqual([ticketRef("mention"), ticketRef("second")]);
-    expect(found.b).toEqual([ticketRef("theirs")]);
-    expect(found.withoutSignals).toEqual([]);
-  });
-
-  it("does not offer a signal on a place, and keeps asking for a ref that failed only after its backoff", async () => {
-    const found = await run(({ repository }) =>
-      Effect.gen(function* () {
         yield* raiseSignal(PROJECT);
-        yield* raiseSignal(ticketRef("flaky"));
+        const a = yield* wanted(repository, ACCOUNT_A, 5, TICKET_PREFIX, true);
+        const b = yield* wanted(repository, ACCOUNT_B, 5, TICKET_PREFIX, true);
+        const withoutSignals = yield* wanted(repository, ACCOUNT_A, 5, TICKET_PREFIX, false);
         const place = yield* wanted(repository, ACCOUNT_A, 5, "acme-tracker:project:", false);
-        const first = yield* wanted(repository, ACCOUNT_A, 5, TICKET_PREFIX, true);
+
         yield* repository.reportMissing({
           connectionId: ACCOUNT_A,
-          ref: ticketRef("flaky"),
+          ref: ticketRef("mention"),
           reason: "inaccessible",
           environment: environment(5),
         });
         const backingOff = yield* wanted(repository, ACCOUNT_A, 6, TICKET_PREFIX, true);
         const later = yield* wanted(repository, ACCOUNT_A, 8, TICKET_PREFIX, true);
-        return { place, first, backingOff, later };
+        const pruned = yield* repository.pruneEntities(new Date(BASE + 60 * DAY).toISOString());
+        const attempts = yield* sql<{ readonly attempt_count: number }>`
+          SELECT attempt_count FROM external_entity_observations WHERE ref = ${ticketRef("mention")}`;
+        return {
+          a,
+          b,
+          withoutSignals,
+          place,
+          backingOff,
+          later,
+          pruned,
+          attempts: attempts.map((r) => r.attempt_count),
+        };
       }),
     );
-    expect(found).toEqual({
-      place: [],
-      first: [ticketRef("flaky")],
-      backingOff: [],
-      later: [ticketRef("flaky")],
-    });
-  });
+    expect(basic.a).toEqual([ticketRef("mention"), ticketRef("second")]);
+    expect(basic.b).toEqual([ticketRef("theirs")]);
+    expect(basic.withoutSignals).toEqual([]);
+    expect(basic.place).toEqual([]);
+    expect(basic.backingOff).toEqual([ticketRef("second")]);
+    expect(basic.later).toEqual([ticketRef("mention"), ticketRef("second")]);
+    expect(basic.pruned.observations).toBe(0);
+    expect(basic.attempts).toEqual([1]);
 
-  it("creates the entity with no concern on refresh, never touches another Connection's concerns, and lets it go when the signal ends", async () => {
-    const steps = await run(({ reconcile, refresh, sql }) =>
+    const refreshAndAncestors = await run(({ repository, reconcile, refresh, sql }) =>
       Effect.gen(function* () {
-        // Another Connection already says this ticket concerns the user.
-        yield* reconcile(ACCOUNT_B, [ticket("shared", { concerns: ["assigned"] })], 1);
-        const id = yield* raiseSignal(ticketRef("shared"), { connectionId: ACCOUNT_A });
+        yield* reconcile(
+          ACCOUNT_B,
+          [
+            ticket("shared", {
+              concerns: ["assigned"],
+              relations: { complete: true, partOf: [PROJECT], linked: [] },
+            }),
+          ],
+          1,
+        );
+        yield* raiseSignal(ticketRef("shared"), { connectionId: ACCOUNT_A });
         yield* refresh(ACCOUNT_A, [ticket("shared")], 3);
-        const concerns = yield* sql<{
-          readonly connection_id: Uint8Array;
-          readonly concerns: string;
-        }>`
-          SELECT connection_id, concerns FROM external_entity_observations
+        const concerns = yield* sql<{ readonly concerns: string }>`
+          SELECT concerns FROM external_entity_observations
           WHERE ref = ${ticketRef("shared")} ORDER BY concerns`;
 
-        // A mention of a thing nobody lists: the refresh creates it, with no concern.
+        const ancestorWanted = yield* wanted(
+          repository,
+          ACCOUNT_A,
+          5,
+          "acme-tracker:project:",
+          false,
+        );
+
         const mention = yield* raiseSignal(ticketRef("mention"));
         yield* refresh(ACCOUNT_A, [ticket("mention")], 4);
         const withSignal = cardRefs(yield* readInbox(5));
@@ -931,53 +847,20 @@ describe("what a signal keeps wanted", () => {
           resolution = '{"kind":"decided","outcome":"x","actor":"user","origin":"web","at":"2026-03-01T00:06:00.000Z"}'
           WHERE id = ${uuidFromString(mention)}`;
         const withoutSignal = cardRefs(yield* readInbox(7));
-        void id;
-        return { concerns, withSignal, withoutSignal };
+        return {
+          concerns: concerns.map((r) => r.concerns),
+          ancestorWanted,
+          withSignal,
+          withoutSignal,
+        };
       }),
     );
-    expect(steps.concerns.map((row) => row.concerns)).toEqual(['["assigned"]', "[]"]);
-    expect([...steps.withSignal].sort()).toEqual([ticketRef("mention"), ticketRef("shared")]);
-    expect(steps.withoutSignal).toEqual([ticketRef("shared")]);
-  });
-
-  it("keeps the observation of a ref a signal waits on when the sweep runs", async () => {
-    const kept = await run(({ repository, sql }) =>
-      Effect.gen(function* () {
-        yield* raiseSignal(ticketRef("waiting"));
-        yield* wanted(repository, ACCOUNT_A, 5, TICKET_PREFIX, true);
-        yield* repository.reportMissing({
-          connectionId: ACCOUNT_A,
-          ref: ticketRef("waiting"),
-          reason: "inaccessible",
-          environment: environment(5),
-        });
-        const result = yield* repository.pruneEntities(new Date(BASE + 60 * DAY).toISOString());
-        const rows = yield* sql<{ readonly attempt_count: number }>`
-          SELECT attempt_count FROM external_entity_observations WHERE ref = ${ticketRef("waiting")}`;
-        return { result, attempts: rows.map((row) => row.attempt_count) };
-      }),
-    );
-    expect(kept.result.observations).toBe(0);
-    expect(kept.attempts).toEqual([1]);
-  });
-
-  it("wants the ancestors of a thing a signal holds, so its card can show where it lives", async () => {
-    const found = await run(({ repository, reconcile, sql }) =>
-      Effect.gen(function* () {
-        yield* reconcile(
-          ACCOUNT_B,
-          [
-            ticket("held", {
-              relations: { complete: true, partOf: [PROJECT], linked: [] },
-            }),
-          ],
-          1,
-        );
-        yield* raiseSignal(ticketRef("held"));
-        void sql;
-        return yield* wanted(repository, ACCOUNT_A, 5, "acme-tracker:project:", false);
-      }),
-    );
-    expect(found).toEqual([PROJECT]);
+    expect(refreshAndAncestors.concerns).toEqual(['["assigned"]', "[]"]);
+    expect(refreshAndAncestors.ancestorWanted).toEqual([PROJECT]);
+    expect([...refreshAndAncestors.withSignal].sort()).toEqual([
+      ticketRef("mention"),
+      ticketRef("shared"),
+    ]);
+    expect(refreshAndAncestors.withoutSignal).toEqual([ticketRef("shared")]);
   });
 });

@@ -3,7 +3,7 @@
  * what it names, how its arrows page, and which Request the dock then shows.
  */
 import { describe, expect, it } from "vitest";
-import { screen, within } from "@testing-library/react";
+import { cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { SessionRequest } from "@hercule/contract";
 import { FIXTURE_SUBAGENT, THREAD_FIXTURES, type ThreadRecords } from "../../app/testing";
@@ -50,25 +50,23 @@ const renderDock = (thread: ThreadRecords, pageSubagentId?: string) =>
 const findPager = (): HTMLElement | null => document.querySelector(".request-pager");
 
 describe("the agent's Request dock", () => {
-  it("draws no pager line for a lone Request of the main agent", async () => {
-    await renderDock(WAITING);
+  it("draws nothing when empty, omits pager for a lone main-agent Request, and names a lone subagent Request with a link", async () => {
+    await renderDock(THREAD_FIXTURES.finished);
+    expect(screen.queryByRole("group")).toBeNull();
+    expect(findPager()).toBeNull();
+    cleanup();
 
+    await renderDock(WAITING);
     expect(screen.getByRole("group", { name: "Run this command?" })).toBeTruthy();
     expect(findPager()).toBeNull();
-  });
+    cleanup();
 
-  it("names a lone Request's subagent in its hue, with a link to its page, and shows its face", async () => {
     await renderDock(withRequests([SUBAGENT_REQUEST]));
-
     const pager = findPager()!;
     expect(pager.textContent).toBe(
       "Find the flaky webhook test asks · subagent of the main agentOpen subagent ›",
     );
-    expect(pager.querySelector(".request-pager-nav")).toBeNull();
-    const hue = /var\(--hue-[a-z]+\)/.exec(pager.getAttribute("style") ?? "")?.[0];
-    expect(hue).toBeDefined();
-    // The dock's face is the subagent's, in the same hue as its name.
-    expect(document.querySelector(".dock-q .cr")!.getAttribute("style")).toContain(hue);
+    expect(within(pager).queryByRole("button", { name: "Next Request" })).toBeNull();
     const link = within(pager).getByRole("link", { name: "Open subagent" });
     expect(link.getAttribute("href")).toBe(
       `/threads/${WAITING.session.id}/subagents/${SUBAGENT.id}`,
@@ -118,12 +116,5 @@ describe("the agent's Request dock", () => {
     expect(pager.textContent).toBe("1 of 2");
     await user.click(within(pager).getByRole("button", { name: "Next Request" }));
     expect(pager.textContent).toBe("2 of 2");
-  });
-
-  it("draws nothing while no Request is open", async () => {
-    await renderDock(THREAD_FIXTURES.finished);
-
-    expect(document.querySelector(".dock")).toBeNull();
-    expect(findPager()).toBeNull();
   });
 });

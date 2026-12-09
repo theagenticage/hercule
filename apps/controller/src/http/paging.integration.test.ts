@@ -46,36 +46,27 @@ const mintThreeKeys = async (base: string, token: string): Promise<void> => {
   }
 };
 
-describe("sort over the wire", () => {
-  it("reverses the default order when asked, and rejects a field it cannot sort on", async () => {
-    await withServer(async ({ base }) => {
+describe("paging, sorting, cursors, and query bounds over the wire", () => {
+  const dashes = Buffer.from(JSON.stringify(["x", "-".repeat(36)]), "utf8").toString("base64url");
+
+  it("sorts api-keys and secrets, rejects bad sort/cursor/cross-listing/sort-mismatch cursors, and bounds username and repeated id queries", async () => {
+    await withServer(async ({ base, audit }) => {
       const token = await completeSetup(base);
       await mintThreeKeys(base, token);
 
-      // Newest first is the default for credentials; `sort` must be able to
-      // change it, visibly.
+      // Sort on api-keys
       expect(await listApiKeyNames(base, token, "")).toEqual(["c", "b", "a"]);
       expect(await listApiKeyNames(base, token, "?sort=createdAt:asc")).toEqual(["a", "b", "c"]);
       expect(await listApiKeyNames(base, token, "?sort=createdAt:desc")).toEqual(["c", "b", "a"]);
-      // A key with no direction means `asc`, whatever the listing's default
-      // order, and the request does not fail.
       expect(await listApiKeyNames(base, token, "?sort=createdAt")).toEqual(["a", "b", "c"]);
 
-      const unknownField = await send("GET", base, "/api/v1/api-keys?sort=bogus:asc", { token });
-      expect(unknownField.status).toBe(400);
-      expect(await readErrorCode(unknownField)).toBe("validation");
+      for (const badSort of ["?sort=bogus:asc", "?sort=createdAt:sideways"]) {
+        const resp = await send("GET", base, `/api/v1/api-keys${badSort}`, { token });
+        expect(resp.status, badSort).toBe(400);
+        expect(await readErrorCode(resp), badSort).toBe("validation");
+      }
 
-      const unknownDirection = await send("GET", base, "/api/v1/api-keys?sort=createdAt:sideways", {
-        token,
-      });
-      expect(unknownDirection.status).toBe(400);
-      expect(await readErrorCode(unknownDirection)).toBe("validation");
-    });
-  });
-
-  it("sorts the secrets listing both ways", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
+      // Sort on secrets
       for (const name of ["alpha", "beta"]) {
         const stored = await send("PUT", base, `/api/v1/secrets/plugin/p1/${name}`, {
           body: { value: "v" },
@@ -93,53 +84,25 @@ describe("sort over the wire", () => {
       };
       expect(await listSecretNames("")).toEqual(["alpha", "beta"]);
       expect(await listSecretNames("&sort=name:desc")).toEqual(["beta", "alpha"]);
-    });
-  });
-});
 
-describe("a cursor that is not this listing's", () => {
-  /** A cursor the old, looser cursor check let through, which then caused a 500. */
-  const dashes = Buffer.from(JSON.stringify(["x", "-".repeat(36)]), "utf8").toString("base64url");
-
-  it("is a validation error, not a crash", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
+      // Malformed cursor
       for (const path of ["/api/v1/api-keys", "/api/v1/secrets", "/api/v1/profiles"]) {
         const response = await send("GET", base, `${path}?cursor=${dashes}`, { token });
         expect(response.status, path).toBe(400);
         expect(await readErrorCode(response), path).toBe("validation");
       }
-    });
-  });
 
-  it("is rejected when it came from another listing", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      await mintThreeKeys(base, token);
-      const stored = await send("PUT", base, "/api/v1/secrets/plugin/p1/alpha", {
-        body: { value: "v" },
-        token,
-      });
-      expect(stored.status).toBe(200);
-      // Two secrets now, and three built-in profiles, so both listings have a
-      // second page at limit 1.
+      // Cross-listing cursor
       const fromSecrets = await readNextCursor(base, token, "/api/v1/secrets?limit=1");
       const fromProfiles = await readNextCursor(base, token, "/api/v1/profiles?limit=1");
-
       for (const cursor of [fromSecrets, fromProfiles]) {
         const response = await send("GET", base, `/api/v1/api-keys?cursor=${cursor}`, { token });
         expect(response.status).toBe(400);
         expect(await readErrorCode(response)).toBe("validation");
       }
-    });
-  });
 
-  it("is rejected when it was issued under a different sort", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      await mintThreeKeys(base, token);
+      // Wrong-sort cursor rejected, original sort still works
       const descending = await readNextCursor(base, token, "/api/v1/api-keys?limit=1");
-
       const replayed = await send(
         "GET",
         base,
@@ -148,59 +111,39 @@ describe("a cursor that is not this listing's", () => {
       );
       expect(replayed.status).toBe(400);
       expect(await readErrorCode(replayed)).toBe("validation");
-
-      // The same cursor still works with the sort that issued it.
       expect(await listApiKeyNames(base, token, `?limit=1&cursor=${descending}`)).toEqual(["b"]);
-    });
-  });
-});
 
-describe("bounds on what a caller may send", () => {
-  it("rejects a huge username before it can be authenticated or audited", async () => {
-    await withServer(async ({ base, audit }) => {
-      await completeSetup(base);
-      const response = await post(base, "/api/v1/auth/login", {
+      // Huge username rejected before auth/audit
+      const huge = await post(base, "/api/v1/auth/login", {
         username: "x".repeat(20_000),
         password: "correct horse battery staple",
       });
-      // 400, not 401: the request never reached the credential check, so the
-      // username was not written into the log, which is kept for 90 days.
-      expect(response.status).toBe(400);
-      expect(await readErrorCode(response)).toBe("validation");
+      expect(huge.status).toBe(400);
+      expect(await readErrorCode(huge)).toBe("validation");
       expect(await audit("auth.login.failed")).toHaveLength(0);
-    });
-  });
-});
 
-describe("a query string that names many ids", () => {
-  it.each([
-    { key: "workspaceId", most: MAX_SESSION_WORKSPACE_IDS },
-    { key: "runId", most: MAX_SESSION_RUN_IDS },
-  ])(
-    "answers a session query naming the most $key ids, and refuses one more",
-    async ({ key, most }) => {
-      await withServer(async ({ base }) => {
-        const token = await completeSetup(base);
+      // Repeated id query caps
+      for (const { key, most } of [
+        { key: "workspaceId", most: MAX_SESSION_WORKSPACE_IDS },
+        { key: "runId", most: MAX_SESSION_RUN_IDS },
+      ]) {
         const idsQuery = (count: number): string =>
           Array.from({ length: count }, () => `${key}=${Bun.randomUUIDv7()}`).join("&");
-
-        // The server refuses a request whose headers pass 16 KiB, so a cap that
-        // lets the query string grow past that fails here with a 431.
         const full = await send(
           "GET",
           base,
           `/api/v1/sessions?${idsQuery(most)}&kind=thread&limit=${String(MAX_PAGE_LIMIT)}`,
           { token },
         );
-        expect(full.status, await full.clone().text()).toBe(200);
+        expect(full.status, `${key} at cap: ${await full.clone().text()}`).toBe(200);
         expect(((await full.json()) as { items: ReadonlyArray<unknown> }).items).toEqual([]);
 
         const tooMany = await send("GET", base, `/api/v1/sessions?${idsQuery(most + 1)}`, {
           token,
         });
-        expect(tooMany.status).toBe(400);
-        expect(await readErrorCode(tooMany)).toBe("validation");
-      });
-    },
-  );
+        expect(tooMany.status, `${key} over cap`).toBe(400);
+        expect(await readErrorCode(tooMany), `${key} over cap code`).toBe("validation");
+      }
+    });
+  });
 });

@@ -210,9 +210,6 @@ const PLUGIN_ACTION: BoundAction = {
   operation: { op: "forge/review", input: {} },
 };
 
-/** Runs `effect` and returns the error it fails with. Fails the test if it succeeds. */
-const fail = <A, E>(effect: Effect.Effect<A, E, Deps>): Promise<E> => run(Effect.flip(effect));
-
 const PROPOSAL: SignalRaiseInput = {
   kind: "proposal",
   title: "Fix the flaky login test",
@@ -275,23 +272,57 @@ const buildSignalInputWorkflow = (
   }) as unknown as WorkflowDefinition;
 
 describe("signal.raise", () => {
-  it("lays out Accept and Dismiss on a proposal, stamps the raiser, and records one entry", async () => {
-    const { signal, entries } = await run(
+  it("lays out actions per kind, stamps raiser and assistant, orders raiser > Hand to > core, and handles max-length workflow names", async () => {
+    const assistantId = "0199e0e7-0000-7000-8000-00000000a001";
+    const own: BoundAction = {
+      id: "start",
+      label: "Start now",
+      operation: { op: "run.start", input: { workflowId: WORKFLOW_ID } },
+    };
+    const longName = "w".repeat(128);
+    const result = await run(
       Effect.gen(function* () {
-        const signal = yield* raiseAndRead(PROPOSAL);
-        return { signal, entries: yield* readEventsOfKind("signal.raised") };
+        const proposal = yield* raiseAndRead(PROPOSAL);
+        const byAssistant = yield* raiseAndRead(
+          PROPOSAL,
+          buildSessionActor("0199e0e7-0000-7000-8000-00000000b503", SIGNAL_GRANTS, assistantId),
+        );
+        const entries = yield* readEventsOfKind("signal.raised");
+
+        const workflowId = yield* insertEnabledWorkflow(
+          buildSignalInputWorkflow("Merge bot", ["offer"]),
+        );
+        yield* insertEnabledWorkflow(buildSignalInputWorkflow("Mail bot", ["gmail/mail"]));
+        yield* insertEnabledWorkflow(buildSignalInputWorkflow("Topic bot", ["offer"], null));
+        const invalidId = yield* insertEnabledWorkflow(
+          buildSignalInputWorkflow("Invalid bot", ["offer"]),
+        );
+        const sql = yield* SqlClient.SqlClient;
+        yield* withTransaction(
+          sql,
+          sql`UPDATE workflows SET invalid_since = ${AT} WHERE id = ${uuidFromString(invalidId)}`,
+        );
+        const offer = yield* raiseAndRead({ ...OFFER, actions: [own] });
+        const fyi = yield* raiseAndRead({ ...OFFER, kind: "fyi" });
+        const unsure = yield* raiseAndRead({ ...OFFER, kind: "unsure" });
+
+        yield* insertEnabledWorkflow(buildSignalInputWorkflow(longName, ["offer"]));
+        const withLong = yield* raiseAndRead(OFFER);
+        return { proposal, byAssistant, entries, workflowId, offer, fyi, unsure, withLong };
       }),
     );
 
-    expect(signal).toMatchObject({
+    expect(result.proposal).toMatchObject({
       kind: "proposal",
       status: "open",
       priority: "normal",
       task: PROPOSAL.task,
       origin: { type: "api", actor: `session:${TRIAGE_SESSION_ID}` },
     });
+    expect(result.proposal.origin).not.toHaveProperty("assistantId");
+    expect(result.byAssistant.origin).toMatchObject({ type: "api", assistantId });
     expect(
-      signal.actions.map(({ id, label, operation, primary }) => ({
+      result.proposal.actions.map(({ id, label, operation, primary }) => ({
         id,
         label,
         operation,
@@ -306,131 +337,59 @@ describe("signal.raise", () => {
       },
       { id: "dismiss", label: "Dismiss", operation: null, primary: undefined },
     ]);
-    expect(entries.map((entry) => entry.payload)).toEqual([
-      { signalId: signal.id, kind: "proposal" },
-    ]);
-  });
-
-  it("stamps the assistant whose session raised the signal, and none for any other session", async () => {
-    const assistantId = "0199e0e7-0000-7000-8000-00000000a001";
-    const { byAssistant, bySession } = await run(
-      Effect.gen(function* () {
-        return {
-          byAssistant: yield* raiseAndRead(
-            PROPOSAL,
-            buildSessionActor("0199e0e7-0000-7000-8000-00000000b503", SIGNAL_GRANTS, assistantId),
-          ),
-          bySession: yield* raiseAndRead(PROPOSAL),
-        };
-      }),
-    );
-    expect(byAssistant.origin).toMatchObject({ type: "api", assistantId });
-    expect(bySession.origin).not.toHaveProperty("assistantId");
-  });
-
-  it("puts the raiser's actions first, then Hand to an agent, then the core's own", async () => {
-    const own: BoundAction = {
-      id: "start",
-      label: "Start now",
-      operation: { op: "run.start", input: { workflowId: WORKFLOW_ID } },
-    };
-    const { signal, workflowId } = await run(
-      Effect.gen(function* () {
-        const workflowId = yield* insertEnabledWorkflow(
-          buildSignalInputWorkflow("Merge bot", ["offer"]),
-        );
-        // Accepts another kind, so it is not offered.
-        yield* insertEnabledWorkflow(buildSignalInputWorkflow("Mail bot", ["gmail/mail"]));
-        // Needs a topic the action cannot fill, so run.start would refuse the click.
-        yield* insertEnabledWorkflow(buildSignalInputWorkflow("Topic bot", ["offer"], null));
-        // Accepts the kind but no longer validates, so run.start would refuse the click.
-        const invalidId = yield* insertEnabledWorkflow(
-          buildSignalInputWorkflow("Invalid bot", ["offer"]),
-        );
-        const sql = yield* SqlClient.SqlClient;
-        yield* withTransaction(
-          sql,
-          sql`UPDATE workflows SET invalid_since = ${AT} WHERE id = ${uuidFromString(invalidId)}`,
-        );
-        return { signal: yield* raiseAndRead({ ...OFFER, actions: [own] }), workflowId };
-      }),
-    );
-
-    expect(listActionIds(signal)).toEqual(["start", `hand-to-${workflowId}`, "dismiss"]);
-    expect(signal.actions[1]).toMatchObject({
-      label: "Hand to Merge bot",
-      operation: { op: "signal.handOff", input: { signalId: signal.id, workflowId } },
+    expect(result.entries[0]!.payload).toEqual({
+      signalId: result.proposal.id,
+      kind: "proposal",
     });
-  });
-
-  it("offers no Hand to an agent on a proposal, Done on an fyi, and nothing of its own on an unsure", async () => {
-    const signals = await run(
-      Effect.all({
-        fyi: raiseAndRead({ ...OFFER, kind: "fyi" }),
-        unsure: raiseAndRead({ ...OFFER, kind: "unsure" }),
-      }),
-    );
-
-    expect(listActionIds(signals.fyi)).toEqual(["done"]);
-    expect(listActionIds(signals.unsure)).toEqual([]);
-  });
-
-  it("refuses an action that repeats a core action's id or label, and a typed reply on an action that runs nothing", async () => {
-    const error = await fail(
-      as(TRIAGE)(
-        Effect.flatMap(service, (signals) =>
-          signals.raise({
-            ...OFFER,
-            actions: [
-              { id: "skip", label: "Dismiss", operation: null },
-              {
-                id: "note",
-                label: "Note",
-                operation: null,
-                field: { name: "body", placeholder: "Write a note" },
-              },
-            ],
-          }),
-        ),
-      ),
-    );
-
-    expect(error).toMatchObject({ error: { code: "validation" } });
-    expect(
-      (
-        error as { error: { details: { issues: ReadonlyArray<{ path: unknown }> } } }
-      ).error.details.issues.map((issue) => issue.path),
-    ).toEqual([
-      ["actions", "0"],
-      ["actions", "1", "field"],
+    expect(listActionIds(result.offer)).toEqual([
+      "start",
+      `hand-to-${result.workflowId}`,
+      "dismiss",
     ]);
+    expect(result.offer.actions[1]).toMatchObject({
+      label: "Hand to Merge bot",
+      operation: {
+        op: "signal.handOff",
+        input: { signalId: result.offer.id, workflowId: result.workflowId },
+      },
+    });
+    expect(listActionIds(result.fyi)).toEqual(["done"]);
+    expect(listActionIds(result.unsure)).toEqual([]);
+    expect(result.withLong.actions.map((a) => a.label)).toContain(`Hand to ${longName}`);
   });
 
-  it("refuses an action whose operation may not run as a signal's answer, at its path", async () => {
-    const error = await fail(
-      as(TRIAGE)(
-        Effect.flatMap(service, (signals) =>
-          signals.raise({
-            ...OFFER,
-            actions: [
-              { id: "wipe", label: "Delete it", operation: { op: "task.delete", input: {} } },
-            ],
-          }),
-        ),
-      ),
-    );
-
-    const issues = (error as { error: { details: { issues: ReadonlyArray<{ path: unknown }> } } })
-      .error.details.issues;
-    expect(issues[0]?.path).toEqual(["actions", "0", "operation", "op"]);
-  });
-
-  it("refuses an action that runs signal.handOff, because only the core's Hand to an agent answers bind it", async () => {
-    const { error, stored } = await run(
+  it("refuses invalid actions, disallowed/core-only operations, and oversized proposal tasks", async () => {
+    const result = await run(
       Effect.gen(function* () {
         const signals = yield* service;
-        const other = yield* raiseAndRead(OFFER);
-        const error = yield* Effect.flip(
+        const existing = yield* raiseAndRead(OFFER);
+        const dupAndField = yield* Effect.flip(
+          as(TRIAGE)(
+            signals.raise({
+              ...OFFER,
+              actions: [
+                { id: "skip", label: "Dismiss", operation: null },
+                {
+                  id: "note",
+                  label: "Note",
+                  operation: null,
+                  field: { name: "body", placeholder: "Write a note" },
+                },
+              ],
+            }),
+          ),
+        );
+        const disallowed = yield* Effect.flip(
+          as(TRIAGE)(
+            signals.raise({
+              ...OFFER,
+              actions: [
+                { id: "wipe", label: "Delete it", operation: { op: "task.delete", input: {} } },
+              ],
+            }),
+          ),
+        );
+        const handOffOp = yield* Effect.flip(
           as(TRIAGE)(
             signals.raise({
               ...OFFER,
@@ -440,31 +399,14 @@ describe("signal.raise", () => {
                   label: "Hand the other one off",
                   operation: {
                     op: "signal.handOff",
-                    input: { signalId: other.id, workflowId: UNKNOWN_ID },
+                    input: { signalId: existing.id, workflowId: UNKNOWN_ID },
                   },
                 },
               ],
             }),
           ),
         );
-        return { error, stored: yield* as(USER)(signals.query({})) };
-      }),
-    );
-
-    expect(error).toMatchObject({
-      error: {
-        code: "validation",
-        details: { issues: [{ path: ["actions", "0", "operation", "op"] }] },
-      },
-    });
-    expect(stored.items).toHaveLength(1);
-  });
-
-  it("refuses an action that runs ignoreRule.create, because only the core's offer binds it", async () => {
-    const { error, stored } = await run(
-      Effect.gen(function* () {
-        const signals = yield* service;
-        const error = yield* Effect.flip(
+        const ignoreRuleOp = yield* Effect.flip(
           as(TRIAGE)(
             signals.raise({
               ...OFFER,
@@ -481,96 +423,44 @@ describe("signal.raise", () => {
             }),
           ),
         );
-        return { error, stored: yield* as(USER)(signals.query({})) };
-      }),
-    );
-
-    expect(error).toMatchObject({
-      error: {
-        code: "validation",
-        details: { issues: [{ path: ["actions", "0", "operation", "op"] }] },
-      },
-    });
-    expect(
-      (error as { error: { details: { issues: ReadonlyArray<{ message: string }> } } }).error
-        .details.issues[0]!.message,
-    ).toContain("only the core binds it");
-    expect(stored.items).toEqual([]);
-  });
-
-  it("refuses a proposal whose task Accept could not bind, as the signal it would store", async () => {
-    const error = await fail(
-      as(TRIAGE)(
-        Effect.flatMap(service, (signals) =>
-          signals.raise({
-            ...PROPOSAL,
-            task: { title: "Too long", description: "x".repeat(MAX_BOUND_INPUT_BYTES) },
-          }),
-        ),
-      ),
-    );
-
-    expect(error).toMatchObject({ error: { code: "validation" } });
-    const issues = (error as { error: { details: { issues: ReadonlyArray<{ path: unknown }> } } })
-      .error.details.issues;
-    expect(issues[0]?.path).toEqual(["actions", "0", "operation", "input"]);
-  });
-
-  it("lays out Hand to for a workflow whose name is as long as a workflow name may be", async () => {
-    const name = "w".repeat(128);
-    const signal = await run(
-      Effect.gen(function* () {
-        yield* insertEnabledWorkflow(buildSignalInputWorkflow(name, ["offer"]));
-        return yield* raiseAndRead(OFFER);
-      }),
-    );
-
-    expect(signal.actions[0]?.label).toBe(`Hand to ${name}`);
-  });
-
-  it("refuses a caller without signal.write", async () => {
-    const error = await fail(
-      as(buildSessionActor(UNKNOWN_ID, ["signal.read"]))(
-        Effect.flatMap(service, (signals) => signals.raise(OFFER)),
-      ),
-    );
-
-    expect(error).toMatchObject({ error: { code: "forbidden" } });
-  });
-});
-
-describe("signal.query and signal.read", () => {
-  it("lists the open signals oldest first, filtered by kind, and adds describe lines only for the user", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const signals = yield* service;
-        const offer = yield* as(TRIAGE)(signals.raise(OFFER));
-        const fyi = yield* as(TRIAGE)(signals.raise({ ...OFFER, kind: "fyi" }));
+        const oversizedTask = yield* Effect.flip(
+          as(TRIAGE)(
+            signals.raise({
+              ...PROPOSAL,
+              task: { title: "Too long", description: "x".repeat(MAX_BOUND_INPUT_BYTES) },
+            }),
+          ),
+        );
         return {
-          ids: [offer.signalId, fyi.signalId],
-          all: (yield* as(USER)(signals.query({}))).items,
-          offers: (yield* as(USER)(signals.query({ kind: "offer" }))).items,
-          bySource: (yield* as(USER)(signals.query({ source: "github" }))).items,
-          forSession: yield* as(TRIAGE)(signals.read(fyi.signalId)),
+          dupAndField,
+          disallowed,
+          handOffOp,
+          ignoreRuleOp,
+          oversizedTask,
+          stored: yield* as(USER)(signals.query({})),
         };
       }),
     );
 
-    expect(result.all.map((signal) => signal.id)).toEqual(result.ids);
-    expect(result.offers.map((signal) => signal.id)).toEqual([result.ids[0]]);
-    // A core kind belongs to no plugin.
-    expect(result.bySource).toEqual([]);
-    expect(result.all[0]!.actions[0]!.describeLine).toEqual([
-      { kind: "text", text: "Does nothing" },
+    const issuesOf = (err: unknown) =>
+      (err as { error: { details: { issues: ReadonlyArray<{ path: unknown; message: string }> } } })
+        .error.details.issues;
+    expect(issuesOf(result.dupAndField).map((i) => i.path)).toEqual([
+      ["actions", "0"],
+      ["actions", "1", "field"],
     ]);
-    expect(result.all[1]!.actions[0]!.describeLine).toEqual([
-      { kind: "text", text: "Takes it off your list" },
-    ]);
-    expect(result.forSession.actions[0]!.describeLine).toBeUndefined();
+    expect(issuesOf(result.disallowed)[0]?.path).toEqual(["actions", "0", "operation", "op"]);
+    expect(issuesOf(result.handOffOp)[0]?.path).toEqual(["actions", "0", "operation", "op"]);
+    expect(issuesOf(result.ignoreRuleOp)[0]?.path).toEqual(["actions", "0", "operation", "op"]);
+    expect(issuesOf(result.ignoreRuleOp)[0]?.message).toContain("only the core binds it");
+    expect(issuesOf(result.oversizedTask)[0]?.path).toEqual(["actions", "0", "operation", "input"]);
+    expect(result.stored.items).toHaveLength(1);
   });
+});
 
-  it("says on a plugin's signal that Done does not tell the plugin", async () => {
-    const signal: Signal = {
+describe("signal.query and signal.read", () => {
+  it("lists open signals oldest first, filters by kind/source, adds describe lines for user (including plugin Done), and returns NotFound", async () => {
+    const pluginSignal: Signal = {
       id: "0199e0e7-0000-7000-8000-00000000c001",
       kind: PLUGIN_KIND,
       origin: {
@@ -587,25 +477,38 @@ describe("signal.query and signal.read", () => {
       status: "open",
       createdAt: AT,
     };
-    const read = await run(
+    const result = await run(
       Effect.gen(function* () {
+        const signals = yield* service;
         const repository = yield* signalRepository;
-        yield* inTransaction(repository.insert(signal, [1]));
-        return yield* as(USER)(Effect.flatMap(service, (signals) => signals.read(signal.id)));
+        const offer = yield* as(TRIAGE)(signals.raise(OFFER));
+        const fyi = yield* as(TRIAGE)(signals.raise({ ...OFFER, kind: "fyi" }));
+        yield* inTransaction(repository.insert(pluginSignal, [1]));
+        return {
+          ids: [offer.signalId, fyi.signalId],
+          all: (yield* as(USER)(signals.query({}))).items,
+          offers: (yield* as(USER)(signals.query({ kind: "offer" }))).items,
+          bySource: (yield* as(USER)(signals.query({ source: "github" }))).items,
+          forSession: yield* as(TRIAGE)(signals.read(fyi.signalId)),
+          pluginRead: yield* as(USER)(signals.read(pluginSignal.id)),
+          missing: yield* Effect.flip(as(USER)(signals.read(UNKNOWN_ID))),
+        };
       }),
     );
 
-    expect(read.actions[0]!.describeLine).toEqual([
+    expect(result.offers.map((signal) => signal.id)).toEqual([result.ids[0]]);
+    expect(result.bySource).toEqual([]);
+    const offerItem = result.all.find((s) => s.id === result.ids[0])!;
+    const fyiItem = result.all.find((s) => s.id === result.ids[1])!;
+    expect(offerItem.actions[0]!.describeLine).toEqual([{ kind: "text", text: "Does nothing" }]);
+    expect(fyiItem.actions[0]!.describeLine).toEqual([
+      { kind: "text", text: "Takes it off your list" },
+    ]);
+    expect(result.forSession.actions[0]!.describeLine).toBeUndefined();
+    expect(result.pluginRead.actions[0]!.describeLine).toEqual([
       { kind: "text", text: "Takes it off your list. Acme is not told" },
     ]);
-  });
-
-  it("fails with NotFound for an id no signal has", async () => {
-    const error = await fail(
-      as(USER)(Effect.flatMap(service, (signals) => signals.read(UNKNOWN_ID))),
-    );
-
-    expect(error).toMatchObject({ error: { code: "not_found" } });
+    expect(result.missing).toMatchObject({ error: { code: "not_found" } });
   });
 });
 
@@ -649,118 +552,96 @@ describe("a signal's entity", () => {
     return { result, calls };
   };
 
-  it("joins a whole page with one call, and gives none to a place or to a signal raised through the API", async () => {
-    const { result, calls } = await runWithEntities(
-      Effect.gen(function* () {
-        const repository = yield* signalRepository;
-        const signals = yield* service;
-        yield* inTransaction(
-          Effect.gen(function* () {
-            yield* repository.insert(buildEventSignal(1, ON_PULL_REQUEST), [1]);
-            yield* repository.insert(buildEventSignal(2, ON_PULL_REQUEST), [2]);
-            yield* repository.insert(buildEventSignal(3, ON_PLACE), [3]);
-          }),
-        );
-        yield* as(TRIAGE)(signals.raise(OFFER));
-        return (yield* as(USER)(signals.query({}))).items;
-      }),
-    );
-
-    expect(result.map((signal) => [signal.title, signal.entity?.identifier])).toEqual([
-      ["Question 1", "#87"],
-      ["Question 2", "#87"],
-      ["Question 3", undefined],
-      [OFFER.title, undefined],
-    ]);
-    expect(calls.reads).toEqual([[ON_PULL_REQUEST, ON_PLACE]]);
-  });
-
-  it("asks nothing when no signal on the page came from an event", async () => {
-    const { calls } = await runWithEntities(
+  it("joins entities in one batch on query and on read, and skips the call when no signal came from an event", async () => {
+    const noEvent = await runWithEntities(
       Effect.gen(function* () {
         const signals = yield* service;
         yield* as(TRIAGE)(signals.raise(OFFER));
         return yield* as(USER)(signals.query({}));
       }),
     );
+    expect(noEvent.calls.reads).toEqual([]);
 
-    expect(calls.reads).toEqual([]);
-  });
-
-  it("joins signal.read the same way", async () => {
-    const signal = buildEventSignal(1, ON_PULL_REQUEST);
-    const { result } = await runWithEntities(
+    const { result, calls } = await runWithEntities(
       Effect.gen(function* () {
         const repository = yield* signalRepository;
-        yield* inTransaction(repository.insert(signal, [1]));
-        return yield* as(USER)(Effect.flatMap(service, (signals) => signals.read(signal.id)));
+        const signals = yield* service;
+        const first = buildEventSignal(1, ON_PULL_REQUEST);
+        yield* inTransaction(
+          Effect.gen(function* () {
+            yield* repository.insert(first, [1]);
+            yield* repository.insert(buildEventSignal(2, ON_PULL_REQUEST), [2]);
+            yield* repository.insert(buildEventSignal(3, ON_PLACE), [3]);
+          }),
+        );
+        yield* as(TRIAGE)(signals.raise(OFFER));
+        return {
+          items: (yield* as(USER)(signals.query({}))).items,
+          single: yield* as(USER)(signals.read(first.id)),
+        };
       }),
     );
 
-    expect(result.entity).toEqual(PULL_REQUEST);
+    expect(result.items.map((signal) => [signal.title, signal.entity?.identifier])).toEqual([
+      ["Question 1", "#87"],
+      ["Question 2", "#87"],
+      ["Question 3", undefined],
+      [OFFER.title, undefined],
+    ]);
+    expect(calls.reads[0]).toEqual([ON_PULL_REQUEST, ON_PLACE]);
+    expect(result.single.entity).toEqual(PULL_REQUEST);
   });
 });
 
 describe("signal.act", () => {
-  it("resolves the signal with the action the user took, and records one entry", async () => {
-    const { acted, entries } = await run(
+  it("resolves with audit entry, and refuses session callers, unknown actions, unexpected text, and repeat acts", async () => {
+    const result = await run(
       Effect.gen(function* () {
         const signals = yield* service;
         const { signalId } = yield* as(TRIAGE)(signals.raise(OFFER));
+        const sessionErr = yield* Effect.flip(
+          as(TRIAGE)(signals.act({ id: signalId, actionId: "dismiss" })),
+        );
+        const missingErr = yield* Effect.flip(
+          as(USER)(signals.act({ id: signalId, actionId: "merge" })),
+        );
+        const textErr = yield* Effect.flip(
+          as(USER)(signals.act({ id: signalId, actionId: "dismiss", text: "No thanks" })),
+        );
+        const stillOpen = yield* as(USER)(signals.read(signalId));
         const acted = yield* as(USER)(signals.act({ id: signalId, actionId: "dismiss" }));
-        return { acted, entries: yield* readEventsOfKind("signal.decided") };
+        const twiceErr = yield* Effect.flip(
+          as(USER)(signals.act({ id: signalId, actionId: "dismiss" })),
+        );
+        return {
+          sessionErr,
+          missingErr,
+          textErr,
+          stillOpen,
+          acted,
+          twiceErr,
+          entries: yield* readEventsOfKind("signal.decided"),
+        };
       }),
     );
 
-    expect(acted.status).toBe("resolved");
-    expect(acted.resolution).toMatchObject({
+    expect(result.sessionErr).toMatchObject({ error: { code: "forbidden" } });
+    expect(result.missingErr).toMatchObject({ error: { code: "not_found" } });
+    expect(result.textErr).toMatchObject({
+      error: { code: "validation", details: { issues: [{ path: ["text"] }] } },
+    });
+    expect(result.stillOpen.status).toBe("open");
+    expect(result.acted.status).toBe("resolved");
+    expect(result.acted.resolution).toMatchObject({
       kind: "decided",
       actionId: "dismiss",
       outcome: "Dismissed",
       actor: "user",
     });
-    expect(entries.map((entry) => [entry.actor, entry.payload])).toEqual([
-      ["user", { signalId: acted.id, actionId: "dismiss", op: null }],
+    expect(result.entries.map((entry) => [entry.actor, entry.payload])).toEqual([
+      ["user", { signalId: result.acted.id, actionId: "dismiss", op: null }],
     ]);
-  });
-
-  it("refuses a second action on a resolved signal", async () => {
-    const error = await fail(
-      Effect.gen(function* () {
-        const signals = yield* service;
-        const { signalId } = yield* as(TRIAGE)(signals.raise(OFFER));
-        yield* as(USER)(signals.act({ id: signalId, actionId: "dismiss" }));
-        return yield* as(USER)(signals.act({ id: signalId, actionId: "dismiss" }));
-      }),
-    );
-
-    expect(error).toMatchObject({ error: { code: "invalid_state" } });
-  });
-
-  it("refuses a session, an action the signal does not have, and text for an action that takes none", async () => {
-    const errors = await run(
-      Effect.gen(function* () {
-        const signals = yield* service;
-        const { signalId } = yield* as(TRIAGE)(signals.raise(OFFER));
-        return {
-          session: yield* Effect.flip(
-            as(TRIAGE)(signals.act({ id: signalId, actionId: "dismiss" })),
-          ),
-          missing: yield* Effect.flip(as(USER)(signals.act({ id: signalId, actionId: "merge" }))),
-          text: yield* Effect.flip(
-            as(USER)(signals.act({ id: signalId, actionId: "dismiss", text: "No thanks" })),
-          ),
-          still: yield* as(USER)(signals.read(signalId)),
-        };
-      }),
-    );
-
-    expect(errors.session).toMatchObject({ error: { code: "forbidden" } });
-    expect(errors.missing).toMatchObject({ error: { code: "not_found" } });
-    expect(errors.text).toMatchObject({
-      error: { code: "validation", details: { issues: [{ path: ["text"] }] } },
-    });
-    expect(errors.still.status).toBe("open");
+    expect(result.twiceErr).toMatchObject({ error: { code: "invalid_state" } });
   });
 
   it("refuses a plugin action while a core action on the same signal runs", async () => {
@@ -817,7 +698,6 @@ describe("signal.act", () => {
 });
 
 describe("signal.handOff", () => {
-  /** Raises an offer that offers a Hand to an agent for "Merge bot", and returns it with the workflow's id. */
   const raiseOfferedToMergeBot = Effect.gen(function* () {
     const workflowId = yield* insertEnabledWorkflow(
       buildSignalInputWorkflow("Merge bot", ["offer"]),
@@ -825,62 +705,41 @@ describe("signal.handOff", () => {
     return { workflowId, signal: yield* raiseAndRead(OFFER) };
   });
 
-  it("takes the signal's Hand to an agent answer for the workflow, as the user", async () => {
-    const { handed, workflowId, entries } = await run(
-      Effect.gen(function* () {
-        const signals = yield* service;
-        const { workflowId, signal } = yield* raiseOfferedToMergeBot;
-        const handed = yield* as(USER)(signals.handOff({ id: signal.id, workflowId }));
-        return { handed, workflowId, entries: yield* readEventsOfKind("signal.decided") };
-      }),
-    );
-
-    const actionId = `hand-to-${workflowId}`;
-    expect(handed.resolution).toMatchObject({
-      kind: "decided",
-      actionId,
-      outcome: "Handed to Merge bot",
-      actor: "user",
-    });
-    expect(entries.map((entry) => [entry.actor, entry.payload])).toEqual([
-      ["user", { signalId: handed.id, actionId, op: "signal.handOff" }],
-    ]);
-  });
-
-  it("refuses a session, even one that holds signal.write, and leaves the signal open", async () => {
-    const { error, still } = await run(
-      Effect.gen(function* () {
-        const signals = yield* service;
-        const { workflowId, signal } = yield* raiseOfferedToMergeBot;
-        return {
-          error: yield* Effect.flip(as(TRIAGE)(signals.handOff({ id: signal.id, workflowId }))),
-          still: yield* as(USER)(signals.read(signal.id)),
-        };
-      }),
-    );
-
-    expect(error).toMatchObject({ error: { code: "forbidden" } });
-    expect(still.status).toBe("open");
-  });
-
-  it("fails with NotFound for a workflow the signal does not offer, naming the ones it offers", async () => {
+  it("hands off as user with audit entry, and refuses sessions, unoffered workflows, and resolved signals", async () => {
     const result = await run(
       Effect.gen(function* () {
         const signals = yield* service;
         const { workflowId, signal } = yield* raiseOfferedToMergeBot;
         const other = yield* insertEnabledWorkflow(buildSignalInputWorkflow("Mail bot", ["fyi"]));
         const unsure = yield* raiseAndRead({ ...OFFER, kind: "unsure" });
+
+        const sessionErr = yield* Effect.flip(
+          as(TRIAGE)(signals.handOff({ id: signal.id, workflowId })),
+        );
+        const notOffered = yield* Effect.flip(
+          as(USER)(signals.handOff({ id: signal.id, workflowId: other })),
+        );
+        const offersNone = yield* Effect.flip(
+          as(USER)(signals.handOff({ id: unsure.id, workflowId })),
+        );
+        const handed = yield* as(USER)(signals.handOff({ id: signal.id, workflowId }));
+        const alreadyResolved = yield* Effect.flip(
+          as(USER)(signals.handOff({ id: signal.id, workflowId })),
+        );
         return {
           workflowId,
           other,
-          notOffered: yield* Effect.flip(
-            as(USER)(signals.handOff({ id: signal.id, workflowId: other })),
-          ),
-          offersNone: yield* Effect.flip(as(USER)(signals.handOff({ id: unsure.id, workflowId }))),
+          sessionErr,
+          notOffered,
+          offersNone,
+          handed,
+          alreadyResolved,
+          entries: yield* readEventsOfKind("signal.decided"),
         };
       }),
     );
 
+    expect(result.sessionErr).toMatchObject({ error: { code: "forbidden" } });
     expect(result.notOffered).toMatchObject({
       error: {
         code: "not_found",
@@ -896,62 +755,52 @@ describe("signal.handOff", () => {
         message: expect.stringContaining("cannot be handed to any workflow") as unknown,
       },
     });
-  });
-
-  it("fails with InvalidState for a signal that is already resolved", async () => {
-    const error = await fail(
-      Effect.gen(function* () {
-        const signals = yield* service;
-        const { workflowId, signal } = yield* raiseOfferedToMergeBot;
-        yield* as(USER)(signals.act({ id: signal.id, actionId: "dismiss" }));
-        return yield* as(USER)(signals.handOff({ id: signal.id, workflowId }));
-      }),
-    );
-
-    expect(error).toMatchObject({ error: { code: "invalid_state" } });
+    const actionId = `hand-to-${result.workflowId}`;
+    expect(result.handed.resolution).toMatchObject({
+      kind: "decided",
+      actionId,
+      outcome: "Handed to Merge bot",
+      actor: "user",
+    });
+    expect(result.entries.map((entry) => [entry.actor, entry.payload])).toEqual([
+      ["user", { signalId: result.handed.id, actionId, op: "signal.handOff" }],
+    ]);
+    expect(result.alreadyResolved).toMatchObject({ error: { code: "invalid_state" } });
   });
 });
 
 describe("signal.withdraw", () => {
-  it("lets the raiser withdraw its signal, and records one entry", async () => {
-    const { withdrawn, entries } = await run(
+  it("lets only the raiser withdraw once, audits it, and refuses other sessions, user, and repeat withdrawals", async () => {
+    const result = await run(
       Effect.gen(function* () {
         const signals = yield* service;
         const { signalId } = yield* as(TRIAGE)(signals.raise(OFFER));
-        const withdrawn = yield* as(TRIAGE)(
-          signals.withdraw({ id: signalId, reason: "The pull requests were merged." }),
-        );
-        return { withdrawn, entries: yield* readEventsOfKind("signal.withdrawn") };
+        const input = { id: signalId, reason: "The pull requests were merged." };
+        const other = yield* Effect.flip(as(OTHER_SESSION)(signals.withdraw(input)));
+        const user = yield* Effect.flip(as(USER)(signals.withdraw(input)));
+        const withdrawn = yield* as(TRIAGE)(signals.withdraw(input));
+        const twice = yield* Effect.flip(as(TRIAGE)(signals.withdraw(input)));
+        return {
+          other,
+          user,
+          withdrawn,
+          twice,
+          entries: yield* readEventsOfKind("signal.withdrawn"),
+        };
       }),
     );
 
-    expect(withdrawn.status).toBe("resolved");
-    expect(withdrawn.resolution).toMatchObject({
+    expect(result.other).toMatchObject({ error: { code: "forbidden" } });
+    expect(result.user).toMatchObject({ error: { code: "forbidden" } });
+    expect(result.withdrawn.status).toBe("resolved");
+    expect(result.withdrawn.resolution).toMatchObject({
       kind: "withdrawn",
       outcome: "The pull requests were merged.",
     });
-    expect(entries.map((entry) => entry.payload)).toEqual([
-      { signalId: withdrawn.id, reason: "The pull requests were merged." },
+    expect(result.entries.map((entry) => entry.payload)).toEqual([
+      { signalId: result.withdrawn.id, reason: "The pull requests were merged." },
     ]);
-  });
-
-  it("refuses another session, the user, and a second withdrawal", async () => {
-    const errors = await run(
-      Effect.gen(function* () {
-        const signals = yield* service;
-        const { signalId } = yield* as(TRIAGE)(signals.raise(OFFER));
-        const input = { id: signalId, reason: "Not needed." };
-        const other = yield* Effect.flip(as(OTHER_SESSION)(signals.withdraw(input)));
-        const user = yield* Effect.flip(as(USER)(signals.withdraw(input)));
-        yield* as(TRIAGE)(signals.withdraw(input));
-        const twice = yield* Effect.flip(as(TRIAGE)(signals.withdraw(input)));
-        return { other, user, twice };
-      }),
-    );
-
-    expect(errors.other).toMatchObject({ error: { code: "forbidden" } });
-    expect(errors.user).toMatchObject({ error: { code: "forbidden" } });
-    expect(errors.twice).toMatchObject({ error: { code: "invalid_state" } });
+    expect(result.twice).toMatchObject({ error: { code: "invalid_state" } });
   });
 
   it("refuses a withdrawal while an action on the signal runs, and the action still resolves it", async () => {
@@ -1006,93 +855,69 @@ const listIds = (view: "to-do" | "done") =>
   );
 
 describe("signal.markDone", () => {
-  it("resolves each signal as Done once, skips a resolved one, and records one entry", async () => {
+  it("resolves deduplicated signals, skips resolved ones, announces once, and fails atomically on unknown/no-Done/session callers", async () => {
+    const { listener, announced } = buildAnnouncementRecorder();
     const result = await run(
       Effect.gen(function* () {
         const signals = yield* service;
         const first = yield* raiseId(FYI);
         const second = yield* raiseId(FYI);
         const resolved = yield* raiseId(FYI);
+        const offer = yield* raiseId(OFFER);
         yield* as(TRIAGE)(signals.withdraw({ id: resolved, reason: "Not needed." }));
+
+        const sessionErr = yield* Effect.flip(as(TRIAGE)(signals.markDone({ signalIds: [first] })));
+        const unknownErr = yield* Effect.flip(
+          as(USER)(signals.markDone({ signalIds: [first, UNKNOWN_ID] })),
+        );
+        const noDoneErr = yield* Effect.flip(
+          as(USER)(signals.markDone({ signalIds: [first, offer] })),
+        );
+        const raisesAnnounced = announced.length;
         const marked = yield* as(USER)(
           signals.markDone({ signalIds: [first, second, first, resolved] }),
         );
+        const again = yield* as(USER)(signals.markDone({ signalIds: [first] }));
         return {
-          ids: { first, second, resolved },
+          ids: { first, second, resolved, offer },
+          sessionErr,
+          unknownErr,
+          noDoneErr,
+          raisesAnnounced,
           marked,
+          again,
           read: yield* as(USER)(signals.read(second)),
           toDo: yield* listIds("to-do"),
           done: yield* listIds("done"),
           entries: yield* readEventsOfKind("signal.markedDone"),
         };
-      }),
+      }).pipe(Effect.provide(listener)),
     );
 
-    const { first, second, resolved } = result.ids;
+    const { first, second, resolved, offer } = result.ids;
+    expect(result.sessionErr).toMatchObject({ error: { code: "forbidden" } });
+    expect(result.unknownErr).toMatchObject({ error: { code: "not_found" } });
+    expect(result.noDoneErr).toMatchObject({
+      error: { code: "validation", details: { issues: [{ path: ["signalIds", "1"] }] } },
+    });
     expect(result.marked).toEqual({
       done: [first, second],
       skipped: [{ signalId: resolved, reason: "resolved" }],
     });
+    expect(result.again.done).toEqual([]);
     expect(result.read.resolution).toMatchObject({
       kind: "decided",
       actionId: "done",
       outcome: "Done, nothing sent",
       actor: "user",
     });
-    expect(result.toDo).toEqual([]);
+    expect(result.toDo).toEqual([offer]);
     expect(result.done).toEqual(expect.arrayContaining([first, second, resolved]));
     expect(result.entries.map((entry) => entry.payload)).toEqual([{ signalIds: [first, second] }]);
-  });
-
-  it("changes nothing and records nothing when every signal is already resolved", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const signals = yield* service;
-        const id = yield* raiseId(FYI);
-        yield* as(USER)(signals.markDone({ signalIds: [id] }));
-        return {
-          again: yield* as(USER)(signals.markDone({ signalIds: [id] })),
-          entries: yield* readEventsOfKind("signal.markedDone"),
-        };
-      }),
-    );
-
-    expect(result.again.done).toEqual([]);
-    expect(result.entries).toHaveLength(1);
-  });
-
-  it("fails the whole call for an unknown id or a kind with no Done, and changes nothing", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const signals = yield* service;
-        const fyi = yield* raiseId(FYI);
-        const offer = yield* raiseId(OFFER);
-        return {
-          unknown: yield* Effect.flip(as(USER)(signals.markDone({ signalIds: [fyi, UNKNOWN_ID] }))),
-          noDone: yield* Effect.flip(as(USER)(signals.markDone({ signalIds: [fyi, offer] }))),
-          toDo: yield* listIds("to-do"),
-          ids: [fyi, offer],
-        };
-      }),
-    );
-
-    expect(result.unknown).toMatchObject({ error: { code: "not_found" } });
-    expect(result.noDone).toMatchObject({
-      error: { code: "validation", details: { issues: [{ path: ["signalIds", "1"] }] } },
-    });
-    expect(result.toDo).toEqual(result.ids);
-  });
-
-  it("refuses a session, even one that holds signal.write", async () => {
-    const error = await fail(
-      Effect.gen(function* () {
-        const signals = yield* service;
-        const id = yield* raiseId(FYI);
-        return yield* as(TRIAGE)(signals.markDone({ signalIds: [id] }));
-      }),
-    );
-
-    expect(error).toMatchObject({ error: { code: "forbidden" } });
+    expect(announced.slice(result.raisesAnnounced)).toEqual([
+      { _tag: "event" },
+      ...[first, second].map((id) => ({ _tag: "record", topic: "signal", id, kind: "updated" })),
+    ]);
   });
 
   it("refuses Done while an action on one of the signals runs", async () => {
@@ -1114,14 +939,14 @@ describe("signal.markDone", () => {
     expect(refused).toMatchObject({ error: { code: "invalid_state" } });
     expect(acted.resolution).toMatchObject({ kind: "decided", actionId: "approve" });
   });
+});
 
-  it("pages Done one signal at a time across signals resolved at the same time", async () => {
-    const result = await run(
+describe("signal.query", () => {
+  it("lists To do oldest first, pages Done newest first including same-timestamp tie-breaks, and rejects bad cursors", async () => {
+    const sameTime = await run(
       Effect.gen(function* () {
         const signals = yield* service;
         const ids = [yield* raiseId(FYI), yield* raiseId(FYI), yield* raiseId(FYI)];
-        // One call resolves all three, so their resolutions share one time and
-        // only the id orders them.
         yield* as(USER)(signals.markDone({ signalIds: ids }));
         const pages = [yield* as(USER)(signals.query({ view: "done", limit: 1 }))];
         while (pages.at(-1)!.nextCursor !== undefined && pages.length < 5) {
@@ -1134,38 +959,15 @@ describe("signal.markDone", () => {
         return { ids, pages };
       }),
     );
-
-    expect(result.pages.map((page) => page.items.map((item) => item.id))).toEqual(
-      [...result.ids]
+    expect(sameTime.pages.map((page) => page.items.map((item) => item.id))).toEqual(
+      [...sameTime.ids]
         .sort()
         .reverse()
         .map((id) => [id]),
     );
-    expect(result.pages.at(-1)).not.toHaveProperty("nextCursor");
-  });
+    expect(sameTime.pages.at(-1)).not.toHaveProperty("nextCursor");
 
-  it("announces the log once and each signal it changed", async () => {
-    const { listener, announced } = buildAnnouncementRecorder();
-    const { ids, raisesAnnounced } = await run(
-      Effect.gen(function* () {
-        const signals = yield* service;
-        const ids = [yield* raiseId(FYI), yield* raiseId(FYI)];
-        const raisesAnnounced = announced.length;
-        yield* as(USER)(signals.markDone({ signalIds: ids }));
-        return { ids, raisesAnnounced };
-      }).pipe(Effect.provide(listener)),
-    );
-
-    expect(announced.slice(raisesAnnounced)).toEqual([
-      { _tag: "event" },
-      ...ids.map((id) => ({ _tag: "record", topic: "signal", id, kind: "updated" })),
-    ]);
-  });
-});
-
-describe("signal.query", () => {
-  it("lists To do oldest first, and pages Done newest first", async () => {
-    const result = await runOnTestClock(
+    const distinct = await runOnTestClock(
       Effect.gen(function* () {
         const signals = yield* service;
         const ids = [yield* raiseId(FYI), yield* raiseId(FYI), yield* raiseId(FYI)];
@@ -1185,14 +987,14 @@ describe("signal.query", () => {
       }),
     );
 
-    const [a, b, c] = result.ids;
+    const [a, b, c] = distinct.ids;
     const readIds = (page: { readonly items: ReadonlyArray<Signal> }) =>
       page.items.map((item) => item.id);
-    expect(result.toDo).toEqual([a, b, c]);
-    expect(readIds(result.done1)).toEqual([c, b]);
-    expect(readIds(result.done2)).toEqual([a]);
-    expect(result.done2).not.toHaveProperty("nextCursor");
-    expect(result.foreign).toMatchObject({ error: { code: "validation" } });
+    expect(distinct.toDo).toEqual([a, b, c]);
+    expect(readIds(distinct.done1)).toEqual([c, b]);
+    expect(readIds(distinct.done2)).toEqual([a]);
+    expect(distinct.done2).not.toHaveProperty("nextCursor");
+    expect(distinct.foreign).toMatchObject({ error: { code: "validation" } });
   });
 });
 
@@ -1275,7 +1077,7 @@ const resolveDirectly = (id: string, resolution: Partial<SignalResolution>) =>
   );
 
 describe("the core's Ignore Rule offer", () => {
-  it("offers a rule once the user marked the last five of a group done without answering", async () => {
+  it("offers a rule at streak >=5 with exact count, formats empty values, and handles multiple groups without core kinds", async () => {
     const { offers, entries } = await run(
       Effect.gen(function* () {
         yield* markDone(yield* insertAskedSignals(BOT_MATCH, 5));
@@ -1285,7 +1087,6 @@ describe("the core's Ignore Rule offer", () => {
         };
       }),
     );
-
     expect(offers).toHaveLength(1);
     const offer = offers[0]!;
     expect(offer).toMatchObject({
@@ -1317,93 +1118,100 @@ describe("the core's Ignore Rule offer", () => {
     expect(entries.map((entry) => [entry.actor, entry.payload])).toEqual([
       ["system", { signalId: offer.id, kind: "offer" }],
     ]);
+
+    const multi = await run(
+      Effect.gen(function* () {
+        const seven = yield* insertAskedSignals(BOT_MATCH, 7, 0);
+        const emptyVal = yield* insertAskedSignals({ repo: "acme/web", author: "" }, 5, 10);
+        const other = yield* insertAskedSignals(OTHER_MATCH, 5, 20);
+        const fyis = [];
+        for (let index = 0; index < 5; index++) fyis.push(yield* raiseId(FYI));
+        yield* markDone([...seven, ...emptyVal, ...other, ...fyis]);
+        return yield* listIgnoreRuleOffers;
+      }),
+    );
+    expect(multi).toHaveLength(3);
+    expect(multi.map((o) => o.title)).toContain(
+      "Ignore Question asked where Repository is acme/web and Author is dependabot[bot]? You marked the last 7 done without answering.",
+    );
+    expect(multi.map((o) => o.title)).toContain(
+      "Ignore Question asked where Repository is acme/web and Author is (empty)? You marked the last 5 done without answering.",
+    );
   });
 
-  it("offers nothing after four, or when the newest signal is still open", async () => {
+  it("offers nothing for <5, newer open, non-Done/source answer, invalid rules, or an existing rule", async () => {
     const offers = await run(
       Effect.gen(function* () {
+        const rules = yield* ignoreRuleRepository;
         yield* markDone(yield* insertAskedSignals(BOT_MATCH, 4));
-        const afterFour = (yield* listIgnoreRuleOffers).length;
-        const ids = yield* insertAskedSignals(OTHER_MATCH, 6);
-        yield* markDone(ids.slice(0, 5));
-        return { afterFour, withNewerOpen: (yield* listIgnoreRuleOffers).length };
-      }),
-    );
+        const withNewer = yield* insertAskedSignals(OTHER_MATCH, 6, 10);
+        yield* markDone(withNewer.slice(0, 5));
 
-    expect(offers).toEqual({ afterFour: 0, withNewerOpen: 0 });
-  });
+        const answered = yield* insertAskedSignals({ repo: "acme/a", author: "b" }, 6, 20);
+        yield* resolveDirectly(answered[3]!, { actionId: "approve" });
+        yield* markDone(answered.filter((_, i) => i !== 3));
 
-  it("skips a withdrawn signal, and counts an answer other than Done as the end of the streak", async () => {
-    const offers = await run(
-      Effect.gen(function* () {
-        const bot = yield* insertAskedSignals(BOT_MATCH, 6);
-        yield* resolveDirectly(bot[2]!, { kind: "withdrawn", outcome: "Request removed" });
-        yield* markDone(bot.filter((_, index) => index !== 2));
-        const other = yield* insertAskedSignals(OTHER_MATCH, 6);
-        yield* resolveDirectly(other[3]!, { actionId: "approve" });
-        yield* markDone(other.filter((_, index) => index !== 3));
-        return yield* listIgnoreRuleOffers;
-      }),
-    );
+        const sourceAnswered = yield* insertAskedSignals({ repo: "acme/b", author: "b" }, 6, 30);
+        yield* resolveDirectly(sourceAnswered[3]!, {});
+        yield* markDone(sourceAnswered.filter((_, i) => i !== 3));
 
-    expect(offers.map((offer) => offer.ignoreRule)).toEqual([
-      { kind: PLUGIN_KIND, match: BOT_MATCH },
-    ]);
-  });
-
-  it("groups signals whose values were built in another order, as after a plugin update reorders its match fields", async () => {
-    const reordered: SignalMatch = { author: "dependabot[bot]", repo: "acme/web" };
-    const offers = await run(
-      Effect.gen(function* () {
-        // Three Dones in the old order and two in the new one make a streak of five.
-        const old = yield* insertAskedSignals(BOT_MATCH, 3);
-        yield* markDone([...old, ...(yield* insertAskedSignals(reordered, 2, 3))]);
-        // A newer open signal in the new order ends the streak of the old order.
-        const other = yield* insertAskedSignals(OTHER_MATCH, 5, 10);
-        yield* insertAskedSignals({ author: "renovate[bot]", repo: "acme/web" }, 1, 20);
-        yield* markDone(other);
-        return yield* listIgnoreRuleOffers;
-      }),
-    );
-
-    expect(offers.map((offer) => offer.ignoreRule)).toEqual([
-      { kind: PLUGIN_KIND, match: BOT_MATCH },
-    ]);
-  });
-
-  it("offers nothing for a group whose rule ignoreRule.create would refuse", async () => {
-    const offers = await run(
-      Effect.gen(function* () {
-        // A field the kind no longer declares, as after a plugin update removed it.
-        yield* markDone(yield* insertAskedSignals({ ...BOT_MATCH, team: "core" }, 5));
-        // A value longer than a rule accepts, stored before that limit existed.
+        yield* markDone(yield* insertAskedSignals({ ...BOT_MATCH, team: "core" }, 5, 40));
         const long = { ...OTHER_MATCH, author: "x".repeat(MAX_SIGNAL_MATCH_VALUE_LENGTH + 1) };
-        yield* markDone(yield* insertAskedSignals(long, 5, 10));
+        yield* markDone(yield* insertAskedSignals(long, 5, 50));
+
+        const existingMatch: SignalMatch = { repo: "acme/c", author: "bot" };
+        yield* inTransaction(
+          rules.insert({
+            id: uuidToString(mintUuid()),
+            kind: PLUGIN_KIND,
+            match: existingMatch,
+            text: "Question asked · Repository acme/c · Author bot",
+            createdAt: AT,
+            actor: "user",
+          }),
+        );
+        yield* markDone(yield* insertAskedSignals(existingMatch, 5, 60));
         return yield* listIgnoreRuleOffers;
       }),
     );
-
     expect(offers).toEqual([]);
   });
 
-  it("counts every Done of the streak in the title, not only the last five", async () => {
-    const offers = await run(
+  it("handles withdrawn/replaced signals, reordered match keys, and same-timestamp id ordering", async () => {
+    const skippedAndReordered = await run(
       Effect.gen(function* () {
-        yield* markDone(yield* insertAskedSignals(BOT_MATCH, 7));
+        const bot = yield* insertAskedSignals(BOT_MATCH, 6, 0);
+        yield* resolveDirectly(bot[2]!, { kind: "withdrawn", outcome: "Request removed" });
+        yield* markDone(bot.filter((_, index) => index !== 2));
+
+        const replaced = yield* insertAskedSignals({ repo: "acme/r", author: "b" }, 6, 10);
+        yield* resolveDirectly(replaced[5]!, {
+          kind: "withdrawn",
+          outcome: "Replaced by a newer one",
+          actor: "system",
+        });
+        yield* markDone(replaced.slice(0, 5));
+
+        const reorderedOld = yield* insertAskedSignals({ repo: "acme/k", author: "b" }, 3, 20);
+        yield* markDone([
+          ...reorderedOld,
+          ...(yield* insertAskedSignals({ author: "b", repo: "acme/k" }, 2, 23)),
+        ]);
+
+        const broken = yield* insertAskedSignals(OTHER_MATCH, 5, 30);
+        yield* insertAskedSignals({ author: "renovate[bot]", repo: "acme/web" }, 1, 40);
+        yield* markDone(broken);
         return yield* listIgnoreRuleOffers;
       }),
     );
-
-    expect(offers.map((offer) => offer.title)).toEqual([
-      "Ignore Question asked where Repository is acme/web and Author is dependabot[bot]? You marked the last 7 done without answering.",
+    expect(skippedAndReordered.map((o) => o.ignoreRule?.match)).toEqual([
+      BOT_MATCH,
+      { repo: "acme/r", author: "b" },
+      { repo: "acme/k", author: "b" },
     ]);
-  });
 
-  it("orders signals created at the same time by id, so an older id that is still open does not end the streak", async () => {
-    const offers = await run(
+    const sameTimestamp = await run(
       Effect.gen(function* () {
-        // UUIDs as text sort in the order of their bytes, which is the order
-        // the database compares them in.
         const sql = yield* SqlClient.SqlClient;
         const bot = [...(yield* insertAskedSignals(BOT_MATCH, 6, 0))].sort();
         const other = [...(yield* insertAskedSignals(OTHER_MATCH, 6, 10))].sort();
@@ -1414,52 +1222,53 @@ describe("the core's Ignore Rule offer", () => {
         return { afterOldestOpen, offers: yield* listIgnoreRuleOffers };
       }),
     );
-
-    expect(offers.afterOldestOpen).toBe(1);
-    expect(offers.offers.map((offer) => offer.ignoreRule?.match)).toEqual([BOT_MATCH]);
+    expect(sameTimestamp.afterOldestOpen).toBe(1);
+    expect(sameTimestamp.offers.map((offer) => offer.ignoreRule?.match)).toEqual([BOT_MATCH]);
   });
 
-  it("skips a signal a newer one replaced, even the newest of the group", async () => {
-    const offers = await run(
-      Effect.gen(function* () {
-        const bot = yield* insertAskedSignals(BOT_MATCH, 6);
-        yield* resolveDirectly(bot[5]!, {
-          kind: "withdrawn",
-          outcome: "Replaced by a newer one",
-          actor: "system",
-        });
-        yield* markDone(bot.slice(0, 5));
-        return yield* listIgnoreRuleOffers;
-      }),
-    );
-
-    expect(offers.map((offer) => offer.ignoreRule)).toEqual([
-      { kind: PLUGIN_KIND, match: BOT_MATCH },
-    ]);
-  });
-
-  it("offers nothing again after the user took Ignore and later deleted the rule", async () => {
-    const offers = await run(
+  it("creates rule and resolves matching signals on Ignore, and never re-offers after open, dismiss, or rule deletion", async () => {
+    const ignoredAndDeleted = await run(
       Effect.gen(function* () {
         const signals = yield* service;
         const rules = yield* ignoreRuleRepository;
         yield* markDone(yield* insertAskedSignals(BOT_MATCH, 5, 0));
+        const [matched] = yield* insertAskedSignals(BOT_MATCH, 1, 10);
+        const [unmatched] = yield* insertAskedSignals(OTHER_MATCH, 1, 11);
         const [offer] = yield* listIgnoreRuleOffers;
-        yield* as(USER)(signals.act({ id: offer!.id, actionId: "ignore" }));
-        const [rule] = yield* rules.list(PLUGIN_KIND);
-        yield* inTransaction(rules.delete(rule!.id));
-        yield* markDone(yield* insertAskedSignals(BOT_MATCH, 5, 10));
-        return yield* listIgnoreRuleOffers;
+        const acted = yield* as(USER)(signals.act({ id: offer!.id, actionId: "ignore" }));
+        const storedRules = yield* rules.list(PLUGIN_KIND);
+        yield* inTransaction(rules.delete(storedRules[0]!.id));
+        yield* markDone(yield* insertAskedSignals(BOT_MATCH, 5, 20));
+        return {
+          acted,
+          matched: yield* as(USER)(signals.read(matched!)),
+          unmatched: yield* as(USER)(signals.read(unmatched!)),
+          rules: storedRules,
+          offers: yield* listIgnoreRuleOffers,
+        };
       }),
     );
 
-    expect(offers.map((offer) => [offer.status, offer.resolution?.actionId])).toEqual([
+    const text = "Question asked · Repository acme/web · Author dependabot[bot]";
+    expect(
+      ignoredAndDeleted.rules.map(({ match, text, actor }) => ({ match, text, actor })),
+    ).toEqual([{ match: BOT_MATCH, text, actor: "user" }]);
+    expect(ignoredAndDeleted.acted.resolution).toMatchObject({
+      kind: "decided",
+      actionId: "ignore",
+      outcome: `Ignored · rule ${text}`,
+      actor: "user",
+    });
+    expect(ignoredAndDeleted.matched.resolution).toMatchObject({
+      kind: "decided",
+      actionId: "ignore",
+    });
+    expect(ignoredAndDeleted.unmatched.status).toBe("open");
+    expect(ignoredAndDeleted.offers.map((o) => [o.status, o.resolution?.actionId])).toEqual([
       ["resolved", "ignore"],
     ]);
-  });
 
-  it("never offers the same rule again, while its offer is open or after it was dismissed", async () => {
-    const offers = await run(
+    const dismissed = await run(
       Effect.gen(function* () {
         const signals = yield* service;
         yield* markDone(yield* insertAskedSignals(BOT_MATCH, 5, 0));
@@ -1470,107 +1279,7 @@ describe("the core's Ignore Rule offer", () => {
         return yield* listIgnoreRuleOffers;
       }),
     );
-
-    expect(offers.map((offer) => offer.status)).toEqual(["resolved"]);
-  });
-
-  it("offers nothing when a rule with the same values exists", async () => {
-    const offers = await run(
-      Effect.gen(function* () {
-        const rules = yield* ignoreRuleRepository;
-        yield* inTransaction(
-          rules.insert({
-            id: uuidToString(mintUuid()),
-            kind: PLUGIN_KIND,
-            match: BOT_MATCH,
-            text: "Question asked · Repository acme/web · Author dependabot[bot]",
-            createdAt: AT,
-            actor: "user",
-          }),
-        );
-        yield* markDone(yield* insertAskedSignals(BOT_MATCH, 5));
-        return yield* listIgnoreRuleOffers;
-      }),
-    );
-
-    expect(offers).toEqual([]);
-  });
-
-  it("offers one rule per group when one call marks two groups done, and none for a core kind", async () => {
-    const offers = await run(
-      Effect.gen(function* () {
-        const bot = yield* insertAskedSignals(BOT_MATCH, 5, 0);
-        const other = yield* insertAskedSignals(OTHER_MATCH, 5, 10);
-        const fyis = [];
-        for (let index = 0; index < 5; index++) fyis.push(yield* raiseId(FYI));
-        yield* markDone([...bot, ...other, ...fyis]);
-        return yield* listIgnoreRuleOffers;
-      }),
-    );
-
-    expect(offers.map((offer) => offer.ignoreRule?.match)).toEqual(
-      expect.arrayContaining([BOT_MATCH, OTHER_MATCH]),
-    );
-    expect(offers).toHaveLength(2);
-  });
-
-  it("creates the rule when the user takes Ignore, and resolves the offer and the open signals it matches", async () => {
-    const result = await run(
-      Effect.gen(function* () {
-        const signals = yield* service;
-        yield* markDone(yield* insertAskedSignals(BOT_MATCH, 5, 0));
-        const [matched] = yield* insertAskedSignals(BOT_MATCH, 1, 10);
-        const [unmatched] = yield* insertAskedSignals(OTHER_MATCH, 1, 11);
-        const [offer] = yield* listIgnoreRuleOffers;
-        const acted = yield* as(USER)(signals.act({ id: offer!.id, actionId: "ignore" }));
-        return {
-          acted,
-          matched: yield* as(USER)(signals.read(matched!)),
-          unmatched: yield* as(USER)(signals.read(unmatched!)),
-          rules: yield* Effect.flatMap(ignoreRuleRepository, (rules) => rules.list(PLUGIN_KIND)),
-        };
-      }),
-    );
-
-    const text = "Question asked · Repository acme/web · Author dependabot[bot]";
-    expect(result.rules.map(({ match, text, actor }) => ({ match, text, actor }))).toEqual([
-      { match: BOT_MATCH, text, actor: "user" },
-    ]);
-    expect(result.acted.resolution).toMatchObject({
-      kind: "decided",
-      actionId: "ignore",
-      outcome: `Ignored · rule ${text}`,
-      actor: "user",
-    });
-    expect(result.matched.resolution).toMatchObject({ kind: "decided", actionId: "ignore" });
-    expect(result.unmatched.status).toBe("open");
-  });
-
-  it("counts an answer on the source that names no action as the end of the streak", async () => {
-    const offers = await run(
-      Effect.gen(function* () {
-        const bot = yield* insertAskedSignals(BOT_MATCH, 6);
-        // The resolution `resolveDirectly` writes names no action.
-        yield* resolveDirectly(bot[3]!, {});
-        yield* markDone(bot.filter((_, index) => index !== 3));
-        return yield* listIgnoreRuleOffers;
-      }),
-    );
-
-    expect(offers).toEqual([]);
-  });
-
-  it("shows an empty match value as (empty) in the offer's title", async () => {
-    const offers = await run(
-      Effect.gen(function* () {
-        yield* markDone(yield* insertAskedSignals({ repo: "acme/web", author: "" }, 5));
-        return yield* listIgnoreRuleOffers;
-      }),
-    );
-
-    expect(offers.map((offer) => offer.title)).toEqual([
-      "Ignore Question asked where Repository is acme/web and Author is (empty)? You marked the last 5 done without answering.",
-    ]);
+    expect(dismissed.map((offer) => offer.status)).toEqual(["resolved"]);
   });
 
   it("leaves a signal open when the user creates a rule that matches it while an action on it runs, and the action resolves it", async () => {

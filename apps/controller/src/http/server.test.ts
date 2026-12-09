@@ -22,53 +22,67 @@ import { buildSkillArchive, MAX_SKILL_BYTES, RUNNER_ATTACHMENTS_PATH } from "@he
 import { MAX_REQUEST_BODY_BYTES, MAX_UPLOAD_BODY_BYTES } from "./server";
 
 describe("before setup completes", () => {
-  it("serves setup.read without a credential, so the web app knows where to route", async () => {
-    await withServer(async ({ base }) => {
-      const response = await fetch(`${base}/api/v1/setup`);
-      expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({ complete: false });
-    });
-  });
+  it("serves setup.read, gates all other operations (including case-insensitive and doubled-slash paths), rejects bad setup tokens, and returns 404 for unknown paths", async () => {
+    await withServer(async ({ base, audit }) => {
+      const setupRead = await fetch(`${base}/api/v1/setup`);
+      expect(setupRead.status, "setup.read status").toBe(200);
+      expect(await setupRead.json()).toEqual({ complete: false });
 
-  it("returns 401 for every other operation, with or without a credential", async () => {
-    await withServer(async ({ base }) => {
       const anonymous = await fetch(`${base}/api/v1/settings`);
       const withBearer = await fetch(`${base}/api/v1/settings`, {
         headers: { authorization: "Bearer looks-like-a-token" },
       });
-
-      expect(anonymous.status).toBe(401);
-      expect(withBearer.status).toBe(401);
+      expect(anonymous.status, "anonymous settings").toBe(401);
+      expect(withBearer.status, "bearer settings").toBe(401);
       expect(await anonymous.json()).toMatchObject({ error: { code: "unauthenticated" } });
-    });
-  });
 
-  it("returns 401 for login too, because there is no user to log in as yet", async () => {
-    await withServer(async ({ base }) => {
-      const response = await post(base, "/api/v1/auth/login", {
+      const login = await post(base, "/api/v1/auth/login", {
         username: USERNAME,
         password: PASSWORD,
       });
-      expect(response.status).toBe(401);
-    });
-  });
+      expect(login.status, "login before setup").toBe(401);
 
-  it("rejects setup.complete without the setup token, and with the wrong one", async () => {
-    await withServer(async ({ base }) => {
+      const upperLogin = await post(base, "/API/v1/AUTH/LOGIN", {
+        username: USERNAME,
+        password: PASSWORD,
+      });
+      expect(upperLogin.status, "case-insensitive login").toBe(401);
+      expect(await upperLogin.json()).toMatchObject({
+        error: {
+          code: "unauthenticated",
+          message: expect.stringContaining("not set up") as string,
+        },
+      });
+      expect(await audit("auth.login.failed")).toEqual([]);
+
+      const doubled = await get(base, "//api/v1/secrets", "looks-like-a-token");
+      expect(doubled.status, "doubled slash").toBe(401);
+      expect(await doubled.json()).toMatchObject({
+        error: { message: expect.stringContaining("not set up") as string },
+      });
+
       const input = { username: USERNAME, password: PASSWORD, timezone: "Europe/Amsterdam" };
       expect((await post(base, "/api/v1/setup/complete", input)).status).toBe(401);
       expect((await post(base, "/api/v1/setup/complete", input, "wrong")).status).toBe(401);
+
+      const unknownBefore = await get(base, "/api/v1/nothing-here");
+      expect(unknownBefore.status, "unknown before setup").toBe(404);
+      expect(await unknownBefore.json()).toMatchObject({ error: { code: "not_found" } });
+
+      const rootBefore = await fetch(`${base}/`);
+      expect(rootBefore.status, "root envelope").toBe(404);
+      expect(await rootBefore.json()).toMatchObject({ error: { code: "not_found" } });
     });
   });
 });
 
-describe("setup, login and logout", () => {
-  it("completes setup once, and reports it as complete afterwards", async () => {
+describe("setup, login, logout, and request check ordering", () => {
+  it("completes setup once, logs in/out, rejects wrong password without leaking username, and checks credentials and content-type before body decode", async () => {
     await withServer(async ({ base }) => {
       const token = await completeSetup(base);
       expect(token).not.toBe("");
-
       expect(await (await fetch(`${base}/api/v1/setup`)).json()).toEqual({ complete: true });
+      expect((await get(base, "/api/v1/nothing-here")).status).toBe(404);
 
       const again = await post(
         base,
@@ -76,74 +90,68 @@ describe("setup, login and logout", () => {
         { username: "someone", password: PASSWORD, timezone: "UTC" },
         SETUP_TOKEN,
       );
-      // The token is used up, so the credential check fails before the setup
-      // state is checked.
-      expect(again.status).toBe(401);
-    });
-  });
+      expect(again.status, "second setup.complete").toBe(401);
 
-  it("logs in with the password and logs out again, which invalidates the token", async () => {
-    await withServer(async ({ base }) => {
-      await completeSetup(base);
+      // Wrong password
+      const wrongPass = await post(base, "/api/v1/auth/login", {
+        username: USERNAME,
+        password: "guess",
+      });
+      expect(wrongPass.status, "wrong password").toBe(401);
+      expect(JSON.stringify(await wrongPass.json())).not.toContain("rogier");
 
+      // Login and logout
       const login = await post(base, "/api/v1/auth/login", {
         username: USERNAME,
         password: PASSWORD,
       });
       expect(login.status).toBe(200);
-      const { token } = (await login.json()) as { token: string };
+      const { token: loginToken } = (await login.json()) as { token: string };
+      expect((await post(base, "/api/v1/auth/logout", {}, loginToken)).status).toBe(200);
+      expect((await post(base, "/api/v1/auth/logout", {}, loginToken)).status).toBe(401);
 
-      const logout = await post(base, "/api/v1/auth/logout", {}, token);
-      expect(logout.status).toBe(200);
-
-      const after = await post(base, "/api/v1/auth/logout", {}, token);
-      expect(after.status).toBe(401);
-    });
-  });
-
-  it("returns 401 for a wrong password without saying whether the username or the password was wrong", async () => {
-    await withServer(async ({ base }) => {
-      await completeSetup(base);
-      const response = await post(base, "/api/v1/auth/login", {
-        username: USERNAME,
-        password: "guess",
-      });
-
-      expect(response.status).toBe(401);
-      expect(JSON.stringify(await response.json())).not.toContain("rogier");
-    });
-  });
-});
-
-describe("the order of the checks", () => {
-  it("checks the credential before the body: a malformed body without a credential gets 401", async () => {
-    await withServer(async ({ base }) => {
-      const bearer = await completeSetup(base);
-
+      // Credential before body decode
       const anonymous = await post(base, "/api/v1/user/password", { nonsense: true });
       expect(anonymous.status).toBe(401);
-
-      const authenticated = await post(base, "/api/v1/user/password", { nonsense: true }, bearer);
+      const authenticated = await post(base, "/api/v1/user/password", { nonsense: true }, token);
       expect(authenticated.status).toBe(400);
       const body = (await authenticated.json()) as {
         error: { code: string; details: { issues: ReadonlyArray<unknown> } };
       };
       expect(body.error.code).toBe("validation");
       expect(body.error.details.issues.length).toBeGreaterThan(0);
-    });
-  });
 
-  it("returns the envelope, not an empty body, for a path no operation owns", async () => {
-    await withServer(async ({ base }) => {
-      const response = await fetch(`${base}/`);
-      expect(response.status).toBe(404);
-      expect(await response.json()).toMatchObject({ error: { code: "not_found" } });
+      // Wrong content-type gets validation envelope (not bare 415)
+      const upload = await fetch(`${base}/api/v1/attachments?name=a.png`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: "{}",
+      });
+      const textLogin = await fetch(`${base}/api/v1/auth/login`, {
+        method: "POST",
+        headers: { "content-type": "text/plain" },
+        body: "not json",
+      });
+      expect(upload.status).toBe(400);
+      expect(await upload.json()).toMatchObject({
+        error: {
+          code: "validation",
+          details: { issues: [{ message: "the request body must be application/octet-stream" }] },
+        },
+      });
+      expect(textLogin.status).toBe(400);
+      expect(await textLogin.json()).toMatchObject({
+        error: {
+          code: "validation",
+          details: { issues: [{ message: "the request body must be application/json" }] },
+        },
+      });
     });
   });
 });
 
 describe("API keys over the wire", () => {
-  it("mints a key, lists it without its token, uses it, and revokes it", async () => {
+  it("mints, lists without token, authenticates, revokes, and rejects non-UUID ids", async () => {
     await withServer(async ({ base, audit }) => {
       const bearer = await completeSetup(base);
 
@@ -159,8 +167,11 @@ describe("API keys over the wire", () => {
       expect(page.items[0]).toMatchObject({ id: key.id, name: "laptop" });
       expect(JSON.stringify(page)).not.toContain(key.token);
 
-      // The key authenticates on its own, without the login token.
       expect((await get(base, "/api/v1/api-keys", key.token)).status).toBe(200);
+
+      const badId = await del(base, "/api/v1/api-keys/not-an-id", bearer);
+      expect(badId.status).toBe(400);
+      expect(await badId.json()).toMatchObject({ error: { code: "validation" } });
 
       const revoked = await del(base, `/api/v1/api-keys/${key.id}`, bearer);
       expect(revoked.status).toBe(200);
@@ -175,15 +186,6 @@ describe("API keys over the wire", () => {
       expect(await audit("auth.apiKey.revoked")).toMatchObject([
         { actor: "user", payload: { id: key.id } },
       ]);
-    });
-  });
-
-  it("rejects an id that is not a canonical UUID before looking for a key", async () => {
-    await withServer(async ({ base }) => {
-      const bearer = await completeSetup(base);
-      const response = await del(base, "/api/v1/api-keys/not-an-id", bearer);
-      expect(response.status).toBe(400);
-      expect(await response.json()).toMatchObject({ error: { code: "validation" } });
     });
   });
 });
@@ -242,152 +244,88 @@ describe("stopping", () => {
   });
 });
 
-describe("the pre-setup gate checks the operation, not the raw path", () => {
-  it("gates a path the router matches case-insensitively", async () => {
+describe("body size limits", () => {
+  it("enforces general, attachment upload, runner attachment, and look-alike path limits", async () => {
     await withServer(async ({ base, audit }) => {
-      const response = await post(base, "/API/v1/AUTH/LOGIN", {
-        username: USERNAME,
+      // General limit before setup: 413 without auditing
+      const overGeneral = await post(base, "/api/v1/auth/login", {
+        username: "x".repeat(MAX_REQUEST_BODY_BYTES + 1),
         password: PASSWORD,
       });
-
-      expect(response.status).toBe(401);
-      expect(await response.json()).toMatchObject({
-        error: {
-          code: "unauthenticated",
-          message: expect.stringContaining("not set up") as string,
-        },
-      });
-      // The operation never ran: no argon2 verify, no row in the event log.
+      expect(overGeneral.status, "over general limit").toBe(413);
       expect(await audit("auth.login.failed")).toEqual([]);
-    });
-  });
 
-  it("gates a path the router reaches through a doubled slash", async () => {
-    await withServer(async ({ base }) => {
-      const response = await get(base, "//api/v1/secrets", "looks-like-a-token");
-
-      expect(response.status).toBe(401);
-      expect(await response.json()).toMatchObject({
-        error: { message: expect.stringContaining("not set up") as string },
-      });
-    });
-  });
-
-  it("returns 404 for a path no operation owns, both before and after setup", async () => {
-    await withServer(async ({ base }) => {
-      const before = await get(base, "/api/v1/nothing-here");
-      expect(before.status).toBe(404);
-      expect(await before.json()).toMatchObject({ error: { code: "not_found" } });
-
-      await completeSetup(base);
-      expect((await get(base, "/api/v1/nothing-here")).status).toBe(404);
-    });
-  });
-});
-
-describe("the body size limit", () => {
-  /**
-   * The limit belongs to the listener, so the error is the transport's bare
-   * `413`, the only response outside the error envelope. It happens before the
-   * body is read, which is why nothing reaches the audit log.
-   */
-  it("rejects a body over the limit with a 413, without storing it", async () => {
-    await withServer(async ({ base, audit }) => {
-      const username = "x".repeat(MAX_REQUEST_BODY_BYTES + 1);
-      const response = await post(base, "/api/v1/auth/login", { username, password: PASSWORD });
-
-      expect(response.status).toBe(413);
-      expect(await audit("auth.login.failed")).toEqual([]);
-    });
-  });
-
-  it("refuses a body sent without a length with a 411, except an image upload", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      const chunked = await fetch(`${base}/api/v1/auth/login`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: streamBody(new TextEncoder().encode("{}")),
-      });
-      expect(chunked.status).toBe(411);
-
-      const upload = await fetch(`${base}/api/v1/attachments?name=a.png`, {
-        method: "POST",
-        headers: { "content-type": "application/octet-stream", authorization: `Bearer ${token}` },
-        body: streamBody(PNG_SIGNATURE),
-      });
-      expect(upload.status, await upload.clone().text()).toBe(201);
-    });
-  });
-
-  it("refuses an image upload sent without a length once it passes the upload limit", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      const bytes = new Uint8Array(MAX_UPLOAD_BODY_BYTES + 1);
-      bytes.set(PNG_SIGNATURE);
-      const response = await fetch(`${base}/api/v1/attachments?name=big.png`, {
-        method: "POST",
-        headers: { "content-type": "application/octet-stream", authorization: `Bearer ${token}` },
-        body: streamBody(bytes),
-      });
-
-      expect(response.status).toBe(413);
-    });
-  });
-
-  it("takes an image upload up to the upload limit, which is above the general one", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      const bytes = new Uint8Array(MAX_UPLOAD_BODY_BYTES);
-      bytes.set(PNG_SIGNATURE);
-      const response = await uploadBytes(base, token, "/api/v1/attachments?name=big.png", bytes);
-
-      expect(response.status, await response.clone().text()).toBe(201);
-      expect(await response.json()).toMatchObject({ sizeBytes: MAX_UPLOAD_BODY_BYTES });
-    });
-  });
-
-  it("holds only the exact upload path to the upload limit, not a look-alike", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      const bytes = new Uint8Array(MAX_REQUEST_BODY_BYTES + 1);
-      bytes.set(PNG_SIGNATURE);
-
-      const lookAlike = await uploadBytes(base, token, "/api/v1/Attachments?name=a.png", bytes);
-      expect(lookAlike.status).toBe(413);
-    });
-  });
-
-  /**
-   * The limit runs before the route checks the runner's credential, so a
-   * `401` rather than a `411` or `413` shows the request passed the limit.
-   */
-  it("holds a runner's upload of a tool result's attachment to the upload limit too, at its exact path only", async () => {
-    await withServer(async ({ base }) => {
-      const chunked = await fetch(`${base}${RUNNER_ATTACHMENTS_PATH}?sessionId=x`, {
+      // Runner attachment limit (runs before auth check -> 401 when within limit, 413 on look-alike)
+      const runnerChunked = await fetch(`${base}${RUNNER_ATTACHMENTS_PATH}?sessionId=x`, {
         method: "POST",
         headers: { authorization: "Bearer a-made-up-credential" },
         body: streamBody(PNG_SIGNATURE),
       });
-      expect(chunked.status).toBe(401);
+      expect(runnerChunked.status, "runner chunked").toBe(401);
+      const overGeneralBytes = new Uint8Array(MAX_REQUEST_BODY_BYTES + 1);
+      overGeneralBytes.set(PNG_SIGNATURE);
+      expect(
+        (
+          await uploadBytes(
+            base,
+            "a-made-up-credential",
+            `${RUNNER_ATTACHMENTS_PATH.toUpperCase()}?sessionId=x`,
+            overGeneralBytes,
+          )
+        ).status,
+        "runner look-alike",
+      ).toBe(413);
 
-      const bytes = new Uint8Array(MAX_REQUEST_BODY_BYTES + 1);
-      bytes.set(PNG_SIGNATURE);
+      const token = await completeSetup(base);
+
+      // Missing Content-Length: 411 on normal routes, allowed on image uploads
+      const chunkedLogin = await fetch(`${base}/api/v1/auth/login`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: streamBody(new TextEncoder().encode("{}")),
+      });
+      expect(chunkedLogin.status, "chunked login").toBe(411);
+
+      const chunkedUpload = await fetch(`${base}/api/v1/attachments?name=a.png`, {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream", authorization: `Bearer ${token}` },
+        body: streamBody(PNG_SIGNATURE),
+      });
+      expect(chunkedUpload.status, await chunkedUpload.clone().text()).toBe(201);
+
+      // Exact upload limit succeeds; over limit fails with 413; look-alike fails with 413
+      const exactBytes = new Uint8Array(MAX_UPLOAD_BODY_BYTES);
+      exactBytes.set(PNG_SIGNATURE);
+      const exactUpload = await uploadBytes(
+        base,
+        token,
+        "/api/v1/attachments?name=big.png",
+        exactBytes,
+      );
+      expect(exactUpload.status, await exactUpload.clone().text()).toBe(201);
+      expect(await exactUpload.json()).toMatchObject({ sizeBytes: MAX_UPLOAD_BODY_BYTES });
+
+      const overUpload = new Uint8Array(MAX_UPLOAD_BODY_BYTES + 1);
+      overUpload.set(PNG_SIGNATURE);
+      const chunkedOver = await fetch(`${base}/api/v1/attachments?name=big.png`, {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream", authorization: `Bearer ${token}` },
+        body: streamBody(overUpload),
+      });
+      expect(chunkedOver.status, "chunked over upload limit").toBe(413);
+
       const lookAlike = await uploadBytes(
         base,
-        "a-made-up-credential",
-        `${RUNNER_ATTACHMENTS_PATH.toUpperCase()}?sessionId=x`,
-        bytes,
+        token,
+        "/api/v1/Attachments?name=a.png",
+        overGeneralBytes,
       );
-      expect(lookAlike.status).toBe(413);
+      expect(lookAlike.status, "attachment look-alike").toBe(413);
     });
   });
-});
 
-describe("the body size limit of a skill import", () => {
-  /** A skill whose archive passes every content rule. */
-  const buildTeachArchive = (): Promise<Uint8Array> =>
-    Effect.runPromise(
+  it("enforces skill import body size limit, chunked upload, and exact-path matching", async () => {
+    const archive = await Effect.runPromise(
       buildSkillArchive([
         {
           path: "SKILL.md",
@@ -396,88 +334,40 @@ describe("the body size limit of a skill import", () => {
         },
       ]),
     );
-
-  it("takes an archive sent without a length, as it takes an image upload", async () => {
     await withServer(async ({ base }) => {
       const token = await completeSetup(base);
-      const response = await fetch(`${base}/api/v1/skills/import?name=teach`, {
+      const ok = await fetch(`${base}/api/v1/skills/import?name=teach`, {
         method: "POST",
         headers: { "content-type": "application/octet-stream", authorization: `Bearer ${token}` },
-        body: streamBody(await buildTeachArchive()),
+        body: streamBody(archive),
       });
+      expect(ok.status, await ok.clone().text()).toBe(200);
+      expect(await ok.json()).toMatchObject({ result: "created", skill: { name: "teach" } });
 
-      expect(response.status, await response.clone().text()).toBe(200);
-      expect(await response.json()).toMatchObject({ result: "created", skill: { name: "teach" } });
-    });
-  });
+      const overSkill = new Uint8Array(MAX_SKILL_BYTES + 1);
+      expect(
+        (await uploadBytes(base, token, "/api/v1/skills/import?name=teach", overSkill)).status,
+        "sized over skill limit",
+      ).toBe(413);
+      expect(
+        (
+          await fetch(`${base}/api/v1/skills/import?name=teach`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/octet-stream",
+              authorization: `Bearer ${token}`,
+            },
+            body: streamBody(overSkill),
+          })
+        ).status,
+        "chunked over skill limit",
+      ).toBe(413);
 
-  it("refuses an archive past MAX_SKILL_BYTES with a bare 413, with or without a length", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      const bytes = new Uint8Array(MAX_SKILL_BYTES + 1);
-      const sized = await uploadBytes(base, token, "/api/v1/skills/import?name=teach", bytes);
-      expect(sized.status).toBe(413);
-
-      const chunked = await fetch(`${base}/api/v1/skills/import?name=teach`, {
-        method: "POST",
-        headers: { "content-type": "application/octet-stream", authorization: `Bearer ${token}` },
-        body: streamBody(bytes),
-      });
-      expect(chunked.status).toBe(413);
-    });
-  });
-
-  it("holds only the exact import path to the upload limit, not a look-alike", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      const bytes = new Uint8Array(MAX_REQUEST_BODY_BYTES + 1);
-      const lookAlike = await uploadBytes(base, token, "/api/v1/skills/Import?name=teach", bytes);
-      expect(lookAlike.status).toBe(413);
-    });
-  });
-});
-
-describe("a body of the wrong type", () => {
-  it("names raw bytes for an image upload, and JSON everywhere else", async () => {
-    await withServer(async ({ base }) => {
-      const token = await completeSetup(base);
-      const upload = await fetch(`${base}/api/v1/attachments?name=a.png`, {
-        method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-        body: "{}",
-      });
-      const login = await fetch(`${base}/api/v1/auth/login`, {
-        method: "POST",
-        headers: { "content-type": "text/plain" },
-        body: "not json",
-      });
-
-      expect(upload.status).toBe(400);
-      expect(await upload.json()).toMatchObject({
-        error: {
-          code: "validation",
-          details: { issues: [{ message: "the request body must be application/octet-stream" }] },
-        },
-      });
-      expect(await login.json()).toMatchObject({
-        error: { details: { issues: [{ message: "the request body must be application/json" }] } },
-      });
-    });
-  });
-});
-
-describe("a body that is not JSON", () => {
-  it("gets an error in the envelope rather than a bare 415", async () => {
-    await withServer(async ({ base }) => {
-      await completeSetup(base);
-      const response = await fetch(`${base}/api/v1/auth/login`, {
-        method: "POST",
-        headers: { "content-type": "text/plain" },
-        body: "not json",
-      });
-
-      expect(response.status).toBe(400);
-      expect(await response.json()).toMatchObject({ error: { code: "validation" } });
+      const overGeneral = new Uint8Array(MAX_REQUEST_BODY_BYTES + 1);
+      expect(
+        (await uploadBytes(base, token, "/api/v1/skills/Import?name=teach", overGeneral)).status,
+        "skill look-alike",
+      ).toBe(413);
     });
   });
 });

@@ -170,21 +170,34 @@ const firePassesAfterFirst = (
   );
 
 describe("the first pass over a new cron trigger", () => {
-  it("computes the next time in the trigger's own timezone, and fires nothing", async () => {
-    const { state, ticks } = await firePassesAfterFirst([]);
-
-    expect(state).toEqual({
-      next_fire_at: NEXT_MORNING,
-      next_fire_zone: "Europe/Amsterdam",
-      last_fired_at: null,
-      skipped_from: null,
-      skipped_until: null,
+  it("computes the next time in the trigger's own timezone, the oldest user's timezone, or UTC, announces derived push, and fires nothing", async () => {
+    const { listener, announced } = buildAnnouncementRecorder();
+    const ownWorkflowId = await run(
+      Effect.gen(function* () {
+        const id = yield* storeWorkflow([declareCronTrigger("nightly")]);
+        yield* firePass(FIRST_PASS);
+        const state = yield* readScheduleState({ workflowId: id, triggerId: "nightly" });
+        const ticks = yield* readCronTicks;
+        expect(state).toEqual({
+          next_fire_at: NEXT_MORNING,
+          next_fire_zone: "Europe/Amsterdam",
+          last_fired_at: null,
+          skipped_from: null,
+          skipped_until: null,
+        });
+        expect(ticks).toEqual([]);
+        return id;
+      }).pipe(Effect.provide(listener)),
+    );
+    expect(announced).toContainEqual({
+      _tag: "record",
+      topic: "workflow",
+      id: ownWorkflowId,
+      kind: "updated",
+      derived: true,
     });
-    expect(ticks).toEqual([]);
-  });
 
-  it("computes the next time of a trigger with no timezone in the oldest user's timezone", async () => {
-    const state = await run(
+    const userZoneState = await run(
       Effect.gen(function* () {
         yield* addUserInZone(BOB, "bob", "2026-02-01T00:00:00.000Z", "Asia/Tokyo");
         yield* addUserInZone(ALICE, "alice", "2026-01-01T00:00:00.000Z", "America/New_York");
@@ -195,15 +208,12 @@ describe("the first pass over a new cron trigger", () => {
         return yield* readScheduleState({ workflowId, triggerId: "nightly" });
       }),
     );
-
-    expect(state).toMatchObject({
+    expect(userZoneState).toMatchObject({
       next_fire_at: "2026-09-22T13:00:00.000Z",
       next_fire_zone: "America/New_York",
     });
-  });
 
-  it("computes the next time of a trigger with no timezone in UTC when no user has set one", async () => {
-    const state = await run(
+    const utcState = await run(
       Effect.gen(function* () {
         const workflowId = yield* storeWorkflow([
           declareCronTrigger("nightly", { schedule: "0 9 * * *" }),
@@ -212,38 +222,16 @@ describe("the first pass over a new cron trigger", () => {
         return yield* readScheduleState({ workflowId, triggerId: "nightly" });
       }),
     );
-
-    expect(state).toMatchObject({
+    expect(utcState).toMatchObject({
       next_fire_at: "2026-09-23T09:00:00.000Z",
       next_fire_zone: "UTC",
     });
   });
 });
 
-describe("announcing a schedule change", () => {
-  it("marks the push derived, because a next fire time is no change to the workflow's definition", async () => {
-    const { listener, announced } = buildAnnouncementRecorder();
-    const workflowId = await run(
-      Effect.gen(function* () {
-        const id = yield* storeWorkflow([declareCronTrigger("nightly")]);
-        yield* firePass(FIRST_PASS);
-        return id;
-      }).pipe(Effect.provide(listener)),
-    );
-
-    expect(announced).toContainEqual({
-      _tag: "record",
-      topic: "workflow",
-      id: workflowId,
-      kind: "updated",
-      derived: true,
-    });
-  });
-});
-
 describe("a change of the user's timezone", () => {
-  it("recomputes the next time of the triggers with no timezone of their own, and only theirs", async () => {
-    const { own, users, ticks } = await run(
+  it("recomputes only triggers without their own timezone, and still fires a due time computed in the old timezone", async () => {
+    const recomputed = await run(
       Effect.gen(function* () {
         const settings = yield* Settings;
         yield* addUserInZone(ALICE, "alice", "2026-01-01T00:00:00.000Z", "America/New_York");
@@ -261,18 +249,17 @@ describe("a change of the user's timezone", () => {
         };
       }),
     );
-
-    expect(own).toMatchObject({ next_fire_at: NEXT_MORNING, next_fire_zone: "Europe/Amsterdam" });
-    // 09:00 in Tokyo is 00:00 UTC.
-    expect(users).toMatchObject({
+    expect(recomputed.own).toMatchObject({
+      next_fire_at: NEXT_MORNING,
+      next_fire_zone: "Europe/Amsterdam",
+    });
+    expect(recomputed.users).toMatchObject({
       next_fire_at: "2026-09-23T00:00:00.000Z",
       next_fire_zone: "Asia/Tokyo",
     });
-    expect(ticks).toEqual([]);
-  });
+    expect(recomputed.ticks).toEqual([]);
 
-  it("still fires a time that has come, although it was computed in the old timezone", async () => {
-    const { users, ticks } = await run(
+    const due = await run(
       Effect.gen(function* () {
         const settings = yield* Settings;
         yield* addUserInZone(ALICE, "alice", "2026-01-01T00:00:00.000Z", "America/New_York");
@@ -281,7 +268,6 @@ describe("a change of the user's timezone", () => {
         ]);
         yield* firePass(FIRST_PASS);
         yield* inTransaction(settings.setForUser(ALICE, "timezone", "Asia/Tokyo"));
-        // 09:00 in New York has just passed.
         yield* firePass("2026-09-22T13:00:30.000Z");
         return {
           users: yield* readScheduleState({ workflowId, triggerId: "users" }),
@@ -289,9 +275,8 @@ describe("a change of the user's timezone", () => {
         };
       }),
     );
-
-    expect(ticks.map((tick) => tick.occurredAt)).toEqual(["2026-09-22T13:00:00.000Z"]);
-    expect(users).toMatchObject({
+    expect(due.ticks.map((tick) => tick.occurredAt)).toEqual(["2026-09-22T13:00:00.000Z"]);
+    expect(due.users).toMatchObject({
       next_fire_at: "2026-09-23T00:00:00.000Z",
       next_fire_zone: "Asia/Tokyo",
       last_fired_at: "2026-09-22T13:00:00.000Z",
@@ -300,8 +285,8 @@ describe("a change of the user's timezone", () => {
 });
 
 describe("a cron trigger that changed after it was listed", () => {
-  it("fires once when it is scheduled twice from the same listing", async () => {
-    const ticks = await run(
+  it("fires once when scheduled twice from one listing, and skips firing if paused before scheduling", async () => {
+    const duplicateTicks = await run(
       Effect.gen(function* () {
         yield* storeWorkflow([declareCronTrigger("nightly")]);
         yield* firePass(FIRST_PASS);
@@ -313,12 +298,9 @@ describe("a cron trigger that changed after it was listed", () => {
         return yield* readCronTicks;
       }),
     );
+    expect(duplicateTicks).toHaveLength(1);
 
-    expect(ticks).toHaveLength(1);
-  });
-
-  it("does not fire when it was paused between the listing and its scheduling", async () => {
-    const { state, ticks } = await run(
+    const pausedResult = await run(
       Effect.gen(function* () {
         const workflows = yield* workflowRepository;
         const workflowId = yield* storeWorkflow([declareCronTrigger("nightly")]);
@@ -333,85 +315,70 @@ describe("a cron trigger that changed after it was listed", () => {
         return { state: yield* readScheduleState(key), ticks: yield* readCronTicks };
       }),
     );
-
-    expect(ticks).toEqual([]);
-    expect(state).toMatchObject({ next_fire_at: "2026-09-24T07:00:00.000Z", last_fired_at: null });
+    expect(pausedResult.ticks).toEqual([]);
+    expect(pausedResult.state).toMatchObject({
+      next_fire_at: "2026-09-24T07:00:00.000Z",
+      last_fired_at: null,
+    });
   });
 });
 
 describe("a live cron trigger whose next time has come", () => {
-  it("appends one cron tick for the scheduled time, and moves the trigger on to its next time", async () => {
-    const { workflowId, state, ticks } = await firePassesAfterFirst(["2026-09-23T07:00:30.000Z"]);
-
-    expect(ticks).toEqual([
+  it("appends ticks with previousFiredAt, fires under breaker pause and 60s boundary, deduplicates repeats, and handles DST transitions", async () => {
+    const single = await firePassesAfterFirst(["2026-09-23T07:00:30.000Z"]);
+    expect(single.ticks).toEqual([
       {
         source: "cron",
         connectionId: null,
         occurredAt: NEXT_MORNING,
         receivedAt: "2026-09-23T07:00:30.000Z",
         payload: {
-          workflowId,
+          workflowId: single.workflowId,
           triggerId: "nightly",
           scheduledFor: NEXT_MORNING,
           previousFiredAt: null,
         },
       },
     ]);
-    expect(state).toEqual({
+    expect(single.state).toEqual({
       next_fire_at: "2026-09-24T07:00:00.000Z",
       next_fire_zone: "Europe/Amsterdam",
       last_fired_at: NEXT_MORNING,
       skipped_from: null,
       skipped_until: null,
     });
-  });
 
-  it("fires while the breaker has paused it, because the event router holds the tick for it", async () => {
-    const { ticks, state } = await firePassesAfterFirst(["2026-09-23T07:00:30.000Z"], {
+    const breaker = await firePassesAfterFirst(["2026-09-23T07:00:30.000Z"], {
       pausedBy: "breaker",
     });
+    expect(breaker.ticks.map((tick) => tick.occurredAt)).toEqual([NEXT_MORNING]);
+    expect(breaker.state.last_fired_at).toBe(NEXT_MORNING);
 
-    expect(ticks.map((tick) => tick.occurredAt)).toEqual([NEXT_MORNING]);
-    expect(state.last_fired_at).toBe(NEXT_MORNING);
-  });
-
-  it("names the time it last fired in the payload of every tick after the first", async () => {
-    const { workflowId, ticks } = await firePassesAfterFirst([
+    const consecutive = await firePassesAfterFirst([
       "2026-09-23T07:00:01.000Z",
       "2026-09-24T07:00:01.000Z",
     ]);
-
-    expect(ticks.map((tick) => tick.payload)).toEqual([
-      { workflowId, triggerId: "nightly", scheduledFor: NEXT_MORNING, previousFiredAt: null },
+    expect(consecutive.ticks.map((tick) => tick.payload)).toEqual([
       {
-        workflowId,
+        workflowId: consecutive.workflowId,
+        triggerId: "nightly",
+        scheduledFor: NEXT_MORNING,
+        previousFiredAt: null,
+      },
+      {
+        workflowId: consecutive.workflowId,
         triggerId: "nightly",
         scheduledFor: "2026-09-24T07:00:00.000Z",
         previousFiredAt: NEXT_MORNING,
       },
     ]);
-  });
 
-  it("still fires when the pass comes exactly 60 seconds after the scheduled time", async () => {
-    const { ticks } = await firePassesAfterFirst(["2026-09-23T07:01:00.000Z"]);
+    expect((await firePassesAfterFirst(["2026-09-23T07:01:00.000Z"])).ticks).toHaveLength(1);
+    expect(
+      (await firePassesAfterFirst(["2026-09-23T07:00:30.000Z", "2026-09-23T07:00:30.000Z"])).ticks,
+    ).toHaveLength(1);
 
-    expect(ticks).toHaveLength(1);
-  });
-
-  it("fires once when a second pass comes at the same instant", async () => {
-    const { ticks } = await firePassesAfterFirst([
-      "2026-09-23T07:00:30.000Z",
-      "2026-09-23T07:00:30.000Z",
-    ]);
-
-    expect(ticks).toHaveLength(1);
-  });
-
-  // The tick and the trigger's next time are written in one transaction, so
-  // this cannot happen through the Scheduler. The dedup key is the second
-  // guard, and this test sets the trigger back by hand to reach it.
-  it("writes the tick once when the trigger is set back to a time it already fired for", async () => {
-    const ticks = await run(
+    const dedupTicks = await run(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* storeWorkflow([declareCronTrigger("nightly")]);
@@ -425,14 +392,9 @@ describe("a live cron trigger whose next time has come", () => {
         return yield* readCronTicks;
       }),
     );
+    expect(dedupTicks).toHaveLength(1);
 
-    expect(ticks).toHaveLength(1);
-  });
-
-  it("fires at 09:00 in its timezone across the end of summer time", async () => {
-    // Summer time in Amsterdam ends on 25 October 2026, so 09:00 there is
-    // 07:00 UTC the day before and 08:00 UTC that day.
-    const { state, ticks } = await run(
+    const dst = await run(
       Effect.gen(function* () {
         const workflowId = yield* storeWorkflow([declareCronTrigger("nightly")]);
         yield* firePass("2026-10-24T12:00:00.000Z");
@@ -443,75 +405,66 @@ describe("a live cron trigger whose next time has come", () => {
         };
       }),
     );
-
-    expect(ticks.map((tick) => tick.occurredAt)).toEqual(["2026-10-25T08:00:00.000Z"]);
-    expect(state.next_fire_at).toBe("2026-10-26T08:00:00.000Z");
+    expect(dst.ticks.map((tick) => tick.occurredAt)).toEqual(["2026-10-25T08:00:00.000Z"]);
+    expect(dst.state.next_fire_at).toBe("2026-10-26T08:00:00.000Z");
   });
 });
 
 describe("a live cron trigger whose next time passed more than 60 seconds ago", () => {
-  it("fires nothing, records the stretch of times it missed, and moves on to its next time", async () => {
-    // The controller was down from before the first missed time until after
-    // the fourth.
-    const { state, ticks } = await firePassesAfterFirst(["2026-09-26T12:00:00.000Z"]);
-
-    expect(ticks).toEqual([]);
-    expect(state).toEqual({
+  it("records missed ranges without firing, fires only an on-time latest occurrence, and preserves last_fired_at across skips", async () => {
+    const multiMissed = await firePassesAfterFirst(["2026-09-26T12:00:00.000Z"]);
+    expect(multiMissed.ticks).toEqual([]);
+    expect(multiMissed.state).toEqual({
       next_fire_at: "2026-09-27T07:00:00.000Z",
       next_fire_zone: "Europe/Amsterdam",
       last_fired_at: null,
       skipped_from: NEXT_MORNING,
       skipped_until: "2026-09-26T07:00:00.000Z",
     });
-  });
 
-  it("records a single missed time when the pass is 61 seconds late", async () => {
-    const { state, ticks } = await firePassesAfterFirst(["2026-09-23T07:01:01.000Z"]);
+    const singleMissed = await firePassesAfterFirst(["2026-09-23T07:01:01.000Z"]);
+    expect(singleMissed.ticks).toEqual([]);
+    expect(singleMissed.state).toMatchObject({
+      skipped_from: NEXT_MORNING,
+      skipped_until: NEXT_MORNING,
+    });
 
-    expect(ticks).toEqual([]);
-    expect(state).toMatchObject({ skipped_from: NEXT_MORNING, skipped_until: NEXT_MORNING });
-  });
-
-  it("fires for the latest time when that one is on time, and records the times before it as missed", async () => {
-    // The controller was down from before the first missed time, and came
-    // back 30 seconds after the fourth.
-    const { workflowId, state, ticks } = await firePassesAfterFirst(["2026-09-26T07:00:30.000Z"]);
-
-    expect(ticks.map((tick) => tick.payload)).toEqual([
+    const latestOnTime = await firePassesAfterFirst(["2026-09-26T07:00:30.000Z"]);
+    expect(latestOnTime.ticks.map((tick) => tick.payload)).toEqual([
       {
-        workflowId,
+        workflowId: latestOnTime.workflowId,
         triggerId: "nightly",
         scheduledFor: "2026-09-26T07:00:00.000Z",
         previousFiredAt: null,
       },
     ]);
-    expect(state).toEqual({
+    expect(latestOnTime.state).toEqual({
       next_fire_at: "2026-09-27T07:00:00.000Z",
       next_fire_zone: "Europe/Amsterdam",
       last_fired_at: "2026-09-26T07:00:00.000Z",
       skipped_from: NEXT_MORNING,
       skipped_until: "2026-09-25T07:00:00.000Z",
     });
-  });
 
-  it("keeps when it last fired, and names that time in the payload of its next tick", async () => {
-    const { workflowId, state, ticks } = await firePassesAfterFirst([
+    const acrossSkip = await firePassesAfterFirst([
       "2026-09-23T07:00:01.000Z",
       "2026-09-26T12:00:00.000Z",
       "2026-09-27T07:00:01.000Z",
     ]);
-
-    expect(state).toMatchObject({
+    expect(acrossSkip.state).toMatchObject({
       last_fired_at: "2026-09-27T07:00:00.000Z",
       skipped_from: "2026-09-24T07:00:00.000Z",
       skipped_until: "2026-09-26T07:00:00.000Z",
     });
-    // A missed time does not count as a fire, so the stretch since the last
-    // run is from the first tick to the second.
-    expect(ticks.map((tick) => tick.payload)).toEqual([
-      { workflowId, triggerId: "nightly", scheduledFor: NEXT_MORNING, previousFiredAt: null },
+    expect(acrossSkip.ticks.map((tick) => tick.payload)).toEqual([
       {
-        workflowId,
+        workflowId: acrossSkip.workflowId,
+        triggerId: "nightly",
+        scheduledFor: NEXT_MORNING,
+        previousFiredAt: null,
+      },
+      {
+        workflowId: acrossSkip.workflowId,
         triggerId: "nightly",
         scheduledFor: "2026-09-27T07:00:00.000Z",
         previousFiredAt: NEXT_MORNING,
@@ -529,31 +482,23 @@ describe("a cron trigger that cannot fire", () => {
     skipped_until: null,
   };
 
-  it("moves a trigger paused manually on to its next time without firing", async () => {
-    const { state, ticks } = await firePassesAfterFirst(["2026-09-23T07:00:30.000Z"], {
+  it("advances manually paused and disabled workflow triggers without firing or recording missed times", async () => {
+    const paused = await firePassesAfterFirst(["2026-09-23T07:00:30.000Z"], { pausedBy: "manual" });
+    expect(paused.ticks).toEqual([]);
+    expect(paused.state).toEqual(MOVED_ON_WITHOUT_A_NOTE);
+
+    const disabled = await firePassesAfterFirst(["2026-09-23T07:00:30.000Z"], { enabled: false });
+    expect(disabled.ticks).toEqual([]);
+    expect(disabled.state).toEqual(MOVED_ON_WITHOUT_A_NOTE);
+
+    const pausedLate = await firePassesAfterFirst(["2026-09-26T12:00:00.000Z"], {
       pausedBy: "manual",
     });
-
-    expect(ticks).toEqual([]);
-    expect(state).toEqual(MOVED_ON_WITHOUT_A_NOTE);
-  });
-
-  it("moves the trigger of a disabled workflow on to its next time without firing", async () => {
-    const { state, ticks } = await firePassesAfterFirst(["2026-09-23T07:00:30.000Z"], {
-      enabled: false,
+    expect(pausedLate.ticks).toEqual([]);
+    expect(pausedLate.state).toEqual({
+      ...MOVED_ON_WITHOUT_A_NOTE,
+      next_fire_at: "2026-09-27T07:00:00.000Z",
     });
-
-    expect(ticks).toEqual([]);
-    expect(state).toEqual(MOVED_ON_WITHOUT_A_NOTE);
-  });
-
-  it("records no missed times for a trigger paused manually, however late the pass", async () => {
-    const { state, ticks } = await firePassesAfterFirst(["2026-09-26T12:00:00.000Z"], {
-      pausedBy: "manual",
-    });
-
-    expect(ticks).toEqual([]);
-    expect(state).toEqual({ ...MOVED_ON_WITHOUT_A_NOTE, next_fire_at: "2026-09-27T07:00:00.000Z" });
   });
 });
 
@@ -629,30 +574,27 @@ describe("a cron trigger whose timezone is not a known one", () => {
 describe("deciding what a due trigger fires for", () => {
   const cron = Cron.parseUnsafe("0 9 * * *", "Europe/Amsterdam");
 
-  it("fires for its scheduled time when that is the latest and on time", () => {
-    expect(decideFiring(cron, NEXT_MORNING, new Date("2026-09-23T07:00:30.000Z"))).toEqual({
-      firedAt: NEXT_MORNING,
-    });
-  });
-
-  it("fires for the latest time and misses the ones before it, when the latest is on time", () => {
-    expect(decideFiring(cron, NEXT_MORNING, new Date("2026-09-25T07:00:30.000Z"))).toEqual({
+  it("decides on-time firing, partial skipping, full skipping, and cross-timezone owed times", () => {
+    expect(
+      decideFiring(cron, NEXT_MORNING, new Date("2026-09-23T07:00:30.000Z")),
+      "on time",
+    ).toEqual({ firedAt: NEXT_MORNING });
+    expect(
+      decideFiring(cron, NEXT_MORNING, new Date("2026-09-25T07:00:30.000Z")),
+      "latest on time with earlier skipped",
+    ).toEqual({
       firedAt: "2026-09-25T07:00:00.000Z",
       skipped: { from: NEXT_MORNING, until: "2026-09-24T07:00:00.000Z" },
     });
-  });
+    expect(
+      decideFiring(cron, NEXT_MORNING, new Date("2026-09-25T08:00:00.000Z")),
+      "all missed",
+    ).toEqual({ skipped: { from: NEXT_MORNING, until: "2026-09-25T07:00:00.000Z" } });
 
-  it("misses every time up to the latest, and fires for none, when even the latest is late", () => {
-    expect(decideFiring(cron, NEXT_MORNING, new Date("2026-09-25T08:00:00.000Z"))).toEqual({
-      skipped: { from: NEXT_MORNING, until: "2026-09-25T07:00:00.000Z" },
-    });
-  });
-
-  it("fires for a scheduled time that lies after the latest, because it came from another timezone", () => {
-    // 09:00 in New York, while the schedule is now read in Amsterdam.
     const owed = "2026-09-23T13:00:00.000Z";
-    expect(decideFiring(cron, owed, new Date("2026-09-23T13:00:30.000Z"))).toEqual({
-      firedAt: owed,
-    });
+    expect(
+      decideFiring(cron, owed, new Date("2026-09-23T13:00:30.000Z")),
+      "owed time from another timezone",
+    ).toEqual({ firedAt: owed });
   });
 });

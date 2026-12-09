@@ -40,49 +40,49 @@ describe("checkEmittedEvent", () => {
     expect(Result.isSuccess(await check(buildValidEvent()))).toBe(true);
   });
 
-  it.each([
-    ["an undeclared kind", (event: EmittedEvent) => ({ ...event, kind: "example.thing.exploded" })],
-    [
-      "a dedup key over the limit",
-      (event: EmittedEvent) => ({ ...event, dedupKey: "k".repeat(MAX_DEDUP_KEY_LENGTH + 1) }),
-    ],
-    ["an empty title", (event: EmittedEvent) => ({ ...event, title: "" })],
-    [
-      "a title over the limit",
-      (event: EmittedEvent) => ({ ...event, title: "t".repeat(MAX_EVENT_TITLE_LENGTH + 1) }),
-    ],
-    [
-      "a time without a zone",
-      (event: EmittedEvent) => ({ ...event, occurredAt: "2026-10-12T09:00:00" }),
-    ],
-    ["a ref with a space", (event: EmittedEvent) => ({ ...event, refs: ["example:thing:1 2"] })],
-    [
-      "a ref over the limit",
-      (event: EmittedEvent) => ({
-        ...event,
-        refs: [`example:thing:${"1".repeat(MAX_EXTERNAL_REF_LENGTH)}`],
-      }),
-    ],
-    [
-      "a payload with a field the kind does not declare",
-      (event: EmittedEvent) => ({ ...event, payload: { name: "thing", extra: 1 } }),
-    ],
-    [
-      "a payload over the byte limit",
-      (event: EmittedEvent) => ({
-        ...event,
-        payload: { name: "x".repeat(MAX_EMITTED_FIELD_BYTES) },
-      }),
-    ],
-    [
-      "a raw over the byte limit",
-      (event: EmittedEvent) => ({ ...event, raw: { body: "x".repeat(MAX_EMITTED_FIELD_BYTES) } }),
-    ],
-  ])("refuses %s, naming the kind", async (_name, change) => {
-    const changed = change(buildValidEvent());
-
-    const result = await check(changed);
-
-    expect(Result.isFailure(result) && result.failure.message).toContain(`${changed.kind}:`);
+  it("refuses invalid event fields and caps, naming the kind", async () => {
+    const cases: ReadonlyArray<readonly [string, (event: EmittedEvent) => EmittedEvent]> = [
+      ["an undeclared kind", (event) => ({ ...event, kind: "example.thing.exploded" })],
+      [
+        "a dedup key over the limit",
+        (event) => ({ ...event, dedupKey: "k".repeat(MAX_DEDUP_KEY_LENGTH + 1) }),
+      ],
+      ["an empty title", (event) => ({ ...event, title: "" })],
+      [
+        "a title over the limit",
+        (event) => ({ ...event, title: "t".repeat(MAX_EVENT_TITLE_LENGTH + 1) }),
+      ],
+      ["a time without a zone", (event) => ({ ...event, occurredAt: "2026-10-12T09:00:00" })],
+      ["a ref with a space", (event) => ({ ...event, refs: ["example:thing:1 2"] })],
+      [
+        "a ref over the limit",
+        (event) => ({
+          ...event,
+          refs: [`example:thing:${"1".repeat(MAX_EXTERNAL_REF_LENGTH)}`],
+        }),
+      ],
+      [
+        "a payload with a field the kind does not declare",
+        (event) => ({ ...event, payload: { name: "thing", extra: 1 } }),
+      ],
+      [
+        "a payload over the byte limit",
+        (event) => ({
+          ...event,
+          payload: { name: "x".repeat(MAX_EMITTED_FIELD_BYTES) },
+        }),
+      ],
+      [
+        "a raw over the byte limit",
+        (event) => ({ ...event, raw: { body: "x".repeat(MAX_EMITTED_FIELD_BYTES) } }),
+      ],
+    ];
+    for (const [label, change] of cases) {
+      const changed = change(buildValidEvent());
+      const result = await check(changed);
+      expect(Result.isFailure(result) && result.failure.message, label).toContain(
+        `${changed.kind}:`,
+      );
+    }
   });
 });

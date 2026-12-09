@@ -102,21 +102,18 @@ const openFleet = async (view: "grid" | "list") => {
 };
 
 describe("the updates line on the Fleet page", () => {
-  it("counts the runner and the harnesses older than their latest release on a machine's card, and draws none on a machine that is up to date", async () => {
-    await openFleet("grid");
+  it.each([
+    ["grid", ".fleet-card"],
+    ["list", "[role=row]"],
+  ] as const)(
+    "counts older runner and harnesses in %s view, and draws none when up to date",
+    async (view, containerSelector) => {
+      await openFleet(view);
 
-    const atlas = screen.getByRole("button", { name: "atlas" }).closest(".fleet-card")!;
-    const forge = screen.getByRole("button", { name: "forge" }).closest(".fleet-card")!;
-    expect(within(atlas as HTMLElement).getByText("2 updates")).toBeTruthy();
-    expect(forge.querySelector(".fleet-updates")).toBeNull();
-  });
-
-  it("draws the same line in the Needs you cell of the machine's row", async () => {
-    await openFleet("list");
-
-    const atlas = screen.getByRole("button", { name: "atlas" }).closest("[role=row]")!;
-    const forge = screen.getByRole("button", { name: "forge" }).closest("[role=row]")!;
-    expect(within(atlas as HTMLElement).getByText("2 updates")).toBeTruthy();
-    expect(forge.querySelector(".fleet-updates")).toBeNull();
-  });
+      const atlas = screen.getByRole("button", { name: "atlas" }).closest(containerSelector)!;
+      const forge = screen.getByRole("button", { name: "forge" }).closest(containerSelector)!;
+      expect(within(atlas as HTMLElement).getByText("2 updates")).toBeTruthy();
+      expect(forge.querySelector(".fleet-updates")).toBeNull();
+    },
+  );
 });

@@ -73,35 +73,34 @@ const replaceKey = (accountId: string, apiKey: string) =>
   withService((service) => service.update({ id: accountId, credentials: { apiKey } }));
 
 describe("a new credential", () => {
-  it.each([
-    {
-      way: "a new key",
-      kind: KEY_KIND,
-      replace: (accountId: string) => replaceKey(accountId, "sk-new"),
-    },
-    {
-      way: "a new token",
-      kind: TOKEN_KIND,
-      replace: (accountId: string) =>
-        Effect.flatMap(addRunner("laptop"), (runner) =>
-          withService((service) =>
-            service.acceptSignIn(accountId, runner, ALPHA_HARNESS_ID, "tok-new"),
+  it("clears failure and expiry warning across key, token, and machine sign-in so the account can fail and be warned again", async () => {
+    for (const { way, kind, replace } of [
+      {
+        way: "a new key",
+        kind: KEY_KIND,
+        replace: (accountId: string) => replaceKey(accountId, "sk-new"),
+      },
+      {
+        way: "a new token",
+        kind: TOKEN_KIND,
+        replace: (accountId: string) =>
+          Effect.flatMap(addRunner("laptop"), (runner) =>
+            withService((service) =>
+              service.acceptSignIn(accountId, runner, ALPHA_HARNESS_ID, "tok-new"),
+            ),
           ),
-        ),
-    },
-    {
-      way: "a sign-in on a machine",
-      kind: MACHINE_KIND,
-      replace: (accountId: string) =>
-        Effect.flatMap(addRunner("laptop"), (runner) =>
-          withService((service) =>
-            service.acceptSignIn(accountId, runner, ALPHA_HARNESS_ID, undefined),
+      },
+      {
+        way: "a sign-in on a machine",
+        kind: MACHINE_KIND,
+        replace: (accountId: string) =>
+          Effect.flatMap(addRunner("laptop"), (runner) =>
+            withService((service) =>
+              service.acceptSignIn(accountId, runner, ALPHA_HARNESS_ID, undefined),
+            ),
           ),
-        ),
-    },
-  ])(
-    "$way clears the failure and the expiry warning, so the account can fail and be warned again",
-    async ({ kind, replace }) => {
+      },
+    ]) {
       const outcome = await runWithAccounts(
         Effect.gen(function* () {
           const added = yield* addAccount({ kind });
@@ -110,40 +109,46 @@ describe("a new credential", () => {
           const refused = yield* markFailed(added.id, "refused");
           yield* replace(added.id);
           const renewed = yield* withService((service) => service.read(added.id));
-          // The new credential also gets a near expiry, as a short-lived one would.
           yield* setTokenExpiry(added.id, inDays(10));
           yield* withService((service) => service.notifyExpiring());
           return {
             refused,
             renewed,
-            // "failed" and not "still-failed": the account recovered, so a new refusal notifies again.
             refusedAgain: yield* markFailed(added.id, "refused again"),
             expiring: yield* readNotificationsAbout("core.account-expiring", added.id),
           };
         }),
       );
 
-      expect(outcome.refused).toBe("failed");
-      expect(outcome.renewed.failure).toBeNull();
-      expect(outcome.refusedAgain).toBe("failed");
-      expect(outcome.expiring).toHaveLength(2);
-    },
-  );
+      expect(outcome.refused, way).toBe("failed");
+      expect(outcome.renewed.failure, way).toBeNull();
+      expect(outcome.refusedAgain, way).toBe("failed");
+      expect(outcome.expiring, way).toHaveLength(2);
+    }
+  });
 });
 
 describe("notifyExpiring", () => {
-  it("warns once for a credential within 14 days, with the days left and what to do", async () => {
+  it("warns once within 14 days (for tokens and keys) and when expired, and skips >=15 days or no expiry", async () => {
     const outcome = await runWithAccounts(
       Effect.gen(function* () {
         const token = yield* addAccount({ kind: TOKEN_KIND, label: "Work" });
         const key = yield* addAccount({ kind: KEY_KIND, label: "Key" });
+        const expired = yield* addAccount({ kind: TOKEN_KIND, label: "Expired" });
+        const far = yield* addAccount({ kind: TOKEN_KIND, label: "far" });
+        const none = yield* addAccount({ kind: KEY_KIND, label: "none" });
         yield* setTokenExpiry(token.id, inDays(12.5));
         yield* setTokenExpiry(key.id, inDays(12.5));
+        yield* setTokenExpiry(expired.id, inDays(-3));
+        yield* setTokenExpiry(far.id, inDays(15));
         yield* withService((service) => service.notifyExpiring());
         yield* withService((service) => service.notifyExpiring());
         return {
           token: yield* readNotificationsAbout("core.account-expiring", token.id),
           key: yield* readNotificationsAbout("core.account-expiring", key.id),
+          expired: yield* readNotificationsAbout("core.account-expiring", expired.id),
+          far: yield* readNotificationsAbout("core.account-expiring", far.id),
+          none: yield* readNotificationsAbout("core.account-expiring", none.id),
         };
       }),
     );
@@ -160,47 +165,14 @@ describe("notifyExpiring", () => {
         body: "Its sessions stop working then. Set a new key for the account before that.",
       },
     ]);
-  });
-
-  it("warns within 14 days, not at 15, and not for an account with no expiry", async () => {
-    const outcome = await runWithAccounts(
-      Effect.gen(function* () {
-        const near = yield* addAccount({ kind: TOKEN_KIND, label: "near" });
-        const far = yield* addAccount({ kind: TOKEN_KIND, label: "far" });
-        const none = yield* addAccount({ kind: KEY_KIND, label: "none" });
-        yield* setTokenExpiry(near.id, inDays(13.9));
-        yield* setTokenExpiry(far.id, inDays(15));
-        yield* withService((service) => service.notifyExpiring());
-        return {
-          near: yield* readNotificationsAbout("core.account-expiring", near.id),
-          far: yield* readNotificationsAbout("core.account-expiring", far.id),
-          none: yield* readNotificationsAbout("core.account-expiring", none.id),
-        };
-      }),
-    );
-
-    expect(outcome.near).toHaveLength(1);
-    expect(outcome.far).toHaveLength(0);
-    expect(outcome.none).toHaveLength(0);
-  });
-
-  it("warns once about a credential that has expired already", async () => {
-    const notifications = await runWithAccounts(
-      Effect.gen(function* () {
-        const added = yield* addAccount({ kind: TOKEN_KIND, label: "Work" });
-        yield* setTokenExpiry(added.id, inDays(-3));
-        yield* withService((service) => service.notifyExpiring());
-        yield* withService((service) => service.notifyExpiring());
-        return yield* readNotificationsAbout("core.account-expiring", added.id);
-      }),
-    );
-
-    expect(notifications).toEqual([
+    expect(outcome.expired).toEqual([
       {
-        title: "Acme · Work has expired",
+        title: "Acme · Expired has expired",
         body: "Its sessions cannot start until you make a new token for the account.",
       },
     ]);
+    expect(outcome.far).toHaveLength(0);
+    expect(outcome.none).toHaveLength(0);
   });
 });
 

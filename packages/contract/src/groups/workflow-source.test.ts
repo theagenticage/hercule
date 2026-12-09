@@ -506,9 +506,8 @@ describe("rendering a definition as canonical YAML", () => {
 });
 
 describe("parsing an invalid source", () => {
-  it("reports a YAML syntax error once, with an empty path, giving its line and column", () => {
-    // The extra word after the closing quote on line 9 starts at column 20.
-    const issues = collectIssues(`# A workflow with one broken line.
+  it("reports YAML syntax errors with line and character column, and type/empty/required/agent errors at their paths", () => {
+    const syntax = collectIssues(`# A workflow with one broken line.
 name: broken
 
 steps:
@@ -519,32 +518,24 @@ steps:
       title: "one" two
       description: body
 `);
-    expect(listIssuePaths(issues)).toEqual([[]]);
-    expect(issues[0]!.message).toMatch(/\b9\b/);
-    expect(issues[0]!.message).toMatch(/\b20\b/);
-  });
+    expect(listIssuePaths(syntax)).toEqual([[]]);
+    expect(syntax[0]!.message).toMatch(/\b9\b/);
+    expect(syntax[0]!.message).toMatch(/\b20\b/);
 
-  it("counts the column of a YAML syntax error in characters, so an emoji is one column", () => {
-    // The extra x after the closing quote is the 12th character of line 1,
-    // and the 14th UTF-16 code unit.
-    const issues = collectIssues('name: "😀😀" x: y\nsteps: []\n');
-    expect(issues.map((issue) => issue.message)).toContainEqual(
+    const emoji = collectIssues('name: "😀😀" x: y\nsteps: []\n');
+    expect(emoji.map((issue) => issue.message)).toContainEqual(
       expect.stringContaining("line 1, column 12."),
     );
-  });
 
-  it("reports a field with the wrong type at that field's path", () => {
-    const issues = collectIssues(`name: wrong kind
+    const wrongKind = collectIssues(`name: wrong kind
 steps:
   - id: file_task
     kind: script
     action: task.create
 `);
-    expect(listIssuePaths(issues)).toEqual([["steps", "0", "kind"]]);
-  });
+    expect(listIssuePaths(wrongKind)).toEqual([["steps", "0", "kind"]]);
 
-  it("gives the kind of value that a key with no value takes", () => {
-    const issues = collectIssues(`name:
+    const emptyValues = collectIssues(`name:
 steps:
   - id: file_task
     kind: action
@@ -556,7 +547,7 @@ edges:
     to: file_task
     maxTraversals:
 `);
-    expect(issues).toEqual([
+    expect(emptyValues).toEqual([
       { path: ["name"], message: "name has no value. It takes text." },
       { path: ["steps", "0", "action"], message: "action has no value. It takes text." },
       { path: ["steps", "0", "join"], message: "join has no value. It takes any or all." },
@@ -569,10 +560,8 @@ edges:
         message: "maxTraversals has no value. It takes a number.",
       },
     ]);
-  });
 
-  it("asks whether an input is required when its declaration leaves required out", () => {
-    const issues = collectIssues(`name: input with a default
+    const missingRequired = collectIssues(`name: input with a default
 inputs:
   - name: title
     schema: { type: string }
@@ -582,16 +571,14 @@ steps:
     kind: action
     action: task.create
 `);
-    expect(issues).toEqual([
+    expect(missingRequired).toEqual([
       {
         path: ["inputs", "0", "required"],
         message: "Say whether this input is required: add required: true or required: false.",
       },
     ]);
-  });
 
-  it("reports an agent that is not an id at its path, with a message on how to find Agent ids", () => {
-    const issues = collectIssues(`name: agent by name
+    const badAgent = collectIssues(`name: agent by name
 steps:
   - id: file_task
     kind: action
@@ -601,7 +588,7 @@ steps:
     agent: nobody
     prompt: Review the pull request.
 `);
-    expect(issues).toEqual([
+    expect(badAgent).toEqual([
       {
         path: ["steps", "1", "agent"],
         message:
@@ -611,8 +598,10 @@ steps:
     ]);
   });
 
-  it("reports two steps that share an id at the second one", () => {
-    const issues = collectIssues(`name: two steps, one id
+  it("reports duplicate or non-snake_case step and trigger ids at the offending path", () => {
+    expect(
+      listIssuePaths(
+        collectIssues(`name: two steps, one id
 steps:
   - id: file_task
     kind: action
@@ -620,12 +609,13 @@ steps:
   - id: file_task
     kind: action
     action: task.create
-`);
-    expect(listIssuePaths(issues)).toEqual([["steps", "1", "id"]]);
-  });
+`),
+      ),
+    ).toEqual([["steps", "1", "id"]]);
 
-  it("reports a signal trigger that repeats a start trigger's id at the signal trigger", () => {
-    const issues = collectIssues(`name: three triggers, two ids
+    expect(
+      listIssuePaths(
+        collectIssues(`name: three triggers, two ids
 triggers:
   - id: nightly
     kind: start
@@ -646,14 +636,13 @@ steps:
   - id: file_task
     kind: action
     action: task.create
-`);
-    expect(listIssuePaths(issues)).toEqual([["triggers", "2", "id"]]);
-  });
+`),
+      ),
+    ).toEqual([["triggers", "2", "id"]]);
 
-  it("reports a step that repeats a trigger's id at the step, even when the source lists steps first", () => {
-    // Triggers count as earlier than steps, whatever order the source lists
-    // them in, so the step is the second one with the id.
-    const issues = collectIssues(`name: a step that reuses a trigger id
+    expect(
+      listIssuePaths(
+        collectIssues(`name: a step that reuses a trigger id
 steps:
   - id: file_task
     kind: action
@@ -666,23 +655,20 @@ triggers:
     kind: start
     on:
       schedule: "0 2 * * *"
-`);
-    expect(listIssuePaths(issues)).toEqual([["steps", "1", "id"]]);
-  });
+`),
+      ),
+    ).toEqual([["steps", "1", "id"]]);
 
-  it("reports a step id that is not snake_case at its path and suggests the snake_case spelling", () => {
-    const issues = collectIssues(`name: kebab step
+    const kebabStep = collectIssues(`name: kebab step
 steps:
   - id: open-pr
     kind: action
     action: task.create
 `);
-    expect(listIssuePaths(issues)).toEqual([["steps", "0", "id"]]);
-    expect(issues[0]!.message).toContain("open_pr");
-  });
+    expect(listIssuePaths(kebabStep)).toEqual([["steps", "0", "id"]]);
+    expect(kebabStep[0]!.message).toContain("open_pr");
 
-  it("reports a trigger id that is not snake_case at its path and suggests the snake_case spelling", () => {
-    const issues = collectIssues(`name: kebab trigger
+    const kebabTrigger = collectIssues(`name: kebab trigger
 triggers:
   - id: checks-failed
     kind: start
@@ -693,8 +679,8 @@ steps:
     kind: action
     action: task.create
 `);
-    expect(listIssuePaths(issues)).toEqual([["triggers", "0", "id"]]);
-    expect(issues[0]!.message).toContain("checks_failed");
+    expect(listIssuePaths(kebabTrigger)).toEqual([["triggers", "0", "id"]]);
+    expect(kebabTrigger[0]!.message).toContain("checks_failed");
   });
 });
 
@@ -736,17 +722,17 @@ ${ONE_STEP}`);
     ]);
   });
 
-  it("refuses the shape before on, and says where each of its keys goes now", () => {
-    const issues = collectIssues(
-      buildTriggerSource(`    kind: start
+  it("reports clear targeted errors for malformed, mixed, or legacy trigger `on` shapes", () => {
+    expect(
+      collectIssues(
+        buildTriggerSource(`    kind: start
     source:
       kind: task.created
     schedule: "0 2 * * *"
     timezone: Europe/Amsterdam
 `),
-    );
-    // The error that on is missing is left out: renaming source fixes it.
-    expect(issues).toEqual([
+      ),
+    ).toEqual([
       {
         path: ["triggers", "0", "source"],
         message: "source is now called on. Rename source to on.",
@@ -760,134 +746,86 @@ ${ONE_STEP}`);
         message: "A timezone goes under on, beside the schedule. Move timezone under on.",
       },
     ]);
-  });
 
-  it("reports one error at on when it names both an event kind and a schedule", () => {
-    const issues = collectIssues(
-      buildTriggerSource(`    kind: start
+    expect(
+      collectIssues(
+        buildTriggerSource(`    kind: start
     on:
       kind: task.created
       schedule: "0 2 * * *"
 `),
-    );
-    expect(issues).toEqual([
+      ),
+    ).toEqual([
       {
         path: ["triggers", "0", "on"],
         message: `on accepts events or fires on a schedule, not both. ${TRIGGER_ON_CHOICES}`,
       },
     ]);
-  });
 
-  it("reports one error at on when it is empty or has no value", () => {
     expect(collectIssues(buildTriggerSource("    kind: start\n    on: {}\n"))).toEqual([
       { path: ["triggers", "0", "on"], message: `on is empty. ${TRIGGER_ON_CHOICES}` },
     ]);
     expect(collectIssues(buildTriggerSource("    kind: start\n    on:\n"))).toEqual([
       { path: ["triggers", "0", "on"], message: `on has no value. ${TRIGGER_ON_CHOICES}` },
     ]);
-  });
 
-  it("reports only the schedule's error when a schedule has a filter, not that kind is missing", () => {
-    const issues = collectIssues(
-      buildTriggerSource(`    kind: start
+    expect(
+      collectIssues(
+        buildTriggerSource(`    kind: start
     on:
       schedule: "0 2 * * *"
       filter: event.payload.urgent
 `),
-    );
-    expect(issues).toEqual([
+      ),
+    ).toEqual([
       {
         path: ["triggers", "0", "on", "filter"],
         message:
           "A schedule has no filter, because the schedule already sets when the trigger fires. Remove filter.",
       },
     ]);
-  });
 
-  it("refuses a timezone beside an event kind", () => {
-    const issues = collectIssues(
-      buildTriggerSource(`    kind: start
+    expect(
+      collectIssues(
+        buildTriggerSource(`    kind: start
     on:
       kind: task.created
       timezone: Europe/Amsterdam
 `),
-    );
-    expect(issues).toEqual([
+      ),
+    ).toEqual([
       {
         path: ["triggers", "0", "on", "timezone"],
         message: "Only a schedule has a timezone. Remove timezone.",
       },
     ]);
-  });
 
-  it("reports only the event selector's error when an event trigger has a bad Connection id", () => {
-    const issues = collectIssues(
-      buildTriggerSource(`    kind: start
+    expect(
+      listIssuePaths(
+        collectIssues(
+          buildTriggerSource(`    kind: start
     on:
       kind: task.created
       connectionId: nope
 `),
-    );
-    expect(listIssuePaths(issues)).toEqual([["triggers", "0", "on", "connectionId"]]);
-  });
+        ),
+      ),
+    ).toEqual([["triggers", "0", "on", "connectionId"]]);
 
-  it("refuses a schedule on a signal trigger, which accepts only events", () => {
-    const issues = collectIssues(
-      buildTriggerSource(`    kind: signal
-    on:
-      schedule: "0 2 * * *"
-    correlation:
-      event: event.payload.id
-      run: steps.file_task.output.id
-`),
-    );
-    expect(issues).toEqual([
-      {
-        path: ["triggers", "0", "on", "schedule"],
-        message:
-          "A signal trigger resumes a run when an event arrives, so it cannot fire on a schedule. " +
-          "Write kind in place of schedule, with connectionId and filter if needed.",
-      },
-    ]);
-  });
-
-  it("tells a signal trigger whose on has both kind and schedule to remove the schedule", () => {
-    const issues = collectIssues(
-      buildTriggerSource(`    kind: signal
-    on:
-      kind: task.created
-      schedule: "0 2 * * *"
-    correlation:
-      event: event.payload.id
-      run: steps.file_task.output.id
-`),
-    );
-    expect(issues).toEqual([
-      {
-        path: ["triggers", "0", "on", "schedule"],
-        message:
-          "A signal trigger resumes a run when an event arrives, so it cannot fire on a schedule. " +
-          "Remove schedule.",
-      },
-    ]);
-  });
-
-  it("reports one error at on when it has neither kind nor schedule, naming the keys written", () => {
-    const issues = collectIssues(
-      buildTriggerSource(`    kind: start
+    expect(
+      collectIssues(
+        buildTriggerSource(`    kind: start
     on:
       schedul: "0 2 * * *"
 `),
-    );
-    expect(issues).toEqual([
+      ),
+    ).toEqual([
       {
         path: ["triggers", "0", "on"],
         message: `on has neither kind nor schedule, only "schedul". ${TRIGGER_ON_CHOICES}`,
       },
     ]);
-  });
 
-  it("reads a timezone alone as a schedule and a filter alone as an event selector", () => {
     expect(
       collectIssues(buildTriggerSource("    kind: start\n    on:\n      timezone: UTC\n")),
     ).toEqual([
@@ -898,19 +836,18 @@ ${ONE_STEP}`);
     ).toEqual([
       { path: ["triggers", "0", "on", "kind"], message: "Add kind. It is required here." },
     ]);
-  });
 
-  it("tells a trigger that writes both source and on to remove source, and still checks on", () => {
-    const issues = collectIssues(
-      buildTriggerSource(`    kind: start
+    expect(
+      collectIssues(
+        buildTriggerSource(`    kind: start
     source:
       kind: task.created
     on:
       kind: task.created
       timezone: UTC
 `),
-    );
-    expect(issues).toEqual([
+      ),
+    ).toEqual([
       {
         path: ["triggers", "0", "on", "timezone"],
         message: "Only a schedule has a timezone. Remove timezone.",
@@ -920,53 +857,33 @@ ${ONE_STEP}`);
         message: "on is already written, and source is its old name. Remove source.",
       },
     ]);
-  });
 
-  it("tells a trigger to remove an old top-level schedule or timezone that on cannot take", () => {
-    const signal = collectIssues(
-      buildTriggerSource(`    kind: signal
-    on:
-      kind: task.created
-    schedule: "0 2 * * *"
-    correlation:
-      event: event.payload.id
-      run: steps.file_task.output.id
-`),
-    );
-    expect(signal).toEqual([
-      {
-        path: ["triggers", "0", "schedule"],
-        message:
-          "A signal trigger resumes a run when an event arrives, so it cannot fire on a schedule. " +
-          "Remove schedule.",
-      },
-    ]);
-    const event = collectIssues(
-      buildTriggerSource(`    kind: start
+    expect(
+      collectIssues(
+        buildTriggerSource(`    kind: start
     on:
       kind: task.created
     timezone: UTC
 `),
-    );
-    expect(event).toEqual([
+      ),
+    ).toEqual([
       {
         path: ["triggers", "0", "timezone"],
         message: "Only a schedule has a timezone. Remove timezone.",
       },
     ]);
-  });
 
-  it("tells a trigger to remove an old top-level schedule or timezone that on already has", () => {
-    const issues = collectIssues(
-      buildTriggerSource(`    kind: start
+    expect(
+      collectIssues(
+        buildTriggerSource(`    kind: start
     on:
       schedule: "0 9 * * *"
       timezone: UTC
     schedule: "0 2 * * *"
     timezone: Europe/Amsterdam
 `),
-    );
-    expect(issues).toEqual([
+      ),
+    ).toEqual([
       {
         path: ["triggers", "0", "schedule"],
         message: "on already has a schedule. Remove this one.",
@@ -978,9 +895,69 @@ ${ONE_STEP}`);
     ]);
   });
 
-  it("refuses a timezone under a signal trigger's on, which has no schedule", () => {
-    const issues = collectIssues(
-      buildTriggerSource(`    kind: signal
+  it("refuses schedule and timezone keys on signal triggers in every position", () => {
+    expect(
+      collectIssues(
+        buildTriggerSource(`    kind: signal
+    on:
+      schedule: "0 2 * * *"
+    correlation:
+      event: event.payload.id
+      run: steps.file_task.output.id
+`),
+      ),
+    ).toEqual([
+      {
+        path: ["triggers", "0", "on", "schedule"],
+        message:
+          "A signal trigger resumes a run when an event arrives, so it cannot fire on a schedule. " +
+          "Write kind in place of schedule, with connectionId and filter if needed.",
+      },
+    ]);
+
+    expect(
+      collectIssues(
+        buildTriggerSource(`    kind: signal
+    on:
+      kind: task.created
+      schedule: "0 2 * * *"
+    correlation:
+      event: event.payload.id
+      run: steps.file_task.output.id
+`),
+      ),
+    ).toEqual([
+      {
+        path: ["triggers", "0", "on", "schedule"],
+        message:
+          "A signal trigger resumes a run when an event arrives, so it cannot fire on a schedule. " +
+          "Remove schedule.",
+      },
+    ]);
+
+    expect(
+      collectIssues(
+        buildTriggerSource(`    kind: signal
+    on:
+      kind: task.created
+    schedule: "0 2 * * *"
+    correlation:
+      event: event.payload.id
+      run: steps.file_task.output.id
+`),
+      ),
+    ).toEqual([
+      {
+        path: ["triggers", "0", "schedule"],
+        message:
+          "A signal trigger resumes a run when an event arrives, so it cannot fire on a schedule. " +
+          "Remove schedule.",
+      },
+    ]);
+
+    expect(
+      collectIssues(
+        buildTriggerSource(`    kind: signal
     on:
       kind: task.created
       timezone: UTC
@@ -988,8 +965,8 @@ ${ONE_STEP}`);
       event: event.payload.id
       run: steps.file_task.output.id
 `),
-    );
-    expect(issues).toEqual([
+      ),
+    ).toEqual([
       {
         path: ["triggers", "0", "on", "timezone"],
         message:
@@ -1052,21 +1029,19 @@ steps:
 });
 
 describe("parsing text that is not valid Unicode", () => {
-  it("rejects a lone surrogate in the text, giving its line and column", () => {
-    const issues = collectIssues(`name: broken\ndescription: a\uD800b\n${ONE_STEP}`);
-    expect(listIssuePaths(issues)).toEqual([[]]);
-    expect(issues[0]!.message).toContain("line 2, column 15");
-  });
+  it("rejects lone surrogates in source text, escape sequences, and rendered definitions", () => {
+    const raw = collectIssues(`name: broken\ndescription: a\uD800b\n${ONE_STEP}`);
+    expect(listIssuePaths(raw)).toEqual([[]]);
+    expect(raw[0]!.message).toContain("line 2, column 15");
 
-  it("rejects a lone surrogate written as an escape, at its field", () => {
-    const issues = collectIssues(`name: escaped\ndescription: "a\\uD800b"\n${ONE_STEP}`);
-    expect(listIssuePaths(issues)).toEqual([["description"]]);
-  });
+    const escaped = collectIssues(`name: escaped\ndescription: "a\\uD800b"\n${ONE_STEP}`);
+    expect(listIssuePaths(escaped)).toEqual([["description"]]);
 
-  it("rejects a definition object whose rendered YAML would contain one", () => {
     const definition = parseDefinition(`name: good\n${ONE_STEP}`);
-    const issues = collectIssues(renderWorkflowSource({ ...definition, description: "a\uDC00b" }));
-    expect(listIssuePaths(issues)).toEqual([["description"]]);
+    const rendered = collectIssues(
+      renderWorkflowSource({ ...definition, description: "a\uDC00b" }),
+    );
+    expect(listIssuePaths(rendered)).toEqual([["description"]]);
   });
 });
 
@@ -1157,8 +1132,8 @@ steps:
 });
 
 describe("parsing a source with directives and tags", () => {
-  it("rejects a %YAML directive, giving its line, so no key is merged as in YAML 1.1", () => {
-    const issues = collectIssues(`%YAML 1.1
+  it("rejects %YAML, %TAG, standard YAML tags, and custom tags at their paths", () => {
+    const yamlDir = collectIssues(`%YAML 1.1
 ---
 name: merged
 steps:
@@ -1168,23 +1143,19 @@ steps:
     params:
       <<: { title: One }
 `);
-    expect(listIssuePaths(issues)).toEqual([[]]);
-    expect(issues[0]!.message).toContain("line 1, column 1");
-    expect(issues[0]!.message).toContain("directive");
-  });
+    expect(listIssuePaths(yamlDir)).toEqual([[]]);
+    expect(yamlDir[0]!.message).toContain("line 1, column 1");
+    expect(yamlDir[0]!.message).toContain("directive");
 
-  it("rejects a %TAG directive and the tag it defines, each at its own path", () => {
-    const issues = collectIssues(`# A comment before the directive.
+    const tagDir = collectIssues(`# A comment before the directive.
 %TAG !e! tag:example.com,2026:
 ---
 name: !e!word tagged
 ${ONE_STEP}`);
-    expect(listIssuePaths(issues)).toEqual([[], ["name"]]);
-    expect(issues[0]!.message).toContain("line 2, column 1");
-  });
+    expect(listIssuePaths(tagDir)).toEqual([[], ["name"]]);
+    expect(tagDir[0]!.message).toContain("line 2, column 1");
 
-  it("rejects !!str, !!binary, !!omap and a custom tag, each at its own path, with a message to quote the value", () => {
-    const issues = collectIssues(`name: tagged
+    const tags = collectIssues(`name: tagged
 description: !!str 2026-09-23
 steps:
   - id: file_task
@@ -1195,13 +1166,13 @@ steps:
       labels: !!omap [ { one: 1 } ]
       owner: !custom me
 `);
-    expect(listIssuePaths(issues)).toEqual([
+    expect(listIssuePaths(tags)).toEqual([
       ["description"],
       ["steps", "0", "params", "title"],
       ["steps", "0", "params", "labels"],
       ["steps", "0", "params", "owner"],
     ]);
-    for (const issue of issues) expect(issue.message).toContain("in quotes");
+    for (const issue of tags) expect(issue.message).toContain("in quotes");
   });
 });
 
@@ -1564,25 +1535,27 @@ steps:
 `;
 
 describe("parsing a word that an expression cannot use as a field name", () => {
-  it.each([
-    ["CEL parses as an operator", "in", "in", "in"],
-    ["CEL parses as a literal value", "true", "false", "null"],
-    ["a run could not read", "constructor", "constructor", "__proto__"],
-  ])(
-    "rejects an id, an input name and an output name that %s, at each path, quoting the word",
-    (_why, stepId, inputName, outputName) => {
+  it("rejects reserved operator, literal, and prototype words at each path, quoting the word", () => {
+    const cases: ReadonlyArray<readonly [string, string, string, string]> = [
+      ["CEL parses as an operator", "in", "in", "in"],
+      ["CEL parses as a literal value", "true", "false", "null"],
+      ["a run could not read", "constructor", "constructor", "__proto__"],
+    ];
+    for (const [why, stepId, inputName, outputName] of cases) {
       const issues = collectIssues(buildWordsSource(stepId, inputName, outputName));
-      expect(listIssuePaths(issues)).toEqual([
+      expect(listIssuePaths(issues), why).toEqual([
         ["inputs", "0", "name"],
         ["triggers", "0", "outputs", outputName],
         ["steps", "0", "id"],
       ]);
-      expect(issues[0]!.message).toContain(`"${inputName}"`);
-      expect(issues[1]!.message).toContain(`"${outputName}"`);
-      expect(issues[2]!.message).toContain(`"${stepId}"`);
-      for (const issue of issues) expect(issue.message).toMatch(/Choose another (id|name)\.$/);
-    },
-  );
+      expect(issues[0]!.message, why).toContain(`"${inputName}"`);
+      expect(issues[1]!.message, why).toContain(`"${outputName}"`);
+      expect(issues[2]!.message, why).toContain(`"${stepId}"`);
+      for (const issue of issues) {
+        expect(issue.message, why).toMatch(/Choose another (id|name)\.$/);
+      }
+    }
+  });
 
   it("accepts a word that CEL reserves but allows as a field name, such as if and as", () => {
     const definition = parseDefinition(buildWordsSource("if", "as", "while"));

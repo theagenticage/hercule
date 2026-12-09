@@ -116,9 +116,8 @@ const writeLaunchMessage = (home: string, parent: string, child: string, callId:
 };
 
 describe("a recorded conversation with a subagent", () => {
-  it("returns the steps of both conversations, and the child linked to the parent's tool call before its steps", async () => {
+  it("decodes steps, subagent links, models, usage, and strips thinkingSignature; flags invalid planner usage", async () => {
     const files = await open(createHomeFromFixture("subagent-full"), FULL_ROOT);
-
     const observations = await read(files);
 
     expect(describeAll(observations)).toEqual([
@@ -137,14 +136,10 @@ describe("a recorded conversation with a subagent", () => {
           "Run the shell command `echo SUBMARK > sub.txt` in the workspace `/var/tmp/hercule-1283-work/subagent-full`, and then report back to me once it has completed.",
       },
     });
+    expect(JSON.stringify(observations)).not.toContain("thinkingSignature");
     expect(await read(files)).toEqual([]);
-  });
 
-  it("decodes the model, the usage and the arguments of a tool call", async () => {
-    const files = await open(createHomeFromFixture("subagent-full"), FULL_ROOT);
-
-    const steps = (await read(files)).flatMap((o) => (o.kind === "step" ? [o.step] : []));
-
+    const steps = observations.flatMap((o) => (o.kind === "step" ? [o.step] : []));
     expect(steps[1]).toMatchObject({
       index: 1,
       type: "PLANNER_RESPONSE",
@@ -154,67 +149,44 @@ describe("a recorded conversation with a subagent", () => {
       toolCalls: [{ name: "invoke_subagent", args: { Role: "File Writer", TypeName: "self" } }],
     });
     expect(steps[0]?.usage).toBeUndefined();
-  });
 
-  it("gives no usage to a step with some of the three counts missing", async () => {
-    const home = createScratchHome("session-files");
-    const id = randomUUID();
-    write(transcriptOf(home, id), line(0, { input_tokens: 5, output_tokens: 7 }));
+    const partialHome = createScratchHome("session-files");
+    const partialId = randomUUID();
+    write(
+      transcriptOf(partialHome, partialId),
+      line(0, { input_tokens: 5, output_tokens: 7 }) +
+        line(1, {
+          type: "PLANNER_RESPONSE",
+          input_tokens: 0,
+          cache_read_tokens: 0,
+          output_tokens: 3,
+        }) +
+        line(2),
+    );
+    const partialSteps = (await read(await open(partialHome, partialId))).flatMap((o) =>
+      o.kind === "step" ? [o.step] : [],
+    );
+    expect(partialSteps[0]).not.toHaveProperty("usage");
+    expect(partialSteps[1]).toMatchObject({
+      usage: { inputTokens: 0, cacheReadTokens: 0, outputTokens: 3 },
+    });
+    expect(partialSteps[1]).not.toHaveProperty("hasInvalidUsage");
+    expect(partialSteps[2]).not.toHaveProperty("hasInvalidUsage");
 
-    const [observation] = await read(await open(home, id));
-
-    expect(observation).toMatchObject({ kind: "step", step: { index: 0 } });
-    expect(observation).not.toHaveProperty("step.usage");
-  });
-
-  it.each([
-    ["missing", {}],
-    ["negative", { input_tokens: -1, cache_read_tokens: 0, output_tokens: 1 }],
-    ["fractional", { input_tokens: 1.5, cache_read_tokens: 0, output_tokens: 1 }],
-    ["text", { input_tokens: "5", cache_read_tokens: 0, output_tokens: 1 }],
-    ["null", { input_tokens: null, cache_read_tokens: 0, output_tokens: 1 }],
-  ])(
-    "flags a planner response whose token counts are %s as having invalid usage, and keeps the line",
-    async (_name, counts) => {
+    for (const [label, counts] of [
+      ["missing", {}],
+      ["negative", { input_tokens: -1, cache_read_tokens: 0, output_tokens: 1 }],
+      ["fractional", { input_tokens: 1.5, cache_read_tokens: 0, output_tokens: 1 }],
+      ["text", { input_tokens: "5", cache_read_tokens: 0, output_tokens: 1 }],
+      ["null", { input_tokens: null, cache_read_tokens: 0, output_tokens: 1 }],
+    ] as const) {
       const home = createScratchHome("session-files");
       const id = randomUUID();
       write(transcriptOf(home, id), line(0, { type: "PLANNER_RESPONSE", ...counts }));
-
       const [observation] = await read(await open(home, id));
-
-      expect(observation).toMatchObject({ kind: "step", step: { hasInvalidUsage: true } });
-      expect(observation).not.toHaveProperty("step.usage");
-    },
-  );
-
-  it("does not flag a planner response with valid counts, nor a step of another type without counts", async () => {
-    const home = createScratchHome("session-files");
-    const id = randomUUID();
-    write(
-      transcriptOf(home, id),
-      line(0, {
-        type: "PLANNER_RESPONSE",
-        input_tokens: 0,
-        cache_read_tokens: 0,
-        output_tokens: 3,
-      }) + line(1),
-    );
-
-    const steps = (await read(await open(home, id))).flatMap((o) =>
-      o.kind === "step" ? [o.step] : [],
-    );
-
-    expect(steps[0]).toMatchObject({
-      usage: { inputTokens: 0, cacheReadTokens: 0, outputTokens: 3 },
-    });
-    expect(steps[0]).not.toHaveProperty("hasInvalidUsage");
-    expect(steps[1]).not.toHaveProperty("hasInvalidUsage");
-  });
-
-  it("never returns the thinking signature of the launch message", async () => {
-    const files = await open(createHomeFromFixture("subagent-full"), FULL_ROOT);
-
-    expect(JSON.stringify(await read(files))).not.toContain("thinkingSignature");
+      expect(observation, label).toMatchObject({ kind: "step", step: { hasInvalidUsage: true } });
+      expect(observation, label).not.toHaveProperty("step.usage");
+    }
   });
 });
 
@@ -226,27 +198,29 @@ describe("readRootConversationFact", () => {
     ...fields,
   });
 
-  it.each([
-    ["an input for a USER_INPUT step", { type: "USER_INPUT", content: "go" }, { kind: "input" }],
-    [
-      "a provider error with the error text for an ERROR_MESSAGE step",
-      { type: "ERROR_MESSAGE", error: "503 no capacity" },
-      { kind: "provider-error", words: "503 no capacity" },
-    ],
-    [
-      "a provider error with the content when the error is empty",
-      { type: "ERROR_MESSAGE", error: "", content: "503 in the content" },
-      { kind: "provider-error", words: "503 in the content" },
-    ],
-    [
-      "nothing for an ERROR_MESSAGE step with empty text",
-      { type: "ERROR_MESSAGE", error: "", content: "" },
-      undefined,
-    ],
-    ["nothing for an ERROR_MESSAGE step without text", { type: "ERROR_MESSAGE" }, undefined],
-    ["nothing for any other step", { type: "GENERIC", content: "x" }, undefined],
-  ])("returns %s", (_name, fields, expected) => {
-    expect(readRootConversationFact(build(fields))).toEqual(expected);
+  it("extracts input and provider-error facts and ignores empty or unrelated steps", () => {
+    for (const [label, fields, expected] of [
+      ["an input for a USER_INPUT step", { type: "USER_INPUT", content: "go" }, { kind: "input" }],
+      [
+        "a provider error with the error text for an ERROR_MESSAGE step",
+        { type: "ERROR_MESSAGE", error: "503 no capacity" },
+        { kind: "provider-error", words: "503 no capacity" },
+      ],
+      [
+        "a provider error with the content when the error is empty",
+        { type: "ERROR_MESSAGE", error: "", content: "503 in the content" },
+        { kind: "provider-error", words: "503 in the content" },
+      ],
+      [
+        "nothing for an ERROR_MESSAGE step with empty text",
+        { type: "ERROR_MESSAGE", error: "", content: "" },
+        undefined,
+      ],
+      ["nothing for an ERROR_MESSAGE step without text", { type: "ERROR_MESSAGE" }, undefined],
+      ["nothing for any other step", { type: "GENERIC", content: "x" }, undefined],
+    ] as const) {
+      expect(readRootConversationFact(build(fields)), label).toEqual(expected);
+    }
   });
 });
 
@@ -353,21 +327,20 @@ describe("a file that is not as agy writes it", () => {
     return { home, root, child };
   };
 
-  it.each([
-    ["a line that is not JSON", "this is not json\n"],
-    ["a line that is not an object", "[1,2]\n"],
-    ["a step without a step_index", `${JSON.stringify({ type: "GENERIC" })}\n`],
-    ["a step without a type", `${JSON.stringify({ step_index: 1 })}\n`],
-  ])(
-    "reports %s once, keeps the lines before it, and keeps reading the other conversations",
-    async (_name, bad) => {
+  it("reports malformed lines once while keeping prior lines and other conversations, and rejects replaced, truncated, oversized, or symlinked transcripts", async () => {
+    for (const [label, bad] of [
+      ["a line that is not JSON", "this is not json\n"],
+      ["a line that is not an object", "[1,2]\n"],
+      ["a step without a step_index", `${JSON.stringify({ type: "GENERIC" })}\n`],
+      ["a step without a type", `${JSON.stringify({ step_index: 1 })}\n`],
+    ] as const) {
       const { home, root, child } = createRootAndChild();
       const files = await open(home, root);
       await read(files);
 
       appendFileSync(transcriptOf(home, root), line(1) + bad + line(2));
       appendFileSync(transcriptOf(home, child), line(1));
-      expect(await read(files)).toMatchObject([
+      expect(await read(files), label).toMatchObject([
         { kind: "step", conversationId: root, step: { index: 1 } },
         { kind: "unreadable", conversationId: root },
         { kind: "step", conversationId: child, step: { index: 1 } },
@@ -375,74 +348,63 @@ describe("a file that is not as agy writes it", () => {
 
       appendFileSync(transcriptOf(home, root), line(3));
       appendFileSync(transcriptOf(home, child), line(2));
-      expect(describeAll(await read(files))).toEqual([`step ${child.slice(0, 4)} 2`]);
-    },
-  );
+      expect(describeAll(await read(files)), label).toEqual([`step ${child.slice(0, 4)} 2`]);
+    }
 
-  it("reports a transcript that was replaced by another file", async () => {
-    const { home, root } = createRootAndChild();
-    const files = await open(home, root);
-    await read(files);
-
-    // The new file is made before the old one goes, so it cannot get the old inode.
-    const replacement = `${transcriptOf(home, root)}.new`;
+    const replaced = createRootAndChild();
+    const replacedFiles = await open(replaced.home, replaced.root);
+    await read(replacedFiles);
+    const replacement = `${transcriptOf(replaced.home, replaced.root)}.new`;
     write(replacement, line(0) + line(1) + line(2));
-    renameSync(replacement, transcriptOf(home, root));
-
-    expect(describeAll(await read(files))).toEqual([`unreadable ${root.slice(0, 4)}`]);
-    expect(await read(files)).toEqual([]);
-  });
-
-  it("reports a transcript that got shorter", async () => {
-    const { home, root } = createRootAndChild();
-    const files = await open(home, root);
-    appendFileSync(transcriptOf(home, root), line(1));
-    await read(files);
-
-    writeFileSync(transcriptOf(home, root), line(0));
-
-    expect(describeAll(await read(files))).toEqual([`unreadable ${root.slice(0, 4)}`]);
-  });
-
-  it("reports a line longer than the bound", async () => {
-    const { home, root } = createRootAndChild();
-    write(transcriptOf(home, root), line(0, { content: "x".repeat(5 * 1024 * 1024) }));
-
-    expect(describeAll(await read(await open(home, root)))).toEqual([
-      `unreadable ${root.slice(0, 4)}`,
+    renameSync(replacement, transcriptOf(replaced.home, replaced.root));
+    expect(describeAll(await read(replacedFiles)), "replaced").toEqual([
+      `unreadable ${replaced.root.slice(0, 4)}`,
     ]);
-  });
+    expect(await read(replacedFiles)).toEqual([]);
 
-  it("refuses a transcript that is a link", async () => {
-    const home = createScratchHome("session-files");
-    const id = randomUUID();
-    const elsewhere = join(createScratchHome("session-files-elsewhere"), "t.jsonl");
-    write(elsewhere, line(0));
-    mkdirSync(dirname(transcriptOf(home, id)), { recursive: true });
-    symlinkSync(elsewhere, transcriptOf(home, id));
+    const truncated = createRootAndChild();
+    const truncatedFiles = await open(truncated.home, truncated.root);
+    appendFileSync(transcriptOf(truncated.home, truncated.root), line(1));
+    await read(truncatedFiles);
+    writeFileSync(transcriptOf(truncated.home, truncated.root), line(0));
+    expect(describeAll(await read(truncatedFiles)), "truncated").toEqual([
+      `unreadable ${truncated.root.slice(0, 4)}`,
+    ]);
 
-    expect(describeAll(await read(await open(home, id)))).toEqual([`unreadable ${id.slice(0, 4)}`]);
-  });
+    const huge = createRootAndChild();
+    write(transcriptOf(huge.home, huge.root), line(0, { content: "x".repeat(5 * 1024 * 1024) }));
+    expect(describeAll(await read(await open(huge.home, huge.root))), "oversized").toEqual([
+      `unreadable ${huge.root.slice(0, 4)}`,
+    ]);
 
-  it("refuses a transcript below a folder that is a link", async () => {
-    const home = createScratchHome("session-files");
-    const id = randomUUID();
-    const elsewhere = createScratchHome("session-files-elsewhere");
-    write(join(elsewhere, "transcript.jsonl"), line(0));
-    mkdirSync(buildConversationFolder(home, id), { recursive: true });
-    symlinkSync(elsewhere, join(buildConversationFolder(home, id), "logs"));
+    const linkFileHome = createScratchHome("session-files");
+    const linkFileId = randomUUID();
+    const elsewhereFile = join(createScratchHome("session-files-elsewhere"), "t.jsonl");
+    write(elsewhereFile, line(0));
+    mkdirSync(dirname(transcriptOf(linkFileHome, linkFileId)), { recursive: true });
+    symlinkSync(elsewhereFile, transcriptOf(linkFileHome, linkFileId));
+    expect(describeAll(await read(await open(linkFileHome, linkFileId))), "file-symlink").toEqual([
+      `unreadable ${linkFileId.slice(0, 4)}`,
+    ]);
 
-    expect(describeAll(await read(await open(home, id)))).toEqual([`unreadable ${id.slice(0, 4)}`]);
-  });
+    const linkLogsHome = createScratchHome("session-files");
+    const linkLogsId = randomUUID();
+    const elsewhereLogs = createScratchHome("session-files-elsewhere");
+    write(join(elsewhereLogs, "transcript.jsonl"), line(0));
+    mkdirSync(buildConversationFolder(linkLogsHome, linkLogsId), { recursive: true });
+    symlinkSync(elsewhereLogs, join(buildConversationFolder(linkLogsHome, linkLogsId), "logs"));
+    expect(describeAll(await read(await open(linkLogsHome, linkLogsId))), "logs-symlink").toEqual([
+      `unreadable ${linkLogsId.slice(0, 4)}`,
+    ]);
 
-  it("refuses an app data folder that is a link", async () => {
-    const home = createScratchHome("session-files");
-    const id = randomUUID();
-    const elsewhere = createScratchHome("session-files-elsewhere");
-    write(transcriptOf(elsewhere, id), line(0));
-    symlinkSync(join(elsewhere, APP_DATA_DIR), join(home, APP_DATA_DIR));
-
-    expect(describeAll(await read(await open(home, id)))).toEqual([`unreadable ${id.slice(0, 4)}`]);
+    const linkAppHome = createScratchHome("session-files");
+    const linkAppId = randomUUID();
+    const elsewhereApp = createScratchHome("session-files-elsewhere");
+    write(transcriptOf(elsewhereApp, linkAppId), line(0));
+    symlinkSync(join(elsewhereApp, APP_DATA_DIR), join(linkAppHome, APP_DATA_DIR));
+    expect(describeAll(await read(await open(linkAppHome, linkAppId))), "app-symlink").toEqual([
+      `unreadable ${linkAppId.slice(0, 4)}`,
+    ]);
   });
 });
 

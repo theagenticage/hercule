@@ -6,8 +6,8 @@ import { isAnswerHeld, listPaneAsks } from "./inbox-asks";
 const line = (id: string, createdAt: string, overrides = {}) =>
   buildSignalLine(id, id, { createdAt, ...overrides });
 
-describe("listPaneAsks", () => {
-  it("lists open, asking lines newest first, ties by larger id first", () => {
+describe("inbox-asks", () => {
+  it("orders open asking lines newest-first with id tie-breaking and counts hidden open signals", () => {
     const { sections } = listPaneAsks({
       openCount: 4,
       signals: [
@@ -19,9 +19,7 @@ describe("listPaneAsks", () => {
       ],
     });
     expect(sections.map((s) => s.id)).toEqual(["b2", "a9", "a1"]);
-  });
 
-  it("counts the open signals the read left out", () => {
     const signals = [
       line("a1", "2026-11-07T09:00:00.000Z"),
       line("e1", "2026-11-07T08:00:00.000Z", { status: "resolved" }),
@@ -29,16 +27,15 @@ describe("listPaneAsks", () => {
     expect(listPaneAsks({ signals, openCount: 4 }).hiddenOpenCount).toBe(3);
     expect(listPaneAsks({ signals, openCount: 1 }).hiddenOpenCount).toBe(0);
   });
-});
 
-describe("isAnswerHeld", () => {
-  const answer = (operation: BoundAction["operation"]) => ({ operation });
-
-  it.each([
-    ["a plugin action", { op: "github/pr.approve", input: {} }, true],
-    ["a core operation", { op: "run.start", input: {} }, false],
-    ["an answer that runs nothing", null, false],
-  ] as const)("is %s held: %s", (_name, operation, held) => {
-    expect(isAnswerHeld(answer(operation as BoundAction["operation"]))).toBe(held);
+  it("identifies held plugin answers vs core operations and no-op answers", () => {
+    const answer = (operation: BoundAction["operation"]) => ({ operation });
+    for (const [label, operation, held] of [
+      ["a plugin action", { op: "github/pr.approve", input: {} }, true],
+      ["a core operation", { op: "run.start", input: {} }, false],
+      ["an answer that runs nothing", null, false],
+    ] as const) {
+      expect(isAnswerHeld(answer(operation as BoundAction["operation"])), label).toBe(held);
+    }
   });
 });

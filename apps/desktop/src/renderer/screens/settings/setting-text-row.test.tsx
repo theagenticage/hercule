@@ -1,7 +1,3 @@
-/**
- * Tests the stacked text row: when its text saves, when an edit starts, how
- * Esc puts the stored text back, and its error.
- */
 import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -10,7 +6,7 @@ import { SettingTextRow } from "./setting-text-row";
 const renderRow = (error: string | null = null) => {
   const onCommit = vi.fn<(text: string) => void>();
   const onEditStart = vi.fn<() => void>();
-  render(
+  const view = render(
     <SettingTextRow
       label="Persona"
       hint="Instructions added to every session."
@@ -21,49 +17,42 @@ const renderRow = (error: string | null = null) => {
       platform="mac"
     />,
   );
-  return { onCommit, onEditStart, area: screen.getByRole("textbox", { name: "Persona" }) };
+  return {
+    onCommit,
+    onEditStart,
+    unmount: view.unmount,
+    area: screen.getByRole("textbox", { name: "Persona" }),
+  };
 };
 
 describe("SettingTextRow", () => {
-  it("saves the text when it loses focus, only when it changed", async () => {
-    const { onCommit, area } = renderRow();
-    await userEvent.click(area);
+  it("commits on blur only when changed, supports Enter newline vs Cmd+Enter commit, and reverts on Esc", async () => {
+    const first = renderRow();
+    await userEvent.click(first.area);
     await userEvent.tab();
-    expect(onCommit).not.toHaveBeenCalled();
-    await userEvent.type(area, " Be kind.");
-    await userEvent.tab();
-    expect(onCommit).toHaveBeenCalledExactlyOnceWith("Be brief. Be kind.");
-  });
+    expect(first.onCommit).not.toHaveBeenCalled();
 
-  it("starts a new line on Enter, and saves once on Cmd+Enter", async () => {
-    const { onCommit, area } = renderRow();
-    await userEvent.type(area, "{Enter}Be kind.");
-    expect(onCommit).not.toHaveBeenCalled();
+    await userEvent.type(first.area, " Be kind.{Escape}");
+    expect(first.area).toHaveProperty("value", "Be brief.");
+    await userEvent.tab();
+    expect(first.onCommit).not.toHaveBeenCalled();
+
+    await userEvent.type(first.area, "{Enter}Be kind.");
+    expect(first.onCommit).not.toHaveBeenCalled();
     await userEvent.keyboard("{Meta>}{Enter}{/Meta}");
-    expect(onCommit).toHaveBeenCalledExactlyOnceWith("Be brief.\nBe kind.");
-    expect(document.activeElement).not.toBe(area);
+    expect(first.onCommit).toHaveBeenCalledExactlyOnceWith("Be brief.\nBe kind.");
+    expect(document.activeElement).not.toBe(first.area);
   });
 
-  it("starts an edit at the first key typed over the shown text, once per edit", async () => {
-    const { onEditStart, area } = renderRow();
+  it("fires onEditStart once per edit and renders error alert", async () => {
+    const { onEditStart, area } = renderRow("Could not save: The database is locked.");
+    expect(screen.getByRole("alert").textContent).toBe("Could not save: The database is locked.");
+
     await userEvent.click(area);
     expect(onEditStart).not.toHaveBeenCalled();
     await userEvent.type(area, " Be kind.");
     expect(onEditStart).toHaveBeenCalledOnce();
     await userEvent.type(area, "{Escape} Be calm.");
     expect(onEditStart).toHaveBeenCalledTimes(2);
-  });
-
-  it("puts the stored text back on Esc", async () => {
-    const { onCommit, area } = renderRow();
-    await userEvent.type(area, " Be kind.{Escape}");
-    expect(area).toHaveProperty("value", "Be brief.");
-    await userEvent.tab();
-    expect(onCommit).not.toHaveBeenCalled();
-  });
-
-  it("shows the error under the row", () => {
-    renderRow("Could not save: The database is locked.");
-    expect(screen.getByRole("alert").textContent).toBe("Could not save: The database is locked.");
   });
 });

@@ -12,12 +12,10 @@ const PLACE: TaskPlace = {
   stage: "planned",
 };
 
-/** Gives `element` a size on screen, which jsdom does not lay out. */
 const place = (element: Element, top: number, height = 90): void => {
   element.getBoundingClientRect = () => new DOMRect(100, top, 200, height);
 };
 
-/** Builds an element with these attributes and children, so the tests set no markup from a string. */
 const make = (
   tag: string,
   attributes: Readonly<Record<string, string>> = {},
@@ -29,7 +27,6 @@ const make = (
   return element;
 };
 
-/** Builds a scroller 600px tall at the top of the window, with the given parts inside it. */
 const buildScroller = (...parts: ReadonlyArray<Node>): HTMLElement => {
   const scroller = make("div", {}, ...parts);
   scroller.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 600);
@@ -37,8 +34,8 @@ const buildScroller = (...parts: ReadonlyArray<Node>): HTMLElement => {
   return scroller;
 };
 
-describe("readSheetOrigin", () => {
-  it("grows from the card on screen, with a copy of its words that is hidden from assistive technology and has no id to repeat", () => {
+describe("pane-anchor", () => {
+  it("readSheetOrigin grows from a visible card with a sanitized clone, or falls back to more-line / folded count", () => {
     const scroller = buildScroller(
       make(
         "div",
@@ -52,69 +49,58 @@ describe("readSheetOrigin", () => {
         make("p", {}, "Words"),
       ),
     );
-    const card = scroller.querySelector("[data-card-id]")!;
-    place(card, 200);
+    place(scroller.querySelector("[data-card-id]")!, 200);
 
-    const origin = readSheetOrigin(scroller, PLACE);
+    const fromCard = readSheetOrigin(scroller, PLACE);
+    expect(fromCard.rect).toMatchObject({ top: 200, height: 90 });
+    expect(fromCard.words?.textContent).toBe("Words");
+    expect(fromCard.words?.getAttribute("aria-hidden")).toBe("true");
+    expect(fromCard.words?.hasAttribute("data-card-id")).toBe(false);
+    expect(fromCard.words?.hasAttribute("data-away")).toBe(false);
 
-    expect(origin.rect).toMatchObject({ top: 200, height: 90 });
-    expect(origin.words?.textContent).toBe("Words");
-    expect(origin.words?.getAttribute("aria-hidden")).toBe("true");
-    expect(origin.words?.hasAttribute("data-card-id")).toBe(false);
-    expect(origin.words?.hasAttribute("data-away")).toBe(false);
-    expect(origin.words?.classList.contains("is-focus")).toBe(false);
-  });
-
-  it("grows from the line that holds the card when the card is scrolled out of view, never toward the card", () => {
-    const scroller = buildScroller(
+    // Offscreen card falls back to the cell's "more" button with no cloned words.
+    document.body.replaceChildren();
+    const withMore = buildScroller(
       make("div", { "data-card-id": "t1" }),
       make("button", { "data-more-cell-id": "lane-1/planned" }),
     );
-    place(scroller.querySelector("[data-card-id]")!, 2000);
-    place(scroller.querySelector("[data-more-cell-id]")!, 300, 30);
+    place(withMore.querySelector("[data-card-id]")!, 2000);
+    place(withMore.querySelector("[data-more-cell-id]")!, 300, 30);
+    const fromMore = readSheetOrigin(withMore, PLACE);
+    expect(fromMore.rect).toMatchObject({ top: 300, height: 30 });
+    expect(fromMore.words).toBeNull();
 
-    const origin = readSheetOrigin(scroller, PLACE);
-
-    expect(origin.rect).toMatchObject({ top: 300, height: 30 });
-    expect(origin.words).toBeNull();
-  });
-
-  it("grows from the count on a folded lane's line when no card or line shows", () => {
-    const scroller = buildScroller(
+    // Folded lane falls back to the stage count.
+    document.body.replaceChildren();
+    const folded = buildScroller(
       make(
         "section",
         { "data-lane-id": "lane-1" },
         make("div", { "data-fold-row": "lane-1" }, make("span", { "data-stage": "planned" })),
       ),
     );
-    place(scroller.querySelector("[data-stage]")!, 120, 20);
-
-    expect(readSheetOrigin(scroller, PLACE).rect).toMatchObject({ top: 120, height: 20 });
+    place(folded.querySelector("[data-stage]")!, 120, 20);
+    expect(readSheetOrigin(folded, PLACE).rect).toMatchObject({ top: 120, height: 20 });
   });
 
-  it("has no origin when nothing shows, or when the board does not have the Task", () => {
-    const scroller = buildScroller(make("div", { "data-card-id": "t1" }));
-    place(scroller.querySelector("[data-card-id]")!, 2000);
-
-    expect(readSheetOrigin(scroller, PLACE)).toEqual({ rect: null, words: null });
-    expect(readSheetOrigin(scroller, null)).toEqual({ rect: null, words: null });
+  it("readSheetOrigin returns null when the card is offscreen, under sticky headers, or missing", () => {
+    const offscreen = buildScroller(make("div", { "data-card-id": "t1" }));
+    place(offscreen.querySelector("[data-card-id]")!, 2000);
+    expect(readSheetOrigin(offscreen, PLACE)).toEqual({ rect: null, words: null });
+    expect(readSheetOrigin(offscreen, null)).toEqual({ rect: null, words: null });
     expect(readSheetOrigin(null, PLACE)).toEqual({ rect: null, words: null });
-  });
 
-  it("does not count a card under the sticky stage headers as shown", () => {
-    const scroller = buildScroller(
+    document.body.replaceChildren();
+    const covered = buildScroller(
       make("div", { class: "board-rule-wrap" }),
       make("div", { "data-card-id": "t1" }),
     );
-    place(scroller.querySelector(".board-rule-wrap")!, 0, 90);
-    place(scroller.querySelector("[data-card-id]")!, 10, 60);
-
-    expect(readSheetOrigin(scroller, PLACE).rect).toBeNull();
+    place(covered.querySelector(".board-rule-wrap")!, 0, 90);
+    place(covered.querySelector("[data-card-id]")!, 10, 60);
+    expect(readSheetOrigin(covered, PLACE).rect).toBeNull();
   });
-});
 
-describe("markCardDent", () => {
-  it("leaves the dent on the card of the Task, moves it to another, and takes it away", () => {
+  it("markCardDent sets, moves, and clears data-away on cards", () => {
     const scroller = buildScroller(
       make("div", { "data-card-id": "t1" }),
       make("div", { "data-card-id": "t2" }),

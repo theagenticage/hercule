@@ -9,38 +9,29 @@ import {
   listContextTokenChoices,
 } from "./rotation";
 
-describe("listContextFractionChoices", () => {
-  it("offers the standard shares when the stored one is among them", () => {
+describe("rotation choices and formatting", () => {
+  it("lists standard and custom context fraction and token choices in ascending order", () => {
     expect(listContextFractionChoices(0.7)).toEqual([0.5, 0.6, 0.7, 0.8, 0.9]);
-  });
-
-  it("adds a stored share set outside the app, in order", () => {
     expect(listContextFractionChoices(0.75)).toEqual([0.5, 0.6, 0.7, 0.75, 0.8, 0.9]);
     expect(listContextFractionChoices(1)).toEqual([0.5, 0.6, 0.7, 0.8, 0.9, 1]);
-  });
-});
 
-describe("listContextTokenChoices", () => {
-  it("offers the standard limits when the stored one is among them", () => {
     expect(listContextTokenChoices(200_000)).toEqual([100_000, 200_000, 400_000, 1_000_000]);
-  });
-
-  it("adds a stored limit set outside the app, in order", () => {
     expect(listContextTokenChoices(150_000)).toEqual([
       100_000, 150_000, 200_000, 400_000, 1_000_000,
     ]);
     expect(listContextTokenChoices(50_000)).toEqual([50_000, 100_000, 200_000, 400_000, 1_000_000]);
   });
-});
 
-describe("formatContextFraction", () => {
-  it.each([
-    [0.7, "70%"],
-    [0.5, "50%"],
-    [1, "100%"],
-    [0.725, "72.5%"],
-    [0.333333, "33.3%"],
-  ])("writes %d as %s", (fraction, text) => {
-    expect(formatContextFraction(fraction)).toBe(text);
+  it("formats context fractions as percentages", () => {
+    const cases: Array<[number, string]> = [
+      [0.7, "70%"],
+      [0.5, "50%"],
+      [1, "100%"],
+      [0.725, "72.5%"],
+      [0.333333, "33.3%"],
+    ];
+    for (const [fraction, text] of cases) {
+      expect(formatContextFraction(fraction), String(fraction)).toBe(text);
+    }
   });
 });

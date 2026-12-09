@@ -61,85 +61,44 @@ afterEach(() => {
 });
 
 describe("the age clock", () => {
-  it("sets no timer while no label is watched", () => {
-    createAgeClock();
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it("keeps one timer, set for the earliest change among the watched labels", () => {
+  it("shares one timer for earliest change across ages and durations, marks fires, and clears when unwatched", () => {
+    const mark = vi.spyOn(performance, "mark");
     const clock = createAgeClock();
+    expect(vi.getTimerCount()).toBe(0);
+
     const onHourChange = vi.fn();
     const onMinuteChange = vi.fn();
-    watchLabel(clock, AN_HOUR_AGO, onHourChange);
-    watchLabel(clock, HALF_A_MINUTE_AGO, onMinuteChange);
-    expect(vi.getTimerCount()).toBe(1);
-
-    vi.advanceTimersByTime(29_999);
-    expect(onMinuteChange).not.toHaveBeenCalled();
-
-    // Every label is told, and each compares its own text: only the
-    // half-a-minute label's changed.
-    vi.advanceTimersByTime(1);
-    expect(onMinuteChange).toHaveBeenCalledOnce();
-    expect(onHourChange).toHaveBeenCalledOnce();
-    expect(formatAge(HALF_A_MINUTE_AGO, clock.readNow())).toBe("1m");
-    expect(formatAge(AN_HOUR_AGO, clock.readNow())).toBe("1h");
-    // The next change is "1m" turning into "2m", still one timer.
-    expect(vi.getTimerCount()).toBe(1);
-  });
-
-  it("keeps the same one timer for an age and a duration", () => {
-    const clock = createAgeClock();
-    const onAgeChange = vi.fn();
     const onDurationChange = vi.fn();
-    watchLabel(clock, HALF_A_MINUTE_AGO, onAgeChange);
-    watchLabel(clock, TWELVE_SECONDS_AGO, onDurationChange, findNextDurationChange);
+    const unwatchHour = watchLabel(clock, AN_HOUR_AGO, onHourChange);
+    const unwatchMinute = watchLabel(clock, HALF_A_MINUTE_AGO, onMinuteChange);
+    const unwatchDuration = watchLabel(
+      clock,
+      TWELVE_SECONDS_AGO,
+      onDurationChange,
+      findNextDurationChange,
+    );
     expect(vi.getTimerCount()).toBe(1);
 
-    // The duration changes first, every second.
     vi.advanceTimersByTime(499);
     expect(onDurationChange).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
     expect(onDurationChange).toHaveBeenCalledOnce();
-    vi.advanceTimersByTime(1000);
-    expect(onDurationChange).toHaveBeenCalledTimes(2);
-    expect(vi.getTimerCount()).toBe(1);
-  });
+    expect(mark.mock.calls.filter(([name]) => name === "age-clock-fire")).toHaveLength(1);
 
-  it("leaves the labels where they are when the timer fires and the wall clock has not moved", () => {
-    const clock = createAgeClock();
-    const onDurationChange = vi.fn();
-    watchLabel(clock, TWELVE_SECONDS_AGO, onDurationChange, findNextDurationChange);
-    // The timer fires 500 ms after it was set, and the wall clock still reads
-    // the moment it was set at, as a specimen's stopped clock does.
-    vi.spyOn(Date, "now").mockReturnValue(NOW.getTime());
+    unwatchDuration();
+    vi.advanceTimersByTime(29_499);
+    expect(onMinuteChange).toHaveBeenCalledOnce(); // notified on the 500ms tick
+    vi.advanceTimersByTime(1);
+    expect(formatAge(HALF_A_MINUTE_AGO, clock.readNow())).toBe("1m");
+    expect(formatAge(AN_HOUR_AGO, clock.readNow())).toBe("1h");
 
-    vi.advanceTimersByTime(500);
-    expect(onDurationChange).not.toHaveBeenCalled();
-    expect(clock.readNow()).toEqual(NOW);
-  });
-
-  it("marks each fire for the performance script", () => {
-    const mark = vi.spyOn(performance, "mark");
-    const clock = createAgeClock();
-    watchLabel(clock, HALF_A_MINUTE_AGO, () => {});
-
-    vi.advanceTimersByTime(30_000 + 60_000);
-    expect(mark.mock.calls.filter(([name]) => name === "age-clock-fire")).toHaveLength(2);
-  });
-
-  it("removes the timer when the last label stops watching", () => {
-    const clock = createAgeClock();
-    const unwatchFirst = watchLabel(clock, AN_HOUR_AGO, () => {});
-    const unwatchSecond = watchLabel(clock, HALF_A_MINUTE_AGO, () => {});
-
-    unwatchFirst();
-    expect(vi.getTimerCount()).toBe(1);
-    unwatchSecond();
+    unwatchMinute();
+    unwatchHour();
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("finds only the new label's next change when a label is watched", () => {
+  it("reschedules when earliest label stops watching and queries only the newly added label", () => {
+    const mark = vi.spyOn(performance, "mark");
     const clock = createAgeClock();
     const findNextChange = vi.fn((now: Date) => findNextAgeChange(AN_HOUR_AGO, now));
     for (let index = 0; index < 40; index++) {
@@ -147,19 +106,12 @@ describe("the age clock", () => {
     }
     expect(findNextChange).toHaveBeenCalledTimes(40);
     expect(vi.getTimerCount()).toBe(1);
-  });
 
-  it("moves the timer to the next label's change when the earliest label stops watching", () => {
-    const mark = vi.spyOn(performance, "mark");
-    const clock = createAgeClock();
     const onHourChange = vi.fn();
     watchLabel(clock, AN_HOUR_AGO, onHourChange);
     const unwatchMinute = watchLabel(clock, HALF_A_MINUTE_AGO, () => {});
-
     unwatchMinute();
 
-    // The half-a-minute label's change at 09:00:30 no longer wakes the clock;
-    // the hour label's at 10:00:00 does.
     vi.advanceTimersByTime(30_000);
     expect(mark).not.toHaveBeenCalled();
     vi.advanceTimersByTime(60 * 60_000 - 30_000);
@@ -167,15 +119,13 @@ describe("the age clock", () => {
     expect(onHourChange).toHaveBeenCalledOnce();
   });
 
-  it("clears the timer while the window is hidden, and reads the time again when it is shown", () => {
+  it("pauses timer while hidden, refreshes on show/focus, and stays silent when wall clock or text is unchanged", () => {
     const clock = createAgeClock();
     const onChange = vi.fn();
     watchLabel(clock, HALF_A_MINUTE_AGO, onChange);
 
     setVisibility("hidden");
     expect(vi.getTimerCount()).toBe(0);
-
-    // Time passes while the window is hidden, and nothing wakes the clock.
     vi.setSystemTime(new Date("2026-09-10T09:05:00.000Z"));
     expect(onChange).not.toHaveBeenCalled();
 
@@ -183,46 +133,38 @@ describe("the age clock", () => {
     expect(onChange).toHaveBeenCalledOnce();
     expect(formatAge(HALF_A_MINUTE_AGO, clock.readNow())).toBe("5m");
     expect(vi.getTimerCount()).toBe(1);
-  });
 
-  it("reads the time again when the window gets focus", () => {
-    const clock = createAgeClock();
-    const onChange = vi.fn();
-    watchLabel(clock, HALF_A_MINUTE_AGO, onChange);
-
-    // A timer may not count the time the Mac slept: the clock moves on
-    // without the timer firing.
-    vi.setSystemTime(new Date("2026-09-10T09:02:00.000Z"));
+    vi.setSystemTime(new Date("2026-09-10T09:07:00.000Z"));
     window.dispatchEvent(new Event("focus"));
+    expect(onChange).toHaveBeenCalledTimes(2);
+    expect(formatAge(HALF_A_MINUTE_AGO, clock.readNow())).toBe("7m");
 
-    expect(onChange).toHaveBeenCalledOnce();
-    expect(formatAge(HALF_A_MINUTE_AGO, clock.readNow())).toBe("2m");
-  });
-
-  it("does not tell the labels anything when the time is read again and no text changed", () => {
-    const clock = createAgeClock();
-    const onChange = vi.fn();
-    watchLabel(clock, AN_HOUR_AGO, onChange);
-
+    const quietClock = createAgeClock();
+    const onQuiet = vi.fn();
+    watchLabel(quietClock, AN_HOUR_AGO, onQuiet);
     vi.setSystemTime(new Date("2026-09-10T09:30:00.000Z"));
-    clock.refresh();
-    expect(onChange).not.toHaveBeenCalled();
+    quietClock.refresh();
+    expect(onQuiet).not.toHaveBeenCalled();
+
+    const frozenClock = createAgeClock();
+    const onFrozen = vi.fn();
+    watchLabel(frozenClock, TWELVE_SECONDS_AGO, onFrozen, findNextDurationChange);
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    vi.advanceTimersByTime(500);
+    expect(onFrozen).not.toHaveBeenCalled();
+    nowSpy.mockRestore();
   });
 
-  it("waits no longer than setTimeout allows for a label 30 days in the future, and does not fire in a loop", () => {
+  it("clamps delays to setTimeout's 32-bit maximum for far-future labels without looping", () => {
     const mark = vi.spyOn(performance, "mark");
     const clock = createAgeClock();
     const onChange = vi.fn();
-    // The controller's clock is 30 days ahead: the label reads "now" until
-    // one minute after `at`.
     watchLabel(clock, new Date(NOW.getTime() + 30 * 24 * 60 * 60_000).toISOString(), onChange);
     expect(vi.getTimerCount()).toBe(1);
 
     vi.advanceTimersByTime(60_000);
     expect(mark).not.toHaveBeenCalled();
 
-    // The longest delay setTimeout keeps, 2,147,483,647 ms, is about 24.8
-    // days. The clock fires once then, finds no change, and waits again.
     vi.advanceTimersByTime(2_147_483_647 - 60_000);
     expect(mark).toHaveBeenCalledOnce();
     expect(onChange).not.toHaveBeenCalled();
@@ -230,84 +172,66 @@ describe("the age clock", () => {
   });
 });
 
-describe("useAgeLabel, useAgeWords and useDurationText", () => {
-  it("watch the clock only while the label is on screen", () => {
+describe("React hooks", () => {
+  it("watches only while on screen, shares timer across age/words/duration, and pauses when hidden or stopped", () => {
     const { rerender } = renderHook(
       ({ onScreen }: { onScreen: boolean }) => useAgeLabel(HALF_A_MINUTE_AGO, onScreen),
       { initialProps: { onScreen: false } },
     );
     expect(vi.getTimerCount()).toBe(0);
-
     rerender({ onScreen: true });
     expect(vi.getTimerCount()).toBe(1);
-
     rerender({ onScreen: false });
     expect(vi.getTimerCount()).toBe(0);
-  });
 
-  it("share one timer with a duration, and set none while the window is hidden", () => {
+    const stopped = renderHook(() =>
+      useDurationText(TWELVE_SECONDS_AGO, false, () => "Worked for 12s"),
+    );
+    expect(stopped.result.current).toBe("Worked for 12s");
+    expect(vi.getTimerCount()).toBe(0);
+
     const { result } = renderHook(() => ({
       age: useAgeLabel(HALF_A_MINUTE_AGO, true),
+      words: useAgeWords(HALF_A_MINUTE_AGO, true),
       duration: useDurationText(
         TWELVE_SECONDS_AGO,
         true,
         (now) => `Working for ${Math.round((now - Date.parse(TWELVE_SECONDS_AGO)) / 1000)}s`,
       ),
     }));
-    expect(result.current).toEqual({ age: "now", duration: "Working for 12s" });
+    expect(result.current).toEqual({
+      age: "now",
+      words: "just now",
+      duration: "Working for 12s",
+    });
     expect(vi.getTimerCount()).toBe(1);
 
     act(() => {
       vi.advanceTimersByTime(500);
     });
     expect(result.current.duration).toBe("Working for 13s");
-    expect(vi.getTimerCount()).toBe(1);
-
-    act(() => {
-      setVisibility("hidden");
-    });
+    act(() => setVisibility("hidden"));
     expect(vi.getTimerCount()).toBe(0);
     act(() => {
-      vi.advanceTimersByTime(5000);
+      vi.advanceTimersByTime(29_500);
     });
-    expect(result.current.duration).toBe("Working for 13s");
-
-    act(() => {
-      setVisibility("visible");
+    expect(result.current.age).toBe("now");
+    act(() => setVisibility("visible"));
+    expect(result.current).toEqual({
+      age: "1m",
+      words: "1 minute ago",
+      duration: "Working for 42s",
     });
-    expect(result.current.duration).toBe("Working for 18s");
-    expect(vi.getTimerCount()).toBe(1);
   });
 
-  it("set no timer for a duration that is not counting", () => {
-    const { result } = renderHook(() =>
-      useDurationText(TWELVE_SECONDS_AGO, false, () => "Worked for 12s"),
-    );
-    expect(result.current).toBe("Worked for 12s");
+  it("counts minutes down to 0 and sets no timer when expiry is undefined", () => {
+    const none = renderHook(() => useMinutesLeft(undefined));
+    expect(none.result.current).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
-  });
 
-  it("return the short label and the words, and change them at the same moment", () => {
-    const { result } = renderHook(() => ({
-      label: useAgeLabel(HALF_A_MINUTE_AGO, true),
-      words: useAgeWords(HALF_A_MINUTE_AGO, true),
-    }));
-    expect(result.current).toEqual({ label: "now", words: "just now" });
-
-    act(() => {
-      vi.advanceTimersByTime(30_000);
-    });
-    expect(result.current).toEqual({ label: "1m", words: "1 minute ago" });
-  });
-});
-
-describe("useMinutesLeft", () => {
-  it("counts a code's minutes down, and stops at 0 when the code expires", () => {
-    // 1 minute and 20 seconds left: the count turns to 1 at 09:00:20.
     const expiresAt = "2026-09-10T09:01:20.000Z";
     const { result } = renderHook(() => useMinutesLeft(expiresAt));
     expect(result.current).toBe(2);
-
     act(() => {
       vi.advanceTimersByTime(19_999);
     });
@@ -320,11 +244,5 @@ describe("useMinutesLeft", () => {
       vi.advanceTimersByTime(60_000);
     });
     expect(result.current).toBe(0);
-  });
-
-  it("returns null, and sets no timer, for a code with no expiry", () => {
-    const { result } = renderHook(() => useMinutesLeft(undefined));
-    expect(result.current).toBeNull();
-    expect(vi.getTimerCount()).toBe(0);
   });
 });

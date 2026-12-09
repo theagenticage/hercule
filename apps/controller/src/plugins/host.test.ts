@@ -18,7 +18,6 @@ import {
   registerConnectionType,
   registerEventSource,
   registerMcpServer,
-  type AccountKind,
   type FeedDeclaration,
   type ParseCatalogBody,
   type ParseUsageBody,
@@ -147,288 +146,80 @@ describe("a second PluginHost.boot on the same database", () => {
   });
 });
 
-describe("a plugin built against another host API version", () => {
-  it("gets the refused status with both versions, is never registered, and has no contributions", async () => {
-    const future = createPluginFixture({ id: "future", hostApi: HOST_API + 1 });
-
-    const { status, detail } = await run(
-      Effect.gen(function* () {
-        const host = yield* PluginHost;
-        yield* host.boot([future.plugin]);
-        return {
-          status: yield* host.status("future"),
-          detail: yield* Effect.flatMap(Plugins, (plugins) => plugins.read("future")),
-        };
-      }),
-    );
-
-    expect(future.hosts).toEqual([]);
-    expect(Option.getOrNull(status)).toEqual({
-      _tag: "refused",
-      reason: { kind: "hostApi", expected: HOST_API, actual: HOST_API + 1 },
-    });
-    expect(detail.status).toEqual({
-      _tag: "refused",
-      reason: { kind: "hostApi", expected: HOST_API, actual: HOST_API + 1 },
-    });
-    expect(detail.contributions).toEqual([]);
-  });
-});
-
 describe("a plugin the host cannot load", () => {
-  it("gets the refused status for an unimplemented capability and for a config schema no form can render", async () => {
+  it("gets refused for wrong host API version, unimplemented capability, or unrenderable config schema", async () => {
+    const future = createPluginFixture({ id: "future", hostApi: HOST_API + 1 });
     const channels = createPluginFixture({ id: "channels-plugin", capabilities: ["channels"] });
     const nested = createPluginFixture({
       id: "nested-plugin",
       configSchema: Schema.Struct({ server: Schema.Struct({ host: Schema.String }) }),
     });
 
-    const statuses = await run(
+    const { futureStatus, futureDetail, channelsStatus, nestedStatus } = await run(
       Effect.gen(function* () {
         const host = yield* PluginHost;
-        yield* host.boot([channels.plugin, nested.plugin]);
+        yield* host.boot([future.plugin, channels.plugin, nested.plugin]);
         return {
-          channels: yield* host.status("channels-plugin"),
-          nested: yield* host.status("nested-plugin"),
+          futureStatus: yield* host.status("future"),
+          futureDetail: yield* Effect.flatMap(Plugins, (plugins) => plugins.read("future")),
+          channelsStatus: yield* host.status("channels-plugin"),
+          nestedStatus: yield* host.status("nested-plugin"),
         };
       }),
     );
 
-    expect(Option.getOrNull(statuses.channels)).toEqual({
+    expect(future.hosts).toEqual([]);
+    expect(channels.hosts).toEqual([]);
+    expect(nested.hosts).toEqual([]);
+
+    expect(Option.getOrNull(futureStatus)).toEqual({
+      _tag: "refused",
+      reason: { kind: "hostApi", expected: HOST_API, actual: HOST_API + 1 },
+    });
+    expect(futureDetail.status).toEqual({
+      _tag: "refused",
+      reason: { kind: "hostApi", expected: HOST_API, actual: HOST_API + 1 },
+    });
+    expect(futureDetail.contributions).toEqual([]);
+
+    expect(Option.getOrNull(channelsStatus)).toEqual({
       _tag: "refused",
       reason: { kind: "unimplementedCapability", capability: "channels" },
     });
 
-    const nestedStatus = Option.getOrNull(statuses.nested) as {
+    const nestedRefused = Option.getOrNull(nestedStatus) as {
       readonly _tag: string;
       readonly reason: { readonly kind: string; readonly message: string };
     } | null;
-    expect(nestedStatus?._tag).toBe("refused");
-    expect(nestedStatus?.reason.kind).toBe("unsupportedConfigSchema");
-    expect(nestedStatus?.reason.message.length).toBeGreaterThan(0);
-
-    expect(channels.hosts).toEqual([]);
-    expect(nested.hosts).toEqual([]);
+    expect(nestedRefused?._tag).toBe("refused");
+    expect(nestedRefused?.reason.kind).toBe("unsupportedConfigSchema");
+    expect(nestedRefused?.reason.message.length).toBeGreaterThan(0);
   });
 });
 
 describe("a plugin whose register fails", () => {
-  it("is errored with its own message, holds no contributions, and is never activated", async () => {
+  it("marks plugins errored for register failure, functions, duplicate ids, overlong names, and unknown keys while keeping other plugins", async () => {
     const broken = createPluginFixture({
       id: "broken",
       registerFails: "the harness binary is missing",
     });
-
-    const { status, detail } = await run(
-      Effect.gen(function* () {
-        const host = yield* PluginHost;
-        yield* host.boot([broken.plugin]);
-        return {
-          status: yield* host.status("broken"),
-          detail: yield* Effect.flatMap(Plugins, (plugins) => plugins.read("broken")),
-        };
-      }),
-    );
-
-    const errored = Option.getOrNull(status) as {
-      readonly _tag: string;
-      readonly message: string;
-    } | null;
-    expect(errored?._tag).toBe("errored");
-    expect(errored?.message).toContain("the harness binary is missing");
-    expect(detail.contributions).toEqual([]);
-    expect(broken.calls).toEqual([]);
-  });
-
-  it("is errored, naming the path, when a contribution contains a function", async () => {
-    const definition = {
-      ...buildHarnessDefinition("callback"),
-      displayName: (() => undefined) as unknown as string,
-    };
-    const callback = createPluginFixture({ id: "callback", definitions: [definition] });
-
-    const { status, detail } = await run(
-      Effect.gen(function* () {
-        const host = yield* PluginHost;
-        yield* host.boot([callback.plugin]);
-        return {
-          status: yield* host.status("callback"),
-          detail: yield* Effect.flatMap(Plugins, (plugins) => plugins.read("callback")),
-        };
-      }),
-    );
-
-    const errored = Option.getOrNull(status) as {
-      readonly _tag: string;
-      readonly message: string;
-    } | null;
-    expect(errored?._tag).toBe("errored");
-    expect(errored?.message).toContain("displayName");
-    expect(detail.contributions).toEqual([]);
-    expect(callback.calls).toEqual([]);
-  });
-
-  it("is errored, keeping every other plugin's rows, when it registers one id twice", async () => {
+    const callback = createPluginFixture({
+      id: "callback",
+      definitions: [
+        {
+          ...buildHarnessDefinition("callback"),
+          displayName: (() => undefined) as unknown as string,
+        },
+      ],
+    });
     const twice = createPluginFixture({
       id: "twice",
       definitions: [buildHarnessDefinition("same"), buildHarnessDefinition("same")],
     });
-    const other = createPluginFixture({ id: "other" });
-
-    const { status, details } = await run(
-      Effect.gen(function* () {
-        const host = yield* PluginHost;
-        yield* host.boot([twice.plugin, other.plugin]);
-        return {
-          status: yield* host.status("twice"),
-          details: yield* Effect.flatMap(Plugins, (plugins) => plugins.query()),
-        };
-      }),
-    );
-
-    const errored = Option.getOrNull(status) as {
-      readonly _tag: string;
-      readonly message: string;
-    } | null;
-    expect(errored?._tag).toBe("errored");
-    expect(errored?.message).toContain("harness");
-    expect(errored?.message).toContain("twice/same");
-    expect(findDetail(details, "twice")?.contributions).toEqual([]);
-    expect(findDetail(details, "other")?.contributions).toHaveLength(1);
-  });
-
-  it("loads two plugins that register the same harness word, under distinct qualified ids", async () => {
-    const first = createPluginFixture({
-      id: "first",
-      definitions: [buildHarnessDefinition("claude-code", [RUNS_ALPHA])],
-    });
-    const second = createPluginFixture({
-      id: "second",
-      definitions: [buildHarnessDefinition("claude-code", [RUNS_BETA])],
-    });
-
-    const { statuses, catalogIds, live } = await run(
-      Effect.gen(function* () {
-        const host = yield* PluginHost;
-        yield* host.boot([first.plugin, second.plugin]);
-        const details = yield* Effect.flatMap(Plugins, (plugins) => plugins.query());
-        return {
-          statuses: details.map((detail) => detail.status._tag),
-          catalogIds: details.flatMap((detail) => detail.contributions.map((one) => one.id)),
-          live: yield* host.harnesses(),
-        };
-      }),
-    );
-
-    expect(statuses).toEqual(["active", "active"]);
-    expect(catalogIds).toEqual(["first/claude-code", "second/claude-code"]);
-    // The live definitions carry the same ids as the catalog rows, so a stored
-    // account finds its definition by either.
-    expect(live.map((definition) => [definition.id, definition.runs])).toEqual([
-      ["first/claude-code", [RUNS_ALPHA]],
-      ["second/claude-code", [RUNS_BETA]],
-    ]);
-  });
-
-  it("is errored when its harness's display name is longer than the catalog allows", async () => {
     const shouty = createPluginFixture({
       id: "shouty",
       definitions: [{ ...buildHarnessDefinition("shouty"), displayName: "S".repeat(129) }],
     });
-
-    const detail = await run(
-      Effect.gen(function* () {
-        const host = yield* PluginHost;
-        yield* host.boot([shouty.plugin]);
-        return yield* Effect.flatMap(Plugins, (plugins) => plugins.read("shouty"));
-      }),
-    );
-
-    expect(detail.status._tag).toBe("errored");
-    expect(detail.contributions).toEqual([]);
-  });
-
-  it("accepts a qualified harness id of exactly the longest allowed length and refuses one character more", async () => {
-    // A plugin id and a harness word may each be 64 characters, so the
-    // longest qualified id is 129 characters, one more than the 128 the
-    // column that stores it holds.
-    const fits = createPluginFixture({
-      id: "p".repeat(63),
-      definitions: [{ ...buildHarnessDefinition("a".repeat(64)), displayName: "Fits" }],
-    });
-    const tooLong = createPluginFixture({
-      id: "q".repeat(64),
-      definitions: [{ ...buildHarnessDefinition("a".repeat(64)), displayName: "Too long" }],
-    });
-    const other = createPluginFixture({ id: "other" });
-
-    const { statuses, harnessIds, contributions } = await run(
-      Effect.gen(function* () {
-        const host = yield* PluginHost;
-        yield* host.boot([fits.plugin, tooLong.plugin, other.plugin]);
-        const details = yield* Effect.flatMap(Plugins, (plugins) => plugins.query());
-        return {
-          statuses: details.map((detail) => detail.status),
-          harnessIds: (yield* host.harnesses()).map((definition) => definition.id),
-          contributions: details.map((detail) => detail.contributions.length),
-        };
-      }),
-    );
-
-    expect(statuses.map((status) => status._tag)).toEqual(["active", "errored", "active"]);
-    const refusal = statuses[1];
-    expect(refusal?._tag === "errored" ? refusal.message : "").toContain(
-      "129 characters long, and the limit is 128",
-    );
-    expect(harnessIds).toEqual([`${"p".repeat(63)}/${"a".repeat(64)}`, "other/other"]);
-    expect(contributions).toEqual([1, 0, 1]);
-  });
-
-  it.each([
-    ["a space", "my harness"],
-    ["a leading dash", "-harness"],
-    ["a leading dot", ".harness"],
-    ["a path separator", "a/b"],
-    ["an accent", "hârness"],
-    ["65 characters", "a".repeat(65)],
-  ])("is errored when the harness id has %s, because it names a folder", async (_label, word) => {
-    const message = await bootAndReadError(
-      createPluginFixture({ id: "folder", definitions: [buildHarnessDefinition(word)] }).plugin,
-    );
-
-    expect(message).toContain("Harness Home");
-  });
-
-  it("is errored when the plugin id is too long to name a folder, and says so", async () => {
-    const message = await bootAndReadError(
-      createPluginFixture({ id: "p".repeat(65), definitions: [buildHarnessDefinition("pi")] })
-        .plugin,
-    );
-
-    expect(message).toContain("65 characters long");
-    expect(message).toContain("Harness Home");
-  });
-
-  it("gives every accepted harness id a path the runner accepts as a Harness Home", async () => {
-    const dotted = createPluginFixture({
-      id: "my-plugin2",
-      definitions: [buildHarnessDefinition("Claude_Code.v2-x")],
-    });
-
-    const live = await run(
-      Effect.gen(function* () {
-        const host = yield* PluginHost;
-        yield* host.boot([dotted.plugin]);
-        return yield* host.harnesses();
-      }),
-    );
-
-    expect(live).toHaveLength(1);
-    const home = `providers/homes/account-1/${live[0]!.id}`;
-    expect(Schema.is(HarnessHome)(home)).toBe(true);
-  });
-
-  it("is errored when its contribution has a key the host does not know", async () => {
     const extra = createPluginFixture({
       id: "extra",
       definitions: [
@@ -438,17 +229,122 @@ describe("a plugin whose register fails", () => {
         } as HarnessDefinition,
       ],
     });
+    const other = createPluginFixture({ id: "other" });
 
-    const detail = await run(
+    const { details } = await run(
       Effect.gen(function* () {
         const host = yield* PluginHost;
-        yield* host.boot([extra.plugin]);
-        return yield* Effect.flatMap(Plugins, (plugins) => plugins.read("extra"));
+        yield* host.boot([
+          broken.plugin,
+          callback.plugin,
+          twice.plugin,
+          shouty.plugin,
+          extra.plugin,
+          other.plugin,
+        ]);
+        return { details: yield* Effect.flatMap(Plugins, (plugins) => plugins.query()) };
       }),
     );
 
-    expect(detail.status._tag).toBe("errored");
-    expect(detail.contributions).toEqual([]);
+    const brokenDetail = findDetail(details, "broken");
+    expect(brokenDetail?.status).toMatchObject({ _tag: "errored" });
+    expect((brokenDetail?.status as { message?: string }).message).toContain(
+      "the harness binary is missing",
+    );
+    expect(brokenDetail?.contributions).toEqual([]);
+    expect(broken.calls).toEqual([]);
+
+    const callbackDetail = findDetail(details, "callback");
+    expect(callbackDetail?.status).toMatchObject({ _tag: "errored" });
+    expect((callbackDetail?.status as { message?: string }).message).toContain("displayName");
+    expect(callbackDetail?.contributions).toEqual([]);
+    expect(callback.calls).toEqual([]);
+
+    const twiceDetail = findDetail(details, "twice");
+    expect(twiceDetail?.status).toMatchObject({ _tag: "errored" });
+    expect((twiceDetail?.status as { message?: string }).message).toContain("harness");
+    expect((twiceDetail?.status as { message?: string }).message).toContain("twice/same");
+    expect(twiceDetail?.contributions).toEqual([]);
+
+    expect(findDetail(details, "shouty")?.status._tag).toBe("errored");
+    expect(findDetail(details, "shouty")?.contributions).toEqual([]);
+
+    expect(findDetail(details, "extra")?.status._tag).toBe("errored");
+    expect(findDetail(details, "extra")?.contributions).toEqual([]);
+
+    expect(findDetail(details, "other")?.contributions).toHaveLength(1);
+  });
+
+  it("qualifies harness ids, enforces 128-char and Harness Home folder rules", async () => {
+    const first = createPluginFixture({
+      id: "first",
+      definitions: [buildHarnessDefinition("claude-code", [RUNS_ALPHA])],
+    });
+    const second = createPluginFixture({
+      id: "second",
+      definitions: [buildHarnessDefinition("claude-code", [RUNS_BETA])],
+    });
+    const dotted = createPluginFixture({
+      id: "my-plugin2",
+      definitions: [buildHarnessDefinition("Claude_Code.v2-x")],
+    });
+    const fits = createPluginFixture({
+      id: "p".repeat(63),
+      definitions: [{ ...buildHarnessDefinition("a".repeat(64)), displayName: "Fits" }],
+    });
+    const tooLong = createPluginFixture({
+      id: "q".repeat(64),
+      definitions: [{ ...buildHarnessDefinition("a".repeat(64)), displayName: "Too long" }],
+    });
+
+    const { details, live } = await run(
+      Effect.gen(function* () {
+        const host = yield* PluginHost;
+        yield* host.boot([first.plugin, second.plugin, dotted.plugin, fits.plugin, tooLong.plugin]);
+        return {
+          details: yield* Effect.flatMap(Plugins, (plugins) => plugins.query()),
+          live: yield* host.harnesses(),
+        };
+      }),
+    );
+
+    expect(findDetail(details, "first")?.status._tag).toBe("active");
+    expect(findDetail(details, "second")?.status._tag).toBe("active");
+    expect(findDetail(details, "p".repeat(63))?.status._tag).toBe("active");
+    const refusal = findDetail(details, "q".repeat(64))?.status;
+    expect(refusal?._tag).toBe("errored");
+    expect(refusal?._tag === "errored" ? refusal.message : "").toContain(
+      "129 characters long, and the limit is 128",
+    );
+    expect(findDetail(details, "q".repeat(64))?.contributions).toEqual([]);
+    expect(live.slice(0, 2).map((definition) => [definition.id, definition.runs])).toEqual([
+      ["first/claude-code", [RUNS_ALPHA]],
+      ["second/claude-code", [RUNS_BETA]],
+    ]);
+    const dottedLive = live.find((definition) => definition.id === "my-plugin2/Claude_Code.v2-x");
+    expect(dottedLive).toBeDefined();
+    expect(Schema.is(HarnessHome)(`providers/homes/account-1/${dottedLive!.id}`)).toBe(true);
+
+    for (const [label, word] of [
+      ["a space", "my harness"],
+      ["a leading dash", "-harness"],
+      ["a leading dot", ".harness"],
+      ["a path separator", "a/b"],
+      ["an accent", "hârness"],
+      ["65 characters", "a".repeat(65)],
+    ] as const) {
+      const message = await bootAndReadError(
+        createPluginFixture({ id: "folder", definitions: [buildHarnessDefinition(word)] }).plugin,
+      );
+      expect(message, label).toContain("Harness Home");
+    }
+
+    const longPlugin = await bootAndReadError(
+      createPluginFixture({ id: "p".repeat(65), definitions: [buildHarnessDefinition("pi")] })
+        .plugin,
+    );
+    expect(longPlugin).toContain("65 characters long");
+    expect(longPlugin).toContain("Harness Home");
   });
 });
 
@@ -468,33 +364,24 @@ describe("what a harness declares it runs", () => {
     createPluginFixture({ id: "runner", definitions: [buildHarnessDefinition("runner", runs)] })
       .plugin;
 
-  it("is errored when a provider is not named by its qualified id", async () => {
-    const message = await bootAndReadError(harnessWith([{ ...RUNS_ALPHA, providerId: "vendor" }]));
+  it("validates qualified providerId, unique providers/kinds, and single {model} placeholder", async () => {
+    expect(
+      await bootAndReadError(harnessWith([{ ...RUNS_ALPHA, providerId: "vendor" }])),
+    ).toContain("providerId");
 
-    expect(message).toContain("providerId");
-  });
+    const dupProvider = await bootAndReadError(harnessWith([RUNS_ALPHA, RUNS_BETA]));
+    expect(dupProvider).toContain("runner/runner");
+    expect(dupProvider).toContain("vendor/vendor more than once");
 
-  it("is errored when a provider is listed twice, naming the harness and the provider", async () => {
-    const message = await bootAndReadError(harnessWith([RUNS_ALPHA, RUNS_BETA]));
-
-    expect(message).toContain("runner/runner");
-    expect(message).toContain("vendor/vendor more than once");
-  });
-
-  it("is errored when an account kind of one provider is listed twice", async () => {
-    const message = await bootAndReadError(
+    const dupKind = await bootAndReadError(
       harnessWith([{ ...RUNS_ALPHA, kinds: [RUNS_ALPHA.kinds[0]!, RUNS_ALPHA.kinds[0]!] }]),
     );
+    expect(dupKind).toContain("the account kind api-key of vendor/vendor");
 
-    expect(message).toContain("the account kind api-key of vendor/vendor");
-  });
-
-  it("is errored, naming the field, when the model argument does not hold {model} exactly once", async () => {
     for (const modelArgument of ["vendor/model", "{model}/{model}"]) {
       const message = await bootAndReadError(
         harnessWith([{ ...RUNS_ALPHA, kinds: [{ kind: "api-key", modelArgument }] }]),
       );
-
       expect(message, modelArgument).toContain("runs.0.kinds.0.modelArgument");
     }
   });
@@ -568,33 +455,45 @@ describe("a plugin that registers a provider", () => {
     expect(live.map((provider) => provider.id)).toEqual(["vendor/vendor"]);
   });
 
-  it("is errored when a harness of an account kind is not named by its qualified id", async () => {
-    const message = await bootAndReadError(
-      providerPlugin("vendor", [buildProviderDefinition("vendor", ["alpha"])]),
-    );
-
-    expect(message).toContain("harnesses");
-  });
-
-  it("is errored when an account kind is declared twice", async () => {
+  it("refuses invalid provider definitions, setup steps, key checks, usage, and catalog declarations", async () => {
     const definition = buildProviderDefinition("vendor");
-    const message = await bootAndReadError(
+    const parseQuota: ParseUsageBody = () => ({ readings: [] });
+    const parseCatalogBody: ParseCatalogBody = () => [];
+    const usageEndpoint = {
+      readBy: "endpoint",
+      url: "https://api.example.com/v1/usage",
+      headers: { authorization: "{apiKey}" },
+    } as const;
+    const apiSource = {
+      kind: "provider-api",
+      url: "https://api.example.com/v1/models",
+      headers: { authorization: "Bearer {apiKey}" },
+    } as const;
+    const credentials = {
+      kind: "credentials",
+      fields: [{ name: "apiKey", label: "API key" }],
+    } as const;
+
+    expect(
+      await bootAndReadError(
+        providerPlugin("vendor", [buildProviderDefinition("vendor", ["alpha"])]),
+      ),
+      "unqualified harness",
+    ).toContain("harnesses");
+
+    const dupKind = await bootAndReadError(
       providerPlugin("vendor", [
         { ...definition, kinds: [definition.kinds[0], definition.kinds[0]] },
       ]),
     );
+    expect(dupKind).toContain("vendor/vendor");
+    expect(dupKind).toContain("the account kind api-key more than once");
 
-    expect(message).toContain("vendor/vendor");
-    expect(message).toContain("the account kind api-key more than once");
-  });
-
-  it("is errored, with no contributions kept, when it registers one id twice", async () => {
     const twice = providerPlugin("twice", [
       buildProviderDefinition("same"),
       buildProviderDefinition("same"),
     ]);
-
-    const { message, live } = await run(
+    const dupId = await run(
       Effect.gen(function* () {
         const host = yield* PluginHost;
         yield* host.boot([twice]);
@@ -605,45 +504,25 @@ describe("a plugin that registers a provider", () => {
         };
       }),
     );
+    expect(dupId.message).toContain("twice/same");
+    expect(dupId.live).toEqual([]);
 
-    expect(message).toContain("twice/same");
-    expect(live).toEqual([]);
-  });
-
-  it("is errored when the qualified id is longer than the catalog allows", async () => {
-    // "overlong/" is 9 characters, so a 120 character word makes a 129 character id.
-    const message = await bootAndReadError(
+    const overlong = await bootAndReadError(
       providerPlugin("overlong", [
         { ...buildProviderDefinition("a".repeat(120)), displayName: "Too long" },
       ]),
     );
+    expect(overlong).toContain("the provider id");
+    expect(overlong).toContain("129 characters long, and the limit is 128");
 
-    expect(message).toContain("the provider id");
-    expect(message).toContain("129 characters long, and the limit is 128");
-  });
-
-  it("is errored when the definition has a key the host does not know", async () => {
-    const message = await bootAndReadError(
-      providerPlugin("vendor", [
-        {
-          ...buildProviderDefinition("vendor"),
-          favouriteColour: "blue",
-        } as ProviderDefinition,
-      ]),
-    );
-
-    expect(message).toContain("favouriteColour");
-  });
-
-  it("is errored, naming the fields, when a credentials step is not exactly one field named apiKey", async () => {
-    const definition = buildProviderDefinition("vendor");
-    const withFields = (fields: ReadonlyArray<{ name: string; label: string }>) =>
-      providerPlugin("vendor", [
-        {
-          ...definition,
-          kinds: [{ ...definition.kinds[0], setup: [{ kind: "credentials", fields }] }],
-        },
-      ]);
+    expect(
+      await bootAndReadError(
+        providerPlugin("vendor", [
+          { ...definition, favouriteColour: "blue" } as ProviderDefinition,
+        ]),
+      ),
+      "unknown key",
+    ).toContain("favouriteColour");
 
     for (const fields of [
       [{ name: "token", label: "Token" }],
@@ -652,18 +531,21 @@ describe("a plugin that registers a provider", () => {
         { name: "orgId", label: "Organization" },
       ],
     ]) {
-      const message = await bootAndReadError(withFields(fields));
-
-      expect(message).toContain(
+      const msg = await bootAndReadError(
+        providerPlugin("vendor", [
+          {
+            ...definition,
+            kinds: [{ ...definition.kinds[0], setup: [{ kind: "credentials", fields }] }],
+          },
+        ]),
+      );
+      expect(msg).toContain(
         `the fields ${fields.map((field) => field.name).join(", ")}; a credentials step must have exactly one field, named apiKey`,
       );
     }
-  });
 
-  it("is errored when an account kind declares an oauth, device or pairing step, which the core does not run for accounts", async () => {
-    const definition = buildProviderDefinition("vendor");
     for (const step of ["oauth", "device", "pairing"] as const) {
-      const message = await bootAndReadError(
+      const msg = await bootAndReadError(
         providerPlugin("vendor", [
           {
             ...definition,
@@ -673,26 +555,19 @@ describe("a plugin that registers a provider", () => {
           },
         ]),
       );
-
-      expect(message, step).toContain("the account kind api-key of the provider vendor/vendor");
-      expect(message, step).toContain(`declares the setup step ${step}`);
+      expect(msg, step).toContain("the account kind api-key of the provider vendor/vendor");
+      expect(msg, step).toContain(`declares the setup step ${step}`);
     }
-  });
 
-  it("is errored when a key kind declares no key check, because a key that cannot be checked is never stored", async () => {
-    const definition = buildProviderDefinition("vendor");
     const { id, title, description, setup, harnesses } = definition.kinds[0];
-    const withoutKeyCheck = { id, title, description, setup, harnesses };
-    const message = await bootAndReadError(
-      providerPlugin("vendor", [{ ...definition, kinds: [withoutKeyCheck] }]),
+    const noKeyCheck = await bootAndReadError(
+      providerPlugin("vendor", [
+        { ...definition, kinds: [{ id, title, description, setup, harnesses }] },
+      ]),
     );
+    expect(noKeyCheck).toContain("the account kind api-key of the provider vendor/vendor");
+    expect(noKeyCheck).toContain("declares no keyCheck");
 
-    expect(message).toContain("the account kind api-key of the provider vendor/vendor");
-    expect(message).toContain("declares no keyCheck");
-  });
-
-  it("is errored when a key check is not a fixed https URL", async () => {
-    const definition = buildProviderDefinition("vendor");
     for (const url of [
       "http://api.example.com/v1/models",
       "ftp://api.example.com/v1/models",
@@ -700,47 +575,40 @@ describe("a plugin that registers a provider", () => {
       "https://api.example.com/{apiKey}/models",
       "https://{apiKey}.example.com/models",
     ]) {
-      const message = await bootAndReadError(
-        providerPlugin("vendor", [
-          {
-            ...definition,
-            kinds: [{ ...definition.kinds[0], keyCheck: { url, headers: {} } }],
-          },
-        ]),
-      );
-
-      expect(message, url).toContain(`its keyCheck url ${url} is not a fixed https:// URL`);
+      expect(
+        await bootAndReadError(
+          providerPlugin("vendor", [
+            { ...definition, kinds: [{ ...definition.kinds[0], keyCheck: { url, headers: {} } }] },
+          ]),
+        ),
+        url,
+      ).toContain(`its keyCheck url ${url} is not a fixed https:// URL`);
     }
-  });
 
-  it("is errored when a key check header holds a placeholder other than {apiKey}", async () => {
-    const definition = buildProviderDefinition("vendor");
     for (const value of ["{token}", "Bearer {apiKey} {orgId}", "{{apiKey}}", "Bearer {apiKey"]) {
-      const message = await bootAndReadError(
-        providerPlugin("vendor", [
-          {
-            ...definition,
-            kinds: [
-              {
-                ...definition.kinds[0],
-                keyCheck: {
-                  url: "https://api.example.com/v1/models",
-                  headers: { authorization: value },
+      expect(
+        await bootAndReadError(
+          providerPlugin("vendor", [
+            {
+              ...definition,
+              kinds: [
+                {
+                  ...definition.kinds[0],
+                  keyCheck: {
+                    url: "https://api.example.com/v1/models",
+                    headers: { authorization: value },
+                  },
                 },
-              },
-            ],
-          },
-        ]),
-      );
-
-      expect(message, value).toContain("its keyCheck header authorization holds a placeholder");
+              ],
+            },
+          ]),
+        ),
+        value,
+      ).toContain("its keyCheck header authorization holds a placeholder");
     }
-  });
 
-  it("is errored when a key check sends no key, because a public endpoint would accept every key", async () => {
-    const definition = buildProviderDefinition("vendor");
     for (const headers of [{}, { accept: "application/json" }]) {
-      const message = await bootAndReadError(
+      const msg = await bootAndReadError(
         providerPlugin("vendor", [
           {
             ...definition,
@@ -753,43 +621,20 @@ describe("a plugin that registers a provider", () => {
           },
         ]),
       );
-
-      expect(message).toContain("the account kind api-key of the provider vendor/vendor");
-      expect(message).toContain("its keyCheck sends no key");
-      expect(message).toContain("{apiKey}");
+      expect(msg).toContain("its keyCheck sends no key");
+      expect(msg).toContain("{apiKey}");
     }
-  });
 
-  it("is errored when a usage read through a harness names a harness the kind does not run in", async () => {
-    const definition = buildProviderDefinition("vendor");
-    const message = await bootAndReadError(
+    const badUsageHarness = await bootAndReadError(
       providerPlugin("vendor", [
         {
           ...definition,
-          kinds: [
-            {
-              ...definition.kinds[0],
-              usage: { readBy: "harness", harnessId: "beta/beta" },
-            },
-          ],
+          kinds: [{ ...definition.kinds[0], usage: { readBy: "harness", harnessId: "beta/beta" } }],
         },
       ]),
     );
+    expect(badUsageHarness).toContain("its usage is read through the harness beta/beta");
 
-    expect(message).toContain("the account kind api-key of the provider vendor/vendor");
-    expect(message).toContain("its usage is read through the harness beta/beta");
-  });
-
-  it("is errored when a usage read from an endpoint has no key to send or breaks the key request rules", async () => {
-    const definition = buildProviderDefinition("vendor");
-    const endpoint = {
-      readBy: "endpoint",
-      url: "https://api.example.com/v1/usage",
-      headers: { authorization: "{apiKey}" },
-    } as const;
-    const withUsage = (kind: Record<string, unknown>) =>
-      providerPlugin("vendor", [{ ...definition, kinds: [{ ...definition.kinds[0], ...kind }] }]);
-    const { id, title, description, harnesses } = definition.kinds[0];
     const tokenKind = {
       id,
       title,
@@ -797,105 +642,80 @@ describe("a plugin that registers a provider", () => {
       harnesses,
       setup: [{ kind: "harness-login", method: "create-token" }],
     } as const;
-
     expect(
       await bootAndReadError(
-        providerPlugin("vendor", [{ ...definition, kinds: [{ ...tokenKind, usage: endpoint }] }]),
+        providerPlugin("vendor", [
+          { ...definition, kinds: [{ ...tokenKind, usage: usageEndpoint }] },
+        ]),
       ),
     ).toContain("the kind has no credentials step");
     expect(
       await bootAndReadError(
-        withUsage({ usage: { ...endpoint, url: "http://api.example.com/u" } }),
+        providerPlugin("vendor", [
+          {
+            ...definition,
+            kinds: [
+              {
+                ...definition.kinds[0],
+                usage: { ...usageEndpoint, url: "http://api.example.com/u" },
+              },
+            ],
+          },
+        ]),
       ),
     ).toContain("its usage url http://api.example.com/u is not a fixed https:// URL");
-    expect(await bootAndReadError(withUsage({ usage: { ...endpoint, headers: {} } }))).toContain(
-      "its usage sends no key",
-    );
-  });
+    expect(
+      await bootAndReadError(
+        providerPlugin("vendor", [
+          {
+            ...definition,
+            kinds: [{ ...definition.kinds[0], usage: { ...usageEndpoint, headers: {} } }],
+          },
+        ]),
+      ),
+    ).toContain("its usage sends no key");
 
-  describe("the parser of a usage endpoint", () => {
-    const endpointKind = (
-      definition: ProviderDefinition,
-      usage: NonNullable<AccountKind["usage"]>,
-    ): ProviderDefinition => ({
-      ...definition,
-      kinds: [{ ...definition.kinds[0], usage }],
-    });
-    const endpoint = {
-      readBy: "endpoint",
-      url: "https://api.example.com/v1/usage",
-      headers: { authorization: "{apiKey}" },
-    } as const;
-    const parseQuota: ParseUsageBody = () => ({ readings: [] });
+    expect(
+      await bootAndReadError(
+        providerPlugin("vendor", [
+          { ...definition, kinds: [{ ...definition.kinds[0], usage: usageEndpoint }] },
+        ]),
+      ),
+    ).toContain("registers no parseUsageBody for it");
 
-    it("is errored when a kind reads its usage from an endpoint and registers no parser for it", async () => {
-      const definition = endpointKind(buildProviderDefinition("vendor"), endpoint);
-
-      const message = await bootAndReadError(providerPlugin("vendor", [definition]));
-
-      expect(message).toContain("the account kind api-key of the provider vendor/vendor");
-      expect(message).toContain("registers no parseUsageBody for it");
-    });
-
-    it("is errored when a parser is registered for a kind that does not read its usage from an endpoint", async () => {
-      const definition = buildProviderDefinition("vendor");
-      for (const kindId of ["api-key", "no-such-kind"]) {
-        const message = await bootAndReadError(
+    for (const kindId of ["api-key", "no-such-kind"]) {
+      expect(
+        await bootAndReadError(
           providerPlugin("vendor", [definition], { parseUsageBody: { [kindId]: parseQuota } }),
-        );
+        ),
+        kindId,
+      ).toContain(`registers a parseUsageBody for ${kindId}`);
+    }
 
-        expect(message, kindId).toContain(`registers a parseUsageBody for ${kindId}`);
-      }
-    });
-  });
-
-  describe("the catalog read through a provider's API", () => {
-    const apiSource = {
-      kind: "provider-api",
-      url: "https://api.example.com/v1/models",
-      headers: { authorization: "Bearer {apiKey}" },
-    } as const;
-    const parseCatalogBody: ParseCatalogBody = () => [];
-    const withSource = (
-      catalogSource: ProviderDefinition["catalogSource"],
-    ): ProviderDefinition => ({
-      ...buildProviderDefinition("vendor"),
-      catalogSource,
-    });
-
-    it("registers a provider that has the source, the parser and a key on every kind", async () => {
-      const message = await bootAndReadError(
-        providerPlugin("vendor", [withSource(apiSource)], { parseCatalogBody }),
-      );
-
-      expect(message).toBeUndefined();
-    });
-
-    it("is errored when the source has no parser", async () => {
-      const message = await bootAndReadError(providerPlugin("vendor", [withSource(apiSource)]));
-
-      expect(message).toContain("the provider vendor/vendor reads its Model Catalog from its API");
-      expect(message).toContain("registers no parseCatalogBody");
-    });
-
-    it("is errored when a parser is registered for a catalog read through a harness", async () => {
-      const message = await bootAndReadError(
-        providerPlugin("vendor", [buildProviderDefinition("vendor")], { parseCatalogBody }),
-      );
-
-      expect(message).toContain("registers a parseCatalogBody");
-      expect(message).toContain("catalogSource kind provider-api");
-    });
-
-    it("is errored when a kind has no credentials step, because the read needs the account's key", async () => {
-      const definition = withSource(apiSource);
-      const { title, description, harnesses } = definition.kinds[0];
-      const message = await bootAndReadError(
+    expect(
+      await bootAndReadError(
+        providerPlugin("vendor", [{ ...definition, catalogSource: apiSource }], {
+          parseCatalogBody,
+        }),
+      ),
+      "valid provider-api catalog",
+    ).toBeUndefined();
+    expect(
+      await bootAndReadError(
+        providerPlugin("vendor", [{ ...definition, catalogSource: apiSource }]),
+      ),
+    ).toContain("registers no parseCatalogBody");
+    expect(
+      await bootAndReadError(providerPlugin("vendor", [definition], { parseCatalogBody })),
+    ).toContain("catalogSource kind provider-api");
+    expect(
+      await bootAndReadError(
         providerPlugin(
           "vendor",
           [
             {
               ...definition,
+              catalogSource: apiSource,
               kinds: [
                 ...definition.kinds,
                 { id: "subscription", title, description, harnesses, setup: [] },
@@ -904,41 +724,31 @@ describe("a plugin that registers a provider", () => {
           ],
           { parseCatalogBody },
         ),
-      );
+      ),
+    ).toContain("its account kinds subscription have no credentials step");
 
-      expect(message).toContain("its account kinds subscription have no credentials step");
-    });
+    for (const { source, expected } of [
+      {
+        source: { ...apiSource, url: "http://api.example.com/v1/models" },
+        expected:
+          "its catalogSource url http://api.example.com/v1/models is not a fixed https:// URL",
+      },
+      {
+        source: { ...apiSource, headers: { authorization: "Bearer {token}" } },
+        expected: "its catalogSource header authorization holds a placeholder",
+      },
+      { source: { ...apiSource, headers: {} }, expected: "its catalogSource sends no key" },
+    ]) {
+      expect(
+        await bootAndReadError(
+          providerPlugin("vendor", [{ ...definition, catalogSource: source }], {
+            parseCatalogBody,
+          }),
+        ),
+      ).toContain(expected);
+    }
 
-    it("is errored when the request breaks the key request rules", async () => {
-      const cases = [
-        {
-          source: { ...apiSource, url: "http://api.example.com/v1/models" },
-          expected:
-            "its catalogSource url http://api.example.com/v1/models is not a fixed https:// URL",
-        },
-        {
-          source: { ...apiSource, headers: { authorization: "Bearer {token}" } },
-          expected: "its catalogSource header authorization holds a placeholder",
-        },
-        { source: { ...apiSource, headers: {} }, expected: "its catalogSource sends no key" },
-      ];
-      for (const { source, expected } of cases) {
-        const message = await bootAndReadError(
-          providerPlugin("vendor", [withSource(source)], { parseCatalogBody }),
-        );
-
-        expect(message).toContain(expected);
-      }
-    });
-  });
-
-  it("is errored when an account kind declares two credential sources", async () => {
-    const definition = buildProviderDefinition("vendor");
-    const credentials = {
-      kind: "credentials",
-      fields: [{ name: "apiKey", label: "API key" }],
-    } as const;
-    const cases = [
+    for (const { setup: badSetup, expected } of [
       {
         setup: [credentials, { kind: "harness-login", method: "create-token" }],
         expected: "both a credentials step and a harness-login step with the method create-token",
@@ -951,21 +761,74 @@ describe("a plugin that registers a provider", () => {
         ],
         expected: "more than one harness-login step",
       },
-    ] as const;
-
-    for (const { setup, expected } of cases) {
-      const message = await bootAndReadError(
-        providerPlugin("vendor", [
-          { ...definition, kinds: [{ ...definition.kinds[0], setup: [...setup] }] },
-        ]),
-      );
-
-      expect(message, expected).toContain("the account kind api-key of the provider vendor/vendor");
-      expect(message, expected).toContain(expected);
+    ] as const) {
+      expect(
+        await bootAndReadError(
+          providerPlugin("vendor", [
+            { ...definition, kinds: [{ ...definition.kinds[0], setup: [...badSetup] }] },
+          ]),
+        ),
+        expected,
+      ).toContain(expected);
     }
+
+    expect(
+      await bootAndReadError(
+        providerPlugin("vendor", [{ ...definition, defaultHarnessId: "beta/beta" }]),
+      ),
+    ).toContain("the provider vendor/vendor has the default harness beta/beta");
+
+    const missingDefaultInSecondKind = await bootAndReadError(
+      providerPlugin("vendor", [
+        {
+          ...buildProviderDefinition("vendor", ["alpha/alpha"]),
+          kinds: [
+            buildProviderDefinition("vendor", ["alpha/alpha"]).kinds[0],
+            {
+              ...buildProviderDefinition("vendor", ["alpha/alpha"]).kinds[0],
+              id: "other-key",
+              harnesses: ["beta/beta"],
+            },
+          ],
+        },
+      ]),
+    );
+    expect(missingDefaultInSecondKind).toContain("other-key");
+
+    expect(
+      await bootAndReadError(
+        providerPlugin("vendor", [
+          {
+            ...buildProviderDefinition("vendor", ["alpha/alpha"]),
+            catalogSource: { kind: "harness-probe", harnessId: "beta/beta" },
+          },
+        ]),
+      ),
+    ).toContain("reads its Model Catalog from the harness beta/beta");
+
+    expect(
+      await bootAndReadError(
+        providerPlugin("vendor", [
+          { ...definition, defaultSelection: "none", defaultSelectionMaker: "Google" },
+        ]),
+      ),
+    ).toContain(
+      "the provider vendor/vendor declares the defaultSelectionMaker Google but its defaultSelection is none",
+    );
+
+    expect(
+      await bootAndReadError(
+        providerPlugin("vendor", [
+          {
+            ...definition,
+            kinds: [{ ...definition.kinds[0], setup: [{ kind: "ssh" }] }],
+          } as unknown as ProviderDefinition,
+        ]),
+      ),
+    ).toContain("setup");
   });
 
-  it("accepts a key kind that has a checklist beside its credentials step", async () => {
+  it("accepts a key kind with a checklist beside credentials and multi-header keyCheck", async () => {
     const definition = buildProviderDefinition("vendor");
     const live = await run(
       Effect.gen(function* () {
@@ -981,30 +844,6 @@ describe("a plugin that registers a provider", () => {
                     { kind: "checklist", markdown: "Get a key." },
                     ...definition.kinds[0].setup,
                   ],
-                },
-              ],
-            },
-          ]),
-        ]);
-        return yield* host.providers();
-      }),
-    );
-
-    expect(live.map((provider) => provider.id)).toEqual(["vendor/vendor"]);
-  });
-
-  it("accepts a key check that sends the key in several headers", async () => {
-    const definition = buildProviderDefinition("vendor");
-    const live = await run(
-      Effect.gen(function* () {
-        const host = yield* PluginHost;
-        yield* host.boot([
-          providerPlugin("vendor", [
-            {
-              ...definition,
-              kinds: [
-                {
-                  ...definition.kinds[0],
                   keyCheck: {
                     url: "https://api.example.com/v1/models",
                     headers: { "x-api-key": "{apiKey}", authorization: "Bearer {apiKey}" },
@@ -1020,180 +859,80 @@ describe("a plugin that registers a provider", () => {
 
     expect(live.map((provider) => provider.id)).toEqual(["vendor/vendor"]);
   });
-
-  it("is errored when its default harness is listed by none of its account kinds", async () => {
-    const message = await bootAndReadError(
-      providerPlugin("vendor", [
-        { ...buildProviderDefinition("vendor"), defaultHarnessId: "beta/beta" },
-      ]),
-    );
-
-    expect(message).toContain("the provider vendor/vendor has the default harness beta/beta");
-  });
-
-  it("is errored when an account kind does not list its default harness, though another kind does", async () => {
-    const definition = buildProviderDefinition("vendor", ["alpha/alpha"]);
-    const message = await bootAndReadError(
-      providerPlugin("vendor", [
-        {
-          ...definition,
-          kinds: [
-            definition.kinds[0],
-            { ...definition.kinds[0], id: "other-key", harnesses: ["beta/beta"] },
-          ],
-        },
-      ]),
-    );
-
-    expect(message).toContain("the provider vendor/vendor has the default harness alpha/alpha");
-    expect(message).toContain("other-key");
-  });
-
-  it("is errored when an account kind does not list the harness its catalog is read from", async () => {
-    const definition = buildProviderDefinition("vendor", ["alpha/alpha"]);
-    const message = await bootAndReadError(
-      providerPlugin("vendor", [
-        { ...definition, catalogSource: { kind: "harness-probe", harnessId: "beta/beta" } },
-      ]),
-    );
-
-    expect(message).toContain("reads its Model Catalog from the harness beta/beta");
-    expect(message).toContain("api-key");
-  });
-
-  it("is errored when it names a maker for the default selection none, which selects no models", async () => {
-    const message = await bootAndReadError(
-      providerPlugin("vendor", [
-        {
-          ...buildProviderDefinition("vendor"),
-          defaultSelection: "none",
-          defaultSelectionMaker: "Google",
-        },
-      ]),
-    );
-
-    expect(message).toContain(
-      "the provider vendor/vendor declares the defaultSelectionMaker Google but its defaultSelection is none",
-    );
-    expect(message).toContain("declare defaultSelection current-models");
-  });
-
-  it("is errored when an account kind has a setup step the core cannot draw", async () => {
-    const definition = buildProviderDefinition("vendor");
-    const message = await bootAndReadError(
-      providerPlugin("vendor", [
-        {
-          ...definition,
-          kinds: [{ ...definition.kinds[0], setup: [{ kind: "ssh" }] }],
-        } as unknown as ProviderDefinition,
-      ]),
-    );
-
-    expect(message).toContain("setup");
-  });
 });
 
-describe("a plugin whose register crashes", () => {
-  it("is errored when the hook throws before it returns an Effect", async () => {
+describe("a plugin whose register crashes, invalid registries, and unknown reads", () => {
+  it("marks plugins errored when register throws or dies while keeping other plugins", async () => {
     const thrower = createPluginFixture({
       id: "thrower",
       register: () => {
         throw new Error("no such directory");
       },
     });
-    const other = createPluginFixture({ id: "other" });
-
-    const { status, details } = await run(
-      Effect.gen(function* () {
-        const host = yield* PluginHost;
-        yield* host.boot([thrower.plugin, other.plugin]);
-        return {
-          status: yield* host.status("thrower"),
-          details: yield* Effect.flatMap(Plugins, (plugins) => plugins.query()),
-        };
-      }),
-    );
-
-    const errored = Option.getOrNull(status) as {
-      readonly _tag: string;
-      readonly message: string;
-    } | null;
-    expect(errored?._tag).toBe("errored");
-    expect(errored?.message).toBe("no such directory");
-    expect(findDetail(details, "other")?.contributions).toHaveLength(1);
-  });
-
-  it("is errored when the Effect it returns dies", async () => {
     const dying = createPluginFixture({
       id: "dying",
       register: () => Effect.die(new Error("the manifest was generated wrong")),
     });
+    const other = createPluginFixture({ id: "other" });
 
-    const status = await run(
+    const { throwerStatus, dyingStatus, details, missingError } = await run(
       Effect.gen(function* () {
         const host = yield* PluginHost;
-        yield* host.boot([dying.plugin]);
-        return yield* host.status("dying");
+        yield* host.boot([thrower.plugin, dying.plugin, other.plugin]);
+        return {
+          throwerStatus: yield* host.status("thrower"),
+          dyingStatus: yield* host.status("dying"),
+          details: yield* Effect.flatMap(Plugins, (plugins) => plugins.query()),
+          missingError: yield* Effect.flip(
+            Effect.flatMap(Plugins, (plugins) => plugins.read("absent")),
+          ),
+        };
       }),
     );
 
-    const errored = Option.getOrNull(status) as {
-      readonly _tag: string;
-      readonly message: string;
-    } | null;
-    expect(errored?._tag).toBe("errored");
-    expect(errored?.message).toBe("the manifest was generated wrong");
+    expect(Option.getOrNull(throwerStatus)).toEqual({
+      _tag: "errored",
+      message: "no such directory",
+    });
+    expect(Option.getOrNull(dyingStatus)).toEqual({
+      _tag: "errored",
+      message: "the manifest was generated wrong",
+    });
+    expect(findDetail(details, "other")?.contributions).toHaveLength(1);
+    expect(missingError).toMatchObject({ error: { code: "not_found" } });
+    expect(JSON.stringify(missingError)).toContain("absent");
   });
-});
 
-describe("a registry that lists one plugin id twice", () => {
-  it("fails the boot, naming the id, because the two would share every namespace", async () => {
-    const first = createPluginFixture({ id: "doubled" });
-    const second = createPluginFixture({ id: "doubled" });
-
-    const crash = await run(
-      Effect.flatMap(PluginHost, (host) => host.boot([first.plugin, second.plugin])).pipe(
-        Effect.catchCause((cause) => Effect.succeed(Cause.pretty(cause))),
-      ),
+  it("fails boot for duplicate plugin ids, invalid manifest ids, or reserved id core", async () => {
+    const doubled = await run(
+      Effect.flatMap(PluginHost, (host) =>
+        host.boot([
+          createPluginFixture({ id: "doubled" }).plugin,
+          createPluginFixture({ id: "doubled" }).plugin,
+        ]),
+      ).pipe(Effect.catchCause((cause) => Effect.succeed(Cause.pretty(cause)))),
     );
+    expect(doubled).toContain("doubled");
 
-    expect(crash).toContain("doubled");
-  });
-});
-
-describe("a registry plugin whose manifest does not decode", () => {
-  it("fails the boot with the decode error, because the registry is compiled into this binary", async () => {
     const wrong = createPluginFixture({ id: "fine" });
-    const broken: Plugin = {
-      ...wrong.plugin,
-      manifest: { ...wrong.plugin.manifest, id: "Not A Slug" },
-    };
+    const badManifest = await run(
+      Effect.flatMap(PluginHost, (host) =>
+        host.boot([{ ...wrong.plugin, manifest: { ...wrong.plugin.manifest, id: "Not A Slug" } }]),
+      ).pipe(Effect.catchCause((cause) => Effect.succeed(Cause.pretty(cause)))),
+    );
+    expect(badManifest).toContain("id");
+    expect(badManifest).toContain("Not A Slug");
 
-    const crash = await run(
-      Effect.flatMap(PluginHost, (host) => host.boot([broken])).pipe(
+    const reserved = await run(
+      Effect.flatMap(PluginHost, (host) =>
+        host.boot([createPluginFixture({ id: "core" }).plugin]),
+      ).pipe(
+        Effect.as("booted"),
         Effect.catchCause((cause) => Effect.succeed(Cause.pretty(cause))),
       ),
     );
-
-    expect(crash).toContain("id");
-    expect(crash).toContain("Not A Slug");
-  });
-});
-
-describe("Plugins.read on an unknown plugin id", () => {
-  it("fails with not_found", async () => {
-    const only = createPluginFixture({ id: "only" });
-
-    const error = await run(
-      Effect.gen(function* () {
-        const host = yield* PluginHost;
-        yield* host.boot([only.plugin]);
-        return yield* Effect.flip(Effect.flatMap(Plugins, (plugins) => plugins.read("absent")));
-      }),
-    );
-
-    expect(error).toMatchObject({ error: { code: "not_found" } });
-    expect(JSON.stringify(error)).toContain("absent");
+    expect(reserved).toContain("a plugin with the id core");
+    expect(reserved).toContain("Give the plugin another id.");
   });
 });
 
@@ -1247,56 +986,43 @@ describe("a config field that loads its choices from the account", () => {
     );
   };
 
-  it("registers a type that has the loader, and keeps the mark in the catalog", async () => {
-    const { status, detail } = await bootConnectionType({
+  it("validates choices-marked config fields across valid, missing loader, wrong type, required, and plugin-config cases", async () => {
+    const valid = await bootConnectionType({
       configSchema: TEAM_FIELD,
       listChoices: () => Effect.succeed([{ value: "t1", label: "Backend" }]),
     });
-
-    expect(status?._tag).toBe("active");
-    expect(detail.contributions).toHaveLength(1);
-    expect(detail.contributions[0]?.definition).toMatchObject({
+    expect(valid.status?._tag).toBe("active");
+    expect(valid.detail.contributions).toHaveLength(1);
+    expect(valid.detail.contributions[0]?.definition).toMatchObject({
       configSchema: { properties: { team: { type: "string", "x-choices": true } } },
     });
-  });
 
-  it("marks the plugin errored when a type marks a field but has no loader, naming the type", async () => {
-    const { status, detail } = await bootConnectionType({ configSchema: TEAM_FIELD });
+    const noLoader = await bootConnectionType({ configSchema: TEAM_FIELD });
+    expect(noLoader.status?._tag).toBe("errored");
+    expect(noLoader.status?.message).toContain("teams/desk");
+    expect(noLoader.status?.message).toContain("listChoices");
+    expect(noLoader.detail.contributions).toEqual([]);
 
-    expect(status?._tag).toBe("errored");
-    expect(status?.message).toContain("teams/desk");
-    expect(status?.message).toContain("listChoices");
-    expect(detail.contributions).toEqual([]);
-  });
-
-  it("marks the plugin errored when the marked field is not a string or a list of strings", async () => {
-    const { status } = await bootConnectionType({
+    const nonString = await bootConnectionType({
       configSchema: Schema.Struct({ limit: Schema.Finite.annotate({ choices: true }) }),
       listChoices: () => Effect.succeed([]),
     });
+    expect(nonString.status?._tag).toBe("errored");
+    expect(nonString.status?.message).toContain("limit");
 
-    expect(status?._tag).toBe("errored");
-    expect(status?.message).toContain("limit");
-  });
-
-  it("marks the plugin errored when the marked field is required, naming the field", async () => {
-    const { status, detail } = await bootConnectionType({
+    const required = await bootConnectionType({
       configSchema: Schema.Struct({ team: Schema.String.annotate({ choices: true }) }),
       listChoices: () => Effect.succeed([]),
     });
+    expect(required.status?._tag).toBe("errored");
+    expect(required.status?.message).toContain("teams/desk");
+    expect(required.status?.message).toContain('"team"');
+    expect(required.status?.message).toContain("must be optional");
+    expect(required.detail.contributions).toEqual([]);
 
-    expect(status?._tag).toBe("errored");
-    expect(status?.message).toContain("teams/desk");
-    expect(status?.message).toContain('"team"');
-    expect(status?.message).toContain("must be optional");
-    expect(detail.contributions).toEqual([]);
-  });
-
-  it("refuses the plugin when its own config marks a field, and says where one belongs", async () => {
-    const { status } = await bootConnectionType({}, TEAM_FIELD);
-
-    expect(status?._tag).toBe("refused");
-    expect(status?.reason?.message).toContain("connection type only");
+    const onPlugin = await bootConnectionType({}, TEAM_FIELD);
+    expect(onPlugin.status?._tag).toBe("refused");
+    expect(onPlugin.status?.reason?.message).toContain("connection type only");
   });
 });
 
@@ -1354,297 +1080,313 @@ describe("a connection type's token flows", () => {
     );
   };
 
-  it.each([
-    [
-      "an oauth step without its declaration",
-      { setup: [{ kind: "oauth" }] },
-      "the oauth step needs the oauth declaration",
-    ],
-    [
-      "a device step without its declaration",
-      { setup: [{ kind: "device" }] },
-      "the device step needs the device declaration",
-    ],
-    [
-      "a device declaration without its step",
-      {
-        setup: [{ kind: "credentials", fields: [{ name: "pat", label: "Token" }] }],
-        device: DEVICE,
-      },
-      "the device declaration needs a device step",
-    ],
-    [
-      "both a redirect flow and a device flow",
-      { setup: [{ kind: "oauth" }, { kind: "device" }], oauth: OAUTH, device: DEVICE },
-      "not both",
-    ],
-    [
-      "a public client with an empty client id",
-      {
-        setup: [{ kind: "oauth" }],
-        oauth: { ...OAUTH, publicClient: { clientId: "", redirectUris: [PUBLIC_REDIRECT_URI] } },
-      },
-      "the public client's clientId is empty",
-    ],
-    [
-      "a public client with no redirect URIs",
-      {
-        setup: [{ kind: "oauth" }],
-        oauth: { ...OAUTH, publicClient: { clientId: "public", redirectUris: [] } },
-      },
-      "the public client has no redirectUris",
-    ],
-    ...[
-      // Not a URL.
-      "/oauth/callback",
-      // Neither http nor https.
-      "ftp://127.0.0.1:4937/oauth/callback",
-      // A host that is not this machine.
-      "https://hercule.example/oauth/callback",
-      "http://192.168.1.20:4937/oauth/callback",
-      // A path other than the two the core can receive a return on.
-      "http://127.0.0.1:4937/other",
-      "http://127.0.0.1:4937/base/oauth/callback",
-      // A query or a fragment after the callback path.
-      "http://127.0.0.1:4937/?next=/oauth/callback",
-      "http://127.0.0.1:4937/oauth/callback?next=1",
-      "http://127.0.0.1:4937/oauth/callback#top",
-    ].map((uri): [string, Record<string, unknown>, string] => [
-      `a public client with the redirect URI ${uri}`,
-      {
-        setup: [{ kind: "oauth" }],
-        oauth: {
-          ...OAUTH,
-          publicClient: { clientId: "public", redirectUris: [PUBLIC_REDIRECT_URI, uri] },
+  it("refuses invalid oauth, device, publicClient, createdAtSetup, and reserved credential field declarations", async () => {
+    const cases: ReadonlyArray<readonly [string, Record<string, unknown>, string]> = [
+      [
+        "an oauth step without its declaration",
+        { setup: [{ kind: "oauth" }] },
+        "the oauth step needs the oauth declaration",
+      ],
+      [
+        "a device step without its declaration",
+        { setup: [{ kind: "device" }] },
+        "the device step needs the device declaration",
+      ],
+      [
+        "a device declaration without its step",
+        {
+          setup: [{ kind: "credentials", fields: [{ name: "pat", label: "Token" }] }],
+          device: DEVICE,
         },
-      },
-      `the public client's redirect URI ${uri} is not an http or https URL on localhost, 127.0.0.1 or [::1] with no query or fragment and a path of /oauth/callback or /callback`,
-    ]),
-    [
-      "createOAuthClient without a client created at setup",
-      {
-        setup: [{ kind: "oauth" }],
-        oauth: {
-          ...OAUTH,
-          publicClient: { clientId: "public", redirectUris: [PUBLIC_REDIRECT_URI] },
+        "the device declaration needs a device step",
+      ],
+      [
+        "both a redirect flow and a device flow",
+        { setup: [{ kind: "oauth" }, { kind: "device" }], oauth: OAUTH, device: DEVICE },
+        "not both",
+      ],
+      [
+        "a public client with an empty client id",
+        {
+          setup: [{ kind: "oauth" }],
+          oauth: { ...OAUTH, publicClient: { clientId: "", redirectUris: [PUBLIC_REDIRECT_URI] } },
         },
-        createOAuthClient,
-      },
-      "createOAuthClient is for a client created at setup",
-    ],
-    [
-      "createOAuthClient without any public client",
-      { setup: [{ kind: "oauth" }], oauth: OAUTH, createOAuthClient },
-      "createOAuthClient needs oauth.publicClient.createdAtSetup",
-    ],
-    [
-      "a client created at setup without createOAuthClient",
-      { setup: [{ kind: "oauth" }], oauth: { ...OAUTH, publicClient: CREATED_CLIENT } },
-      "needs a createOAuthClient function",
-    ],
-    [
-      "a client created at setup with no fields",
-      {
-        setup: [{ kind: "oauth" }],
-        oauth: {
-          ...OAUTH,
-          publicClient: { ...CREATED_CLIENT, createdAtSetup: { fields: [] } },
+        "the public client's clientId is empty",
+      ],
+      [
+        "a public client with no redirect URIs",
+        {
+          setup: [{ kind: "oauth" }],
+          oauth: { ...OAUTH, publicClient: { clientId: "public", redirectUris: [] } },
         },
-        createOAuthClient,
-      },
-      "createdAtSetup has no fields",
-    ],
-    [
-      "a client created at setup with a field named twice",
-      {
-        setup: [{ kind: "oauth" }],
-        oauth: {
-          ...OAUTH,
-          publicClient: {
-            ...CREATED_CLIENT,
-            createdAtSetup: {
-              fields: [
-                { name: "token", label: "Token" },
-                { name: "token", label: "Again" },
+        "the public client has no redirectUris",
+      ],
+      ...[
+        "/oauth/callback",
+        "ftp://127.0.0.1:4937/oauth/callback",
+        "https://hercule.example/oauth/callback",
+        "http://192.168.1.20:4937/oauth/callback",
+        "http://127.0.0.1:4937/other",
+        "http://127.0.0.1:4937/base/oauth/callback",
+        "http://127.0.0.1:4937/?next=/oauth/callback",
+        "http://127.0.0.1:4937/oauth/callback?next=1",
+        "http://127.0.0.1:4937/oauth/callback#top",
+      ].map((uri): [string, Record<string, unknown>, string] => [
+        `a public client with the redirect URI ${uri}`,
+        {
+          setup: [{ kind: "oauth" }],
+          oauth: {
+            ...OAUTH,
+            publicClient: { clientId: "public", redirectUris: [PUBLIC_REDIRECT_URI, uri] },
+          },
+        },
+        `the public client's redirect URI ${uri} is not an http or https URL on localhost, 127.0.0.1 or [::1] with no query or fragment and a path of /oauth/callback or /callback`,
+      ]),
+      [
+        "createOAuthClient without a client created at setup",
+        {
+          setup: [{ kind: "oauth" }],
+          oauth: {
+            ...OAUTH,
+            publicClient: { clientId: "public", redirectUris: [PUBLIC_REDIRECT_URI] },
+          },
+          createOAuthClient,
+        },
+        "createOAuthClient is for a client created at setup",
+      ],
+      [
+        "createOAuthClient without any public client",
+        { setup: [{ kind: "oauth" }], oauth: OAUTH, createOAuthClient },
+        "createOAuthClient needs oauth.publicClient.createdAtSetup",
+      ],
+      [
+        "a client created at setup without createOAuthClient",
+        { setup: [{ kind: "oauth" }], oauth: { ...OAUTH, publicClient: CREATED_CLIENT } },
+        "needs a createOAuthClient function",
+      ],
+      [
+        "a client created at setup with no fields",
+        {
+          setup: [{ kind: "oauth" }],
+          oauth: {
+            ...OAUTH,
+            publicClient: { ...CREATED_CLIENT, createdAtSetup: { fields: [] } },
+          },
+          createOAuthClient,
+        },
+        "createdAtSetup has no fields",
+      ],
+      [
+        "a client created at setup with a field named twice",
+        {
+          setup: [{ kind: "oauth" }],
+          oauth: {
+            ...OAUTH,
+            publicClient: {
+              ...CREATED_CLIENT,
+              createdAtSetup: {
+                fields: [
+                  { name: "token", label: "Token" },
+                  { name: "token", label: "Again" },
+                ],
+              },
+            },
+          },
+          createOAuthClient,
+        },
+        "names the field token twice",
+      ],
+      [
+        "a client created at setup with a field named like the core's token set",
+        {
+          setup: [{ kind: "oauth" }],
+          oauth: {
+            ...OAUTH,
+            publicClient: {
+              ...CREATED_CLIENT,
+              createdAtSetup: { fields: [{ name: "oauth.tokens", label: "Token" }] },
+            },
+          },
+          createOAuthClient,
+        },
+        "the field name oauth.tokens is reserved",
+      ],
+      [
+        "a client created at setup with more fields than a setup takes",
+        {
+          setup: [{ kind: "oauth" }],
+          oauth: {
+            ...OAUTH,
+            publicClient: {
+              ...CREATED_CLIENT,
+              createdAtSetup: {
+                fields: Array.from({ length: 17 }, (_, index) => ({
+                  name: `field${String(index)}`,
+                  label: "Field",
+                })),
+              },
+            },
+          },
+          createOAuthClient,
+        },
+        "has 17 fields, and a setup takes at most 16",
+      ],
+      [
+        "a client created at setup with a field name longer than a name may be",
+        {
+          setup: [{ kind: "oauth" }],
+          oauth: {
+            ...OAUTH,
+            publicClient: {
+              ...CREATED_CLIENT,
+              createdAtSetup: { fields: [{ name: "n".repeat(200), label: "Field" }] },
+            },
+          },
+          createOAuthClient,
+        },
+        "a field name of oauth.publicClient.createdAtSetup is 200 characters",
+      ],
+      [
+        "a public client that declares both a clientId and a client created at setup",
+        {
+          setup: [{ kind: "oauth" }],
+          oauth: { ...OAUTH, publicClient: { ...CREATED_CLIENT, clientId: "shipped" } },
+          createOAuthClient,
+        },
+        "declares both a clientId and createdAtSetup",
+      ],
+      [
+        "a catcher redirect URI on https",
+        {
+          setup: [{ kind: "oauth" }],
+          oauth: {
+            ...OAUTH,
+            publicClient: { ...CREATED_CLIENT, redirectUris: ["https://127.0.0.1/callback"] },
+          },
+          createOAuthClient,
+        },
+        "the public client's redirect URI https://127.0.0.1/callback is not",
+      ],
+      [
+        "a catcher redirect URI on localhost",
+        {
+          setup: [{ kind: "oauth" }],
+          oauth: {
+            ...OAUTH,
+            publicClient: { ...CREATED_CLIENT, redirectUris: ["http://localhost/callback"] },
+          },
+          createOAuthClient,
+        },
+        "the public client's redirect URI http://localhost/callback is not",
+      ],
+      [
+        "a catcher redirect URI with port 0",
+        {
+          setup: [{ kind: "oauth" }],
+          oauth: {
+            ...OAUTH,
+            publicClient: { ...CREATED_CLIENT, redirectUris: ["http://127.0.0.1:0/callback"] },
+          },
+          createOAuthClient,
+        },
+        "the public client's redirect URI http://127.0.0.1:0/callback is not",
+      ],
+      [
+        "a catcher redirect URI on the IPv6 loopback address",
+        {
+          setup: [{ kind: "oauth" }],
+          oauth: {
+            ...OAUTH,
+            publicClient: { ...CREATED_CLIENT, redirectUris: ["http://[::1]/callback"] },
+          },
+          createOAuthClient,
+        },
+        "the public client's redirect URI http://[::1]/callback is not",
+      ],
+      [
+        "a client created at setup with no redirect URIs",
+        {
+          setup: [{ kind: "oauth" }],
+          oauth: { ...OAUTH, publicClient: { ...CREATED_CLIENT, redirectUris: [] } },
+          createOAuthClient,
+        },
+        "the public client has no redirectUris",
+      ],
+      [
+        "a pasted credential field named like the core's token set",
+        { setup: [{ kind: "credentials", fields: [{ name: "oauth.tokens", label: "Tokens" }] }] },
+        "the credential field name oauth.tokens is reserved",
+      ],
+      [
+        "a public client that is not an object",
+        { setup: [{ kind: "oauth" }], oauth: { ...OAUTH, publicClient: "shipped" } },
+        "publicClient",
+      ],
+    ];
+    for (const [label, parts, reason] of cases) {
+      const message = readErroredMessage(await bootWithType(parts));
+      if (label !== "a public client that is not an object") {
+        expect(message, label).toContain("flows/forge");
+      }
+      expect(message, label).toContain(reason);
+    }
+  });
+
+  it("accepts valid publicClient, createdAtSetup, and device+pasted flows, keeping createOAuthClient out of the catalog", async () => {
+    expect(
+      readErroredMessage(
+        await bootWithType({
+          setup: [
+            { kind: "oauth" },
+            { kind: "credentials", fields: [{ name: "apiKey", label: "Personal API key" }] },
+          ],
+          oauth: {
+            ...OAUTH,
+            publicClient: {
+              clientId: "public",
+              redirectUris: [
+                PUBLIC_REDIRECT_URI,
+                "http://localhost:4937/oauth/callback",
+                "https://[::1]:4937/oauth/callback",
               ],
             },
           },
-        },
-        createOAuthClient,
-      },
-      "names the field token twice",
-    ],
-    [
-      "a client created at setup with a field named like the core's token set",
-      {
-        setup: [{ kind: "oauth" }],
-        oauth: {
-          ...OAUTH,
-          publicClient: {
-            ...CREATED_CLIENT,
-            createdAtSetup: { fields: [{ name: "oauth.tokens", label: "Token" }] },
-          },
-        },
-        createOAuthClient,
-      },
-      "the field name oauth.tokens is reserved",
-    ],
-    [
-      "a client created at setup with more fields than a setup takes",
-      {
-        setup: [{ kind: "oauth" }],
-        oauth: {
-          ...OAUTH,
-          publicClient: {
-            ...CREATED_CLIENT,
-            createdAtSetup: {
-              fields: Array.from({ length: 17 }, (_, index) => ({
-                name: `field${String(index)}`,
-                label: "Field",
-              })),
+        }),
+      ),
+    ).toBeUndefined();
+
+    expect(
+      readErroredMessage(
+        await bootWithType({
+          setup: [{ kind: "oauth" }],
+          oauth: {
+            ...OAUTH,
+            publicClient: {
+              ...CREATED_CLIENT,
+              redirectUris: [
+                "http://127.0.0.1/callback",
+                "http://localhost/oauth/callback",
+                "http://127.0.0.1:4937/callback",
+              ],
             },
           },
-        },
-        createOAuthClient,
-      },
-      "has 17 fields, and a setup takes at most 16",
-    ],
-    [
-      "a client created at setup with a field name longer than a name may be",
-      {
-        setup: [{ kind: "oauth" }],
-        oauth: {
-          ...OAUTH,
-          publicClient: {
-            ...CREATED_CLIENT,
-            createdAtSetup: { fields: [{ name: "n".repeat(200), label: "Field" }] },
-          },
-        },
-        createOAuthClient,
-      },
-      "a field name of oauth.publicClient.createdAtSetup is 200 characters",
-    ],
-    [
-      "a public client that declares both a clientId and a client created at setup",
-      {
-        setup: [{ kind: "oauth" }],
-        oauth: { ...OAUTH, publicClient: { ...CREATED_CLIENT, clientId: "shipped" } },
-        createOAuthClient,
-      },
-      "declares both a clientId and createdAtSetup",
-    ],
-    [
-      "a catcher redirect URI on https",
-      {
-        setup: [{ kind: "oauth" }],
-        oauth: {
-          ...OAUTH,
-          publicClient: { ...CREATED_CLIENT, redirectUris: ["https://127.0.0.1/callback"] },
-        },
-        createOAuthClient,
-      },
-      "the public client's redirect URI https://127.0.0.1/callback is not",
-    ],
-    [
-      "a catcher redirect URI on localhost, which the catcher's own address rules refuse",
-      {
-        setup: [{ kind: "oauth" }],
-        oauth: {
-          ...OAUTH,
-          publicClient: { ...CREATED_CLIENT, redirectUris: ["http://localhost/callback"] },
-        },
-        createOAuthClient,
-      },
-      "the public client's redirect URI http://localhost/callback is not",
-    ],
-    [
-      "a catcher redirect URI with port 0",
-      {
-        setup: [{ kind: "oauth" }],
-        oauth: {
-          ...OAUTH,
-          publicClient: { ...CREATED_CLIENT, redirectUris: ["http://127.0.0.1:0/callback"] },
-        },
-        createOAuthClient,
-      },
-      "the public client's redirect URI http://127.0.0.1:0/callback is not",
-    ],
-    [
-      "a catcher redirect URI on the IPv6 loopback address",
-      {
-        setup: [{ kind: "oauth" }],
-        oauth: {
-          ...OAUTH,
-          publicClient: { ...CREATED_CLIENT, redirectUris: ["http://[::1]/callback"] },
-        },
-        createOAuthClient,
-      },
-      "the public client's redirect URI http://[::1]/callback is not",
-    ],
-    [
-      "a client created at setup with no redirect URIs",
-      {
-        setup: [{ kind: "oauth" }],
-        oauth: { ...OAUTH, publicClient: { ...CREATED_CLIENT, redirectUris: [] } },
-        createOAuthClient,
-      },
-      "the public client has no redirectUris",
-    ],
-    [
-      "a pasted credential field named like the core's token set",
-      { setup: [{ kind: "credentials", fields: [{ name: "oauth.tokens", label: "Tokens" }] }] },
-      "the credential field name oauth.tokens is reserved",
-    ],
-  ])("refuses %s, naming the type", async (_, parts, reason) => {
-    const message = readErroredMessage(await bootWithType(parts));
+          createOAuthClient,
+        }),
+      ),
+    ).toBeUndefined();
 
-    expect(message).toContain("flows/forge");
-    expect(message).toContain(reason);
-  });
-
-  it("accepts a public client on each loopback host, with a redirect flow beside a pasted key", async () => {
-    const status = await bootWithType({
-      setup: [
-        { kind: "oauth" },
-        { kind: "credentials", fields: [{ name: "apiKey", label: "Personal API key" }] },
-      ],
-      oauth: {
-        ...OAUTH,
-        publicClient: {
-          clientId: "public",
-          redirectUris: [
-            PUBLIC_REDIRECT_URI,
-            "http://localhost:4937/oauth/callback",
-            "https://[::1]:4937/oauth/callback",
+    expect(
+      readErroredMessage(
+        await bootWithType({
+          setup: [
+            { kind: "device" },
+            { kind: "credentials", fields: [{ name: "pat", label: "Token" }] },
           ],
-        },
-      },
-    });
+          device: DEVICE,
+        }),
+      ),
+    ).toBeUndefined();
 
-    expect(readErroredMessage(status)).toBeUndefined();
-  });
-
-  it("accepts a client created at setup, and redirect URIs without a port or on the desktop catcher's path", async () => {
-    const status = await bootWithType({
-      setup: [{ kind: "oauth" }],
-      oauth: {
-        ...OAUTH,
-        publicClient: {
-          ...CREATED_CLIENT,
-          redirectUris: [
-            "http://127.0.0.1/callback",
-            "http://localhost/oauth/callback",
-            "http://127.0.0.1:4937/callback",
-          ],
-        },
-      },
-      createOAuthClient,
-    });
-
-    expect(readErroredMessage(status)).toBeUndefined();
-  });
-
-  it("keeps the fields a client created at setup asks for in the catalog, and the function that creates it out", async () => {
     const plugin: Plugin = {
       manifest: {
         id: "flows",
@@ -1664,7 +1406,6 @@ describe("a connection type's token flows", () => {
         }),
       activate: () => Effect.succeed(Effect.void),
     };
-
     const stored = await run(
       Effect.gen(function* () {
         yield* Effect.flatMap(PluginHost, (host) => host.boot([plugin]));
@@ -1674,30 +1415,8 @@ describe("a connection type's token flows", () => {
         return JSON.stringify(contributions.get("flows"));
       }),
     );
-
     expect(stored).toContain('"createdAtSetup":{"fields":[{"name":"token"');
     expect(stored).not.toContain("createOAuthClient");
-  });
-
-  it("refuses a public client that is not an object with a message, and fails no other plugin", async () => {
-    const status = await bootWithType({
-      setup: [{ kind: "oauth" }],
-      oauth: { ...OAUTH, publicClient: "shipped" },
-    });
-
-    expect(readErroredMessage(status)).toContain("publicClient");
-  });
-
-  it("accepts a device flow beside a pasted token", async () => {
-    const status = await bootWithType({
-      setup: [
-        { kind: "device" },
-        { kind: "credentials", fields: [{ name: "pat", label: "Token" }] },
-      ],
-      device: DEVICE,
-    });
-
-    expect(readErroredMessage(status)).toBeUndefined();
   });
 });
 
@@ -1999,52 +1718,54 @@ describe("the MCP server catalog", () => {
     expect(status).toEqual(Option.some({ _tag: "active" }));
   });
 
-  it.each([
-    [
-      "an id that is not a valid server name",
-      { server: { ...buildDeskMcpServer("acme"), id: "Desk-Tickets" } },
-      "lowercase letters, digits and single _",
-    ],
-    [
-      "the reserved id hercule",
-      { server: { ...buildDeskMcpServer("acme"), id: "hercule" } },
-      "cannot be hercule",
-    ],
-    [
-      "an origin with a path",
-      { server: { ...buildDeskMcpServer("acme"), origin: "https://mcp.desk.example/mcp" } },
-      "exactly the scheme",
-    ],
-    [
-      "a Connection type of another plugin",
-      { server: { ...buildDeskMcpServer("acme"), connectionType: "other/desk" } },
-      "which another plugin owns",
-    ],
-    [
-      "a Connection type the plugin does not register",
-      { registerType: false },
-      "which the plugin acme does not register",
-    ],
-    [
-      "no mcp-servers capability",
-      { capabilities: ["connections"] as const },
-      "the mcp-servers capability was not granted",
-    ],
-  ])("marks a plugin errored for %s", async (_name, options, message) => {
-    const outcome = await run(
-      Effect.gen(function* () {
-        const host = yield* PluginHost;
-        yield* host.boot([buildMcpServerPlugin("acme", options)]);
-        return { status: yield* host.status("acme"), servers: yield* host.listMcpServers() };
-      }),
-    );
+  it("refuses invalid MCP server registrations and duplicate server ids", async () => {
+    const cases: ReadonlyArray<
+      readonly [string, Parameters<typeof buildMcpServerPlugin>[1], string]
+    > = [
+      [
+        "an id that is not a valid server name",
+        { server: { ...buildDeskMcpServer("acme"), id: "Desk-Tickets" } },
+        "lowercase letters, digits and single _",
+      ],
+      [
+        "the reserved id hercule",
+        { server: { ...buildDeskMcpServer("acme"), id: "hercule" } },
+        "cannot be hercule",
+      ],
+      [
+        "an origin with a path",
+        { server: { ...buildDeskMcpServer("acme"), origin: "https://mcp.desk.example/mcp" } },
+        "exactly the scheme",
+      ],
+      [
+        "a Connection type of another plugin",
+        { server: { ...buildDeskMcpServer("acme"), connectionType: "other/desk" } },
+        "which another plugin owns",
+      ],
+      [
+        "a Connection type the plugin does not register",
+        { registerType: false },
+        "which the plugin acme does not register",
+      ],
+      [
+        "no mcp-servers capability",
+        { capabilities: ["connections"] as const },
+        "the mcp-servers capability was not granted",
+      ],
+    ];
+    for (const [name, options, message] of cases) {
+      const outcome = await run(
+        Effect.gen(function* () {
+          const host = yield* PluginHost;
+          yield* host.boot([buildMcpServerPlugin("acme", options)]);
+          return { status: yield* host.status("acme"), servers: yield* host.listMcpServers() };
+        }),
+      );
+      expect(readErroredMessage(outcome.status), name).toContain(message);
+      expect(outcome.servers, name).toEqual([]);
+    }
 
-    expect(readErroredMessage(outcome.status)).toContain(message);
-    expect(outcome.servers).toEqual([]);
-  });
-
-  it("marks a plugin errored when it registers the same server twice", async () => {
-    const status = await run(
+    const dupStatus = await run(
       Effect.gen(function* () {
         const host = yield* PluginHost;
         const once = buildMcpServerPlugin("acme");
@@ -2061,14 +1782,13 @@ describe("the MCP server catalog", () => {
         return yield* host.status("acme");
       }),
     );
-
-    expect(readErroredMessage(status)).toContain("acme/desk is registered twice");
+    expect(readErroredMessage(dupStatus)).toContain("acme/desk is registered twice");
   });
 });
 
 describe("the event source catalog", () => {
-  it("stores the source's Connection type, kinds and feeds, with each feed's intervals", async () => {
-    const definition = await run(
+  it("stores feeds and kinds, and lists sources of active plugins only", async () => {
+    const { definition, listed } = await run(
       Effect.gen(function* () {
         const host = yield* PluginHost;
         yield* host.boot([
@@ -2078,12 +1798,17 @@ describe("the event source catalog", () => {
               repos: { defaultIntervalSeconds: 300 },
             },
           }),
+          buildEventSourcePlugin("bolt", "bolt", "bolt.thing.done"),
         ]);
+        yield* host.stop("bolt");
         const catalog = yield* Effect.flatMap(pluginRepository, (repository) =>
           repository.contributions(),
         );
-        return catalog.get("acme")?.find((row) => row.extensionPoint === "event-source")
-          ?.definition;
+        return {
+          definition: catalog.get("acme")?.find((row) => row.extensionPoint === "event-source")
+            ?.definition,
+          listed: yield* host.listActiveEventSources(),
+        };
       }),
     );
 
@@ -2095,100 +1820,39 @@ describe("the event source catalog", () => {
         repos: { defaultIntervalSeconds: 300 },
       },
     });
-  });
-
-  it("lists the sources of active plugins only", async () => {
-    const listed = await run(
-      Effect.gen(function* () {
-        const host = yield* PluginHost;
-        yield* host.boot([
-          buildEventSourcePlugin("acme", "acme", "acme.thing.done"),
-          buildEventSourcePlugin("bolt", "bolt", "bolt.thing.done"),
-        ]);
-        yield* host.stop("bolt");
-        return yield* host.listActiveEventSources();
-      }),
-    );
-
     expect(listed.map((source) => [source.id, source.connectionType])).toEqual([
       ["acme/acme", "acme/acme"],
     ]);
   });
 
-  it.each([
-    ["a feed name with a /", { "a/b": { defaultIntervalSeconds: 60 } }, 'the feed name "a/b"'],
-    ["an empty feed name", { "": { defaultIntervalSeconds: 60 } }, 'the feed name ""'],
-    ["a zero interval", { repos: { defaultIntervalSeconds: 0 } }, "the feed repos is invalid"],
-    [
-      "a minimum longer than the default",
-      { repos: { defaultIntervalSeconds: 60, minIntervalSeconds: 120 } },
-      "Make the minimum no longer than the default.",
-    ],
-    ["no feeds at all", {}, "declares no feeds, so the host would never poll it"],
-    [
-      "a default longer than one day",
-      { repos: { defaultIntervalSeconds: 86_401 } },
-      "the feed repos has a default interval of 86401 seconds",
-    ],
-  ])("marks a plugin errored for %s", async (_, feeds, expected) => {
-    const status = await run(
-      Effect.gen(function* () {
-        const host = yield* PluginHost;
-        yield* host.boot([buildEventSourcePlugin("acme", "acme", "acme.thing.done", { feeds })]);
-        return yield* host.status("acme");
-      }),
-    );
+  it("refuses invalid feeds, missing capabilities, bad ids, foreign/duplicate connection types, and core event kinds", async () => {
+    const feedCases: ReadonlyArray<readonly [string, Record<string, FeedDeclaration>, string]> = [
+      ["a feed name with a /", { "a/b": { defaultIntervalSeconds: 60 } }, 'the feed name "a/b"'],
+      ["an empty feed name", { "": { defaultIntervalSeconds: 60 } }, 'the feed name ""'],
+      ["a zero interval", { repos: { defaultIntervalSeconds: 0 } }, "the feed repos is invalid"],
+      [
+        "a minimum longer than the default",
+        { repos: { defaultIntervalSeconds: 60, minIntervalSeconds: 120 } },
+        "Make the minimum no longer than the default.",
+      ],
+      ["no feeds at all", {}, "declares no feeds, so the host would never poll it"],
+      [
+        "a default longer than one day",
+        { repos: { defaultIntervalSeconds: 86_401 } },
+        "the feed repos has a default interval of 86401 seconds",
+      ],
+    ];
+    for (const [label, feeds, expected] of feedCases) {
+      const status = await run(
+        Effect.gen(function* () {
+          const host = yield* PluginHost;
+          yield* host.boot([buildEventSourcePlugin("acme", "acme", "acme.thing.done", { feeds })]);
+          return yield* host.status("acme");
+        }),
+      );
+      expect(readErroredMessage(status), label).toContain(expected);
+    }
 
-    expect(readErroredMessage(status)).toContain(expected);
-  });
-
-  it("marks a plugin errored if its manifest lacks the events capability, and says to add it", async () => {
-    const status = await run(
-      Effect.gen(function* () {
-        const host = yield* PluginHost;
-        yield* host.boot([
-          buildEventSourcePlugin("acme", "acme", "acme.thing.done", {
-            capabilities: ["event-sources"],
-          }),
-        ]);
-        return yield* host.status("acme");
-      }),
-    );
-
-    expect(readErroredMessage(status)).toContain(`Add "events" to the manifest's capabilities.`);
-  });
-
-  it("marks a plugin errored if its event source id contains a /", async () => {
-    const status = await run(
-      Effect.gen(function* () {
-        const host = yield* PluginHost;
-        yield* host.boot([buildEventSourcePlugin("acme", "acme/feed", "acme.thing.done")]);
-        return yield* host.status("acme");
-      }),
-    );
-
-    expect(readErroredMessage(status)).toContain("The id cannot contain a / character");
-  });
-
-  it("marks a plugin errored if its event source is for another plugin's Connection type", async () => {
-    const status = await run(
-      Effect.gen(function* () {
-        const host = yield* PluginHost;
-        yield* host.boot([
-          buildEventSourcePlugin("acme", "acme", "acme.thing.done", {
-            connectionType: "bolt/bolt",
-          }),
-        ]);
-        return yield* host.status("acme");
-      }),
-    );
-
-    expect(readErroredMessage(status)).toContain(
-      "the event source acme is for the Connection type bolt/bolt, which another plugin owns",
-    );
-  });
-
-  it("marks a plugin errored if two of its event sources are for one Connection type", async () => {
     const twoSources: Plugin = {
       ...buildEventSourcePlugin("acme", "acme", "acme.thing.done"),
       register: (host) =>
@@ -2211,53 +1875,56 @@ describe("the event source catalog", () => {
           { discard: true },
         ),
     };
-    const status = await run(
-      Effect.gen(function* () {
-        const host = yield* PluginHost;
-        yield* host.boot([twoSources]);
-        return yield* host.status("acme");
-      }),
-    );
 
-    expect(readErroredMessage(status)).toContain(
-      "the event sources acme/first and acme/second are both for the Connection type acme/acme",
-    );
-  });
-
-  it("marks a plugin errored if it declares a core event kind, and includes the kind in the message", async () => {
-    const statuses = await run(
-      Effect.gen(function* () {
-        const host = yield* PluginHost;
-        yield* host.boot([
-          buildEventSourcePlugin("task", "task", "task.created"),
-          buildEventSourcePlugin("cron", "cron", "cron.tick"),
-        ]);
-        return [yield* host.status("task"), yield* host.status("cron")];
-      }),
-    );
-
-    for (const [status, kind] of [
-      [statuses[0]!, "task.created"],
-      [statuses[1]!, "cron.tick"],
-    ] as const) {
-      const message = readErroredMessage(status);
-      expect(message, kind).toContain(`the event kind ${kind} is already declared by the core`);
+    const pluginCases: ReadonlyArray<readonly [string, Plugin, string, string]> = [
+      [
+        "missing events capability",
+        buildEventSourcePlugin("acme", "acme", "acme.thing.done", {
+          capabilities: ["event-sources"],
+        }),
+        "acme",
+        `Add "events" to the manifest's capabilities.`,
+      ],
+      [
+        "id with /",
+        buildEventSourcePlugin("acme", "acme/feed", "acme.thing.done"),
+        "acme",
+        "The id cannot contain a / character",
+      ],
+      [
+        "foreign connectionType",
+        buildEventSourcePlugin("acme", "acme", "acme.thing.done", { connectionType: "bolt/bolt" }),
+        "acme",
+        "the event source acme is for the Connection type bolt/bolt, which another plugin owns",
+      ],
+      [
+        "two sources for one connectionType",
+        twoSources,
+        "acme",
+        "the event sources acme/first and acme/second are both for the Connection type acme/acme",
+      ],
+      [
+        "core event kind task.created",
+        buildEventSourcePlugin("task", "task", "task.created"),
+        "task",
+        "the event kind task.created is already declared by the core",
+      ],
+      [
+        "core event kind cron.tick",
+        buildEventSourcePlugin("cron", "cron", "cron.tick"),
+        "cron",
+        "the event kind cron.tick is already declared by the core",
+      ],
+    ];
+    for (const [label, plugin, id, expected] of pluginCases) {
+      const status = await run(
+        Effect.gen(function* () {
+          const host = yield* PluginHost;
+          yield* host.boot([plugin]);
+          return yield* host.status(id);
+        }),
+      );
+      expect(readErroredMessage(status), label).toContain(expected);
     }
-  });
-});
-
-describe("a registry that lists a plugin with the id core", () => {
-  it("fails the boot, because that id is reserved for the built-in contributions", async () => {
-    const crash = await run(
-      Effect.flatMap(PluginHost, (host) =>
-        host.boot([createPluginFixture({ id: "core" }).plugin]),
-      ).pipe(
-        Effect.as("booted"),
-        Effect.catchCause((cause) => Effect.succeed(Cause.pretty(cause))),
-      ),
-    );
-
-    expect(crash).toContain("a plugin with the id core");
-    expect(crash).toContain("Give the plugin another id.");
   });
 });

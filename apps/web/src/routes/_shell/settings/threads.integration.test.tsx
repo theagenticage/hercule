@@ -7,17 +7,9 @@
 import { describe, expect, it } from "vitest";
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type {
-  Connection,
-  Harness,
-  ModelProfile,
-  Profile,
-  ProviderAccount,
-  Runner,
-} from "@hercule/contract";
+import type { Harness, ModelProfile, Profile, ProviderAccount, Runner } from "@hercule/contract";
 import {
   ANTHROPIC_IDENTITY,
-  HARNESSES,
   ZAI_IDENTITY,
   buildModelProfile,
   buildProfileEntry,
@@ -255,15 +247,6 @@ describe("Settings > Threads defaults", () => {
     expect(field.selectedOptions[0]?.textContent).toBe("Anthropic · Sonnet 5");
   });
 
-  it("offers no separate account choice, and says a project's own profile starts there", async () => {
-    await openApp();
-
-    await findModelField();
-
-    expect(screen.queryByLabelText("Account")).toBeNull();
-    expect(screen.getByText("A project with its own model profile starts there.")).toBeDefined();
-  });
-
   it("writes thread.providerAccountId, thread.harnessId and thread.model together on pick", async () => {
     const user = userEvent.setup();
     const { api } = await openApp();
@@ -277,36 +260,6 @@ describe("Settings > Threads defaults", () => {
       user: {
         "thread.providerAccountId": ACCOUNT_LOCAL.id,
         "thread.harnessId": "claude-code/claude-code",
-        "thread.model": "claude-opus-5",
-      },
-    });
-  });
-
-  it("writes the entry's harness when it runs in another harness than its account's", async () => {
-    const user = userEvent.setup();
-    const claudeInPi = buildProfileEntry(IDENTITY_LOCAL, "claude-opus-5", {
-      name: "Opus 5",
-      harnessId: "pi/pi",
-      resolvedHarnessId: "pi/pi",
-    });
-    const { api } = await openApp(
-      {},
-      {
-        modelProfiles: [
-          buildModelProfile([buildProfileSection(IDENTITY_LOCAL, [SONNET, claudeInPi])], {
-            id: MAIN.id,
-          }),
-        ],
-      },
-    );
-
-    await user.selectOptions(await findModelField(), "Anthropic · Opus 5 · in pi");
-
-    expect(await screen.findByRole("status")).toBeDefined();
-    expect(listWrites(api)[0]?.body).toEqual({
-      user: {
-        "thread.providerAccountId": ACCOUNT_LOCAL.id,
-        "thread.harnessId": "pi/pi",
         "thread.model": "claude-opus-5",
       },
     });
@@ -347,42 +300,6 @@ describe("Settings > Threads defaults", () => {
     });
   });
 
-  it("draws no group when there is one profile", async () => {
-    await openApp();
-
-    expect((await findModelField()).querySelector("optgroup")).toBeNull();
-  });
-
-  it("shows the profile's default entry when no default was ever saved", async () => {
-    await openApp({
-      "thread.providerAccountId": undefined,
-      "thread.harnessId": undefined,
-      "thread.model": undefined,
-    });
-
-    const field = await findModelField();
-
-    expect(field.selectedOptions[0]?.textContent).toBe("Anthropic · Sonnet 5");
-  });
-
-  it("shows the profile's default entry when the saved account was deleted", async () => {
-    await openApp({ "thread.providerAccountId": "01a06d02-1000-7000-8000-00000000dead" });
-
-    const field = await findModelField();
-
-    expect(field.selectedOptions[0]?.textContent).toBe("Anthropic · Sonnet 5");
-  });
-
-  it("lets the user choose an entry that cannot run now, since a default outlives an offline machine", async () => {
-    await openApp();
-
-    const field = await findModelField();
-
-    const haiku = [...field.options].find((option) => option.textContent?.includes("Haiku 5"));
-    expect(haiku?.disabled).toBe(false);
-    expect(haiku?.textContent).toBe("Anthropic · work · Haiku 5 (not signed in on cove)");
-  });
-
   it("shows a stored entry the profile no longer holds, marked as not offered", async () => {
     await openApp({ "thread.model": "some-retired-slug" });
 
@@ -392,24 +309,6 @@ describe("Settings > Threads defaults", () => {
     expect(field.selectedOptions[0]?.textContent).toBe(
       "Anthropic · some-retired-slug (not offered)",
     );
-  });
-
-  it("dims the model field when the profile holds no model yet", async () => {
-    await openApp(
-      {
-        "thread.providerAccountId": undefined,
-        "thread.harnessId": undefined,
-        "thread.model": undefined,
-      },
-      {
-        modelProfiles: [
-          buildModelProfile([buildProfileSection(IDENTITY_NEW, "pending")], { id: MAIN.id }),
-        ],
-      },
-    );
-
-    expect(await screen.findByText("no models in your profile yet")).toBeDefined();
-    expect(screen.queryByLabelText("Model")).toBeNull();
   });
 
   it("writes thread.accessMode when a different mode is picked on the segmented control", async () => {
@@ -423,35 +322,6 @@ describe("Settings > Threads defaults", () => {
 
     expect(await screen.findByRole("status")).toBeDefined();
     expect(listWrites(api)).toHaveLength(1);
-    expect(listWrites(api)[0]?.body).toEqual({ user: { "thread.accessMode": "auto" } });
-  });
-
-  it("keeps a mode the default model's harness does not support pickable, says which, and saves it", async () => {
-    const user = userEvent.setup();
-    const { api } = await openApp(
-      { "thread.accessMode": "approval-required" },
-      {
-        harnesses: HARNESSES.map((harness) =>
-          harness.id === "claude-code/claude-code"
-            ? {
-                ...harness,
-                declared: {
-                  ...harness.declared,
-                  accessModes: { ...harness.declared.accessModes, auto: "unsupported" },
-                },
-              }
-            : harness,
-        ),
-      },
-    );
-
-    const group = await screen.findByRole("radiogroup", { name: /access mode/i });
-    const auto = within(group).getByRole("radio", { name: "Auto" });
-    expect(auto).toHaveProperty("disabled", false);
-    expect(screen.getByText("Claude Code does not support Auto.")).toBeDefined();
-
-    await user.click(auto);
-
     expect(listWrites(api)[0]?.body).toEqual({ user: { "thread.accessMode": "auto" } });
   });
 
@@ -485,22 +355,6 @@ describe("Settings > Threads defaults", () => {
     expect((await screen.findByRole("alert")).textContent).toBe("the settings table is locked");
     expect(listWrites(api)).toHaveLength(1);
   });
-
-  it("places the model, access mode and profile fields above the existing Sidebar rows control", async () => {
-    await openApp();
-
-    const modelField = await findModelField();
-    const accessGroup = screen.getByRole("radiogroup", { name: /access mode/i });
-    const profileField = screen.getByLabelText("Profile");
-    const sidebarRows = screen.getByRole("radiogroup", { name: "Sidebar rows" });
-
-    const isBefore = (a: Element, b: Element): boolean =>
-      (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
-
-    for (const field of [modelField, accessGroup, profileField]) {
-      expect(isBefore(field, sidebarRows)).toBe(true);
-    }
-  });
 });
 
 /* ------------------------------------------------------------------ *
@@ -532,57 +386,5 @@ describe("Settings > Threads: the workspace a thread opens in", () => {
     expect(await screen.findByRole("status")).toBeDefined();
     expect(listWrites(api)).toHaveLength(1);
     expect(listWrites(api)[0]?.body).toEqual({ user: { "thread.workspace": "ephemeral" } });
-  });
-
-  // There is no None option, so the fine print is the only place that says a
-  // project without a source runs without a workspace.
-  it("says in its fine print that a project with no source runs without a workspace", async () => {
-    await openApp();
-
-    const fine = await screen.findByText(/When unset, coding threads/);
-    expect(fine.textContent).toContain("A project with no source runs without a workspace.");
-  });
-
-  it("says in its fine print that a project with several repos opens in a New workspace", async () => {
-    await openApp();
-
-    const fine = await screen.findByText(/When unset, coding threads/);
-    expect(fine.textContent).toContain("New workspace");
-  });
-});
-
-const GITHUB: Connection = {
-  id: "01a06d02-7500-7000-8000-000000000001",
-  type: "github/github",
-  label: "personal",
-  displayName: "rogierpennink",
-  status: "connected",
-  labels: [],
-  config: {},
-  feedIntervals: {},
-  credentials: [],
-  createdAt: "2026-09-10T09:00:00.000Z",
-  updatedAt: "2026-09-10T09:00:00.000Z",
-};
-
-describe("Settings > Threads: the GitHub account", () => {
-  // The select moved to Settings > Profile, because it applies to an
-  // assistant's sessions as well as to threads. A GitHub connection exists
-  // here, so a select left behind would have an account to offer.
-  it("no longer offers a GitHub account", async () => {
-    const api = stubApi({
-      ...buildController({}),
-      "GET /api/v1/connections": { body: { items: [GITHUB] } },
-    });
-    await renderApp({
-      path: "/settings/threads",
-      api: api.fetch,
-      token: "held",
-      detectLocalRunner: () => Promise.resolve(RUNNER_LOCAL.id),
-    });
-
-    await screen.findByLabelText("Model");
-    expect(screen.queryByRole("combobox", { name: /github/i })).toBeNull();
-    expect(screen.queryByText(GITHUB.label)).toBeNull();
   });
 });

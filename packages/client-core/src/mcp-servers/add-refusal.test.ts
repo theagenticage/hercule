@@ -9,7 +9,7 @@ import {
 } from "./testing";
 
 describe("describeExistsRefusal", () => {
-  it("names the server added before, with a button that opens it", () => {
+  it("describes found, reading/unknown, and gone server states", () => {
     expect(describeExistsRefusal("s-docs", { kind: "found", name: "docs" })).toEqual({
       sentence: [
         { text: "You added this server before, as ", code: false },
@@ -18,21 +18,16 @@ describe("describeExistsRefusal", () => {
       ],
       action: { kind: "open-server", mcpServerId: "s-docs", label: "Open docs" },
     });
-  });
 
-  it.each(["reading", "unknown"] as const)(
-    "leaves the name out while the record is %s, and still opens it by id",
-    (kind) => {
-      expect(describeExistsRefusal("s-docs", { kind })).toEqual({
+    for (const kind of ["reading", "unknown"] as const) {
+      expect(describeExistsRefusal("s-docs", { kind }), kind).toEqual({
         sentence: [
           { text: "You added this server before. One address is one server.", code: false },
         ],
         action: { kind: "open-server", mcpServerId: "s-docs", label: "Open server" },
       });
-    },
-  );
+    }
 
-  it("says the server is gone and offers no button for a record that does not exist", () => {
     expect(describeExistsRefusal("s-docs", { kind: "gone" })).toEqual({
       sentence: [
         {
@@ -71,7 +66,7 @@ describe("describePluginOriginRefusal", () => {
     OFFERING_PLUGINS[1]!,
   ];
 
-  it("points at the exact row of the offer on a connected Connection", () => {
+  it("points at the matching connected Connection, falls back to another healthy one, or sends to Connections", () => {
     expect(describe_()).toEqual({
       sentence: [{ text: OFFERS, code: false }],
       action: {
@@ -81,32 +76,26 @@ describe("describePluginOriginRefusal", () => {
         label: "Show Sentry · work",
       },
     });
-  });
-
-  it("points at a connected Connection when the one the controller named needs attention", () => {
-    const connections = [
-      { ...SENTRY_WORK_CONNECTION, status: "needs-reauth" as const },
-      SENTRY_HOBBY_CONNECTION,
-    ];
-
-    expect(describe_({ connections })).toMatchObject({
-      action: { kind: "open-offer-row", connectionId: "c-hobby" },
-    });
-  });
-
-  it("points at a Connection the user made since, when the controller named none", () => {
+    expect(
+      describe_({
+        connections: [
+          { ...SENTRY_WORK_CONNECTION, status: "needs-reauth" as const },
+          SENTRY_HOBBY_CONNECTION,
+        ],
+      }),
+    ).toMatchObject({ action: { kind: "open-offer-row", connectionId: "c-hobby" } });
     expect(describe_({ connectionId: null })).toMatchObject({
       action: { kind: "open-offer-row", connectionId: "c-work" },
     });
-  });
 
-  it("sends the user to Connections when every Connection of the type needs attention", () => {
-    const connections = [
-      { ...SENTRY_WORK_CONNECTION, status: "disabled" as const },
-      { ...SENTRY_HOBBY_CONNECTION, status: "error" as const },
-    ];
-
-    expect(describe_({ connections })).toEqual({
+    expect(
+      describe_({
+        connections: [
+          { ...SENTRY_WORK_CONNECTION, status: "disabled" as const },
+          { ...SENTRY_HOBBY_CONNECTION, status: "error" as const },
+        ],
+      }),
+    ).toEqual({
       sentence: [
         {
           text: `${OFFERS} The Sentry Connection work needs attention first. Fix it in Settings > Connections, then switch its server on.`,
@@ -115,9 +104,7 @@ describe("describePluginOriginRefusal", () => {
       ],
       action: { kind: "open-connections", label: "Open Connections" },
     });
-  });
 
-  it("says to connect first when the user has no Connection of the type", () => {
     expect(describe_({ connections: [], connectionId: null })).toEqual({
       sentence: [
         {
@@ -129,7 +116,7 @@ describe("describePluginOriginRefusal", () => {
     });
   });
 
-  it("points a switched-off plugin at Settings > Plugins, even with a Connection", () => {
+  it("handles disabled/errored plugins (with and without Plugins settings page) and falls back to controller message when data is missing", () => {
     expect(describe_({ plugins: withSentry({ enabled: false }) })).toEqual({
       sentence: [
         {
@@ -139,36 +126,7 @@ describe("describePluginOriginRefusal", () => {
       ],
       action: { kind: "open-plugins", label: "Open Plugins" },
     });
-  });
 
-  it("names where to act in words, with no button, in an app that has no Plugins page", () => {
-    const described = (patch: Partial<PluginDetail>) =>
-      describePluginOriginRefusal({
-        refusal: refusal("c-work"),
-        message: MESSAGE,
-        plugins: withSentry(patch),
-        connections: CONNECTIONS,
-        pluginsSettings: "web-app",
-      });
-
-    expect(described({ enabled: false })).toEqual({
-      sentence: [
-        {
-          text: `${OFFERS} Switch the Sentry plugin on in Settings > Plugins in the web app to use it.`,
-          code: false,
-        },
-      ],
-      action: null,
-    });
-    expect(described({ status: { _tag: "errored", message: "boom" } })).toMatchObject({
-      sentence: [
-        { text: expect.stringContaining("See Settings > Plugins in the web app.") as string },
-      ],
-      action: null,
-    });
-  });
-
-  it("points a plugin that is on and did not start at Settings > Plugins", () => {
     expect(
       describe_({ plugins: withSentry({ status: { _tag: "errored", message: "boom" } }) }),
     ).toEqual({
@@ -180,22 +138,50 @@ describe("describePluginOriginRefusal", () => {
       ],
       action: { kind: "open-plugins", label: "Open Plugins" },
     });
-  });
 
-  it("uses the plugin's state now, not the one the controller saw", () => {
-    // The controller saw the plugin switched off. It runs now, so the row is there to open.
-    expect(describe_()).toMatchObject({ action: { kind: "open-offer-row" } });
-  });
-
-  it.each([
-    ["the plugins are not read", { plugins: undefined }],
-    ["the Connections are not read", { connections: undefined }],
-    ["the plugin is gone", { plugins: [OFFERING_PLUGINS[1]!] }],
-    ["the plugin no longer offers the server", { plugins: withSentry({ contributions: [] }) }],
-  ])("says the controller's own sentence, with no button, when %s", (_what, overrides) => {
-    expect(describe_(overrides)).toEqual({
-      sentence: [{ text: MESSAGE, code: false }],
+    const describedWebApp = (patch: Partial<PluginDetail>) =>
+      describePluginOriginRefusal({
+        refusal: refusal("c-work"),
+        message: MESSAGE,
+        plugins: withSentry(patch),
+        connections: CONNECTIONS,
+        pluginsSettings: "web-app",
+      });
+    expect(describedWebApp({ enabled: false })).toEqual({
+      sentence: [
+        {
+          text: `${OFFERS} Switch the Sentry plugin on in Settings > Plugins in the web app to use it.`,
+          code: false,
+        },
+      ],
       action: null,
     });
+    expect(describedWebApp({ status: { _tag: "errored", message: "boom" } })).toMatchObject({
+      sentence: [
+        { text: expect.stringContaining("See Settings > Plugins in the web app.") as string },
+      ],
+      action: null,
+    });
+
+    const fallbackCases: Array<
+      [
+        string,
+        {
+          plugins?: readonly PluginDetail[] | undefined;
+          connections?: readonly Connection[] | undefined;
+        },
+      ]
+    > = [
+      ["the plugins are not read", { plugins: undefined }],
+      ["the Connections are not read", { connections: undefined }],
+      ["the plugin is gone", { plugins: [OFFERING_PLUGINS[1]!] }],
+      ["the plugin no longer offers the server", { plugins: withSentry({ contributions: [] }) }],
+    ];
+    for (const [label, overrides] of fallbackCases) {
+      expect(describe_(overrides), label).toEqual({
+        sentence: [{ text: MESSAGE, code: false }],
+        action: null,
+      });
+    }
   });
 });

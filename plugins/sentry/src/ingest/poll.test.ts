@@ -1013,38 +1013,41 @@ describe("the issues feed", () => {
       value: "boom",
     });
 
-    it.each([
-      ["an issue id of 300,000 digits", () => buildFakeIssue("9".repeat(300_000))],
-      ["an issue id that is not a number", () => buildFakeIssue("12ab")],
-      ["a short id with a slash", () => buildFakeIssue("1003", { shortId: "WEBSHOP/1003" })],
-      ["a time that is not a date", () => buildFakeIssue("1003", { lastSeen: "yesterday" })],
-      [
-        "an event id that is not hexadecimal",
-        () => buildFakeIssue("1003", { latestEvent: buildEventOf("not-hex") }),
-      ],
-    ])("fails the poll before it writes anything when Sentry sends %s", async (_name, build) => {
-      const tape = buildTape([buildFakeIssue("1001")]);
-      await tape.poll();
-      // An earlier poll's event is still in the outbox, because its emit failed.
-      tape.world.issues.push(buildFakeIssue("1002"));
-      const downContext = {
-        ...tape.harness.context,
-        emit: () => Effect.fail(new PluginError({ message: "the host is down" })),
-      };
-      advanceClock(1);
-      expect(Result.isFailure(await tape.pollResult(downContext))).toBe(true);
-      const stateBefore = JSON.stringify(tape.harness.state.get("watched"));
-      expect(stateBefore).toContain('"outbox":[{');
-      tape.harness.events.length = 0;
+    it("fails the poll before writing anything when Sentry sends malformed issue fields", async () => {
+      const cases: ReadonlyArray<readonly [string, () => ReturnType<typeof buildFakeIssue>]> = [
+        ["an issue id of 300,000 digits", () => buildFakeIssue("9".repeat(300_000))],
+        ["an issue id that is not a number", () => buildFakeIssue("12ab")],
+        ["a short id with a slash", () => buildFakeIssue("1003", { shortId: "WEBSHOP/1003" })],
+        ["a time that is not a date", () => buildFakeIssue("1003", { lastSeen: "yesterday" })],
+        [
+          "an event id that is not hexadecimal",
+          () => buildFakeIssue("1003", { latestEvent: buildEventOf("not-hex") }),
+        ],
+      ];
+      for (const [label, build] of cases) {
+        const tape = buildTape([buildFakeIssue("1001")]);
+        await tape.poll();
+        tape.world.issues.push(buildFakeIssue("1002"));
+        const downContext = {
+          ...tape.harness.context,
+          emit: () => Effect.fail(new PluginError({ message: "the host is down" })),
+        };
+        advanceClock(1);
+        expect(Result.isFailure(await tape.pollResult(downContext)), label).toBe(true);
+        const stateBefore = JSON.stringify(tape.harness.state.get("watched"));
+        expect(stateBefore, label).toContain('"outbox":[{');
+        tape.harness.events.length = 0;
 
-      tape.world.issues.push(build());
-      advanceClock(1);
-      const result = await tape.pollResult();
+        tape.world.issues.push(build());
+        advanceClock(1);
+        const result = await tape.pollResult();
 
-      expect(Result.isFailure(result) && result.failure instanceof PluginError).toBe(true);
-      // The message quotes at most a part of the response.
-      if (Result.isFailure(result)) expect(result.failure.message.length).toBeLessThan(2000);
-      expect(JSON.stringify(tape.harness.state.get("watched"))).toBe(stateBefore);
+        expect(Result.isFailure(result) && result.failure instanceof PluginError, label).toBe(true);
+        if (Result.isFailure(result)) {
+          expect(result.failure.message.length, label).toBeLessThan(2000);
+        }
+        expect(JSON.stringify(tape.harness.state.get("watched")), label).toBe(stateBefore);
+      }
     });
   });
 

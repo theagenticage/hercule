@@ -4,7 +4,7 @@
  * launch leads to, and the screens stored as the user moves around.
  */
 import { describe, expect, it, vi } from "vitest";
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { DEFAULT_APPEARANCE } from "../../ipc/appearance";
 import type { Appearance } from "../../ipc/contract";
@@ -70,94 +70,77 @@ const launch = (
 };
 
 describe("a launch", () => {
-  it("opens the last screen stored for this controller", async () => {
+  it("opens stored screens per controller, legacy last-thread, /work, /intake→/inbox, subagent, discussions, and wiki", async () => {
     storeScreen(threadPath);
     storeScreen("/office", "http://another.test");
-    const { router } = await launch();
-    expect(router.state.location.pathname).toBe(threadPath);
-  });
+    expect((await launch()).router.state.location.pathname).toBe(threadPath);
+    cleanup();
 
-  it("opens the thread an older build stored as the last open one", async () => {
+    localStorage.clear();
     localStorage.setItem(`last-thread:${CONTROLLER_URL}`, thread.session.id);
-    const { router } = await launch();
-    expect(router.state.location.pathname).toBe(threadPath);
+    expect((await launch()).router.state.location.pathname).toBe(threadPath);
+    cleanup();
+
+    for (const [stored, expected] of [
+      ["/work", "/work"],
+      ["/intake?view=done", "/inbox"],
+      ["/discussions", "/discussions"],
+      [`/discussions/${DISCUSSION_ID}`, `/discussions/${DISCUSSION_ID}`],
+      ["/wiki", "/wiki"],
+      [`/wiki/${WIKI_PAGE_ID}`, `/wiki/${WIKI_PAGE_ID}`],
+    ] as const) {
+      storeScreen(stored);
+      expect((await launch()).router.state.location.pathname, stored).toBe(expected);
+      cleanup();
+    }
+
+    const subagentPath = `/threads/${FIXTURE_SUBAGENT.sessionId}/subagents/${FIXTURE_SUBAGENT.id}`;
+    storeScreen(subagentPath);
+    expect(
+      (await launch("lastScreen", "bearer", THREAD_FIXTURES.delegating)).router.state.location
+        .pathname,
+    ).toBe(subagentPath);
   });
 
-  it("opens Work stored as the last screen, which Where I left off covers like any other", async () => {
-    storeScreen("/work");
-    const { router } = await launch();
-    expect(router.state.location.pathname).toBe("/work");
-  });
-
-  it.each(["/intake", "/intake?view=done"])(
-    "opens the Inbox for %s, which an older build stored as the last screen",
-    async (path) => {
+  it("falls back to / and clears stored path when the stored entity is gone", async () => {
+    for (const [path, notFound] of [
+      ["/threads/01a06d02-7400-7000-8000-0000000000ff", "This thread was not found."],
+      ["/assistants/01a06d02-a000-7000-8000-0000000000ff", "This assistant was not found."],
+      [
+        `${threadPath}/subagents/01a06d02-5000-7000-8000-0000000000ff`,
+        "This thread has no subagent with this id.",
+      ],
+      [`/discussions/${GONE_ID}`, "This discussion was not found."],
+      [`/wiki/${GONE_ID}`, "This wiki page was not found."],
+    ] as const) {
       storeScreen(path);
       const { router } = await launch();
-      expect(router.state.location.pathname).toBe("/inbox");
-    },
-  );
-
-  it("opens a subagent's page stored as the last screen", async () => {
-    const path = `/threads/${FIXTURE_SUBAGENT.sessionId}/subagents/${FIXTURE_SUBAGENT.id}`;
-    storeScreen(path);
-    const { router } = await launch("lastScreen", "bearer", THREAD_FIXTURES.delegating);
-    expect(router.state.location.pathname).toBe(path);
-  });
-
-  it.each([
-    ["the Discussions list", "/discussions"],
-    ["a Discussion", `/discussions/${DISCUSSION_ID}`],
-    ["the Wiki", "/wiki"],
-    ["a wiki page", `/wiki/${WIKI_PAGE_ID}`],
-  ])("opens %s stored as the last screen", async (_, path) => {
-    storeScreen(path);
-    const { router } = await launch();
-    expect(router.state.location.pathname).toBe(path);
-  });
-
-  it.each([
-    ["a thread", "/threads/01a06d02-7400-7000-8000-0000000000ff", "This thread was not found."],
-    [
-      "an assistant",
-      "/assistants/01a06d02-a000-7000-8000-0000000000ff",
-      "This assistant was not found.",
-    ],
-    [
-      "a subagent",
-      `${threadPath}/subagents/01a06d02-5000-7000-8000-0000000000ff`,
-      "This thread has no subagent with this id.",
-    ],
-    ["a Discussion", `/discussions/${GONE_ID}`, "This discussion was not found."],
-    ["a wiki page", `/wiki/${GONE_ID}`, "This wiki page was not found."],
-  ])(
-    "opens the new-thread screen, and stores it, when the last screen shows %s that is gone",
-    async (_, path, notFound) => {
-      storeScreen(path);
-      const { router } = await launch();
-      expect(router.state.location.pathname).toBe("/");
+      expect(router.state.location.pathname, path).toBe("/");
       expect(screen.queryByText(notFound)).toBeNull();
       expect(readStoredScreen()).toBe("/");
-    },
-  );
+      cleanup();
+    }
+  });
 
-  it.each([
-    ["a screen this build does not have", "/calendar"],
-    ["Settings", "/settings/appearance"],
-    ["sign-in", "/login"],
-    ["a path past a screen's own", "/office/old"],
-    ["a path that does not start with a slash", "office"],
-    ["a relative path", "../settings"],
-    ["an empty path", ""],
-    ["a thread whose id is corrupted", "/threads/not-an-id"],
-    ["an assistant whose id is corrupted", "/assistants/not-an-id"],
-    ["a subagent whose id is corrupted", `${threadPath}/subagents/agent:1`],
-    ["a Discussion whose id is corrupted", "/discussions/not-an-id"],
-    ["a wiki page whose id is corrupted", "/wiki/not-an-id"],
-  ])("opens the new-thread screen when the stored path leads to %s", async (_, path) => {
-    storeScreen(path);
-    const { router } = await launch();
-    expect(router.state.location.pathname).toBe("/");
+  it("falls back to / when the stored path is unknown, non-restorable, relative, or has a malformed id", async () => {
+    for (const path of [
+      "/calendar",
+      "/settings/appearance",
+      "/login",
+      "/office/old",
+      "office",
+      "../settings",
+      "",
+      "/threads/not-an-id",
+      "/assistants/not-an-id",
+      `${threadPath}/subagents/agent:1`,
+      "/discussions/not-an-id",
+      "/wiki/not-an-id",
+    ]) {
+      storeScreen(path);
+      expect((await launch()).router.state.location.pathname, path).toBe("/");
+      cleanup();
+    }
   });
 
   it("opens the Office when Open on is The office, and keeps the stored screen", async () => {
@@ -165,54 +148,53 @@ describe("a launch", () => {
     const { router } = await launch("office");
     expect(router.state.location.pathname).toBe("/office");
     expect(readStoredScreen()).toBe(threadPath);
-    // A reload of the screen keeps its history entry, so it is still the launch.
     await act(() => router.invalidate());
     expect(readStoredScreen()).toBe(threadPath);
   });
 });
 
 describe("a sign-in at launch", () => {
-  it.each([
-    ["the last screen", "lastScreen", threadPath],
-    ["the Office", "office", "/office"],
-  ] as const)("leads to %s, and keeps the stored screen", async (_, openOn, opened) => {
-    storeScreen(threadPath);
-    const { router } = await launch(openOn, null);
-    expect(router.state.location.pathname).toBe("/login");
-    const user = userEvent.setup();
-    await user.type(screen.getByRole("textbox", { name: "Username" }), "rogier");
-    await user.type(screen.getByLabelText("Password"), "hunter2");
-    await user.click(screen.getByRole("button", { name: "Sign in" }));
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe(opened);
-    });
-    expect(readStoredScreen()).toBe(threadPath);
+  it("leads to the last screen or the Office per openOn while keeping the stored screen", async () => {
+    for (const [openOn, opened] of [
+      ["lastScreen", threadPath],
+      ["office", "/office"],
+    ] as const) {
+      storeScreen(threadPath);
+      const { router } = await launch(openOn, null);
+      expect(router.state.location.pathname).toBe("/login");
+      const user = userEvent.setup();
+      await user.type(screen.getByRole("textbox", { name: "Username" }), "rogier");
+      await user.type(screen.getByLabelText("Password"), "hunter2");
+      await user.click(screen.getByRole("button", { name: "Sign in" }));
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(opened);
+      });
+      expect(readStoredScreen()).toBe(threadPath);
+      cleanup();
+    }
   });
 });
 
 describe("moving between screens", () => {
-  it("stores each screen the user opens, without its search params", async () => {
+  it("stores navigation without search params, ignores Settings, tracks back/forward, and removes legacy last-thread", async () => {
+    localStorage.setItem(`last-thread:${CONTROLLER_URL}`, thread.session.id);
     const { router } = await launch();
-    await act(() =>
-      router.navigate({ to: "/threads/$sessionId", params: { sessionId: thread.session.id } }),
-    );
-    expect(readStoredScreen()).toBe(threadPath);
+    expect(router.state.location.pathname).toBe(threadPath);
+
     await act(() => router.navigate({ to: "/office", search: { session: thread.session.id } }));
     expect(readStoredScreen()).toBe("/office");
-  });
+    expect(localStorage.getItem(`last-thread:${CONTROLLER_URL}`)).toBeNull();
 
-  it("leaves the stored screen alone while Settings is open", async () => {
-    const { router } = await launch();
-    await act(() => router.navigate({ to: "/office" }));
     await act(() => router.navigate({ to: "/settings/appearance" }));
     expect(router.state.location.pathname).toBe("/settings/appearance");
     expect(readStoredScreen()).toBe("/office");
-  });
 
-  it("stores the screen the user goes back or forward to, the launch screen included", async () => {
-    storeScreen(threadPath);
-    const { router } = await launch();
-    await act(() => router.navigate({ to: "/office" }));
+    act(() => {
+      router.history.back();
+    });
+    await waitFor(() => {
+      expect(readStoredScreen()).toBe("/office");
+    });
     act(() => {
       router.history.back();
     });
@@ -225,13 +207,5 @@ describe("moving between screens", () => {
     await waitFor(() => {
       expect(readStoredScreen()).toBe("/office");
     });
-  });
-
-  it("replaces the thread id an older build stored", async () => {
-    localStorage.setItem(`last-thread:${CONTROLLER_URL}`, thread.session.id);
-    const { router } = await launch();
-    await act(() => router.navigate({ to: "/" }));
-    expect(localStorage.getItem(`last-thread:${CONTROLLER_URL}`)).toBeNull();
-    expect(readStoredScreen()).toBe("/");
   });
 });
