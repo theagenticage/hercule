@@ -81,6 +81,7 @@ import dev.hercule.android.wire.ApprovalDecision
 import dev.hercule.android.wire.ItemKind
 import dev.hercule.android.wire.ItemStatus
 import dev.hercule.android.wire.QuestionAnswers
+import dev.hercule.android.wire.SessionKind
 import dev.hercule.android.wire.SessionRequest
 import dev.hercule.android.wire.TurnState
 import java.time.ZoneId
@@ -102,6 +103,8 @@ import kotlin.time.Instant
  *   [documentCache] under the session [sessionId], when given.
  */
 data class ThreadUiState(
+    /** The session's kind: a Thread, or an Agent session opened from the Threads list. */
+    val kind: SessionKind,
     val title: String,
     val face: OfficeFace,
     val projectName: String?,

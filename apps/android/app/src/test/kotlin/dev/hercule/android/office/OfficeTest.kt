@@ -5,6 +5,7 @@ import dev.hercule.android.wire.Question
 import dev.hercule.android.wire.QuestionOption
 import dev.hercule.android.wire.QuestionRequest
 import dev.hercule.android.wire.RunnerLifecycle
+import dev.hercule.android.wire.SessionKind
 import dev.hercule.android.wire.SessionStatus
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -51,16 +52,16 @@ class OfficeTest {
         buildSession("s-gone", "An ended thread", SessionStatus.Exited, runnerId = studio.id, lastActivityAt = ago(300.minutes)),
         buildSession("s-nap", "A resumable thread", SessionStatus.Exited, resumable = true, runnerId = studio.id, lastActivityAt = ago(90.minutes)),
         // A run's session is in no lane, but holds a slot on its runner.
-        buildSession("s-run", "Ship release v2.15", SessionStatus.Busy, runId = "run-1", runnerId = box.id, openRequests = listOf(buildCommandRequest("q-run", "npm publish"))),
+        buildSession("s-run", "Ship release v2.15", SessionStatus.Busy, runId = "run-1", runnerId = box.id, kind = SessionKind.Run, openRequests = listOf(buildCommandRequest("q-run", "npm publish"))),
     )
     private val ada = buildAssistant("a-ada", "Ada")
     private val milo = buildAssistant("a-milo", "Milo")
     private val juno = buildAssistant("a-juno", "Juno")
     private val kit = buildAssistant("a-kit", "Kit")
     private val currentSessions = mapOf(
-        ada.id to buildSession("s-ada", "Ada", SessionStatus.Busy, agentId = ada.id, conversationId = "c-ada", runnerId = studio.id, lastActivityAt = now),
-        milo.id to buildSession("s-milo", "Milo", SessionStatus.Idle, agentId = milo.id, conversationId = "c-milo", runnerId = box.id, lastActivityAt = ago(40.minutes)),
-        juno.id to buildSession("s-juno", "Juno", SessionStatus.Exited, resumable = true, agentId = juno.id, conversationId = "c-juno", runnerId = studio.id, lastActivityAt = ago(120.minutes)),
+        ada.id to buildSession("s-ada", "Ada", SessionStatus.Busy, agentId = ada.id, conversationId = "c-ada", runnerId = studio.id, lastActivityAt = now, kind = SessionKind.Assistant),
+        milo.id to buildSession("s-milo", "Milo", SessionStatus.Idle, agentId = milo.id, conversationId = "c-milo", runnerId = box.id, lastActivityAt = ago(40.minutes), kind = SessionKind.Assistant),
+        juno.id to buildSession("s-juno", "Juno", SessionStatus.Exited, resumable = true, agentId = juno.id, conversationId = "c-juno", runnerId = studio.id, lastActivityAt = ago(120.minutes), kind = SessionKind.Assistant),
     )
 
     private val office = buildOffice(

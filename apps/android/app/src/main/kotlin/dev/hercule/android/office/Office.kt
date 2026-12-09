@@ -6,6 +6,7 @@ import dev.hercule.android.wire.Project
 import dev.hercule.android.wire.Runner
 import dev.hercule.android.wire.RunnerLifecycle
 import dev.hercule.android.wire.Session
+import dev.hercule.android.wire.SessionKind
 import dev.hercule.android.wire.SessionRequest
 import kotlin.time.Instant
 
@@ -100,9 +101,9 @@ data class OfficeField(
 /**
  * Builds the Office from what the app has read:
  *
- * - [sessions]: the threads, and any run sessions the caller has. A run session is in no lane
- *   and on no field, because the desktop keeps runs out of Waiting on you (wire doc §C), but it
- *   still counts towards its runner's capacity, since it holds a slot there;
+ * - [sessions]: the Threads, and any run sessions (kind run) the caller has. A run session is
+ *   in no lane and on no field, because the desktop keeps runs out of Waiting on you (wire doc
+ *   §C), but it still counts towards its runner's capacity, since it holds a slot there;
  * - [assistants] and [currentSessions]: each assistant and the current session of its main
  *   conversation, keyed by assistant id. An assistant missing from the map has no session yet;
  * - [runners]: every runner, retired ones included. A retired runner gets no field. A runner
@@ -130,7 +131,7 @@ fun buildOffice(
     val projectsById = projects.associateBy { it.id }
 
     val threads = sessions
-        .filter { it.runId == null && it.agentId == null }
+        .filter { it.kind == SessionKind.Thread }
         .map { session ->
             val pose = decideThreadPose(session, runnersById[session.runnerId])
             val lane = when (pose) {

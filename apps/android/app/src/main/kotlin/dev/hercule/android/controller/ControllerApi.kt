@@ -21,15 +21,20 @@ import dev.hercule.android.wire.Runner
 import dev.hercule.android.wire.Session
 import dev.hercule.android.wire.SessionInputOutcome
 import dev.hercule.android.wire.SessionInputPayload
+import dev.hercule.android.wire.SessionKind
 import dev.hercule.android.wire.SessionRespondToApprovalRequestInput
 import dev.hercule.android.wire.SessionRespondToQuestionInput
+import dev.hercule.android.wire.SettingsPatch
+import dev.hercule.android.wire.SettingsState
 import dev.hercule.android.wire.TranscriptRow
+import dev.hercule.android.wire.UserSettings
 import dev.hercule.android.wire.WireJson
 import dev.hercule.android.wire.WsTicket
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.time.Instant
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.KSerializer
@@ -95,10 +100,17 @@ class ControllerApi(
     suspend fun createWsTicket(): WsTicket =
         send("POST", buildUrl("auth/ws-ticket"), EMPTY_OBJECT, WsTicket.serializer())
 
-    /** Lists every thread (`session.query` with `kind=thread`), reading every page. */
-    suspend fun listThreadSessions(): List<Session> = readAllPages(Session.serializer()) { cursor ->
+    /**
+     * Lists the sessions the Threads list draws from, as the desktop sidebar reads them
+     * (`session.query`), reading every page: the Threads and the Agent sessions, except the
+     * archived ones and the Threads marked Done before [doneSince].
+     */
+    suspend fun listThreadAndAgentSessions(doneSince: Instant): List<Session> = readAllPages(Session.serializer()) { cursor ->
         buildUrl("sessions") {
-            addQueryParameter("kind", "thread")
+            addQueryParameter("kind", SessionKind.Thread.wire)
+            addQueryParameter("kind", SessionKind.Agent.wire)
+            addQueryParameter("doneSince", doneSince.toString())
+            addQueryParameter("archived", "false")
             addQueryParameter("limit", PAGE_LIMIT)
             if (cursor != null) addQueryParameter("cursor", cursor)
         }
@@ -233,6 +245,15 @@ class ControllerApi(
             encode(ConversationSendInput(text)),
             ConversationMessage.serializer(),
         )
+
+    /** Reads the user's settings (`settings.read`): the ones the phone uses, each null while unset. */
+    suspend fun readUserSettings(): UserSettings =
+        send("GET", buildUrl("settings"), null, SettingsState.serializer()).user
+
+    /** Writes the user settings in [user] that are not null (`settings.update`), leaving the rest as they are. */
+    suspend fun updateUserSettings(user: UserSettings) {
+        send("PATCH", buildUrl("settings"), encode(SettingsPatch(user)), JsonObject.serializer())
+    }
 
     /**
      * Reads every page of a list operation and returns their items in order. [buildPageUrl]

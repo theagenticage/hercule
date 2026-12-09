@@ -138,15 +138,6 @@ class AlertRulesTest {
     }
 
     @Test
-    fun `a run session shows no Live Update`() {
-        val decision = decideInOrder(
-            threads(buildSession("s1", runId = "run-1")),
-            threads(buildSession("s1", runId = "run-1", openRequests = listOf(buildCommand("r1")))),
-        )
-        assertTrue(decision.liveUpdates.isEmpty())
-    }
-
-    @Test
     fun `a thread that leaves the list loses its Live Update`() {
         val decision = decideInOrder(
             threads(buildSession("s1")),

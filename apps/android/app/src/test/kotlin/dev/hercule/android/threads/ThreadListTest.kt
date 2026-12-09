@@ -7,6 +7,7 @@ import dev.hercule.android.office.buildProject
 import dev.hercule.android.office.buildRunner
 import dev.hercule.android.office.buildSession
 import dev.hercule.android.office.listWaiting
+import dev.hercule.android.office.listWaitingSessions
 import dev.hercule.android.wire.Session
 import dev.hercule.android.wire.ThreadDone
 import kotlin.test.assertEquals
@@ -93,7 +94,7 @@ class ThreadListTest {
 
         val webshopSection = list.projects.single { it.project == webshop }
         val projectRow = webshopSection.rows.single { it.sessionId == "s-push" }
-        assertEquals(ThreadRowStatus.Waiting, projectRow.status)
+        assertEquals(ThreadRowStatus.Approval, projectRow.status)
         assertEquals("Run git push?", projectRow.detail)
         assertEquals(1, webshopSection.waitingCount)
         assertEquals(0, list.projects.single { it.project == ops }.waitingCount)
@@ -109,7 +110,7 @@ class ThreadListTest {
         val waitingIds = build(sessions).waiting.map { it.sessionId }
 
         assertEquals(listOf("s-b", "s-c", "s-a"), waitingIds)
-        assertEquals(listWaiting(sessions, emptyList(), emptyMap()).map { it.sessionId }, waitingIds)
+        assertEquals(listWaiting(listWaitingSessions(sessions, emptyList()), emptyList(), emptyMap()).map { it.sessionId }, waitingIds)
     }
 
     @Test
@@ -143,25 +144,6 @@ class ThreadListTest {
         assertEquals(ThreadRowStatus.Age, row.status)
         // Marked Done at 09:20, read at 10:00; its last activity, 09:00, would read "1h".
         assertEquals("40m", row.age)
-    }
-
-    @Test
-    fun `leaves run sessions and an agent's sessions out of every section`() {
-        val list = build(
-            listOf(
-                buildThread("s-mine", webshop.id),
-                markWaiting(buildSession("s-run-waiting", projectId = webshop.id, runId = "run-1")),
-                markDone(buildSession("s-run-done", projectId = webshop.id, runId = "run-1"), 10),
-                markWaiting(buildSession("s-agent-waiting", projectId = webshop.id, agentId = "a-triage")),
-                markDone(buildSession("s-agent-done", projectId = webshop.id, agentId = "a-triage"), 10),
-            ),
-            doneLimit = DONE_SHELF_LIMIT,
-        )
-
-        assertEquals(emptyList(), list.waiting)
-        assertEquals(listOf(webshop.id to listOf("s-mine")), listSectionIds(list))
-        assertEquals(0, list.doneCount)
-        assertEquals(emptyList(), list.doneRows)
     }
 
     @Test

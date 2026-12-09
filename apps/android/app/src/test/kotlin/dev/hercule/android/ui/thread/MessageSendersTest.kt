@@ -7,6 +7,7 @@ import dev.hercule.android.threads.MessageSender
 import dev.hercule.android.threads.SenderLink
 import dev.hercule.android.ui.StoreLists
 import dev.hercule.android.wire.Session
+import dev.hercule.android.wire.SessionKind
 import kotlin.test.assertEquals
 import org.junit.Test
 
@@ -17,9 +18,12 @@ import org.junit.Test
 class MessageSendersTest {
     private val ada = buildAssistant("a-ada", "Ada")
     private val lists = StoreLists(
-        threads = listOf(buildSession("s-fix", title = "Fix EU checkout")),
+        sessions = listOf(
+            buildSession("s-fix", title = "Fix EU checkout"),
+            buildSession("s-triage", title = "Triage the flaky test", agentId = "ag-triage", kind = SessionKind.Agent),
+        ),
         assistants = listOf(ada),
-        currentSessions = mapOf(ada.id to buildSession("s-ada", agentId = ada.id, conversationId = ada.mainConversationId)),
+        currentSessions = mapOf(ada.id to buildSession("s-ada", agentId = ada.id, conversationId = ada.mainConversationId, kind = SessionKind.Assistant)),
         runners = emptyList(),
         projects = emptyList(),
     )
@@ -55,8 +59,17 @@ class MessageSendersTest {
     }
 
     @Test
+    fun `names and links a listed Agent session from the lists, over an older read of it`() {
+        val earlier = buildSession("s-triage", title = "Triage", agentId = "ag-triage", kind = SessionKind.Agent)
+        val sender = decideMessageSenders(listOf(buildMessage("m1", "s-triage")), lists, mapOf("s-triage" to earlier)).getValue("s-triage")
+        val reading = (sender as MessageSender.Agent).reading
+        assertEquals("Triage the flaky test", reading.name)
+        assertEquals(SenderLink.Thread("s-triage"), reading.link)
+    }
+
+    @Test
     fun `names a session no list holds from its read, and leaves it unread until the read answers`() {
-        val step = buildSession("s-step", title = "Review the diff", agentId = "ag-reviewer", runId = "run-1")
+        val step = buildSession("s-step", title = "Review the diff", agentId = "ag-reviewer", runId = "run-1", kind = SessionKind.Run)
         assertEquals(mapOf("s-step" to "unread"), decideNames(listOf("s-step")))
         assertEquals(mapOf("s-step" to "Review the diff"), decideNames(listOf("s-step"), mapOf("s-step" to step)))
         assertEquals(mapOf("s-step" to "Another agent"), decideNames(listOf("s-step"), mapOf("s-step" to null)))

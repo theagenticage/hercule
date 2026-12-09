@@ -9,6 +9,7 @@ import dev.hercule.android.controller.awaitValue
 import dev.hercule.android.controller.buildSessionJson
 import dev.hercule.android.controller.readText
 import dev.hercule.android.markdown.parseMarkdown
+import dev.hercule.android.wire.SessionKind
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -43,7 +44,8 @@ class ThreadViewModelTest {
     private fun respondHttp(request: RecordedRequest): MockResponse {
         val url = request.url
         val body = when (url.encodedPath) {
-            "/api/v1/sessions" -> if (url.queryParameter("kind") == "thread") """{"items":[${buildSessionJson("s1")}]}""" else """{"items":[]}"""
+            "/api/v1/sessions" -> if (url.queryParameter("kind") == "thread") """{"items":[${buildSessionJson("s1")},$AGENT_SESSION_JSON]}""" else """{"items":[]}"""
+            "/api/v1/sessions/s-old" -> buildSessionJson("s-old")
             "/api/v1/sessions/s1/transcript" -> {
                 transcriptReleased.await(5, TimeUnit.SECONDS)
                 """{"items":[{"position":1,"at":"$AT","event":{"_tag":"turn.started","turnId":"t1"}}]}"""
@@ -110,8 +112,48 @@ class ThreadViewModelTest {
         assertEquals("Second paragraph, still being written", last.documents["m1"]?.open)
     }
 
+    @Test
+    fun `draws a session the lists do not hold from its own read`() = runTest {
+        val store = buildStore()
+        val states = CopyOnWriteArrayList<ThreadUiState?>()
+        backgroundScope.launch { observeThreadState(store, "s-old", flowOf(emptySet())).collect { states += it } }
+        store.start()
+        val socket = acceptHello(controller)
+        awaitSubscriptions(socket, setOf("session", "assistant", "runner")).values.forEach { socket.send(buildChunk(it, NOTHING_CHANGED)) }
+        // Once the lists show they do not hold s-old, its own read subscribes to the session topic.
+        socket.send(buildChunk(awaitSubscriptions(socket, setOf("session")).getValue("session"), NOTHING_CHANGED))
+
+        assertEquals("Thread s-old", awaitValue { states.lastOrNull() }.title)
+    }
+
+    @Test
+    fun `draws an Agent session the store's sessions hold from that list, with no read of its own`() = runTest {
+        val store = buildStore()
+        val states = CopyOnWriteArrayList<ThreadUiState?>()
+        backgroundScope.launch { observeThreadState(store, "s-agent", flowOf(emptySet())).collect { states += it } }
+        store.start()
+        val socket = acceptHello(controller)
+        // Every subscription, by topic, until the store's three and the transcript's two are in.
+        val topics = setOf("session", "assistant", "runner", "session:s-agent:stream", "session:s-agent:tap")
+        val subscriptions = mutableListOf<Pair<String, String>>()
+        while (!subscriptions.map { it.first }.containsAll(topics)) {
+            val frame = awaitFrame(socket)
+            val topic = frame["payload"]?.jsonObject?.get("topic") ?: continue
+            subscriptions += topic.jsonPrimitive.content to frame.readText("id")
+        }
+        for ((topic, id) in subscriptions) if (topic in setOf("session", "assistant", "runner")) socket.send(buildChunk(id, NOTHING_CHANGED))
+
+        val state = awaitValue { states.lastOrNull() }
+        assertEquals(SessionKind.Agent, state.kind)
+        assertEquals("Thread s-agent", state.title)
+        // A session read of its own would follow the session topic a second time, and read s-agent.
+        assertEquals(1, subscriptions.count { it.first == "session" })
+        assertEquals(emptyList(), controller.httpTargets.filter { it.substringBefore('?') == "/api/v1/sessions/s-agent" })
+    }
+
     private companion object {
         const val AT = "2026-10-13T09:00:00Z"
+        val AGENT_SESSION_JSON = buildSessionJson("s-agent").replace("\"kind\":\"thread\"", "\"kind\":\"agent\"").replace("\"agentId\":null", "\"agentId\":\"ag-triage\"")
         const val NOTHING_CHANGED = """{"_tag":"invalidate","ids":[],"kind":"updated","conversationIds":{}}"""
 
         fun buildChunk(requestId: String, value: String) = """{"_tag":"Chunk","requestId":"$requestId","values":[$value]}"""

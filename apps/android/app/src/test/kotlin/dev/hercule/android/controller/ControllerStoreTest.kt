@@ -10,6 +10,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
 import kotlin.test.assertNotSame
+import kotlin.test.assertSame
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import kotlinx.coroutines.launch
@@ -19,6 +22,7 @@ import kotlinx.serialization.json.jsonObject
 import mockwebserver3.MockResponse
 import mockwebserver3.RecordedRequest
 import okhttp3.Dispatcher
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Test
@@ -31,9 +35,16 @@ class ControllerStoreTest {
     @Volatile
     private var assistantsJson = ASSISTANT_JSON
 
+    // The Threads and Agent sessions the controller lists. A test changes it to change s1.
+    @Volatile
+    private var sessionsJson = buildSessionJson("s1")
+
     // Replies to the next reads of conversation c1's current session, in order, each run on the
     // mock controller's thread so it can block. The default reply is session s9.
     private val c1SessionReplies = LinkedBlockingQueue<() -> String>()
+
+    // How many times session s-old was read.
+    private val sOldReads = AtomicInteger()
 
     // How many times session s1's transcript was read.
     private val s1TranscriptReads = AtomicInteger()
@@ -52,10 +63,11 @@ class ControllerStoreTest {
         val body = when {
             url.encodedPath == "/api/v1/sessions/s7" -> buildSessionJson("s7")
             url.encodedPath == "/api/v1/sessions/s8" -> buildSessionJson("s8")
+            url.encodedPath == "/api/v1/sessions/s-old" -> buildSessionJson("s-old").replace("Thread s-old", "Old thread ${sOldReads.incrementAndGet()}")
             url.encodedPath == "/api/v1/assistants" -> """{"items":[$assistantsJson]}"""
             url.encodedPath == "/api/v1/sessions" && url.queryParameter("conversationId") == "c1" ->
                 c1SessionReplies.poll()?.invoke() ?: buildSessionPage("s9")
-            url.encodedPath == "/api/v1/sessions" -> """{"items":[${buildSessionJson("s1")}]}"""
+            url.encodedPath == "/api/v1/sessions" -> """{"items":[$sessionsJson]}"""
             url.encodedPath == "/api/v1/sessions/s1/transcript" -> {
                 s1TranscriptReads.incrementAndGet()
                 """{"items":[{"position":1,"at":"$AT","event":{"_tag":"turn.started","turnId":"t1"}}]}"""
@@ -118,6 +130,116 @@ class ControllerStoreTest {
     }
 
     @Test
+    fun `reads the Threads and Agent sessions with one Done cutoff, 14 days before the first read`() = runTest {
+        val before = Clock.System.now()
+        val store = buildStore()
+        store.start()
+        val socket = acceptHello(controller)
+        val session = awaitSubscriptions(socket, count = 3).getValue("session")
+        fun awaitDoneSince(): Instant {
+            val target = awaitValue { controller.httpTargets.poll()?.takeIf { "kind=thread" in it } }
+            assertEquals(true, "kind=agent" in target && "archived=false" in target, target)
+            return Instant.parse(checkNotNull("http://controller$target".toHttpUrl().queryParameter("doneSince")))
+        }
+
+        socket.send(buildChunk(session, NOTHING_CHANGED))
+        val first = awaitDoneSince()
+        val after = Clock.System.now()
+        socket.send(buildChunk(session, NOTHING_CHANGED))
+        val second = awaitDoneSince()
+
+        assertEquals(true, first in (before - 14.days)..(after - 14.days), "$first")
+        assertEquals(first, second)
+    }
+
+    /**
+     * Starts [store], collects its presentation, and returns the controller's socket and the
+     * request ids of the store's subscriptions by topic. Projects are read when the connection
+     * comes up; the sessions and the runners on the first push of their topic.
+     */
+    private fun TestScope.startPresentation(store: ControllerStore): Pair<MockController.ServerSocket, Map<String, String>> {
+        backgroundScope.launch { store.presentation.collect {} }
+        store.start()
+        val socket = acceptHello(controller)
+        return socket to awaitSubscriptions(socket, count = 3)
+    }
+
+    @Test
+    fun `the presentation is prepared once the sessions, projects and runners are all read`() = runTest {
+        val store = buildStore()
+        val (socket, requestIds) = startPresentation(store)
+        socket.send(buildChunk(requestIds.getValue("session"), NOTHING_CHANGED))
+        awaitValue { store.sessions.value }
+        awaitValue { store.projects.value }
+        testScheduler.runCurrent()
+        assertEquals(null, store.presentation.value)
+
+        socket.send(buildChunk(requestIds.getValue("runner"), NOTHING_CHANGED))
+
+        val presentation = awaitValue { store.presentation.value }
+        assertEquals(listOf("s1"), presentation.sessions.map { it.id })
+        assertEquals(listOf("s1"), presentation.groupRows.map { it.leadId })
+    }
+
+    @Test
+    fun `a session push whose re-read finds the same list leaves the same presentation`() = runTest {
+        val store = buildStore()
+        val (socket, requestIds) = startPresentation(store)
+        socket.send(buildChunk(requestIds.getValue("runner"), NOTHING_CHANGED))
+        fun pushSession(reads: Int) {
+            socket.send(buildChunk(requestIds.getValue("session"), NOTHING_CHANGED))
+            awaitValue { controller.httpTargets.count { "kind=thread" in it }.takeIf { it == reads } }
+        }
+        pushSession(reads = 1)
+        val first = awaitValue { store.presentation.value }
+
+        pushSession(reads = 2)
+        // The store handles one session push at a time, so the third read starts only after the
+        // second one's list has been stored.
+        pushSession(reads = 3)
+        testScheduler.runCurrent()
+
+        assertSame(first, store.presentation.value)
+    }
+
+    @Test
+    fun `a session push whose re-read finds a changed session prepares a new presentation`() = runTest {
+        val store = buildStore()
+        val (socket, requestIds) = startPresentation(store)
+        socket.send(buildChunk(requestIds.getValue("runner"), NOTHING_CHANGED))
+        socket.send(buildChunk(requestIds.getValue("session"), NOTHING_CHANGED))
+        awaitValue { store.presentation.value }
+
+        sessionsJson = buildSessionJson("s1").replace("Thread s1", "Renamed")
+        socket.send(buildChunk(requestIds.getValue("session"), NOTHING_CHANGED))
+
+        val renamed = awaitValue { store.presentation.value?.takeIf { it.sessions.single().title == "Renamed" } }
+        assertEquals("Renamed", renamed.groupRows.single().title)
+    }
+
+    @Test
+    fun `an observed session is read again on a push that names it, and not on one that names another`() = runTest {
+        val store = buildStore()
+        val observed = mutableListOf<String?>()
+        backgroundScope.launch { store.observeSession("s-old").collect { observed += it?.title } }
+        store.start()
+        val socket = acceptHello(controller)
+        // The store and the observed session each subscribe to the session topic.
+        val sessionSubscriptions = List(4) { awaitFrame(socket) }
+            .filter { it["payload"]!!.jsonObject.readText("topic") == "session" }
+            .map { it.readText("id") }
+        fun push(value: String) = sessionSubscriptions.forEach { socket.send(buildChunk(it, value)) }
+        push(NOTHING_CHANGED)
+        awaitValue { observed.lastOrNull()?.takeIf { it == "Old thread 1" } }
+
+        push("""{"_tag":"invalidate","ids":["s1"],"kind":"updated","conversationIds":{"s1":null}}""")
+        push("""{"_tag":"invalidate","ids":["s-old"],"kind":"updated","conversationIds":{"s-old":null}}""")
+
+        awaitValue { observed.lastOrNull()?.takeIf { it == "Old thread 2" } }
+        assertEquals(2, sOldReads.get())
+    }
+
+    @Test
     fun `a session push for an assistant's conversation reads that assistant's session, not the threads`() = runTest {
         val store = buildStore()
         store.start()
@@ -126,7 +248,7 @@ class ControllerStoreTest {
         socket.send(buildChunk(requestIds.getValue("assistant"), """{"_tag":"invalidate","ids":[],"kind":"updated"}"""))
         awaitValue { store.currentAssistantSessions.value["a1"] }
         socket.send(buildChunk(requestIds.getValue("session"), """{"_tag":"invalidate","ids":[],"kind":"updated","conversationIds":{}}"""))
-        awaitValue { store.threadSessions.value }
+        awaitValue { store.sessions.value }
         // Waits for the first push's last read, the assistant's session, before clearing.
         awaitValue { controller.httpTargets.toList().takeIf { targets -> targets.count { "conversationId" in it } == 2 } }
         controller.httpTargets.clear()
@@ -138,7 +260,7 @@ class ControllerStoreTest {
         val target = awaitValue { controller.httpTargets.poll() }
         assertEquals("/api/v1/sessions", target.substringBefore('?'))
         assertEquals(true, "conversationId=c1" in target, target)
-        assertEquals(listOf("s1"), store.threadSessions.value!!.map { it.id })
+        assertEquals(listOf("s1"), store.sessions.value!!.map { it.id })
     }
 
     @Test

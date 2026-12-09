@@ -1,6 +1,7 @@
 package dev.hercule.android.alerts
 
 import dev.hercule.android.controller.ControllerStore
+import dev.hercule.android.ui.selectThreads
 import dev.hercule.android.wire.Assistant
 import dev.hercule.android.wire.ConversationMessage
 import dev.hercule.android.wire.Session
@@ -57,8 +58,10 @@ class AlertPipeline(
         val followedId = combine(memory, keyOnScreen, ::decideFollowedSessionId)
             .distinctUntilChanged()
             .onEach { followedSessionId.value = it }
-        val waitingIds = store.threadSessions
-            .map { threads -> threads.orEmpty().filter { it.runId == null && it.openRequests.isNotEmpty() }.map { it.id }.toSet() }
+        // Only Threads alert, so no Agent session's transcript is watched.
+        val listedThreads = store.sessions.map { sessions -> sessions?.let(::selectThreads) }
+        val waitingIds = listedThreads
+            .map { threads -> threads.orEmpty().filter { it.openRequests.isNotEmpty() }.map { it.id }.toSet() }
             .distinctUntilChanged()
         // A transcript changes with every streamed token, in its tails. The rules read only
         // its rows, so a token that changes no row starts no decision.
@@ -66,7 +69,7 @@ class AlertPipeline(
             .flatMapLatest { (followed, waiting) -> observeLiveUpdateTranscripts(followed, waiting) }
             .distinctUntilChanged()
         val lists = combine(
-            store.threadSessions,
+            listedThreads,
             store.assistants,
             store.currentAssistantSessions,
             observeAssistantMessages(),
@@ -203,7 +206,7 @@ internal fun buildAlertSnapshot(lists: AlertLists, transcripts: LiveUpdateTransc
     // A thread that left the list has no Live Update, so its transcript is not needed. A
     // thread that has just started waiting may not have its transcript asked for yet.
     val liveUpdateRows = threads
-        .filter { it.id == transcripts.followedSessionId || (it.runId == null && it.openRequests.isNotEmpty()) }
+        .filter { it.id == transcripts.followedSessionId || it.openRequests.isNotEmpty() }
         .associate { it.id to (transcripts.rows[it.id] ?: return null) }
     return AlertSnapshot(threads, sources, liveUpdateRows, keyOnScreen)
 }

@@ -15,6 +15,7 @@ import dev.hercule.android.wire.Question
 import dev.hercule.android.wire.QuestionOption
 import dev.hercule.android.wire.QuestionRequest
 import dev.hercule.android.wire.Session
+import dev.hercule.android.wire.SessionKind
 import dev.hercule.android.wire.SessionRequest
 import dev.hercule.android.wire.SessionStatus
 import dev.hercule.android.wire.TranscriptRow
@@ -31,17 +32,18 @@ fun buildSession(
     title: String = "Fix 3-D Secure checkout",
     status: SessionStatus = SessionStatus.Busy,
     openRequests: List<SessionRequest> = emptyList(),
-    runId: String? = null,
 ): Session = Session(
     id = id,
+    kind = SessionKind.Thread,
     title = title,
+    role = null,
     status = status,
     resumable = false,
     resumeHeld = false,
     permissionProfileId = "profile-1",
     agentId = null,
     conversationId = null,
-    runId = runId,
+    runId = null,
     stepId = null,
     runnerId = "runner-1",
     workspaceId = null,

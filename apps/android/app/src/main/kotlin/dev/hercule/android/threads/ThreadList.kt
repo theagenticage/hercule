@@ -6,6 +6,7 @@ import dev.hercule.android.office.decideThreadPose
 import dev.hercule.android.office.formatAge
 import dev.hercule.android.office.formatRequestQuestion
 import dev.hercule.android.office.listWaiting
+import dev.hercule.android.office.listWaitingSessions
 import dev.hercule.android.wire.Project
 import dev.hercule.android.wire.Runner
 import dev.hercule.android.wire.Session
@@ -22,7 +23,7 @@ import kotlin.time.Instant
  */
 data class ThreadList(
     val waiting: List<ThreadRow>,
-    val projects: List<ProjectSection>,
+    val projects: List<ThreadListProjectSection>,
     val doneCount: Int,
     val doneRows: List<ThreadRow>,
     val hiddenDoneCount: Int,
@@ -35,7 +36,7 @@ data class ThreadList(
  * One project's section: its [project], or null for the threads in no project, its rows, and
  * [waitingCount], how many of them wait on the user.
  */
-data class ProjectSection(val project: Project?, val rows: List<ThreadRow>, val waitingCount: Int)
+data class ThreadListProjectSection(val project: Project?, val rows: List<ThreadRow>, val waitingCount: Int)
 
 /**
  * One row of the Threads list.
@@ -62,8 +63,8 @@ data class ThreadRow(
 /**
  * Builds the Threads list from what the app has read, as the desktop sidebar lists threads:
  *
- * - [sessions]: the threads. Run sessions and an agent's sessions are left out, as the desktop
- *   leaves them out;
+ * - [threads]: the Threads ([dev.hercule.android.ui.selectThreads]), a Thread a run started
+ *   among them;
  * - [runners]: every runner, for each thread's pose. A runner missing from the list counts as
  *   connected;
  * - [projects]: the projects, for each section's name;
@@ -76,13 +77,12 @@ data class ThreadRow(
  * shelf by [buildDoneShelf].
  */
 fun buildThreadList(
-    sessions: List<Session>,
+    threads: List<Session>,
     runners: List<Runner>,
     projects: List<Project>,
     now: Instant,
     doneLimit: Int?,
 ): ThreadList {
-    val threads = sessions.filter { it.runId == null && it.agentId == null }
     val threadsById = threads.associateBy { it.id }
     val runnersById = runners.associateBy { it.id }
     val projectsById = projects.associateBy { it.id }
@@ -101,12 +101,12 @@ fun buildThreadList(
         )
     }
 
-    val waiting = listWaiting(threads, emptyList(), emptyMap()).map { entry ->
+    val waiting = listWaiting(listWaitingSessions(threads, emptyList()), emptyList(), emptyMap()).map { entry ->
         buildRow(threadsById.getValue(entry.sessionId), ThreadRowStatus.Age, entry.activityAt)
     }
     val sections = groupThreadsByProject(threads.filterNot(::isMarkedDone), projects).map { group ->
         val rows = group.threads.map { buildRow(it, decideThreadRowStatus(it, runnersById[it.runnerId]), it.lastActivityAt) }
-        ProjectSection(projectsById[group.projectId], rows, rows.count { it.face.pose == Pose.Waiting })
+        ThreadListProjectSection(projectsById[group.projectId], rows, rows.count { it.face.pose == Pose.Waiting })
     }
     val shelf = buildDoneShelf(threads, doneLimit)
     return ThreadList(

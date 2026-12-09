@@ -46,12 +46,12 @@ sealed interface MessageSender {
 /**
  * Returns how to show the agent of session [senderSessionId] as the sender of a message. A port
  * of `describeSender` in packages/client-core/src/threads/sender.ts, so the phone names a sender
- * as the desktop does. The one difference is the link: the phone opens only the threads it lists
- * and the assistants, so any other session links nowhere.
+ * as the desktop does. The one difference is the link: the phone opens only the sessions it lists
+ * (Threads and Agent sessions) and the assistants, so any other session links nowhere.
  *
  * [session] is that session as the app read it, or null when it cannot be read: it was deleted,
  * the user may not read it, or the read failed. [assistants] is the assistant list the app holds.
- * [opensAsThread] is true when the phone lists the session as a thread, so it can open it.
+ * [opensAsThread] is true when the phone lists the session, so its Thread screen can open it.
  *
  * - A session that answers the conversation of an assistant in [assistants] is shown as that
  *   assistant: its name, its face with headwear, and a link to its page.

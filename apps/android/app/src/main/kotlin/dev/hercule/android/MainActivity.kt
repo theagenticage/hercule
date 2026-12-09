@@ -61,6 +61,7 @@ import dev.hercule.android.ui.thread.ThreadScreen
 import dev.hercule.android.ui.thread.ThreadViewModel
 import dev.hercule.android.ui.threads.ThreadsScreen
 import dev.hercule.android.ui.threads.ThreadsViewModel
+import dev.hercule.android.wire.SessionKind
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -231,7 +232,7 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
         AppLinkOpener(
             canOpen = { kind, target ->
                 when (kind) {
-                    AppLinkKind.Session -> graph.client.value?.store?.threadSessions?.value?.any { it.id == target } == true
+                    AppLinkKind.Session -> graph.client.value?.store?.sessions?.value?.any { it.id == target } == true
                     AppLinkKind.Assistant -> graph.client.value?.store?.assistants?.value?.any { it.id == target } == true
                     else -> false
                 }
@@ -315,7 +316,8 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
                 val viewModel = viewModel { ThreadViewModel(graph, destination.sessionId) }
                 val state by viewModel.state.collectAsStateWithLifecycle()
                 ShowCallFailures(viewModel.calls)
-                MarkOnScreen(graph, ThreadAlertKey(destination.sessionId))
+                // Only a Thread is followed and alerts, so an Agent session is never marked.
+                if (state?.kind == SessionKind.Thread) MarkOnScreen(graph, ThreadAlertKey(destination.sessionId))
                 // While the thread is in front, the things on it are read again at their source.
                 LifecycleResumeEffect(viewModel) {
                     val reports = viewModel.startAttentionReports()

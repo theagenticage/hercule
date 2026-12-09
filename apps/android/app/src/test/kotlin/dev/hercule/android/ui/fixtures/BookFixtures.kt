@@ -9,6 +9,7 @@ import dev.hercule.android.ui.assistant.ReminderCard
 import dev.hercule.android.ui.you.YouUiState
 import dev.hercule.android.ui.you.Licence
 import dev.hercule.android.ui.StoreLists
+import dev.hercule.android.ui.selectThreads
 import dev.hercule.android.ui.office.OfficeUiState
 import dev.hercule.android.ui.thread.ThreadUiState
 import dev.hercule.android.ui.thread.buildThreadBlocks
@@ -34,6 +35,7 @@ import dev.hercule.android.wire.Runner
 import dev.hercule.android.wire.RunnerConnectivity
 import dev.hercule.android.wire.RunnerLifecycle
 import dev.hercule.android.wire.Session
+import dev.hercule.android.wire.SessionKind
 import dev.hercule.android.wire.SessionRequest
 import dev.hercule.android.wire.SessionStatus
 import dev.hercule.android.wire.StreamKind
@@ -136,7 +138,7 @@ private val SESSIONS: List<Session> = listOf(
     buildSession("${SEED_PREFIX}043", "Ship release v2.15", PAYMENTS, BUILD_BOX_2, SessionStatus.Busy, 2, PUBLISH_QUESTION),
     buildSession("${SEED_PREFIX}0d5", "Add iDEAL research", PAYMENTS, BUILD_BOX_2, SessionStatus.Idle, 60),
     buildSession("${SEED_PREFIX}002", "Draft reply to Jonas at Kiteworks", null, BUILD_BOX_2, SessionStatus.Busy, 11),
-    buildSession("${SEED_PREFIX}00b", "Label new issues", WEBSHOP, BUILD_BOX_1, SessionStatus.Busy, 87).copy(runId = "run-label"),
+    buildSession("${SEED_PREFIX}00b", "Label new issues", WEBSHOP, BUILD_BOX_1, SessionStatus.Busy, 87).copy(kind = SessionKind.Run, runId = "run-label"),
 )
 
 private val ADA = buildAssistant(ADA_ID, "Ada", ADA_CONVERSATION_ID)
@@ -145,15 +147,16 @@ private val JUNO = buildAssistant(JUNO_ID, "Juno", "c-juno")
 
 /** The current session of each assistant's main conversation: Ada answers, Milo idles, Juno sleeps. */
 private val ASSISTANT_SESSIONS: Map<String, Session> = mapOf(
-    ADA_ID to buildSession("s-ada", "Ada", null, STUDIO_MAC, SessionStatus.Busy, 0).copy(agentId = ADA_ID, conversationId = ADA_CONVERSATION_ID),
-    MILO_ID to buildSession("s-milo", "Milo", null, STUDIO_MAC, SessionStatus.Idle, 40).copy(agentId = MILO_ID, conversationId = "c-milo"),
+    ADA_ID to buildSession("s-ada", "Ada", null, STUDIO_MAC, SessionStatus.Busy, 0).copy(kind = SessionKind.Assistant, agentId = ADA_ID, conversationId = ADA_CONVERSATION_ID),
+    MILO_ID to buildSession("s-milo", "Milo", null, STUDIO_MAC, SessionStatus.Idle, 40).copy(kind = SessionKind.Assistant, agentId = MILO_ID, conversationId = "c-milo"),
     JUNO_ID to buildSession("s-juno", "Juno", null, BUILD_BOX_2, SessionStatus.Exited, 300)
-        .copy(agentId = JUNO_ID, conversationId = "c-juno", resumable = true),
+        .copy(kind = SessionKind.Assistant, agentId = JUNO_ID, conversationId = "c-juno", resumable = true),
 )
 
 /** The book's records as the store holds them once every list has been read. */
 private val BOOK_LISTS = StoreLists(
-    threads = SESSIONS,
+    // The store lists no run's session.
+    sessions = selectThreads(SESSIONS),
     assistants = listOf(ADA, MILO, JUNO),
     currentSessions = ASSISTANT_SESSIONS,
     runners = listOf(BUILD_BOX_1, STUDIO_MAC, BUILD_BOX_2),
@@ -163,7 +166,8 @@ private val BOOK_LISTS = StoreLists(
 /** Returns the Office of office.html, built by `buildOffice` from the book's records. */
 fun buildBookOfficeState(): OfficeUiState = OfficeUiState(
     office = buildOffice(
-        sessions = BOOK_LISTS.threads,
+        // The run's session holds a slot on its runner.
+        sessions = SESSIONS,
         assistants = BOOK_LISTS.assistants,
         currentSessions = BOOK_LISTS.currentSessions,
         runners = BOOK_LISTS.runners,
@@ -183,6 +187,7 @@ fun buildBookOfficeState(): OfficeUiState = OfficeUiState(
 fun buildBookThreadState(request: SessionRequest = PUSH_REQUEST): ThreadUiState {
     val transcript = FIX_TRANSCRIPT.dropLast(1) + FIX_TRANSCRIPT.last().copy(event = HarnessEvent.RequestOpened(request = request))
     return ThreadUiState(
+        kind = SessionKind.Thread,
         title = "Fix 3‑D Secure checkout for EU cards",
         face = OfficeFace(FIX_ID, Pose.Waiting, isAssistant = false),
         projectName = WEBSHOP.name,
@@ -426,7 +431,9 @@ private fun buildSession(
     val lastActivityAt = BOOK_NOW - minutesAgo.minutes
     return Session(
         id = id,
+        kind = SessionKind.Thread,
         title = title,
+        role = null,
         status = status,
         resumable = false,
         resumeHeld = false,

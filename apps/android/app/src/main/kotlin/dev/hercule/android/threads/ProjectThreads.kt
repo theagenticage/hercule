@@ -2,7 +2,6 @@ package dev.hercule.android.threads
 
 import dev.hercule.android.wire.Project
 import dev.hercule.android.wire.Session
-import kotlin.time.Instant
 
 /**
  * One project's section of the Threads list: its threads, newest started first.
@@ -12,17 +11,6 @@ data class ProjectThreads(
     val projectId: String?,
     val threads: List<Session>,
 )
-
-/**
- * Returns when a thread last started: when its session was created, or when it was last
- * reopened after being marked Done, whichever is later.
- *
- * Ported from `pickLastStartedAt` in packages/client-core/src/threads/project-rows.ts.
- */
-fun pickLastStartedAt(session: Session): Instant {
-    val reopenedAt = session.reopenedAt
-    return if (reopenedAt != null && reopenedAt > session.createdAt) reopenedAt else session.createdAt
-}
 
 /**
  * Returns [threads] grouped by project, as the desktop sidebar groups them:
