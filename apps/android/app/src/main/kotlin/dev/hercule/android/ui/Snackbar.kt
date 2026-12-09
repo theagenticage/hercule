@@ -18,7 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -40,24 +40,24 @@ class ShownSnackbar(val text: String, val onUndo: (() -> Unit)?)
 
 /**
  * The tops of the bars the screens end in ([SnackbarAbove]), in root pixels, by the bar that
- * holds each, oldest first. The snackbar sits above the newest, which is the screen opened last
- * while two screens show during a transition.
+ * holds each. The snackbar sits above the highest, so while two screens show, as during a
+ * transition or a predictive Back gesture, it never drops over the bar of either.
  */
 private class SnackbarFloors {
-    private val tops = mutableStateListOf<Pair<Any, Float>>()
+    private val tops = mutableStateMapOf<Any, Float>()
 
-    /** Returns the top of the newest bar, or null while no screen shows one. */
-    fun readTop(): Float? = tops.lastOrNull()?.second
+    /** Returns the top of the highest bar, or null while no screen shows one. */
+    fun readTop(): Float? = tops.values.minOrNull()
 
     /** Records that the bar [owner] has its top at [top]. */
     fun hold(owner: Any, top: Float) {
-        val index = tops.indexOfFirst { it.first === owner }
-        if (index < 0) tops += owner to top else if (tops[index].second != top) tops[index] = owner to top
+        // Writes only a change, so a layout that moves nothing does not lay out the host again.
+        if (tops[owner] != top) tops[owner] = top
     }
 
     /** Forgets the bar [owner], which has left the screen. */
     fun release(owner: Any) {
-        tops.removeAll { it.first === owner }
+        tops -= owner
     }
 }
 
@@ -68,9 +68,9 @@ private val LocalSnackbarFloors = staticCompositionLocalOf<SnackbarFloors?> { nu
  * draws it once, around every screen, so the snackbar shows on any screen, one still loading
  * included, and opening or leaving a screen neither closes nor restarts it.
  *
- * The snackbar sits just above the bar the screen in front ends in ([SnackbarAbove]): the tab
- * bar, or the composer of the Thread and Assistant screens. A screen with no bar has it at the
- * bottom, clear of the system bars.
+ * The snackbar sits just above the bar the screen ends in ([SnackbarAbove]): the tab bar, or
+ * the composer of the Thread and Assistant screens. A screen with no bar has it at the bottom,
+ * clear of the system bars.
  */
 @Composable
 fun SnackbarHost(snackbar: ShownSnackbar?, content: @Composable () -> Unit) {
