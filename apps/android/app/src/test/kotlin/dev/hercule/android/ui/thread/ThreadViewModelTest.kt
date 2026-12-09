@@ -39,13 +39,29 @@ class ThreadViewModelTest {
     // Holds the transcript's read back until a test lets it through.
     private val transcriptReleased = CountDownLatch(1)
 
+    // Whether the lists hold s1; a test drops it to archive s1 elsewhere.
+    @Volatile private var s1Listed = true
+
+    // Holds s1's own read back until a test lets it through.
+    private val s1ReadReleased = CountDownLatch(1)
+
     @After
     fun stopController() = controller.close()
 
     private fun respondHttp(request: RecordedRequest): MockResponse {
         val url = request.url
         val body = when (url.encodedPath) {
-            "/api/v1/sessions" -> if (url.queryParameter("kind") == "thread") """{"items":[${buildSessionJson("s1")},$AGENT_SESSION_JSON]}""" else """{"items":[]}"""
+            "/api/v1/sessions" -> when {
+                url.queryParameter("kind") != "thread" -> """{"items":[]}"""
+                s1Listed -> """{"items":[${buildSessionJson("s1")},$AGENT_SESSION_JSON]}"""
+                else -> """{"items":[$AGENT_SESSION_JSON]}"""
+            }
+            "/api/v1/sessions/s1" -> {
+                s1ReadReleased.await(5, TimeUnit.SECONDS)
+                buildSessionJson("s1")
+                    .replace("\"title\":\"Thread s1\"", "\"title\":\"Renamed s1\"")
+                    .replace("\"lastActivityAt\"", "\"archived\":{\"at\":\"$AT\",\"by\":\"user\"},\"done\":{\"at\":\"$AT\",\"by\":\"user\"},\"lastActivityAt\"")
+            }
             "/api/v1/sessions/s-old" -> buildSessionJson("s-old")
             "/api/v1/sessions/s1/transcript" -> {
                 transcriptReleased.await(5, TimeUnit.SECONDS)
@@ -126,6 +142,30 @@ class ThreadViewModelTest {
         socket.send(buildChunk(awaitSubscriptions(socket, setOf("session")).getValue("session"), NOTHING_CHANGED))
 
         assertEquals("Thread s-old", awaitValue { states.lastOrNull() }.title)
+    }
+
+    @Test
+    fun `keeps the session it drew while the session that left the lists is read, then draws that read`() = runTest {
+        transcriptReleased.countDown()
+        val store = buildStore()
+        val states = CopyOnWriteArrayList<ThreadUiState?>()
+        buildSignallingScope().launch { observeThreadState(store, "s1", flowOf(emptySet())).collect { states += it } }
+        store.start()
+        val socket = acceptHello(controller)
+        val listSubscriptions = awaitSubscriptions(socket, setOf("session", "assistant", "runner"))
+        listSubscriptions.values.forEach { socket.send(buildChunk(it, NOTHING_CHANGED)) }
+        assertEquals("Thread s1", awaitValue { states.lastOrNull() }.title)
+
+        // s1 is archived elsewhere: the lists, read again, no longer hold it, and its own read is held back.
+        s1Listed = false
+        socket.send(buildChunk(listSubscriptions.getValue("session"), NOTHING_CHANGED))
+        socket.send(buildChunk(awaitSubscriptions(socket, setOf("session")).getValue("session"), NOTHING_CHANGED))
+        awaitValue { controller.httpTargets.find { it == "/api/v1/sessions/s1" } }
+        assertEquals("Thread s1", states.last()?.title)
+
+        s1ReadReleased.countDown()
+        assertEquals("Renamed s1", awaitValue { states.lastOrNull()?.takeIf { it.title == "Renamed s1" } }.title)
+        assertTrue(states.dropWhile { it == null }.none { it == null }, "The screen never goes blank once drawn")
     }
 
     @Test

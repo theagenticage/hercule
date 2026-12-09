@@ -45,6 +45,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.scan
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -160,7 +161,8 @@ internal fun decideMessageSenders(blocks: List<ThreadBlock>, lists: StoreLists, 
 /**
  * Returns the state of the thread whose session is [sessionId], kept current from [store] while
  * the flow is collected. Its session is the one [ControllerStore.sessions] holds, or, once it has
- * left that list, the one [ControllerStore.observeSession] reads. It holds null until the store
+ * left that list, the one [ControllerStore.observeSession] reads, the last one held standing in
+ * until that read answers. It holds null until the store
  * has read the lists and the session.
  * [answeredRequestIds] holds the Requests answered from the screen, as [AnsweredRequests.ids]
  * does.
@@ -180,13 +182,15 @@ internal fun observeThreadState(store: ControllerStore, sessionId: String, answe
         val documents = MessageDocuments(store.documentCache, this)
         val listedSession = store.sessions.map { sessions -> sessions?.find { it.id == sessionId } }
         // A session that left the store's list while open, such as one archived elsewhere, is
-        // read on its own. Only a Thread or an Agent session opens here.
+        // read on its own. Until that read answers, the screen keeps the session it last had.
+        // Only a Thread or an Agent session opens here.
         val unlistedSession = store.sessions
             .map { sessions -> sessions != null && sessions.none { it.id == sessionId } }
             .distinctUntilChanged()
             .flatMapLatest { unlisted -> if (unlisted) store.observeSession(sessionId) else flowOf(null) }
-            .map { read -> read?.takeIf { it.kind == SessionKind.Thread || it.kind == SessionKind.Agent } }
         val session = combine(listedSession, unlistedSession) { listed, read -> listed ?: read }
+            .scan(null as Session?) { held, current -> current ?: held }
+            .map { it?.takeIf { it.kind == SessionKind.Thread || it.kind == SessionKind.Agent } }
         combine(
             combine(store.observeLists(), store.senderSessions, session, ::Triple),
             store.observeTranscript(sessionId).throttleToFrames(),
