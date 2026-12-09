@@ -4,8 +4,6 @@ import dev.hercule.android.controller.ControllerApi
 import dev.hercule.android.controller.ControllerStore
 import dev.hercule.android.controller.LiveConnection
 import dev.hercule.android.credentials.StoredCredentials
-import kotlin.coroutines.CoroutineContext
-import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -21,22 +19,15 @@ import okhttp3.OkHttpClient
  *
  * Creating one starts the store, which starts the live connection.
  */
-class ControllerClient(
-    val credentials: StoredCredentials,
-    httpClient: OkHttpClient,
-    /** Where [scope]'s coroutines run. A test runs them on its virtual clock. */
-    context: CoroutineContext = Dispatchers.Default,
-    /** The clock the live connection's pings and retries measure with, as [context]'s delays do. */
-    timeSource: TimeSource = TimeSource.Monotonic,
-) {
+class ControllerClient(val credentials: StoredCredentials, httpClient: OkHttpClient) {
     /** The scope every coroutine of the signed-in app runs in, the alert pipeline among them. */
-    val scope = CoroutineScope(SupervisorJob() + context)
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     /** The controller's HTTP API, signed in with the stored API Key. */
     val api = ControllerApi(credentials.controllerUrl.toHttpUrl(), credentials.apiKey, httpClient)
 
     /** The live connection, which reports where it stands in [LiveConnection.state]. */
-    val live = LiveConnection(api, httpClient, scope, timeSource)
+    val live = LiveConnection(api, httpClient, scope)
 
     /** The lists the screens and the alerts read. */
     val store = ControllerStore(api, live, scope).apply { start() }

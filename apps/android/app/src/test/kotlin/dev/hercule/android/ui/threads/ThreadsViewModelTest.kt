@@ -8,7 +8,6 @@ import dev.hercule.android.controller.advanceTime
 import dev.hercule.android.controller.awaitFrame
 import dev.hercule.android.controller.awaitValue
 import dev.hercule.android.controller.buildSignallingDispatcher
-import dev.hercule.android.controller.buildSignallingScope
 import dev.hercule.android.controller.readText
 import dev.hercule.android.credentials.StoredCredentials
 import dev.hercule.android.office.AT
@@ -35,6 +34,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.resetMain
@@ -55,8 +55,8 @@ import org.junit.Test
  * put back to what the controller confirmed when its latest write is refused, and a timed snooze
  * wakes its row at its time.
  *
- * The ViewModel and the client run on the test's virtual clock, which its [Clock] reads too, so a
- * snooze ends exactly when the test moves time past it.
+ * The ViewModel runs on the test's virtual clock, which its [Clock] reads too, so a snooze ends
+ * exactly when the test moves time past it.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ThreadsViewModelTest {
@@ -83,11 +83,13 @@ class ThreadsViewModelTest {
     /** The bodies of the settings writes, in order. */
     private val updates = CopyOnWriteArrayList<String>()
 
+    private val client = ControllerClient(StoredCredentials(controller.origin.toString(), "user", "k1", "key-1"), OkHttpClient())
     private lateinit var viewModel: ThreadsViewModel
 
     @After
     fun stop() {
         viewModel.viewModelScope.cancel()
+        runBlocking { client.close() }
         controller.close()
         Dispatchers.resetMain()
     }
@@ -106,13 +108,12 @@ class ThreadsViewModelTest {
     }
 
     /**
-     * Starts the ViewModel on a client, both on the test's virtual clock, lets the store read
-     * every list, and returns the states it draws, oldest first. The client ends with the test.
+     * Starts the ViewModel on the test's virtual clock, lets the store read every list, and
+     * returns the states it draws, oldest first. The client runs on its own threads, and each
+     * of its changes resumes the ViewModel on Main, which signals the wait.
      */
     private fun TestScope.startViewModel(): List<ThreadsUiState?> {
         Dispatchers.setMain(buildSignallingDispatcher())
-        val credentials = StoredCredentials(controller.origin.toString(), "user", "k1", "key-1")
-        val client = ControllerClient(credentials, OkHttpClient(), buildSignallingScope().coroutineContext, testScheduler.timeSource)
         viewModel = ThreadsViewModel(MutableStateFlow(client), clock)
         val states = CopyOnWriteArrayList<ThreadsUiState?>()
         backgroundScope.launch { viewModel.state.collect { states += it } }
@@ -177,16 +178,19 @@ class ThreadsViewModelTest {
     }
 
     @Test
-    fun `folds the Working shelf again and says why when the write is refused`() = runTest(dispatcher) {
+    fun `puts the Working shelf back as the last write the controller took, and says why, when a write is refused`() = runTest(dispatcher) {
         sessions = listOf(buildSession("s-busy", status = SessionStatus.Busy))
-        updateReplies += REFUSED
+        updateReplies += listOf(buildJsonReply("""{"controller":{},"user":{}}"""), REFUSED)
         val states = startViewModel()
         val failures = collectFailures()
 
         viewModel.setWorkingOpen(true)
+        viewModel.setWorkingOpen(false)
 
         assertEquals("Settings are read-only.", awaitValue { failures.firstOrNull() })
-        assertEquals(false, assertIs<SidebarBody.State>(states.last()!!.view.body).working!!.open)
+        testScheduler.runCurrent()
+        assertEquals(listOf("Settings are read-only."), failures.toList())
+        assertEquals(true, assertIs<SidebarBody.State>(states.last()!!.view.body).working!!.open)
     }
 
     @Test
@@ -224,8 +228,7 @@ class ThreadsViewModelTest {
 
     @Test
     fun `wakes a snoozed row at the end of its snooze`() = runTest(dispatcher) {
-        // Before the first minute tick, so only the snooze's own timer can wake the row in time,
-        // and before the live connection's first ping.
+        // Before the first minute tick, so only the snooze's own timer can wake the row in time.
         val until = AT + 20.seconds
         sessions = listOf(buildSession("s-1").copy(snoozedAt = AT - 5.minutes, snoozedUntil = until, snoozeId = "z-1"))
         val states = startViewModel()
