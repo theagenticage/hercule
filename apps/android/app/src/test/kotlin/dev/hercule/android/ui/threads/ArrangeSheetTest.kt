@@ -19,7 +19,8 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * Draws the Arrange sheet open over the book's Threads list: with the default choices in
- * Whitehaven, and with a Show value set on a newer version in Orient Express.
+ * Whitehaven, with a Show value set on a newer version in Orient Express, and in landscape, where
+ * the choices are taller than the sheet and scroll.
  */
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -35,6 +36,11 @@ class ArrangeSheetTest {
     @Config(qualifiers = "w390dp-h844dp-night-xhdpi")
     fun drawsArrangeSheetWithUnknownShowInOrientExpress() =
         captureArrangeSheet(DEFAULT_SIDEBAR_PREFERENCES.copy(show = SidebarShow("later")), dark = true)
+
+    // In landscape the sheet is shorter than its choices, so it scrolls; the capture shows its top.
+    @Test
+    @Config(qualifiers = "w844dp-h390dp-land-xhdpi")
+    fun drawsArrangeSheetInLandscape() = captureArrangeSheet(DEFAULT_SIDEBAR_PREFERENCES.copy(show = SidebarShow("later")), dark = false)
 
     // The sheet is a window of its own, which only a capture of the whole screen includes.
     @OptIn(ExperimentalRoborazziApi::class)

@@ -621,6 +621,7 @@ The book draws an iPhone, and some of it is not Android's or not the wire's. The
 | Code chips in the paragraph Ada is still writing | Plain text, its backticks showing, until the paragraph is finished, as on the desktop ([Messages as markdown](#messages-as-markdown)) |
 | A link's `title` shows as a tooltip on hover (desktop `markdown.tsx`) | No tooltip; the title is read out with the link's text ([Messages as markdown](#messages-as-markdown)) |
 | One row per thread, under its project (`mobile/threads.html`) | One row per workspace, grouped by state or by project, with the desktop's dots, unfolded lines, Arrange sheet and shelves ([Threads](#threads)); in the Office, one row per workspace ([Office](#office)). *(Added 2026-12-08, [#1497](https://github.com/theagenticage/hercule/issues/1497).)* |
+| The glass `.sheet`, which blurs what is behind it | The Arrange sheet is the solid surface, not the book's glass: without a blur, glass would let the list show through the choices ([Threads](#threads)). *(Added 2026-12-09, [#1497](https://github.com/theagenticage/hercule/issues/1497).)* |
 | A details block's chevron darkens on hover (desktop `markdown.css`) | The chevron keeps its colour |
 | A selection on the desktop can run across several messages | A selection stays within one message, each message being its own selection ([Messages as markdown](#messages-as-markdown)). *(Approved by Rogier, 2026-10-18, [#747](https://github.com/theagenticage/hercule/issues/747).)* |
 

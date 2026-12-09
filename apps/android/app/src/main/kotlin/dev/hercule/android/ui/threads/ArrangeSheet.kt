@@ -9,9 +9,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -63,8 +65,8 @@ fun ArrangeSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        // The book's sheet is glass, which blurs what is behind it. Android draws no blur, so the
-        // sheet is the solid surface the glass is tinted with, and the list does not show through.
+        // The phone's sheet is the solid surface, not the book's glass: without a blur, glass would
+        // let the list show through the choices.
         containerColor = colors.surface,
         contentColor = colors.ink,
         tonalElevation = 0.dp,
@@ -74,7 +76,8 @@ fun ArrangeSheet(
             Box(Modifier.padding(top = 8.dp).size(38.dp, 5.dp).background(colors.line, RoundedCornerShape(3.dp)))
         },
     ) {
-        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp)) {
+        // Scrolls when the choices are taller than the sheet may grow, as in landscape or with a large font.
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 14.dp)) {
             ChoiceGroup("Group by", GROUPINGS, preferences.grouping, onSetGrouping)
             ChoiceGroup("Show", SHOWS, preferences.show, onSetShow)
         }

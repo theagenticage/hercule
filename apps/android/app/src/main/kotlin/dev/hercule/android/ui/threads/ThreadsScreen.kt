@@ -192,12 +192,15 @@ fun ThreadsScreen(
                 style = buildUiTextStyle(28.sp, BoldWeight, letterSpacing = (-0.02).em),
                 color = colors.ink,
             )
-            // Drawn on while the list is not arranged the default way, so a hidden row is never a surprise.
+            // Drawn on while the list is not arranged the default way, so a hidden row is never a
+            // surprise, and TalkBack says so. It opens the choices and toggles nothing, so it stays a button.
+            val arranged = preferences.grouping != DEFAULT_SIDEBAR_PREFERENCES.grouping || preferences.show != DEFAULT_SIDEBAR_PREFERENCES.show
             IconButton(
                 BureauIcons.Filter,
                 "Arrange threads",
                 onClick = { arranging = true },
-                on = preferences.grouping != DEFAULT_SIDEBAR_PREFERENCES.grouping || preferences.show != DEFAULT_SIDEBAR_PREFERENCES.show,
+                modifier = Modifier.semantics { stateDescription = if (arranged) "Custom arrangement" else "Default arrangement" },
+                on = arranged,
             )
         }
         if (holdsNoRow(view)) {
