@@ -627,6 +627,23 @@ class ThreadBlocksTest {
 
 
     @Test
+    fun `places an unknown event as a notice, its type without backticks`() {
+        val blocks = buildThreadBlocks(
+            listOf(buildTurnStarted("t1", 0)) +
+                buildUserMessage("t1", "u1", 0, "Fix it") +
+                buildCommand("t1", "c1", 1, 2) +
+                buildUnknownEvent(3, "turn.`plan`.updated") +
+                buildCommand("t1", "c2", 4, 5),
+            emptyList(),
+        )
+
+        assertEquals(listOf("UserBlock", "WorkBlock", "NoticeBlock"), blocks.map { it::class.simpleName })
+        val notice = blocks.filterIsInstance<NoticeBlock>().single()
+        assertEquals("Unknown event: turn.plan.updated" to buildInstant(3), notice.message to notice.at)
+    }
+
+
+    @Test
     fun `places a notice after the running work stretch`() {
         val blocks = buildThreadBlocks(
             listOf(buildTurnStarted("t1", 0)) +
@@ -1066,6 +1083,17 @@ class ThreadBlocksTest {
         buildUserMessage("t2", "u2", 5, "Second") +
         buildCommand("t2", "c2", 6, 7) +
         buildTurnCompleted("t1", 8, state)
+
+    private fun buildUnknownEvent(seconds: Int, originalType: String) = buildRow(
+        seconds,
+        HarnessEvent.Unknown(
+            buildJsonObject {
+                put("_tag", "unknown")
+                put("originalType", originalType)
+                put("payload", buildJsonObject { put("_tag", originalType) })
+            },
+        ),
+    )
 
     private fun buildError(seconds: Int, turnId: String?, errorClass: String, message: String? = null) =
         buildRow(seconds, HarnessEvent.RuntimeError(turnId = turnId, errorClass = errorClass, message = message))

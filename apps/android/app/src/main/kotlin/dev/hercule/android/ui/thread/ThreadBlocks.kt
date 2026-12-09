@@ -154,8 +154,8 @@ data class EndingBlock(override val key: String, val state: TurnState, val durat
  *   question gets none: the agent keeps working, so the note would be false, and the question's
  *   text is already the agent's message above;
  * - a [WarningBlock] per `runtime.warning` row, a [NoticeBlock] per `runtime.notice` row and per
- *   event this build does not know, and an [ErrorBlock] per `runtime.error` row, whose message is
- *   the error class when it has none. None of them is a step of the work, so none ends a stretch;
+ *   event this build does not know ("Unknown event: <type>", the type's backticks removed), and
+ *   an [ErrorBlock] per `runtime.error` row, whose message is the error class when it has none. None of them is a step of the work, so none ends a stretch;
  * - an [EndingBlock] after a turn that was stopped or failed, where the turn ended.
  *
  * A turn ends at its own `turn.completed`, or is cut short: by the next turn or by any other
@@ -323,7 +323,9 @@ fun buildThreadBlocks(
             }
             is HarnessEvent.Unknown -> {
                 val type = event.originalType
-                if (event.subagentId == null && type != null) slots += Placed(NoticeBlock("notice-${row.position}", "Unknown event: $type", at))
+                // The type comes from the runner, so it is untrusted text, and a notice draws each
+                // pair of backticks as inline code. A real event type holds none, so they go.
+                if (event.subagentId == null && type != null) slots += Placed(NoticeBlock("notice-${row.position}", "Unknown event: ${type.replace("`", "")}", at))
             }
             else -> Unit
         }
