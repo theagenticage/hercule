@@ -14,8 +14,8 @@ import kotlinx.serialization.Serializable
 data class AlertSnapshot(
     /** The Threads the store lists ([selectThreads]), a Thread a run started among them. */
     val threads: List<Session>,
-    /** The Agent sessions the store lists that wait on the user: each has an open Request. */
-    val waitingAgentSessions: List<Session>,
+    /** The Agent sessions the store lists, waiting on the user or not. */
+    val agentSessions: List<Session>,
     val assistants: List<AssistantAlertSource>,
     /**
      * The transcript of each thread that may show a Live Update, by session id, in position
@@ -138,13 +138,13 @@ data class AgentSessionAlert(
 data class AlertMessage(val text: String, val fromOwner: Boolean, val at: Instant)
 
 /**
- * Returns the session id of the thread to follow: the session on screen when it is one of
- * [threads], the listed Threads, otherwise the one followed before. The followed thread is the
- * listed Thread the user opened last. An Agent session on screen, or a Thread the list does not
- * hold, follows nothing and leaves the follow as it was. [decideAlerts] may still end the follow.
+ * Returns the session id of the thread to follow: the thread on screen when there is one,
+ * otherwise the one followed before. The followed thread is the thread the user opened last.
+ * One of [agentSessions], the listed Agent sessions, on screen follows nothing and leaves the
+ * follow as it was. [decideAlerts] may still end the follow.
  */
-fun decideFollowedSessionId(memory: AlertMemory, keyOnScreen: AlertKey?, threads: List<Session>): String? =
-    (keyOnScreen as? ThreadAlertKey)?.sessionId?.takeIf { id -> threads.any { it.id == id } } ?: memory.followedSessionId
+fun decideFollowedSessionId(memory: AlertMemory, keyOnScreen: AlertKey?, agentSessions: List<Session>): String? =
+    (keyOnScreen as? ThreadAlertKey)?.sessionId?.takeIf { id -> agentSessions.none { it.id == id } } ?: memory.followedSessionId
 
 /**
  * Decides which alerts to post, re-post and remove, and which Live Updates to show, for
@@ -171,7 +171,7 @@ fun decideFollowedSessionId(memory: AlertMemory, keyOnScreen: AlertKey?, threads
  */
 fun decideAlerts(snapshot: AlertSnapshot, memory: AlertMemory, isFirstList: Boolean): AlertDecision {
     val threads = snapshot.threads
-    val followed = decideFollowedThread(threads, memory, snapshot.keyOnScreen)
+    val followed = decideFollowedThread(threads, snapshot.agentSessions, memory, snapshot.keyOnScreen)
     val changes = mutableListOf<AlertChange>()
     val openRequestIds = mutableMapOf<String, List<String>>()
     val shownAlerts = mutableMapOf<String, ShownAlert>()
@@ -215,7 +215,8 @@ fun decideAlerts(snapshot: AlertSnapshot, memory: AlertMemory, isFirstList: Bool
         }
     }
 
-    for (session in snapshot.waitingAgentSessions) {
+    val waitingAgentSessions = snapshot.agentSessions.filter { it.openRequests.isNotEmpty() }
+    for (session in waitingAgentSessions) {
         val key = ThreadAlertKey(session.id)
         val newest = session.openRequests.last()
         openRequestIds[key.id] = session.openRequests.map { it.requestId }
@@ -250,7 +251,7 @@ fun decideAlerts(snapshot: AlertSnapshot, memory: AlertMemory, isFirstList: Bool
     // version of the app may still name a Thread's alert under its `thread:` key: it is
     // removed as an Agent session's alert would be, which ends no Live Update, and forgotten.
     val listedKeys = snapshot.assistants.map { AssistantAlertKey(it.assistant.id).id } +
-        snapshot.waitingAgentSessions.map { ThreadAlertKey(it.id).id }
+        waitingAgentSessions.map { ThreadAlertKey(it.id).id }
     for (keyId in memory.shownAlerts.keys - listedKeys.toSet()) {
         AlertKey.parse(keyId)?.let { changes += AlertChange.Remove(it) }
     }
@@ -267,8 +268,8 @@ fun decideAlerts(snapshot: AlertSnapshot, memory: AlertMemory, isFirstList: Bool
  * it works or waits on the user, and while it is on screen. It stops being followed when it
  * goes idle or ends off screen, or when the user opens another thread.
  */
-private fun decideFollowedThread(threads: List<Session>, memory: AlertMemory, keyOnScreen: AlertKey?): Session? {
-    val sessionId = decideFollowedSessionId(memory, keyOnScreen, threads) ?: return null
+private fun decideFollowedThread(threads: List<Session>, agentSessions: List<Session>, memory: AlertMemory, keyOnScreen: AlertKey?): Session? {
+    val sessionId = decideFollowedSessionId(memory, keyOnScreen, agentSessions) ?: return null
     val session = threads.find { it.id == sessionId } ?: return null
     return session.takeIf { isLive(it) || keyOnScreen == ThreadAlertKey(sessionId) }
 }

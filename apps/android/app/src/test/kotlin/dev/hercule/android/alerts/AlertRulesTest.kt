@@ -33,14 +33,11 @@ class AlertRulesTest {
     private fun threads(vararg sessions: Session, onScreen: AlertKey? = null) =
         AlertSnapshot(sessions.toList(), emptyList(), emptyList(), emptyMap(), onScreen)
 
-    /** A list holding the Agent session `g1`, waiting on [openRequests], or not listed among the waiting when none is open. */
+    /** A list holding the Agent session `g1`, waiting on [openRequests]. */
     private fun agent(vararg openRequests: SessionRequest, onScreen: AlertKey? = null) =
         AlertSnapshot(
             threads = emptyList(),
-            waitingAgentSessions = listOfNotNull(
-                buildSession("g1", "Review the diff", openRequests = openRequests.toList(), kind = SessionKind.Agent)
-                    .takeIf { openRequests.isNotEmpty() },
-            ),
+            agentSessions = listOf(buildSession("g1", "Review the diff", openRequests = openRequests.toList(), kind = SessionKind.Agent)),
             assistants = emptyList(),
             liveUpdateTranscripts = emptyMap(),
             keyOnScreen = onScreen,
@@ -49,7 +46,7 @@ class AlertRulesTest {
     private fun assistant(session: Session? = null, vararg messages: Pair<Long, ConversationSenderRole>, onScreen: AlertKey? = null) =
         AlertSnapshot(
             threads = emptyList(),
-            waitingAgentSessions = emptyList(),
+            agentSessions = emptyList(),
             assistants = listOf(
                 AssistantAlertSource(buildAssistant(), session, messages.map { (position, role) -> buildMessage(position, "message $position", role) }),
             ),
@@ -301,12 +298,11 @@ class AlertRulesTest {
     }
 
     @Test
-    fun `follows the listed thread on screen, or else the one followed before`() {
-        val listed = listOf(buildSession("s1"), buildSession("s2"))
-        assertEquals("s2", decideFollowedSessionId(AlertMemory(followedSessionId = "s1"), ThreadAlertKey("s2"), listed))
-        assertEquals("s1", decideFollowedSessionId(AlertMemory(followedSessionId = "s1"), poirot, listed))
-        assertEquals("s1", decideFollowedSessionId(AlertMemory(followedSessionId = "s1"), reviewer, listed), "an Agent session follows nothing")
-        assertNull(decideFollowedSessionId(AlertMemory(), null, listed))
+    fun `follows the thread on screen, or else the one followed before`() {
+        val agents = listOf(buildSession("g1", kind = SessionKind.Agent))
+        assertEquals("s2", decideFollowedSessionId(AlertMemory(followedSessionId = "s1"), ThreadAlertKey("s2"), agents))
+        assertEquals("s1", decideFollowedSessionId(AlertMemory(followedSessionId = "s1"), poirot, agents))
+        assertNull(decideFollowedSessionId(AlertMemory(), null, agents))
     }
 
     @Test
@@ -371,14 +367,27 @@ class AlertRulesTest {
     }
 
     @Test
-    fun `an Agent session on screen leaves the followed thread followed`() {
+    fun `a listed Agent session on screen that waits on nothing leaves the followed thread followed`() {
         val working = buildSession("s1")
+        val idleAgent = buildSession("g1", status = SessionStatus.Idle, kind = SessionKind.Agent)
         val decision = decideInOrder(
             threads(working, onScreen = thread),
-            AlertSnapshot(listOf(working), emptyList(), emptyList(), mapOf("s1" to emptyList()), reviewer),
+            AlertSnapshot(listOf(working), listOf(idleAgent), emptyList(), mapOf("s1" to emptyList()), reviewer),
         )
 
         assertEquals("s1", decision.memory.followedSessionId)
         assertEquals("s1", decision.liveUpdate().sessionId)
+    }
+
+    @Test
+    fun `a Thread the list does not hold, on screen, ends the follow`() {
+        val working = buildSession("s1")
+        val decision = decideInOrder(
+            threads(working, onScreen = thread),
+            threads(working, onScreen = ThreadAlertKey("s9")),
+        )
+
+        assertNull(decision.memory.followedSessionId)
+        assertTrue(decision.liveUpdates.isEmpty())
     }
 }

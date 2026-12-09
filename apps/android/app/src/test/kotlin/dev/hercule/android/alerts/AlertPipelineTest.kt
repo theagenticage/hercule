@@ -80,7 +80,7 @@ class AlertPipelineTest {
     }
 
     @Test
-    fun `hands the rules the Threads and, apart, the Agent sessions that wait`() {
+    fun `hands the rules the Threads and, apart, the Agent sessions`() {
         val asking = buildSession("g1", openRequests = listOf(buildCommand("r2")), kind = SessionKind.Agent)
         val working = buildSession("g2", kind = SessionKind.Agent)
 
@@ -88,7 +88,7 @@ class AlertPipelineTest {
         val snapshot = assertNotNull(buildAlertSnapshot(idle.copy(sessions = listOf(waiting, asking, working)), transcriptsRead, null))
 
         assertEquals(listOf("s1"), snapshot.threads.map { it.id })
-        assertEquals(listOf("g1"), snapshot.waitingAgentSessions.map { it.id })
+        assertEquals(listOf("g1", "g2"), snapshot.agentSessions.map { it.id })
     }
 
     @OptIn(ExperimentalCoroutinesApi::class) // for currentTime, the test clock

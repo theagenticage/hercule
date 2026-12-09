@@ -30,7 +30,7 @@ import kotlinx.coroutines.flow.sample
  * builds an [AlertSnapshot], runs [decideAlerts] against the stored [AlertMemory], hands the
  * decision to [applyDecision], and stores the decision's memory.
  *
- * It reads only what alerts need: the threads, the Agent sessions waiting on the user, the
+ * It reads only what alerts need: the threads, the Agent sessions, the
  * assistants with their current sessions, the recent messages of each assistant's main
  * conversation, the transcript of the followed thread, and the running turn of every other
  * thread waiting on the user. No Agent session's transcript is read: only a thread has a Live
@@ -60,8 +60,10 @@ class AlertPipeline(
         loadMemory()
         // Only Threads show Live Updates, so no Agent session's transcript is watched.
         val listedThreads = store.sessions.map { sessions -> sessions?.let(::selectThreads) }
-        val followedId = combine(memory, keyOnScreen, listedThreads) { memory, key, threads ->
-            decideFollowedSessionId(memory, key, threads.orEmpty())
+        // Until the sessions are read, the session on screen cannot be told apart from an Agent
+        // session, so it changes nothing yet.
+        val followedId = combine(memory, keyOnScreen, store.sessions) { memory, key, sessions ->
+            if (sessions == null) memory.followedSessionId else decideFollowedSessionId(memory, key, selectAgentSessions(sessions))
         }
             .distinctUntilChanged()
             .onEach { followedSessionId.value = it }
@@ -215,6 +217,8 @@ internal fun buildAlertSnapshot(lists: AlertLists, transcripts: LiveUpdateTransc
     val liveUpdateRows = threads
         .filter { it.id == transcripts.followedSessionId || it.openRequests.isNotEmpty() }
         .associate { it.id to (transcripts.rows[it.id] ?: return null) }
-    val waitingAgentSessions = sessions.filter { it.kind == SessionKind.Agent && it.openRequests.isNotEmpty() }
-    return AlertSnapshot(threads, waitingAgentSessions, sources, liveUpdateRows, keyOnScreen)
+    return AlertSnapshot(threads, selectAgentSessions(sessions), sources, liveUpdateRows, keyOnScreen)
 }
+
+/** Returns the Agent sessions among [sessions]. */
+private fun selectAgentSessions(sessions: List<Session>): List<Session> = sessions.filter { it.kind == SessionKind.Agent }
