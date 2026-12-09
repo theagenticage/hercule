@@ -464,10 +464,10 @@ class ControllerStoreChangesTest {
     }
 
     @Test
-    fun `a change asked for while an archive is on its way waits for its answer`() = runTest {
+    fun `a change asked for while an archive reads its workspaces waits, and a failed read archives nothing`() = runTest {
         s1Json = DONE_S1_IN_W1_JSON
-        val call = CountDownLatch(1)
-        changeReplies += held(call) { respond("[]") }
+        val read = CountDownLatch(1)
+        workspaceReplies += held(read) { respondRefusal("The controller failed.") }
         val reopenCallsStarted = AtomicInteger()
         val countingClient = OkHttpClient.Builder()
             .eventListener(object : EventListener() {
@@ -478,14 +478,16 @@ class ControllerStoreChangesTest {
             .build()
         val (store, _) = startStore(controller.buildApi(countingClient))
 
-        store.archive(store.planArchiveS1())
-        awaitValue { controller.httpTargets.find { it == "/api/v1/sessions/archive" } }
+        val outcome = store.archive(store.planArchiveS1())
+        awaitValue { controller.httpTargets.find { "workspaceId=w1" in it } }
         store.reopen(listOf("s1"))
         testScheduler.runCurrent()
         assertEquals(0, reopenCallsStarted.get())
-        call.countDown()
+        read.countDown()
 
+        assertEquals(ChangeOutcome.Failed("The controller failed."), awaitOutcome(outcome))
         assertEquals(1, awaitValue { reopenCallsStarted.get().takeIf { it > 0 } })
+        assertTrue(controller.httpTargets.none { it == "/api/v1/sessions/archive" })
     }
 
     private companion object {
