@@ -16,7 +16,9 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
@@ -94,7 +96,8 @@ class ThreadViewModelTest {
     fun `draws the bar before the transcript is read, then streams a reply already parsed, one revision a state`() = runTest {
         val store = buildStore()
         val states = CopyOnWriteArrayList<ThreadUiState?>()
-        buildSignallingScope().launch { observeThreadState(store, "s1", flowOf(emptySet())).collect { states += it } }
+        // On the dispatcher the screen collects it on, so the transcript's frame throttle waits real frames.
+        buildSignallingScope().launch { observeThreadState(store, "s1", flowOf(emptySet())).flowOn(Dispatchers.Default).collect { states += it } }
         store.start()
         val socket = acceptHello(controller)
         awaitSubscriptions(socket, setOf("session", "assistant", "runner")).values.forEach { socket.send(buildChunk(it, NOTHING_CHANGED)) }
@@ -161,6 +164,8 @@ class ThreadViewModelTest {
         socket.send(buildChunk(listSubscriptions.getValue("session"), NOTHING_CHANGED))
         socket.send(buildChunk(awaitSubscriptions(socket, setOf("session")).getValue("session"), NOTHING_CHANGED))
         awaitValue { controller.httpTargets.find { it == "/api/v1/sessions/s1" } }
+        // The read has started, so the lists without s1 are in; the state they build is drawn once the scheduler runs.
+        testScheduler.runCurrent()
         assertEquals("Thread s1", states.last()?.title)
 
         s1ReadReleased.countDown()

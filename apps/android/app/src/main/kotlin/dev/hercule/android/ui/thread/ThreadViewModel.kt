@@ -58,7 +58,7 @@ class ThreadViewModel(private val graph: AppGraph, private val sessionId: String
 
     /** The thread, or null while it has not been read. See [observeThreadState]. */
     val state: StateFlow<ThreadUiState?> = graph.client
-        .readFromClient { client -> observeThreadState(client.store, sessionId, answered.ids) }
+        .readFromClient { client -> observeThreadState(client.store, sessionId, answered.ids).flowOn(Dispatchers.Default) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MILLIS), null)
 
     /** Answers the approval Request [requestId] with [decision], unless it is answered already. */
@@ -170,10 +170,11 @@ internal fun decideMessageSenders(blocks: List<ThreadBlock>, lists: StoreLists, 
  * The bar is drawn as soon as the lists are read: until the transcript has been read too, the
  * state has no blocks, so a long transcript does not keep the whole screen blank.
  *
- * Everything is worked out off the main thread: the blocks, and the markdown of each message,
- * which [MessageDocuments] parses, the newest first. The transcript is read at most once a
- * frame ([throttleToFrames]), so a burst of tokens builds one state, and no token waits longer
- * than a frame.
+ * It runs on its collector's dispatcher, and [ThreadViewModel] collects it on
+ * [Dispatchers.Default], so everything is worked out off the main thread: the blocks, and the
+ * markdown of each message, which [MessageDocuments] parses, the newest first. The transcript
+ * is read at most once a frame ([throttleToFrames]), so a burst of tokens builds one state, and
+ * no token waits longer than a frame.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 internal fun observeThreadState(store: ControllerStore, sessionId: String, answeredRequestIds: Flow<Set<String>>): Flow<ThreadUiState?> =
@@ -221,4 +222,4 @@ internal fun observeThreadState(store: ControllerStore, sessionId: String, answe
                 senders = senders,
             )
         }.collect { send(it) }
-    }.flowOn(Dispatchers.Default)
+    }
