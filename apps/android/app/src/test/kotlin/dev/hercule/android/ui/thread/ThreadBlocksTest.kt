@@ -117,13 +117,12 @@ class ThreadBlocksTest {
     }
 
     @Test
-    fun `lists the kinds in the order each first appears, and leaves reasoning out`() {
+    fun `lists the kinds in the order each first appears`() {
         val items = listOf(
             buildItem(ItemKind.ToolCall),
-            buildItem(ItemKind.Reasoning),
             buildItem(ItemKind.CommandExecution),
             buildItem(ItemKind.ToolCall),
-            buildItem(ItemKind.FileChange, "a.ts"),
+            buildItem(ItemKind.FileChange),
             buildItem(ItemKind.CommandExecution),
         )
 
@@ -131,18 +130,34 @@ class ThreadBlocksTest {
     }
 
     @Test
-    fun `counts distinct files, and each change that names none`() {
+    fun `leaves reasoning out`() {
+        val items = listOf(buildItem(ItemKind.Reasoning), buildItem(ItemKind.CommandExecution), buildItem(ItemKind.Reasoning))
+
+        assertEquals(listOf("ran 1 command"), summarizeWork(items))
+    }
+
+    @Test
+    fun `counts distinct files where the changes name them, and each change that names none`() {
         val items = listOf(
-            buildItem(ItemKind.FileChange, "a.ts", "b.ts"),
-            buildItem(ItemKind.FileChange, "a.ts"),
+            buildItem(ItemKind.FileChange, "src/a.ts"),
+            buildItem(ItemKind.FileChange, "src/a.ts"),
+            buildItem(ItemKind.FileChange, "src/b.ts", "src/c.ts"),
             buildItem(ItemKind.FileChange),
-            buildItem(ItemKind.FileChange, "c.ts"),
-            buildItem(ItemKind.FileRead, "a.ts"),
-            buildItem(ItemKind.FileRead, "a.ts"),
-            buildItem(ItemKind.FileRead, "d.ts"),
         )
 
-        assertEquals(listOf("edited 4 files", "read 2 files"), summarizeWork(items))
+        assertEquals(listOf("edited 4 files"), summarizeWork(items))
+    }
+
+    @Test
+    fun `counts the files read apart from the files changed, each distinct`() {
+        val items = listOf(
+            buildItem(ItemKind.FileRead, "src/a.ts"),
+            buildItem(ItemKind.FileRead, "src/a.ts"),
+            buildItem(ItemKind.FileChange, "src/a.ts"),
+            buildItem(ItemKind.FileRead, "src/b.ts"),
+        )
+
+        assertEquals(listOf("read 2 files", "edited 1 file"), summarizeWork(items))
     }
 
     @Test

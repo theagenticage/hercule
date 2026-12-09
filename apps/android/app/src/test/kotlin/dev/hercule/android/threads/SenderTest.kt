@@ -35,6 +35,8 @@ class SenderTest {
         )
     }
 
+    // The source links this session to its thread; the phone links only a session it lists, and
+    // this case passes one it does not, so it has no link.
     @Test
     fun `shows an assistant's session whose assistant is not listed by its title`() {
         assertEquals(
@@ -43,6 +45,7 @@ class SenderTest {
         )
     }
 
+    // Phone-only: client-core links every session it reads, the phone only one it lists.
     @Test
     fun `shows a session the phone does not list as a thread without a link`() {
         val stepSession = buildSession(senderId, title = "Review the diff", agentId = "ag-reviewer", runId = "run-1", kind = SessionKind.Run)
