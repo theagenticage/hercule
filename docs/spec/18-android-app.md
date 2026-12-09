@@ -117,7 +117,7 @@ The app shares no code with `client-core` ([ADR 0042](../adr/0042-the-phone-app-
 | `formatAge` | `threads/age.ts` | `office/Age.kt` |
 | `buildThreadBlocks` | `threads/blocks.ts` | `ui/thread/ThreadBlocks.kt` |
 | `summarizeWork` | `threads/work-summary.ts` | `ui/thread/ThreadBlocks.kt` |
-| `isDrawnItem`, `readReasoningOnlyText` *(added 2026-12-04, [#1406](https://github.com/theagenticage/hercule/issues/1406))* | `threads/turns.ts` | `ui/thread/ThreadBlocks.kt` |
+| `isDrawnItem`, `isReasoningOnly` *(added 2026-12-04, [#1406](https://github.com/theagenticage/hercule/issues/1406))* | `threads/turns.ts` | `ui/thread/ThreadBlocks.kt` |
 | `describeWorkStretch` *(added 2026-12-04, [#1406](https://github.com/theagenticage/hercule/issues/1406))* | `threads/work-summary.ts` | `ui/thread/ThreadBlocks.kt` |
 | `formatDuration` | `threads/duration.ts` | `ui/thread/ThreadBlocks.kt` |
 | The question draft | `threads/question-draft.ts` | `ui/thread/QuestionDraft.kt` |
