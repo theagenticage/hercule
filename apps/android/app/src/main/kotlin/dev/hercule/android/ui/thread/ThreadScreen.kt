@@ -64,6 +64,7 @@ import dev.hercule.android.ui.Composer
 import dev.hercule.android.ui.Hairline
 import dev.hercule.android.ui.InlineCodeStyle
 import dev.hercule.android.ui.NavBar
+import dev.hercule.android.ui.SnackbarAbove
 import dev.hercule.android.ui.TextRun
 import dev.hercule.android.ui.UserBubble
 import dev.hercule.android.ui.buildUiTextStyle
@@ -171,24 +172,27 @@ fun ThreadScreen(
             head = { ThreadHead(state) },
         )
         Transcript(state, onOpenSender, Modifier.weight(1f).fillMaxWidth().background(colors.surface).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)))
-        Column(Modifier.background(colors.surface).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))) {
-            state.openRequest?.let { request ->
-                RequestDock(
-                    request,
-                    state.face,
-                    state.openRequestAnswered,
-                    onDecide,
-                    onAnswer,
-                    Modifier.padding(horizontal = 8.dp).dockUnderComposer(),
+        // The app's snackbar shows just above the composer, and the Request docked over it.
+        SnackbarAbove {
+            Column(Modifier.background(colors.surface).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))) {
+                state.openRequest?.let { request ->
+                    RequestDock(
+                        request,
+                        state.face,
+                        state.openRequestAnswered,
+                        onDecide,
+                        onAnswer,
+                        Modifier.padding(horizontal = 8.dp).dockUnderComposer(),
+                    )
+                }
+                val reason = state.resumeBlockedReason
+                Composer(
+                    if (reason == null) "Reply or steer…" else "This thread can't be resumed: $reason.",
+                    onSend,
+                    Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                    enabled = reason == null,
                 )
             }
-            val reason = state.resumeBlockedReason
-            Composer(
-                if (reason == null) "Reply or steer…" else "This thread can't be resumed: $reason.",
-                onSend,
-                Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
-                enabled = reason == null,
-            )
         }
     }
 }

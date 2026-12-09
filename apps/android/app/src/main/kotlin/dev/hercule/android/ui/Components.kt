@@ -3,6 +3,7 @@ package dev.hercule.android.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -280,7 +281,8 @@ fun LaneTitle(title: String) {
 
 /**
  * Draws one colleague's row, the book's `.row`: the [face], the [title] with [end] at its right,
- * and the [detail] line under them. A tap opens the colleague with [onOpen].
+ * and the [detail] line under them. A tap opens the colleague with [onOpen], and a long press
+ * calls [onLongPress] when it is set.
  */
 @Composable
 fun ColleagueRow(
@@ -289,6 +291,7 @@ fun ColleagueRow(
     onOpen: () -> Unit,
     end: @Composable () -> Unit,
     modifier: Modifier = Modifier,
+    onLongPress: (() -> Unit)? = null,
     detail: @Composable RowScope.() -> Unit,
 ) {
     val colors = bureauColors
@@ -296,7 +299,13 @@ fun ColleagueRow(
         modifier
             .fillMaxWidth()
             .heightIn(min = 62.dp)
-            .clickable(role = Role.Button, onClickLabel = "Open $title", onClick = onOpen)
+            .combinedClickable(
+                role = Role.Button,
+                onClickLabel = "Open $title",
+                onLongClickLabel = "Show actions",
+                onLongClick = onLongPress,
+                onClick = onOpen,
+            )
             .padding(horizontal = 8.dp, vertical = 9.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,

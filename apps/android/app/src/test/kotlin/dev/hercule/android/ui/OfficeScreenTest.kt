@@ -20,18 +20,18 @@ import org.robolectric.annotation.GraphicsMode
 class OfficeScreenTest {
     @Test
     @Config(qualifiers = "w390dp-h844dp-xhdpi")
-    fun drawsOfficeInWhitehaven() = captureScreen(dark = false) { OfficeScreen(buildBookOfficeState(), onOpen = {}, onDecide = { _, _ -> }, onSelectTab = {}) }
+    fun drawsOfficeInWhitehaven() = captureScreen(dark = false) { OfficeScreen(buildBookOfficeState(), onOpen = {}, onDecide = { _, _ -> }, onRowAction = { _, _ -> }, onSelectTab = {}) }
 
     @Test
     @Config(qualifiers = "w390dp-h844dp-night-xhdpi")
-    fun drawsOfficeInOrientExpress() = captureScreen(dark = true) { OfficeScreen(buildBookOfficeState(), onOpen = {}, onDecide = { _, _ -> }, onSelectTab = {}) }
+    fun drawsOfficeInOrientExpress() = captureScreen(dark = true) { OfficeScreen(buildBookOfficeState(), onOpen = {}, onDecide = { _, _ -> }, onRowAction = { _, _ -> }, onSelectTab = {}) }
 
     @Test
     @Config(qualifiers = "w390dp-h844dp-xhdpi")
     fun drawsOfficeAtDoubleFontScale() = captureScreen(dark = false) {
         val density = LocalDensity.current
         CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 2f)) {
-            OfficeScreen(buildBookOfficeState(), onOpen = {}, onDecide = { _, _ -> }, onSelectTab = {})
+            OfficeScreen(buildBookOfficeState(), onOpen = {}, onDecide = { _, _ -> }, onRowAction = { _, _ -> }, onSelectTab = {})
         }
     }
 }

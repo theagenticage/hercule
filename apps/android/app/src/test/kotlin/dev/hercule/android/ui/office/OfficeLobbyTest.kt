@@ -104,7 +104,7 @@ class OfficeLobbyTest {
         compose.setContent {
             BureauTheme(dark = dark) {
                 Box(Modifier.fillMaxSize().background(bureauColors.bg)) {
-                    OfficeScreen(state, onOpen = { opened += it }, onDecide = { _, _ -> }, onSelectTab = {})
+                    OfficeScreen(state, onOpen = { opened += it }, onDecide = { _, _ -> }, onRowAction = { _, _ -> }, onSelectTab = {})
                 }
             }
         }

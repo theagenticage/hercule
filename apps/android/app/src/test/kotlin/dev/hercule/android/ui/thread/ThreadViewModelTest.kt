@@ -316,7 +316,7 @@ class ThreadViewModelTest {
                 }
             })
             .build()
-        val client = ControllerClient(StoredCredentials(controller.origin.toString(), "user", "k1", "key-1"), httpClient).also { startedClient = it }
+        val client = ControllerClient(StoredCredentials(controller.origin.toString(), "user", "k1", "key-1"), httpClient, recommendSnackbarTimeout = { base, _ -> base }).also { startedClient = it }
         val viewModel = ThreadViewModel(MutableStateFlow(client), "s1").also { startedViewModel = it }
         backgroundScope.launch { viewModel.state.collect {} }
         viewModel.startMarkingSeen()

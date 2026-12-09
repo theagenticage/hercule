@@ -31,7 +31,7 @@ import org.robolectric.annotation.GraphicsMode
 class LandscapeScreenTest {
     @Test
     @Config(qualifiers = "w844dp-h390dp-land-xhdpi")
-    fun drawsOfficeBesideACutout() = captureBesideCutout { OfficeScreen(buildBookOfficeState(), onOpen = {}, onDecide = { _, _ -> }, onSelectTab = {}) }
+    fun drawsOfficeBesideACutout() = captureBesideCutout { OfficeScreen(buildBookOfficeState(), onOpen = {}, onDecide = { _, _ -> }, onRowAction = { _, _ -> }, onSelectTab = {}) }
 
     @Test
     @Config(qualifiers = "w844dp-h390dp-land-xhdpi")

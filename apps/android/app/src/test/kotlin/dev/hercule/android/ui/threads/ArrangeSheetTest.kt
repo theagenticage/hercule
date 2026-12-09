@@ -61,6 +61,7 @@ class ArrangeSheetTest {
                     onSetShow = {},
                     onToggleUnfolded = {},
                     onShowQuiet = {},
+                    onRowAction = { _, _ -> },
                     onSelectTab = {},
                 )
             }

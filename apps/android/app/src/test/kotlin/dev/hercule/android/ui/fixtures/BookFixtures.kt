@@ -189,6 +189,7 @@ fun buildBookOfficeState(): OfficeUiState = OfficeUiState(
     projects = PROJECTS,
     answeredRequestIds = emptySet(),
     waitingCount = BOOK_PRESENTATION.waitingSessions.size,
+    groupRows = BOOK_PRESENTATION.groupRows.associateBy { it.key },
 )
 
 /**
@@ -390,7 +391,15 @@ private fun buildThreadsState(sessions: List<Session>, doneShelfLimit: Int?, pre
         lastOpen = emptyMap(),
         preferences = preferences,
     )
-    return ThreadsUiState(selectSidebar(presentation, choices), preferences, PROJECTS, BOOK_NOW, ZoneId.of("UTC"), presentation.waitingSessions.size)
+    return ThreadsUiState(
+        selectSidebar(presentation, choices),
+        preferences,
+        PROJECTS,
+        BOOK_NOW,
+        ZoneId.of("UTC"),
+        presentation.waitingSessions.size,
+        presentation.groupRows.associateBy { it.key },
+    )
 }
 
 /** The moment the Fix thread's turn started: 09:02 UTC. */

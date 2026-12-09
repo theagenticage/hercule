@@ -168,7 +168,15 @@ class ThreadsViewModel(private val client: StateFlow<ControllerClient?>, private
                     lastOpen = memory.lastOpen,
                     preferences = preferences,
                 )
-                ThreadsUiState(selectSidebar(presentation, choices), preferences, projects, now, ZoneId.systemDefault(), presentation.waitingSessions.size)
+                ThreadsUiState(
+                    selectSidebar(presentation, choices),
+                    preferences,
+                    projects,
+                    now,
+                    ZoneId.systemDefault(),
+                    presentation.waitingSessions.size,
+                    presentation.groupRows.associateBy { it.key },
+                )
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MILLIS), null)

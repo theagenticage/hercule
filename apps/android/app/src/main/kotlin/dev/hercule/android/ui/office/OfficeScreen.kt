@@ -3,6 +3,7 @@ package dev.hercule.android.ui.office
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -38,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,6 +76,9 @@ import dev.hercule.android.theme.BureauScales
 import dev.hercule.android.theme.MediumWeight
 import dev.hercule.android.theme.RegularWeight
 import dev.hercule.android.threads.GroupAsk
+import dev.hercule.android.threads.GroupRow
+import dev.hercule.android.threads.RowAction
+import dev.hercule.android.threads.listRowActions
 import dev.hercule.android.ui.BureauButton
 import dev.hercule.android.ui.BureauElevation
 import dev.hercule.android.ui.ButtonLook
@@ -97,6 +102,7 @@ import dev.hercule.android.ui.drawTopHairline
 import dev.hercule.android.ui.glassShadow
 import dev.hercule.android.ui.pickProjectTint
 import dev.hercule.android.ui.thread.buildDockTitle
+import dev.hercule.android.ui.threads.RowSheet
 import dev.hercule.android.ui.threads.SessionDots
 import dev.hercule.android.ui.threads.appendAsk
 import dev.hercule.android.wire.ApprovalDecision
@@ -106,10 +112,17 @@ import dev.hercule.android.wire.Project
 /**
  * What the Office screen draws: the [office] from `buildOffice`, the [projects] that tint each
  * project's rug, the [answeredRequestIds] whose answer was sent from here and has not failed,
- * and [waitingCount], how many sessions wait on the user, as Waiting on you lists them (`SessionPresentation.waitingSessions`), on the
- * tab bar's Threads tab.
+ * [waitingCount], how many sessions wait on the user, as Waiting on you lists them (`SessionPresentation.waitingSessions`), on the
+ * tab bar's Threads tab, and [groupRows], every row of the presentation by its key, which a
+ * row's long press and its sheet look the row up in.
  */
-data class OfficeUiState(val office: Office, val projects: List<Project>, val answeredRequestIds: Set<String>, val waitingCount: Int)
+data class OfficeUiState(
+    val office: Office,
+    val projects: List<Project>,
+    val answeredRequestIds: Set<String>,
+    val waitingCount: Int,
+    val groupRows: Map<String, GroupRow>,
+)
 
 /**
  * Draws the Office, the book's mobile/office.html: the title and the receipt, the plan of
@@ -118,17 +131,27 @@ data class OfficeUiState(val office: Office, val projects: List<Project>, val an
  * The first row of Waiting on you is drawn as the ask card when its Request is an approval, so
  * it can be answered from here: [onDecide] gets the row and the decision. [onOpen] opens a row's
  * thread or assistant; [onSelectTab] switches tabs.
+ *
+ * A long press on a lane's row, the ask card included, opens its [RowSheet] when the row is a
+ * group row that offers actions; [onRowAction] takes the action picked there on the row as it is
+ * then. An assistant, a waiting Agent session no group row holds and the plan offer nothing.
  */
 @Composable
 fun OfficeScreen(
     state: OfficeUiState,
     onOpen: (OfficeRow) -> Unit,
     onDecide: (OfficeRow, ApprovalDecision) -> Unit,
+    onRowAction: (GroupRow, RowAction) -> Unit,
     onSelectTab: (Tab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = bureauColors
     val office = state.office
+    var sheetRowKey by rememberSaveable { mutableStateOf<String?>(null) }
+    // Null for a row that offers nothing, so its long press does nothing.
+    val longPress = { row: OfficeRow ->
+        state.groupRows[row.key]?.takeIf { listRowActions(it).isNotEmpty() }?.let { { sheetRowKey = row.key } }
+    }
     Column(modifier.fillMaxSize().background(colors.bg)) {
         Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))) {
             // The hairline runs to the screen's edges; the text keeps clear of the cutout.
@@ -157,16 +180,26 @@ fun OfficeScreen(
                     val previousIsAsk = index == 1 && lane.kind == OfficeLaneKind.Waiting && lane.rows[0].request is ApprovalRequest
                     when {
                         index == 0 && lane.kind == OfficeLaneKind.Waiting && request is ApprovalRequest ->
-                            AskCard(row, request, findRunnerName(office.fields, row), state.projects, request.requestId in state.answeredRequestIds, onOpen, onDecide)
+                            AskCard(
+                                row,
+                                request,
+                                findRunnerName(office.fields, row),
+                                state.projects,
+                                request.requestId in state.answeredRequestIds,
+                                onOpen,
+                                longPress(row),
+                                onDecide,
+                            )
                         // The book's `.ask + .row` puts a gap under the ask card, and `.row + .row` a line between two rows.
-                        previousIsAsk -> OfficeRowLine(row, state.projects, onOpen, Modifier.padding(top = 6.dp))
-                        else -> OfficeRowLine(row, state.projects, onOpen, if (index > 0) Modifier.drawTopHairline(colors.lineSoft) else Modifier)
+                        previousIsAsk -> OfficeRowLine(row, state.projects, onOpen, longPress(row), Modifier.padding(top = 6.dp))
+                        else -> OfficeRowLine(row, state.projects, onOpen, longPress(row), if (index > 0) Modifier.drawTopHairline(colors.lineSoft) else Modifier)
                     }
                 }
             }
         }
         TabBar(Tab.Office, state.waitingCount, onSelectTab)
     }
+    sheetRowKey?.let { RowSheet(it, state.groupRows, onRowAction, onDismiss = { sheetRowKey = null }) }
 }
 
 /** Draws the receipt, the book's `.receipt`: one count per lane, the waiting count bold in the waiting colour. */
@@ -397,7 +430,8 @@ private fun OfficeLaneHead(lane: OfficeLane) {
 /**
  * Draws the ask card, the book's `.ask`: the oldest waiting row, with a group's dots after its
  * title, its question and the two answers one thumb away. Allow and Deny show only when [request] accepts them, and stop
- * taking taps once the Request is [answered].
+ * taking taps once the Request is [answered]. A tap on the card's head calls [onOpen], and a long
+ * press [onLongPress], unless it is null.
  */
 @Composable
 private fun AskCard(
@@ -407,6 +441,7 @@ private fun AskCard(
     projects: List<Project>,
     answered: Boolean,
     onOpen: (OfficeRow) -> Unit,
+    onLongPress: (() -> Unit)?,
     onDecide: (OfficeRow, ApprovalDecision) -> Unit,
 ) {
     val colors = bureauColors
@@ -421,7 +456,14 @@ private fun AskCard(
             .padding(14.dp),
     ) {
         Row(
-            Modifier.clickable(role = Role.Button, onClickLabel = "Open ${row.title}") { onOpen(row) }.describeSummary(row),
+            Modifier
+                .combinedClickable(
+                    role = Role.Button,
+                    onClickLabel = "Open ${row.title}",
+                    onLongClickLabel = "Show actions",
+                    onLongClick = onLongPress,
+                ) { onOpen(row) }
+                .describeSummary(row),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -482,15 +524,17 @@ private fun AskCard(
 /**
  * Draws one colleague, the book's `.row`: the face, the title, a group's dots and its age, and
  * the detail line, whose state is in the waiting colour while the colleague waits on the user.
- * The dots take no tap of their own: a tap anywhere opens the row.
+ * The dots take no tap of their own: a tap anywhere opens the row, and a long press calls
+ * [onLongPress], unless it is null.
  */
 @Composable
-private fun OfficeRowLine(row: OfficeRow, projects: List<Project>, onOpen: (OfficeRow) -> Unit, modifier: Modifier = Modifier) {
+private fun OfficeRowLine(row: OfficeRow, projects: List<Project>, onOpen: (OfficeRow) -> Unit, onLongPress: (() -> Unit)?, modifier: Modifier = Modifier) {
     val colors = bureauColors
     ColleagueRow(
         row.face,
         row.title,
         onOpen = { onOpen(row) },
+        onLongPress = onLongPress,
         end = {
             row.summary?.let { SessionDots(it) }
             Text(row.age.orEmpty(), style = buildUiTextStyle(12.sp), color = colors.faint)

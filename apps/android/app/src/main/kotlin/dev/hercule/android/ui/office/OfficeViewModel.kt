@@ -34,6 +34,7 @@ class OfficeViewModel(private val graph: AppGraph) : ViewModel() {
                     lists.projects,
                     answeredRequestIds,
                     presentation.waitingSessions.size,
+                    presentation.groupRows.associateBy { it.key },
                 )
             }
         }

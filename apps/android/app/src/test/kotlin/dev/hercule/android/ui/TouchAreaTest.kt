@@ -281,6 +281,7 @@ class TouchAreaTest {
                     onSetShow = {},
                     onToggleUnfolded = { onToggleUnfolded() },
                     onShowQuiet = {},
+                    onRowAction = { _, _ -> },
                     onSelectTab = {},
                 )
             }

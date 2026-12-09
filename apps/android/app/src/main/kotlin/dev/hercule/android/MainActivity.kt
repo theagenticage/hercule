@@ -40,9 +40,13 @@ import dev.hercule.android.alerts.EXTRA_ALERT_DESTINATION
 import dev.hercule.android.alerts.ThreadAlertKey
 import dev.hercule.android.app.AppGraph
 import dev.hercule.android.app.BackgroundPermissions
+import dev.hercule.android.threads.GroupRow
+import dev.hercule.android.threads.RowAction
 import dev.hercule.android.threads.SenderLink
 import dev.hercule.android.ui.BureauTheme
+import dev.hercule.android.ui.LocalSnackbar
 import dev.hercule.android.ui.ShowCallFailures
+import dev.hercule.android.ui.ShownSnackbar
 import dev.hercule.android.ui.Tab
 import dev.hercule.android.markdown.AppLinkKind
 import dev.hercule.android.ui.markdown.AppLinkOpener
@@ -247,7 +251,16 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
         )
     }
 
-    CompositionLocalProvider(LocalAppLinkOpener provides appLinkOpener) {
+    // The Done moves of the signed-in client, whose one snackbar every screen draws. Signed out,
+    // there is none.
+    val doneMoves = graph.client.collectAsStateWithLifecycle().value?.doneMoves
+    val takeRowAction: (GroupRow, RowAction) -> Unit = { row, action -> doneMoves?.takeAction(row, action) }
+    val snackbarMessage = doneMoves?.message?.collectAsStateWithLifecycle()?.value
+    val snackbar = snackbarMessage?.let { message ->
+        ShownSnackbar(message.text, onUndo = message.undo?.let { { doneMoves.undo(message) } })
+    }
+
+    CompositionLocalProvider(LocalAppLinkOpener provides appLinkOpener, LocalSnackbar provides snackbar) {
     NavDisplay(
         backStack = backStack,
         onBack = { backStack.removeLastOrNull() },
@@ -292,6 +305,7 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
                             }
                         },
                         onDecide = viewModel::decide,
+                        onRowAction = takeRowAction,
                         onSelectTab = selectTab,
                     )
                 }
@@ -321,6 +335,7 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
                         onSetShow = viewModel::setShow,
                         onToggleUnfolded = viewModel::toggleUnfolded,
                         onShowQuiet = viewModel::showQuiet,
+                        onRowAction = takeRowAction,
                         onSelectTab = selectTab,
                     )
                 }

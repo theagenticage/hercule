@@ -3,6 +3,7 @@ package dev.hercule.android.ui.threads
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -76,7 +77,9 @@ import dev.hercule.android.threads.DEFAULT_SIDEBAR_PREFERENCES
 import dev.hercule.android.threads.DONE_SHELF_STEP
 import dev.hercule.android.threads.GroupAsk
 import dev.hercule.android.threads.GroupMember
+import dev.hercule.android.threads.GroupRow
 import dev.hercule.android.threads.GroupSummary
+import dev.hercule.android.threads.RowAction
 import dev.hercule.android.threads.RowLinePart
 import dev.hercule.android.threads.SessionDot
 import dev.hercule.android.threads.SidebarBody
@@ -88,6 +91,7 @@ import dev.hercule.android.threads.ThreadRowStatus
 import dev.hercule.android.threads.buildRowSecondLine
 import dev.hercule.android.threads.describeThreadRowState
 import dev.hercule.android.threads.formatSessionCount
+import dev.hercule.android.threads.listRowActions
 import dev.hercule.android.ui.BureauIcon
 import dev.hercule.android.ui.BureauIcons
 import dev.hercule.android.ui.ColleagueFace
@@ -121,7 +125,9 @@ import kotlin.time.Instant
  * - [now] and [zone]: the moment every age is measured from, and the time zone a snooze's end is
  *   written in;
  * - [waitingCount]: the badge on the tab bar, how many sessions wait on the user, as Waiting on
- *   you lists them (`SessionPresentation.waitingSessions`).
+ *   you lists them (`SessionPresentation.waitingSessions`);
+ * - [groupRows]: every row of the presentation by its key, drawn or not, which the row sheet looks
+ *   its row up in.
  */
 data class ThreadsUiState(
     val view: SidebarView,
@@ -130,6 +136,7 @@ data class ThreadsUiState(
     val now: Instant,
     val zone: ZoneId,
     val waitingCount: Int,
+    val groupRows: Map<String, GroupRow>,
 )
 
 /**
@@ -151,6 +158,8 @@ data class ThreadsUiState(
  * - [onToggleDone] opens or closes the Done shelf, and [onShowMoreDone] shows more of it.
  * - [onSetGrouping] and [onSetShow] save a choice of the Arrange sheet; the empty line's "Show
  *   everything" saves Show as all.
+ * - A long press on a row that offers actions opens its [RowSheet]; [onRowAction] takes the action
+ *   picked there on the row as it is then. An unfolded line and a section's head offer nothing.
  * - [onSelectTab] switches tabs.
  */
 @Composable
@@ -168,6 +177,7 @@ fun ThreadsScreen(
     onSetShow: (SidebarShow) -> Unit,
     onToggleUnfolded: (rowKey: String) -> Unit,
     onShowQuiet: (rowKey: String) -> Unit,
+    onRowAction: (GroupRow, RowAction) -> Unit,
     onSelectTab: (Tab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -175,9 +185,10 @@ fun ThreadsScreen(
     val view = state.view
     val projectsById = state.projects.associateBy { it.id }
     val projectName = { projectId: String? -> projectsById[projectId]?.name ?: "No project" }
-    val actions = RowActions(onOpenFromRow, onToggleUnfolded, onShowQuiet)
     val preferences = state.preferences
     var arranging by rememberSaveable { mutableStateOf(false) }
+    var sheetRowKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val actions = RowTaps(onOpenFromRow, onToggleUnfolded, onShowQuiet, onLongPress = { sheetRowKey = it })
     val showEverything = { onSetShow(SidebarShow.All) }
     Column(modifier.fillMaxSize().background(colors.bg)) {
         Row(
@@ -270,6 +281,7 @@ fun ThreadsScreen(
         TabBar(Tab.Threads, state.waitingCount, onSelectTab)
     }
     if (arranging) ArrangeSheet(preferences, onSetGrouping, onSetShow, onDismiss = { arranging = false })
+    sheetRowKey?.let { RowSheet(it, state.groupRows, onRowAction, onDismiss = { sheetRowKey = null }) }
 }
 
 /**
@@ -288,11 +300,15 @@ private fun holdsNoRow(view: SidebarView): Boolean {
 /** Draws the hairline above the row at [index] of a section unless it is the first, the book's `.row + .row`. */
 private fun Modifier.drawRowHairline(index: Int, color: Color): Modifier = if (index > 0) drawTopHairline(color) else this
 
-/** What a tap on a row or one of its lines does: the screen's callbacks of the same names. */
-private class RowActions(
+/**
+ * What a tap on a row or one of its lines does: the screen's callbacks of the same names, and
+ * [onLongPress], which opens the sheet of the row with the key it receives.
+ */
+private class RowTaps(
     val onOpenFromRow: (rowKey: String, sessionId: String) -> Unit,
     val onToggleUnfolded: (rowKey: String) -> Unit,
     val onShowQuiet: (rowKey: String) -> Unit,
+    val onLongPress: (rowKey: String) -> Unit,
 )
 
 /**
@@ -305,7 +321,7 @@ private fun LazyListScope.addRows(
     sectionKey: String,
     rows: List<SidebarRow>,
     state: ThreadsUiState,
-    actions: RowActions,
+    actions: RowTaps,
     modifier: Modifier = Modifier,
     secondLine: @Composable RowScope.(SidebarRow) -> Unit,
 ) {
@@ -315,6 +331,7 @@ private fun LazyListScope.addRows(
             GroupRowLine(
                 row,
                 onOpen = { actions.onOpenFromRow(rowKey, row.openId) },
+                onLongPress = { actions.onLongPress(rowKey) }.takeIf { listRowActions(row.row).isNotEmpty() },
                 onToggleUnfolded = { actions.onToggleUnfolded(rowKey) },
                 modifier = modifier.drawRowHairline(index, bureauColors.lineSoft),
             ) { secondLine(row) }
@@ -343,12 +360,14 @@ private fun LazyListScope.addRows(
  *   [onToggleUnfolded], a target of its own beside the row's;
  * - [secondLine] under the title.
  *
- * A tap elsewhere on the row calls [onOpen].
+ * A tap elsewhere on the row calls [onOpen], and a long press [onLongPress], unless it is null
+ * because the row offers no action.
  */
 @Composable
 private fun GroupRowLine(
     row: SidebarRow,
     onOpen: () -> Unit,
+    onLongPress: (() -> Unit)?,
     onToggleUnfolded: () -> Unit,
     modifier: Modifier,
     secondLine: @Composable RowScope.() -> Unit,
@@ -359,7 +378,13 @@ private fun GroupRowLine(
         modifier
             .fillMaxWidth()
             .heightIn(min = 62.dp)
-            .clickable(role = Role.Button, onClickLabel = "Open ${group.title}", onClick = onOpen)
+            .combinedClickable(
+                role = Role.Button,
+                onClickLabel = "Open ${group.title}",
+                onLongClickLabel = "Show actions",
+                onLongClick = onLongPress,
+                onClick = onOpen,
+            )
             .semantics { if (group.unread) stateDescription = "Unread" }
             .padding(horizontal = 8.dp, vertical = 9.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),

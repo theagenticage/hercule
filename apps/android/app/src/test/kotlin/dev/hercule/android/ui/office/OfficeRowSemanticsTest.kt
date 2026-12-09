@@ -43,7 +43,7 @@ class OfficeRowSemanticsTest {
 
         compose.setContent {
             BureauTheme(dark = false) {
-                OfficeScreen(OfficeUiState(office, emptyList(), emptySet(), 0), onOpen = {}, onDecide = { _, _ -> }, onSelectTab = {})
+                OfficeScreen(OfficeUiState(office, emptyList(), emptySet(), 0, emptyMap()), onOpen = {}, onDecide = { _, _ -> }, onRowAction = { _, _ -> }, onSelectTab = {})
             }
         }
 
