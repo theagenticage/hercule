@@ -1,5 +1,7 @@
 package dev.hercule.android.ui.thread
 
+import androidx.lifecycle.viewModelScope
+import dev.hercule.android.app.ControllerClient
 import dev.hercule.android.controller.ControllerStore
 import dev.hercule.android.controller.LiveConnection
 import dev.hercule.android.controller.MockController
@@ -8,30 +10,39 @@ import dev.hercule.android.controller.advanceTime
 import dev.hercule.android.controller.awaitFrame
 import dev.hercule.android.controller.awaitValue
 import dev.hercule.android.controller.buildSessionJson
+import dev.hercule.android.controller.buildSignallingDispatcher
 import dev.hercule.android.controller.buildSignallingScope
 import dev.hercule.android.controller.readText
+import dev.hercule.android.credentials.StoredCredentials
 import dev.hercule.android.markdown.parseMarkdown
 import dev.hercule.android.wire.SessionKind
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
-import kotlin.time.Instant
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import mockwebserver3.MockResponse
 import mockwebserver3.RecordedRequest
+import okhttp3.Call
+import okhttp3.EventListener
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Test
@@ -41,6 +52,7 @@ import org.junit.Test
  * read, and a streamed reply reaches the state token by token, each state drawing one revision
  * of the text, already parsed.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class ThreadViewModelTest {
     private val controller = MockController(::respondHttp)
 
@@ -53,8 +65,20 @@ class ThreadViewModelTest {
     // Holds s1's own read back until a test lets it through.
     private val s1ReadReleased = CountDownLatch(1)
 
+    // The bodies of the seen marks written for s1, in order.
+    private val seenBodies = LinkedBlockingQueue<String>()
+
+    // The ViewModel and client a test started, stopped after it.
+    private var startedViewModel: ThreadViewModel? = null
+    private var startedClient: ControllerClient? = null
+
     @After
-    fun stopController() = controller.close()
+    fun stop() {
+        startedViewModel?.viewModelScope?.cancel()
+        startedClient?.let { runBlocking { it.close() } }
+        controller.close()
+        Dispatchers.resetMain()
+    }
 
     private fun respondHttp(request: RecordedRequest): MockResponse {
         val url = request.url
@@ -71,6 +95,7 @@ class ThreadViewModelTest {
                     .replace("\"lastActivityAt\"", "\"archived\":{\"at\":\"$AT\",\"by\":\"user\"},\"done\":{\"at\":\"$AT\",\"by\":\"user\"},\"lastActivityAt\"")
             }
             "/api/v1/sessions/s-old" -> buildSessionJson("s-old")
+            "/api/v1/sessions/s1/seen" -> checkNotNull(request.body).utf8().also { seenBodies += it }
             "/api/v1/sessions/s1/transcript" -> {
                 transcriptReleased.await(5, TimeUnit.SECONDS)
                 """{"items":[{"position":1,"at":"$AT","event":{"_tag":"turn.started","turnId":"t1"}}]}"""
@@ -180,30 +205,40 @@ class ThreadViewModelTest {
     }
 
     @Test
-    fun `marks the session seen only once it is drawn, 250 ms after`() = runTest {
+    fun `marks the session seen only once the screen draws it, 250 ms after`() = runTest {
         transcriptReleased.countDown()
-        val store = buildStore()
-        // Collected once and followed by the tracker, as the screen's view model does.
-        val state = MutableStateFlow<ThreadUiState?>(null)
-        val written = CopyOnWriteArrayList<Instant>()
-        buildSignallingScope().launch { observeThreadState(store, "s1", flowOf(emptySet())).collect { state.value = it } }
-        buildSignallingScope().launch { SeenTracker().follow(state.map { it?.seenThrough }) { written += it } }
-        store.start()
+        // The ViewModel runs on Main, on the test's virtual clock; the client on its own threads.
+        Dispatchers.setMain(buildSignallingDispatcher())
+        // A write starts its call before markSeen returns, so this counts it at once.
+        val seenCallsStarted = AtomicInteger()
+        val httpClient = OkHttpClient.Builder()
+            .eventListener(object : EventListener() {
+                override fun callStart(call: Call) {
+                    if (call.request().url.encodedPath.endsWith("/seen")) seenCallsStarted.incrementAndGet()
+                }
+            })
+            .build()
+        val client = ControllerClient(StoredCredentials(controller.origin.toString(), "user", "k1", "key-1"), httpClient).also { startedClient = it }
+        val viewModel = ThreadViewModel(MutableStateFlow(client), "s1").also { startedViewModel = it }
+        backgroundScope.launch { viewModel.state.collect {} }
+        viewModel.startMarkingSeen()
         val socket = acceptHello(controller)
         val listSubscriptions = awaitSubscriptions(socket, setOf("session", "assistant", "runner"))
-        // Everything but the runners is read, s1 included, so the screen is still blank.
+        // s1 is read, then the assistants and projects, but not the runners, so the screen stays blank.
         socket.send(buildChunk(listSubscriptions.getValue("session"), NOTHING_CHANGED))
+        awaitValue { client.store.sessions.value }
         socket.send(buildChunk(listSubscriptions.getValue("assistant"), NOTHING_CHANGED))
-        awaitValue { store.sessions.value?.takeIf { store.assistants.value != null && store.projects.value != null } }
+        awaitValue { client.store.assistants.value?.takeIf { client.store.projects.value != null } }
         advanceTime(1.seconds)
-        assertEquals(null, state.value)
-        assertEquals(emptyList(), written)
+        assertEquals(null, viewModel.state.value)
+        assertEquals(0, seenCallsStarted.get())
 
         socket.send(buildChunk(listSubscriptions.getValue("runner"), NOTHING_CHANGED))
-        awaitValue { state.value }
+        awaitValue { viewModel.state.value }
         advanceTime(250.milliseconds)
 
-        assertEquals(listOf(Instant.parse("2026-10-13T09:00:00Z")), written)
+        assertEquals("""{"seenThroughAt":"2026-10-13T09:00:00Z"}""", awaitValue { seenBodies.peek() })
+        assertEquals(1, seenCallsStarted.get())
     }
 
     @Test

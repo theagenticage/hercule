@@ -327,7 +327,7 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
                 }
             }
             entry<Destination.Thread> { destination ->
-                val viewModel = viewModel { ThreadViewModel(graph, destination.sessionId) }
+                val viewModel = viewModel { ThreadViewModel(graph.client, destination.sessionId) }
                 val state by viewModel.state.collectAsStateWithLifecycle()
                 ShowCallFailures(viewModel.calls)
                 // Only a Thread is followed and alerts, so an Agent session is never marked.

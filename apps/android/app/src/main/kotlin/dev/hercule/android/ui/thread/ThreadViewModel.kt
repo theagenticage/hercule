@@ -2,7 +2,7 @@ package dev.hercule.android.ui.thread
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import dev.hercule.android.app.AppGraph
+import dev.hercule.android.app.ControllerClient
 import dev.hercule.android.controller.ControllerStore
 import dev.hercule.android.markdown.DocumentKey
 import dev.hercule.android.office.OfficeFace
@@ -51,7 +51,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /** Holds the state of the thread whose session is [sessionId], and sends its answers and messages. */
-class ThreadViewModel(private val graph: AppGraph, private val sessionId: String) : ViewModel() {
+class ThreadViewModel(private val client: StateFlow<ControllerClient?>, private val sessionId: String) : ViewModel() {
     /** The failures of the calls this screen makes, for the screen to show. */
     val calls = CallFailures()
 
@@ -60,20 +60,20 @@ class ThreadViewModel(private val graph: AppGraph, private val sessionId: String
     private val seen = SeenTracker()
 
     /** The thread, or null while it has not been read. See [observeThreadState]. */
-    val state: StateFlow<ThreadUiState?> = graph.client
-        .readFromClient { client -> observeThreadState(client.store, sessionId, answered.ids).flowOn(Dispatchers.Default) }
+    val state: StateFlow<ThreadUiState?> = client
+        .readFromClient { observeThreadState(it.store, sessionId, answered.ids).flowOn(Dispatchers.Default) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MILLIS), null)
 
     /** Answers the approval Request [requestId] with [decision], unless it is answered already. */
     fun decide(requestId: String, decision: ApprovalDecision) {
-        answered.launchAnswer(calls, viewModelScope, graph.client.value, requestId) {
+        answered.launchAnswer(calls, viewModelScope, client.value, requestId) {
             it.respondToApprovalRequest(sessionId, requestId, decision)
         }
     }
 
     /** Answers the question Request [requestId] with [answers], unless it is answered already. */
     fun answer(requestId: String, answers: QuestionAnswers) {
-        answered.launchAnswer(calls, viewModelScope, graph.client.value, requestId) {
+        answered.launchAnswer(calls, viewModelScope, client.value, requestId) {
             it.respondToQuestion(sessionId, requestId, answers)
         }
     }
@@ -85,7 +85,7 @@ class ThreadViewModel(private val graph: AppGraph, private val sessionId: String
      * in front, and cancel it when it is not.
      */
     fun startAttentionReports(): Job = viewModelScope.launch {
-        repeatAttentionReports { graph.client.value?.api?.reportAttention(AttentionTarget("thread", sessionId)) }
+        repeatAttentionReports { client.value?.api?.reportAttention(AttentionTarget("thread", sessionId)) }
     }
 
     /**
@@ -94,12 +94,12 @@ class ThreadViewModel(private val graph: AppGraph, private val sessionId: String
      * screen is in front, and cancel it when it is not.
      */
     fun startMarkingSeen(): Job = viewModelScope.launch {
-        seen.follow(state.map { it?.seenThrough }) { graph.client.value?.store?.markSeen(sessionId, it) }
+        seen.follow(state.map { it?.seenThrough }) { client.value?.store?.markSeen(sessionId, it) }
     }
 
     /** Sends [text] to the thread's session, and calls [onFailure] when it was not sent. */
     fun send(text: String, onFailure: () -> Unit) {
-        calls.launchCall(viewModelScope, graph.client.value, onFailure) { it.sendSessionInput(sessionId, SessionInputPayload(text)) }
+        calls.launchCall(viewModelScope, client.value, onFailure) { it.sendSessionInput(sessionId, SessionInputPayload(text)) }
     }
 }
 
