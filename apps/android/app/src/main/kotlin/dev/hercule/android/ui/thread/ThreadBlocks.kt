@@ -60,6 +60,8 @@ data class WorkBlock(
  * the files it named ([paths]), and how it ended, or null while it runs. [reasoningText] is what
  * a reasoning item thought, as Markdown: its `reasoning_text` deltas joined in order. It is
  * empty while no text has landed, when the harness sent none, and for any other kind.
+ * [isPageFetch] says whether a web search fetched a page rather than searched: its detail names
+ * the `url` it fetched.
  */
 @Immutable
 data class WorkItem(
@@ -70,6 +72,7 @@ data class WorkItem(
     val paths: List<String>,
     val status: ItemStatus?,
     val reasoningText: String = "",
+    val isPageFetch: Boolean = false,
 )
 
 /**
@@ -485,7 +488,10 @@ private fun buildWorkItem(event: HarnessEvent.ItemStarted): WorkItem {
         ItemKind.ToolCall -> describeToolCallTarget(detail)
         else -> (readText(detail, "description") ?: readText(input, "description") ?: readText(detail, "name")).orEmpty() to false
     }
-    return WorkItem(event.itemId, event.kind, target, isCode, paths, status = null)
+    // The adapter writes `url` for a page fetch and `query` for a search, whatever the harness
+    // calls its tools, so this is how the two are told apart (client-core's `readFetchedUrl`).
+    val isPageFetch = event.kind == ItemKind.WebSearch && !readText(detail, "url").isNullOrEmpty()
+    return WorkItem(event.itemId, event.kind, target, isCode, paths, status = null, isPageFetch = isPageFetch)
 }
 
 /**
@@ -535,29 +541,38 @@ private fun readText(json: JsonObject?, key: String): String? =
 
 /**
  * Returns the summary on a work stretch's divider: one phrase per item kind, such as "ran 2
- * commands", in the order each kind first appears. File changes and reads count distinct files.
+ * commands", in the order each kind first appears. Reasoning and todo lists are left out: the
+ * agent thinking, and a note the agent keeps. Page fetches count apart from web searches. File
+ * changes and reads count distinct files. An image generation counts only when it completed, so
+ * the summary never claims an image that was not made.
  *
  * Ported from `summarizeWork` in packages/client-core/src/threads/work-summary.ts.
  */
 fun summarizeWork(items: List<WorkItem>): List<String> =
-    items.groupBy { it.kind }.mapNotNull { (kind, ofKind) ->
-        val count = if (kind == ItemKind.FileChange || kind == ItemKind.FileRead) countDistinctFiles(ofKind) else ofKind.size
-        when (kind) {
-            ItemKind.CommandExecution -> "ran ${formatCount(count, "command")}"
-            ItemKind.FileChange -> "edited ${formatCount(count, "file")}"
-            ItemKind.FileRead -> "read ${formatCount(count, "file")}"
-            ItemKind.FileSearch -> if (count == 1) "searched once" else "searched $count times"
-            ItemKind.WebSearch -> if (count == 1) "searched the web" else "searched the web $count times"
-            ItemKind.ToolCall -> "used ${formatCount(count, "tool")}"
-            ItemKind.Subagent -> "ran ${formatCount(count, "subagent")}"
-            ItemKind.Plan -> if (count == 1) "made a plan" else "made $count plans"
-            ItemKind.ContextCompaction -> if (count == 1) "compacted the context" else "compacted the context $count times"
-            ItemKind.Error -> "hit ${formatCount(count, "error")}"
-            ItemKind.Reasoning, ItemKind.UserMessage, ItemKind.AssistantMessage -> null
-            // The wire's own "unknown" and any kind this build does not know.
-            else -> "did ${formatCount(count, "other step")}"
+    items.filter { it.kind != ItemKind.ImageGeneration || it.status == ItemStatus.Completed }
+        .groupBy { it.kind to it.isPageFetch }
+        .mapNotNull { (key, ofKind) ->
+            val (kind, isPageFetch) = key
+            val count = if (kind == ItemKind.FileChange || kind == ItemKind.FileRead) countDistinctFiles(ofKind) else ofKind.size
+            if (isPageFetch) return@mapNotNull "fetched ${formatCount(count, "page")}"
+            when (kind) {
+                ItemKind.CommandExecution -> "ran ${formatCount(count, "command")}"
+                ItemKind.FileChange -> "edited ${formatCount(count, "file")}"
+                ItemKind.FileRead -> "read ${formatCount(count, "file")}"
+                ItemKind.FileSearch -> if (count == 1) "searched once" else "searched $count times"
+                ItemKind.WebSearch -> if (count == 1) "searched the web" else "searched the web $count times"
+                ItemKind.ToolCall -> "used ${formatCount(count, "tool")}"
+                ItemKind.Subagent -> "ran ${formatCount(count, "subagent")}"
+                ItemKind.Plan -> if (count == 1) "made a plan" else "made $count plans"
+                ItemKind.Wait -> if (count == 1) "waited once" else "waited $count times"
+                ItemKind.ImageGeneration -> if (count == 1) "generated an image" else "generated $count images"
+                ItemKind.ContextCompaction -> if (count == 1) "compacted the context" else "compacted the context $count times"
+                ItemKind.Error -> "hit ${formatCount(count, "error")}"
+                ItemKind.Reasoning, ItemKind.TodoList, ItemKind.UserMessage, ItemKind.AssistantMessage -> null
+                // The wire's own "unknown" and any kind this build does not know.
+                else -> "did ${formatCount(count, "other step")}"
+            }
         }
-    }
 
 /** Returns how many files [items] name: the distinct paths, plus one per item that names none. */
 private fun countDistinctFiles(items: List<WorkItem>): Int =

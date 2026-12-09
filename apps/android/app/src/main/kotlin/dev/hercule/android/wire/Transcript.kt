@@ -203,6 +203,9 @@ value class ItemKind(val wire: String) {
         val WebSearch = ItemKind("web_search")
         val Subagent = ItemKind("subagent")
         val Plan = ItemKind("plan")
+        val TodoList = ItemKind("todo_list")
+        val Wait = ItemKind("wait")
+        val ImageGeneration = ItemKind("image_generation")
         val ContextCompaction = ItemKind("context_compaction")
         val Error = ItemKind("error")
 

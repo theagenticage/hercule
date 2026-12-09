@@ -18,7 +18,7 @@ import org.junit.Test
  */
 class WorkSummaryTest {
     @Test
-    fun `counts each kind of item, in the words of the divider`() {
+    fun `counts each kind of item, and page fetches apart from web searches`() {
         val cases = listOf(
             Triple(ItemKind.CommandExecution, 1, "ran 1 command"),
             Triple(ItemKind.CommandExecution, 2, "ran 2 commands"),
@@ -36,6 +36,10 @@ class WorkSummaryTest {
             Triple(ItemKind.Subagent, 2, "ran 2 subagents"),
             Triple(ItemKind.Plan, 1, "made a plan"),
             Triple(ItemKind.Plan, 2, "made 2 plans"),
+            Triple(ItemKind.Wait, 1, "waited once"),
+            Triple(ItemKind.Wait, 3, "waited 3 times"),
+            Triple(ItemKind.ImageGeneration, 1, "generated an image"),
+            Triple(ItemKind.ImageGeneration, 2, "generated 2 images"),
             Triple(ItemKind.ContextCompaction, 1, "compacted the context"),
             Triple(ItemKind.ContextCompaction, 2, "compacted the context 2 times"),
             Triple(ItemKind.Error, 1, "hit 1 error"),
@@ -46,6 +50,32 @@ class WorkSummaryTest {
         cases.forEach { (kind, count, phrase) ->
             assertEquals(listOf(phrase), summarizeWork(List(count) { buildItem(kind) }), "$count ${kind.wire}")
         }
+
+        fun buildFetches(count: Int) = List(count) { buildItem(ItemKind.WebSearch, isPageFetch = true) }
+        assertEquals(listOf("fetched 1 page"), summarizeWork(buildFetches(1)))
+        assertEquals(listOf("fetched 2 pages"), summarizeWork(buildFetches(2)))
+        assertEquals(listOf("fetched 2 pages", "searched the web"), summarizeWork(buildFetches(2) + buildItem(ItemKind.WebSearch)))
+    }
+
+    @Test
+    fun `counts an image generation only once it completed`() {
+        fun buildImage(status: ItemStatus?) = buildItem(ItemKind.ImageGeneration, status = status)
+
+        // A running item's status is null in the app, where client-core writes "running" or
+        // "awaiting approval".
+        assertEquals(emptyList(), summarizeWork(listOf(buildImage(null))))
+        assertEquals(emptyList(), summarizeWork(listOf(buildImage(null), buildImage(ItemStatus.Failed), buildImage(ItemStatus.Declined))))
+        assertEquals(listOf("generated an image"), summarizeWork(listOf(buildImage(ItemStatus.Completed), buildImage(null), buildImage(ItemStatus.Failed))))
+        assertEquals(
+            listOf("generated 2 images"),
+            summarizeWork(listOf(buildImage(ItemStatus.Completed), buildImage(ItemStatus.Completed), buildImage(ItemStatus.Failed))),
+        )
+    }
+
+    @Test
+    fun `leaves todo lists out`() {
+        assertEquals(listOf("ran 1 command"), summarizeWork(listOf(buildItem(ItemKind.TodoList), buildItem(ItemKind.CommandExecution))))
+        assertEquals(emptyList(), summarizeWork(listOf(buildItem(ItemKind.TodoList))))
     }
 
     @Test
@@ -150,8 +180,13 @@ class WorkSummaryTest {
     private var itemSeq = 0
 
     /** Builds a completed item of [kind] that names [paths], as a file change or a file read does. */
-    private fun buildItem(kind: ItemKind, vararg paths: String, reasoningText: String = "") =
-        WorkItem("i${itemSeq++}", kind, "", false, paths.toList(), ItemStatus.Completed, reasoningText)
+    private fun buildItem(
+        kind: ItemKind,
+        vararg paths: String,
+        status: ItemStatus? = ItemStatus.Completed,
+        reasoningText: String = "",
+        isPageFetch: Boolean = false,
+    ) = WorkItem("i${itemSeq++}", kind, "", false, paths.toList(), status, reasoningText, isPageFetch)
 
     private fun buildBlock(endedAt: Instant?) =
         WorkBlock("work-c1", listOf(buildItem(ItemKind.CommandExecution)), STARTED_AT, endedAt, reasoningOnly = false)

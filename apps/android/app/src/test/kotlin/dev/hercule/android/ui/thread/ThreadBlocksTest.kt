@@ -881,6 +881,22 @@ class ThreadBlocksTest {
         assertEquals("a".repeat(200) + "…", blocks.find<WorkBlock>("work-long").items.single().target)
     }
 
+    // A guard: the source tells page fetches apart only in its work-rows case (buildWorkRows),
+    // which the app does not port.
+    @Test
+    fun `tells a web search that fetched a page apart from one that searched`() {
+        val blocks = buildThreadBlocks(
+            listOf(buildTurnStarted("t1", 0)) +
+                buildUserMessage("t1", "u1", 0, "Look") +
+                buildItemStarted("t1", "fetch", ItemKind.WebSearch, 1, """{"name": "WebFetch", "input": {"url": "https://example.com/a", "prompt": "Summarise"}, "url": "https://example.com/a"}""") +
+                buildItemStarted("t1", "search", ItemKind.WebSearch, 2, """{"name": "WebSearch", "input": {"query": "effect schema"}, "query": "effect schema"}""") +
+                buildItemStarted("t1", "blank", ItemKind.WebSearch, 3, """{"url": ""}"""),
+            emptyList(),
+        )
+
+        assertEquals(listOf(true, false, false), blocks.find<WorkBlock>("work-fetch").items.map { it.isPageFetch })
+    }
+
     @Test
     fun `keeps an agent message open beside a todo list, until the turn is stopped`() {
         val writing = listOf(buildTurnStarted("t1", 0)) +
