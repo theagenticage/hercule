@@ -80,9 +80,23 @@ class ControllerApiTest {
         val sessions = buildApi().listThreadAndAgentSessions(Instant.parse("2026-10-01T09:00:00Z"))
 
         assertEquals(listOf("s1", "s2"), sessions.map { it.id })
-        val filters = "kind=thread&kind=agent&doneSince=2026-10-01T09%3A00%3A00Z&archived=false&limit=500"
+        val filters = "kind=thread&kind=agent&doneSince=2026-10-01T09%3A00%3A00.000Z&archived=false&limit=500"
         assertEquals("/api/v1/sessions?$filters", takeRequest().target)
         assertEquals("/api/v1/sessions?$filters&cursor=c1", takeRequest().target)
+    }
+
+    @Test
+    fun `listThreadAndAgentSessions sends doneSince with exactly three fractional digits`() = runTest {
+        // A phone clock reads finer than a millisecond, and the controller refuses any timestamp
+        // that does not have exactly three fractional digits.
+        enqueueJson("""{"items":[]}""")
+        enqueueJson("""{"items":[]}""")
+
+        buildApi().listThreadAndAgentSessions(Instant.parse("2026-10-01T09:00:00.123456789Z"))
+        buildApi().listThreadAndAgentSessions(Instant.parse("2026-10-01T09:00:00Z"))
+
+        assertEquals("2026-10-01T09:00:00.123Z", takeRequest().url.queryParameter("doneSince"))
+        assertEquals("2026-10-01T09:00:00.000Z", takeRequest().url.queryParameter("doneSince"))
     }
 
     @Test

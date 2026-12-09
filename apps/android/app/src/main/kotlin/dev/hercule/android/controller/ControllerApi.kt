@@ -36,6 +36,8 @@ import dev.hercule.android.wire.UserSettings
 import dev.hercule.android.wire.WireJson
 import dev.hercule.android.wire.WsTicket
 import java.io.IOException
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -115,7 +117,7 @@ class ControllerApi(
         buildUrl("sessions") {
             addQueryParameter("kind", SessionKind.Thread.wire)
             addQueryParameter("kind", SessionKind.Agent.wire)
-            addQueryParameter("doneSince", doneSince.toString())
+            addQueryParameter("doneSince", wireTimestamp(doneSince))
             addQueryParameter("archived", "false")
             addQueryParameter("limit", PAGE_LIMIT)
             if (cursor != null) addQueryParameter("cursor", cursor)
@@ -407,6 +409,16 @@ class ControllerApi(
         val SESSIONS = ListSerializer(Session.serializer())
     }
 }
+
+private val WIRE_TIMESTAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC)
+
+/**
+ * Writes [at] as the controller reads a timestamp in a query string: UTC with exactly three
+ * fractional digits. [Instant.toString] is not that: it prints as many digits as the instant
+ * has, in groups of three, and none at all for a whole second, and the controller refuses both.
+ */
+private fun wireTimestamp(at: Instant): String =
+    WIRE_TIMESTAMP.format(java.time.Instant.ofEpochMilli(at.toEpochMilliseconds()))
 
 /** A finished HTTP exchange: the status and the whole body as text. */
 private class HttpReply(val status: Int, val body: String)
