@@ -3,7 +3,6 @@ package dev.hercule.android.ui.threads
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,10 +27,15 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -68,6 +72,7 @@ import dev.hercule.android.theme.BoldWeight
 import dev.hercule.android.theme.MediumWeight
 import dev.hercule.android.theme.RegularWeight
 import dev.hercule.android.threads.AttentionTier
+import dev.hercule.android.threads.DEFAULT_SIDEBAR_PREFERENCES
 import dev.hercule.android.threads.DONE_SHELF_STEP
 import dev.hercule.android.threads.GroupAsk
 import dev.hercule.android.threads.GroupMember
@@ -76,6 +81,7 @@ import dev.hercule.android.threads.RowLinePart
 import dev.hercule.android.threads.SessionDot
 import dev.hercule.android.threads.SidebarBody
 import dev.hercule.android.threads.SidebarLine
+import dev.hercule.android.threads.SidebarPreferences
 import dev.hercule.android.threads.SidebarRow
 import dev.hercule.android.threads.SidebarView
 import dev.hercule.android.threads.ThreadRowStatus
@@ -87,6 +93,7 @@ import dev.hercule.android.ui.BureauIcons
 import dev.hercule.android.ui.ColleagueFace
 import dev.hercule.android.ui.ColleagueRow
 import dev.hercule.android.ui.CountPill
+import dev.hercule.android.ui.IconButton
 import dev.hercule.android.ui.LaneHead
 import dev.hercule.android.ui.LaneTitle
 import dev.hercule.android.ui.ProjectLabel
@@ -98,6 +105,7 @@ import dev.hercule.android.ui.drawTopHairline
 import dev.hercule.android.ui.formatWake
 import dev.hercule.android.ui.pickProjectTint
 import dev.hercule.android.wire.Project
+import dev.hercule.android.wire.SidebarGrouping
 import dev.hercule.android.wire.SidebarShow
 import java.time.ZoneId
 import kotlin.time.Instant
@@ -106,7 +114,9 @@ import kotlin.time.Instant
  * What the Threads screen draws:
  *
  * - [view]: the rows and sections, as `selectSidebar` selected them;
- * - [show]: the Show choice, which says why a view that holds no row is empty;
+ * - [preferences]: the sidebar preferences as drawn, a choice not yet written and a value this
+ *   build does not know included, which the Arrange sheet ticks and which say why a view that
+ *   holds no row is empty;
  * - [projects]: the projects, which name and tint each section and row;
  * - [now] and [zone]: the moment every age is measured from, and the time zone a snooze's end is
  *   written in;
@@ -115,7 +125,7 @@ import kotlin.time.Instant
  */
 data class ThreadsUiState(
     val view: SidebarView,
-    val show: SidebarShow,
+    val preferences: SidebarPreferences,
     val projects: List<Project>,
     val now: Instant,
     val zone: ZoneId,
@@ -123,7 +133,8 @@ data class ThreadsUiState(
 )
 
 /**
- * Draws the Threads screen, the book's mobile/threads.html: the title, then Waiting on you, the
+ * Draws the Threads screen, the book's mobile/threads.html: the title with the button that opens
+ * the [ArrangeSheet], then Waiting on you, the
  * body (the Threads list and the Working shelf, or a section per project), the Snoozed shelf and
  * the Done shelf in one list, and the tab bar. When the view holds no row at all, shown or
  * hidden behind a folded shelf or a "more" row, it draws the empty state in place of the list,
@@ -138,7 +149,8 @@ data class ThreadsUiState(
  *   the first few again.
  * - [onSetWorkingOpen] and [onSetSnoozedOpen] unfold or fold those shelves.
  * - [onToggleDone] opens or closes the Done shelf, and [onShowMoreDone] shows more of it.
- * - [onShowEverything] sets the Show choice back to every row.
+ * - [onSetGrouping] and [onSetShow] save a choice of the Arrange sheet; the empty line's "Show
+ *   everything" saves Show as all.
  * - [onSelectTab] switches tabs.
  */
 @Composable
@@ -152,7 +164,8 @@ fun ThreadsScreen(
     onSetSnoozedOpen: (Boolean) -> Unit,
     onToggleDone: () -> Unit,
     onShowMoreDone: () -> Unit,
-    onShowEverything: () -> Unit,
+    onSetGrouping: (SidebarGrouping) -> Unit,
+    onSetShow: (SidebarShow) -> Unit,
     onToggleUnfolded: (rowKey: String) -> Unit,
     onShowQuiet: (rowKey: String) -> Unit,
     onSelectTab: (Tab) -> Unit,
@@ -163,19 +176,34 @@ fun ThreadsScreen(
     val projectsById = state.projects.associateBy { it.id }
     val projectName = { projectId: String? -> projectsById[projectId]?.name ?: "No project" }
     val actions = RowActions(onOpenFromRow, onToggleUnfolded, onShowQuiet)
+    val preferences = state.preferences
+    var arranging by rememberSaveable { mutableStateOf(false) }
+    val showEverything = { onSetShow(SidebarShow.All) }
     Column(modifier.fillMaxSize().background(colors.bg)) {
-        Text(
-            "Threads",
+        Row(
             Modifier
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 10.dp),
-            style = buildUiTextStyle(28.sp, BoldWeight, letterSpacing = (-0.02).em),
-            color = colors.ink,
-        )
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "Threads",
+                Modifier.weight(1f),
+                style = buildUiTextStyle(28.sp, BoldWeight, letterSpacing = (-0.02).em),
+                color = colors.ink,
+            )
+            // Drawn on while the list is not arranged the default way, so a hidden row is never a surprise.
+            IconButton(
+                BureauIcons.Filter,
+                "Arrange threads",
+                onClick = { arranging = true },
+                on = preferences.grouping != DEFAULT_SIDEBAR_PREFERENCES.grouping || preferences.show != DEFAULT_SIDEBAR_PREFERENCES.show,
+            )
+        }
         if (holdsNoRow(view)) {
-            when (state.show) {
-                SidebarShow.NeedsMe -> FilteredEmpty("Nothing needs you", onShowEverything, Modifier.weight(1f))
-                SidebarShow.HideWorking -> FilteredEmpty("Every thread is working", onShowEverything, Modifier.weight(1f))
+            when (preferences.show) {
+                SidebarShow.NeedsMe -> FilteredEmpty("Nothing needs you", showEverything, Modifier.weight(1f))
+                SidebarShow.HideWorking -> FilteredEmpty("Every thread is working", showEverything, Modifier.weight(1f))
                 else -> EmptyThreads(Modifier.weight(1f))
             }
         } else {
@@ -238,6 +266,7 @@ fun ThreadsScreen(
         }
         TabBar(Tab.Threads, state.waitingCount, onSelectTab)
     }
+    if (arranging) ArrangeSheet(preferences, onSetGrouping, onSetShow, onDismiss = { arranging = false })
 }
 
 /**

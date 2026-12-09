@@ -18,6 +18,7 @@ import dev.hercule.android.threads.SidebarLine
 import dev.hercule.android.wire.Project
 import dev.hercule.android.wire.Session
 import dev.hercule.android.wire.SessionStatus
+import dev.hercule.android.wire.SidebarGrouping
 import dev.hercule.android.wire.WireJson
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -52,7 +53,7 @@ import org.junit.Test
 
 /**
  * Tests [ThreadsViewModel] against a mock controller: the user settings decide the grouping, a
- * failed read shows the defaults and says so, a shelf choice is drawn before it is written and
+ * failed read shows the defaults and says so, a grouping or shelf choice is drawn before it is written and
  * put back to what the controller confirmed when its latest write is refused, a timed snooze
  * wakes its row at its time, and the rows the user unfolds, the quiet lines they show and the
  * session they last opened from a row are in the next view.
@@ -177,6 +178,19 @@ class ThreadsViewModelTest {
 
         assertEquals(true to listOf("session:s-busy"), drawn.open to drawn.rows.map { it.row.key })
         assertEquals("""{"user":{"ui.sidebar.workingOpen":true}}""", awaitValue { updates.firstOrNull() })
+    }
+
+    @Test
+    fun `groups the rows by project once the user picks it, and writes only the grouping`() = runTest(dispatcher) {
+        sessions = listOf(buildSession("s-1", projectId = WEBSHOP.id))
+        val states = startViewModel()
+
+        viewModel.setGrouping(SidebarGrouping.Project)
+        testScheduler.runCurrent()
+
+        val body = assertIs<SidebarBody.Project>(states.last()!!.view.body)
+        assertEquals(listOf(WEBSHOP.id), body.projects.map { it.projectId })
+        assertEquals("""{"user":{"ui.sidebar.grouping":"project"}}""", awaitValue { updates.firstOrNull() })
     }
 
     @Test

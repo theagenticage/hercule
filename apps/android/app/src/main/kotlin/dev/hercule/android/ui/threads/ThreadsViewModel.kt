@@ -20,6 +20,7 @@ import dev.hercule.android.ui.STOP_AFTER_MILLIS
 import dev.hercule.android.ui.countWaitingThreads
 import dev.hercule.android.ui.readFromClient
 import dev.hercule.android.ui.tickEveryMinute
+import dev.hercule.android.wire.SidebarGrouping
 import dev.hercule.android.wire.SidebarShow
 import dev.hercule.android.wire.UserSettings
 import java.io.IOException
@@ -76,6 +77,11 @@ private val WorkingOpenSetting = SidebarSetting({ it.workingOpen }, { preference
 /** Whether the Snoozed shelf is unfolded: `ui.sidebar.snoozedOpen`. */
 private val SnoozedOpenSetting = SidebarSetting({ it.snoozedOpen }, { preferences, open -> preferences.copy(snoozedOpen = open) }) {
     UserSettings(sidebarSnoozedOpen = it)
+}
+
+/** How the rows are grouped: `ui.sidebar.grouping`. */
+private val GroupingSetting = SidebarSetting({ it.grouping }, { preferences, grouping -> preferences.copy(grouping = grouping) }) {
+    UserSettings(sidebarGrouping = it)
 }
 
 /** Which rows show: `ui.sidebar.show`. */
@@ -163,7 +169,7 @@ class ThreadsViewModel(private val client: StateFlow<ControllerClient?>, private
                     lastOpen = memory.lastOpen,
                     preferences = preferences,
                 )
-                ThreadsUiState(selectSidebar(presentation, choices), preferences.show, projects, now, ZoneId.systemDefault(), countWaitingThreads(presentation.sessions))
+                ThreadsUiState(selectSidebar(presentation, choices), preferences, projects, now, ZoneId.systemDefault(), countWaitingThreads(presentation.sessions))
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MILLIS), null)
@@ -227,8 +233,11 @@ class ThreadsViewModel(private val client: StateFlow<ControllerClient?>, private
     /** Unfolds or folds the Snoozed shelf, and saves the choice. */
     fun setSnoozedOpen(open: Boolean) = savePreference(SnoozedOpenSetting, open)
 
-    /** Shows every row, whatever Show choice hid them, and saves the choice. */
-    fun showEverything() = savePreference(ShowSetting, SidebarShow.All)
+    /** Groups the rows by state or by project, and saves the choice. */
+    fun setGrouping(grouping: SidebarGrouping) = savePreference(GroupingSetting, grouping)
+
+    /** Sets which rows show, and saves the choice. */
+    fun setShow(show: SidebarShow) = savePreference(ShowSetting, show)
 
     /**
      * Sets [setting] to [value] at once, so it is drawn before the controller answers, then

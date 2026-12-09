@@ -197,25 +197,7 @@ class TouchAreaTest {
 
     @Test
     fun doneHeadIsTouched48Tall() {
-        compose.setContent {
-            BureauTheme(dark = false) {
-                ThreadsScreen(
-                    buildBookThreadsState(doneOpen = false),
-                    onOpenFromRow = { _, _ -> },
-                    onOpenSession = {},
-                    onSetWaitingExpanded = {},
-                    onSetProjectExpanded = { _, _ -> },
-                    onSetWorkingOpen = {},
-                    onSetSnoozedOpen = {},
-                    onToggleDone = {},
-                    onShowMoreDone = {},
-                    onShowEverything = {},
-                    onToggleUnfolded = {},
-                    onShowQuiet = {},
-                    onSelectTab = {},
-                )
-            }
-        }
+        showBookThreads()
         // The Done shelf sits below the fold, where the list has not drawn it yet.
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Done"))
         assertEquals(48.dp, compose.onNodeWithText("Done").measureTouchArea().height)
@@ -224,25 +206,7 @@ class TouchAreaTest {
     @Test
     fun dotsButtonUnfoldsJustOutsideItsDrawnEdgeAndOpensNothing() {
         var opens = 0
-        compose.setContent {
-            BureauTheme(dark = false) {
-                ThreadsScreen(
-                    buildBookThreadsState(doneOpen = false),
-                    onOpenFromRow = { _, _ -> opens++ },
-                    onOpenSession = {},
-                    onSetWaitingExpanded = {},
-                    onSetProjectExpanded = { _, _ -> },
-                    onSetWorkingOpen = {},
-                    onSetSnoozedOpen = {},
-                    onToggleDone = {},
-                    onShowMoreDone = {},
-                    onShowEverything = {},
-                    onToggleUnfolded = { clicks++ },
-                    onShowQuiet = {},
-                    onSelectTab = {},
-                )
-            }
-        }
+        showBookThreads(onOpenFromRow = { opens++ }, onToggleUnfolded = { clicks++ })
         // The ops workspace's row of six sessions, which the fixture draws unfolded.
         val dots = hasContentDescription("6 sessions:", substring = true)
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(dots)
@@ -253,6 +217,18 @@ class TouchAreaTest {
         compose.onRoot().performTouchInput { click(Offset(drawn.center.x, drawn.center.y - 20.dp.toPx())) }
         assertEquals(1 to 0, clicks to opens)
         assertEquals(48.dp, button.measureTouchArea().height)
+    }
+
+    @Test
+    fun arrangeButtonOpensTheSheetJustOutsideItsDrawnEdge() {
+        showBookThreads()
+        val button = compose.onNodeWithContentDescription("Arrange threads")
+        val drawn = button.fetchSemanticsNode().boundsInRoot
+        assertDrawnSize(button, DpSize(28.dp, 28.dp))
+        assertTouchArea48(button)
+        // Drawn 28 dp tall, so its edge is 14 dp above its centre; the touch area reaches 24 dp.
+        compose.onRoot().performTouchInput { click(Offset(drawn.center.x, drawn.center.y - 20.dp.toPx())) }
+        compose.onNodeWithText("Group by").assertExists()
     }
 
     @Test
@@ -285,6 +261,30 @@ class TouchAreaTest {
         compose.onRoot().performTouchInput { click(Offset(textBounds.left + glyph.center.x, textBounds.top + glyph.top + 1.dp.toPx())) }
         assertEquals("https://example.com/checkout", shadowOf(activity).nextStartedActivity.dataString)
         assertEquals(2, clicks)
+    }
+
+    /** Draws the book's Threads screen, with [onOpenFromRow] and [onToggleUnfolded] as its only callbacks. */
+    private fun showBookThreads(onOpenFromRow: () -> Unit = {}, onToggleUnfolded: () -> Unit = {}) {
+        compose.setContent {
+            BureauTheme(dark = false) {
+                ThreadsScreen(
+                    buildBookThreadsState(doneOpen = false),
+                    onOpenFromRow = { _, _ -> onOpenFromRow() },
+                    onOpenSession = {},
+                    onSetWaitingExpanded = {},
+                    onSetProjectExpanded = { _, _ -> },
+                    onSetWorkingOpen = {},
+                    onSetSnoozedOpen = {},
+                    onToggleDone = {},
+                    onShowMoreDone = {},
+                    onSetGrouping = {},
+                    onSetShow = {},
+                    onToggleUnfolded = { onToggleUnfolded() },
+                    onShowQuiet = {},
+                    onSelectTab = {},
+                )
+            }
+        }
     }
 
     /** Draws [content] centred in a 200 dp square at the top left of the window. */

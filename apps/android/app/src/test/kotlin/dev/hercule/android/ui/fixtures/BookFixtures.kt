@@ -19,6 +19,7 @@ import dev.hercule.android.threads.DONE_SHELF_LIMIT
 import dev.hercule.android.threads.DEFAULT_SIDEBAR_PREFERENCES
 import dev.hercule.android.threads.ExpandedSections
 import dev.hercule.android.threads.SidebarChoices
+import dev.hercule.android.threads.SidebarPreferences
 import dev.hercule.android.threads.prepareSessionPresentation
 import dev.hercule.android.threads.selectSidebar
 import dev.hercule.android.ui.threads.ThreadsUiState
@@ -324,20 +325,23 @@ private fun Session.startedAt(minutesAgo: Int): Session =
     copy(createdAt = BOOK_NOW - minutesAgo.minutes, startedAt = BOOK_NOW - minutesAgo.minutes)
 
 /**
- * Returns the Threads screen of threads.html, grouped by project as the book draws it, with the
- * Done shelf open on its newest ten when [doneOpen]. Beyond the book, iDEAL's row is unread, and
- * two rows of several sessions are unfolded: the ops workspace's, with its "4 quiet" line, and
- * the Done shelf's two docs Threads. The rows come from the real `prepareSessionPresentation` and
- * `selectSidebar`.
+ * Returns the Threads screen of threads.html, arranged as [preferences] say (grouped by project
+ * as the book draws it, unless a test says otherwise), with the Done shelf open on its newest ten
+ * when [doneOpen]. Beyond the book, iDEAL's row is unread, and two rows of several sessions are
+ * unfolded: the ops workspace's, with its "4 quiet" line, and the Done shelf's two docs Threads.
+ * The rows come from the real `prepareSessionPresentation` and `selectSidebar`.
  */
-fun buildBookThreadsState(doneOpen: Boolean): ThreadsUiState =
-    buildThreadsState(THREAD_SESSIONS, doneShelfLimit = if (doneOpen) DONE_SHELF_LIMIT else null)
+fun buildBookThreadsState(
+    doneOpen: Boolean,
+    preferences: SidebarPreferences = DEFAULT_SIDEBAR_PREFERENCES.copy(grouping = SidebarGrouping.Project),
+): ThreadsUiState = buildThreadsState(THREAD_SESSIONS, doneShelfLimit = if (doneOpen) DONE_SHELF_LIMIT else null, preferences)
 
 /** Returns the Threads screen of threads.html?state=empty: no thread at all. */
-fun buildEmptyThreadsState(): ThreadsUiState = buildThreadsState(emptyList(), doneShelfLimit = null)
+fun buildEmptyThreadsState(): ThreadsUiState =
+    buildThreadsState(emptyList(), doneShelfLimit = null, DEFAULT_SIDEBAR_PREFERENCES.copy(grouping = SidebarGrouping.Project))
 
-/** Returns the Threads screen of [sessions] on the book's runners and projects, grouped by project, at [BOOK_NOW]. */
-private fun buildThreadsState(sessions: List<Session>, doneShelfLimit: Int?): ThreadsUiState {
+/** Returns the Threads screen of [sessions] on the book's runners and projects, arranged as [preferences] say, at [BOOK_NOW]. */
+private fun buildThreadsState(sessions: List<Session>, doneShelfLimit: Int?, preferences: SidebarPreferences): ThreadsUiState {
     val presentation = prepareSessionPresentation(sessions, PROJECTS, listOf(BUILD_BOX_1, STUDIO_MAC, BUILD_BOX_2))
     val choices = SidebarChoices(
         now = BOOK_NOW,
@@ -347,9 +351,9 @@ private fun buildThreadsState(sessions: List<Session>, doneShelfLimit: Int?): Th
         unfolded = setOf("workspace:$SPLIT_WORKSPACE_ID", "workspace:$DOCS_WORKSPACE_ID"),
         quietShown = emptySet(),
         lastOpen = emptyMap(),
-        preferences = DEFAULT_SIDEBAR_PREFERENCES.copy(grouping = SidebarGrouping.Project),
+        preferences = preferences,
     )
-    return ThreadsUiState(selectSidebar(presentation, choices), choices.preferences.show, PROJECTS, BOOK_NOW, ZoneId.of("UTC"), countWaitingThreads(sessions))
+    return ThreadsUiState(selectSidebar(presentation, choices), preferences, PROJECTS, BOOK_NOW, ZoneId.of("UTC"), countWaitingThreads(sessions))
 }
 
 /** The moment the Fix thread's turn started: 09:02 UTC. */

@@ -52,6 +52,7 @@ import dev.hercule.android.faces.selectCrewColors
 import dev.hercule.android.office.OfficeFace
 import dev.hercule.android.theme.BoldWeight
 import dev.hercule.android.theme.BureauColors
+import dev.hercule.android.theme.BureauScales
 import dev.hercule.android.theme.CrewColors
 import dev.hercule.android.theme.MediumWeight
 import dev.hercule.android.wire.Project
@@ -191,7 +192,9 @@ fun BureauButton(
 
 /**
  * Draws a 28 dp square icon button, the book's `.icon-btn`, with [icon] at [iconSize] in the
- * muted colour. A button that is not [enabled] is drawn at half opacity and does nothing.
+ * muted colour. A button that is not [enabled] is drawn at half opacity and does nothing. A
+ * button that is [on] is drawn as the desktop's `.icon-btn.is-on`: on the selected fill, its icon
+ * in ink.
  *
  * It still has a 48 dp touch area, because Compose extends it; see [BureauButton].
  */
@@ -203,16 +206,19 @@ fun IconButton(
     modifier: Modifier = Modifier,
     iconSize: Dp = 20.dp,
     enabled: Boolean = true,
+    on: Boolean = false,
 ) {
+    val colors = bureauColors
     Box(
         modifier
             .size(28.dp)
             .alpha(if (enabled) 1f else 0.5f)
+            .then(if (on) Modifier.background(colors.selected, RoundedCornerShape(BureauScales.rSm)) else Modifier)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
     ) {
-        BureauIcon(icon, bureauColors.muted, size = iconSize)
+        BureauIcon(icon, if (on) colors.ink else colors.muted, size = iconSize)
     }
 }
 
