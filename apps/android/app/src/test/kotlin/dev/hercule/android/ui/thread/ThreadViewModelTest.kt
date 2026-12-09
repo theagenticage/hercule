@@ -95,7 +95,6 @@ class ThreadViewModelTest {
     fun stop() {
         s1ReadReleased.countDown()
         unreadRefusalReleased.countDown()
-        startedViewModel?.viewModelScope?.cancel()
         startedClient?.let { runBlocking { it.close() } }
         controller.close()
         Dispatchers.resetMain()
@@ -314,10 +313,10 @@ class ThreadViewModelTest {
     }
 
     @Test
-    fun `marks the session seen only once the screen draws it, 250 ms after`() = runTest {
+    fun `marks the session seen only once the screen draws it, 250 ms after`() = runViewModelTest {
         transcriptReleased.countDown()
         val client = startClient()
-        val viewModel = ThreadViewModel(MutableStateFlow(client), "s1").also { startedViewModel = it }
+        val viewModel = ThreadViewModel(MutableStateFlow(client), "s1", buildSignallingDispatcher()).also { startedViewModel = it }
         backgroundScope.launch { viewModel.state.collect {} }
         viewModel.startMarkingSeen()
         val socket = acceptHello(controller)
@@ -354,7 +353,7 @@ class ThreadViewModelTest {
         transcriptReleased.countDown()
         s1Json = buildS1Json(lastTurnEndedAt = AT, seenThroughAt = AT)
         val client = startClient()
-        val viewModel = ThreadViewModel(MutableStateFlow(client), "s1").also { startedViewModel = it }
+        val viewModel = ThreadViewModel(MutableStateFlow(client), "s1", buildSignallingDispatcher()).also { startedViewModel = it }
         backgroundScope.launch { viewModel.state.collect {} }
         val visit = viewModel.startMarkingSeen()
         val socket = acceptHello(controller)
@@ -372,7 +371,7 @@ class ThreadViewModelTest {
     }
 
     @Test
-    fun `marks nothing seen for the rest of the visit once the menu marks the session unread, and the next visit marks it seen`() = runTest {
+    fun `marks nothing seen for the rest of the visit once the menu marks the session unread, and the next visit marks it seen`() = runViewModelTest {
         s1UnreadRefused = false
         val screen = openSeenScreen()
 
@@ -393,7 +392,7 @@ class ThreadViewModelTest {
     }
 
     @Test
-    fun `a second mark while the first is on its way sends nothing and leaves the latch`() = runTest {
+    fun `a second mark while the first is on its way sends nothing and leaves the latch`() = runViewModelTest {
         val screen = openSeenScreen()
 
         // The first mark's answer is held back, so the second finds it pending.
@@ -408,7 +407,7 @@ class ThreadViewModelTest {
     }
 
     @Test
-    fun `a refused mark ends the latch, and the turn that ended meanwhile is marked seen`() = runTest {
+    fun `a refused mark ends the latch, and the turn that ended meanwhile is marked seen`() = runViewModelTest {
         val screen = openSeenScreen()
         screen.viewModel.takeAction(screen.row, RowAction.MarkUnread("s1"))
         awaitValue { screen.viewModel.state.value?.takeIf { it.seenThrough == Instant.parse(AT) } }
@@ -428,8 +427,21 @@ class ThreadViewModelTest {
     }
 
     /**
-     * Starts the client of a ViewModel test. The ViewModel runs on Main, on the test's virtual
-     * clock; the client on its own threads. A seen write starts its call before markSeen
+     * Runs a ViewModel test as [runTest] does, and stops the ViewModel it started when [body]
+     * ends. Its state runs on the test's virtual clock and ticks every minute, so [runTest], which
+     * runs what is left after the body, would otherwise never finish.
+     */
+    private fun runViewModelTest(body: suspend TestScope.() -> Unit) = runTest {
+        try {
+            body()
+        } finally {
+            startedViewModel?.viewModelScope?.cancel()
+        }
+    }
+
+    /**
+     * Starts the client of a ViewModel test. The ViewModel and its state run on Main, on the
+     * test's virtual clock; the client on its own threads. A seen write starts its call before markSeen
      * returns, so [seenCallsStarted] counts it at once.
      */
     private fun TestScope.startClient(): ControllerClient {

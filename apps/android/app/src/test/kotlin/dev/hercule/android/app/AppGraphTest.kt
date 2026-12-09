@@ -645,22 +645,22 @@ class AppGraphTest {
      * Runs the scheduler and the main looper until [poll] returns a value. Between tries it waits
      * for the next task posted to the main looper, never for time: the app's own main-thread work
      * posts there, and [appDispatcher] and the mock controller post an empty task for each step.
-     * A try that gave [appDispatcher] work, such as a read a screen starts while [poll] draws it,
-     * is followed by another at once: idling the looper ate the task that would have woken it.
-     * Fails when 5 s pass with nothing posted.
+     * A try during which [appDispatcher] got work is followed by another at once: idling the
+     * looper may have eaten the task that would have woken it. Fails when 5 s pass with nothing
+     * posted.
      */
     private fun <T : Any> TestScope.awaitValue(poll: () -> T?): T {
         val looper = shadowOf(Looper.getMainLooper()) as ShadowPausedLooper
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
         while (true) {
-            testScheduler.runCurrent()
-            val dispatched = appDispatcher.dispatches.get()
-            looper.idle()
-            poll()?.let { return it }
-            if (appDispatcher.dispatches.get() != dispatched) continue
             val remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
             check(remaining > 0) { "Nothing arrived within 5 s." }
-            looper.poll(remaining)
+            // Read before running, so a dispatch during the run, the idle or the poll ends the wait at once.
+            val dispatched = appDispatcher.dispatches.get()
+            testScheduler.runCurrent()
+            looper.idle()
+            poll()?.let { return it }
+            if (appDispatcher.dispatches.get() == dispatched) looper.poll(remaining)
         }
     }
 }
