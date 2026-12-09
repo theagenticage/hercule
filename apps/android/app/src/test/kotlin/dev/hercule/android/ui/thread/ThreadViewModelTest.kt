@@ -25,6 +25,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
@@ -62,6 +63,12 @@ class ThreadViewModelTest {
     // Whether the lists hold s1; a test drops it to archive s1 elsewhere.
     @Volatile private var s1Listed = true
 
+    // Session s1 as the lists hold it when it does not wait. A test changes it to have s1 seen.
+    @Volatile private var s1Json = buildSessionJson("s1")
+
+    // Holds back the controller's refusal of s1's unread mark until a test lets it through.
+    private val unreadRefusalReleased = CountDownLatch(1)
+
     // Whether s1 waits on the user; a test sets it to open a Request.
     @Volatile private var s1Waiting = false
 
@@ -77,6 +84,8 @@ class ThreadViewModelTest {
 
     @After
     fun stop() {
+        s1ReadReleased.countDown()
+        unreadRefusalReleased.countDown()
         startedViewModel?.viewModelScope?.cancel()
         startedClient?.let { runBlocking { it.close() } }
         controller.close()
@@ -88,7 +97,7 @@ class ThreadViewModelTest {
         val body = when (url.encodedPath) {
             "/api/v1/sessions" -> when {
                 url.queryParameter("kind") != "thread" -> """{"items":[]}"""
-                s1Listed -> """{"items":[${if (s1Waiting) S1_WAITING_JSON else buildSessionJson("s1")},$AGENT_SESSION_JSON]}"""
+                s1Listed -> """{"items":[${if (s1Waiting) S1_WAITING_JSON else s1Json},$AGENT_SESSION_JSON]}"""
                 else -> """{"items":[$AGENT_SESSION_JSON]}"""
             }
             "/api/v1/sessions/s1" -> {
@@ -98,6 +107,10 @@ class ThreadViewModelTest {
                     .replace("\"lastActivityAt\"", "\"archived\":{\"at\":\"$AT\",\"by\":\"user\"},\"done\":{\"at\":\"$AT\",\"by\":\"user\"},\"lastActivityAt\"")
             }
             "/api/v1/sessions/s-old" -> buildSessionJson("s-old")
+            "/api/v1/sessions/s1/unread" -> {
+                unreadRefusalReleased.await(5, TimeUnit.SECONDS)
+                return MockResponse.Builder().code(409).body("""{"error":{"code":"invalid_state","message":"It is unread already."}}""").build()
+            }
             "/api/v1/sessions/s1/seen" -> checkNotNull(request.body).utf8().also { seenBodies += it }
             "/api/v1/sessions/s1/transcript" -> {
                 transcriptReleased.await(5, TimeUnit.SECONDS)
@@ -205,6 +218,33 @@ class ThreadViewModelTest {
         s1ReadReleased.countDown()
         assertEquals("Renamed s1", awaitValue { states.lastOrNull()?.takeIf { it.title == "Renamed s1" } }.title)
         assertTrue(states.dropWhile { it == null }.none { it == null }, "The screen never goes blank once drawn")
+    }
+
+    @Test
+    fun `undoes a refused change on the session it keeps while the session that left the lists is read`() = runTest {
+        transcriptReleased.countDown()
+        s1Json = buildSessionJson("s1").replace("\"lastActivityAt\"", "\"lastTurnEndedAt\":\"$AT\",\"seenThroughAt\":\"$AT\",\"lastActivityAt\"")
+        val store = buildStore()
+        val states = CopyOnWriteArrayList<ThreadUiState?>()
+        buildSignallingScope().launch { observeThreadState(store, "s1", flowOf(emptySet())).collect { states += it } }
+        store.start()
+        val socket = acceptHello(controller)
+        val listSubscriptions = awaitSubscriptions(socket, setOf("session", "assistant", "runner"))
+        listSubscriptions.values.forEach { socket.send(buildChunk(it, NOTHING_CHANGED)) }
+        assertEquals(null, awaitValue { states.lastOrNull() }.seenThrough)
+        store.markUnread(checkNotNull(store.sessions.value?.find { it.id == "s1" }))
+        awaitValue { states.lastOrNull()?.takeIf { it.seenThrough == Instant.parse(AT) } }
+
+        // s1 is archived elsewhere: the lists, read again, no longer hold it, and its own read is held back.
+        s1Listed = false
+        socket.send(buildChunk(listSubscriptions.getValue("session"), NOTHING_CHANGED))
+        socket.send(buildChunk(awaitSubscriptions(socket, setOf("session")).getValue("session"), NOTHING_CHANGED))
+        awaitValue { controller.httpTargets.find { it == "/api/v1/sessions/s1" } }
+        testScheduler.runCurrent()
+        assertEquals(Instant.parse(AT), states.last()?.seenThrough)
+        unreadRefusalReleased.countDown()
+
+        assertEquals("Thread s1", awaitValue { states.lastOrNull()?.takeIf { it.seenThrough == null } }.title)
     }
 
     @Test

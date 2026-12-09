@@ -6,8 +6,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.platform.LocalContext
 import dev.hercule.android.app.ControllerClient
 import dev.hercule.android.controller.ControllerApi
-import dev.hercule.android.controller.ControllerApiException
-import java.io.IOException
+import dev.hercule.android.controller.describeCallFailure
+import dev.hercule.android.controller.isCallFailure
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
@@ -24,7 +24,6 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.serialization.SerializationException
 
 /**
  * The failures of the calls a screen makes to the controller, such as an answer the controller
@@ -65,12 +64,9 @@ class CallFailures {
             val failure = try {
                 call(client.api)
                 null
-            } catch (e: ControllerApiException) {
-                e.error.message
-            } catch (_: IOException) {
-                "The controller could not be reached. Nothing was sent."
-            } catch (_: SerializationException) {
-                "The controller's answer could not be read."
+            } catch (e: Exception) {
+                if (!isCallFailure(e)) throw e
+                describeCallFailure(e)
             }
             if (failure != null) {
                 report(failure)

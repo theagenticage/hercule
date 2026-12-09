@@ -4,11 +4,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.hercule.android.app.ControllerClient
 import dev.hercule.android.controller.ControllerStore
+import dev.hercule.android.controller.applyPendingChanges
 import dev.hercule.android.markdown.DocumentKey
 import dev.hercule.android.office.OfficeFace
 import dev.hercule.android.office.decideThreadPose
 import dev.hercule.android.threads.MessageSender
-import dev.hercule.android.threads.SessionPresentation
 import dev.hercule.android.threads.decideMarkSeenThrough
 import dev.hercule.android.threads.describeSender
 import dev.hercule.android.threads.findResumeBlockedReason
@@ -202,13 +202,19 @@ internal fun observeThreadState(store: ControllerStore, sessionId: String, answe
             .map { presentation -> presentation != null && presentation.sessions.none { it.id == sessionId } }
             .distinctUntilChanged()
             .flatMapLatest { unlisted -> if (unlisted) store.observeSession(sessionId) else flowOf(null) }
+        // The session as the list last held it, with no pending change, to stand in until the
+        // read answers. The changes pending now are laid over it, so one that is removed
+        // meanwhile is undone there too.
+        val lastListed = store.listedSessions
+            .map { sessions -> sessions?.find { it.id == sessionId } }
+            .scan(null as Session?) { held, listed -> listed ?: held }
+            .distinctUntilChanged()
         // The presentation with the session to draw. A listed session is taken from that same
         // presentation, so its record, the badge and the senders' sessions are one snapshot.
-        val presented = combine(store.presentation, unlistedSession) { presentation, read ->
-            presentation to (presentation?.sessions?.find { it.id == sessionId } ?: read)
+        val presented = combine(store.presentation, unlistedSession, lastListed, store.pendingChanges) { presentation, read, listed, changes ->
+            val session = presentation?.sessions?.find { it.id == sessionId } ?: read ?: listed?.let { applyPendingChanges(it, changes) }
+            presentation to session?.takeIf { it.kind == SessionKind.Thread || it.kind == SessionKind.Agent }
         }
-            .scan(null as SessionPresentation? to null as Session?) { (_, held), (presentation, current) -> presentation to (current ?: held) }
-            .map { (presentation, session) -> presentation to session?.takeIf { it.kind == SessionKind.Thread || it.kind == SessionKind.Agent } }
         combine(
             combine(store.observeLists(), store.senderSessions, presented, ::Triple),
             store.observeTranscript(sessionId).throttleToFrames(),
