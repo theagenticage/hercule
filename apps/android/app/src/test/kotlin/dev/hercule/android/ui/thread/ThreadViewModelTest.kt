@@ -62,6 +62,9 @@ class ThreadViewModelTest {
     // Whether the lists hold s1; a test drops it to archive s1 elsewhere.
     @Volatile private var s1Listed = true
 
+    // Whether s1 waits on the user; a test sets it to open a Request.
+    @Volatile private var s1Waiting = false
+
     // Holds s1's own read back until a test lets it through.
     private val s1ReadReleased = CountDownLatch(1)
 
@@ -85,7 +88,7 @@ class ThreadViewModelTest {
         val body = when (url.encodedPath) {
             "/api/v1/sessions" -> when {
                 url.queryParameter("kind") != "thread" -> """{"items":[]}"""
-                s1Listed -> """{"items":[${buildSessionJson("s1")},$AGENT_SESSION_JSON]}"""
+                s1Listed -> """{"items":[${if (s1Waiting) S1_WAITING_JSON else buildSessionJson("s1")},$AGENT_SESSION_JSON]}"""
                 else -> """{"items":[$AGENT_SESSION_JSON]}"""
             }
             "/api/v1/sessions/s1" -> {
@@ -205,6 +208,27 @@ class ThreadViewModelTest {
     }
 
     @Test
+    fun `draws a Request that opens on a listed thread only with the badge that counts it`() = runTest {
+        transcriptReleased.countDown()
+        val store = buildStore()
+        val states = CopyOnWriteArrayList<ThreadUiState?>()
+        buildSignallingScope().launch { observeThreadState(store, "s1", flowOf(emptySet())).collect { states += it } }
+        store.start()
+        val socket = acceptHello(controller)
+        val listSubscriptions = awaitSubscriptions(socket, setOf("session", "assistant", "runner"))
+        listSubscriptions.values.forEach { socket.send(buildChunk(it, NOTHING_CHANGED)) }
+        assertEquals(0, awaitValue { states.lastOrNull() }.waitingCount)
+
+        // s1 opens a Request: the lists, read again, hold it waiting.
+        s1Waiting = true
+        socket.send(buildChunk(listSubscriptions.getValue("session"), NOTHING_CHANGED))
+        awaitValue { states.lastOrNull()?.takeIf { it.openRequest != null } }
+        testScheduler.runCurrent()
+
+        assertEquals(listOf(null to 0, "q-push" to 1), states.filterNotNull().map { it.openRequest?.requestId to it.waitingCount }.distinct())
+    }
+
+    @Test
     fun `marks the session seen only once the screen draws it, 250 ms after`() = runTest {
         transcriptReleased.countDown()
         // The ViewModel runs on Main, on the test's virtual clock; the client on its own threads.
@@ -269,6 +293,10 @@ class ThreadViewModelTest {
     private companion object {
         const val AT = "2026-10-13T09:00:00Z"
         val AGENT_SESSION_JSON = buildSessionJson("s-agent").replace("\"kind\":\"thread\"", "\"kind\":\"agent\"").replace("\"agentId\":null", "\"agentId\":\"ag-triage\"")
+        val S1_WAITING_JSON = buildSessionJson("s1").replace(
+            "\"openRequests\":[]",
+            """"openRequests":[{"requestId":"q-push","itemId":"q-push","kind":"command_approval","detail":{"command":"git push"},"decisions":["allow","deny"]}]""",
+        )
         const val NOTHING_CHANGED = """{"_tag":"invalidate","ids":[],"kind":"updated","conversationIds":{}}"""
 
         fun buildChunk(requestId: String, value: String) = """{"_tag":"Chunk","requestId":"$requestId","values":[$value]}"""
