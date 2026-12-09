@@ -5,7 +5,20 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlin.time.Duration
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Delay
+import kotlinx.coroutines.DisposableHandle
+import kotlinx.coroutines.InternalCoroutinesApi
+import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.plus
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -24,11 +37,11 @@ import okhttp3.WebSocketListener
  * A mock controller for the tests: it issues live socket tickets, accepts `/ws` sockets, and
  * answers every other request with [respondHttp].
  *
- * The tests run the app's coroutines on the test's virtual clock and never suspend the test
- * body: they run the scheduler by hand ([awaitValue]) while polling for what arrives on
- * OkHttp's threads. So virtual time moves only when a test advances it ([advanceTime]), and a
- * 30 s ping or a 10 s timeout fires exactly when the test says, never while it waits on real
- * network traffic.
+ * The tests run the app's coroutines on the test's virtual clock ([buildSignallingScope]) and
+ * never suspend the test body: they run the scheduler by hand ([awaitValue]) each time something
+ * arrives on OkHttp's threads ([TestEvents]). So virtual time moves only when a test advances it
+ * ([advanceTime]), and a 30 s ping or a 10 s timeout fires exactly when the test says, never
+ * while it waits on real network traffic.
  */
 class MockController(
     private val respondHttp: (RecordedRequest) -> MockResponse = { MockResponse.Builder().code(404).build() },
@@ -57,9 +70,11 @@ class MockController(
                 "/ws" -> MockResponse.Builder().webSocketUpgrade(ServerSocket().also(sockets::add)).build()
                 else -> {
                     httpTargets += request.target
+                    // A test may wait for the request while respondHttp holds its reply back.
+                    TestEvents.signal()
                     respondHttp(request)
                 }
-            }
+            }.also { TestEvents.signal() }
         }
         server.start()
     }
@@ -89,30 +104,100 @@ class MockController(
 
         override fun onOpen(webSocket: WebSocket, response: Response) {
             socket = webSocket
+            TestEvents.signal()
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
             frames += Json.parseToJsonElement(text).jsonObject
+            TestEvents.signal()
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
             closeCode.set(code)
             closed.set(true)
             webSocket.close(code, null)
+            TestEvents.signal()
         }
 
-        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = closed.set(true)
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            closed.set(true)
+            TestEvents.signal()
+        }
     }
 }
 
-/** Runs the scheduler until [poll] returns a value, waiting up to 5 s of real time. */
+/**
+ * Counts the events that happen off the test's thread: a request, socket or frame reaching a
+ * [MockController], and a coroutine dispatched to a [buildSignallingDispatcher] from any thread,
+ * such as one an HTTP reply resumes. [awaitValue] waits on it instead of on the clock.
+ */
+object TestEvents {
+    private val lock = ReentrantLock()
+    private val happened = lock.newCondition()
+    private var count = 0L
+
+    /** Records that an event happened, and wakes every waiter. */
+    fun signal() = lock.withLock {
+        count += 1
+        happened.signalAll()
+    }
+
+    /** Returns how many events have happened so far. */
+    fun read(): Long = lock.withLock { count }
+
+    /**
+     * Returns once more than [seen] events have happened. Fails when none happens before
+     * [deadlineNanos] (a [System.nanoTime] value), a guard against a test that would hang.
+     */
+    fun awaitAfter(seen: Long, deadlineNanos: Long) = lock.withLock {
+        while (count == seen) {
+            val remaining = deadlineNanos - System.nanoTime()
+            check(remaining > 0) { "Nothing arrived within 5 s." }
+            happened.awaitNanos(remaining)
+        }
+    }
+}
+
+/**
+ * A dispatcher on the test's virtual clock that signals [TestEvents] on every dispatch, so a
+ * coroutine that another thread resumes, such as an HTTP reply's, wakes [awaitValue]. Its
+ * delays are [delegate]'s, so they wait on virtual time.
+ */
+@OptIn(InternalCoroutinesApi::class)
+private class SignallingDispatcher(private val delegate: TestDispatcher) : CoroutineDispatcher(), Delay {
+    override fun isDispatchNeeded(context: CoroutineContext): Boolean = delegate.isDispatchNeeded(context)
+
+    override fun dispatch(context: CoroutineContext, block: Runnable) {
+        delegate.dispatch(context, block)
+        TestEvents.signal()
+    }
+
+    override fun scheduleResumeAfterDelay(timeMillis: Long, continuation: CancellableContinuation<Unit>) =
+        delegate.scheduleResumeAfterDelay(timeMillis, continuation)
+
+    override fun invokeOnTimeout(timeMillis: Long, block: Runnable, context: CoroutineContext): DisposableHandle =
+        delegate.invokeOnTimeout(timeMillis, block, context)
+}
+
+/** Returns a dispatcher on this test's scheduler that signals [TestEvents] on every dispatch. The app's coroutines under test run on it. */
+fun TestScope.buildSignallingDispatcher(): CoroutineDispatcher = SignallingDispatcher(StandardTestDispatcher(testScheduler))
+
+/** Returns a scope in [TestScope.backgroundScope] on [buildSignallingDispatcher], for the app's coroutines under test. */
+fun TestScope.buildSignallingScope(): CoroutineScope = backgroundScope + buildSignallingDispatcher()
+
+/**
+ * Runs the scheduler until [poll] returns a value. Between tries it waits for the next event
+ * ([TestEvents]), never for time: only an event can change what [poll] reads. Fails when 5 s of
+ * real time pass with nothing arriving.
+ */
 fun <T : Any> TestScope.awaitValue(poll: () -> T?): T {
     val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
     while (true) {
+        // Read before running, so an event during the run or the poll ends the wait at once.
+        val seen = TestEvents.read()
         testScheduler.runCurrent()
         poll()?.let { return it }
-        check(System.nanoTime() < deadline) { "Nothing arrived within 5 s." }
-        Thread.sleep(2)
+        TestEvents.awaitAfter(seen, deadline)
     }
 }
 

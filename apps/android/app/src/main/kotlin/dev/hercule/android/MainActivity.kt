@@ -318,6 +318,7 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
                         onSetSnoozedOpen = viewModel::setSnoozedOpen,
                         onToggleDone = viewModel::toggleDone,
                         onShowMoreDone = viewModel::showMoreDone,
+                        onShowEverything = viewModel::showEverything,
                         onSelectTab = selectTab,
                     )
                 }

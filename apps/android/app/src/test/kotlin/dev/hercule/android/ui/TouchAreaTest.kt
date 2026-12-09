@@ -208,6 +208,7 @@ class TouchAreaTest {
                     onSetSnoozedOpen = {},
                     onToggleDone = {},
                     onShowMoreDone = {},
+                    onShowEverything = {},
                     onSelectTab = {},
                 )
             }

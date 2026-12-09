@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -78,6 +79,7 @@ import dev.hercule.android.ui.drawTopHairline
 import dev.hercule.android.ui.formatWake
 import dev.hercule.android.ui.pickProjectTint
 import dev.hercule.android.wire.Project
+import dev.hercule.android.wire.SidebarShow
 import java.time.ZoneId
 import kotlin.time.Instant
 
@@ -85,6 +87,7 @@ import kotlin.time.Instant
  * What the Threads screen draws:
  *
  * - [view]: the rows and sections, as `selectSidebar` selected them;
+ * - [show]: the Show choice, which says why a view that holds no row is empty;
  * - [projects]: the projects, which name and tint each section and row;
  * - [now] and [zone]: the moment every age is measured from, and the time zone a snooze's end is
  *   written in;
@@ -93,6 +96,7 @@ import kotlin.time.Instant
  */
 data class ThreadsUiState(
     val view: SidebarView,
+    val show: SidebarShow,
     val projects: List<Project>,
     val now: Instant,
     val zone: ZoneId,
@@ -103,7 +107,8 @@ data class ThreadsUiState(
  * Draws the Threads screen, the book's mobile/threads.html: the title, then Waiting on you, the
  * body (the Threads list and the Working shelf, or a section per project), the Snoozed shelf and
  * the Done shelf in one list, and the tab bar. When the view holds no row at all, shown or
- * hidden behind a folded shelf or a "more" row, it draws the empty state in place of the list.
+ * hidden behind a folded shelf or a "more" row, it draws the empty state in place of the list,
+ * or, when a Show choice hid every row, one line that says so with a way back.
  *
  * - [onOpenRow] opens a row's session ([SidebarRow.openId]), and [onOpenSession] the session of a
  *   Waiting on you entry.
@@ -111,6 +116,7 @@ data class ThreadsUiState(
  *   the first few again.
  * - [onSetWorkingOpen] and [onSetSnoozedOpen] unfold or fold those shelves.
  * - [onToggleDone] opens or closes the Done shelf, and [onShowMoreDone] shows more of it.
+ * - [onShowEverything] sets the Show choice back to every row.
  * - [onSelectTab] switches tabs.
  */
 @Composable
@@ -124,6 +130,7 @@ fun ThreadsScreen(
     onSetSnoozedOpen: (Boolean) -> Unit,
     onToggleDone: () -> Unit,
     onShowMoreDone: () -> Unit,
+    onShowEverything: () -> Unit,
     onSelectTab: (Tab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -141,7 +148,11 @@ fun ThreadsScreen(
             color = colors.ink,
         )
         if (holdsNoRow(view)) {
-            EmptyThreads(Modifier.weight(1f))
+            when (state.show) {
+                SidebarShow.NeedsMe -> FilteredEmpty("Nothing needs you", onShowEverything, Modifier.weight(1f))
+                SidebarShow.HideWorking -> FilteredEmpty("Every thread is working", onShowEverything, Modifier.weight(1f))
+                else -> EmptyThreads(Modifier.weight(1f))
+            }
         } else {
             LazyColumn(
                 // In landscape the rows keep clear of the camera cutout and the side navigation
@@ -237,7 +248,7 @@ private fun LazyListScope.addRows(
             OfficeFace(seed = row.row.leadId, pose = row.row.pose, isAssistant = false),
             row.row.title,
             onOpen = { onOpen(row) },
-            end = { Status(row.row.status, formatAge(row.row.activityAt, state.now)) },
+            end = {},
             modifier = Modifier.drawRowHairline(index, bureauColors.lineSoft),
         ) {
             Text(
@@ -353,10 +364,16 @@ private fun DoneRowLine(row: SidebarRow, state: ThreadsUiState, onOpen: (Sidebar
         OfficeFace(seed = group.leadId, pose = group.pose, isAssistant = false),
         group.title,
         onOpen = { onOpen(row) },
-        end = { Status(group.status, formatAge(group.activityAt, state.now)) },
+        end = {},
         modifier = modifier,
     ) {
-        ProjectLabel(project?.name ?: "No project", project?.let { pickProjectTint(it, state.projects, colors) }, colors.muted)
+        // A long name ellipsizes, so the session count and the age always show.
+        ProjectLabel(
+            project?.name ?: "No project",
+            project?.let { pickProjectTint(it, state.projects, colors) },
+            colors.muted,
+            Modifier.weight(1f, fill = false),
+        )
         Text(
             after.joinToString(" · ", prefix = " · "),
             style = buildUiTextStyle(12.sp).copy(fontFeatureSettings = TABULAR_FIGURES),
@@ -430,23 +447,7 @@ private fun ShowMoreRow(label: String, fewer: Boolean, onClick: () -> Unit) {
     }
 }
 
-/**
- * Draws a row's status slot: the waiting or the working mark, the word "queued" or "offline", or
- * the [age], in the book's `.when`.
- */
-@Composable
-private fun Status(status: ThreadRowStatus, age: String) {
-    val colors = bureauColors
-    when (status) {
-        ThreadRowStatus.Approval, ThreadRowStatus.Question -> BureauIcon(BureauIcons.WaitingMark, colors.you)
-        ThreadRowStatus.Working -> BureauIcon(BureauIcons.WorkingMark, colors.muted)
-        ThreadRowStatus.Queued -> StatusWord("queued")
-        ThreadRowStatus.Offline -> StatusWord("offline")
-        ThreadRowStatus.Age -> StatusWord(age)
-    }
-}
-
-/** Draws a word or an age in the status slot: small and faint. */
+/** Draws the age at the end of a Waiting on you entry: small and faint. */
 @Composable
 private fun StatusWord(text: String) {
     Text(text, style = buildUiTextStyle(12.sp).copy(fontFeatureSettings = TABULAR_FIGURES), color = bureauColors.faint)
@@ -479,5 +480,33 @@ private fun EmptyThreads(modifier: Modifier) {
             color = colors.muted,
             textAlign = TextAlign.Center,
         )
+    }
+}
+
+/**
+ * Draws the list's place when the Show choice hid every row, as the desktop does: [reason], then
+ * "Show everything", which calls [onShowEverything], in one centred line.
+ */
+@Composable
+private fun FilteredEmpty(reason: String, onShowEverything: () -> Unit, modifier: Modifier) {
+    val colors = bureauColors
+    val style = buildUiTextStyle(13.sp)
+    Row(
+        modifier.fillMaxWidth().padding(horizontal = 20.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.Top,
+    ) {
+        Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("$reason · ", style = style, color = colors.muted)
+            Text(
+                "Show everything",
+                Modifier
+                    .heightIn(min = 48.dp)
+                    .clickable(role = Role.Button, onClick = onShowEverything)
+                    .wrapContentHeight(),
+                style = buildUiTextStyle(13.sp, MediumWeight),
+                color = colors.accentInk,
+            )
+        }
     }
 }

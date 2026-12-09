@@ -315,7 +315,7 @@ private fun buildThreadsState(sessions: List<Session>, doneShelfLimit: Int?): Th
         lastOpen = emptyMap(),
         preferences = DEFAULT_SIDEBAR_PREFERENCES.copy(grouping = SidebarGrouping.Project),
     )
-    return ThreadsUiState(selectSidebar(presentation, choices), PROJECTS, BOOK_NOW, ZoneId.of("UTC"), countWaitingThreads(sessions))
+    return ThreadsUiState(selectSidebar(presentation, choices), choices.preferences.show, PROJECTS, BOOK_NOW, ZoneId.of("UTC"), countWaitingThreads(sessions))
 }
 
 /** The moment the Fix thread's turn started: 09:02 UTC. */

@@ -21,6 +21,7 @@ import dev.hercule.android.ui.STOP_AFTER_MILLIS
 import dev.hercule.android.ui.countWaitingThreads
 import dev.hercule.android.ui.readFromClient
 import dev.hercule.android.ui.tickEveryMinute
+import dev.hercule.android.wire.SidebarShow
 import dev.hercule.android.wire.UserSettings
 import java.io.IOException
 import java.time.ZoneId
@@ -39,6 +40,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerializationException
 
 /**
@@ -47,6 +50,30 @@ import kotlinx.serialization.SerializationException
  * ([doneShelfLimit], null while it is closed).
  */
 private data class TabMemory(val expanded: ExpandedSections, val lastOpen: Map<String, String>, val doneShelfLimit: Int?)
+
+/**
+ * One of the sidebar preferences, which is one user setting: [read] returns its value from the
+ * preferences, [write] returns the preferences with it set, and [patch] returns the settings
+ * write of a value.
+ */
+private class SidebarSetting<T>(
+    val read: (SidebarPreferences) -> T,
+    val write: (SidebarPreferences, T) -> SidebarPreferences,
+    val patch: (T) -> UserSettings,
+)
+
+/** Whether the Working shelf is unfolded: `ui.sidebar.workingOpen`. */
+private val WorkingOpenSetting = SidebarSetting({ it.workingOpen }, { preferences, open -> preferences.copy(workingOpen = open) }) {
+    UserSettings(sidebarWorkingOpen = it)
+}
+
+/** Whether the Snoozed shelf is unfolded: `ui.sidebar.snoozedOpen`. */
+private val SnoozedOpenSetting = SidebarSetting({ it.snoozedOpen }, { preferences, open -> preferences.copy(snoozedOpen = open) }) {
+    UserSettings(sidebarSnoozedOpen = it)
+}
+
+/** Which rows show: `ui.sidebar.show`. */
+private val ShowSetting = SidebarSetting({ it.show }, { preferences, show -> preferences.copy(show = show) }) { UserSettings(sidebarShow = it) }
 
 /**
  * Holds the Threads tab's state: the store's presentation with the user's choices applied
@@ -67,8 +94,21 @@ class ThreadsViewModel(private val client: StateFlow<ControllerClient?>, private
 
     private val memory = MutableStateFlow(TabMemory(ExpandedSections(waiting = false, projectIds = emptySet()), emptyMap(), doneShelfLimit = null))
 
-    /** The user's sidebar preferences, or null until they are read. */
+    /** The user's sidebar preferences as drawn, a choice not yet written included, or null until they are read. */
     private val preferences = MutableStateFlow<SidebarPreferences?>(null)
+
+    /**
+     * The preferences as the controller last confirmed them: the read's, then each successful
+     * write's. When the read failed, the defaults the list shows. Set with [preferences].
+     */
+    private var confirmed = DEFAULT_SIDEBAR_PREFERENCES
+
+    /** Each setting's latest write, by its number, so an older write's failure undoes nothing. */
+    private val latestWrites = HashMap<SidebarSetting<*>, Int>()
+    private var writeCount = 0
+
+    /** Makes the settings writes run one after another, in the order they were made, so the controller ends on the last choice. */
+    private val writes = Mutex()
 
     init {
         viewModelScope.launch {
@@ -77,7 +117,7 @@ class ThreadsViewModel(private val client: StateFlow<ControllerClient?>, private
                 calls.report("The Threads choices could not be read, so the list shows the defaults.")
                 return DEFAULT_SIDEBAR_PREFERENCES
             }
-            preferences.value = try {
+            confirmed = try {
                 readSidebarPreferences(api.readUserSettings())
             } catch (_: ControllerApiException) {
                 fallBackToDefaults()
@@ -86,6 +126,7 @@ class ThreadsViewModel(private val client: StateFlow<ControllerClient?>, private
             } catch (_: SerializationException) {
                 fallBackToDefaults()
             }
+            preferences.value = confirmed
         }
     }
 
@@ -108,7 +149,7 @@ class ThreadsViewModel(private val client: StateFlow<ControllerClient?>, private
                     lastOpen = memory.lastOpen,
                     preferences = preferences,
                 )
-                ThreadsUiState(selectSidebar(presentation, choices), projects, now, ZoneId.systemDefault(), countWaitingThreads(presentation.sessions))
+                ThreadsUiState(selectSidebar(presentation, choices), preferences.show, projects, now, ZoneId.systemDefault(), countWaitingThreads(presentation.sessions))
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MILLIS), null)
@@ -157,35 +198,37 @@ class ThreadsViewModel(private val client: StateFlow<ControllerClient?>, private
     }
 
     /** Unfolds or folds the Working shelf, and saves the choice. */
-    fun setWorkingOpen(open: Boolean) {
-        savePreference(open, { it.workingOpen }, { preferences, value -> preferences.copy(workingOpen = value) }) { UserSettings(sidebarWorkingOpen = it) }
-    }
+    fun setWorkingOpen(open: Boolean) = savePreference(WorkingOpenSetting, open)
 
     /** Unfolds or folds the Snoozed shelf, and saves the choice. */
-    fun setSnoozedOpen(open: Boolean) {
-        savePreference(open, { it.snoozedOpen }, { preferences, value -> preferences.copy(snoozedOpen = value) }) { UserSettings(sidebarSnoozedOpen = it) }
-    }
+    fun setSnoozedOpen(open: Boolean) = savePreference(SnoozedOpenSetting, open)
+
+    /** Shows every row, whatever Show choice hid them, and saves the choice. */
+    fun showEverything() = savePreference(ShowSetting, SidebarShow.All)
 
     /**
-     * Sets one preference to [value] at once, so it is drawn before the controller answers, then
-     * writes that one setting, [patch] of it. When the write fails, the failure is reported and
-     * the preference goes back to the value it had, unless it no longer holds [value]: a newer
-     * choice, or another preference's write, is never undone. [read] and [write] are the
-     * preference's getter and setter.
+     * Sets [setting] to [value] at once, so it is drawn before the controller answers, then
+     * writes that one setting, after every earlier write. When the write fails, the failure is
+     * reported and, if it is the setting's latest write, the setting goes back to the value the
+     * controller last confirmed. An older write's failure changes nothing, so a newer choice is
+     * never undone, and another setting is never touched.
      */
-    private fun <T> savePreference(
-        value: T,
-        read: (SidebarPreferences) -> T,
-        write: (SidebarPreferences, T) -> SidebarPreferences,
-        patch: (T) -> UserSettings,
-    ) {
-        // The screen draws nothing, so offers no choice, until the preferences are read.
-        val previous = read(checkNotNull(preferences.value))
-        preferences.update { it?.let { write(it, value) } }
+    private fun <T> savePreference(setting: SidebarSetting<T>, value: T) {
+        writeCount += 1
+        val write = writeCount
+        latestWrites[setting] = write
+        preferences.update { it?.let { setting.write(it, value) } }
         calls.launchCall(
             viewModelScope,
             client.value,
-            onFailure = { preferences.update { it?.let { if (read(it) == value) write(it, previous) else it } } },
-        ) { it.updateUserSettings(patch(value)) }
+            onFailure = {
+                if (latestWrites[setting] == write) preferences.update { it?.let { setting.write(it, setting.read(confirmed)) } }
+            },
+        ) { api ->
+            writes.withLock {
+                api.updateUserSettings(setting.patch(value))
+                confirmed = setting.write(confirmed, value)
+            }
+        }
     }
 }

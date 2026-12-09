@@ -78,8 +78,9 @@ class ControllerStoreTest {
     }
 
     private fun TestScope.buildStore(api: ControllerApi = controller.buildApi()): ControllerStore {
-        val live = LiveConnection(api, OkHttpClient(), backgroundScope, testScheduler.timeSource, random = { 0.0 })
-        return ControllerStore(api, live, backgroundScope)
+        val scope = buildSignallingScope()
+        val live = LiveConnection(api, OkHttpClient(), scope, testScheduler.timeSource, random = { 0.0 })
+        return ControllerStore(api, live, scope)
     }
 
     /** Takes [count] subscribe requests from [socket] and returns their request ids by topic. */

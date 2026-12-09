@@ -29,7 +29,6 @@ import dev.hercule.android.alerts.AlertMemory
 import dev.hercule.android.alerts.AlertMemoryStore
 import dev.hercule.android.alerts.AlertPoster
 import dev.hercule.android.controller.MockController
-import dev.hercule.android.controller.awaitValue
 import dev.hercule.android.credentials.CredentialStore
 import dev.hercule.android.credentials.LastSignIn
 import dev.hercule.android.credentials.StoredCredentials
@@ -636,4 +635,22 @@ class AppGraphTest {
         assertNull(parseControllerOrigin("ftp://hercule.example"))
         assertNull(parseControllerOrigin(""))
     }
+
+    /**
+     * Runs the scheduler and the main looper's work until [poll] returns a value, for up to 5 s
+     * of real time. The graph runs the app on `Dispatchers.Default` and Robolectric's main
+     * looper, which signal no [dev.hercule.android.controller.TestEvents], so this still checks
+     * every 2 ms: a real-time wait the testing doctrine bans, kept until the graph can run on
+     * the test's dispatcher.
+     */
+    private fun <T : Any> TestScope.awaitValue(poll: () -> T?): T {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (true) {
+            testScheduler.runCurrent()
+            poll()?.let { return it }
+            check(System.nanoTime() < deadline) { "Nothing arrived within 5 s." }
+            Thread.sleep(2)
+        }
+    }
+
 }

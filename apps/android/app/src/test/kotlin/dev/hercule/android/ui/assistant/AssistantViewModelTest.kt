@@ -6,6 +6,7 @@ import dev.hercule.android.controller.MockController
 import dev.hercule.android.controller.acceptHello
 import dev.hercule.android.controller.awaitFrame
 import dev.hercule.android.controller.awaitValue
+import dev.hercule.android.controller.buildSignallingScope
 import dev.hercule.android.controller.buildSessionJson
 import dev.hercule.android.controller.readText
 import kotlin.test.assertEquals
@@ -55,8 +56,9 @@ class AssistantViewModelTest {
 
     private fun TestScope.buildStore(): ControllerStore {
         val api = controller.buildApi()
-        val live = LiveConnection(api, OkHttpClient(), backgroundScope, testScheduler.timeSource, random = { 0.0 })
-        return ControllerStore(api, live, backgroundScope)
+        val scope = buildSignallingScope()
+        val live = LiveConnection(api, OkHttpClient(), scope, testScheduler.timeSource, random = { 0.0 })
+        return ControllerStore(api, live, scope)
     }
 
     /** Takes subscribe requests from [socket] until every topic in [topics] has one, and returns their request ids by topic. */
@@ -75,7 +77,7 @@ class AssistantViewModelTest {
     fun `the answer so far streams from the running turn and is cleared when the reply is stored`() = runTest {
         val store = buildStore()
         val states = mutableListOf<AssistantUiState?>()
-        backgroundScope.launch { observeAssistantState(store, "a1", flowOf(emptySet())).collect { states += it } }
+        buildSignallingScope().launch { observeAssistantState(store, "a1", flowOf(emptySet())).collect { states += it } }
         store.start()
         val socket = acceptHello(controller)
         // The first push of each list's topic triggers the first read of that list.

@@ -6,6 +6,7 @@ import dev.hercule.android.controller.MockController
 import dev.hercule.android.controller.acceptHello
 import dev.hercule.android.controller.awaitFrame
 import dev.hercule.android.controller.awaitValue
+import dev.hercule.android.controller.buildSignallingScope
 import dev.hercule.android.controller.buildSessionJson
 import dev.hercule.android.controller.readText
 import dev.hercule.android.markdown.parseMarkdown
@@ -57,8 +58,9 @@ class ThreadViewModelTest {
 
     private fun TestScope.buildStore(): ControllerStore {
         val api = controller.buildApi()
-        val live = LiveConnection(api, OkHttpClient(), backgroundScope, testScheduler.timeSource, random = { 0.0 })
-        return ControllerStore(api, live, backgroundScope)
+        val scope = buildSignallingScope()
+        val live = LiveConnection(api, OkHttpClient(), scope, testScheduler.timeSource, random = { 0.0 })
+        return ControllerStore(api, live, scope)
     }
 
     /** Takes subscribe requests from [socket] until every topic in [topics] has one, and returns their request ids by topic. */
@@ -76,7 +78,7 @@ class ThreadViewModelTest {
     fun `draws the bar before the transcript is read, then streams a reply already parsed, one revision a state`() = runTest {
         val store = buildStore()
         val states = CopyOnWriteArrayList<ThreadUiState?>()
-        backgroundScope.launch { observeThreadState(store, "s1", flowOf(emptySet())).collect { states += it } }
+        buildSignallingScope().launch { observeThreadState(store, "s1", flowOf(emptySet())).collect { states += it } }
         store.start()
         val socket = acceptHello(controller)
         awaitSubscriptions(socket, setOf("session", "assistant", "runner")).values.forEach { socket.send(buildChunk(it, NOTHING_CHANGED)) }
@@ -116,7 +118,7 @@ class ThreadViewModelTest {
     fun `draws a session the lists do not hold from its own read`() = runTest {
         val store = buildStore()
         val states = CopyOnWriteArrayList<ThreadUiState?>()
-        backgroundScope.launch { observeThreadState(store, "s-old", flowOf(emptySet())).collect { states += it } }
+        buildSignallingScope().launch { observeThreadState(store, "s-old", flowOf(emptySet())).collect { states += it } }
         store.start()
         val socket = acceptHello(controller)
         awaitSubscriptions(socket, setOf("session", "assistant", "runner")).values.forEach { socket.send(buildChunk(it, NOTHING_CHANGED)) }
@@ -130,7 +132,7 @@ class ThreadViewModelTest {
     fun `draws an Agent session the store's sessions hold from that list, with no read of its own`() = runTest {
         val store = buildStore()
         val states = CopyOnWriteArrayList<ThreadUiState?>()
-        backgroundScope.launch { observeThreadState(store, "s-agent", flowOf(emptySet())).collect { states += it } }
+        buildSignallingScope().launch { observeThreadState(store, "s-agent", flowOf(emptySet())).collect { states += it } }
         store.start()
         val socket = acceptHello(controller)
         // Every subscription, by topic, until the store's three and the transcript's two are in.

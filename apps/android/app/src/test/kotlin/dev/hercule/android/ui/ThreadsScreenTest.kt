@@ -58,6 +58,7 @@ private fun DrawThreads(state: ThreadsUiState) {
         onSetSnoozedOpen = {},
         onToggleDone = {},
         onShowMoreDone = {},
+        onShowEverything = {},
         onSelectTab = {},
     )
 }
