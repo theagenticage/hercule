@@ -1,13 +1,17 @@
 package dev.hercule.android.office
 
 import kotlin.test.assertEquals
+import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
 import org.junit.Test
 
 /**
  * Tests [formatAge]. The cases are copied one for one from the `formatAge` cases in
- * packages/client-core/src/threads/age.test.ts; `describeAge` and `findNextAgeChange` are not
- * ported.
+ * packages/client-core/src/threads/age.test.ts, with its `findNextAgeChange` case's checks of
+ * `formatAge` at each boundary; `describeAge` and `findNextAgeChange` are not ported.
  */
 class AgeTest {
     private val now = Instant.parse("2026-09-08T12:00:00.000Z")
@@ -52,5 +56,24 @@ class AgeTest {
     @Test
     fun `never shows a negative age for an instant after now`() {
         assertEquals("now", formatAgeAt("2026-09-08T12:05:00.000Z"))
+    }
+
+    @Test
+    fun `changes the text exactly on each boundary`() {
+        val at = Instant.parse("2026-09-08T12:00:00.000Z")
+        val boundaries = listOf(
+            Triple(1.minutes, "now", "1m"),
+            Triple(2.minutes, "1m", "2m"),
+            Triple(1.hours, "59m", "1h"),
+            Triple(2.hours, "1h", "2h"),
+            Triple(1.days, "23h", "1d"),
+            Triple(2.days, "1d", "2d"),
+            Triple(7.days, "6d", "1w"),
+            Triple(14.days, "1w", "2w"),
+        )
+        for ((boundary, before, after) in boundaries) {
+            assertEquals(before, formatAge(at, at + boundary - 1.milliseconds), "$boundary")
+            assertEquals(after, formatAge(at, at + boundary), "$boundary")
+        }
     }
 }
