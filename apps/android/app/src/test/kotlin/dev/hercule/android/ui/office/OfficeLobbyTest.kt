@@ -114,7 +114,7 @@ class OfficeLobbyTest {
     private fun buildCrowdedLobbyState(asleep: Int = 6): OfficeUiState {
         val state = buildBookOfficeState()
         val juno = state.office.lobby.single()
-        val lobby = List(asleep) { juno.copy(assistantId = "a-$it", title = "Assistant $it") }
+        val lobby = List(asleep) { juno.copy(key = "assistant:a-$it", assistantId = "a-$it", face = juno.face.copy(seed = "a-$it"), title = "Assistant $it") }
         return state.copy(office = state.office.copy(lobby = lobby))
     }
 }

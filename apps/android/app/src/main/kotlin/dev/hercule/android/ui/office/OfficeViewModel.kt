@@ -28,15 +28,14 @@ class OfficeViewModel(private val graph: AppGraph) : ViewModel() {
     /** The Office, or null until the store has read every list. Its ages are redone each minute. */
     val state: StateFlow<OfficeUiState?> = graph.client
         .readFromClient { client ->
-            combine(client.store.observeLists(), tickEveryMinute(), answered.ids) { lists, now, answeredRequestIds ->
-                lists?.let {
-                    OfficeUiState(
-                        buildOffice(it.threads, it.assistants, it.currentSessions, it.runners, it.projects, now),
-                        it.projects,
-                        answeredRequestIds,
-                        countWaitingThreads(it.sessions),
-                    )
-                }
+            combine(client.store.presentation, client.store.observeLists(), tickEveryMinute(), answered.ids) { presentation, lists, now, answeredRequestIds ->
+                if (presentation == null || lists == null) return@combine null
+                OfficeUiState(
+                    buildOffice(presentation, lists.assistants, lists.currentSessions, lists.runners, lists.projects, now),
+                    lists.projects,
+                    answeredRequestIds,
+                    countWaitingThreads(presentation.sessions),
+                )
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MILLIS), null)

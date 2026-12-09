@@ -85,6 +85,7 @@ import dev.hercule.android.ui.LaneTitle
 import dev.hercule.android.ui.ProjectLabel
 import dev.hercule.android.ui.Tab
 import dev.hercule.android.ui.TabBar
+import dev.hercule.android.ui.TextRun
 import dev.hercule.android.ui.buildUiTextStyle
 import dev.hercule.android.ui.bureauColors
 import dev.hercule.android.ui.bureauShadow
@@ -144,7 +145,7 @@ fun OfficeScreen(
             item(key = "plan") { Plan(office.fields, office.lobby, onOpen) }
             office.lanes.forEach { lane ->
                 item(key = "lane-${lane.kind}") { OfficeLaneHead(lane) }
-                itemsIndexed(lane.rows, key = { _, row -> "row-${row.sessionId}-${row.assistantId}" }) { index, row ->
+                itemsIndexed(lane.rows, key = { _, row -> row.key }) { index, row ->
                     val request = row.request
                     val previousIsAsk = index == 1 && lane.kind == OfficeLaneKind.Waiting && lane.rows[0].request is ApprovalRequest
                     when {
@@ -434,7 +435,8 @@ private fun AskCard(
             }
         }
         CodeText(
-            buildDockTitle(request),
+            // The asking session is named when it is not the lead, as the other waiting rows name it.
+            listOfNotNull(row.askerLabel?.let { TextRun("$it asks · ", false) }) + buildDockTitle(request),
             buildUiTextStyle(15.sp, lineHeight = 1.45f).copy(color = colors.ink),
             InlineCodeStyle(13.sp, colors.ink),
             Modifier.padding(top = 10.dp),

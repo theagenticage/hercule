@@ -1,12 +1,15 @@
 package dev.hercule.android.office
 
 import dev.hercule.android.faces.Pose
+import dev.hercule.android.threads.SessionPresentation
+import dev.hercule.android.threads.prepareSessionPresentation
 import dev.hercule.android.wire.Question
 import dev.hercule.android.wire.QuestionOption
 import dev.hercule.android.wire.QuestionRequest
 import dev.hercule.android.wire.RunnerLifecycle
 import dev.hercule.android.wire.SessionKind
 import dev.hercule.android.wire.SessionStatus
+import dev.hercule.android.wire.ThreadDone
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.time.Duration
@@ -14,7 +17,11 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
 import org.junit.Test
 
-/** Tests [buildOffice] on a small world modelled on the book's Office page. */
+/**
+ * Tests [buildOffice] on a small world modelled on the book's Office page, built through
+ * [prepareSessionPresentation]. How a row's pose and status session are decided is
+ * `describeGroupRows`'s, tested in GroupRowTest; these cases test where the Office puts a row.
+ */
 class OfficeTest {
     private val now = Instant.parse("2026-09-10T10:00:00.000Z")
     private fun ago(duration: Duration) = now - duration
@@ -41,18 +48,30 @@ class OfficeTest {
         ),
     )
 
-    private val threads = listOf(
+    private val publish = buildCommandRequest("q-publish", "npm publish")
+
+    private val sessions = listOf(
         buildSession("s-3ds", "Fix 3-D Secure checkout", SessionStatus.Busy, runnerId = studio.id, projectId = webshop.id, openRequests = listOf(push), lastActivityAt = ago(10.minutes)),
         buildSession("s-ops", "Migrate ops dashboards", SessionStatus.Idle, runnerId = studio.id, projectId = ops.id, openRequests = listOf(grafana), lastActivityAt = ago(6.minutes)),
-        buildSession("s-cart", "Refactor cart totals", SessionStatus.Busy, runnerId = box.id, projectId = webshop.id, lastActivityAt = ago(22.minutes)),
-        buildSession("s-hook", "Webhook retry backoff", SessionStatus.Busy, runnerId = box.id, lastActivityAt = ago(3.minutes)),
+        // A working lead whose reviewer, on another runner, waits: the row waits, and its face sits on the lead's runner.
+        buildSession("s-pay", "Payout report", SessionStatus.Busy, runnerId = box.id, projectId = webshop.id, lastActivityAt = ago(1.minutes)).copy(workspaceId = "w-pay"),
+        buildSession("s-pay-review", "Review the payout report", SessionStatus.Idle, agentId = "ag-review", runnerId = studio.id, openRequests = listOf(publish), lastActivityAt = ago(4.minutes), kind = SessionKind.Agent)
+            .copy(workspaceId = "w-pay", role = "review"),
+        // A Done lead whose Agent partner works.
+        buildSession("s-cart", "Refactor cart totals", SessionStatus.Idle, runnerId = box.id, projectId = webshop.id, lastActivityAt = ago(300.minutes))
+            .copy(workspaceId = "w-cart", done = ThreadDone(ago(200.minutes), "user")),
+        buildSession("s-cart-agent", "Check the totals", SessionStatus.Busy, agentId = "ag-check", runnerId = box.id, lastActivityAt = ago(22.minutes), kind = SessionKind.Agent).copy(workspaceId = "w-cart"),
+        // Three Threads of one workspace.
+        buildSession("s-hook", "Webhook retry backoff", SessionStatus.Busy, runnerId = box.id, lastActivityAt = ago(3.minutes)).copy(workspaceId = "w-hook"),
+        buildSession("s-hook-2", "Backoff tests", SessionStatus.Busy, runnerId = box.id, lastActivityAt = ago(5.minutes)).copy(workspaceId = "w-hook"),
+        buildSession("s-hook-3", "Backoff docs", SessionStatus.Busy, runnerId = box.id, lastActivityAt = ago(8.minutes)).copy(workspaceId = "w-hook"),
         buildSession("s-queued", "Rotate staging secrets", SessionStatus.Queued, runnerId = box.id, projectId = "p-deleted", lastActivityAt = ago(15.minutes)),
         buildSession("s-stripe", "Read the Stripe v14 changelog", SessionStatus.Idle, runnerId = studio.id, projectId = webshop.id, lastActivityAt = ago(20.minutes)),
         // Away and asleep threads are not in the Office, but still hold no slot.
         buildSession("s-gone", "An ended thread", SessionStatus.Exited, runnerId = studio.id, lastActivityAt = ago(300.minutes)),
         buildSession("s-nap", "A resumable thread", SessionStatus.Exited, resumable = true, runnerId = studio.id, lastActivityAt = ago(90.minutes)),
-        // A run's session is in no lane, but holds a slot on its runner.
-        buildSession("s-run", "Ship release v2.15", SessionStatus.Busy, runId = "run-1", runnerId = box.id, kind = SessionKind.Run, openRequests = listOf(buildCommandRequest("q-run", "npm publish"))),
+        // An Agent session in no workspace has no row, but holds a slot on its runner.
+        buildSession("s-triage", "Triage new issues", SessionStatus.Busy, agentId = "ag-triage", runnerId = box.id, kind = SessionKind.Agent),
     )
     private val ada = buildAssistant("a-ada", "Ada")
     private val milo = buildAssistant("a-milo", "Milo")
@@ -63,45 +82,67 @@ class OfficeTest {
         milo.id to buildSession("s-milo", "Milo", SessionStatus.Idle, agentId = milo.id, conversationId = "c-milo", runnerId = box.id, lastActivityAt = ago(40.minutes), kind = SessionKind.Assistant),
         juno.id to buildSession("s-juno", "Juno", SessionStatus.Exited, resumable = true, agentId = juno.id, conversationId = "c-juno", runnerId = studio.id, lastActivityAt = ago(120.minutes), kind = SessionKind.Assistant),
     )
+    private val runners = listOf(studio, box, retired)
+    private val projects = listOf(webshop, ops)
 
     private val office = buildOffice(
-        sessions = threads,
+        presentation = prepareSessionPresentation(sessions, projects, runners),
         assistants = listOf(milo, kit, juno, ada),
         currentSessions = currentSessions,
-        runners = listOf(studio, box, retired),
-        projects = listOf(webshop, ops),
+        runners = runners,
+        projects = projects,
         now = now,
     )
 
     private fun readLane(kind: OfficeLaneKind) = office.lanes.single { it.kind == kind }
 
     @Test
-    fun `counts each lane in the receipt, in lane order`() {
-        assertEquals(listOf("2 waiting on you", "4 working", "3 idle"), office.receipt)
+    fun `counts each lane's rows in the receipt, in lane order`() {
+        assertEquals(listOf("3 waiting on you", "4 working", "3 idle"), office.receipt)
         assertEquals(listOf(OfficeLaneKind.Waiting, OfficeLaneKind.Working, OfficeLaneKind.Idle), office.lanes.map { it.kind })
     }
 
     @Test
-    fun `lists who waits longest first, with the question as the state`() {
+    fun `lists the row that waits longest first, with the question as the state`() {
         val lane = readLane(OfficeLaneKind.Waiting)
-        assertEquals(listOf("s-3ds", "s-ops"), lane.rows.map { it.sessionId })
+        assertEquals(listOf("s-3ds", "s-ops", "s-pay-review"), lane.rows.map { it.sessionId })
         assertEquals("10m", lane.oldestAge)
         assertEquals(
-            listOf("webshop · Run git push -u origin fix/3ds-eu-cards?", "ops · Keep the old Grafana folder?"),
+            listOf("Run git push -u origin fix/3ds-eu-cards?", "Keep the old Grafana folder?", "review asks · Run npm publish?"),
             lane.rows.map { it.detail },
         )
         assertEquals(push, lane.rows.first().request)
     }
 
     @Test
-    fun `lists the working threads and assistants, the most recently active first`() {
+    fun `puts a row whose reviewer waits beside a working lead in Waiting only, opening the reviewer with its Request`() {
+        val row = office.lanes.flatMap { it.rows }.single { it.key == "workspace:w-pay" }
+        assertEquals(Pose.Waiting, row.pose)
+        assertEquals("Payout report", row.title)
+        assertEquals("s-pay-review", row.sessionId)
+        assertEquals(OfficeFace("s-pay", Pose.Waiting, isAssistant = false), row.face)
+        assertEquals("review", row.askerLabel)
+        assertEquals(publish, row.request)
+        assertEquals("4m", row.age)
+    }
+
+    @Test
+    fun `lists the working rows and assistants, the most recently active first, a workspace as one row`() {
         val lane = readLane(OfficeLaneKind.Working)
+        assertEquals(listOf("assistant:a-ada", "workspace:w-hook", "session:s-queued", "workspace:w-cart"), lane.rows.map { it.key })
         assertEquals(listOf("Ada", "Webhook retry backoff", "Rotate staging secrets", "Refactor cart totals"), lane.rows.map { it.title })
         assertEquals(listOf("now", "3m", "15m", "22m"), lane.rows.map { it.age })
         assertEquals("22m", lane.oldestAge)
-        // An assistant reads "Assistant"; a thread with no project, or one the list does not
+        // An assistant reads "Assistant"; a row with no project, or one the list does not
         // hold, shows its state alone.
         assertEquals(listOf("Assistant · working", "working", "working", "webshop · working"), lane.rows.map { it.detail })
+    }
+
+    @Test
+    fun `opens the working partner of a Done lead, with the lead's face`() {
+        val row = readLane(OfficeLaneKind.Working).rows.single { it.key == "workspace:w-cart" }
+        assertEquals("s-cart-agent", row.sessionId)
+        assertEquals(OfficeFace("s-cart", Pose.Working, isAssistant = false), row.face)
     }
 
     @Test
@@ -125,7 +166,7 @@ class OfficeTest {
     }
 
     @Test
-    fun `draws a field per runner that is not retired, with the faces seated there and its capacity`() {
+    fun `draws a field per runner that is not retired, with a face per row on its lead's runner, and its sessions' capacity`() {
         assertEquals(listOf("r-studio", "r-box"), office.fields.map { it.runner.id })
         val (studioField, boxField) = office.fields
         assertEquals(
@@ -137,15 +178,17 @@ class OfficeTest {
             ),
             studioField.faces,
         )
-        assertEquals("4 running of 6", studioField.capacity)
-        assertEquals(listOf("s-hook", "s-queued", "s-cart", "a-milo"), boxField.faces.map { it.seed })
-        // The run's session holds a slot on build-box-1 though it has no face there.
-        assertEquals("4 running of 8 · 1 queued", boxField.capacity)
+        // The reviewer holds a slot on studio-mac though its row's face sits on build-box-1.
+        assertEquals("5 running of 6", studioField.capacity)
+        assertEquals(listOf("s-pay", "s-hook", "s-queued", "s-cart", "a-milo"), boxField.faces.map { it.seed })
+        // Each of the workspace's three Threads, the Done lead's partner and the Agent session
+        // in no workspace hold a slot on build-box-1.
+        assertEquals("8 running of 8 · 1 queued", boxField.capacity)
     }
 
     @Test
     fun `draws no lane and no count when nobody is at work`() {
-        val empty = buildOffice(emptyList(), emptyList(), emptyMap(), listOf(studio), emptyList(), now)
+        val empty = buildOffice(SessionPresentation(emptyList(), emptyList(), emptyList()), emptyList(), emptyMap(), listOf(studio), emptyList(), now)
         assertEquals(Office(receipt = emptyList(), fields = listOf(OfficeField(studio, emptyList(), "0 running of 6")), lobby = emptyList(), lanes = emptyList()), empty)
     }
 }

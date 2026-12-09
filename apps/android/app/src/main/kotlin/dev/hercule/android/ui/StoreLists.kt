@@ -16,9 +16,9 @@ import kotlinx.coroutines.flow.flowOf
 
 /**
  * The store's lists once every one of them has been read: the [sessions] it lists (Threads and
- * Agent sessions, [ControllerStore.sessions]) and the [threads] among them, the [assistants] and
- * each one's current session in [currentSessions] (an assistant with no session is left out),
- * the [runners] and the [projects]. The Office and the Thread screen both build from them.
+ * Agent sessions, [ControllerStore.sessions]), the [assistants] and each one's current session
+ * in [currentSessions] (an assistant with no session is left out), the [runners] and the
+ * [projects]. The Office and the Thread screen both build from them.
  */
 data class StoreLists(
     val sessions: List<Session>,
@@ -26,10 +26,7 @@ data class StoreLists(
     val currentSessions: Map<String, Session>,
     val runners: List<Runner>,
     val projects: List<Project>,
-) {
-    /** The Threads among [sessions] ([selectThreads]). */
-    val threads: List<Session> = selectThreads(sessions)
-}
+)
 
 /**
  * Counts the Threads among [sessions] that wait on the user: the badge on the Threads tab and on

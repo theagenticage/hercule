@@ -11,7 +11,6 @@ import dev.hercule.android.ui.countWaitingThreads
 import dev.hercule.android.ui.you.YouUiState
 import dev.hercule.android.ui.you.Licence
 import dev.hercule.android.ui.StoreLists
-import dev.hercule.android.ui.selectThreads
 import dev.hercule.android.ui.office.OfficeUiState
 import dev.hercule.android.ui.thread.ThreadUiState
 import dev.hercule.android.ui.thread.buildThreadBlocks
@@ -132,7 +131,7 @@ private val PUBLISH_QUESTION = QuestionRequest(
     ),
 )
 
-/** The threads of office.html, and the paused run, which holds a slot on build-box-1. */
+/** The threads of office.html. */
 private val SESSIONS: List<Session> = listOf(
     buildSession(FIX_ID, "Fix 3‑D Secure checkout for EU cards", WEBSHOP, STUDIO_MAC, SessionStatus.Busy, 10, PUSH_REQUEST),
     buildSession("${SEED_PREFIX}203", "Read the Stripe v14 changelog", WEBSHOP, STUDIO_MAC, SessionStatus.Idle, 20),
@@ -147,7 +146,6 @@ private val SESSIONS: List<Session> = listOf(
     buildSession("${SEED_PREFIX}043", "Ship release v2.15", PAYMENTS, BUILD_BOX_2, SessionStatus.Busy, 2, PUBLISH_QUESTION),
     buildSession("${SEED_PREFIX}0d5", "Add iDEAL research", PAYMENTS, BUILD_BOX_2, SessionStatus.Idle, 60),
     buildSession("${SEED_PREFIX}002", "Draft reply to Jonas at Kiteworks", null, BUILD_BOX_2, SessionStatus.Busy, 11),
-    buildSession("${SEED_PREFIX}00b", "Label new issues", WEBSHOP, BUILD_BOX_1, SessionStatus.Busy, 87).copy(kind = SessionKind.Run, runId = "run-label"),
 )
 
 private val ADA = buildAssistant(ADA_ID, "Ada", ADA_CONVERSATION_ID)
@@ -164,8 +162,7 @@ private val ASSISTANT_SESSIONS: Map<String, Session> = mapOf(
 
 /** The book's records as the store holds them once every list has been read. */
 private val BOOK_LISTS = StoreLists(
-    // The store lists no run's session.
-    sessions = selectThreads(SESSIONS),
+    sessions = SESSIONS,
     assistants = listOf(ADA, MILO, JUNO),
     currentSessions = ASSISTANT_SESSIONS,
     runners = listOf(BUILD_BOX_1, STUDIO_MAC, BUILD_BOX_2),
@@ -175,8 +172,7 @@ private val BOOK_LISTS = StoreLists(
 /** Returns the Office of office.html, built by `buildOffice` from the book's records. */
 fun buildBookOfficeState(): OfficeUiState = OfficeUiState(
     office = buildOffice(
-        // The run's session holds a slot on its runner.
-        sessions = SESSIONS,
+        presentation = prepareSessionPresentation(BOOK_LISTS.sessions, BOOK_LISTS.projects, BOOK_LISTS.runners),
         assistants = BOOK_LISTS.assistants,
         currentSessions = BOOK_LISTS.currentSessions,
         runners = BOOK_LISTS.runners,

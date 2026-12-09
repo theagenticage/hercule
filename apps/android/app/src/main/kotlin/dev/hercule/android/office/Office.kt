@@ -1,12 +1,14 @@
 package dev.hercule.android.office
 
 import dev.hercule.android.faces.Pose
+import dev.hercule.android.threads.GroupAsk
+import dev.hercule.android.threads.GroupRow
+import dev.hercule.android.threads.SessionPresentation
 import dev.hercule.android.wire.Assistant
 import dev.hercule.android.wire.Project
 import dev.hercule.android.wire.Runner
 import dev.hercule.android.wire.RunnerLifecycle
 import dev.hercule.android.wire.Session
-import dev.hercule.android.wire.SessionKind
 import dev.hercule.android.wire.SessionRequest
 import kotlin.time.Instant
 
@@ -46,40 +48,48 @@ data class OfficeLane(
 )
 
 /**
- * One row of the Office: a thread or an assistant. Exactly one of [sessionId] (for a thread)
- * and [assistantId] (for an assistant) tells the screen what the row opens; an assistant's
+ * One row of the Office: a group row of the Threads tab (the sessions of one workspace in which
+ * a Thread works) or an assistant. Exactly one of [sessionId] (for a group row) and
+ * [assistantId] (for an assistant) tells the screen what the row opens; an assistant's
  * [sessionId] is its current session, or null while it has none.
  *
- * - [title] is the thread's title or the assistant's name.
- * - [age] is the time since the session was last active, as [formatAge] writes it, or null for
- *   an assistant with no session.
- * - [project] is the thread's project, or null for an assistant and for a thread with no project
- *   or one the project list does not hold.
- * - [state] is the question of the oldest open Request for a waiting row, as
- *   [formatRequestQuestion] writes it, and the pose's words for every other row.
- * - [request] is that oldest open Request, which the first waiting row answers inline; null
- *   when nothing waits.
+ * - [key] tells rows apart across reads: the group's key ([GroupRow.key]), or `assistant:<id>`.
+ * - [sessionId] is, for a group row, the session that decides its status
+ *   ([GroupRow.statusSessionId]), which a tap opens.
+ * - [face] is seeded by the group's lead, so it keeps its look while the session a tap opens
+ *   changes, or by the assistant's id.
+ * - [title] is the lead's title or the assistant's name.
+ * - [age] is the time since the session that decides the status was last active, as
+ *   [formatAge] writes it, or null for an assistant with no session.
+ * - [project] is the row's project, or null for an assistant and for a row with no project or
+ *   one the project list does not hold.
+ * - [askerLabel] names the asking session when it is not the lead ([GroupAsk.askerLabel]), and
+ *   is null otherwise.
+ * - [state] is the pose's words, and for a waiting row the question of [request] as
+ *   [formatRequestQuestion] writes it, after "<askerLabel> asks · " when [askerLabel] is set.
+ * - [request] is the oldest open Request of the session that waits, which the first waiting row
+ *   answers inline; null when nothing waits.
  */
 data class OfficeRow(
+    val key: String,
     val sessionId: String?,
     val assistantId: String?,
+    val face: OfficeFace,
     val title: String,
     val pose: Pose,
     val age: String?,
     val project: Project?,
+    val askerLabel: String?,
     val state: String,
     val request: SessionRequest?,
 ) {
-    /** The face's seed: the assistant's id for an assistant, the session's id for a thread. */
-    val face: OfficeFace
-        get() = OfficeFace(seed = assistantId ?: sessionId.orEmpty(), pose = pose, isAssistant = assistantId != null)
-
     /**
-     * The row's second line: `<project> · <state>` for a thread, `Assistant · <state>` for an
-     * assistant, and the state alone for a thread with no project.
+     * The row's second line, as the screen draws it: the state alone while the row waits, else
+     * `<project> · <state>` for a group row, `Assistant · <state>` for an assistant, and the
+     * state alone for a group row with no project.
      */
     val detail: String
-        get() = listOfNotNull(if (assistantId != null) "Assistant" else project?.name, state).joinToString(" · ")
+        get() = if (pose == Pose.Waiting) state else listOfNotNull(if (assistantId != null) "Assistant" else project?.name, state).joinToString(" · ")
 }
 
 /**
@@ -89,8 +99,9 @@ data class OfficeRow(
 data class OfficeFace(val seed: String, val pose: Pose, val isAssistant: Boolean)
 
 /**
- * One runner's field on the plan: the faces of the threads and assistants in the lanes whose
- * session runs there, in lane order, and its capacity line from [describeCapacity].
+ * One runner's field on the plan: the faces of the rows and assistants in the lanes whose
+ * session runs there (a group row's is its lead's), in lane order, and its capacity line from
+ * [describeCapacity].
  */
 data class OfficeField(
     val runner: Runner,
@@ -101,26 +112,26 @@ data class OfficeField(
 /**
  * Builds the Office from what the app has read:
  *
- * - [sessions]: the Threads, and any run sessions (kind run) the caller has. A run session is
- *   in no lane and on no field, because the desktop keeps runs out of Waiting on you (wire doc
- *   §C), but it still counts towards its runner's capacity, since it holds a slot there;
+ * - [presentation]: the group rows, one Office row each, and the sessions they are made of,
+ *   which hold each row's Request and its lead's runner. Its sessions, groupless Agent sessions
+ *   included, count towards their runner's capacity;
  * - [assistants] and [currentSessions]: each assistant and the current session of its main
  *   conversation, keyed by assistant id. An assistant missing from the map has no session yet;
  * - [runners]: every runner, retired ones included. A retired runner gets no field. A runner
  *   missing from the list counts as connected when a pose is decided;
- * - [projects]: the projects, for each thread's project name;
+ * - [projects]: the projects, for each row's project name;
  * - [now]: the moment every age is measured from.
  *
  * Who goes where:
  *
- * - a thread is in the lane of its pose ([decideThreadPose]): waiting, working or idle. An
- *   asleep or away thread is not shown, as the desktop's Office seats no such thread;
+ * - a group row is in the lane of its pose ([GroupRow.pose]): waiting, working or idle. An
+ *   asleep or away row is not shown, as the desktop's Office seats no such thread;
  * - an assistant is in the Waiting or Working lane when its pose is waiting or working, in the
  *   [Office.lobby] when it is asleep, and in the Idle lane otherwise, so an assistant that
  *   can't be reached still has a row (pose from [decideAssistantPose]).
  */
 fun buildOffice(
-    sessions: List<Session>,
+    presentation: SessionPresentation,
     assistants: List<Assistant>,
     currentSessions: Map<String, Session>,
     runners: List<Runner>,
@@ -129,23 +140,37 @@ fun buildOffice(
 ): Office {
     val runnersById = runners.associateBy { it.id }
     val projectsById = projects.associateBy { it.id }
+    val sessionsById = presentation.sessions.associateBy { it.id }
 
-    val threads = sessions
-        .filter { it.kind == SessionKind.Thread }
-        .map { session ->
-            val pose = decideThreadPose(session, runnersById[session.runnerId])
-            val lane = when (pose) {
-                Pose.Waiting -> OfficeLaneKind.Waiting
-                Pose.Working -> OfficeLaneKind.Working
-                Pose.Idle -> OfficeLaneKind.Idle
-                else -> null
-            }
-            Colleague(
-                buildRow(session, pose, now, assistantId = null, title = session.title, project = projectsById[session.projectId]),
-                session,
-                lane,
-            )
+    val groupColleagues = presentation.groupRows.map { row ->
+        val lane = when (row.pose) {
+            Pose.Waiting -> OfficeLaneKind.Waiting
+            Pose.Working -> OfficeLaneKind.Working
+            Pose.Idle -> OfficeLaneKind.Idle
+            else -> null
         }
+        // Only a session with an open Request is waiting, so a waiting row's status session holds one.
+        val request = if (row.pose == Pose.Waiting) sessionsById.getValue(row.statusSessionId).openRequests.first() else null
+        val askerLabel = row.ask?.askerLabel
+        val officeRow = OfficeRow(
+            key = row.key,
+            sessionId = row.statusSessionId,
+            assistantId = null,
+            face = OfficeFace(row.leadId, row.pose, isAssistant = false),
+            title = row.title,
+            pose = row.pose,
+            age = formatAge(row.activityAt, now),
+            project = row.projectId?.let(projectsById::get),
+            askerLabel = askerLabel,
+            state = when {
+                request == null -> row.pose.words
+                askerLabel == null -> formatRequestQuestion(request)
+                else -> "$askerLabel asks · ${formatRequestQuestion(request)}"
+            },
+            request = request,
+        )
+        Colleague(officeRow, row.activityAt, sessionsById.getValue(row.leadId).runnerId, lane)
+    }
     val assistantColleagues = assistants
         .sortedWith(compareBy<Assistant> { it.name }.thenBy { it.id })
         .map { assistant ->
@@ -157,34 +182,48 @@ fun buildOffice(
                 Pose.Asleep -> null
                 else -> OfficeLaneKind.Idle
             }
-            Colleague(buildRow(session, pose, now, assistantId = assistant.id, title = assistant.name, project = null), session, lane)
+            val request = session?.openRequests?.firstOrNull()
+            val row = OfficeRow(
+                key = "assistant:${assistant.id}",
+                sessionId = session?.id,
+                assistantId = assistant.id,
+                face = OfficeFace(assistant.id, pose, isAssistant = true),
+                title = assistant.name,
+                pose = pose,
+                age = session?.let { formatAge(it.lastActivityAt, now) },
+                project = null,
+                askerLabel = null,
+                state = if (request != null) formatRequestQuestion(request) else pose.words,
+                request = request,
+            )
+            Colleague(row, session?.lastActivityAt, session?.runnerId, lane)
         }
-    val colleagues = threads + assistantColleagues
+    val colleagues = groupColleagues + assistantColleagues
 
     val lanes = OfficeLaneKind.entries.mapNotNull { kind ->
         val inLane = colleagues.filter { it.lane == kind }
         if (inLane.isEmpty()) return@mapNotNull null
         // An assistant with no session has no activity time; it goes last in its lane.
-        val withSessionFirst = compareBy<Colleague> { it.session == null }
+        val withTimeFirst = compareBy<Colleague> { it.activityAt == null }
         val ordered = inLane.sortedWith(
             if (kind == OfficeLaneKind.Waiting) {
-                withSessionFirst.thenBy { it.session?.lastActivityAt }.thenBy { it.session?.id }
+                withTimeFirst.thenBy { it.activityAt }.thenBy { it.row.key }
             } else {
-                withSessionFirst.thenByDescending { it.session?.lastActivityAt }.thenBy { it.session?.id ?: it.row.assistantId }
+                withTimeFirst.thenByDescending { it.activityAt }.thenBy { it.row.key }
             },
         )
-        val oldest = inLane.mapNotNull { it.session?.lastActivityAt }.minOrNull()
+        val oldest = inLane.mapNotNull { it.activityAt }.minOrNull()
         OfficeLane(kind, ordered.map { it.row }, oldest?.let { formatAge(it, now) }) to ordered
     }
 
     val seated = lanes.flatMap { (_, ordered) -> ordered }
-    val slotSessions = (sessions + currentSessions.values).distinctBy { it.id }
+    val slotSessions = (presentation.sessions + currentSessions.values).distinctBy { it.id }
     val fields = runners
         .filter { it.lifecycle != RunnerLifecycle.Retired }
         .map { runner ->
             OfficeField(
                 runner = runner,
-                faces = seated.filter { it.session?.runnerId == runner.id }.map { it.row.face },
+                faces = seated.filter { it.runnerId == runner.id }.map { it.row.face },
                 capacity = describeCapacity(runner, slotSessions.filter { it.runnerId == runner.id }),
             )
         }
@@ -198,29 +237,8 @@ fun buildOffice(
 }
 
 /**
- * A thread or an assistant while the Office is built: its row, its session (null for an
- * assistant with none), and the lane it goes in, or null when it is in no lane.
+ * A group row or an assistant while the Office is built: its row; the activity time it is
+ * ordered by and the runner its face sits on, both null for an assistant with no session; and
+ * the lane it goes in, or null when it is in no lane.
  */
-private class Colleague(val row: OfficeRow, val session: Session?, val lane: OfficeLaneKind?)
-
-/** Builds the row of a thread, or of an assistant whose current session is [session]. */
-private fun buildRow(
-    session: Session?,
-    pose: Pose,
-    now: Instant,
-    assistantId: String?,
-    title: String,
-    project: Project?,
-): OfficeRow {
-    val request = session?.openRequests?.firstOrNull()
-    return OfficeRow(
-        sessionId = session?.id,
-        assistantId = assistantId,
-        title = title,
-        pose = pose,
-        age = session?.let { formatAge(it.lastActivityAt, now) },
-        project = project,
-        state = if (request != null) formatRequestQuestion(request) else pose.words,
-        request = request,
-    )
-}
+private class Colleague(val row: OfficeRow, val activityAt: Instant?, val runnerId: String?, val lane: OfficeLaneKind?)
