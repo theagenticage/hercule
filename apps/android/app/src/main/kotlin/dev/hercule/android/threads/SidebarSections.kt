@@ -348,6 +348,16 @@ private fun listLines(row: GroupRow, quietShown: Boolean): List<SidebarLine> {
 }
 
 /**
+ * Returns the session a tap on [row] opens: the session last opened from it ([lastOpen], by row
+ * key) while the group still holds it, else the lead.
+ *
+ * Ported from `pickOpenId` in
+ * packages/client-core/src/threads/sidebar-sections.ts, without the open session (`selectedId`).
+ */
+fun pickOpenId(row: GroupRow, lastOpen: Map<String, String>): String =
+    lastOpen[row.key]?.takeIf { id -> row.members.any { it.sessionId == id } } ?: row.leadId
+
+/**
  * Returns what the Threads tab draws for [presentation] under the user's [choices], top to
  * bottom: Waiting on you ([SidebarChoices.waiting] is listWaiting's output, a Done Thread's entry
  * included, because a question never hides), the body, which is the Threads list and the
@@ -366,7 +376,7 @@ fun selectSidebar(presentation: SessionPresentation, choices: SidebarChoices): S
         val isUnfolded = row.summary != null && row.key in unfolded
         SidebarRow(
             row = row,
-            openId = lastOpen[row.key]?.takeIf { id -> row.members.any { it.sessionId == id } } ?: row.leadId,
+            openId = pickOpenId(row, lastOpen),
             unfolded = isUnfolded,
             lines = if (isUnfolded) listLines(row, row.key in quietShown) else emptyList(),
         )

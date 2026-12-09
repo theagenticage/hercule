@@ -79,7 +79,7 @@ import dev.hercule.android.threads.GroupAsk
 import dev.hercule.android.threads.GroupMember
 import dev.hercule.android.threads.GroupRow
 import dev.hercule.android.threads.GroupSummary
-import dev.hercule.android.threads.RowAction
+import dev.hercule.android.threads.RowChange
 import dev.hercule.android.threads.RowLinePart
 import dev.hercule.android.threads.SessionDot
 import dev.hercule.android.threads.SidebarBody
@@ -92,6 +92,7 @@ import dev.hercule.android.threads.buildRowSecondLine
 import dev.hercule.android.threads.describeThreadRowState
 import dev.hercule.android.threads.formatSessionCount
 import dev.hercule.android.threads.listRowActions
+import dev.hercule.android.threads.pickOpenId
 import dev.hercule.android.ui.BureauIcon
 import dev.hercule.android.ui.BureauIcons
 import dev.hercule.android.ui.ColleagueFace
@@ -127,7 +128,9 @@ import kotlin.time.Instant
  * - [waitingCount]: the badge on the tab bar, how many sessions wait on the user, as Waiting on
  *   you lists them (`SessionPresentation.waitingSessions`);
  * - [groupRows]: every row of the presentation by its key, drawn or not, which the row sheet looks
- *   its row up in.
+ *   its row up in;
+ * - [lastOpen]: the session last opened from each row, by row key, which decides the session a
+ *   row opens ([pickOpenId]) and so the one its sheet marks unread.
  */
 data class ThreadsUiState(
     val view: SidebarView,
@@ -137,6 +140,7 @@ data class ThreadsUiState(
     val zone: ZoneId,
     val waitingCount: Int,
     val groupRows: Map<String, GroupRow>,
+    val lastOpen: Map<String, String>,
 )
 
 /**
@@ -177,7 +181,7 @@ fun ThreadsScreen(
     onSetShow: (SidebarShow) -> Unit,
     onToggleUnfolded: (rowKey: String) -> Unit,
     onShowQuiet: (rowKey: String) -> Unit,
-    onRowAction: (GroupRow, RowAction) -> Unit,
+    onRowAction: (GroupRow, RowChange) -> Unit,
     onSelectTab: (Tab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -281,7 +285,9 @@ fun ThreadsScreen(
         TabBar(Tab.Threads, state.waitingCount, onSelectTab)
     }
     if (arranging) ArrangeSheet(preferences, onSetGrouping, onSetShow, onDismiss = { arranging = false })
-    sheetRowKey?.let { RowSheet(it, state.groupRows, onRowAction, onDismiss = { sheetRowKey = null }) }
+    sheetRowKey?.let {
+        RowSheet(it, state.groupRows, { row -> pickOpenId(row, state.lastOpen) }, state.now, state.zone, onRowAction, onDismiss = { sheetRowKey = null })
+    }
 }
 
 /**
@@ -331,7 +337,7 @@ private fun LazyListScope.addRows(
             GroupRowLine(
                 row,
                 onOpen = { actions.onOpenFromRow(rowKey, row.openId) },
-                onLongPress = { actions.onLongPress(rowKey) }.takeIf { listRowActions(row.row).isNotEmpty() },
+                onLongPress = { actions.onLongPress(rowKey) }.takeIf { listRowActions(row.row, row.openId, state.now).isNotEmpty() },
                 onToggleUnfolded = { actions.onToggleUnfolded(rowKey) },
                 modifier = modifier.drawRowHairline(index, bureauColors.lineSoft),
             ) { secondLine(row) }

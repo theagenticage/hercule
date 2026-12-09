@@ -77,7 +77,7 @@ import dev.hercule.android.theme.MediumWeight
 import dev.hercule.android.theme.RegularWeight
 import dev.hercule.android.threads.GroupAsk
 import dev.hercule.android.threads.GroupRow
-import dev.hercule.android.threads.RowAction
+import dev.hercule.android.threads.RowChange
 import dev.hercule.android.threads.listRowActions
 import dev.hercule.android.ui.BureauButton
 import dev.hercule.android.ui.BureauElevation
@@ -108,13 +108,16 @@ import dev.hercule.android.ui.threads.appendAsk
 import dev.hercule.android.wire.ApprovalDecision
 import dev.hercule.android.wire.ApprovalRequest
 import dev.hercule.android.wire.Project
+import java.time.ZoneId
+import kotlin.time.Instant
 
 /**
  * What the Office screen draws: the [office] from `buildOffice`, the [projects] that tint each
  * project's rug, the [answeredRequestIds] whose answer was sent from here and has not failed,
  * [waitingCount], how many sessions wait on the user, as Waiting on you lists them (`SessionPresentation.waitingSessions`), on the
- * tab bar's Threads tab, and [groupRows], every row of the presentation by its key, which a
- * row's long press and its sheet look the row up in.
+ * tab bar's Threads tab, [groupRows], every row of the presentation by its key, which a
+ * row's long press and its sheet look the row up in, and [now] and [zone], the moment and the time
+ * zone the sheet's snooze choices are made for.
  */
 data class OfficeUiState(
     val office: Office,
@@ -122,6 +125,8 @@ data class OfficeUiState(
     val answeredRequestIds: Set<String>,
     val waitingCount: Int,
     val groupRows: Map<String, GroupRow>,
+    val now: Instant,
+    val zone: ZoneId,
 )
 
 /**
@@ -141,7 +146,7 @@ fun OfficeScreen(
     state: OfficeUiState,
     onOpen: (OfficeRow) -> Unit,
     onDecide: (OfficeRow, ApprovalDecision) -> Unit,
-    onRowAction: (GroupRow, RowAction) -> Unit,
+    onRowAction: (GroupRow, RowChange) -> Unit,
     onSelectTab: (Tab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -150,7 +155,7 @@ fun OfficeScreen(
     var sheetRowKey by rememberSaveable { mutableStateOf<String?>(null) }
     // Null for a row that offers nothing, so its long press does nothing.
     val longPress = { row: OfficeRow ->
-        state.groupRows[row.key]?.takeIf { listRowActions(it).isNotEmpty() }?.let { { sheetRowKey = row.key } }
+        state.groupRows[row.key]?.takeIf { listRowActions(it, it.statusSessionId, state.now).isNotEmpty() }?.let { { sheetRowKey = row.key } }
     }
     Column(modifier.fillMaxSize().background(colors.bg)) {
         Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))) {
@@ -199,7 +204,7 @@ fun OfficeScreen(
         }
         TabBar(Tab.Office, state.waitingCount, onSelectTab)
     }
-    sheetRowKey?.let { RowSheet(it, state.groupRows, onRowAction, onDismiss = { sheetRowKey = null }) }
+    sheetRowKey?.let { RowSheet(it, state.groupRows, GroupRow::statusSessionId, state.now, state.zone, onRowAction, onDismiss = { sheetRowKey = null }) }
 }
 
 /** Draws the receipt, the book's `.receipt`: one count per lane, the waiting count bold in the waiting colour. */

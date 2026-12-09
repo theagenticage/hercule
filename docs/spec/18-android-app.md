@@ -145,7 +145,7 @@ The app shares no code with `client-core` ([ADR 0042](../adr/0042-the-phone-app-
 | `describeGroupRows` and `buildRowSecondLine`, without the place, the machine, the branch, the model and the Office seats; with `statusSessionId`, which only the phone has | `threads/group-row.ts` | `threads/GroupRow.kt` |
 | `prepareSessionPresentation`, without the open session, the seats and the counts | `threads/session-presentation.ts` | `threads/SessionPresentation.kt` |
 | `orderByTier`, `orderUnreadFirst`, `filterRowsByShow`, `readSidebarPreferences` | `threads/sidebar-order.ts` | `threads/SidebarOrder.kt` |
-| `selectSidebar`, without the open session, the unread latch and the draft; also checked against what client-core selects for `scripts/sidebar-parity-scenarios.ts` (`SidebarParityTest`) | `threads/sidebar-sections.ts` | `threads/SidebarSections.kt` |
+| `selectSidebar` and its `pickOpenId`, without the open session, the unread latch and the draft; also checked against what client-core selects for `scripts/sidebar-parity-scenarios.ts` (`SidebarParityTest`) | `threads/sidebar-sections.ts` | `threads/SidebarSections.kt` |
 
 Each port:
 

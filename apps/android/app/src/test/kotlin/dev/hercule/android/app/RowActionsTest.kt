@@ -5,14 +5,18 @@ import dev.hercule.android.office.AT
 import dev.hercule.android.office.buildSession
 import dev.hercule.android.threads.GroupRow
 import dev.hercule.android.threads.RowAction
+import dev.hercule.android.threads.SnoozeUntil
 import dev.hercule.android.threads.describeRows
 import dev.hercule.android.wire.Session
+import dev.hercule.android.wire.SessionKind
+import dev.hercule.android.wire.SessionStatus
 import dev.hercule.android.wire.ThreadDone
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
@@ -22,21 +26,29 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Test
 
 /**
- * Tests [DoneMoves] in virtual time: the ids each move and its Undo send, the snackbar's texts,
- * how long a message shows, and which message replaces which.
+ * Tests [RowActions] in virtual time: the ids each action and each Undo send, the snackbar's
+ * texts, how long a message shows, and which message replaces which.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-class DoneMovesTest {
-    /** One call the moves made: its name, its Threads, and the outcome a test completes. */
-    private class Call(val name: String, val sessionIds: List<String>, val outcome: CompletableDeferred<ChangeOutcome>)
+class RowActionsTest {
+    /** One call the actions made: its name, its sessions, the snooze's end, and the outcome a test completes. */
+    private class Call(val name: String, val sessionIds: List<String>, val until: Instant?, val outcome: CompletableDeferred<ChangeOutcome>)
 
     private val calls = mutableListOf<Call>()
 
-    private fun record(name: String, sessionIds: List<String>) = CompletableDeferred<ChangeOutcome>().also { calls += Call(name, sessionIds, it) }
+    private fun record(name: String, sessionIds: List<String>, until: Instant? = null) =
+        CompletableDeferred<ChangeOutcome>().also { calls += Call(name, sessionIds, until, it) }
 
-    /** Returns moves whose calls are recorded in [calls] and never answer until a test says, with messages shown for [recommendTimeout]. */
-    private fun TestScope.buildMoves(recommendTimeout: (Duration, Boolean) -> Duration = { base, _ -> base }) =
-        DoneMoves(backgroundScope, { record("markDone", it) }, { record("reopen", it) }, recommendTimeout)
+    /** Returns actions whose calls are recorded in [calls] and never answer until a test says, with messages shown for [recommendTimeout]. */
+    private fun TestScope.buildMoves(recommendTimeout: (Duration, Boolean) -> Duration = { base, _ -> base }) = RowActions(
+        backgroundScope,
+        markDone = { record("markDone", it) },
+        reopen = { record("reopen", it) },
+        markUnread = { record("markUnread", listOf(it)) },
+        snooze = { ids, until -> record("snooze", ids, until) },
+        unsnooze = { record("unsnooze", it) },
+        recommendTimeout = recommendTimeout,
+    )
 
     private val done = ThreadDone(AT, "user")
 
@@ -51,7 +63,7 @@ class DoneMovesTest {
     /** A row of the one Thread s-1. */
     private val loneRow: GroupRow = describeRows(listOf(buildSession("s-1"))).single()
 
-    private fun DoneMoves.readText(): String? = message.value?.text
+    private fun RowActions.readText(): String? = message.value?.text
 
     @Test
     fun `Mark done sends the row's Threads not yet Done and says so with Undo at once`() = runTest {
@@ -260,5 +272,76 @@ class DoneMovesTest {
         moves.takeAction(doneRow, RowAction.Reopen)
 
         assertEquals("Reopened 2", moves.readText())
+    }
+
+    /** A live row of the Thread s-1, Done, and the working Agent session a-1, the one counted session. */
+    private val agentRow: GroupRow = describeRows(
+        listOf(
+            buildThread("s-1").copy(done = done),
+            buildSession("a-1", agentId = "ag-1", kind = SessionKind.Agent, status = SessionStatus.Busy).copy(workspaceId = "w-1"),
+        ),
+    ).single()
+
+    @Test
+    fun `a snooze choice sends the row's counted sessions and exactly its time, and shows nothing`() = runTest {
+        val moves = buildMoves()
+        val until = Instant.parse("2026-09-10T18:00:00Z")
+
+        moves.takeAction(liveRow, SnoozeUntil(until))
+        moves.takeAction(agentRow, SnoozeUntil(null))
+        calls.forEach { it.outcome.complete(ChangeOutcome.Worked) }
+        runCurrent()
+
+        assertEquals(
+            listOf(Triple("snooze", listOf("s-1", "s-3"), until), Triple("snooze", listOf("a-1"), null)),
+            calls.map { Triple(it.name, it.sessionIds, it.until) },
+        )
+        assertNull(moves.message.value)
+    }
+
+    @Test
+    fun `Unsnooze sends the row's counted sessions, and Mark as unread its one session, and neither shows anything`() = runTest {
+        val moves = buildMoves()
+
+        moves.takeAction(liveRow, RowAction.Unsnooze)
+        moves.takeAction(liveRow, RowAction.MarkUnread("s-3"))
+        calls.forEach { it.outcome.complete(ChangeOutcome.Worked) }
+        runCurrent()
+
+        assertEquals(listOf("unsnooze" to listOf("s-1", "s-3"), "markUnread" to listOf("s-3")), calls.map { it.name to it.sessionIds })
+        assertNull(moves.message.value)
+    }
+
+    @Test
+    fun `a failed Mark as unread, Snooze or Unsnooze says why, with no Undo`() = runTest {
+        val moves = buildMoves()
+        val texts = listOf(RowAction.MarkUnread("s-1"), SnoozeUntil(null), RowAction.Unsnooze).map { change ->
+            moves.takeAction(loneRow, change)
+            calls.last().outcome.complete(ChangeOutcome.Failed("The controller is down."))
+            runCurrent()
+            assertNull(moves.message.value?.undo)
+            moves.readText()
+        }
+
+        assertEquals(
+            listOf("Couldn't mark as unread: The controller is down.", "Couldn't snooze: The controller is down.", "Couldn't unsnooze: The controller is down."),
+            texts,
+        )
+    }
+
+    @Test
+    fun `a failed snooze waits behind a Done move's Undo`() = runTest {
+        val moves = buildMoves()
+        moves.takeAction(liveRow, SnoozeUntil(null))
+        moves.takeAction(loneRow, RowAction.MarkDone)
+
+        calls.first().outcome.complete(ChangeOutcome.Failed("The controller is down."))
+        runCurrent()
+        val whileUndoShows = moves.readText()
+        advanceTimeBy(5.seconds)
+        runCurrent()
+
+        assertEquals("Marked done", whileUndoShows)
+        assertEquals("Couldn't snooze: The controller is down.", moves.readText())
     }
 }

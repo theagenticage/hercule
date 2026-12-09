@@ -3,8 +3,11 @@ package dev.hercule.android.app
 import dev.hercule.android.controller.ChangeOutcome
 import dev.hercule.android.threads.GroupRow
 import dev.hercule.android.threads.RowAction
+import dev.hercule.android.threads.RowChange
+import dev.hercule.android.threads.SnoozeUntil
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
@@ -28,17 +31,20 @@ data class DoneUndo(val move: DoneMove, val sessionIds: List<String>)
 class SnackbarMessage(val text: String, val undo: DoneUndo?)
 
 /**
- * Runs Mark done, Reopen and their Undo, and holds the app's one snackbar, which says what they
- * did ([message]). The phone's form of the desktop's `DoneMovesProvider` and its toast store
- * (apps/desktop/src/renderer/app/done-moves.tsx, done-toast-store.ts).
+ * Runs the row actions (Mark done, Reopen, Mark as unread, Snooze and Unsnooze) and the Undo of
+ * the first two, and holds the app's one snackbar, which says what they did ([message]). The
+ * phone's form of the desktop's `DoneMovesProvider` and its toast store
+ * (apps/desktop/src/renderer/app/done-moves.tsx, done-toast-store.ts), with the failures of its
+ * `useMarkUnread` and `useSnooze` (mark-unread.ts, snooze.ts).
  *
  * There is one for each signed-in [ControllerClient], made with its store and dropped with it, so
  * signing out drops a pending Undo and no Undo ever runs through another sign-in's store. It
  * waits for each call's answer itself, in [scope], so a failure still shows after the screen that
- * asked for the move has gone.
+ * asked for the change has gone. Each call lays its change over the sessions and queues the call.
  *
- * - A move ([takeAction]) shows its snackbar at once, with Undo, while its call is on its way:
- *   [markDone] and [reopen] lay the change over the sessions and queue the call.
+ * - A Done move ([takeAction] with Mark done or Reopen) shows its snackbar at once, with Undo,
+ *   while its call is on its way.
+ * - Mark as unread, Snooze and Unsnooze show nothing when they work.
  * - [undo] reverses exactly the move's Threads in one call, queued after the move's, so it works
  *   before the move is answered. It shows nothing unless it fails, and only the message showing
  *   can be undone.
@@ -46,11 +52,16 @@ class SnackbarMessage(val text: String, val undo: DoneUndo?)
  *   Undo, which it never takes away: it waits until that message closes, then shows.
  * - A message shows for 5 s, or for as long as [recommendTimeout] asks given those 5 s and whether
  *   it offers Undo; a message that waited gets its full time once it shows.
+ *
+ * [markUnread] returns null, and sends nothing, while an earlier mark of the session is pending.
  */
-class DoneMoves(
+class RowActions(
     private val scope: CoroutineScope,
     private val markDone: (sessionIds: List<String>) -> Deferred<ChangeOutcome>,
     private val reopen: (sessionIds: List<String>) -> Deferred<ChangeOutcome>,
+    private val markUnread: (sessionId: String) -> Deferred<ChangeOutcome>?,
+    private val snooze: (sessionIds: List<String>, until: Instant?) -> Deferred<ChangeOutcome>,
+    private val unsnooze: (sessionIds: List<String>) -> Deferred<ChangeOutcome>,
     private val recommendTimeout: (base: Duration, hasUndo: Boolean) -> Duration,
 ) {
     // Guards [shown], [heldFailures] and [timeout]: moves arrive from the screens, and answers
@@ -63,10 +74,20 @@ class DoneMoves(
     /** The message the snackbar shows, or null when it shows none. */
     val message: StateFlow<SnackbarMessage?> = shown.asStateFlow()
 
-    /** Takes [action] on [row] as it is now: Mark done sends its [GroupRow.doneIds], Reopen its [GroupRow.threadIds]. */
-    fun takeAction(row: GroupRow, action: RowAction) = when (action) {
-        RowAction.MarkDone -> move(DoneMove.MarkDone, row.doneIds)
-        RowAction.Reopen -> move(DoneMove.Reopen, row.threadIds)
+    /**
+     * Makes [change] on [row] as it is now: Mark done sends its [GroupRow.doneIds], Reopen its
+     * [GroupRow.threadIds], Mark as unread its one session, and a snooze or Unsnooze its counted
+     * sessions.
+     */
+    fun takeAction(row: GroupRow, change: RowChange) {
+        val counted = row.members.filter { it.counted }.map { it.sessionId }
+        when (change) {
+            RowAction.MarkDone -> move(DoneMove.MarkDone, row.doneIds)
+            RowAction.Reopen -> move(DoneMove.Reopen, row.threadIds)
+            is RowAction.MarkUnread -> markUnread(change.sessionId)?.let { reportFailure("Couldn't mark as unread", it, own = null) }
+            is SnoozeUntil -> reportFailure("Couldn't snooze", snooze(counted, change.until), own = null)
+            RowAction.Unsnooze -> reportFailure("Couldn't unsnooze", unsnooze(counted), own = null)
+        }
     }
 
     /**
@@ -78,7 +99,7 @@ class DoneMoves(
         val undo = checkNotNull(message.undo)
         val claimed = synchronized(lock) { (shown.value === message).also { if (it) close(message) } }
         if (!claimed) return
-        reportFailure(undo.move, undo.sessionIds, send(undo.move, undo.sessionIds), own = null)
+        reportFailure(describeDoneFailure(undo.move, undo.sessionIds.size), send(undo.move, undo.sessionIds), own = null)
     }
 
     /** Makes [move] on [sessionIds] and shows its message with the Undo that reverses it. */
@@ -87,7 +108,7 @@ class DoneMoves(
         val reverse = if (move == DoneMove.MarkDone) DoneMove.Reopen else DoneMove.MarkDone
         val message = SnackbarMessage(describeDoneMove(move, sessionIds.size), DoneUndo(reverse, sessionIds))
         synchronized(lock) { show(message) }
-        reportFailure(move, sessionIds, outcome, own = message)
+        reportFailure(describeDoneFailure(move, sessionIds.size), outcome, own = message)
     }
 
     private fun send(move: DoneMove, sessionIds: List<String>): Deferred<ChangeOutcome> = when (move) {
@@ -96,13 +117,14 @@ class DoneMoves(
     }
 
     /**
-     * Waits for [outcome], and when it failed, shows why. [own] is the message the move showed,
-     * which its failure replaces; an Undo showed none.
+     * Waits for [outcome], and when it failed, shows why: [failureStart], then the controller's
+     * message. [own] is the message the call showed, which its failure replaces; an Undo and the
+     * changes other than the Done moves showed none.
      */
-    private fun reportFailure(move: DoneMove, sessionIds: List<String>, outcome: Deferred<ChangeOutcome>, own: SnackbarMessage?) {
+    private fun reportFailure(failureStart: String, outcome: Deferred<ChangeOutcome>, own: SnackbarMessage?) {
         scope.launch {
             val failed = outcome.await() as? ChangeOutcome.Failed ?: return@launch
-            val failure = SnackbarMessage("${describeDoneFailure(move, sessionIds.size)}: ${failed.message}", undo = null)
+            val failure = SnackbarMessage("$failureStart: ${failed.message}", undo = null)
             synchronized(lock) {
                 val current = shown.value
                 if (current?.undo != null && current !== own) heldFailures.addLast(failure) else show(failure)

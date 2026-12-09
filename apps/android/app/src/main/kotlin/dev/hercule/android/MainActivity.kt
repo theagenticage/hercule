@@ -41,7 +41,7 @@ import dev.hercule.android.alerts.ThreadAlertKey
 import dev.hercule.android.app.AppGraph
 import dev.hercule.android.app.BackgroundPermissions
 import dev.hercule.android.threads.GroupRow
-import dev.hercule.android.threads.RowAction
+import dev.hercule.android.threads.RowChange
 import dev.hercule.android.threads.SenderLink
 import dev.hercule.android.ui.BureauTheme
 import dev.hercule.android.ui.ShowCallFailures
@@ -251,13 +251,13 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
         )
     }
 
-    // The Done moves of the signed-in client, whose one snackbar shows over every screen. Signed
-    // out, there is none.
-    val doneMoves = graph.client.collectAsStateWithLifecycle().value?.doneMoves
-    val takeRowAction: (GroupRow, RowAction) -> Unit = { row, action -> doneMoves?.takeAction(row, action) }
-    val snackbarMessage = doneMoves?.message?.collectAsStateWithLifecycle()?.value
+    // The row actions of the signed-in client, whose one snackbar shows over every screen. Signed
+    // out, there are none.
+    val rowActions = graph.client.collectAsStateWithLifecycle().value?.rowActions
+    val takeRowAction: (GroupRow, RowChange) -> Unit = { row, change -> rowActions?.takeAction(row, change) }
+    val snackbarMessage = rowActions?.message?.collectAsStateWithLifecycle()?.value
     val snackbar = snackbarMessage?.let { message ->
-        ShownSnackbar(message.text, onUndo = message.undo?.let { { doneMoves.undo(message) } })
+        ShownSnackbar(message.text, onUndo = message.undo?.let { { rowActions.undo(message) } })
     }
 
     CompositionLocalProvider(LocalAppLinkOpener provides appLinkOpener) {

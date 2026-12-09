@@ -176,6 +176,7 @@ class ThreadsViewModel(private val client: StateFlow<ControllerClient?>, private
                     ZoneId.systemDefault(),
                     presentation.waitingSessions.size,
                     presentation.groupRows.associateBy { it.key },
+                    memory.lastOpen,
                 )
             }
         }

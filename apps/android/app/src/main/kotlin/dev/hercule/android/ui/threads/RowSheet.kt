@@ -2,13 +2,14 @@ package dev.hercule.android.ui.threads
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -18,6 +19,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -28,39 +34,100 @@ import androidx.compose.ui.unit.sp
 import dev.hercule.android.theme.BoldWeight
 import dev.hercule.android.threads.GroupRow
 import dev.hercule.android.threads.RowAction
+import dev.hercule.android.threads.RowChange
+import dev.hercule.android.threads.SnoozeChoiceId
+import dev.hercule.android.threads.SnoozeUntil
+import dev.hercule.android.threads.canSnoozeRow
+import dev.hercule.android.threads.isRowSnoozed
 import dev.hercule.android.threads.listRowActions
+import dev.hercule.android.threads.listSnoozeChoices
+import dev.hercule.android.ui.BureauIcon
+import dev.hercule.android.ui.BureauIcons
 import dev.hercule.android.ui.buildUiTextStyle
 import dev.hercule.android.ui.bureauColors
+import dev.hercule.android.ui.formatWake
+import java.time.ZoneId
+import kotlin.time.Instant
+
+/** What each way to snooze is called, as the desktop's snooze menu calls it (apps/desktop/src/renderer/screens/snooze-menu.tsx). */
+private val SnoozeChoiceNames = mapOf(
+    SnoozeChoiceId.News to "Until there's news",
+    SnoozeChoiceId.Hour to "In 1 hour",
+    SnoozeChoiceId.ThreeHours to "In 3 hours",
+    SnoozeChoiceId.Evening to "This evening",
+    SnoozeChoiceId.Tomorrow to "Tomorrow",
+    SnoozeChoiceId.NextWeek to "Next week",
+)
 
 /**
  * Draws the sheet of the row whose key is [rowKey], opened by a long press on a Threads row or an
- * Office row: the row's actions ([listRowActions]) under its title. The sheet holds the key, not
- * the row, and looks the row up in [groupRows], every row of the presentation as it is now, so it
- * always acts on the row as it is.
+ * Office row: the row's actions ([listRowActions]) at [now] under its title, for [openId], the
+ * session the surface opens from a row. The sheet holds the key, not the row, and looks the row
+ * up in [groupRows], every row of the presentation as it is now, so it always acts on the row as
+ * it is.
  *
- * A tap on an action calls [onAct] with the row and the action, then [onDismiss]. Closing the
- * sheet any other way calls [onDismiss] alone. Once no row has the key, or the row offers nothing
- * any more, the sheet calls [onDismiss] and draws nothing, so it stays closed if the row comes back.
+ * A tap on an action calls [onAct] with the row and the action, then [onDismiss]. Snooze instead
+ * shows the snooze choices in the same sheet, under a "‹ Snooze" Back row that returns to the
+ * actions; they are [listSnoozeChoices] at [now] in [zone], so they are made again whenever [now]
+ * moves, and a tap on one calls [onAct] with exactly the time it showed, then [onDismiss]. Once the
+ * row can no longer be snoozed, or is snoozed already, the choices give way to the actions for
+ * good. Closing the sheet any other way calls [onDismiss] alone. Once no row has the key, or the
+ * row offers nothing any more, the sheet calls [onDismiss] and draws nothing, so it stays closed
+ * if the row comes back.
  */
 @Composable
-fun RowSheet(rowKey: String, groupRows: Map<String, GroupRow>, onAct: (GroupRow, RowAction) -> Unit, onDismiss: () -> Unit) {
+fun RowSheet(
+    rowKey: String,
+    groupRows: Map<String, GroupRow>,
+    openId: (GroupRow) -> String,
+    now: Instant,
+    zone: ZoneId,
+    onAct: (GroupRow, RowChange) -> Unit,
+    onDismiss: () -> Unit,
+) {
     val row = groupRows[rowKey]
-    val actions = row?.let(::listRowActions).orEmpty()
+    val actions = row?.let { listRowActions(it, openId(it), now) }.orEmpty()
+    // As the desktop's `useSnoozeView(canSnooze && !snoozed)`.
+    val snoozable = row != null && canSnoozeRow(row) && !isRowSnoozed(row, now)
+    var choosing by rememberSaveable(rowKey) { mutableStateOf(false) }
+    LaunchedEffect(snoozable) { if (!snoozable) choosing = false }
     if (row == null || actions.isEmpty()) {
         LaunchedEffect(rowKey) { onDismiss() }
-    } else {
-        RowActionSheet(row.title, actions, onAct = { onAct(row, it) }, onDismiss)
+        return
+    }
+    val act = { change: RowChange ->
+        onAct(row, change)
+        onDismiss()
+    }
+    RowActionSheet(row.title, onDismiss) {
+        if (choosing && snoozable) {
+            BackRow("Snooze") { choosing = false }
+            listSnoozeChoices(now, zone).forEach { choice ->
+                val wake = choice.until?.let { formatWake(it, now, zone, nameTomorrow = false) }
+                SheetItem(SnoozeChoiceNames.getValue(choice.id), onClick = { act(SnoozeUntil(choice.until)) }) {
+                    if (wake != null) Text(wake, style = buildUiTextStyle(13.sp), color = bureauColors.faint)
+                }
+            }
+        } else {
+            actions.forEach { action ->
+                when (action) {
+                    RowAction.Snooze -> SheetItem(action.label, onClick = { choosing = true }) {
+                        BureauIcon(BureauIcons.ChevronRight, bureauColors.faint)
+                    }
+                    is RowChange -> SheetItem(action.label, onClick = { act(action) })
+                }
+            }
+        }
     }
 }
 
 /**
- * Draws the bottom sheet of a row's [actions], in the shape of the [ArrangeSheet]: the row's
- * [title] on one line, cut at its end, then one 48 dp row per action. A tap on one calls [onAct]
- * and then [onDismiss].
+ * Draws the bottom sheet of a row, in the shape of the [ArrangeSheet]: the row's [title] on one
+ * line, cut at its end, then [items].
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RowActionSheet(title: String, actions: List<RowAction>, onAct: (RowAction) -> Unit, onDismiss: () -> Unit) {
+private fun RowActionSheet(title: String, onDismiss: () -> Unit, items: @Composable () -> Unit) {
     val colors = bureauColors
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -76,7 +143,7 @@ private fun RowActionSheet(title: String, actions: List<RowAction>, onAct: (RowA
             Box(Modifier.padding(top = 8.dp).size(38.dp, 5.dp).background(colors.line, RoundedCornerShape(3.dp)))
         },
     ) {
-        // Scrolls when the actions are taller than the sheet may grow, as in landscape with a large font.
+        // Scrolls when the items are taller than the sheet may grow, as in landscape with a large font.
         Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 14.dp)) {
             Text(
                 title,
@@ -86,22 +153,41 @@ private fun RowActionSheet(title: String, actions: List<RowAction>, onAct: (RowA
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            actions.forEach { action ->
-                Text(
-                    action.label,
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clickable(role = Role.Button) {
-                            onAct(action)
-                            onDismiss()
-                        }
-                        .wrapContentHeight()
-                        .padding(horizontal = 8.dp),
-                    style = buildUiTextStyle(15.sp),
-                    color = colors.ink,
-                )
-            }
+            items()
         }
+    }
+}
+
+/** Draws one 48 dp item of the sheet: its [label], then [trailing] at its end. A tap calls [onClick]. */
+@Composable
+private fun SheetItem(label: String, onClick: () -> Unit, trailing: @Composable () -> Unit = {}) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, Modifier.weight(1f), style = buildUiTextStyle(15.sp), color = bureauColors.ink)
+        trailing()
+    }
+}
+
+/** Draws the Back row over a sheet's second level, the desktop's `.snooze-back`: a chevron and [label] in bold. A tap calls [onBack]. */
+@Composable
+private fun BackRow(label: String, onBack: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(role = Role.Button, onClickLabel = "Back", onClick = onBack)
+            .padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BureauIcon(BureauIcons.ChevronLeft, bureauColors.ink, size = 14.dp)
+        Text(label, style = buildUiTextStyle(15.sp, BoldWeight), color = bureauColors.ink)
     }
 }

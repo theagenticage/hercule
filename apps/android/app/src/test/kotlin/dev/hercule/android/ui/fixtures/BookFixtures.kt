@@ -190,6 +190,8 @@ fun buildBookOfficeState(): OfficeUiState = OfficeUiState(
     answeredRequestIds = emptySet(),
     waitingCount = BOOK_PRESENTATION.waitingSessions.size,
     groupRows = BOOK_PRESENTATION.groupRows.associateBy { it.key },
+    now = BOOK_NOW,
+    zone = UTC,
 )
 
 /**
@@ -396,9 +398,10 @@ private fun buildThreadsState(sessions: List<Session>, doneShelfLimit: Int?, pre
         preferences,
         PROJECTS,
         BOOK_NOW,
-        ZoneId.of("UTC"),
+        UTC,
         presentation.waitingSessions.size,
         presentation.groupRows.associateBy { it.key },
+        choices.lastOpen,
     )
 }
 

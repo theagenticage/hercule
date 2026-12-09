@@ -1,42 +1,91 @@
 package dev.hercule.android.threads
 
 import dev.hercule.android.office.AT
+import dev.hercule.android.office.buildCommandRequest
 import dev.hercule.android.office.buildSession
+import dev.hercule.android.wire.Session
 import dev.hercule.android.wire.SessionKind
 import dev.hercule.android.wire.SessionStatus
 import dev.hercule.android.wire.ThreadDone
 import kotlin.test.assertEquals
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
 import org.junit.Test
 
 /**
  * Tests [listRowActions] against the long-press sheet's column of the placement table in spec 18
- * §Threads, "Row actions", one case per kind of row that differs in Mark done and Reopen.
+ * §Threads, "Row actions": one case per row of the table, and the rule of the entries marked *
+ * (Mark as unread is for the session the surface opens, while the user can mark it unread).
  */
 class RowActionTest {
     private val done = ThreadDone(AT, "user")
+    private val now = AT + 2.hours
+
+    /** A Thread of workspace `w-1` whose turn ended at [AT] + 1 h, after the user last saw it at [AT]: it can be marked unread. */
+    private fun seenThread(id: String): Session =
+        buildSession(id).copy(workspaceId = "w-1", lastTurnEndedAt = AT + 1.hours, seenThroughAt = AT + 1.hours)
+
+    /** A Thread of workspace `w-1` whose turn ended unseen: it reads unread, so it cannot be marked unread again. */
+    private fun unreadThread(id: String): Session =
+        buildSession(id).copy(workspaceId = "w-1", lastTurnEndedAt = AT + 1.hours, seenThroughAt = AT)
+
+    private fun rowOf(vararg sessions: Session): GroupRow = describeRows(sessions.toList()).single()
 
     @Test
-    fun `offers Mark done on a live row with a Thread not yet Done`() {
-        val row = describeRows(listOf(buildSession("s-1"))).single()
+    fun `a live row with a Thread not yet Done offers Mark done, Mark as unread and Snooze`() {
+        val row = rowOf(seenThread("s-1"))
 
-        assertEquals(listOf(RowAction.MarkDone), listRowActions(row))
+        assertEquals(listOf(RowAction.MarkDone, RowAction.MarkUnread("s-1"), RowAction.Snooze), listRowActions(row, "s-1", now))
     }
 
     @Test
-    fun `offers nothing on a live row whose Threads are all Done while an Agent session runs`() {
-        val sessions = listOf(
+    fun `a live row whose Threads are all Done while an Agent session runs offers Mark as unread and Snooze`() {
+        val row = rowOf(
             buildSession("s-lead").copy(workspaceId = "w-1", done = done),
-            buildSession("s-review", agentId = "a-1", kind = SessionKind.Agent, status = SessionStatus.Busy).copy(workspaceId = "w-1"),
+            buildSession("s-review", agentId = "a-1", kind = SessionKind.Agent, status = SessionStatus.Busy)
+                .copy(workspaceId = "w-1", lastTurnEndedAt = AT + 1.hours, seenThroughAt = AT + 1.hours),
         )
-        val row = describeRows(sessions).single()
 
-        assertEquals(emptyList(), listRowActions(row))
+        assertEquals(listOf(RowAction.MarkUnread("s-review"), RowAction.Snooze), listRowActions(row, "s-review", now))
     }
 
     @Test
-    fun `offers Reopen on a row of the Done shelf`() {
-        val row = describeRows(listOf(buildSession("s-1").copy(done = done))).single()
+    fun `a waiting row offers Mark done and Mark as unread`() {
+        val row = rowOf(seenThread("s-1").copy(openRequests = listOf(buildCommandRequest("r-1", "git push"))))
 
-        assertEquals(listOf(RowAction.Reopen), listRowActions(row))
+        assertEquals(listOf(RowAction.MarkDone, RowAction.MarkUnread("s-1")), listRowActions(row, "s-1", now))
+    }
+
+    @Test
+    fun `a snoozed row offers Mark done, Mark as unread and Unsnooze`() {
+        val row = rowOf(seenThread("s-1").copy(snoozedAt = AT, snoozedUntil = now + 1.hours, snoozeId = "z-1"))
+
+        assertEquals(listOf(RowAction.MarkDone, RowAction.MarkUnread("s-1"), RowAction.Unsnooze), listRowActions(row, "s-1", now))
+    }
+
+    @Test
+    fun `a row whose snooze has ended offers Snooze again`() {
+        val row = rowOf(seenThread("s-1").copy(snoozedAt = AT, snoozedUntil = now - 1.minutes, snoozeId = "z-1"))
+
+        assertEquals(listOf(RowAction.MarkDone, RowAction.MarkUnread("s-1"), RowAction.Snooze), listRowActions(row, "s-1", now))
+    }
+
+    @Test
+    fun `a row on the Done shelf offers Reopen alone, even when its ended Agent session could be marked unread`() {
+        val row = rowOf(
+            buildSession("s-lead").copy(workspaceId = "w-1", done = done),
+            buildSession("s-review", agentId = "a-1", kind = SessionKind.Agent, status = SessionStatus.Exited)
+                .copy(workspaceId = "w-1", lastTurnEndedAt = AT + 1.hours, seenThroughAt = AT + 1.hours),
+        )
+
+        assertEquals(listOf(RowAction.Reopen), listRowActions(row, "s-review", now))
+    }
+
+    @Test
+    fun `Mark as unread is left out while the session the surface opens reads unread, even when another could be marked`() {
+        val row = rowOf(unreadThread("s-1"), seenThread("s-2"))
+
+        assertEquals(listOf(RowAction.MarkDone, RowAction.Snooze), listRowActions(row, "s-1", now))
+        assertEquals(listOf(RowAction.MarkDone, RowAction.MarkUnread("s-2"), RowAction.Snooze), listRowActions(row, "s-2", now))
     }
 }
