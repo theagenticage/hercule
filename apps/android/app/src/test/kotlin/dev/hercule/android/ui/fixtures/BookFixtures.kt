@@ -4,8 +4,10 @@ import dev.hercule.android.controller.LiveConnectionState
 import dev.hercule.android.faces.Pose
 import dev.hercule.android.office.OfficeFace
 import dev.hercule.android.office.buildOffice
+import dev.hercule.android.office.listWaiting
 import dev.hercule.android.ui.assistant.AssistantUiState
 import dev.hercule.android.ui.assistant.ReminderCard
+import dev.hercule.android.ui.countWaitingThreads
 import dev.hercule.android.ui.you.YouUiState
 import dev.hercule.android.ui.you.Licence
 import dev.hercule.android.ui.StoreLists
@@ -14,7 +16,11 @@ import dev.hercule.android.ui.office.OfficeUiState
 import dev.hercule.android.ui.thread.ThreadUiState
 import dev.hercule.android.ui.thread.buildThreadBlocks
 import dev.hercule.android.threads.DONE_SHELF_LIMIT
-import dev.hercule.android.threads.buildThreadList
+import dev.hercule.android.threads.DEFAULT_SIDEBAR_PREFERENCES
+import dev.hercule.android.threads.ExpandedSections
+import dev.hercule.android.threads.SidebarChoices
+import dev.hercule.android.threads.prepareSessionPresentation
+import dev.hercule.android.threads.selectSidebar
 import dev.hercule.android.ui.threads.ThreadsUiState
 import dev.hercule.android.wire.AccessMode
 import dev.hercule.android.wire.ApprovalDecision
@@ -38,6 +44,7 @@ import dev.hercule.android.wire.Session
 import dev.hercule.android.wire.SessionKind
 import dev.hercule.android.wire.SessionRequest
 import dev.hercule.android.wire.SessionStatus
+import dev.hercule.android.wire.SidebarGrouping
 import dev.hercule.android.wire.StreamKind
 import dev.hercule.android.wire.ThreadDone
 import dev.hercule.android.wire.TranscriptRow
@@ -176,7 +183,7 @@ fun buildBookOfficeState(): OfficeUiState = OfficeUiState(
     ),
     projects = PROJECTS,
     answeredRequestIds = emptySet(),
-    waitingCount = BOOK_LISTS.countWaitingThreads(),
+    waitingCount = countWaitingThreads(BOOK_LISTS.sessions),
 )
 
 /**
@@ -194,7 +201,7 @@ fun buildBookThreadState(request: SessionRequest = PUSH_REQUEST): ThreadUiState 
         blocks = buildThreadBlocks(transcript, listOf(request)),
         openRequest = request,
         openRequestAnswered = false,
-        waitingCount = BOOK_LISTS.countWaitingThreads(),
+        waitingCount = countWaitingThreads(BOOK_LISTS.sessions),
         resumeBlockedReason = null,
         now = BOOK_NOW,
         zone = UTC,
@@ -284,25 +291,32 @@ private fun buildDoneSessions(): List<Session> {
 private fun Session.startedAt(minutesAgo: Int): Session =
     copy(createdAt = BOOK_NOW - minutesAgo.minutes, startedAt = BOOK_NOW - minutesAgo.minutes)
 
-/** Returns the Threads list of threads.html, with the Done shelf open on its newest ten when [doneOpen]. */
-fun buildBookThreadsState(doneOpen: Boolean): ThreadsUiState = ThreadsUiState(
-    list = buildThreadList(
-        THREAD_SESSIONS,
-        listOf(BUILD_BOX_1, STUDIO_MAC, BUILD_BOX_2),
-        PROJECTS,
-        BOOK_NOW,
-        doneLimit = if (doneOpen) DONE_SHELF_LIMIT else null,
-    ),
-    projects = PROJECTS,
-    doneOpen = doneOpen,
-)
+/**
+ * Returns the Threads screen of threads.html, grouped by project as the book draws it, with the
+ * Done shelf open on its newest ten when [doneOpen]. The rows come from the real
+ * `prepareSessionPresentation` and `selectSidebar`.
+ */
+fun buildBookThreadsState(doneOpen: Boolean): ThreadsUiState =
+    buildThreadsState(THREAD_SESSIONS, doneShelfLimit = if (doneOpen) DONE_SHELF_LIMIT else null)
 
 /** Returns the Threads screen of threads.html?state=empty: no thread at all. */
-fun buildEmptyThreadsState(): ThreadsUiState = ThreadsUiState(
-    list = buildThreadList(emptyList(), emptyList(), PROJECTS, BOOK_NOW, doneLimit = null),
-    projects = PROJECTS,
-    doneOpen = false,
-)
+fun buildEmptyThreadsState(): ThreadsUiState = buildThreadsState(emptyList(), doneShelfLimit = null)
+
+/** Returns the Threads screen of [sessions] on the book's runners and projects, grouped by project, at [BOOK_NOW]. */
+private fun buildThreadsState(sessions: List<Session>, doneShelfLimit: Int?): ThreadsUiState {
+    val presentation = prepareSessionPresentation(sessions, PROJECTS, listOf(BUILD_BOX_1, STUDIO_MAC, BUILD_BOX_2))
+    val choices = SidebarChoices(
+        now = BOOK_NOW,
+        waiting = listWaiting(presentation.waitingSessions, emptyList(), emptyMap()),
+        expanded = ExpandedSections(waiting = false, projectIds = emptySet()),
+        doneShelfLimit = doneShelfLimit,
+        unfolded = emptySet(),
+        quietShown = emptySet(),
+        lastOpen = emptyMap(),
+        preferences = DEFAULT_SIDEBAR_PREFERENCES.copy(grouping = SidebarGrouping.Project),
+    )
+    return ThreadsUiState(selectSidebar(presentation, choices), PROJECTS, BOOK_NOW, ZoneId.of("UTC"), countWaitingThreads(sessions))
+}
 
 /** The moment the Fix thread's turn started: 09:02 UTC. */
 private val TURN_START: Instant = Instant.parse("2026-09-29T09:02:00Z")

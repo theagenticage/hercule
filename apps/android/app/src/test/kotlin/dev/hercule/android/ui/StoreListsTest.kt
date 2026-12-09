@@ -1,8 +1,6 @@
 package dev.hercule.android.ui
 
-import dev.hercule.android.office.MOSS_ID
 import dev.hercule.android.office.buildCommandRequest
-import dev.hercule.android.office.buildRunner
 import dev.hercule.android.office.buildSession
 import dev.hercule.android.wire.Session
 import dev.hercule.android.wire.SessionKind
@@ -11,7 +9,7 @@ import org.junit.Test
 
 /**
  * Tests [selectThreads], which keeps the Threads for the lists and the alerts, and
- * [StoreLists.countWaitingThreads], the Waiting on you badge on the tab bar and the back button.
+ * [countWaitingThreads], the Waiting on you badge on the tab bar and the back button.
  */
 class StoreListsTest {
     /** Returns [session] waiting on the user to approve `git push`. */
@@ -35,14 +33,6 @@ class StoreListsTest {
 
     @Test
     fun `counts the waiting Threads only`() {
-        val lists = StoreLists(
-            sessions,
-            assistants = emptyList(),
-            currentSessions = emptyMap(),
-            runners = listOf(buildRunner(MOSS_ID, "moss")),
-            projects = emptyList(),
-        )
-
-        assertEquals(2, lists.countWaitingThreads())
+        assertEquals(2, countWaitingThreads(sessions))
     }
 }

@@ -1,0 +1,209 @@
+package dev.hercule.android.ui.threads
+
+import androidx.lifecycle.viewModelScope
+import dev.hercule.android.app.ControllerClient
+import dev.hercule.android.controller.MockController
+import dev.hercule.android.controller.acceptHello
+import dev.hercule.android.controller.advanceTime
+import dev.hercule.android.controller.awaitFrame
+import dev.hercule.android.controller.awaitValue
+import dev.hercule.android.controller.readText
+import dev.hercule.android.credentials.StoredCredentials
+import dev.hercule.android.office.AT
+import dev.hercule.android.office.buildProject
+import dev.hercule.android.office.buildSession
+import dev.hercule.android.threads.SidebarBody
+import dev.hercule.android.wire.Project
+import dev.hercule.android.wire.Session
+import dev.hercule.android.wire.SessionStatus
+import dev.hercule.android.wire.WireJson
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import mockwebserver3.MockResponse
+import mockwebserver3.RecordedRequest
+import okhttp3.OkHttpClient
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+
+/**
+ * Tests [ThreadsViewModel] against a mock controller: the user settings decide the grouping, a
+ * failed read shows the defaults and says so, a shelf choice is drawn before it is written and
+ * put back when the write is refused, and a timed snooze wakes its row at its time.
+ *
+ * The ViewModel runs on the test's virtual clock, which its [Clock] reads too, so a snooze ends
+ * exactly when the test moves time past it.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class ThreadsViewModelTest {
+    private val controller = MockController(::respondHttp)
+    private val dispatcher = StandardTestDispatcher()
+    private val clock = object : Clock {
+        override fun now(): Instant = AT + dispatcher.scheduler.currentTime.milliseconds
+    }
+
+    // What the controller holds and how it answers, set by each test before the ViewModel reads.
+    @Volatile
+    private var sessions: List<Session> = emptyList()
+
+    @Volatile
+    private var settingsReply: MockResponse = buildJsonReply("""{"controller":{},"user":{}}""")
+
+    @Volatile
+    private var updateReply: MockResponse = buildJsonReply("""{"controller":{},"user":{}}""")
+
+    // Holds a settings write back until a test lets it through.
+    private val updateReleased = CountDownLatch(1)
+
+    /** The bodies of the settings writes, in order. */
+    private val updates = CopyOnWriteArrayList<String>()
+
+    private val client = ControllerClient(StoredCredentials(controller.origin.toString(), "user", "k1", "key-1"), OkHttpClient())
+    private lateinit var viewModel: ThreadsViewModel
+
+    @Before
+    fun setMainDispatcher() = Dispatchers.setMain(dispatcher)
+
+    @After
+    fun stop() {
+        viewModel.viewModelScope.cancel()
+        runBlocking { client.close() }
+        controller.close()
+        Dispatchers.resetMain()
+    }
+
+    private fun respondHttp(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
+        "/api/v1/settings" -> if (request.method == "PATCH") {
+            updates += request.body!!.utf8()
+            updateReleased.await(5, TimeUnit.SECONDS)
+            updateReply
+        } else {
+            settingsReply
+        }
+        "/api/v1/sessions" -> buildJsonReply("""{"items":${WireJson.encodeToString(ListSerializer(Session.serializer()), sessions)}}""")
+        "/api/v1/projects" -> buildJsonReply("""{"items":[${WireJson.encodeToString(Project.serializer(), WEBSHOP)}]}""")
+        else -> buildJsonReply("""{"items":[]}""")
+    }
+
+    /** Starts the ViewModel, lets the store read every list, and returns the states it draws, oldest first. */
+    private fun TestScope.startViewModel(): List<ThreadsUiState?> {
+        viewModel = ThreadsViewModel(MutableStateFlow(client), clock)
+        val states = CopyOnWriteArrayList<ThreadsUiState?>()
+        backgroundScope.launch { viewModel.state.collect { states += it } }
+        val socket = acceptHello(controller)
+        // The first push of each list's topic triggers the first read of that list.
+        val topics = mutableSetOf<String>()
+        while (!topics.containsAll(setOf("session", "assistant", "runner"))) {
+            val frame = awaitFrame(socket)
+            val topic = frame["payload"]?.jsonObject?.get("topic")?.jsonPrimitive?.content ?: continue
+            topics += topic
+            socket.send("""{"_tag":"Chunk","requestId":"${frame.readText("id")}","values":[$NOTHING_CHANGED]}""")
+        }
+        awaitValue { states.lastOrNull() }
+        return states
+    }
+
+    /** Collects the failures the ViewModel reports, in order. */
+    private fun TestScope.collectFailures(): List<String> {
+        val failures = CopyOnWriteArrayList<String>()
+        backgroundScope.launch { viewModel.calls.failures.collect { failures += it } }
+        return failures
+    }
+
+    @Test
+    fun `groups the rows as the user settings say`() = runTest(dispatcher) {
+        sessions = listOf(buildSession("s-1", projectId = WEBSHOP.id))
+        settingsReply = buildJsonReply("""{"controller":{},"user":{"ui.sidebar.grouping":"project"}}""")
+
+        val body = assertIs<SidebarBody.Project>(startViewModel().last()!!.view.body)
+
+        assertEquals(listOf(WEBSHOP.id), body.projects.map { it.projectId })
+    }
+
+    @Test
+    fun `shows the defaults when the settings cannot be read, and says so once`() = runTest(dispatcher) {
+        sessions = listOf(buildSession("s-1", projectId = WEBSHOP.id))
+        settingsReply = MockResponse.Builder().code(500).body("""{"error":{"code":"internal","message":"boom"}}""").build()
+
+        val states = startViewModel()
+        val failures = collectFailures()
+        testScheduler.runCurrent()
+
+        val body = assertIs<SidebarBody.State>(states.last()!!.view.body)
+        assertEquals(listOf("session:s-1"), body.threads.map { it.row.key })
+        assertEquals(listOf("The Threads choices could not be read, so the list shows the defaults."), failures)
+    }
+
+    @Test
+    fun `draws an unfolded Working shelf before the controller answers, and writes that one setting`() = runTest(dispatcher) {
+        sessions = listOf(buildSession("s-busy", status = SessionStatus.Busy))
+        val states = startViewModel()
+
+        viewModel.setWorkingOpen(true)
+        testScheduler.runCurrent()
+        val drawn = assertIs<SidebarBody.State>(states.last()!!.view.body).working!!
+        updateReleased.countDown()
+
+        assertEquals(true to listOf("session:s-busy"), drawn.open to drawn.rows.map { it.row.key })
+        assertEquals("""{"user":{"ui.sidebar.workingOpen":true}}""", awaitValue { updates.firstOrNull() })
+    }
+
+    @Test
+    fun `folds the Working shelf again and says why when the write is refused`() = runTest(dispatcher) {
+        sessions = listOf(buildSession("s-busy", status = SessionStatus.Busy))
+        updateReply = MockResponse.Builder().code(403).body("""{"error":{"code":"forbidden","message":"Settings are read-only."}}""").build()
+        updateReleased.countDown()
+        val states = startViewModel()
+        val failures = collectFailures()
+
+        viewModel.setWorkingOpen(true)
+
+        assertEquals("Settings are read-only.", awaitValue { failures.firstOrNull() })
+        assertEquals(false, assertIs<SidebarBody.State>(states.last()!!.view.body).working!!.open)
+    }
+
+    @Test
+    fun `wakes a snoozed row at the end of its snooze`() = runTest(dispatcher) {
+        // Between two minute ticks, so only the snooze's own timer can wake the row in time.
+        val until = AT + 90.seconds
+        sessions = listOf(buildSession("s-1").copy(snoozedAt = AT - 5.minutes, snoozedUntil = until, snoozeId = "z-1"))
+        val states = startViewModel()
+        val snoozedCount = { states.last()!!.view.snoozed?.count }
+        val threadKeys = { assertIs<SidebarBody.State>(states.last()!!.view.body).threads.map { it.row.key } }
+
+        assertEquals(1 to emptyList(), snoozedCount() to threadKeys())
+        advanceTime(until - clock.now() - 1.milliseconds)
+        assertEquals(1 to emptyList(), snoozedCount() to threadKeys())
+        advanceTime(1.milliseconds)
+        assertEquals(null to listOf("session:s-1"), snoozedCount() to threadKeys())
+    }
+
+    private companion object {
+        val WEBSHOP = buildProject("p-webshop", "webshop")
+        const val NOTHING_CHANGED = """{"_tag":"invalidate","ids":[],"kind":"updated","conversationIds":{}}"""
+
+        fun buildJsonReply(body: String): MockResponse = MockResponse.Builder().body(body).build()
+    }
+}

@@ -29,14 +29,14 @@ data class StoreLists(
 ) {
     /** The Threads among [sessions] ([selectThreads]). */
     val threads: List<Session> = selectThreads(sessions)
-
-    /**
-     * Counts the threads waiting on the user, as the Threads list's Waiting on you does: the
-     * badge on the Threads tab and on a thread's back button. An assistant's question is left
-     * out; it shows in the Office's Waiting on you lane.
-     */
-    fun countWaitingThreads(): Int = threads.count { it.openRequests.isNotEmpty() }
 }
+
+/**
+ * Counts the Threads among [sessions] that wait on the user: the badge on the Threads tab and on
+ * a thread's back button. An Agent session's question and an assistant's are left out; an
+ * assistant's shows in the Office's Waiting on you lane.
+ */
+fun countWaitingThreads(sessions: List<Session>): Int = sessions.count { it.kind == SessionKind.Thread && it.openRequests.isNotEmpty() }
 
 /**
  * Keeps the Threads among [sessions], a Thread a run started among them. The screens and the

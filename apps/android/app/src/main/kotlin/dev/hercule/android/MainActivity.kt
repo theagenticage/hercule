@@ -62,6 +62,7 @@ import dev.hercule.android.ui.thread.ThreadViewModel
 import dev.hercule.android.ui.threads.ThreadsScreen
 import dev.hercule.android.ui.threads.ThreadsViewModel
 import dev.hercule.android.wire.SessionKind
+import kotlin.time.Clock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -297,15 +298,24 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
                 }
             }
             entry<Destination.Threads> {
-                val viewModel = viewModel { ThreadsViewModel(graph) }
+                val viewModel = viewModel { ThreadsViewModel(graph.client, Clock.System) }
                 val state by viewModel.state.collectAsStateWithLifecycle()
+                ShowCallFailures(viewModel.calls)
                 val threads = state
                 if (threads == null) {
                     BlankPage()
                 } else {
                     ThreadsScreen(
                         threads,
-                        onOpen = { sessionId -> backStack.add(Destination.Thread(sessionId)) },
+                        onOpenRow = { row ->
+                            viewModel.recordOpen(row)
+                            backStack.add(Destination.Thread(row.openId))
+                        },
+                        onOpenSession = { sessionId -> backStack.add(Destination.Thread(sessionId)) },
+                        onSetWaitingExpanded = viewModel::setWaitingExpanded,
+                        onSetProjectExpanded = viewModel::setProjectExpanded,
+                        onSetWorkingOpen = viewModel::setWorkingOpen,
+                        onSetSnoozedOpen = viewModel::setSnoozedOpen,
                         onToggleDone = viewModel::toggleDone,
                         onShowMoreDone = viewModel::showMoreDone,
                         onSelectTab = selectTab,

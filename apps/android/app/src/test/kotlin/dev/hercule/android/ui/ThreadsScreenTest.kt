@@ -48,5 +48,16 @@ class ThreadsScreenTest {
 /** Draws [state] on the Threads screen, with no callbacks. */
 @Composable
 private fun DrawThreads(state: ThreadsUiState) {
-    ThreadsScreen(state, onOpen = {}, onToggleDone = {}, onShowMoreDone = {}, onSelectTab = {})
+    ThreadsScreen(
+        state,
+        onOpenRow = {},
+        onOpenSession = {},
+        onSetWaitingExpanded = {},
+        onSetProjectExpanded = { _, _ -> },
+        onSetWorkingOpen = {},
+        onSetSnoozedOpen = {},
+        onToggleDone = {},
+        onShowMoreDone = {},
+        onSelectTab = {},
+    )
 }

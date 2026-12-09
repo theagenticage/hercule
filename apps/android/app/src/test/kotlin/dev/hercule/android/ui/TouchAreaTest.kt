@@ -197,7 +197,20 @@ class TouchAreaTest {
     @Test
     fun doneHeadIsTouched48Tall() {
         compose.setContent {
-            BureauTheme(dark = false) { ThreadsScreen(buildBookThreadsState(doneOpen = false), onOpen = {}, onToggleDone = {}, onShowMoreDone = {}, onSelectTab = {}) }
+            BureauTheme(dark = false) {
+                ThreadsScreen(
+                    buildBookThreadsState(doneOpen = false),
+                    onOpenRow = {},
+                    onOpenSession = {},
+                    onSetWaitingExpanded = {},
+                    onSetProjectExpanded = { _, _ -> },
+                    onSetWorkingOpen = {},
+                    onSetSnoozedOpen = {},
+                    onToggleDone = {},
+                    onShowMoreDone = {},
+                    onSelectTab = {},
+                )
+            }
         }
         // The Done shelf sits below the fold, where the list has not drawn it yet.
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Done"))

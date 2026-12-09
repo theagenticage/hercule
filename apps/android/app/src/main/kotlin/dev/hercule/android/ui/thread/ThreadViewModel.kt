@@ -14,6 +14,7 @@ import dev.hercule.android.ui.AnsweredRequests
 import dev.hercule.android.ui.CallFailures
 import dev.hercule.android.ui.STOP_AFTER_MILLIS
 import dev.hercule.android.ui.StoreLists
+import dev.hercule.android.ui.countWaitingThreads
 import dev.hercule.android.ui.markdown.MessageAuthor
 import dev.hercule.android.ui.markdown.MessageDocuments
 import dev.hercule.android.ui.markdown.ParsedMessage
@@ -206,7 +207,7 @@ internal fun observeThreadState(store: ControllerStore, sessionId: String, answe
                 blocks = blocks,
                 openRequest = session.openRequests.firstOrNull(),
                 openRequestAnswered = session.openRequests.firstOrNull()?.requestId in answeredIds,
-                waitingCount = lists.countWaitingThreads(),
+                waitingCount = countWaitingThreads(lists.sessions),
                 resumeBlockedReason = findResumeBlockedReason(session),
                 now = now,
                 zone = ZoneId.systemDefault(),
