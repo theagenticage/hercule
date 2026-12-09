@@ -5,6 +5,7 @@ import dev.hercule.android.ui.selectThreads
 import dev.hercule.android.wire.Assistant
 import dev.hercule.android.wire.ConversationMessage
 import dev.hercule.android.wire.Session
+import dev.hercule.android.wire.SessionKind
 import dev.hercule.android.wire.TranscriptRow
 import java.io.IOException
 import java.util.logging.Level
@@ -29,9 +30,11 @@ import kotlinx.coroutines.flow.sample
  * builds an [AlertSnapshot], runs [decideAlerts] against the stored [AlertMemory], hands the
  * decision to [applyDecision], and stores the decision's memory.
  *
- * It reads only what alerts need: the threads, the assistants with their current sessions,
- * the recent messages of each assistant's main conversation, the transcript of the followed
- * thread, and the running turn of every other thread waiting on the user.
+ * It reads only what alerts need: the threads, the Agent sessions waiting on the user, the
+ * assistants with their current sessions, the recent messages of each assistant's main
+ * conversation, the transcript of the followed thread, and the running turn of every other
+ * thread waiting on the user. No Agent session's transcript is read: only a thread has a Live
+ * Update.
  * [followedSessionId] is kept equal to the followed thread's session id.
  */
 class AlertPipeline(
@@ -55,11 +58,13 @@ class AlertPipeline(
     @OptIn(ExperimentalCoroutinesApi::class)
     suspend fun run() {
         loadMemory()
-        val followedId = combine(memory, keyOnScreen, ::decideFollowedSessionId)
+        // Only Threads show Live Updates, so no Agent session's transcript is watched.
+        val listedThreads = store.sessions.map { sessions -> sessions?.let(::selectThreads) }
+        val followedId = combine(memory, keyOnScreen, listedThreads) { memory, key, threads ->
+            decideFollowedSessionId(memory, key, threads.orEmpty())
+        }
             .distinctUntilChanged()
             .onEach { followedSessionId.value = it }
-        // Only Threads alert, so no Agent session's transcript is watched.
-        val listedThreads = store.sessions.map { sessions -> sessions?.let(::selectThreads) }
         val waitingIds = listedThreads
             .map { threads -> threads.orEmpty().filter { it.openRequests.isNotEmpty() }.map { it.id }.toSet() }
             .distinctUntilChanged()
@@ -69,11 +74,11 @@ class AlertPipeline(
             .flatMapLatest { (followed, waiting) -> observeLiveUpdateTranscripts(followed, waiting) }
             .distinctUntilChanged()
         val lists = combine(
-            listedThreads,
+            store.sessions,
             store.assistants,
             store.currentAssistantSessions,
             observeAssistantMessages(),
-        ) { threads, assistants, currentSessions, messages -> AlertLists(threads, assistants, currentSessions, messages) }
+        ) { sessions, assistants, currentSessions, messages -> AlertLists(sessions, assistants, currentSessions, messages) }
         coalesceSnapshots(combine(lists, transcripts, keyOnScreen, ::buildAlertSnapshot)).collect { decide(it) }
     }
 
@@ -180,7 +185,8 @@ internal data class LiveUpdateTranscripts(val followedSessionId: String?, val ro
 
 /** The store's lists as the pipeline reads them; null where a list is still being read. */
 internal data class AlertLists(
-    val threads: List<Session>?,
+    /** The Threads and Agent sessions the store lists. */
+    val sessions: List<Session>?,
     val assistants: List<Assistant>?,
     val currentSessions: Map<String, Session?>,
     val messages: Map<String, List<ConversationMessage>?>,
@@ -188,7 +194,7 @@ internal data class AlertLists(
 
 /**
  * Builds the snapshot the rules decide on, or returns null while anything it holds is still
- * being read: the threads, the assistants, any assistant's current session, the recent
+ * being read: the sessions, the assistants, any assistant's current session, the recent
  * messages of any assistant, or the transcript of a listed thread that may show a Live
  * Update: the followed thread and every thread waiting on the user.
  *
@@ -197,7 +203,8 @@ internal data class AlertLists(
  * messages, so a pass is skipped until everything has been read.
  */
 internal fun buildAlertSnapshot(lists: AlertLists, transcripts: LiveUpdateTranscripts, keyOnScreen: AlertKey?): AlertSnapshot? {
-    val threads = lists.threads ?: return null
+    val sessions = lists.sessions ?: return null
+    val threads = selectThreads(sessions)
     val sources = lists.assistants?.map { assistant ->
         if (assistant.id !in lists.currentSessions) return null
         val recentMessages = lists.messages[assistant.mainConversationId] ?: return null
@@ -208,5 +215,6 @@ internal fun buildAlertSnapshot(lists: AlertLists, transcripts: LiveUpdateTransc
     val liveUpdateRows = threads
         .filter { it.id == transcripts.followedSessionId || it.openRequests.isNotEmpty() }
         .associate { it.id to (transcripts.rows[it.id] ?: return null) }
-    return AlertSnapshot(threads, sources, liveUpdateRows, keyOnScreen)
+    val waitingAgentSessions = sessions.filter { it.kind == SessionKind.Agent && it.openRequests.isNotEmpty() }
+    return AlertSnapshot(threads, waitingAgentSessions, sources, liveUpdateRows, keyOnScreen)
 }

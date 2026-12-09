@@ -1,7 +1,7 @@
 package dev.hercule.android.alerts
 
 /**
- * The destination an alert is about: a thread or an assistant. Each destination has at most
+ * The destination an alert is about: a session that opens in the Thread screen, or an assistant. Each destination has at most
  * one alert, and [id] is both that alert's tag and the id of the destination's long-lived
  * shortcut.
  */
@@ -19,7 +19,10 @@ sealed interface AlertKey {
     }
 }
 
-/** The key of a thread's Live Update, its one notification. */
+/**
+ * The key of a session that opens in the Thread screen: a Thread, whose Live Update is its one
+ * notification, or a waiting Agent session, whose alert is.
+ */
 data class ThreadAlertKey(val sessionId: String) : AlertKey {
     override val id: String get() = THREAD_PREFIX + sessionId
 }

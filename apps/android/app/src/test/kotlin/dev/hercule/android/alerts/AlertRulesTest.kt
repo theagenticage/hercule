@@ -1,7 +1,10 @@
 package dev.hercule.android.alerts
 
+import dev.hercule.android.wire.ApprovalDecision
 import dev.hercule.android.wire.ConversationSenderRole
 import dev.hercule.android.wire.Session
+import dev.hercule.android.wire.SessionKind
+import dev.hercule.android.wire.SessionRequest
 import dev.hercule.android.wire.SessionStatus
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -14,6 +17,7 @@ import org.junit.Test
 class AlertRulesTest {
     private val thread = ThreadAlertKey("s1")
     private val poirot = AssistantAlertKey("assistant-1")
+    private val reviewer = ThreadAlertKey("g1")
 
     /** Feeds the lists in order, each with the memory the one before it left, and returns the last decision. */
     private fun decideInOrder(vararg snapshots: AlertSnapshot, isFirstList: Boolean = false): AlertDecision {
@@ -27,11 +31,25 @@ class AlertRulesTest {
     }
 
     private fun threads(vararg sessions: Session, onScreen: AlertKey? = null) =
-        AlertSnapshot(sessions.toList(), emptyList(), emptyMap(), onScreen)
+        AlertSnapshot(sessions.toList(), emptyList(), emptyList(), emptyMap(), onScreen)
+
+    /** A list holding the Agent session `g1`, waiting on [openRequests], or not listed among the waiting when none is open. */
+    private fun agent(vararg openRequests: SessionRequest, onScreen: AlertKey? = null) =
+        AlertSnapshot(
+            threads = emptyList(),
+            waitingAgentSessions = listOfNotNull(
+                buildSession("g1", "Review the diff", openRequests = openRequests.toList(), kind = SessionKind.Agent)
+                    .takeIf { openRequests.isNotEmpty() },
+            ),
+            assistants = emptyList(),
+            liveUpdateTranscripts = emptyMap(),
+            keyOnScreen = onScreen,
+        )
 
     private fun assistant(session: Session? = null, vararg messages: Pair<Long, ConversationSenderRole>, onScreen: AlertKey? = null) =
         AlertSnapshot(
             threads = emptyList(),
+            waitingAgentSessions = emptyList(),
             assistants = listOf(
                 AssistantAlertSource(buildAssistant(), session, messages.map { (position, role) -> buildMessage(position, "message $position", role) }),
             ),
@@ -123,13 +141,15 @@ class AlertRulesTest {
     }
 
     @Test
-    fun `the first list alerts for nothing, and forgets a thread's alert an earlier version of the app remembered`() {
+    fun `the first list alerts for nothing, and removes a thread's alert an earlier version of the app remembered`() {
         val first = decideAlerts(
             threads(buildSession("s1", openRequests = listOf(buildCommand("r1"))), buildSession("s2")),
-            AlertMemory(shownAlerts = mapOf("thread:s2" to ShownAlert("old"))),
+            AlertMemory(shownAlerts = mapOf("thread:s1" to ShownAlert("old"))),
             isFirstList = true,
         )
-        assertTrue(first.changes.isEmpty())
+        // The removal ends an Agent session's alert under that key, of which there is none, and
+        // leaves the thread's Live Update standing.
+        assertEquals(listOf<AlertKey>(thread), first.removes())
         assertTrue(first.memory.shownAlerts.isEmpty())
         assertFalse(first.liveUpdate().alert)
 
@@ -255,7 +275,7 @@ class AlertRulesTest {
 
         // A refresh, not a post: an alert the user swiped away stays away.
         assertTrue(decision.posts().isEmpty())
-        assertIs<AlertActions.Reply>(decision.refreshes().single().alert.actions)
+        assertIs<AlertActions.Reply>(assertIs<AssistantAlert>(decision.refreshes().single().alert).actions)
         assertEquals(ShownAlert(null), decision.memory.shownAlerts[poirot.id])
     }
 
@@ -281,9 +301,84 @@ class AlertRulesTest {
     }
 
     @Test
-    fun `follows the thread on screen, or else the one followed before`() {
-        assertEquals("s2", decideFollowedSessionId(AlertMemory(followedSessionId = "s1"), ThreadAlertKey("s2")))
-        assertEquals("s1", decideFollowedSessionId(AlertMemory(followedSessionId = "s1"), poirot))
-        assertNull(decideFollowedSessionId(AlertMemory(), null))
+    fun `follows the listed thread on screen, or else the one followed before`() {
+        val listed = listOf(buildSession("s1"), buildSession("s2"))
+        assertEquals("s2", decideFollowedSessionId(AlertMemory(followedSessionId = "s1"), ThreadAlertKey("s2"), listed))
+        assertEquals("s1", decideFollowedSessionId(AlertMemory(followedSessionId = "s1"), poirot, listed))
+        assertEquals("s1", decideFollowedSessionId(AlertMemory(followedSessionId = "s1"), reviewer, listed), "an Agent session follows nothing")
+        assertNull(decideFollowedSessionId(AlertMemory(), null, listed))
+    }
+
+    @Test
+    fun `a waiting Agent session alerts with sound for a new Request, with the session's title and the Request's buttons`() {
+        val decision = decideInOrder(agent(), agent(buildCommand("r1", "git push", subagentId = "sub-1", subagentName = "Lint")))
+
+        val post = decision.posts().single()
+        assertTrue(post.withSound)
+        assertEquals(
+            AgentSessionAlert(
+                "g1",
+                "Review the diff",
+                "Lint asks: Run git push?",
+                "r1",
+                AlertActions.Approve("g1", "r1", listOf(ApprovalDecision.Allow, ApprovalDecision.Deny)),
+            ),
+            post.alert,
+        )
+        assertEquals(ShownAlert("r1"), decision.memory.shownAlerts[reviewer.id])
+        assertTrue(decision.liveUpdates.isEmpty(), "an Agent session has no Live Update")
+    }
+
+    @Test
+    fun `the first list records a waiting Agent session's Request and alerts for it nothing`() {
+        val decision = decideInOrder(agent(buildCommand("r1")), isFirstList = true)
+
+        assertTrue(decision.changes.isEmpty())
+        assertEquals(listOf("r1"), decision.memory.openRequestIds[reviewer.id])
+    }
+
+    @Test
+    fun `a waiting Agent session on screen does not alert, and opening it removes its alert`() {
+        assertTrue(decideInOrder(agent(), agent(buildCommand("r1"), onScreen = reviewer)).changes.isEmpty())
+
+        val opened = decideInOrder(agent(), agent(buildCommand("r1")), agent(buildCommand("r1"), onScreen = reviewer))
+        assertEquals(listOf<AlertKey>(reviewer), opened.removes())
+        assertNull(opened.memory.shownAlerts[reviewer.id])
+    }
+
+    @Test
+    fun `an Agent session's alert is shown again silently when an older Request closes, or the one shown closes and another is left`() {
+        val both = agent(buildCommand("r1", "ls"), buildCommand("r2", "git push"))
+        val shown = decideInOrder(agent(), agent(buildCommand("r1", "ls")), both)
+        assertEquals("Run git push?\n+1 more waiting", assertIs<AgentSessionAlert>(shown.posts().single().alert).text)
+
+        val olderClosed = decideInOrder(agent(), agent(buildCommand("r1", "ls")), both, agent(buildCommand("r2", "git push")))
+        assertTrue(olderClosed.posts().isEmpty())
+        assertEquals("Run git push?", assertIs<AgentSessionAlert>(olderClosed.refreshes().single().alert).text)
+
+        val shownClosed = decideInOrder(agent(), agent(buildCommand("r1", "ls")), both, agent(buildCommand("r1", "ls")))
+        assertTrue(shownClosed.posts().isEmpty())
+        assertEquals("r1", assertIs<AgentSessionAlert>(shownClosed.refreshes().single().alert).requestId)
+        assertEquals(ShownAlert("r1"), shownClosed.memory.shownAlerts[reviewer.id])
+    }
+
+    @Test
+    fun `an Agent session's alert is removed once it waits on nothing`() {
+        val decision = decideInOrder(agent(), agent(buildCommand("r1")), agent())
+
+        assertEquals(listOf<AlertKey>(reviewer), decision.removes())
+        assertTrue(decision.memory.shownAlerts.isEmpty())
+    }
+
+    @Test
+    fun `an Agent session on screen leaves the followed thread followed`() {
+        val working = buildSession("s1")
+        val decision = decideInOrder(
+            threads(working, onScreen = thread),
+            AlertSnapshot(listOf(working), emptyList(), emptyList(), mapOf("s1" to emptyList()), reviewer),
+        )
+
+        assertEquals("s1", decision.memory.followedSessionId)
+        assertEquals("s1", decision.liveUpdate().sessionId)
     }
 }

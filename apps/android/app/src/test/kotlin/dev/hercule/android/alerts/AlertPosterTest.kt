@@ -11,6 +11,7 @@ import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.hercule.android.wire.ApprovalDecision
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
@@ -46,7 +47,7 @@ class AlertPosterTest {
         ShadowRecordingShortcutManager.removedLongLivedIds.clear()
     }
 
-    private fun post(alert: AssistantAlert) = poster.apply(AlertDecision(AlertMemory(), listOf(AlertChange.Post(alert, withSound = true)), emptyList()))
+    private fun post(alert: Alert) = poster.apply(AlertDecision(AlertMemory(), listOf(AlertChange.Post(alert, withSound = true)), emptyList()))
 
     private fun showLiveUpdates(vararg updates: LiveUpdate) = poster.apply(AlertDecision(AlertMemory(), emptyList(), updates.toList()))
 
@@ -60,6 +61,50 @@ class AlertPosterTest {
         "r1",
         decideAlertActions("s9", buildCommand("r1")),
     )
+
+    private val agentAlert = AgentSessionAlert("g1", "Review the diff", "Run git push?", "r1", decideAlertActions("g1", buildCommand("r1")))
+
+    @Test
+    fun `posts a waiting Agent session's alert, public, on the Request channel with its Request's buttons`() {
+        post(agentAlert)
+
+        val posted = manager.activeNotifications.single()
+        assertEquals("thread:g1", posted.tag)
+        assertEquals(AGENT_SESSION_ALERT_ID, posted.id)
+        assertEquals(AlertChannels.WAITING, posted.notification.channelId)
+        assertEquals(Notification.VISIBILITY_PUBLIC, posted.notification.visibility)
+        assertEquals("Review the diff", posted.notification.extras.getCharSequence(NotificationCompat.EXTRA_TITLE).toString())
+        assertEquals("Run git push?", posted.notification.extras.getCharSequence(NotificationCompat.EXTRA_TEXT).toString())
+        assertEquals(null, posted.notification.shortcutId, "not a conversation notification")
+        assertEquals(listOf("Allow", "Deny"), posted.notification.actions.map { it.title })
+    }
+
+    @Test
+    fun `a refresh leaves a swiped-away Agent session alert away, and removing it leaves the key's Live Update`() {
+        post(agentAlert)
+        manager.cancel("thread:g1", AGENT_SESSION_ALERT_ID)
+        poster.apply(AlertDecision(AlertMemory(), listOf(AlertChange.Refresh(agentAlert.copy(text = "Run ls?"))), emptyList()))
+        assertTrue(manager.activeNotifications.isEmpty())
+
+        showLiveUpdates(buildWaitingUpdate("s1"))
+        poster.apply(AlertDecision(AlertMemory(), listOf(AlertChange.Remove(ThreadAlertKey("s1"))), listOf(buildWaitingUpdate("s1"))))
+        assertEquals(LIVE_UPDATE_ID, manager.activeNotifications.single().id)
+    }
+
+    @Test
+    fun `a button's outcome leaves alone an Agent session alert that shows a newer Request by now`() {
+        post(agentAlert.copy(requestId = "r2"))
+        val tappedOnR1 = AlertAction.Decide(ThreadAlertKey("g1"), AGENT_SESSION_ALERT_ID, "Review the diff", "Allow", "g1", "r1", ApprovalDecision.Allow)
+
+        for (outcome in listOf(AlertActionOutcome.Done, AlertActionOutcome.AlreadyAnswered, AlertActionOutcome.Failed("timeout"))) {
+            finishAlertAction(context, tappedOnR1, outcome)
+
+            assertEquals("Run git push?", manager.activeNotifications.single().notification.extras.getCharSequence(NotificationCompat.EXTRA_TEXT).toString())
+        }
+
+        finishAlertAction(context, tappedOnR1.copy(requestId = "r2"), AlertActionOutcome.AlreadyAnswered)
+        assertTrue(manager.activeNotifications.isEmpty(), "answered elsewhere, the alert shown is removed")
+    }
 
     @Test
     fun `creates the four channels with their importance`() {

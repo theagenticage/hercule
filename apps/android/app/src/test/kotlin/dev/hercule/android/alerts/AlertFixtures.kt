@@ -32,9 +32,10 @@ fun buildSession(
     title: String = "Fix 3-D Secure checkout",
     status: SessionStatus = SessionStatus.Busy,
     openRequests: List<SessionRequest> = emptyList(),
+    kind: SessionKind = SessionKind.Thread,
 ): Session = Session(
     id = id,
-    kind = SessionKind.Thread,
+    kind = kind,
     title = title,
     role = null,
     status = status,

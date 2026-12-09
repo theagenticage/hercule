@@ -23,7 +23,10 @@ import dev.hercule.android.wire.ApprovalDecision
 
 /** The ids of the app's notification channels. The controller watch service posts on [CONNECTION]. */
 object AlertChannels {
-    /** Request alerts and the Live Updates of threads waiting on the user. High importance, so they pop up. */
+    /**
+     * Request alerts, of assistants and of Agent sessions, and the Live Updates of threads
+     * waiting on the user. High importance, so they pop up.
+     */
     const val WAITING = "waiting"
 
     /** Assistant messages. High importance, so they pop up. */
@@ -58,13 +61,13 @@ fun createAlertChannels(context: Context) {
 }
 
 /**
- * Posts and removes the assistant alerts and the Live Updates that [decideAlerts] decides.
- * Each is posted with its [AlertKey.id] as its tag, so a destination has one notification
- * at most.
+ * Posts and removes the alerts and the Live Updates that [decideAlerts] decides. Each is
+ * posted with its [AlertKey.id] as its tag, so a destination has one notification at most.
  *
  * Every assistant alert is a conversation notification: `MessagingStyle`, a `Person` with
  * the face, and a long-lived shortcut whose id is the key. Only a conversation notification
- * draws the face on the left with the app as a badge, as the book does.
+ * draws the face on the left with the app as a badge, as the book does. An Agent session's
+ * alert is a plain notification.
  */
 class AlertPoster(private val context: Context, private val faces: AlertFaces) {
     private val manager = NotificationManagerCompat.from(context)
@@ -77,13 +80,13 @@ class AlertPoster(private val context: Context, private val faces: AlertFaces) {
     fun apply(decision: AlertDecision) = synchronized(ShownAlerts) {
         for (change in decision.changes) {
             when (change) {
-                is AlertChange.Post -> postAssistantAlert(change.alert, change.withSound)
+                is AlertChange.Post -> postAlert(change.alert, change.withSound)
                 is AlertChange.Refresh -> {
-                    val isShown = manager.activeNotifications.any { it.tag == change.key.id && it.id == ASSISTANT_ALERT_ID }
-                    if (isShown) postAssistantAlert(change.alert, withSound = false)
+                    val isShown = manager.activeNotifications.any { it.tag == change.key.id && it.id == readAlertId(change.key) }
+                    if (isShown) postAlert(change.alert, withSound = false)
                 }
-                // The assistant's sharing shortcut stays: the assistant is a lasting conversation.
-                is AlertChange.Remove -> cancelAlert(context, change.key.id, ASSISTANT_ALERT_ID)
+                // An assistant's sharing shortcut stays: the assistant is a lasting conversation.
+                is AlertChange.Remove -> cancelAlert(context, change.key.id, readAlertId(change.key))
             }
         }
         showLiveUpdates(decision.liveUpdates)
@@ -100,6 +103,11 @@ class AlertPoster(private val context: Context, private val faces: AlertFaces) {
         ShortcutManagerCompat.removeLongLivedShortcuts(context, shortcutIds)
         ShortcutManagerCompat.removeAllDynamicShortcuts(context)
         postedLiveUpdates.clear()
+    }
+
+    private fun postAlert(alert: Alert, withSound: Boolean) = when (alert) {
+        is AssistantAlert -> postAssistantAlert(alert, withSound)
+        is AgentSessionAlert -> postAgentSessionAlert(alert, withSound)
     }
 
     private fun postAssistantAlert(alert: AssistantAlert, withSound: Boolean) {
@@ -119,6 +127,28 @@ class AlertPoster(private val context: Context, private val faces: AlertFaces) {
         (alert.actions as? AlertActions.Reply)?.newestMessagePosition?.let { builder.extras.putLong(EXTRA_SHOWN_MESSAGE_POSITION, it) }
         addActions(builder, key, ASSISTANT_ALERT_ID, alert.assistantName, alert.actions)
         notify(key.id, ASSISTANT_ALERT_ID, builder.build())
+    }
+
+    /**
+     * Posts [alert] on the Request channel. It is public on the lock screen, as a waiting
+     * thread's Live Update is: it holds a question, not the user's messages.
+     */
+    private fun postAgentSessionAlert(alert: AgentSessionAlert, withSound: Boolean) {
+        val key = alert.key
+        val builder = NotificationCompat.Builder(context, AlertChannels.WAITING)
+            .setSmallIcon(R.drawable.ic_stat_mark)
+            .setContentTitle(alert.title)
+            .setContentText(alert.text)
+            // The text's second line, "+N more waiting", shows once the alert is expanded.
+            .setStyle(NotificationCompat.BigTextStyle().bigText(alert.text))
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setGroup(GROUP_AGENT_SESSION_ALERTS)
+            .setContentIntent(AlertIntents.buildOpenPendingIntent(context, key))
+            .setAutoCancel(true)
+            .setSilent(!withSound)
+        builder.extras.putString(EXTRA_SHOWN_REQUEST_ID, alert.requestId)
+        addActions(builder, key, AGENT_SESSION_ALERT_ID, alert.title, alert.actions)
+        notify(key.id, AGENT_SESSION_ALERT_ID, builder.build())
     }
 
     /**
@@ -279,10 +309,10 @@ class AlertPoster(private val context: Context, private val faces: AlertFaces) {
 /**
  * Ends an alert button's call with [outcome]:
  *
- * - success removes a replied assistant alert. An assistant's Request alert and a Live
- *   Update stay, because the next list posts them again with what is open then;
- * - `invalid_state` means the Request was answered elsewhere, so an assistant's alert is
- *   just removed, and a Live Update waits for the next list;
+ * - success removes a replied assistant alert. A Request alert and a Live Update stay,
+ *   because the next list posts them again with what is open then;
+ * - `invalid_state` means the Request was answered elsewhere, so an alert is just removed,
+ *   and a Live Update waits for the next list;
  * - a failure replaces the alert with one that says what failed and why. The Live Update
  *   keeps its buttons and only its text changes, so it stays the thread's one notification.
  *
@@ -310,7 +340,13 @@ internal fun finishAlertAction(context: Context, action: AlertAction, outcome: A
                     .setSmallIcon(R.drawable.ic_stat_mark)
                     .setContentTitle(action.title)
                     .setContentText(text)
-                    .setGroup(if (action.notificationId == LIVE_UPDATE_ID) GROUP_LIVE_UPDATE else GROUP_ASSISTANT_ALERTS)
+                    .setGroup(
+                        when (action.notificationId) {
+                            LIVE_UPDATE_ID -> GROUP_LIVE_UPDATE
+                            AGENT_SESSION_ALERT_ID -> GROUP_AGENT_SESSION_ALERTS
+                            else -> GROUP_ASSISTANT_ALERTS
+                        },
+                    )
                     .setContentIntent(AlertIntents.buildOpenPendingIntent(context, action.key))
                     .setAutoCancel(true)
                     .build()
@@ -351,6 +387,16 @@ private fun notifyIfAllowed(context: Context, tag: String, id: Int, notification
     ShownAlerts.extras[tag to id] = notification.extras
 }
 
+/**
+ * Returns the notification id of [key]'s alert. A `thread:` key's alert is an Agent session's:
+ * a Thread has only its Live Update, which has an id of its own, so removing an alert never
+ * ends a Live Update.
+ */
+private fun readAlertId(key: AlertKey): Int = when (key) {
+    is AssistantAlertKey -> ASSISTANT_ALERT_ID
+    is ThreadAlertKey -> AGENT_SESSION_ALERT_ID
+}
+
 /** Removes the notification posted as [tag] and [id], and forgets what it showed. */
 private fun cancelAlert(context: Context, tag: String, id: Int) {
     NotificationManagerCompat.from(context).cancel(tag, id)
@@ -373,9 +419,11 @@ private object ShownAlerts {
  */
 internal const val ASSISTANT_ALERT_ID = 2
 internal const val LIVE_UPDATE_ID = 3
+internal const val AGENT_SESSION_ALERT_ID = 4
 
 private const val GROUP_ASSISTANT_ALERTS = "assistant-alerts"
 private const val GROUP_LIVE_UPDATE = "live-update"
+private const val GROUP_AGENT_SESSION_ALERTS = "agent-session-alerts"
 
 /** Every segment of the Live Update's track has the same length. */
 private const val SEGMENT_LENGTH = 100
