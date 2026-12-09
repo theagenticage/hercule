@@ -48,7 +48,7 @@ class SnackbarMessage(val text: String, val undo: DoneUndo?)
  * - [undo] reverses exactly the move's Threads in one call, queued after the move's, so it works
  *   before the move is answered. It shows nothing unless it fails, and only the message showing
  *   can be undone.
- * - A failed call shows why, with no Undo. It replaces the message showing, except a newer move's
+ * - A failed call shows why, with no Undo. It replaces the message showing, except another move's
  *   Undo, which it never takes away: it waits until that message closes, then shows.
  * - A message shows for 5 s, or for as long as [recommendTimeout] asks given those 5 s and whether
  *   it offers Undo; a message that waited gets its full time once it shows.
