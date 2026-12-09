@@ -20,7 +20,7 @@ import kotlin.time.Instant
 /**
  * One block of a thread's transcript, in reading order, as the Thread screen draws it. A reduced
  * port of `buildThreadBlocks` in packages/client-core/src/threads/blocks.ts: the session's own
- * agent only, with no subagents and no "Working for" status line.
+ * agent only, with no subagents, no pending status line and no session status.
  *
  * The blocks are marked [Immutable], so Compose compares a rebuilt block with the one before by
  * its value. Every token rebuilds the whole list, and a row whose block is equal is then skipped.
@@ -136,26 +136,34 @@ data class ErrorBlock(override val key: String, val message: String, val at: Ins
 data class EndingBlock(override val key: String, val state: TurnState, val duration: Duration) : ThreadBlock
 
 /**
- * Builds the blocks of a thread's transcript from its [rows], in position order:
+ * Builds the blocks of a thread's transcript from its [rows], in position order. A port of
+ * `buildThreadBlocks` in packages/client-core/src/threads/blocks.ts, row by row:
  *
- * - a [UserBlock] per user message, and an [AgentBlock] per agent message that has text or is open, each where
- *   its `item.started` row sits; an agent message's text is gathered from its delta rows, and it
- *   is open while it is the open item of the turn still running. A turn runs from its
- *   `turn.started` until its `turn.completed`, the next turn's start, or the session's exit or
- *   restart;
- * - a [WorkBlock] per stretch of items between two messages of a turn, once it holds an item
- *   that is drawn ([isDrawnItem]). It is keyed by its first item, drawn or not, so its key stays
- *   the same when an earlier reasoning item's text lands. A reasoning item's text is gathered
- *   from its delta rows wherever they sit, so text the store flushed after the item ended still
- *   attaches; a delta for an item that never started joins nothing. A stretch ends at the next
- *   message, the turn's end, a Request the agent waits on, or the session's exit or restart;
+ * - a [UserBlock] per user message, and an [AgentBlock] per agent message that has text or is
+ *   open, each where its `item.started` row sits. An agent message's text is gathered from its
+ *   delta rows, and it is open while it is the open item (`findOpenItem`) of a turn that has not
+ *   ended;
+ * - a [WorkBlock] per stretch of a turn's items between two messages, where its first item
+ *   started, once it holds an item that is drawn ([isDrawnItem]). It is keyed by its first item,
+ *   drawn or not, so its key stays the same when an earlier reasoning item's text lands. A
+ *   reasoning item's text, and any item's result, is looked up by item id wherever its row sits,
+ *   so a row the store flushed after the item or its turn ended still lands; one for an item
+ *   that never started joins nothing. A stretch ends at the next message or at its turn's end,
+ *   and stops counting where a Request the agent waits on opened;
  * - a [WaitingBlock] where a Request in [openRequests] opened that the agent waits on. An async
  *   question gets none: the agent keeps working, so the note would be false, and the question's
- *   text is already the agent's message above. It does not end the work stretch either;
+ *   text is already the agent's message above;
  * - a [WarningBlock] per `runtime.warning` row, a [NoticeBlock] per `runtime.notice` row and per
- *   event this build does not know ("Unknown event: <type>"), and an [ErrorBlock] per
- *   `runtime.error` row, whose message is the error class when it has none;
- * - an [EndingBlock] after a turn that was stopped or failed.
+ *   event this build does not know, and an [ErrorBlock] per `runtime.error` row, whose message is
+ *   the error class when it has none. None of them is a step of the work, so none ends a stretch;
+ * - an [EndingBlock] after a turn that was stopped or failed, where the turn ended.
+ *
+ * A turn ends at its own `turn.completed`, or is cut short: by the next turn or by any other
+ * turn's completion at its last row, and by the session's exit or restart at that exit or
+ * restart. A completion that comes after its turn was cut short is late: it ends nothing else,
+ * and gives the cut-short turn its state.
+ * A cut-short turn that no completion names draws no ending, where client-core draws one with no
+ * state.
  *
  * Rows of subagents are left out: the thread shows its own agent's work. [tails] holds, by item
  * id, the text of agent messages still streaming that no row holds yet; it is added to the end
@@ -167,47 +175,58 @@ fun buildThreadBlocks(
     tails: Map<String, String> = emptyMap(),
 ): List<ThreadBlock> {
     val ordered = rows.sortedBy { it.position }
-    val openIds = openRequests.map { it.requestId }.toSet()
-    val texts = HashMap<String, StringBuilder>()
-    val reasoningTexts = HashMap<String, StringBuilder>()
-    val statuses = HashMap<String, ItemStatus>()
-    var runningTurnId: String? = null
-    ordered.forEach { row ->
-        when (val event = row.event) {
-            is HarnessEvent.TurnStarted -> if (event.subagentId == null) runningTurnId = event.turnId
-            is HarnessEvent.TurnCompleted -> if (event.subagentId == null && event.turnId == runningTurnId) runningTurnId = null
-            is HarnessEvent.SessionExited, HarnessEvent.SessionStarted -> runningTurnId = null
-            else -> Unit
+    // The Requests the agent waits on. An async question is not one.
+    val waitedOn = openRequests.filterNot(::isAsyncQuestion).map { it.requestId }.toSet()
+    val slots = mutableListOf<Slot>()
+    val turns = HashMap<String, BuildingTurn>()
+    val agents = HashMap<String, BuildingAgent>()
+    val workItems = HashMap<String, Pair<BuildingStretch, Int>>()
+    var current: BuildingTurn? = null
+    // The turns whose `turn.started` row came since the harness last started.
+    var startedTurnIds = HashSet<String>()
+
+    fun closeStretch(turn: BuildingTurn, at: Instant) {
+        turn.stretch?.endedAt = at
+        turn.stretch = null
+    }
+
+    fun finishTurn(turn: BuildingTurn, at: Instant, state: TurnState?) {
+        closeStretch(turn, at)
+        turn.finished = true
+        // A turn that completed draws no ending, but its slot is kept: a late end can still give
+        // a turn that was cut short its state.
+        val ending = BuildingEnding(turn, state, at)
+        turn.ending = ending
+        slots += ending
+    }
+
+    // Returns the turn a row names, starting it when this is the first row to name it. Only one
+    // turn runs at a time, so a new turn means the one before it ended, even when no row said so.
+    fun enterTurn(turnId: String, at: Instant): BuildingTurn {
+        turns[turnId]?.let { known ->
+            known.lastAt = at
+            return known
         }
-        when (val event = row.event) {
-            is HarnessEvent.ContentDelta -> if (event.subagentId == null) {
-                when (event.streamKind) {
-                    StreamKind.AssistantText -> texts.getOrPut(event.itemId) { StringBuilder() }.append(event.delta)
-                    StreamKind.ReasoningText -> reasoningTexts.getOrPut(event.itemId) { StringBuilder() }.append(event.delta)
-                    else -> Unit
-                }
-            }
-            is HarnessEvent.ItemCompleted -> if (event.subagentId == null) statuses[event.itemId] = event.status
-            else -> Unit
+        current?.takeIf { !it.finished }?.let { finishTurn(it, it.lastAt, null) }
+        return BuildingTurn(turnId, at).also {
+            turns[turnId] = it
+            current = it
         }
     }
 
-    val openItemId = findOpenItem(ordered)
-    val blocks = mutableListOf<ThreadBlock>()
-    var turnStart: Instant? = null
-    var turnModel: String? = null
-    // Where the next work stretch starts: the turn's start, or the end of the last agent message.
-    var boundary: Instant? = null
-    var stretch: BuildingStretch? = null
-
-    fun addStretch(building: BuildingStretch, endedAt: Instant?) {
-        val drawn = building.items.filter(::isDrawnItem)
-        if (drawn.isNotEmpty()) blocks += WorkBlock(building.key, drawn, building.startedAt, endedAt, isReasoningOnly(drawn))
+    fun startAgent(turn: BuildingTurn, itemId: String, at: Instant): BuildingAgent {
+        closeStretch(turn, at)
+        turn.drawn = true
+        turn.boundary = at
+        return BuildingAgent(turn, itemId, at).also {
+            agents[itemId] = it
+            slots += it
+        }
     }
 
-    fun closeStretch(at: Instant) {
-        stretch?.let { addStretch(it, at) }
-        stretch = null
+    fun updateWorkItem(itemId: String, update: (WorkItem) -> WorkItem) {
+        val (stretch, index) = workItems[itemId] ?: return
+        stretch.items[index] = update(stretch.items[index])
     }
 
     ordered.forEach { row ->
@@ -217,70 +236,121 @@ fun buildThreadBlocks(
         val at = Instant.parseOrNull(row.at) ?: return@forEach
         when (val event = row.event) {
             is HarnessEvent.TurnStarted -> if (event.subagentId == null) {
-                closeStretch(at)
-                turnStart = at
-                turnModel = event.model
-                boundary = at
+                val turn = enterTurn(event.turnId, at)
+                turn.startedAt = at
+                turn.model = event.model
+                startedTurnIds += event.turnId
             }
-            is HarnessEvent.ItemStarted -> if (event.subagentId == null) {
+            is HarnessEvent.TurnCompleted -> if (event.subagentId == null) {
+                // A completion ends the turn it names. When that turn started in this process and
+                // is not the running one, the completion is late and changes nothing but that
+                // turn's own ending. Any other completion ends the running turn, so a lost
+                // `turn.started` cannot leave a turn running for good.
+                val named = turns[event.turnId]
+                if (named != null && event.turnId in startedTurnIds) {
+                    if (!named.finished) {
+                        finishTurn(named, at, event.state)
+                    } else if (named.ending?.state == null) {
+                        named.ending?.let { ending ->
+                            ending.state = event.state
+                            ending.at = at
+                        }
+                    }
+                } else {
+                    val turn = enterTurn(event.turnId, at)
+                    current?.takeIf { it !== turn && !it.finished }?.let { finishTurn(it, it.lastAt, null) }
+                    if (!turn.finished) finishTurn(turn, at, event.state)
+                }
+            }
+            is HarnessEvent.ItemStarted -> if (event.subagentId == null && event.itemId !in agents) {
+                val turn = enterTurn(event.turnId, at)
+                turn.drawn = true
                 when (event.kind) {
                     ItemKind.UserMessage -> {
-                        closeStretch(at)
-                        // A message steered into the turn starts the next stretch, as blocks.ts does.
-                        boundary = at
+                        closeStretch(turn, at)
                         val detail = readDetailObject(event.detail)
-                        blocks += UserBlock(event.itemId, readText(detail, "text").orEmpty(), at, readText(detail, "senderSessionId")?.ifEmpty { null })
+                        slots += Placed(UserBlock(event.itemId, readText(detail, "text").orEmpty(), at, readText(detail, "senderSessionId")?.ifEmpty { null }))
+                        // A message steered into the turn starts the next stretch.
+                        turn.boundary = at
                     }
-                    ItemKind.AssistantMessage -> {
-                        closeStretch(at)
-                        val text = texts[event.itemId]?.toString().orEmpty() + tails[event.itemId].orEmpty()
-                        val open = event.itemId == openItemId && event.turnId == runningTurnId
-                        // A message that ended with no text would draw a face and a byline beside
-                        // nothing. Only an open message may be empty: it waits for its first word
-                        // behind a "Writing…" line.
-                        if (text.isNotEmpty() || open) blocks += AgentBlock(event.itemId, text, at, turnModel, open)
-                    }
+                    ItemKind.AssistantMessage -> startAgent(turn, event.itemId, at)
                     else -> {
-                        val building = stretch ?: BuildingStretch("work-${event.itemId}", boundary ?: at).also { stretch = it }
-                        building.items += buildWorkItem(event, statuses[event.itemId], reasoningTexts[event.itemId]?.toString().orEmpty())
+                        val stretch = turn.stretch ?: BuildingStretch(turn.boundary).also {
+                            turn.stretch = it
+                            slots += it
+                        }
+                        // The turn already ended, so nothing closes this stretch later. It ends
+                        // with the item that opened it, or its divider would count forever.
+                        if (turn.finished) stretch.endedAt = at
+                        workItems[event.itemId] = stretch to stretch.items.size
+                        stretch.items += buildWorkItem(event)
                     }
                 }
             }
-            is HarnessEvent.ItemCompleted ->
-                if (event.subagentId == null && event.kind == ItemKind.AssistantMessage) boundary = at
-            is HarnessEvent.TurnCompleted -> if (event.subagentId == null) {
-                closeStretch(at)
-                val start = turnStart
-                if (event.state != TurnState.Completed && start != null) {
-                    blocks += EndingBlock("end-${event.turnId}", event.state, at - start)
-                }
-                turnStart = null
+            is HarnessEvent.ItemCompleted -> if (event.subagentId == null) {
+                // Looked up by id rather than by turn: a harness can complete an item after its
+                // turn was interrupted, under a turn of its own.
+                val agent = agents[event.itemId]
+                if (agent != null) agent.turn.boundary = at else updateWorkItem(event.itemId) { it.copy(status = event.status) }
             }
-            // A harness that exited, or a new one that started, runs no turn of the one before,
-            // so a stretch still open ends here and stops counting.
-            is HarnessEvent.SessionExited, HarnessEvent.SessionStarted -> closeStretch(at)
+            is HarnessEvent.ContentDelta -> if (event.subagentId == null) {
+                when (event.streamKind) {
+                    StreamKind.ReasoningText -> updateWorkItem(event.itemId) { it.copy(reasoningText = it.reasoningText + event.delta) }
+                    // The adapters start an item before its text, but nothing in the protocol
+                    // requires it. A message is placed at its first text row rather than left out.
+                    StreamKind.AssistantText ->
+                        (agents[event.itemId] ?: startAgent(enterTurn(event.turnId, at), event.itemId, at)).text.append(event.delta)
+                    else -> Unit
+                }
+            }
+            // A harness that exited, or a new one that started, runs no turn of the one before.
+            is HarnessEvent.SessionExited, HarnessEvent.SessionStarted -> {
+                if (event == HarnessEvent.SessionStarted) startedTurnIds = HashSet()
+                current?.takeIf { !it.finished }?.let { finishTurn(it, at, null) }
+            }
+            is HarnessEvent.RequestOpened -> if (event.subagentId == null && event.request.requestId in waitedOn) {
+                slots += Placed(WaitingBlock("waiting-${event.request.requestId}", event.request.requestId, at))
+                current?.stretch?.frozenAt = at
+            }
             is HarnessEvent.RuntimeWarning -> if (event.subagentId == null) {
-                blocks += WarningBlock("warning-${row.position}", event.message, at)
+                slots += Placed(WarningBlock("warning-${row.position}", event.message, at))
             }
             is HarnessEvent.RuntimeNotice -> if (event.subagentId == null) {
-                blocks += NoticeBlock("notice-${row.position}", event.message, at)
+                slots += Placed(NoticeBlock("notice-${row.position}", event.message, at))
             }
             is HarnessEvent.RuntimeError -> if (event.subagentId == null) {
-                blocks += ErrorBlock("error-${row.position}", event.message ?: event.errorClass, at)
+                slots += Placed(ErrorBlock("error-${row.position}", event.message ?: event.errorClass, at))
             }
             is HarnessEvent.Unknown -> {
                 val type = event.originalType
-                if (event.subagentId == null && type != null) blocks += NoticeBlock("notice-${row.position}", "Unknown event: $type", at)
-            }
-            is HarnessEvent.RequestOpened -> if (event.subagentId == null && event.request.requestId in openIds && !isAsyncQuestion(event.request)) {
-                closeStretch(at)
-                blocks += WaitingBlock("waiting-${event.request.requestId}", event.request.requestId, at)
+                if (event.subagentId == null && type != null) slots += Placed(NoticeBlock("notice-${row.position}", "Unknown event: $type", at))
             }
             else -> Unit
         }
     }
-    stretch?.let { addStretch(it, null) }
-    return blocks
+
+    val openItemId = findOpenItem(ordered)
+    return slots.mapNotNull { slot ->
+        when (slot) {
+            is Placed -> slot.block
+            is BuildingAgent -> {
+                val text = slot.text.toString() + tails[slot.itemId].orEmpty()
+                val open = slot.itemId == openItemId && !slot.turn.finished
+                // A message that ended with no text would draw a face and a byline beside
+                // nothing. Only an open message may be empty: it waits for its first word
+                // behind a "Writing…" line.
+                if (text.isEmpty() && !open) null else AgentBlock(slot.itemId, text, slot.startedAt, slot.turn.model, open)
+            }
+            is BuildingStretch -> {
+                val drawn = slot.items.filter(::isDrawnItem)
+                if (drawn.isEmpty()) null else WorkBlock("work-${slot.items[0].itemId}", drawn, slot.startedAt, slot.endedAt ?: slot.frozenAt, isReasoningOnly(drawn))
+            }
+            is BuildingEnding -> {
+                val state = slot.state
+                if (!slot.turn.drawn || state == null || state == TurnState.Completed) null else EndingBlock("end-${slot.turn.turnId}", state, slot.at - slot.turn.startedAt)
+            }
+        }
+    }
 }
 
 /** Checks whether [request] is a question the asking agent does not wait on. */
@@ -340,14 +410,41 @@ class ThreadBlockBuilder {
     }
 }
 
-/** A work stretch while it is built. */
-private class BuildingStretch(val key: String, val startedAt: Instant) {
-    val items = mutableListOf<WorkItem>()
+/** A place in the thread's reading order while the blocks are built. */
+private sealed interface Slot
+
+/** A block that is final where it is placed. */
+private class Placed(val block: ThreadBlock) : Slot
+
+/** A turn while the blocks are built. [boundary] is where its next work stretch starts. */
+private class BuildingTurn(val turnId: String, var startedAt: Instant) {
+    var lastAt: Instant = startedAt
+    var model: String? = null
+    var finished = false
+    // Whether the turn holds a message or an item, so that its ending is drawn.
+    var drawn = false
+    var boundary: Instant = startedAt
+    var stretch: BuildingStretch? = null
+    var ending: BuildingEnding? = null
 }
 
+/** An agent message while it is built. */
+private class BuildingAgent(val turn: BuildingTurn, val itemId: String, val startedAt: Instant) : Slot {
+    val text = StringBuilder()
+}
+
+/** A work stretch while it is built. [frozenAt] is where a Request the agent waits on opened. */
+private class BuildingStretch(val startedAt: Instant) : Slot {
+    val items = mutableListOf<WorkItem>()
+    var endedAt: Instant? = null
+    var frozenAt: Instant? = null
+}
+
+/** A turn's end while the blocks are built: [state] is null while the turn was cut short. */
+private class BuildingEnding(val turn: BuildingTurn, var state: TurnState?, var at: Instant) : Slot
+
 /**
- * Builds the work item an `item.started` row starts, with the [status] it ended with and, for
- * reasoning, the [reasoningText] its deltas hold. Every key of the detail is optional,
+ * Builds the work item an `item.started` row starts, still running and with no text yet. Every key of the detail is optional,
  * because each harness spells its detail its own way:
  *
  * - a command reads `command`, else the tool input's `command`;
@@ -356,7 +453,7 @@ private class BuildingStretch(val key: String, val startedAt: Instant) {
  * - a search reads `pattern` and `path`, or `query`;
  * - anything else reads `description`, else the tool's `name`.
  */
-private fun buildWorkItem(event: HarnessEvent.ItemStarted, status: ItemStatus?, reasoningText: String): WorkItem {
+private fun buildWorkItem(event: HarnessEvent.ItemStarted): WorkItem {
     val detail = readDetailObject(event.detail)
     val input = detail?.get("input") as? JsonObject
     val paths = when (event.kind) {
@@ -382,7 +479,7 @@ private fun buildWorkItem(event: HarnessEvent.ItemStarted, status: ItemStatus?, 
         ItemKind.Reasoning -> "" to false
         else -> (readText(detail, "description") ?: readText(input, "description") ?: readText(detail, "name")).orEmpty() to false
     }
-    return WorkItem(event.itemId, event.kind, target, isCode, paths, status, if (event.kind == ItemKind.Reasoning) reasoningText else "")
+    return WorkItem(event.itemId, event.kind, target, isCode, paths, status = null)
 }
 
 /**

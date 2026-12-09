@@ -15,7 +15,6 @@ import dev.hercule.android.wire.TranscriptRow
 import dev.hercule.android.wire.TurnState
 import dev.hercule.android.wire.Usage
 import kotlin.test.assertEquals
-import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.time.Duration.Companion.seconds
@@ -135,6 +134,24 @@ class ThreadBlocksTest {
         val written = buildThreadBlocks(opening + closing, emptyList())
         assertEquals("Hello there." to false, written.find<AgentBlock>("a1").let { it.text to it.open })
         assertEquals(listOf("u1", "a1", "u2"), listKeys(written))
+    }
+
+    @Test
+    fun `keeps every key in place as rows append`() {
+        val stream = listOf(buildTurnStarted("t1", 0)) +
+            buildUserMessage("t1", "u1", 0, "Hi") +
+            buildCommand("t1", "c1", 1, 2) +
+            buildAgentMessage("t1", "a1", 3, "Halfway.") +
+            buildCommand("t1", "c2", 5, 6) +
+            buildWarning(6, "t1", "retrying after a 529") +
+            buildAgentMessage("t1", "a2", 7, "Done.") +
+            buildTurnCompleted("t1", 9, TurnState.Interrupted)
+        val finalKeys = listKeys(buildThreadBlocks(stream, emptyList()))
+
+        for (length in 1 until stream.size) {
+            val keys = listKeys(buildThreadBlocks(stream.take(length), emptyList()))
+            assertEquals(keys, finalKeys.take(keys.size), "prefix $length")
+        }
     }
 
     @Test
@@ -303,7 +320,8 @@ class ThreadBlocksTest {
     }
 
     // Copied from the source's newTurnReasoning case without its `turn.completed` of t1, so that
-    // the next turn's start is what ends the stretch, at that start.
+    // the next turn's start is what ends the stretch: at t1's last row, the command's start, as
+    // client-core cuts a turn short.
     @Test
     fun `ends a turn's stretch when the next turn starts`() {
         val blocks = buildThreadBlocks(
@@ -316,7 +334,7 @@ class ThreadBlocksTest {
         )
 
         assertEquals(listOf("u1", "work-c1"), listKeys(blocks))
-        assertEquals(buildInstant(4), blocks.find<WorkBlock>("work-c1").endedAt)
+        assertEquals(buildInstant(1), blocks.find<WorkBlock>("work-c1").endedAt)
     }
 
     @Test
@@ -412,8 +430,47 @@ class ThreadBlocksTest {
     }
 
     @Test
+    fun `leaves the running turn's stretch open when an earlier turn completes late`() {
+        val blocks = buildThreadBlocks(buildLateEnd(TurnState.Completed), emptyList())
+
+        assertEquals(listOf("u1", "work-c1", "u2", "work-c2"), listKeys(blocks))
+        assertNull(blocks.find<WorkBlock>("work-c2").endedAt)
+    }
+
+
+    @Test
+    fun `draws the ending of an earlier turn that failed or was stopped late, in its own place`() {
+        for (state in listOf(TurnState.Failed, TurnState.Interrupted)) {
+            val blocks = buildThreadBlocks(buildLateEnd(state), emptyList())
+
+            assertEquals(listOf("u1", "work-c1", "end-t1", "u2", "work-c2"), listKeys(blocks), state.wire)
+            assertEquals(EndingBlock("end-t1", state, 8.seconds), blocks.find<EndingBlock>("end-t1"), state.wire)
+            assertNull(blocks.find<WorkBlock>("work-c2").endedAt, state.wire)
+        }
+    }
+
+
+    @Test
+    fun `ends the running turn's stretch where it was cut short when a turn it never saw completes`() {
+        val blocks = buildThreadBlocks(
+            listOf(buildTurnStarted("t1", 0)) +
+                buildUserMessage("t1", "u1", 0, "Hi") +
+                buildItemStarted("t1", "c1", ItemKind.CommandExecution, 1) +
+                buildTurnCompleted("t2", 8),
+            emptyList(),
+        )
+
+        assertEquals(listOf("u1", "work-c1"), listKeys(blocks))
+        assertEquals(buildInstant(1), blocks.find<WorkBlock>("work-c1").endedAt)
+    }
+
+    // The source checks a completed turn alone, which draws no ending anyway; the failed and
+    // stopped ones guard that a turn with no message or item draws no ending.
+    @Test
     fun `builds no block from a lone turn completion`() {
-        assertEquals(emptyList(), buildThreadBlocks(listOf(buildTurnCompleted("t2", 8)), emptyList()))
+        for (state in listOf(TurnState.Completed, TurnState.Failed, TurnState.Interrupted)) {
+            assertEquals(emptyList(), buildThreadBlocks(listOf(buildTurnCompleted("t2", 8, state)), emptyList()), state.wire)
+        }
     }
 
     @Test
@@ -426,7 +483,33 @@ class ThreadBlocksTest {
             emptyList(),
         )
 
-        assertNotNull(blocks.find<WorkBlock>("work-c2").endedAt)
+        // The source asserts only that the stretch ended; t2's last row is the start of c2.
+        assertEquals(buildInstant(6), blocks.find<WorkBlock>("work-c2").endedAt)
+    }
+
+    @Test
+    fun `keeps the first ending of a turn that completes twice`() {
+        val blocks = buildThreadBlocks(
+            listOf(buildTurnStarted("t1", 0)) +
+                buildUserMessage("t1", "u1", 0, "First") +
+                buildTurnCompleted("t1", 3, TurnState.Interrupted) +
+                buildTurnStarted("t2", 5) +
+                buildUserMessage("t2", "u2", 5, "Second") +
+                buildCommand("t2", "c2", 6, 7) +
+                buildTurnCompleted("t1", 8, TurnState.Failed),
+            emptyList(),
+        )
+
+        assertNull(blocks.find<WorkBlock>("work-c2").endedAt)
+        assertEquals(TurnState.Interrupted, blocks.find<EndingBlock>("end-t1").state)
+    }
+
+
+    @Test
+    fun `ends the running turn's stretch at its own completion, after an earlier turn's`() {
+        val blocks = buildThreadBlocks(buildLateEnd(TurnState.Completed) + buildTurnCompleted("t2", 9), emptyList())
+
+        assertEquals(buildInstant(9), blocks.find<WorkBlock>("work-c2").endedAt)
     }
 
     @Test
@@ -459,6 +542,116 @@ class ThreadBlocksTest {
         )
 
         assertEquals(ItemStatus.Failed, blocks.find<WorkBlock>("work-run").items[0].status)
+    }
+
+    @Test
+    fun `ends a stretch that starts after its turn ended where it started`() {
+        val blocks = buildThreadBlocks(
+            listOf(buildTurnStarted("t1", 0)) +
+                buildUserMessage("t1", "u1", 0, "Hi") +
+                buildTurnCompleted("t1", 5) +
+                buildItemStarted("t1", "late", ItemKind.CommandExecution, 8, """{"name": "Bash", "input": {"command": "ls"}}"""),
+            emptyList(),
+        )
+
+        assertEquals(buildInstant(8), blocks.find<WorkBlock>("work-late").endedAt)
+    }
+
+
+    @Test
+    fun `places warnings in order without splitting the work stretch`() {
+        val blocks = buildThreadBlocks(
+            listOf(buildTurnStarted("t1", 0)) +
+                buildUserMessage("t1", "u1", 0, "Fix it") +
+                buildCommand("t1", "c1", 1, 2) +
+                buildWarning(3, "t1", "retrying after a 529") +
+                buildCommand("t1", "c2", 4, 5) +
+                buildAgentMessage("t1", "a1", 6, "Done.") +
+                buildTurnCompleted("t1", 8) +
+                buildWarning(9, null, "the model was rerouted") +
+                buildTurnStarted("t2", 10) +
+                buildUserMessage("t2", "u2", 10, "Thanks"),
+            emptyList(),
+        )
+
+        // The source's pending status line, which the app does not port, is left out.
+        assertEquals(
+            listOf("u1", "work-c1", "retrying after a 529", "a1", "the model was rerouted", "u2"),
+            blocks.map { if (it is WarningBlock) it.message else it.key },
+        )
+        val stretch = blocks.find<WorkBlock>("work-c1")
+        assertEquals(listOf("c1", "c2"), stretch.items.map { it.itemId })
+        assertEquals(buildInstant(6), stretch.endedAt)
+        assertEquals(buildInstant(3), blocks.filterIsInstance<WarningBlock>().first().at)
+    }
+
+
+    @Test
+    fun `places a warning after the running work stretch`() {
+        val blocks = buildThreadBlocks(
+            listOf(buildTurnStarted("t1", 0)) +
+                buildUserMessage("t1", "u1", 0, "Hi") +
+                buildItemStarted("t1", "c1", ItemKind.CommandExecution, 1) +
+                buildWarning(2, "t1", "retrying after a 529"),
+            emptyList(),
+        )
+
+        assertEquals(listOf("UserBlock", "WorkBlock", "WarningBlock"), blocks.map { it::class.simpleName })
+    }
+
+
+    @Test
+    fun `places notices in order without splitting the work stretch`() {
+        val blocks = buildThreadBlocks(
+            listOf(buildTurnStarted("t1", 0)) +
+                buildUserMessage("t1", "u1", 0, "Fix it") +
+                buildCommand("t1", "c1", 1, 2) +
+                buildRuntimeNotice(3, "t1", "Recalled 2 memories") +
+                buildCommand("t1", "c2", 4, 5) +
+                buildAgentMessage("t1", "a1", 6, "Done.") +
+                buildTurnCompleted("t1", 8) +
+                buildRuntimeNotice(9, null, "Conversation was cleared") +
+                buildTurnStarted("t2", 10) +
+                buildUserMessage("t2", "u2", 10, "Thanks"),
+            emptyList(),
+        )
+
+        // The source's pending status line, which the app does not port, is left out.
+        assertEquals(
+            listOf("u1", "work-c1", "Recalled 2 memories", "a1", "Conversation was cleared", "u2"),
+            blocks.map { if (it is NoticeBlock) it.message else it.key },
+        )
+        assertEquals(listOf("c1", "c2"), blocks.find<WorkBlock>("work-c1").items.map { it.itemId })
+        assertEquals(buildInstant(3), blocks.filterIsInstance<NoticeBlock>().first().at)
+    }
+
+
+    @Test
+    fun `places a notice after the running work stretch`() {
+        val blocks = buildThreadBlocks(
+            listOf(buildTurnStarted("t1", 0)) +
+                buildUserMessage("t1", "u1", 0, "Hi") +
+                buildItemStarted("t1", "c1", ItemKind.CommandExecution, 1) +
+                buildRuntimeNotice(2, "t1", "Recalled 1 memory"),
+            emptyList(),
+        )
+
+        assertEquals(listOf("UserBlock", "WorkBlock", "NoticeBlock"), blocks.map { it::class.simpleName })
+    }
+
+
+    @Test
+    fun `places an error inside a turn without splitting the work stretch`() {
+        val rows = listOf(buildTurnStarted("t1", 0)) +
+            buildUserMessage("t1", "u1", 0, "Fix it") +
+            buildCommand("t1", "c1", 1, 2) +
+            buildError(3, "t1", "ContextWindowExceeded", "The context window is full.") +
+            buildCommand("t1", "c2", 4, 5)
+
+        assertEquals(listOf("u1", "work-c1", "The context window is full."), describeBlocks(buildThreadBlocks(rows, emptyList())))
+        val failed = buildThreadBlocks(rows + buildTurnCompleted("t1", 6, TurnState.Failed), emptyList())
+        assertEquals(listOf("u1", "work-c1", "The context window is full.", "end-t1"), describeBlocks(failed))
+        assertEquals(buildInstant(3), failed.filterIsInstance<ErrorBlock>().single().at)
     }
 
     @Test
@@ -858,6 +1051,21 @@ class ThreadBlocksTest {
         buildItemStarted(turnId, itemId, ItemKind.CommandExecution, seconds, """{"name": "Bash", "input": {"command": "ls"}}"""),
         buildItemCompleted(turnId, itemId, ItemKind.CommandExecution, endSeconds),
     )
+
+    private fun buildWarning(seconds: Int, turnId: String?, message: String) =
+        buildRow(seconds, HarnessEvent.RuntimeWarning(turnId = turnId, message = message))
+
+    private fun buildRuntimeNotice(seconds: Int, turnId: String?, message: String) =
+        buildRow(seconds, HarnessEvent.RuntimeNotice(turnId = turnId, message = message))
+
+    /** Returns the rows of a first turn cut short by a second, and the first's completion with [state] arriving late. */
+    private fun buildLateEnd(state: TurnState) = listOf(buildTurnStarted("t1", 0)) +
+        buildUserMessage("t1", "u1", 0, "First") +
+        buildItemStarted("t1", "c1", ItemKind.CommandExecution, 1) +
+        buildTurnStarted("t2", 5) +
+        buildUserMessage("t2", "u2", 5, "Second") +
+        buildCommand("t2", "c2", 6, 7) +
+        buildTurnCompleted("t1", 8, state)
 
     private fun buildError(seconds: Int, turnId: String?, errorClass: String, message: String? = null) =
         buildRow(seconds, HarnessEvent.RuntimeError(turnId = turnId, errorClass = errorClass, message = message))
