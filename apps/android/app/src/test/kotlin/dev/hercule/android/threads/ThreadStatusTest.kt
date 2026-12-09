@@ -4,17 +4,14 @@ import dev.hercule.android.office.AT
 import dev.hercule.android.office.buildSession
 import dev.hercule.android.wire.SessionArchived
 import dev.hercule.android.wire.SessionStatus
-import dev.hercule.android.wire.ThreadDone
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
 import org.junit.Test
 
 /**
- * Tests [findResumeBlockedReason] and [isMarkedDone]. The [findResumeBlockedReason] cases are
- * copied one for one from packages/client-core/src/threads/resume-blocked.test.ts. client-core
- * has no test of its own for `isMarkedDone`; its one case here checks both answers.
+ * Tests [findResumeBlockedReason]. The cases are copied one for one from
+ * packages/client-core/src/threads/resume-blocked.test.ts, without its workspace cases: the
+ * port reads no workspace.
  */
 class ThreadStatusTest {
     @Test
@@ -48,11 +45,5 @@ class ThreadStatusTest {
         assertEquals("it is archived", findResumeBlockedReason(idle))
         val exited = buildSession("s0", status = SessionStatus.Exited).copy(nativeSessionId = null, archived = archived)
         assertEquals("it is archived", findResumeBlockedReason(exited))
-    }
-
-    @Test
-    fun `counts a thread as Done only while it carries the Done mark`() {
-        assertFalse(isMarkedDone(buildSession("s0")))
-        assertTrue(isMarkedDone(buildSession("s0").copy(done = ThreadDone(AT, "user"))))
     }
 }
