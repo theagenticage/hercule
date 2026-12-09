@@ -431,7 +431,7 @@ private fun OfficeLaneHead(lane: OfficeLane) {
  * Draws the ask card, the book's `.ask`: the oldest waiting row, with a group's dots after its
  * title, its question and the two answers one thumb away. Allow and Deny show only when [request] accepts them, and stop
  * taking taps once the Request is [answered]. A tap on the card's head calls [onOpen], and a long
- * press [onLongPress], unless it is null.
+ * press anywhere on the card but Allow and Deny calls [onLongPress], unless it is null.
  */
 @Composable
 private fun AskCard(
@@ -453,6 +453,17 @@ private fun AskCard(
             .bureauShadow(BureauElevation.Lifted, shape)
             .background(colors.raised, shape)
             .border(1.dp, colors.lineSoft, shape)
+            // The head and the buttons take the press first, so this catches the rest of the card.
+            .pointerInput(onLongPress) {
+                if (onLongPress != null) {
+                    detectTapGestures(
+                        onLongPress = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onLongPress()
+                        },
+                    )
+                }
+            }
             .padding(14.dp),
     ) {
         Row(

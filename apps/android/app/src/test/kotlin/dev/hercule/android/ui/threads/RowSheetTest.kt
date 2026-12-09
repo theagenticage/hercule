@@ -21,6 +21,7 @@ import dev.hercule.android.ui.BureauTheme
 import dev.hercule.android.ui.fixtures.buildBookOfficeState
 import dev.hercule.android.ui.fixtures.buildBookThreadsState
 import dev.hercule.android.ui.office.OfficeScreen
+import dev.hercule.android.wire.ApprovalDecision
 import kotlin.test.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -29,9 +30,9 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * Tests the sheet a long press on a row opens, on the Threads screen and in the Office: it lists
- * the row's actions under its title, a tap takes one, and it closes once its row is gone. Draws
- * it open over a Threads row, light and dark.
+ * Tests the sheet a long press on a row opens, on the Threads screen and in the Office, the ask
+ * card's body included: it lists the row's actions under its title, a tap takes one, and it
+ * closes once its row is gone. Draws it open over a Threads row, light and dark.
  */
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -42,6 +43,9 @@ class RowSheetTest {
 
     /** The actions taken, as the title of the row and the action. */
     private val taken = mutableListOf<Pair<String, RowAction>>()
+
+    /** The answers given on the ask card. */
+    private val decided = mutableListOf<ApprovalDecision>()
 
     private var threadsState by mutableStateOf(buildBookThreadsState(doneOpen = false))
 
@@ -62,6 +66,20 @@ class RowSheetTest {
                     onSetShow = {},
                     onToggleUnfolded = {},
                     onShowQuiet = {},
+                    onRowAction = { row, action -> taken += row.title to action },
+                    onSelectTab = {},
+                )
+            }
+        }
+    }
+
+    private fun showOffice() {
+        compose.setContent {
+            BureauTheme(dark = false) {
+                OfficeScreen(
+                    buildBookOfficeState(),
+                    onOpen = {},
+                    onDecide = { _, decision -> decided += decision },
                     onRowAction = { row, action -> taken += row.title to action },
                     onSelectTab = {},
                 )
@@ -91,17 +109,7 @@ class RowSheetTest {
 
     @Test
     fun `a long press on an Office row lists its actions under its title, and a tap takes one`() {
-        compose.setContent {
-            BureauTheme(dark = false) {
-                OfficeScreen(
-                    buildBookOfficeState(),
-                    onOpen = {},
-                    onDecide = { _, _ -> },
-                    onRowAction = { row, action -> taken += row.title to action },
-                    onSelectTab = {},
-                )
-            }
-        }
+        showOffice()
 
         longPress("Add iDEAL research")
         compose.onAllNodesWithText("Add iDEAL research").assertCountEquals(2)
@@ -109,6 +117,29 @@ class RowSheetTest {
         compose.waitForIdle()
 
         assertEquals(listOf("Add iDEAL research" to RowAction.MarkDone), taken)
+    }
+
+    @Test
+    fun `a long press on the ask card's question opens its row's sheet`() {
+        showOffice()
+
+        compose.onNodeWithText("git push", substring = true).performTouchInput { longClick() }
+        compose.waitForIdle()
+        compose.onNodeWithText("Mark done").performClick()
+        compose.waitForIdle()
+
+        assertEquals(listOf("Fix 3‑D Secure checkout for EU cards" to RowAction.MarkDone), taken)
+    }
+
+    @Test
+    fun `a long press on the ask card's Allow answers it and opens no sheet`() {
+        showOffice()
+
+        compose.onNodeWithText("Allow").performTouchInput { longClick() }
+        compose.waitForIdle()
+
+        assertEquals(listOf(ApprovalDecision.Allow), decided)
+        compose.onAllNodesWithText("Mark done").assertCountEquals(0)
     }
 
     @Test

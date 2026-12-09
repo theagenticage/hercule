@@ -44,9 +44,9 @@ import dev.hercule.android.threads.GroupRow
 import dev.hercule.android.threads.RowAction
 import dev.hercule.android.threads.SenderLink
 import dev.hercule.android.ui.BureauTheme
-import dev.hercule.android.ui.LocalSnackbar
 import dev.hercule.android.ui.ShowCallFailures
 import dev.hercule.android.ui.ShownSnackbar
+import dev.hercule.android.ui.SnackbarHost
 import dev.hercule.android.ui.Tab
 import dev.hercule.android.markdown.AppLinkKind
 import dev.hercule.android.ui.markdown.AppLinkOpener
@@ -251,8 +251,8 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
         )
     }
 
-    // The Done moves of the signed-in client, whose one snackbar every screen draws. Signed out,
-    // there is none.
+    // The Done moves of the signed-in client, whose one snackbar shows over every screen. Signed
+    // out, there is none.
     val doneMoves = graph.client.collectAsStateWithLifecycle().value?.doneMoves
     val takeRowAction: (GroupRow, RowAction) -> Unit = { row, action -> doneMoves?.takeAction(row, action) }
     val snackbarMessage = doneMoves?.message?.collectAsStateWithLifecycle()?.value
@@ -260,7 +260,8 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
         ShownSnackbar(message.text, onUndo = message.undo?.let { { doneMoves.undo(message) } })
     }
 
-    CompositionLocalProvider(LocalAppLinkOpener provides appLinkOpener, LocalSnackbar provides snackbar) {
+    CompositionLocalProvider(LocalAppLinkOpener provides appLinkOpener) {
+    SnackbarHost(snackbar) {
     NavDisplay(
         backStack = backStack,
         onBack = { backStack.removeLastOrNull() },
@@ -426,6 +427,7 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
             }
         },
     )
+    }
     }
 }
 

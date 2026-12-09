@@ -40,7 +40,8 @@ class SnackbarMessage(val text: String, val undo: DoneUndo?)
  * - A move ([takeAction]) shows its snackbar at once, with Undo, while its call is on its way:
  *   [markDone] and [reopen] lay the change over the sessions and queue the call.
  * - [undo] reverses exactly the move's Threads in one call, queued after the move's, so it works
- *   before the move is answered. It shows nothing unless it fails.
+ *   before the move is answered. It shows nothing unless it fails, and only the message showing
+ *   can be undone.
  * - A failed call shows why, with no Undo. It replaces the message showing, except a newer move's
  *   Undo, which it never takes away: it waits until that message closes, then shows.
  * - A message shows for 5 s, or for as long as [recommendTimeout] asks given those 5 s and whether
@@ -68,12 +69,16 @@ class DoneMoves(
         RowAction.Reopen -> move(DoneMove.Reopen, row.threadIds)
     }
 
-    /** Makes the Undo of [message] and closes it. Call it only for a message whose [SnackbarMessage.undo] is set. */
+    /**
+     * Closes [message] and makes its Undo, if [message] still shows. A message that has timed
+     * out, been replaced or been undone already sends nothing, so one Undo is sent at most once.
+     * Call it only for a message whose [SnackbarMessage.undo] is set.
+     */
     fun undo(message: SnackbarMessage) {
         val undo = checkNotNull(message.undo)
-        val outcome = send(undo.move, undo.sessionIds)
-        synchronized(lock) { close(message) }
-        reportFailure(undo.move, undo.sessionIds, outcome, own = null)
+        val claimed = synchronized(lock) { (shown.value === message).also { if (it) close(message) } }
+        if (!claimed) return
+        reportFailure(undo.move, undo.sessionIds, send(undo.move, undo.sessionIds), own = null)
     }
 
     /** Makes [move] on [sessionIds] and shows its message with the Undo that reverses it. */

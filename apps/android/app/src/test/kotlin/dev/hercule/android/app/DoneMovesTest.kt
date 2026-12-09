@@ -101,6 +101,44 @@ class DoneMovesTest {
     }
 
     @Test
+    fun `a second Undo of the same message sends nothing`() = runTest {
+        val moves = buildMoves()
+        moves.takeAction(loneRow, RowAction.MarkDone)
+        val message = checkNotNull(moves.message.value)
+
+        moves.undo(message)
+        moves.undo(message)
+
+        assertEquals(listOf("markDone", "reopen"), calls.map { it.name })
+    }
+
+    @Test
+    fun `an Undo of a message that timed out sends nothing`() = runTest {
+        val moves = buildMoves()
+        moves.takeAction(loneRow, RowAction.MarkDone)
+        val message = checkNotNull(moves.message.value)
+        advanceTimeBy(5.seconds)
+        runCurrent()
+
+        moves.undo(message)
+
+        assertEquals(listOf("markDone"), calls.map { it.name })
+    }
+
+    @Test
+    fun `an Undo of a message a newer move replaced sends nothing and leaves the newer one showing`() = runTest {
+        val moves = buildMoves()
+        moves.takeAction(loneRow, RowAction.MarkDone)
+        val replaced = checkNotNull(moves.message.value)
+        moves.takeAction(doneRow, RowAction.Reopen)
+
+        moves.undo(replaced)
+
+        assertEquals(listOf("markDone", "reopen"), calls.map { it.name })
+        assertEquals("Reopened 2", moves.readText())
+    }
+
+    @Test
     fun `a failed move replaces its own message with why, and no Undo`() = runTest {
         val moves = buildMoves()
         moves.takeAction(loneRow, RowAction.MarkDone)
