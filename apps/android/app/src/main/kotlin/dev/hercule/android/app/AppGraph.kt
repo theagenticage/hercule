@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
+import android.view.accessibility.AccessibilityManager
 import android.widget.Toast
 import androidx.annotation.StringRes
 import androidx.core.app.NotificationCompat
@@ -32,6 +33,8 @@ import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.ProviderException
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -350,7 +353,7 @@ class AppGraph(
     private suspend fun openStoredClient(): ControllerClient? {
         mutableClient.value?.let { return it }
         val credentials = readCredentials() ?: return null
-        val client = ControllerClient(credentials, httpClient)
+        val client = ControllerClient(credentials, httpClient, ::recommendSnackbarTimeout)
         val pipeline = AlertPipeline(client.store, alertMemoryStore, keyOnScreen, mutableFollowedSessionId, poster::apply)
         // Without a handler a failed pipeline would crash the app.
         val pipelineFailureHandler = CoroutineExceptionHandler { _, error ->
@@ -360,6 +363,18 @@ class AppGraph(
         client.scope.launch(pipelineFailureHandler) { pipeline.run() }
         mutableClient.value = client
         return client
+    }
+
+    /**
+     * Returns how long a snackbar that would show for [base] shows under the user's accessibility
+     * settings ("Time to take action"), which ask for more time for a message with a control in it,
+     * as one with Undo has.
+     */
+    private fun recommendSnackbarTimeout(base: Duration, hasUndo: Boolean): Duration {
+        val content = AccessibilityManager.FLAG_CONTENT_TEXT or (if (hasUndo) AccessibilityManager.FLAG_CONTENT_CONTROLS else 0)
+        return context.getSystemService(AccessibilityManager::class.java)
+            .getRecommendedTimeoutMillis(base.inWholeMilliseconds.toInt(), content)
+            .milliseconds
     }
 
     /**

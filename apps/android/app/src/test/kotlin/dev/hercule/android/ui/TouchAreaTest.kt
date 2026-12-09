@@ -188,7 +188,7 @@ class TouchAreaTest {
     @Test
     fun workDividerIsDrawnOneLineTallAndTouched48Tall() {
         compose.setContent {
-            BureauTheme(dark = false) { ThreadScreen(buildBookThreadState(), onBack = {}, backLabel = "Back to the Office", onDecide = { _, _ -> }, onAnswer = { _, _ -> }, onSend = { _, _ -> }, onOpenSender = {}) }
+            BureauTheme(dark = false) { ThreadScreen(buildBookThreadState(), onBack = {}, backLabel = "Back to the Office", onDecide = { _, _ -> }, onAnswer = { _, _ -> }, onSend = { _, _ -> }, onOpenSender = {}, onRowAction = { _, _ -> }, readArchiveKeptDays = { null }, onArchive = {}) }
         }
         val divider = compose.onAllNodesWithText("Worked for", substring = true)[0]
         assertTrue(divider.fetchSemanticsNode().boundsInRoot.height < with(compose.density) { 48.dp.toPx() })
@@ -281,6 +281,9 @@ class TouchAreaTest {
                     onSetShow = {},
                     onToggleUnfolded = { onToggleUnfolded() },
                     onShowQuiet = {},
+                    onRowAction = { _, _ -> },
+                    readArchiveKeptDays = { null },
+                    onArchive = {},
                     onSelectTab = {},
                 )
             }

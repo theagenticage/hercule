@@ -4,6 +4,8 @@ import dev.hercule.android.office.buildCommandRequest
 import dev.hercule.android.office.buildSession
 import dev.hercule.android.wire.Session
 import dev.hercule.android.wire.ThreadDone
+import java.time.LocalDateTime
+import java.time.ZoneId
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -12,8 +14,9 @@ import kotlin.time.Instant
 import org.junit.Test
 
 /**
- * Tests [describeRowSnooze] through `GroupRow.snooze`, and [isRowSnoozed], [canSnoozeRow] and
- * [nextSnoozeWakeAt]: the "GroupRow.snooze" and "isRowSnoozed and nextSnoozeWakeAt" blocks of
+ * Tests [describeRowSnooze] through `GroupRow.snooze`, and [isRowSnoozed], [canSnoozeRow],
+ * [nextSnoozeWakeAt] and [listSnoozeChoices]: the "GroupRow.snooze", "isRowSnoozed and
+ * nextSnoozeWakeAt" and "listSnoozeChoices" blocks of
  * packages/client-core/src/threads/snooze.test.ts, copied one for one.
  */
 class SnoozeTest {
@@ -120,5 +123,46 @@ class SnoozeTest {
     @Test
     fun `leaves out a row that waits, whose snooze can no longer wake it`() {
         assertNull(nextSnoozeWakeAt(listOf(row { copy(snoozedUntil = until, openRequests = listOf(ask)) }), now))
+    }
+
+    private val amsterdam = ZoneId.of("Europe/Amsterdam")
+
+    /** Returns the choices at [local] in Amsterdam, each written "Id:M-d H:mm" on Amsterdam's clock. */
+    private fun list(local: String): List<String> {
+        val now = Instant.fromEpochMilliseconds(LocalDateTime.parse(local).atZone(amsterdam).toInstant().toEpochMilli())
+        return listSnoozeChoices(now, amsterdam).map { (id, until) ->
+            if (until == null) {
+                id.name
+            } else {
+                val end = java.time.Instant.ofEpochMilli(until.toEpochMilliseconds()).atZone(amsterdam)
+                "${id.name}:${end.monthValue}-${end.dayOfMonth} ${end.hour}:${"%02d".format(end.minute)}"
+            }
+        }
+    }
+
+    private fun ids(local: String): List<String> = list(local).map { it.substringBefore(":") }
+
+    @Test
+    fun `lists snooze choices across times of day, deduplication, weekends, Mondays, and DST transitions`() {
+        // Thursday 2026-09-10 09:30
+        assertEquals(
+            listOf("News", "Hour:9-10 10:30", "ThreeHours:9-10 12:30", "Evening:9-10 18:00", "Tomorrow:9-11 9:00", "NextWeek:9-14 9:00"),
+            list("2026-09-10T09:30"),
+        )
+
+        // Evening cutoff & deduplication with ThreeHours at 15:00
+        assertTrue("Evening" in ids("2026-09-10T16:59"))
+        assertFalse("Evening" in ids("2026-09-10T17:01"))
+        assertFalse("Evening" in ids("2026-09-10T20:00"))
+        assertEquals(listOf("News", "Hour", "ThreeHours", "Tomorrow", "NextWeek"), ids("2026-09-10T15:00"))
+
+        // Sunday omits NextWeek; Monday targets next Monday
+        assertEquals(listOf("News", "Hour", "ThreeHours", "Evening", "Tomorrow"), ids("2026-09-13T10:00"))
+        assertEquals("NextWeek:9-21 9:00", list("2026-09-14T10:00").last())
+
+        // DST forward & backward keep 9:00 local time
+        assertTrue("Tomorrow:3-29 9:00" in list("2026-03-28T10:00"))
+        assertTrue("Tomorrow:10-25 9:00" in list("2026-10-24T10:00"))
+        assertEquals("NextWeek:3-30 9:00", list("2026-03-25T10:00").last())
     }
 }

@@ -137,7 +137,7 @@ class ThreadsViewModel(private val client: StateFlow<ControllerClient?>, private
                 return DEFAULT_SIDEBAR_PREFERENCES
             }
             confirmed = try {
-                readSidebarPreferences(api.readUserSettings())
+                readSidebarPreferences(api.readSettings().user)
             } catch (_: ControllerApiException) {
                 fallBackToDefaults()
             } catch (_: IOException) {
@@ -168,7 +168,16 @@ class ThreadsViewModel(private val client: StateFlow<ControllerClient?>, private
                     lastOpen = memory.lastOpen,
                     preferences = preferences,
                 )
-                ThreadsUiState(selectSidebar(presentation, choices), preferences, projects, now, ZoneId.systemDefault(), presentation.waitingSessions.size)
+                ThreadsUiState(
+                    selectSidebar(presentation, choices),
+                    preferences,
+                    projects,
+                    now,
+                    ZoneId.systemDefault(),
+                    presentation.waitingSessions.size,
+                    presentation.groupRows.associateBy { it.key },
+                    memory.lastOpen,
+                )
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MILLIS), null)

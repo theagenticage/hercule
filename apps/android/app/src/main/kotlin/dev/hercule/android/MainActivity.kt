@@ -40,9 +40,14 @@ import dev.hercule.android.alerts.EXTRA_ALERT_DESTINATION
 import dev.hercule.android.alerts.ThreadAlertKey
 import dev.hercule.android.app.AppGraph
 import dev.hercule.android.app.BackgroundPermissions
+import dev.hercule.android.threads.ArchivePlan
+import dev.hercule.android.threads.GroupRow
+import dev.hercule.android.threads.RowChange
 import dev.hercule.android.threads.SenderLink
 import dev.hercule.android.ui.BureauTheme
 import dev.hercule.android.ui.ShowCallFailures
+import dev.hercule.android.ui.ShownSnackbar
+import dev.hercule.android.ui.SnackbarHost
 import dev.hercule.android.ui.Tab
 import dev.hercule.android.markdown.AppLinkKind
 import dev.hercule.android.ui.markdown.AppLinkOpener
@@ -51,6 +56,7 @@ import dev.hercule.android.ui.assistant.AssistantScreen
 import dev.hercule.android.ui.assistant.AssistantViewModel
 import dev.hercule.android.ui.assistant.rememberOnDeviceSpeechInput
 import dev.hercule.android.ui.bureauColors
+import dev.hercule.android.ui.thread.VisitEffect
 import dev.hercule.android.ui.you.YouScreen
 import dev.hercule.android.ui.you.YouViewModel
 import dev.hercule.android.ui.office.OfficeScreen
@@ -247,7 +253,19 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
         )
     }
 
+    // The row actions of the signed-in client, whose one snackbar shows over every screen. Signed
+    // out, there are none.
+    val rowActions = graph.client.collectAsStateWithLifecycle().value?.rowActions
+    val takeRowAction: (GroupRow, RowChange) -> Unit = { row, change -> rowActions?.takeAction(row, change) }
+    val readArchiveKeptDays: suspend () -> Int? = { rowActions?.readArchiveKeptDays() }
+    val archive: (ArchivePlan) -> Unit = { plan -> rowActions?.archive(plan) }
+    val snackbarMessage = rowActions?.message?.collectAsStateWithLifecycle()?.value
+    val snackbar = snackbarMessage?.let { message ->
+        ShownSnackbar(message.text, onUndo = message.undo?.let { { rowActions.undo(message) } })
+    }
+
     CompositionLocalProvider(LocalAppLinkOpener provides appLinkOpener) {
+    SnackbarHost(snackbar) {
     NavDisplay(
         backStack = backStack,
         onBack = { backStack.removeLastOrNull() },
@@ -292,6 +310,9 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
                             }
                         },
                         onDecide = viewModel::decide,
+                        onRowAction = takeRowAction,
+                        readArchiveKeptDays = readArchiveKeptDays,
+                        onArchive = archive,
                         onSelectTab = selectTab,
                     )
                 }
@@ -321,6 +342,9 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
                         onSetShow = viewModel::setShow,
                         onToggleUnfolded = viewModel::toggleUnfolded,
                         onShowQuiet = viewModel::showQuiet,
+                        onRowAction = takeRowAction,
+                        readArchiveKeptDays = readArchiveKeptDays,
+                        onArchive = archive,
                         onSelectTab = selectTab,
                     )
                 }
@@ -332,15 +356,19 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
                 // A Thread on screen is followed and alerts for nothing; an Agent session on screen
                 // only alerts for nothing.
                 MarkOnScreen(graph, ThreadAlertKey(destination.sessionId))
-                // While the thread is in front, the things on it are read again at their source,
-                // and it is marked seen.
+                // A visit lasts while the thread is the top of the back stack: it ends once another
+                // screen is pushed over it or it is popped, though the transition still draws it.
+                // The thread is marked seen only while on top and in front.
+                VisitEffect(backStack, destination, viewModel::endVisit)
+                val onTop = backStack.lastOrNull() === destination
+                // While the thread is in front, the things on it are read again at their source.
                 LifecycleResumeEffect(viewModel) {
                     val reports = viewModel.startAttentionReports()
-                    val seen = viewModel.startMarkingSeen()
-                    onPauseOrDispose {
-                        reports.cancel()
-                        seen.cancel()
-                    }
+                    onPauseOrDispose { reports.cancel() }
+                }
+                LifecycleResumeEffect(viewModel, onTop) {
+                    val seen = if (onTop) viewModel.startMarkingSeen() else null
+                    onPauseOrDispose { seen?.cancel() }
                 }
                 // Read once, when the thread opens: while the thread closes, it is no longer on the
                 // stack, and its back button must not change. An alert opens a thread over the Office.
@@ -365,6 +393,9 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
                         onAnswer = viewModel::answer,
                         onSend = viewModel::send,
                         onOpenSender = openSender,
+                        onRowAction = viewModel::takeAction,
+                        readArchiveKeptDays = readArchiveKeptDays,
+                        onArchive = archive,
                     )
                 }
             }
@@ -411,6 +442,7 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
             }
         },
     )
+    }
     }
 }
 

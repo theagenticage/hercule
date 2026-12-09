@@ -55,6 +55,7 @@ import dev.hercule.android.ui.ColleagueFace
 import dev.hercule.android.ui.Composer
 import dev.hercule.android.ui.IconButton
 import dev.hercule.android.ui.NavBar
+import dev.hercule.android.ui.SnackbarAbove
 import dev.hercule.android.ui.UserBubble
 import dev.hercule.android.ui.buildUiTextStyle
 import dev.hercule.android.ui.bureauColors
@@ -214,23 +215,26 @@ fun AssistantScreen(
                 }
             }
         }
-        Column(Modifier.background(colors.surface).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))) {
-            state.openRequest?.let { request ->
-                RequestDock(
-                    request,
-                    state.face,
-                    state.openRequestAnswered,
-                    onDecide,
-                    onAnswer,
-                    Modifier.padding(horizontal = 8.dp).dockUnderComposer(),
+        // The app's snackbar shows just above the composer, and the Request docked over it.
+        SnackbarAbove {
+            Column(Modifier.background(colors.surface).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))) {
+                state.openRequest?.let { request ->
+                    RequestDock(
+                        request,
+                        state.face,
+                        state.openRequestAnswered,
+                        onDecide,
+                        onAnswer,
+                        Modifier.padding(horizontal = 8.dp).dockUnderComposer(),
+                    )
+                }
+                Composer(
+                    "Message ${state.name}…",
+                    onSend,
+                    Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                    idleButton = speechInput?.let { input -> { HoldToTalkButton(state.name, input) { text -> onSend(text) {} } } },
                 )
             }
-            Composer(
-                "Message ${state.name}…",
-                onSend,
-                Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
-                idleButton = speechInput?.let { input -> { HoldToTalkButton(state.name, input) { text -> onSend(text) {} } } },
-            )
         }
     }
 }

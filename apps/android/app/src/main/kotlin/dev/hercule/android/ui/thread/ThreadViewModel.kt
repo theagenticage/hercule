@@ -3,15 +3,19 @@ package dev.hercule.android.ui.thread
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.hercule.android.app.ControllerClient
+import dev.hercule.android.controller.ChangeOutcome
 import dev.hercule.android.controller.ControllerStore
 import dev.hercule.android.markdown.DocumentKey
 import dev.hercule.android.office.OfficeFace
 import dev.hercule.android.office.decideThreadPose
+import dev.hercule.android.threads.GroupRow
 import dev.hercule.android.threads.MessageSender
-import dev.hercule.android.threads.SessionPresentation
+import dev.hercule.android.threads.RowAction
+import dev.hercule.android.threads.RowChange
 import dev.hercule.android.threads.decideMarkSeenThrough
 import dev.hercule.android.threads.describeSender
 import dev.hercule.android.threads.findResumeBlockedReason
+import dev.hercule.android.threads.listThreadMenuActions
 import dev.hercule.android.ui.AnsweredRequests
 import dev.hercule.android.ui.CallFailures
 import dev.hercule.android.ui.STOP_AFTER_MILLIS
@@ -33,20 +37,17 @@ import dev.hercule.android.wire.SessionKind
 import java.time.ZoneId
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.scan
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -57,7 +58,8 @@ class ThreadViewModel(private val client: StateFlow<ControllerClient?>, private 
 
     private val answered = AnsweredRequests()
 
-    private val seen = SeenTracker()
+    // The visit's: a new one starts when the screen comes back after another screen was over it.
+    private var seen = SeenTracker()
 
     /** The thread, or null while it has not been read. See [observeThreadState]. */
     val state: StateFlow<ThreadUiState?> = client
@@ -93,8 +95,36 @@ class ThreadViewModel(private val client: StateFlow<ControllerClient?>, private 
      * [ThreadUiState.seenThrough]), until the returned job is cancelled. Start it while the
      * screen is in front, and cancel it when it is not.
      */
-    fun startMarkingSeen(): Job = viewModelScope.launch {
-        seen.follow(state.map { it?.seenThrough }) { client.value?.store?.markSeen(sessionId, it) }
+    fun startMarkingSeen(): Job {
+        val tracker = seen
+        return viewModelScope.launch {
+            tracker.follow(state.map { it?.seenThrough }) { client.value?.store?.markSeen(sessionId, it) }
+        }
+    }
+
+    /**
+     * Ends the visit to the screen, when the screen closes or another screen opens over it: the
+     * next visit marks the session seen again, even through the point written in this one, and
+     * an unread latch ends. The app going to the background ends no visit.
+     */
+    fun endVisit() {
+        seen = SeenTracker()
+    }
+
+    /**
+     * Makes [change] on [row], the row that holds the session, as the ⋮ menu asks. Mark as unread
+     * latches the visit's [SeenTracker] as the mark is queued, in the same step on the main
+     * thread, so no seen write can come between them; the screen then marks nothing seen for the
+     * rest of the visit, unless the mark fails. A mark that is not sent, because an earlier one
+     * is still pending, leaves the latch as it is.
+     */
+    fun takeAction(row: GroupRow, change: RowChange) {
+        val rowActions = client.value?.rowActions ?: return
+        val outcome = rowActions.takeAction(row, change)
+        if (change !is RowAction.MarkUnread || outcome == null) return
+        val tracker = seen
+        val mark = tracker.latch()
+        viewModelScope.launch { if (outcome.await() is ChangeOutcome.Failed) tracker.release(mark) }
     }
 
     /** Sends [text] to the thread's session, and calls [onFailure] when it was not sent. */
@@ -173,8 +203,8 @@ internal fun decideMessageSenders(blocks: List<ThreadBlock>, lists: StoreLists, 
 /**
  * Returns the state of the thread whose session is [sessionId], kept current from [store] while
  * the flow is collected. Its session is the one [ControllerStore.presentation] lists, or, once it
- * has left that list, the one [ControllerStore.observeSession] reads, the last one held standing
- * in until that read answers. The listed session, the badge and the sessions a sender is looked
+ * has left that list, the one [ControllerStore.observeKeptSession] keeps: its own read, the
+ * list's last copy standing in until that read answers. The listed session, the badge and the sessions a sender is looked
  * up in come from one presentation, so a Request never shows beside a badge that does not count
  * it. It holds null until the store has read the lists, prepared its presentation and read the
  * session.
@@ -190,25 +220,29 @@ internal fun decideMessageSenders(blocks: List<ThreadBlock>, lists: StoreLists, 
  * is read at most once a frame ([throttleToFrames]), so a burst of tokens builds one state, and
  * no token waits longer than a frame.
  */
-@OptIn(ExperimentalCoroutinesApi::class)
 internal fun observeThreadState(store: ControllerStore, sessionId: String, answeredRequestIds: Flow<Set<String>>): Flow<ThreadUiState?> =
     channelFlow {
         val blockBuilder = ThreadBlockBuilder()
         val documents = MessageDocuments(store.documentCache, this)
         // A session that left the store's list while open, such as one archived elsewhere, is
-        // read on its own. Until that read answers, the screen keeps the session it last had.
-        // Only a Thread or an Agent session opens here.
-        val unlistedSession = store.presentation
-            .map { presentation -> presentation != null && presentation.sessions.none { it.id == sessionId } }
-            .distinctUntilChanged()
-            .flatMapLatest { unlisted -> if (unlisted) store.observeSession(sessionId) else flowOf(null) }
-        // The presentation with the session to draw. A listed session is taken from that same
-        // presentation, so its record, the badge and the senders' sessions are one snapshot.
-        val presented = combine(store.presentation, unlistedSession) { presentation, read ->
-            presentation to (presentation?.sessions?.find { it.id == sessionId } ?: read)
+        // read on its own while it is not listed.
+        launch {
+            store.presentation
+                .map { presentation -> presentation != null && presentation.sessions.none { it.id == sessionId } }
+                .distinctUntilChanged()
+                .collectLatest { unlisted -> if (unlisted) store.observeSession(sessionId).collect {} }
         }
-            .scan(null as SessionPresentation? to null as Session?) { (_, held), (presentation, current) -> presentation to (current ?: held) }
-            .map { (presentation, session) -> presentation to session?.takeIf { it.kind == SessionKind.Thread || it.kind == SessionKind.Agent } }
+        // The presentation with the session to draw. A listed session is taken from that same
+        // presentation, so its record, the badge and the senders' sessions are one snapshot. Once
+        // it has left the list, the store's kept copy stands in: its own read or, until that
+        // answers, the list's last copy, each with its pending changes. Only a Thread or an
+        // Agent session opens here. The row that holds it is looked up only when the
+        // presentation changes, never per streamed token.
+        val presented = combine(store.presentation, store.observeKeptSession(sessionId)) { presentation, kept ->
+            val session = presentation?.sessions?.find { it.id == sessionId } ?: kept
+            val row = presentation?.groupRows?.find { row -> row.members.any { it.sessionId == sessionId } }
+            Triple(presentation, session?.takeIf { it.kind == SessionKind.Thread || it.kind == SessionKind.Agent }, row)
+        }
         combine(
             combine(store.observeLists(), store.senderSessions, presented, ::Triple),
             store.observeTranscript(sessionId).throttleToFrames(),
@@ -216,7 +250,7 @@ internal fun observeThreadState(store: ControllerStore, sessionId: String, answe
             answeredRequestIds,
             documents.parsed,
         ) { (lists, senderSessions, presented), transcript, now, answeredIds, _ ->
-            val (presentation, session) = presented
+            val (presentation, session, row) = presented
             if (lists == null || presentation == null || session == null) return@combine null
             val runner = lists.runners.find { it.id == session.runnerId }
             val blocks = transcript?.let { blockBuilder.build(it.rows, session.openRequests, it.tails) }.orEmpty()
@@ -240,6 +274,8 @@ internal fun observeThreadState(store: ControllerStore, sessionId: String, answe
                 sessionId = sessionId,
                 senders = senders,
                 seenThrough = decideMarkSeenThrough(session),
+                row = row,
+                menuActions = row?.let { listThreadMenuActions(it, session, now) }.orEmpty(),
             )
         }.collect { send(it) }
     }

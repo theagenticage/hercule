@@ -47,49 +47,53 @@ enum class Tab { Threads, Office, You }
  * Intake and the new-thread button have no screens in the app yet. They are drawn faint and do
  * nothing, so the bar keeps the book's shape without offering what the app cannot do. Intake has
  * no badge, because the app reads no Intake data.
+ *
+ * The app's snackbar shows just above the bar ([SnackbarAbove]).
  */
 @Composable
 fun TabBar(selected: Tab, waitingCount: Int, onSelect: (Tab) -> Unit, modifier: Modifier = Modifier) {
     val colors = bureauColors
-    Column(modifier.fillMaxWidth().background(colors.glassFillThin)) {
-        Hairline()
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                // At least the book's 56 dp, and taller when a large font needs it.
-                .heightIn(min = 56.dp)
-                .padding(horizontal = 8.dp)
-                .padding(top = 7.dp),
-            horizontalArrangement = Arrangement.SpaceAround,
-            verticalAlignment = Alignment.Top,
-        ) {
-            TabButton(
-                BureauIcons.Threads,
-                "Threads",
-                on = selected == Tab.Threads,
-                enabled = true,
-                onClick = { onSelect(Tab.Threads) },
-                badge = waitingCount.takeIf { it > 0 },
-            )
-            TabButton(BureauIcons.Intake, "Intake", on = false, enabled = false, onClick = {})
-            Box(
+    SnackbarAbove {
+        Column(modifier.fillMaxWidth().background(colors.glassFillThin)) {
+            Hairline()
+            Row(
                 Modifier
-                    .padding(top = 2.dp)
-                    .size(52.dp, 40.dp)
-                    .background(colors.btnFill, RoundedCornerShape(14.dp))
-                    .border(1.dp, colors.btnRim, RoundedCornerShape(14.dp))
-                    .semantics {
-                        role = Role.Button
-                        contentDescription = "New thread"
-                        disabled()
-                    },
-                contentAlignment = Alignment.Center,
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                    // At least the book's 56 dp, and taller when a large font needs it.
+                    .heightIn(min = 56.dp)
+                    .padding(horizontal = 8.dp)
+                    .padding(top = 7.dp),
+                horizontalArrangement = Arrangement.SpaceAround,
+                verticalAlignment = Alignment.Top,
             ) {
-                BureauIcon(BureauIcons.Plus, colors.faint, size = 22.dp)
+                TabButton(
+                    BureauIcons.Threads,
+                    "Threads",
+                    on = selected == Tab.Threads,
+                    enabled = true,
+                    onClick = { onSelect(Tab.Threads) },
+                    badge = waitingCount.takeIf { it > 0 },
+                )
+                TabButton(BureauIcons.Intake, "Intake", on = false, enabled = false, onClick = {})
+                Box(
+                    Modifier
+                        .padding(top = 2.dp)
+                        .size(52.dp, 40.dp)
+                        .background(colors.btnFill, RoundedCornerShape(14.dp))
+                        .border(1.dp, colors.btnRim, RoundedCornerShape(14.dp))
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "New thread"
+                            disabled()
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BureauIcon(BureauIcons.Plus, colors.faint, size = 22.dp)
+                }
+                TabButton(BureauIcons.Office, "Office", on = selected == Tab.Office, enabled = true, onClick = { onSelect(Tab.Office) })
+                TabButton(BureauIcons.User, "You", on = selected == Tab.You, enabled = true, onClick = { onSelect(Tab.You) })
             }
-            TabButton(BureauIcons.Office, "Office", on = selected == Tab.Office, enabled = true, onClick = { onSelect(Tab.Office) })
-            TabButton(BureauIcons.User, "You", on = selected == Tab.You, enabled = true, onClick = { onSelect(Tab.You) })
         }
     }
 }

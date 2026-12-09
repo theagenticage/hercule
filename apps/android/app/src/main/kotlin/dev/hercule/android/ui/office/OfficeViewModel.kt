@@ -12,6 +12,7 @@ import dev.hercule.android.ui.observeLists
 import dev.hercule.android.ui.readFromClient
 import dev.hercule.android.ui.tickEveryMinute
 import dev.hercule.android.wire.ApprovalDecision
+import java.time.ZoneId
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -34,6 +35,9 @@ class OfficeViewModel(private val graph: AppGraph) : ViewModel() {
                     lists.projects,
                     answeredRequestIds,
                     presentation.waitingSessions.size,
+                    presentation.groupRows.associateBy { it.key },
+                    now,
+                    ZoneId.systemDefault(),
                 )
             }
         }

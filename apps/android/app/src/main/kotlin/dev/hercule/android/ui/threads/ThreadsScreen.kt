@@ -3,6 +3,7 @@ package dev.hercule.android.ui.threads
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.collapse
@@ -71,12 +74,16 @@ import dev.hercule.android.office.formatAge
 import dev.hercule.android.theme.BoldWeight
 import dev.hercule.android.theme.MediumWeight
 import dev.hercule.android.theme.RegularWeight
+import dev.hercule.android.threads.ArchivePlan
 import dev.hercule.android.threads.AttentionTier
 import dev.hercule.android.threads.DEFAULT_SIDEBAR_PREFERENCES
 import dev.hercule.android.threads.DONE_SHELF_STEP
 import dev.hercule.android.threads.GroupAsk
 import dev.hercule.android.threads.GroupMember
+import dev.hercule.android.threads.GroupRow
 import dev.hercule.android.threads.GroupSummary
+import dev.hercule.android.threads.RowAction
+import dev.hercule.android.threads.RowChange
 import dev.hercule.android.threads.RowLinePart
 import dev.hercule.android.threads.SessionDot
 import dev.hercule.android.threads.SidebarBody
@@ -88,6 +95,10 @@ import dev.hercule.android.threads.ThreadRowStatus
 import dev.hercule.android.threads.buildRowSecondLine
 import dev.hercule.android.threads.describeThreadRowState
 import dev.hercule.android.threads.formatSessionCount
+import dev.hercule.android.threads.listRowActions
+import dev.hercule.android.threads.pickOpenId
+import dev.hercule.android.threads.pickRowSwipes
+import dev.hercule.android.threads.planArchiveAll
 import dev.hercule.android.ui.BureauIcon
 import dev.hercule.android.ui.BureauIcons
 import dev.hercule.android.ui.ColleagueFace
@@ -109,6 +120,7 @@ import dev.hercule.android.wire.SidebarGrouping
 import dev.hercule.android.wire.SidebarShow
 import java.time.ZoneId
 import kotlin.time.Instant
+import kotlinx.coroutines.launch
 
 /**
  * What the Threads screen draws:
@@ -121,7 +133,11 @@ import kotlin.time.Instant
  * - [now] and [zone]: the moment every age is measured from, and the time zone a snooze's end is
  *   written in;
  * - [waitingCount]: the badge on the tab bar, how many sessions wait on the user, as Waiting on
- *   you lists them (`SessionPresentation.waitingSessions`).
+ *   you lists them (`SessionPresentation.waitingSessions`);
+ * - [groupRows]: every row of the presentation by its key, drawn or not, which the row sheet looks
+ *   its row up in;
+ * - [lastOpen]: the session last opened from each row, by row key, which decides the session a
+ *   row opens ([pickOpenId]) and so the one its sheet marks unread.
  */
 data class ThreadsUiState(
     val view: SidebarView,
@@ -130,6 +146,8 @@ data class ThreadsUiState(
     val now: Instant,
     val zone: ZoneId,
     val waitingCount: Int,
+    val groupRows: Map<String, GroupRow>,
+    val lastOpen: Map<String, String>,
 )
 
 /**
@@ -151,6 +169,16 @@ data class ThreadsUiState(
  * - [onToggleDone] opens or closes the Done shelf, and [onShowMoreDone] shows more of it.
  * - [onSetGrouping] and [onSetShow] save a choice of the Arrange sheet; the empty line's "Show
  *   everything" saves Show as all.
+ * - A long press on a row that offers actions opens its [RowSheet]; [onRowAction] takes the action
+ *   picked there on the row as it is then. TalkBack offers the same actions as the row's custom
+ *   actions ([buildRowCustomActions]). A row swipes left and right as [pickRowSwipes] says
+ *   ([SwipeRow]). Snooze, from a swipe or TalkBack, opens the sheet straight at the snooze choices.
+ *   An unfolded line, a Waiting on you entry and a section's head offer nothing.
+ * - Archive… in a row's sheet, and "Archive all" at the end of the open Done shelf's head, read
+ *   how long an archived workspace is kept ([readArchiveKeptDays], null when the read failed, which
+ *   opens nothing), then open the [ArchiveDialog], whose Archive calls [onArchive]. While it
+ *   shows, it asks about the rows as they are now: the row by its key, or "Archive all"'s plan
+ *   ([planArchiveAll]) made again from every row on the shelf, drawn or not.
  * - [onSelectTab] switches tabs.
  */
 @Composable
@@ -168,6 +196,9 @@ fun ThreadsScreen(
     onSetShow: (SidebarShow) -> Unit,
     onToggleUnfolded: (rowKey: String) -> Unit,
     onShowQuiet: (rowKey: String) -> Unit,
+    onRowAction: (GroupRow, RowChange) -> Unit,
+    readArchiveKeptDays: suspend () -> Int?,
+    onArchive: (ArchivePlan) -> Unit,
     onSelectTab: (Tab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -175,9 +206,26 @@ fun ThreadsScreen(
     val view = state.view
     val projectsById = state.projects.associateBy { it.id }
     val projectName = { projectId: String? -> projectsById[projectId]?.name ?: "No project" }
-    val actions = RowActions(onOpenFromRow, onToggleUnfolded, onShowQuiet)
     val preferences = state.preferences
     var arranging by rememberSaveable { mutableStateOf(false) }
+    var sheet by rememberSaveable { mutableStateOf<RowSheetOpening?>(null) }
+    var archiving by rememberSaveable { mutableStateOf<ArchiveConfirmation?>(null) }
+    val scope = rememberCoroutineScope()
+    val askToArchive = { rowKey: String? ->
+        scope.launch { readArchiveKeptDays()?.let { archiving = ArchiveConfirmation(rowKey, it) } }
+        Unit
+    }
+    // Planned only while the head shows "Archive all" or its confirmation shows: it sorts the whole shelf.
+    val archiveAll = if (view.doneShelf.open || archiving?.let { it.rowKey == null } == true) planArchiveAll(state.groupRows.values.toList()) else null
+    // What a swipe or a custom action does; the sheet takes its own actions.
+    val takeRowAction: (GroupRow, RowAction) -> Unit = { row, action ->
+        when (action) {
+            RowAction.Snooze -> sheet = RowSheetOpening(row.key, atChoices = true)
+            is RowAction.Archive -> askToArchive(row.key)
+            is RowChange -> onRowAction(row, action)
+        }
+    }
+    val actions = RowTaps(onOpenFromRow, onToggleUnfolded, onShowQuiet, onLongPress = { sheet = RowSheetOpening(it, atChoices = false) }, takeRowAction)
     val showEverything = { onSetShow(SidebarShow.All) }
     Column(modifier.fillMaxSize().background(colors.bg)) {
         Row(
@@ -235,7 +283,7 @@ fun ThreadsScreen(
                             addRows("threads", body.threads, state, actions) { SecondLine(buildRowSecondLine(it.row, projectName(it.row.projectId)), state) }
                         }
                         body.working?.let { working ->
-                            item(key = "working", contentType = "head") { ShelfHead("Working", working.count, working.open) { onSetWorkingOpen(!working.open) } }
+                            item(key = "working", contentType = "head") { ShelfHead("Working", working.count, working.open, onToggle = { onSetWorkingOpen(!working.open) }) }
                             addRows("working", working.rows, state, actions) { SecondLine(buildRowSecondLine(it.row, projectName(it.row.projectId)), state) }
                         }
                     }
@@ -249,14 +297,18 @@ fun ThreadsScreen(
                     }
                 }
                 view.snoozed?.let { snoozed ->
-                    item(key = "snoozed", contentType = "head") { ShelfHead("Snoozed", snoozed.count, snoozed.open) { onSetSnoozedOpen(!snoozed.open) } }
+                    item(key = "snoozed", contentType = "head") { ShelfHead("Snoozed", snoozed.count, snoozed.open, onToggle = { onSetSnoozedOpen(!snoozed.open) }) }
                     addRows("snoozed", snoozed.rows, state, actions) {
                         SecondLine(buildRowSecondLine(it.row, projectName(it.row.projectId), it.row.snooze), state)
                     }
                 }
                 val done = view.doneShelf
                 if (done.count > 0) {
-                    item(key = "done", contentType = "head") { ShelfHead("Done", done.count, done.open, onToggleDone) }
+                    item(key = "done", contentType = "head") {
+                        ShelfHead("Done", done.count, done.open, onToggleDone) {
+                            if (archiveAll != null) ArchiveAllButton(archiveAll) { askToArchive(null) }
+                        }
+                    }
                     // The book dims the whole row, the line above it included, and so its lines.
                     addRows("done", done.rows, state, actions, Modifier.alpha(0.6f)) { DoneSecondLine(it, state) }
                     if (done.hiddenCount > 0) {
@@ -270,6 +322,23 @@ fun ThreadsScreen(
         TabBar(Tab.Threads, state.waitingCount, onSelectTab)
     }
     if (arranging) ArrangeSheet(preferences, onSetGrouping, onSetShow, onDismiss = { arranging = false })
+    sheet?.let {
+        RowSheet(
+            it.rowKey,
+            it.atChoices,
+            state.groupRows,
+            { row -> pickOpenId(row, state.lastOpen) },
+            state.now,
+            state.zone,
+            onRowAction,
+            onArchive = askToArchive,
+            onDismiss = { sheet = null },
+        )
+    }
+    archiving?.let { confirmation ->
+        val plan = if (confirmation.rowKey == null) archiveAll else state.groupRows[confirmation.rowKey]?.let(::planArchiveRow)
+        ArchiveDialog(plan, confirmation.keptDays, onArchive, onDismiss = { archiving = null })
+    }
 }
 
 /**
@@ -288,11 +357,17 @@ private fun holdsNoRow(view: SidebarView): Boolean {
 /** Draws the hairline above the row at [index] of a section unless it is the first, the book's `.row + .row`. */
 private fun Modifier.drawRowHairline(index: Int, color: Color): Modifier = if (index > 0) drawTopHairline(color) else this
 
-/** What a tap on a row or one of its lines does: the screen's callbacks of the same names. */
-private class RowActions(
+/**
+ * What a tap on a row or one of its lines does: the screen's callbacks of the same names,
+ * [onLongPress], which opens the sheet of the row with the key it receives, and [onAction], which
+ * takes an action of a row's swipe or custom action on it.
+ */
+private class RowTaps(
     val onOpenFromRow: (rowKey: String, sessionId: String) -> Unit,
     val onToggleUnfolded: (rowKey: String) -> Unit,
     val onShowQuiet: (rowKey: String) -> Unit,
+    val onLongPress: (rowKey: String) -> Unit,
+    val onAction: (GroupRow, RowAction) -> Unit,
 )
 
 /**
@@ -305,19 +380,24 @@ private fun LazyListScope.addRows(
     sectionKey: String,
     rows: List<SidebarRow>,
     state: ThreadsUiState,
-    actions: RowActions,
+    actions: RowTaps,
     modifier: Modifier = Modifier,
     secondLine: @Composable RowScope.(SidebarRow) -> Unit,
 ) {
     rows.forEachIndexed { index, row ->
         val rowKey = row.row.key
         item(key = "$sectionKey|$rowKey", contentType = "row") {
-            GroupRowLine(
-                row,
-                onOpen = { actions.onOpenFromRow(rowKey, row.openId) },
-                onToggleUnfolded = { actions.onToggleUnfolded(rowKey) },
-                modifier = modifier.drawRowHairline(index, bureauColors.lineSoft),
-            ) { secondLine(row) }
+            val rowActions = listRowActions(row.row, row.openId, state.now)
+            SwipeRow(pickRowSwipes(row.row, state.now), onSwipe = { actions.onAction(row.row, it) }) {
+                GroupRowLine(
+                    row,
+                    onOpen = { actions.onOpenFromRow(rowKey, row.openId) },
+                    onLongPress = { actions.onLongPress(rowKey) }.takeIf { rowActions.isNotEmpty() },
+                    customActions = buildRowCustomActions(rowActions) { actions.onAction(row.row, it) },
+                    onToggleUnfolded = { actions.onToggleUnfolded(rowKey) },
+                    modifier = modifier.drawRowHairline(index, bureauColors.lineSoft),
+                ) { secondLine(row) }
+            }
         }
         row.lines.forEach { line ->
             when (line) {
@@ -343,12 +423,15 @@ private fun LazyListScope.addRows(
  *   [onToggleUnfolded], a target of its own beside the row's;
  * - [secondLine] under the title.
  *
- * A tap elsewhere on the row calls [onOpen].
+ * A tap elsewhere on the row calls [onOpen], and a long press [onLongPress], unless it is null
+ * because the row offers no action. TalkBack offers [customActions] on the row.
  */
 @Composable
 private fun GroupRowLine(
     row: SidebarRow,
     onOpen: () -> Unit,
+    onLongPress: (() -> Unit)?,
+    customActions: List<CustomAccessibilityAction>,
     onToggleUnfolded: () -> Unit,
     modifier: Modifier,
     secondLine: @Composable RowScope.() -> Unit,
@@ -359,8 +442,15 @@ private fun GroupRowLine(
         modifier
             .fillMaxWidth()
             .heightIn(min = 62.dp)
-            .clickable(role = Role.Button, onClickLabel = "Open ${group.title}", onClick = onOpen)
+            .combinedClickable(
+                role = Role.Button,
+                onClickLabel = "Open ${group.title}",
+                onLongClickLabel = "Show actions",
+                onLongClick = onLongPress,
+                onClick = onOpen,
+            )
             .semantics { if (group.unread) stateDescription = "Unread" }
+            .offerCustomActions(customActions)
             .padding(horizontal = 8.dp, vertical = 9.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -533,7 +623,7 @@ private fun buildLineText(parts: List<RowLinePart>, state: ThreadsUiState): Anno
                 is RowLinePart.Ask -> withStyle(SpanStyle(color = colors.youInk)) { appendAsk(part.ask) }
                 is RowLinePart.Project -> append(part.name)
                 is RowLinePart.Age -> append(formatAge(part.at, state.now))
-                is RowLinePart.Wake -> append(formatWake(part.until, state.now, state.zone))
+                is RowLinePart.Wake -> append(formatWake(part.until, state.now, state.zone, nameTomorrow = true))
             }
         }
     }
@@ -633,11 +723,12 @@ private fun ProjectHead(project: Project?, waitingCount: Int, projects: List<Pro
 }
 
 /**
- * Draws a shelf's head, the book's `.done-h`: the [title], the [count], and a chevron that turns
- * up while the shelf is [open]. A tap calls [onToggle].
+ * Draws a shelf's head, the book's `.done-h`: the [title], the [count], [end], and a chevron that
+ * turns up while the shelf is [open]. [end] sits before the chevron, so every shelf's chevron
+ * stays at the end, in line with the rows' chevrons. A tap calls [onToggle].
  */
 @Composable
-private fun ShelfHead(title: String, count: Int, open: Boolean, onToggle: () -> Unit) {
+private fun ShelfHead(title: String, count: Int, open: Boolean, onToggle: () -> Unit, end: @Composable () -> Unit = {}) {
     val colors = bureauColors
     // The book's head is 44 dp tall; 48 dp keeps the touch area Android asks for.
     LaneHead(
@@ -648,7 +739,34 @@ private fun ShelfHead(title: String, count: Int, open: Boolean, onToggle: () -> 
         LaneTitle(title)
         CountPill(count, waiting = false, Modifier.offset(x = (-2).dp))
         Spacer(Modifier.weight(1f))
+        end()
         BureauIcon(BureauIcons.ChevronDown, colors.muted, Modifier.rotate(if (open) 180f else 0f))
+    }
+}
+
+/**
+ * Draws "Archive all", the desktop's `.side-h-act`: a text button with a 48 dp touch target that
+ * calls [onClick]. While [plan] takes no row it is disabled, in the faint ink, and TalkBack reads
+ * why: every row on the shelf works, or the oldest that does not holds more Threads than one
+ * archive takes.
+ */
+@Composable
+private fun ArchiveAllButton(plan: ArchivePlan, onClick: () -> Unit) {
+    val colors = bureauColors
+    val blockReason = when {
+        plan.rows.isNotEmpty() -> null
+        plan.leftOver > 0 -> "No row can be archived here: the oldest one holds more than 500 threads."
+        else -> "No row can be archived now: each one is working."
+    }
+    Box(
+        Modifier
+            .heightIn(min = 48.dp)
+            .clickable(enabled = blockReason == null, role = Role.Button, onClick = onClick)
+            .semantics { if (blockReason != null) stateDescription = blockReason }
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text("Archive all", style = buildUiTextStyle(13.sp, MediumWeight), color = if (blockReason == null) colors.muted else colors.faint)
     }
 }
 

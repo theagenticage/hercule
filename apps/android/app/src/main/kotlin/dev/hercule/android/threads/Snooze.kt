@@ -1,6 +1,11 @@
 package dev.hercule.android.threads
 
 import dev.hercule.android.wire.Session
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.temporal.TemporalAdjusters
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Instant
 
 /**
@@ -59,3 +64,42 @@ fun isRowSnoozed(row: GroupRow, now: Instant): Boolean =
  */
 fun nextSnoozeWakeAt(rows: List<GroupRow>, now: Instant): Instant? =
     rows.filter(::holdsSnooze).mapNotNull { it.snooze?.until }.filter { it > now }.minOrNull()
+
+/**
+ * The ways to snooze, in the order the choices list them.
+ *
+ * Ported from `SnoozeChoice["id"]` in packages/client-core/src/threads/snooze.ts.
+ */
+enum class SnoozeChoiceId { News, Hour, ThreeHours, Evening, Tomorrow, NextWeek }
+
+/**
+ * One way to snooze: [until] is when it ends, or null for until there is news.
+ *
+ * Ported from `SnoozeChoice` in packages/client-core/src/threads/snooze.ts.
+ */
+data class SnoozeChoice(val id: SnoozeChoiceId, val until: Instant?)
+
+/**
+ * Returns the ways to snooze at [now], in the order the choices list them: until news, in 1
+ * hour, in 3 hours, this evening (18:00 today), tomorrow (9:00) and next week (Monday 9:00).
+ * The evening is left out once 18:00 has passed or is under an hour away. A choice that ends in
+ * the same minute as an earlier one is left out, so on a Sunday "Next week" is not offered next
+ * to "Tomorrow". Times are on the clock of [zone], and days are counted on the calendar, so a
+ * clock change does not move 9:00.
+ *
+ * Ported from `listSnoozeChoices` in packages/client-core/src/threads/snooze.ts.
+ */
+fun listSnoozeChoices(now: Instant, zone: ZoneId): List<SnoozeChoice> {
+    val today = java.time.Instant.ofEpochMilli(now.toEpochMilliseconds()).atZone(zone).toLocalDate()
+    fun at(day: LocalDate, hour: Int): Instant =
+        Instant.fromEpochMilliseconds(day.atTime(hour, 0).atZone(zone).toInstant().toEpochMilli())
+    val evening = at(today, 18)
+    return listOfNotNull(
+        SnoozeChoice(SnoozeChoiceId.News, null),
+        SnoozeChoice(SnoozeChoiceId.Hour, now + 1.hours),
+        SnoozeChoice(SnoozeChoiceId.ThreeHours, now + 3.hours),
+        if (evening - now >= 1.hours) SnoozeChoice(SnoozeChoiceId.Evening, evening) else null,
+        SnoozeChoice(SnoozeChoiceId.Tomorrow, at(today.plusDays(1), 9)),
+        SnoozeChoice(SnoozeChoiceId.NextWeek, at(today.with(TemporalAdjusters.next(DayOfWeek.MONDAY)), 9)),
+    ).distinctBy { choice -> choice.until?.toEpochMilliseconds()?.floorDiv(60_000) }
+}

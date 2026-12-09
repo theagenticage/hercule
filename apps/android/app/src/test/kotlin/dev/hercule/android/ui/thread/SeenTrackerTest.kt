@@ -19,7 +19,8 @@ import org.junit.Test
 
 /**
  * Tests when [SeenTracker] marks the session on screen seen, on virtual time. The rules are the
- * desktop's, from apps/desktop/src/renderer/screens/thread/seen-tracker.tsx.
+ * desktop's, from apps/desktop/src/renderer/screens/thread/seen-tracker.tsx, and the unread
+ * latch's from spec 18 §Thread, "The unread latch".
  */
 class SeenTrackerTest {
     private val firstTurnEnd = Instant.parse("2026-09-10T09:05:00Z")
@@ -97,5 +98,76 @@ class SeenTrackerTest {
         advanceTime(250.milliseconds)
 
         assertEquals(listOf(Instant.parse("2026-09-10T09:05:00Z")), written)
+    }
+
+    @Test
+    fun `while latched it marks nothing seen, a turn that ends meanwhile included`() = runTest {
+        val session = MutableStateFlow(buildShown(lastTurnEndedAt = firstTurnEnd, seenThroughAt = firstTurnEnd))
+        show(session)
+        tracker.latch()
+
+        // The mark makes the session unread, then a turn ends.
+        session.value = buildShown(lastTurnEndedAt = firstTurnEnd)
+        advanceTime(10.seconds)
+        session.value = buildShown(lastTurnEndedAt = secondTurnEnd)
+        advanceTime(10.seconds)
+
+        assertEquals(emptyList(), written)
+    }
+
+    @Test
+    fun `the app going to the background and coming back keeps the latch`() = runTest {
+        val session = MutableStateFlow(buildShown(lastTurnEndedAt = firstTurnEnd))
+        val inFront = show(session)
+        tracker.latch()
+        advanceTime(10.seconds)
+
+        inFront.cancel()
+        show(session)
+        advanceTime(10.seconds)
+
+        assertEquals(emptyList(), written)
+    }
+
+    @Test
+    fun `a failed mark ends the latch, and the latest point is marked seen 250 ms after`() = runTest {
+        val session = MutableStateFlow(buildShown(lastTurnEndedAt = firstTurnEnd))
+        show(session)
+        advanceTime(250.milliseconds)
+        val mark = tracker.latch()
+        session.value = buildShown(lastTurnEndedAt = secondTurnEnd, seenThroughAt = firstTurnEnd)
+        advanceTime(10.seconds)
+
+        tracker.release(mark)
+        advanceTime(249.milliseconds)
+        val beforeDwell = written.toList()
+        advanceTime(1.milliseconds)
+
+        assertEquals(listOf(Instant.parse("2026-09-10T09:05:00Z")), beforeDwell)
+        assertEquals(listOf(Instant.parse("2026-09-10T09:05:00Z"), Instant.parse("2026-09-10T09:10:00Z")), written)
+    }
+
+    @Test
+    fun `an older mark that fails late leaves a newer mark's latch in place`() = runTest {
+        show(MutableStateFlow(buildShown(lastTurnEndedAt = firstTurnEnd)))
+        val older = tracker.latch()
+        tracker.latch()
+
+        tracker.release(older)
+        advanceTime(10.seconds)
+
+        assertEquals(emptyList(), written)
+    }
+
+    @Test
+    fun `a latch set just as the wait ends writes nothing`() = runTest {
+        show(MutableStateFlow(buildShown(lastTurnEndedAt = firstTurnEnd)))
+
+        // The wait is due, but has not run yet.
+        testScheduler.advanceTimeBy(250.milliseconds)
+        tracker.latch()
+        testScheduler.runCurrent()
+
+        assertEquals(emptyList(), written)
     }
 }

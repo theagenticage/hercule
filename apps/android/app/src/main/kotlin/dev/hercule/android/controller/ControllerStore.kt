@@ -1,7 +1,10 @@
 package dev.hercule.android.controller
 
 import dev.hercule.android.markdown.DocumentCache
+import dev.hercule.android.threads.ArchiveCall
+import dev.hercule.android.threads.ArchivePlan
 import dev.hercule.android.threads.SessionPresentation
+import dev.hercule.android.threads.planArchiveCall
 import dev.hercule.android.threads.prepareSessionPresentation
 import dev.hercule.android.wire.Assistant
 import dev.hercule.android.wire.ConversationMessage
@@ -11,21 +14,30 @@ import dev.hercule.android.wire.Project
 import dev.hercule.android.wire.HarnessEvent
 import dev.hercule.android.wire.Runner
 import dev.hercule.android.wire.Session
+import dev.hercule.android.wire.SessionArchived
 import dev.hercule.android.wire.TapItem
+import dev.hercule.android.wire.ThreadDone
 import dev.hercule.android.wire.TranscriptRow
 import dev.hercule.android.wire.WireJson
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -33,7 +45,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -77,7 +93,7 @@ class ControllerStore(
     private val live: LiveConnection,
     private val scope: CoroutineScope,
 ) {
-    private val mutableSessions = MutableStateFlow<List<Session>?>(null)
+    private val sessionReads = MutableStateFlow(SessionReads(list = null, records = emptyMap(), changes = emptyList()))
     private val mutableCurrentAssistantSessions = MutableStateFlow<Map<String, Session?>>(emptyMap())
     private val mutableAssistants = MutableStateFlow<List<Assistant>?>(null)
     private val mutableRunners = MutableStateFlow<List<Runner>?>(null)
@@ -86,10 +102,13 @@ class ControllerStore(
 
     /**
      * The Threads and the Agent sessions, as the desktop sidebar reads them: not the archived
-     * ones, nor the Threads marked Done before [doneSince]. Read [Session.kind] to keep the
-     * Threads alone.
+     * ones, nor the Threads marked Done before [doneSince], with the pending changes of
+     * sessions ([markDone] and the others) laid over them, so an [archive] answered leaves
+     * its Threads out at once. Read [Session.kind] to keep the Threads alone.
      */
-    val sessions: StateFlow<List<Session>?> = mutableSessions.asStateFlow()
+    val sessions: StateFlow<List<Session>?> = sessionReads
+        .map { reads -> reads.list?.let { applyPendingChanges(it.value, reads.changes) } }
+        .stateIn(scope, SharingStarted.Eagerly, null)
 
     /**
      * Each assistant's current session: the newest session of its main conversation, by
@@ -154,8 +173,16 @@ class ControllerStore(
     // The ids of the sessions [readSenderSession] has started to read, so each is read once.
     private val senderSessionReads = ConcurrentHashMap.newKeySet<String>()
 
-    // Holds the seen marks' writes ([markSeen]) to one at a time.
-    private val seenWrites = Mutex()
+    // Holds the writes ([markSeen] and the changes of sessions) to one at a time, in call order.
+    private val writes = Mutex()
+
+    // The number of the reads of sessions ([sessions] and [observeSession]) started so far, so
+    // a pending change can tell the reads that started after its answer.
+    private val readsStarted = AtomicLong()
+
+    // The re-read queues of the coroutines following the `session` topic: an answered change
+    // puts its sessions on each, to be read again as a push naming them would have them.
+    private val sessionFollowers = ConcurrentHashMap.newKeySet<Channel<Invalidate>>()
 
     // The session push and the assistants push are followed by two coroutines, and both read
     // assistants' current sessions. This lock makes "is this read still the newest one, and is
@@ -209,16 +236,18 @@ class ControllerStore(
      * (`session.markSeen`). The write runs in this store's scope, so it goes out even when the
      * screen that asked for it has gone, as on the desktop: the user did see the session.
      *
-     * Writes run one at a time, in the order they were asked for, so a later point never
-     * overtakes an earlier one. A write that fails is dropped and shows nothing, which is the
-     * desktop's rule: the next turn that ends writes again. The new mark reaches [sessions]
-     * through the controller's `session` push, as every other change of a session does.
+     * Writes run one at a time, in the order they were asked for, with the changes of sessions
+     * ([markUnread] and the others), so a later point never overtakes an earlier one and a mark
+     * as unread follows the seen mark before it. A write that fails is dropped and shows
+     * nothing, which is the desktop's rule: the next turn that ends writes again. The new mark
+     * reaches [sessions] through the controller's `session` push, as every other change of a
+     * session does.
      */
     fun markSeen(sessionId: String, seenThroughAt: Instant) {
         // Started undispatched, so the write queues on the lock, which is fair, before this
         // returns: the writes keep the order of the calls.
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            seenWrites.withLock {
+            writes.withLock {
                 try {
                     api.markSeen(sessionId, seenThroughAt)
                 } catch (e: Exception) {
@@ -228,21 +257,205 @@ class ControllerStore(
         }
     }
 
+    /** Marks the Threads [sessionIds] Done (`session.markDone`), as [change] says. */
+    fun markDone(sessionIds: List<String>): Deferred<ChangeOutcome> {
+        val done = ThreadDone(Clock.System.now(), by = "user")
+        return change(sessionIds, PatchedFields.Done, { it.copy(done = done) }) { api.markDone(sessionIds) }
+    }
+
+    /** Reopens the Done Threads [sessionIds] (`session.reopen`), as [change] says. */
+    fun reopen(sessionIds: List<String>): Deferred<ChangeOutcome> {
+        val at = Clock.System.now()
+        return change(sessionIds, PatchedFields.Done, { it.copy(done = null, reopenedAt = at) }) { api.reopen(sessionIds) }
+    }
+
+    /**
+     * Marks [session] unread (`session.markUnread`), as [change] says: until the controller's
+     * answer is read, it shows seen through 1 ms before its last turn ended. Call it only while
+     * [dev.hercule.android.threads.canMarkUnread] holds. Returns null, and sends nothing, while
+     * an earlier mark of the session is pending, as the desktop does.
+     */
+    fun markUnread(session: Session): Deferred<ChangeOutcome>? {
+        val seenThroughAt = checkNotNull(session.lastTurnEndedAt) - 1.milliseconds
+        val ids = listOf(session.id)
+        val token = Any()
+        var added = false
+        sessionReads.update { reads ->
+            added = reads.changes.none { it.sessionId == session.id && it.fields == PatchedFields.Seen }
+            if (added) reads.add(ids, PatchedFields.Seen, token) { it.copy(seenThroughAt = seenThroughAt) } else reads
+        }
+        return if (added) send(token, ids) { api.markUnread(session.id) } else null
+    }
+
+    /**
+     * Snoozes the sessions [sessionIds] until [until], or until they have news when it is null
+     * (`session.snooze`), as [change] says. Until the controller's answer is read, they share a
+     * snooze id of their own.
+     */
+    fun snooze(sessionIds: List<String>, until: Instant?): Deferred<ChangeOutcome> {
+        val at = Clock.System.now()
+        val snoozeId = "pending-${UUID.randomUUID()}"
+        return change(sessionIds, PatchedFields.Snooze, { it.copy(snoozedAt = at, snoozedUntil = until, snoozeId = snoozeId) }) {
+            api.snooze(sessionIds, until)
+        }
+    }
+
+    /** Ends the snooze of the sessions [sessionIds] (`session.unsnooze`), as [change] says. */
+    fun unsnooze(sessionIds: List<String>): Deferred<ChangeOutcome> =
+        change(sessionIds, PatchedFields.Snooze, { it.copy(snoozedAt = null, snoozedUntil = null, snoozeId = null) }) {
+            api.unsnooze(sessionIds)
+        }
+
+    /**
+     * Archives the rows of [plan] (`session.archive`), with every unarchived Thread of their
+     * workspaces the list does not hold, as [planArchiveCall] packs them into one call. The
+     * workspaces' Threads are read, and the call sent, in the queue of [send], so a change asked
+     * for later never overtakes the archive. Returns the notice the archive ends with, or why it
+     * failed: the read or the call refused, or a first row too large for one call.
+     *
+     * Nothing shows before the controller answers, because it can refuse. At the answer, an
+     * answered change marks the sent Threads archived, so they leave [sessions] at once, and a
+     * record of one shows it archived; it retires as [send] says.
+     */
+    fun archive(plan: ArchivePlan): Deferred<ArchiveOutcome> =
+        // Started undispatched, so the call queues on the lock before this returns.
+        scope.async(start = CoroutineStart.UNDISPATCHED) {
+            val call = writes.withLock {
+                try {
+                    // A Thread with no workspace is a row of its own, so there is nothing to read for it.
+                    val workspaceIds = plan.rows.mapNotNull { it.workspaceId }.distinct()
+                    val call = planArchiveCall(plan, api.listUnarchivedWorkspaceThreads(workspaceIds))
+                    if (call is ArchiveCall.Ready) api.archive(call.sessionIds)
+                    call
+                } catch (e: Exception) {
+                    if (!isCallFailure(e)) throw e
+                    return@async ChangeOutcome.Failed(describeCallFailure(e))
+                }
+            }
+            when (call) {
+                ArchiveCall.TooLarge -> ChangeOutcome.Failed(ArchiveCall.TooLarge.MESSAGE)
+                is ArchiveCall.Ready -> {
+                    val archived = SessionArchived(Clock.System.now(), by = "user")
+                    val token = Any()
+                    sessionReads.update { it.add(call.sessionIds, PatchedFields.Archived, token) { session -> session.copy(archived = archived) } }
+                    retireOnceRead(token, call.sessionIds)
+                    ArchiveOutcome.Archived(call.notice)
+                }
+            }
+        }
+
+    /**
+     * Lays [patch] over the sessions [sessionIds] at once, as a pending change of [fields]
+     * ([SessionReads.add]), and then makes [call] as [send] says.
+     */
+    private fun change(
+        sessionIds: List<String>,
+        fields: PatchedFields,
+        patch: (Session) -> Session,
+        call: suspend () -> Unit,
+    ): Deferred<ChangeOutcome> {
+        val token = Any()
+        sessionReads.update { it.add(sessionIds, fields, token, patch) }
+        return send(token, sessionIds, call)
+    }
+
+    /**
+     * Makes [call], the call of the pending change [token] of the sessions [sessionIds], in this
+     * store's scope, so it goes out even when the screen that asked for it has gone. Returns
+     * how the call ended.
+     *
+     * The call waits behind every write asked for before it ([markSeen] included), so an Undo
+     * follows its move. A call that fails removes the change at once. Once the call is answered,
+     * its sessions are read again, and the change stays until it retires
+     * ([SessionReads.retire]) or for 15 s, whichever ends first. A read that fails does not
+     * count. The change goes with the read that retires it in one step, so no moment shows the
+     * old session without it.
+     */
+    private fun send(token: Any, sessionIds: List<String>, call: suspend () -> Unit): Deferred<ChangeOutcome> =
+        // Started undispatched, so the call queues on the lock before this returns.
+        scope.async(start = CoroutineStart.UNDISPATCHED) {
+            val outcome = writes.withLock {
+                try {
+                    call()
+                    ChangeOutcome.Worked
+                } catch (e: Exception) {
+                    if (!isCallFailure(e)) throw e
+                    ChangeOutcome.Failed(describeCallFailure(e))
+                }
+            }
+            if (outcome is ChangeOutcome.Failed) removeChange(token) else retireOnceRead(token, sessionIds)
+            outcome
+        }
+
+    /**
+     * Marks the pending change [token] of the sessions [sessionIds] answered, and reads them
+     * again, so it retires ([SessionReads.retire]) once read after the answer, or 15 s after it.
+     */
+    private fun retireOnceRead(token: Any, sessionIds: List<String>) {
+        val answeredAfterRead = readsStarted.get()
+        sessionReads.update { reads ->
+            reads.copy(changes = reads.changes.map { if (it.token == token) it.copy(answeredAfterRead = answeredAfterRead) else it }).retire()
+        }
+        val reread = Invalidate(sessionIds, InvalidateKind.Updated, sessionIds.associateWith { null })
+        sessionFollowers.forEach { it.trySend(reread) }
+        scope.launch {
+            delay(PENDING_CHANGE_LIFETIME)
+            removeChange(token)
+        }
+    }
+
+    /** Removes the pending changes [token] added. Those that replaced them stay. */
+    private fun removeChange(token: Any) =
+        sessionReads.update { reads -> reads.copy(changes = reads.changes.filterNot { it.token == token }) }
+
     /**
      * Returns the session [sessionId] (`session.read`), read again on every `session` push that
      * names it or names nothing, kept current while the flow is collected. It is for a session
      * [sessions] does not hold, such as an archived one or one marked Done before [doneSince].
      * Holds null until the first read answers; a read that fails keeps what the flow held.
+     * The pending changes of the session are laid over it.
      */
     fun observeSession(sessionId: String): StateFlow<Session?> =
         shareWhileCollected(sessionFlows, sessionId) {
             channelFlow {
-                followInvalidates("session") { invalidate ->
-                    if (invalidate.ids.isNotEmpty() && sessionId !in invalidate.ids) return@followInvalidates
-                    readOrNull { api.readSession(sessionId) }?.let { send(it) }
+                // The record is kept with the list, so a pending change of the session waits
+                // for a read of it too, and goes in the same step as that read is stored.
+                sessionReads.update { it.copy(records = it.records + (sessionId to null)) }
+                try {
+                    val publishing = launch {
+                        sessionReads
+                            .mapNotNull { reads -> reads.records[sessionId]?.let { applyPendingChanges(it.value, reads.changes) } }
+                            .distinctUntilChanged()
+                            .collect { send(it) }
+                    }
+                    followInvalidates("session") { invalidate ->
+                        if (invalidate.ids.isNotEmpty() && sessionId !in invalidate.ids) return@followInvalidates
+                        val read = readsStarted.incrementAndGet()
+                        val session = readOrNull { api.readSession(sessionId) } ?: return@followInvalidates
+                        sessionReads.update { it.copy(records = it.records + (sessionId to HeldRead(session, read))).retire() }
+                    }
+                    publishing.cancel()
+                } finally {
+                    sessionReads.update { it.copy(records = it.records - sessionId).retire() }
                 }
             }
         }
+
+    /**
+     * Returns session [sessionId] as this store last held it, with its pending changes laid over
+     * it: the record [observeSession] holds, or else the last copy of it the list held while
+     * this flow was collected. The session and its changes come from one state of the store,
+     * so a read that retires a change never shows the session without it. Emits null until
+     * either holds the session. It reads nothing itself: collect [observeSession] too, for a
+     * session the list does not hold.
+     */
+    fun observeKeptSession(sessionId: String): Flow<Session?> = flow {
+        var lastListed: Session? = null
+        sessionReads.collect { reads ->
+            reads.list?.value?.find { it.id == sessionId }?.let { lastListed = it }
+            emit((reads.records[sessionId]?.value ?: lastListed)?.let { applyPendingChanges(it, reads.changes) })
+        }
+    }.distinctUntilChanged()
 
     /**
      * Returns the messages of a conversation, oldest first, kept current while the flow is
@@ -387,7 +600,10 @@ class ControllerStore(
         val conversationIds = invalidate.conversationIds.orEmpty()
         val everything = invalidate.ids.isEmpty() || invalidate.ids.any { it !in conversationIds }
         if (everything || invalidate.ids.any { conversationIds[it] == null }) {
-            readOrNull { api.listThreadAndAgentSessions(doneSince) }?.let { mutableSessions.value = it }
+            val read = readsStarted.incrementAndGet()
+            readOrNull { api.listThreadAndAgentSessions(doneSince) }?.let { sessions ->
+                sessionReads.update { it.copy(list = HeldRead(sessions, read)).retire() }
+            }
         }
         val named = conversationIds.values.filterNotNull().toSet()
         val affected = mutableAssistants.value.orEmpty().filter { everything || it.mainConversationId in named }
@@ -437,19 +653,26 @@ class ControllerStore(
     /**
      * Collects the invalidates of [topic] and calls [reread] once per burst: the invalidates
      * that arrive while a re-read runs are merged into one, so a burst costs one more read.
+     * The `session` topic also takes the sessions of each answered change ([change]). One
+     * follower's re-reads run one at a time, so a read never lands after a newer one.
      */
     private suspend fun followInvalidates(topic: String, reread: suspend (Invalidate) -> Unit) {
         val pending = Channel<Invalidate>(Channel.UNLIMITED)
-        coroutineScope {
-            launch {
-                live.subscribe(topic).filterIsInstance<LiveMessage.Invalidated>().collect { pending.send(it.invalidate) }
-                pending.close()
+        if (topic == "session") sessionFollowers += pending
+        try {
+            coroutineScope {
+                launch {
+                    live.subscribe(topic).filterIsInstance<LiveMessage.Invalidated>().collect { pending.send(it.invalidate) }
+                    pending.close()
+                }
+                for (first in pending) {
+                    var merged = first
+                    while (true) merged = mergeInvalidates(merged, pending.tryReceive().getOrNull() ?: break)
+                    reread(merged)
+                }
             }
-            for (first in pending) {
-                var merged = first
-                while (true) merged = mergeInvalidates(merged, pending.tryReceive().getOrNull() ?: break)
-                reread(merged)
-            }
+        } finally {
+            sessionFollowers -= pending
         }
     }
 
@@ -457,8 +680,111 @@ class ControllerStore(
         const val CONVERSATION_PAGE_LIMIT = 50
         const val KEEP_ALIVE_MILLIS = 5_000L
         val DONE_THREAD_WINDOW = 14.days
+
+        // How long a pending change outlives its answer when no read of its sessions lands.
+        val PENDING_CHANGE_LIFETIME = 15.seconds
     }
 }
+
+/** How a change of sessions ([ControllerStore.markDone] and the others) ended. */
+sealed interface ChangeOutcome {
+    /** The controller made the change. */
+    data object Worked : ChangeOutcome
+
+    /** The controller refused the change or could not be reached; [message] says why, to show as it is. */
+    data class Failed(val message: String) : ChangeOutcome, ArchiveOutcome
+}
+
+/** How an archive ([ControllerStore.archive]) ended: [Archived], or [ChangeOutcome.Failed]. */
+sealed interface ArchiveOutcome {
+    /** The controller archived the rows; [notice] says so, such as "Archived 12. 3 rows left." */
+    data class Archived(val notice: String) : ArchiveOutcome
+}
+
+/** The fields of a session one kind of change sets. A change replaces only one over the same fields. */
+private enum class PatchedFields {
+    /** `done` and `reopenedAt`: Mark done and Reopen. */
+    Done,
+
+    /** `seenThroughAt`: Mark as unread. */
+    Seen,
+
+    /** `snoozedAt`, `snoozedUntil` and `snoozeId`: Snooze and Unsnooze. */
+    Snooze,
+
+    /** `archived`: Archive, added once the controller has answered. */
+    Archived,
+}
+
+/**
+ * A change of one session the user has made that the store lays over what it read: [patch] over [fields] of session [sessionId]. One call adds
+ * a change per session, all with one [token], which removes them together and never removes a
+ * change that replaced one of them. [answeredAfterRead] is null until the controller answers,
+ * then the number of the last read of sessions started before the answer.
+ */
+private data class PendingChange(
+    val sessionId: String,
+    val fields: PatchedFields,
+    val token: Any,
+    val patch: (Session) -> Session,
+    val answeredAfterRead: Long?,
+)
+
+/** What a read of sessions stored: [value], and the number of the read, in the order reads started. */
+private class HeldRead<T>(val value: T, val read: Long)
+
+/**
+ * The sessions the store holds, as read and with no change applied, and the pending changes
+ * laid over them. They are kept in one value so a read is stored with the changes it retires
+ * in one step. [records] holds a record per session [ControllerStore.observeSession] follows,
+ * null until its first read is stored.
+ */
+private data class SessionReads(
+    val list: HeldRead<List<Session>>?,
+    val records: Map<String, HeldRead<Session>?>,
+    val changes: List<PendingChange>,
+) {
+    /**
+     * Returns these reads with [patch] added over [fields] of each of [sessionIds], as the
+     * change [token]. A pending change of the same session over the same fields is replaced;
+     * one over other fields stays.
+     */
+    fun add(sessionIds: List<String>, fields: PatchedFields, token: Any, patch: (Session) -> Session): SessionReads = copy(
+        changes = changes.filterNot { it.sessionId in sessionIds && it.fields == fields } +
+            sessionIds.map { PendingChange(it, fields, token, patch, answeredAfterRead = null) },
+    )
+
+    /**
+     * Returns these reads without the answered changes they retire. A change's sessions go
+     * together, once each of them has been read after the answer: the list by a read that
+     * started after it, and, when [records] holds a record of the session, that record too.
+     * A session the list does not hold waits for its record, so a screen that keeps it never
+     * shows it without the change.
+     */
+    fun retire(): SessionReads {
+        val waiting = changes.filterNot(::isReadAfterAnswer).mapTo(HashSet()) { it.token }
+        return copy(changes = changes.filter { it.token in waiting })
+    }
+
+    private fun isReadAfterAnswer(change: PendingChange): Boolean {
+        val answeredAfterRead = change.answeredAfterRead ?: return false
+        if (list == null || list.read <= answeredAfterRead) return false
+        if (change.sessionId !in records) return list.value.any { it.id == change.sessionId }
+        val record = records[change.sessionId]
+        return record != null && record.read > answeredAfterRead
+    }
+}
+
+/** Returns [session] with each of [changes] that is its own laid over it, oldest first. */
+private fun applyPendingChanges(session: Session, changes: List<PendingChange>): Session =
+    changes.fold(session) { patched, change -> if (change.sessionId == session.id) change.patch(patched) else patched }
+
+/**
+ * Returns [sessions] with [changes] laid over them, without the sessions a change archived;
+ * [sessions] itself when there are none.
+ */
+private fun applyPendingChanges(sessions: List<Session>, changes: List<PendingChange>): List<Session> =
+    if (changes.isEmpty()) sessions else sessions.map { applyPendingChanges(it, changes) }.filter { it.archived == null }
 
 /**
  * Merges two invalidates of one topic into one that covers both: one that names nothing
@@ -519,8 +845,15 @@ private suspend fun <T> readOrNull(read: suspend () -> T): T? = try {
 }
 
 /** Checks whether [e] is a failed call to the controller rather than a bug or a cancellation. */
-private fun isCallFailure(e: Exception): Boolean =
+internal fun isCallFailure(e: Exception): Boolean =
     e is IOException || e is ControllerApiException || e is SerializationException
+
+/** Returns the sentence that tells the user why a call failed with [e], a call failure ([isCallFailure]). */
+internal fun describeCallFailure(e: Exception): String = when (e) {
+    is ControllerApiException -> e.error.message
+    is IOException -> "The controller could not be reached. Nothing was sent."
+    else -> "The controller's answer could not be read."
+}
 
 /**
  * Decodes one item of a delta, or returns null when it does not decode, so one bad item does

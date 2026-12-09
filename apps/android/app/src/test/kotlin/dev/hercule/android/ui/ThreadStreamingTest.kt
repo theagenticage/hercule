@@ -127,6 +127,9 @@ class ThreadStreamingTest {
                     onAnswer = { _, _ -> },
                     onSend = { _, _ -> },
                     onOpenSender = {},
+                    onRowAction = { _, _ -> },
+                    readArchiveKeptDays = { null },
+                    onArchive = {},
                 )
             }
         }

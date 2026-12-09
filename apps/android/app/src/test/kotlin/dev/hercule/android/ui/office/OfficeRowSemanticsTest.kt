@@ -17,6 +17,7 @@ import dev.hercule.android.ui.BureauTheme
 import dev.hercule.android.wire.SessionKind
 import dev.hercule.android.wire.SessionStatus
 import dev.hercule.android.wire.ThreadDone
+import java.time.ZoneId
 import kotlin.time.Duration.Companion.hours
 import org.junit.Rule
 import org.junit.Test
@@ -43,7 +44,7 @@ class OfficeRowSemanticsTest {
 
         compose.setContent {
             BureauTheme(dark = false) {
-                OfficeScreen(OfficeUiState(office, emptyList(), emptySet(), 0), onOpen = {}, onDecide = { _, _ -> }, onSelectTab = {})
+                OfficeScreen(OfficeUiState(office, emptyList(), emptySet(), 0, emptyMap(), AT + 2.hours, ZoneId.of("UTC")), onOpen = {}, onDecide = { _, _ -> }, onRowAction = { _, _ -> }, readArchiveKeptDays = { null }, onArchive = {}, onSelectTab = {})
             }
         }
 

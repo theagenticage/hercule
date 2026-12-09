@@ -3,6 +3,7 @@ package dev.hercule.android.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -128,8 +129,12 @@ fun CountPill(count: Int, waiting: Boolean, modifier: Modifier = Modifier) {
     }
 }
 
-/** The three looks of the book's `.btn`: plain, the accent for the one suggested answer, and quiet. */
-enum class ButtonLook { Plain, Accent, Quiet }
+/**
+ * The looks of the book's `.btn`: plain, the accent for the one suggested answer, quiet, and the
+ * desktop's `.btn--danger` for an answer that cannot be undone: plain, with its label in the
+ * failure ink.
+ */
+enum class ButtonLook { Plain, Accent, Quiet, Danger }
 
 /**
  * The sizes of the book's buttons: [Small] is `.btn--sm`, [Regular] is `.btn`, and [Large] is the
@@ -162,7 +167,7 @@ fun BureauButton(
     val colors = bureauColors
     val shape = RoundedCornerShape(size.radius)
     val surface = when (look) {
-        ButtonLook.Plain -> Modifier.background(colors.btnFill, shape).border(1.dp, colors.btnRim, shape)
+        ButtonLook.Plain, ButtonLook.Danger -> Modifier.background(colors.btnFill, shape).border(1.dp, colors.btnRim, shape)
         // The book rims the accent with the accent mixed 20% towards black.
         ButtonLook.Accent -> Modifier.background(colors.accent, shape).border(1.dp, lerp(colors.accent, Color.Black, 0.2f), shape)
         ButtonLook.Quiet -> Modifier
@@ -184,6 +189,7 @@ fun BureauButton(
                 ButtonLook.Plain -> colors.ink
                 ButtonLook.Accent -> colors.accentFg
                 ButtonLook.Quiet -> colors.muted
+                ButtonLook.Danger -> colors.failInk
             },
             maxLines = 1,
         )
@@ -280,7 +286,8 @@ fun LaneTitle(title: String) {
 
 /**
  * Draws one colleague's row, the book's `.row`: the [face], the [title] with [end] at its right,
- * and the [detail] line under them. A tap opens the colleague with [onOpen].
+ * and the [detail] line under them. A tap opens the colleague with [onOpen], and a long press
+ * calls [onLongPress] when it is set.
  */
 @Composable
 fun ColleagueRow(
@@ -289,6 +296,7 @@ fun ColleagueRow(
     onOpen: () -> Unit,
     end: @Composable () -> Unit,
     modifier: Modifier = Modifier,
+    onLongPress: (() -> Unit)? = null,
     detail: @Composable RowScope.() -> Unit,
 ) {
     val colors = bureauColors
@@ -296,7 +304,13 @@ fun ColleagueRow(
         modifier
             .fillMaxWidth()
             .heightIn(min = 62.dp)
-            .clickable(role = Role.Button, onClickLabel = "Open $title", onClick = onOpen)
+            .combinedClickable(
+                role = Role.Button,
+                onClickLabel = "Open $title",
+                onLongClickLabel = "Show actions",
+                onLongClick = onLongPress,
+                onClick = onOpen,
+            )
             .padding(horizontal = 8.dp, vertical = 9.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,

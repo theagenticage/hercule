@@ -31,12 +31,12 @@ import org.robolectric.annotation.GraphicsMode
 class LandscapeScreenTest {
     @Test
     @Config(qualifiers = "w844dp-h390dp-land-xhdpi")
-    fun drawsOfficeBesideACutout() = captureBesideCutout { OfficeScreen(buildBookOfficeState(), onOpen = {}, onDecide = { _, _ -> }, onSelectTab = {}) }
+    fun drawsOfficeBesideACutout() = captureBesideCutout { OfficeScreen(buildBookOfficeState(), onOpen = {}, onDecide = { _, _ -> }, onRowAction = { _, _ -> }, readArchiveKeptDays = { null }, onArchive = {}, onSelectTab = {}) }
 
     @Test
     @Config(qualifiers = "w844dp-h390dp-land-xhdpi")
     fun drawsThreadBesideACutout() =
-        captureBesideCutout { ThreadScreen(buildBookThreadState(), onBack = {}, backLabel = "Back to the Office", onDecide = { _, _ -> }, onAnswer = { _, _ -> }, onSend = { _, _ -> }, onOpenSender = {}) }
+        captureBesideCutout { ThreadScreen(buildBookThreadState(), onBack = {}, backLabel = "Back to the Office", onDecide = { _, _ -> }, onAnswer = { _, _ -> }, onSend = { _, _ -> }, onOpenSender = {}, onRowAction = { _, _ -> }, readArchiveKeptDays = { null }, onArchive = {}) }
 
     /**
      * Captures [screen] drawn edge to edge in an activity, after handing the activity a cutout
