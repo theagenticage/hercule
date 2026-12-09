@@ -263,15 +263,15 @@ private fun Wing(wing: WingContent, onOpen: (OfficeRow) -> Unit, modifier: Modif
             Modifier.fillMaxHeight().padding(start = 13.dp, end = 13.dp, top = 13.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            // The faces overlap by 6 dp in layout, not only where they are drawn, so "+N" after them
+            // gets the width they free.
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy((-6).dp), verticalAlignment = Alignment.CenterVertically) {
                 wing.faces.take(4).forEachIndexed { index, face ->
                     val opensFace = wing.opens.getOrNull(index)?.takeIf { wing.opens.size > 1 }
                     ColleagueFace(
                         face,
                         30.dp,
-                        Modifier.offset(x = (-6 * index).dp).then(
-                            if (opensFace == null) Modifier else Modifier.clickable(role = Role.Button, onClickLabel = "Open ${opensFace.title}") { onOpen(opensFace) },
-                        ),
+                        if (opensFace == null) Modifier else Modifier.clickable(role = Role.Button, onClickLabel = "Open ${opensFace.title}") { onOpen(opensFace) },
                         badgeRing = wing.background,
                     )
                 }
@@ -281,9 +281,8 @@ private fun Wing(wing: WingContent, onOpen: (OfficeRow) -> Unit, modifier: Modif
                     val pill = RoundedCornerShape(50)
                     Box(
                         Modifier
-                            .offset(x = (-6 * 4 + 2).dp)
-                            .defaultMinSize(minWidth = 26.dp)
-                            .height(22.dp)
+                            .offset(x = 2.dp)
+                            .defaultMinSize(minWidth = 26.dp, minHeight = 22.dp)
                             .background(colors.ink.copy(alpha = 0.09f), pill)
                             .then(
                                 if (opensHidden.isEmpty()) {
@@ -295,7 +294,7 @@ private fun Wing(wing: WingContent, onOpen: (OfficeRow) -> Unit, modifier: Modif
                         contentAlignment = Alignment.Center,
                     ) {
                         // The padding is the text's, so the menu below lines up with the pill's edge.
-                        Text("+${wing.faces.size - 4}", Modifier.padding(horizontal = 7.dp), style = buildUiTextStyle(11.sp, BoldWeight, lineHeight = 1f), color = colors.ink)
+                        Text("+${wing.faces.size - 4}", Modifier.padding(horizontal = 7.dp), style = buildUiTextStyle(11.sp, BoldWeight, lineHeight = 1f), color = colors.ink, softWrap = false)
                         if (isMenuOpen) {
                             HiddenColleaguesMenu(wing.name, opensHidden, onOpen, onDismiss = { isMenuOpen = false })
                         }
