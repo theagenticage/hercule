@@ -7,7 +7,7 @@ import dev.hercule.android.wire.Session
 import dev.hercule.android.wire.SessionStatus
 import dev.hercule.android.wire.ThreadDone
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.time.Duration.Companion.minutes
@@ -109,27 +109,31 @@ class ArchiveTest {
         assertEquals("Archive 2 rows?", buildArchiveTitle(describeRows(listOf(doneThread("t-1", 5.0), doneThread("t-2", 6.0)))))
     }
 
+    /** Returns the call [planArchiveCall] makes of [plan] and [workspaceThreads], failing the test when it makes none. */
+    private fun ready(plan: ArchivePlan, workspaceThreads: List<Session>): ArchiveCall.Ready =
+        assertIs<ArchiveCall.Ready>(planArchiveCall(plan, workspaceThreads))
+
     private fun plan(rows: List<GroupRow>, skippedWorking: Int = 0, leftOver: Int = 0) = ArchivePlan(rows, skippedWorking, leftOver)
 
     @Test
     fun `archives workspace-less rows as they are, completes workspace threads, and formats notices`() {
         assertEquals(
-            ArchiveCall(listOf("t-11"), "Archived"),
+            ArchiveCall.Ready(listOf("t-11"), "Archived"),
             planArchiveCall(plan(listOf(describeRow(listOf(doneThread("t-11", 5.0))))), emptyList()),
         )
 
         val recent = doneThread("t-1", 20.0) { copy(workspaceId = "w-1") }
         val old = doneThread("t-2", 1.0) { copy(workspaceId = "w-1", createdAt = at(-1.0)) }
-        assertEquals(listOf("t-1", "t-2"), planArchiveCall(plan(listOf(describeRow(listOf(recent)))), listOf(old, recent)).sessionIds)
+        assertEquals(listOf("t-1", "t-2"), ready(plan(listOf(describeRow(listOf(recent)))), listOf(old, recent)).sessionIds)
 
         val first = doneThread("t-11", 5.0) { copy(workspaceId = "w-1") }
         val second = doneThread("t-12", 6.0) { copy(workspaceId = "w-2") }
         val hidden = doneThread("t-13", 1.0) { copy(workspaceId = "w-2", createdAt = at(-1.0)) }
-        val multi = planArchiveCall(plan(describeRows(listOf(first, second))), listOf(first, second, hidden))
+        val multi = ready(plan(describeRows(listOf(first, second))), listOf(first, second, hidden))
         assertEquals(listOf("t-11", "t-12", "t-13"), multi.sessionIds.sorted())
         assertEquals("Archived 2", multi.notice)
 
-        val skippedNotice = planArchiveCall(
+        val skippedNotice = ready(
             plan(describeRows(listOf(doneThread("t-11", 5.0), doneThread("t-12", 6.0))), skippedWorking = 2, leftOver = 1),
             emptyList(),
         )
@@ -144,7 +148,7 @@ class ArchiveTest {
         // The list holds one Thread of the last row, so the plan fits: 500. Its workspace holds a
         // second Thread the list did not hold, which makes 501.
         val extraHidden = doneThread("t-hidden", 1.0) { copy(workspaceId = "w-1", createdAt = at(-1.0)) }
-        val trimmed = planArchiveCall(plan(fullPlanRows), listOf(extraHidden))
+        val trimmed = ready(plan(fullPlanRows), listOf(extraHidden))
         assertEquals(500, fullPlanRows.size)
         assertEquals(499, trimmed.sessionIds.size)
         assertEquals("Archived 499. 1 row left.", trimmed.notice)
@@ -154,7 +158,6 @@ class ArchiveTest {
     fun `fails when the first row exceeds 500 threads`() {
         val lead = doneThread("t-lead", 5.0) { copy(workspaceId = "w-1") }
         val hidden = List(500) { index -> doneThread("t-$index", 1.0) { copy(workspaceId = "w-1") } }
-        val failure = assertFailsWith<IllegalStateException> { planArchiveCall(plan(listOf(describeRow(listOf(lead)))), hidden) }
-        assertEquals("The first row holds more threads than one archive can take.", failure.message)
+        assertEquals(ArchiveCall.TooLarge, planArchiveCall(plan(listOf(describeRow(listOf(lead)))), hidden))
     }
 }

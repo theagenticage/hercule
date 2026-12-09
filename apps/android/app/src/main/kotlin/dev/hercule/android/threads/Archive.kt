@@ -23,8 +23,16 @@ data class ArchivePlan(
     val leftOver: Int,
 )
 
-/** The one `session.archive` call of a plan: the Threads it sends and the notice that follows it. */
-data class ArchiveCall(val sessionIds: List<String>, val notice: String)
+/** The one `session.archive` call of a plan, or why there is none. */
+sealed interface ArchiveCall {
+    /** The call to make: the Threads it sends and the notice that follows it. */
+    data class Ready(val sessionIds: List<String>, val notice: String) : ArchiveCall
+
+    /** The first row alone holds more Threads than one call takes, so nothing is archived. */
+    data object TooLarge : ArchiveCall {
+        const val MESSAGE = "The first row holds more threads than one archive can take."
+    }
+}
 
 /**
  * Returns why [row] cannot be archived, such as "Ship v2.4 is working. Stop it first.", or null
@@ -89,8 +97,8 @@ private fun buildArchivedNotice(rowCount: Int, skippedWorking: Int, leftOver: In
 
 /**
  * Returns the one archive call of [plan], given [workspaceThreads], the unarchived Threads of
- * the plan's workspaces as the read returned them (the ones the rows list included). Throws
- * when the first row alone holds more Threads than one call takes.
+ * the plan's workspaces as the read returned them (the ones the rows list included), or
+ * [ArchiveCall.TooLarge] when the first row alone holds more Threads than one call takes.
  *
  * The list leaves out a Thread marked Done more than 14 days ago, so a row can miss such a
  * sibling, and a workspace with one Thread left unarchived would never be cleaned up. So each
@@ -112,8 +120,8 @@ fun planArchiveCall(plan: ArchivePlan, workspaceThreads: List<Session>): Archive
         taken += 1
         sessionIds += rowIds
     }
-    check(taken > 0) { "The first row holds more threads than one archive can take." }
-    return ArchiveCall(
+    if (taken == 0) return ArchiveCall.TooLarge
+    return ArchiveCall.Ready(
         sessionIds,
         buildArchivedNotice(taken, plan.skippedWorking, plan.leftOver + plan.rows.size - taken),
     )
