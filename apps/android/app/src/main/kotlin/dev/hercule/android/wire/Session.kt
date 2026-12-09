@@ -190,6 +190,28 @@ data class SessionInputPayload(
 @Serializable
 data class SessionMarkSeenInput(val seenThroughAt: Instant)
 
+/**
+ * The body of `session.markDone`, `session.reopen`, `session.unsnooze` and `session.archive`:
+ * the sessions to act on, in one call.
+ */
+@Serializable
+data class SessionIdsInput(val sessionIds: List<String>)
+
+/**
+ * The body of `session.snooze`: the sessions to snooze and when the snooze ends. A null
+ * [until] snoozes until the session has news, and is left out of the body.
+ */
+@Serializable
+data class SessionSnoozeInput(val sessionIds: List<String>, val until: Instant? = null)
+
+/** What `session.markUnread` answers: the point the user has now seen the session through. */
+@Serializable
+data class SessionMarkUnreadOutput(val seenThroughAt: Instant)
+
+/** What `session.snooze` answers: the time the controller recorded the snooze. */
+@Serializable
+data class SessionSnoozeOutput(val snoozedAt: Instant)
+
 /** What `session.input` returns: the stored input's id and what happened to it. */
 @Serializable
 data class SessionInputOutcome(

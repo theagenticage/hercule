@@ -122,6 +122,127 @@ class ControllerApiTest {
     }
 
     @Test
+    fun `markUnread posts to the session's unread path and returns the point it is now seen through`() = runTest {
+        enqueueJson("""{"seenThroughAt":"2026-10-13T09:04:59.999Z"}""")
+
+        val seenThroughAt = buildApi().markUnread("s1")
+
+        assertEquals(Instant.parse("2026-10-13T09:04:59.999Z"), seenThroughAt)
+        val request = takeRequest()
+        assertEquals("POST", request.method)
+        assertEquals("/api/v1/sessions/s1/unread", request.target)
+        assertEquals("{}", request.body?.utf8())
+    }
+
+    @Test
+    fun `markDone posts the session ids and returns the sessions it answers`() = runTest {
+        enqueueJson("""[${buildSessionJson("s1")},${buildSessionJson("s2")}]""")
+
+        val sessions = buildApi().markDone(listOf("s1", "s2"))
+
+        assertEquals(listOf("s1", "s2"), sessions.map { it.id })
+        val request = takeRequest()
+        assertEquals("POST", request.method)
+        assertEquals("/api/v1/sessions/mark-done", request.target)
+        assertEquals("""{"sessionIds":["s1","s2"]}""", request.body?.utf8())
+    }
+
+    @Test
+    fun `reopen posts the session ids and returns the sessions it answers`() = runTest {
+        enqueueJson("""[${buildSessionJson("s1")}]""")
+
+        val sessions = buildApi().reopen(listOf("s1"))
+
+        assertEquals(listOf("s1"), sessions.map { it.id })
+        val request = takeRequest()
+        assertEquals("POST", request.method)
+        assertEquals("/api/v1/sessions/reopen", request.target)
+        assertEquals("""{"sessionIds":["s1"]}""", request.body?.utf8())
+    }
+
+    @Test
+    fun `snooze posts the session ids with the time the snooze ends and returns when it was recorded`() = runTest {
+        enqueueJson("""{"snoozedAt":"2026-10-13T09:00:00.000Z"}""")
+
+        val snoozedAt = buildApi().snooze(listOf("s1", "s2"), Instant.parse("2026-10-14T08:00:00Z"))
+
+        assertEquals(Instant.parse("2026-10-13T09:00:00Z"), snoozedAt)
+        val request = takeRequest()
+        assertEquals("POST", request.method)
+        assertEquals("/api/v1/sessions/snooze", request.target)
+        assertEquals("""{"sessionIds":["s1","s2"],"until":"2026-10-14T08:00:00Z"}""", request.body?.utf8())
+    }
+
+    @Test
+    fun `snooze until news leaves until out of the body`() = runTest {
+        enqueueJson("""{"snoozedAt":"2026-10-13T09:00:00.000Z"}""")
+
+        buildApi().snooze(listOf("s1"), until = null)
+
+        assertEquals("""{"sessionIds":["s1"]}""", takeRequest().body?.utf8())
+    }
+
+    @Test
+    fun `unsnooze posts the session ids`() = runTest {
+        enqueueJson("{}")
+
+        buildApi().unsnooze(listOf("s1"))
+
+        val request = takeRequest()
+        assertEquals("POST", request.method)
+        assertEquals("/api/v1/sessions/unsnooze", request.target)
+        assertEquals("""{"sessionIds":["s1"]}""", request.body?.utf8())
+    }
+
+    @Test
+    fun `archive posts the session ids and returns the sessions it answers`() = runTest {
+        enqueueJson("""[${buildSessionJson("s1")}]""")
+
+        val sessions = buildApi().archive(listOf("s1"))
+
+        assertEquals(listOf("s1"), sessions.map { it.id })
+        val request = takeRequest()
+        assertEquals("POST", request.method)
+        assertEquals("/api/v1/sessions/archive", request.target)
+        assertEquals("""{"sessionIds":["s1"]}""", request.body?.utf8())
+    }
+
+    // The chunking cases follow packages/client-core/src/threads/workspace-threads.test.ts.
+    @Test
+    fun `listUnarchivedWorkspaceThreads reads every page of one call per 150 workspaces`() = runTest {
+        enqueueJson("""{"items":[${buildSessionJson("s1")}],"nextCursor":"c1"}""")
+        enqueueJson("""{"items":[${buildSessionJson("s2")}]}""")
+        enqueueJson("""{"items":[${buildSessionJson("s3")}]}""")
+        val workspaceIds = (1..151).map { "w$it" }
+
+        val threads = buildApi().listUnarchivedWorkspaceThreads(workspaceIds)
+
+        assertEquals(listOf("s1", "s2", "s3"), threads.map { it.id })
+        val firstChunk = (1..150).map { "w$it" }
+        val firstPage = takeRequest().url
+        assertEquals(firstChunk, firstPage.queryParameterValues("workspaceId"))
+        assertEquals(listOf("thread"), firstPage.queryParameterValues("kind"))
+        assertEquals(listOf("false"), firstPage.queryParameterValues("archived"))
+        assertEquals(listOf("500"), firstPage.queryParameterValues("limit"))
+        assertNull(firstPage.queryParameter("cursor"))
+        val secondPage = takeRequest().url
+        assertEquals(firstChunk, secondPage.queryParameterValues("workspaceId"))
+        assertEquals(listOf("c1"), secondPage.queryParameterValues("cursor"))
+        assertEquals(
+            "/api/v1/sessions?workspaceId=w151&kind=thread&archived=false&limit=500",
+            takeRequest().target,
+        )
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun `listUnarchivedWorkspaceThreads of no workspaces reads nothing`() = runTest {
+        assertEquals(emptyList(), buildApi().listUnarchivedWorkspaceThreads(emptyList()))
+
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
     fun `readUserSettings reads the sidebar choices from the user scope`() = runTest {
         enqueueJson(
             """{"controller":{"retention.events":30},"user":{"timezone":"Europe/Amsterdam",""" +

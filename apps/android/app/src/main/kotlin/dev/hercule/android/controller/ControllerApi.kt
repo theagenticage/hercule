@@ -21,10 +21,14 @@ import dev.hercule.android.wire.Runner
 import dev.hercule.android.wire.Session
 import dev.hercule.android.wire.SessionInputOutcome
 import dev.hercule.android.wire.SessionInputPayload
+import dev.hercule.android.wire.SessionIdsInput
 import dev.hercule.android.wire.SessionKind
 import dev.hercule.android.wire.SessionMarkSeenInput
+import dev.hercule.android.wire.SessionMarkUnreadOutput
 import dev.hercule.android.wire.SessionRespondToApprovalRequestInput
 import dev.hercule.android.wire.SessionRespondToQuestionInput
+import dev.hercule.android.wire.SessionSnoozeInput
+import dev.hercule.android.wire.SessionSnoozeOutput
 import dev.hercule.android.wire.SettingsPatch
 import dev.hercule.android.wire.SettingsState
 import dev.hercule.android.wire.TranscriptRow
@@ -40,6 +44,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonObject
 import okhttp3.Call
 import okhttp3.Callback
@@ -116,6 +121,26 @@ class ControllerApi(
             if (cursor != null) addQueryParameter("cursor", cursor)
         }
     }
+
+    /**
+     * Lists the Threads placed in one of [workspaceIds] that are not archived (`session.query`),
+     * reading every page. Ported from `readWorkspaceThreads` in
+     * `packages/client-core/src/threads/workspace-threads.ts`: one call names at most
+     * [MAX_SESSION_WORKSPACE_IDS] workspaces, because the controller refuses a longer request
+     * line, so more workspaces take one call per chunk. No workspaces make no call.
+     */
+    suspend fun listUnarchivedWorkspaceThreads(workspaceIds: List<String>): List<Session> =
+        workspaceIds.chunked(MAX_SESSION_WORKSPACE_IDS).flatMap { chunk ->
+            readAllPages(Session.serializer()) { cursor ->
+                buildUrl("sessions") {
+                    chunk.forEach { addQueryParameter("workspaceId", it) }
+                    addQueryParameter("kind", SessionKind.Thread.wire)
+                    addQueryParameter("archived", "false")
+                    addQueryParameter("limit", PAGE_LIMIT)
+                    if (cursor != null) addQueryParameter("cursor", cursor)
+                }
+            }
+        }
 
     /**
      * Returns the newest session of the conversation [conversationId] (`session.query`), which
@@ -210,6 +235,43 @@ class ControllerApi(
     suspend fun markSeen(sessionId: String, seenThroughAt: Instant) {
         send("POST", buildUrl("sessions", sessionId, "seen"), encode(SessionMarkSeenInput(seenThroughAt)), JsonObject.serializer())
     }
+
+    /**
+     * Marks session [sessionId] unread again (`session.markUnread`) and returns the point the
+     * user has now seen it through.
+     */
+    suspend fun markUnread(sessionId: String): Instant =
+        send("POST", buildUrl("sessions", sessionId, "unread"), EMPTY_OBJECT, SessionMarkUnreadOutput.serializer())
+            .seenThroughAt
+
+    /** Marks the Threads [sessionIds] Done (`session.markDone`) and returns them as they now are. */
+    suspend fun markDone(sessionIds: List<String>): List<Session> =
+        send("POST", buildUrl("sessions/mark-done"), encode(SessionIdsInput(sessionIds)), SESSIONS)
+
+    /** Reopens the Done Threads [sessionIds] (`session.reopen`) and returns them as they now are. */
+    suspend fun reopen(sessionIds: List<String>): List<Session> =
+        send("POST", buildUrl("sessions/reopen"), encode(SessionIdsInput(sessionIds)), SESSIONS)
+
+    /**
+     * Snoozes the sessions [sessionIds] until [until], or until they have news when [until] is
+     * null (`session.snooze`), and returns the time the controller recorded the snooze.
+     */
+    suspend fun snooze(sessionIds: List<String>, until: Instant?): Instant =
+        send(
+            "POST",
+            buildUrl("sessions/snooze"),
+            encode(SessionSnoozeInput(sessionIds, until)),
+            SessionSnoozeOutput.serializer(),
+        ).snoozedAt
+
+    /** Ends the snooze of the sessions [sessionIds] (`session.unsnooze`). */
+    suspend fun unsnooze(sessionIds: List<String>) {
+        send("POST", buildUrl("sessions/unsnooze"), encode(SessionIdsInput(sessionIds)), JsonObject.serializer())
+    }
+
+    /** Archives the Threads [sessionIds] (`session.archive`) and returns them as they now are. */
+    suspend fun archive(sessionIds: List<String>): List<Session> =
+        send("POST", buildUrl("sessions/archive"), encode(SessionIdsInput(sessionIds)), SESSIONS)
 
     /**
      * Says the user is looking at [target] now (`externalEntity.reportAttention`), so the
@@ -338,9 +400,11 @@ class ControllerApi(
     private companion object {
         val HTTP_SUCCESS = 200..299
         const val PAGE_LIMIT = "500"
+        const val MAX_SESSION_WORKSPACE_IDS = 150
         const val SESSION_INPUT_READ_TIMEOUT_SECONDS = 150L
         const val EMPTY_OBJECT = "{}"
         val JSON = "application/json".toMediaType()
+        val SESSIONS = ListSerializer(Session.serializer())
     }
 }
 
