@@ -8,9 +8,9 @@ import org.junit.Test
 
 /**
  * Tests [decideThreadPose]. The cases are copied one for one from
- * packages/client-core/src/threads/pose.test.ts, keeping only the pose each one asserts: the
- * source also asserts `decideThreadRowEnd`, which the app does not port. The pose words are
- * tested with [Pose] in the faces package.
+ * packages/client-core/src/threads/pose.test.ts, keeping only the pose each one asserts. Its
+ * `decideThreadRowEnd` assertions, which the app folds into `decideThreadRowStatus`, are copied
+ * in threads/ThreadRowStatusTest.kt. The pose words are tested with [Pose] in the faces package.
  */
 class SessionPoseTest {
     private val request = buildCommandRequest("req-1", "git push")
