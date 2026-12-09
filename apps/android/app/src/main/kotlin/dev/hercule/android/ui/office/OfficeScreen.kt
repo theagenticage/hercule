@@ -93,6 +93,7 @@ import dev.hercule.android.ui.drawTopHairline
 import dev.hercule.android.ui.glassShadow
 import dev.hercule.android.ui.pickProjectTint
 import dev.hercule.android.ui.thread.buildDockTitle
+import dev.hercule.android.ui.threads.SessionDots
 import dev.hercule.android.wire.ApprovalDecision
 import dev.hercule.android.wire.ApprovalRequest
 import dev.hercule.android.wire.Project
@@ -389,8 +390,8 @@ private fun OfficeLaneHead(lane: OfficeLane) {
 }
 
 /**
- * Draws the ask card, the book's `.ask`: the oldest waiting thread with its question and the two
- * answers one thumb away. Allow and Deny show only when [request] accepts them, and stop
+ * Draws the ask card, the book's `.ask`: the oldest waiting row, with a group's dots after its
+ * title, its question and the two answers one thumb away. Allow and Deny show only when [request] accepts them, and stop
  * taking taps once the Request is [answered].
  */
 @Composable
@@ -423,6 +424,7 @@ private fun AskCard(
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(row.title, Modifier.weight(1f), style = buildUiTextStyle(15.sp, BoldWeight), color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    row.summary?.let { SessionDots(it) }
                     row.age?.let { Text(it, style = buildUiTextStyle(12.sp), color = colors.faint) }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -473,8 +475,9 @@ private fun AskCard(
 }
 
 /**
- * Draws one colleague, the book's `.row`: the face, the title and its age, and the detail line,
- * whose state is in the waiting colour while the colleague waits on the user.
+ * Draws one colleague, the book's `.row`: the face, the title, a group's dots and its age, and
+ * the detail line, whose state is in the waiting colour while the colleague waits on the user.
+ * The dots take no tap of their own: a tap anywhere opens the row.
  */
 @Composable
 private fun OfficeRowLine(row: OfficeRow, projects: List<Project>, onOpen: (OfficeRow) -> Unit, modifier: Modifier = Modifier) {
@@ -483,7 +486,10 @@ private fun OfficeRowLine(row: OfficeRow, projects: List<Project>, onOpen: (Offi
         row.face,
         row.title,
         onOpen = { onOpen(row) },
-        end = { Text(row.age.orEmpty(), style = buildUiTextStyle(12.sp), color = colors.faint) },
+        end = {
+            row.summary?.let { SessionDots(it) }
+            Text(row.age.orEmpty(), style = buildUiTextStyle(12.sp), color = colors.faint)
+        },
         modifier = modifier,
     ) {
         // A waiting row gives its whole line to the question, as the book's waiting rows do.

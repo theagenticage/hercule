@@ -140,6 +140,14 @@ class OfficeTest {
     }
 
     @Test
+    fun `carries a group's dots on its row, and none for a one-session row or an assistant`() {
+        val rows = readLane(OfficeLaneKind.Working).rows.associateBy { it.key }
+        assertEquals("3 threads: 3 working", rows.getValue("workspace:w-hook").summary?.label)
+        assertNull(rows.getValue("session:s-queued").summary)
+        assertNull(rows.getValue("assistant:a-ada").summary)
+    }
+
+    @Test
     fun `opens the working partner of a Done lead, with the lead's face`() {
         val row = readLane(OfficeLaneKind.Working).rows.single { it.key == "workspace:w-cart" }
         assertEquals("s-cart-agent", row.sessionId)

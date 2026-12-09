@@ -3,6 +3,7 @@ package dev.hercule.android.office
 import dev.hercule.android.faces.Pose
 import dev.hercule.android.threads.GroupAsk
 import dev.hercule.android.threads.GroupRow
+import dev.hercule.android.threads.GroupSummary
 import dev.hercule.android.threads.SessionPresentation
 import dev.hercule.android.wire.Assistant
 import dev.hercule.android.wire.Project
@@ -69,6 +70,8 @@ data class OfficeLane(
  *   [formatRequestQuestion] writes it, after "<askerLabel> asks · " when [askerLabel] is set.
  * - [request] is the oldest open Request of the session that waits, which the first waiting row
  *   answers inline; null when nothing waits.
+ * - [summary] is the group's dots ([GroupRow.summary]), null for a group of one session and for
+ *   an assistant.
  */
 data class OfficeRow(
     val key: String,
@@ -82,6 +85,7 @@ data class OfficeRow(
     val askerLabel: String?,
     val state: String,
     val request: SessionRequest?,
+    val summary: GroupSummary?,
 )
 
 /**
@@ -160,6 +164,7 @@ fun buildOffice(
                 else -> "$askerLabel asks · ${formatRequestQuestion(request)}"
             },
             request = request,
+            summary = row.summary,
         )
         Colleague(officeRow, row.activityAt, sessionsById.getValue(row.leadId).runnerId, lane)
     }
@@ -187,6 +192,7 @@ fun buildOffice(
                 askerLabel = null,
                 state = if (request != null) formatRequestQuestion(request) else pose.words,
                 request = request,
+                summary = null,
             )
             Colleague(row, session?.lastActivityAt, session?.runnerId, lane)
         }

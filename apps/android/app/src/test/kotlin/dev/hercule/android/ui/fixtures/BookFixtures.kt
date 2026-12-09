@@ -133,9 +133,14 @@ private val PUBLISH_QUESTION = QuestionRequest(
 
 /** The threads of office.html. */
 private val SESSIONS: List<Session> = listOf(
-    buildSession(FIX_ID, "Fix 3‑D Secure checkout for EU cards", WEBSHOP, STUDIO_MAC, SessionStatus.Busy, 10, PUSH_REQUEST),
+    // Beyond the book, Fix's reviewer asks to push, so the ask card is a row of two sessions.
+    buildSession(FIX_ID, "Fix 3‑D Secure checkout for EU cards", WEBSHOP, STUDIO_MAC, SessionStatus.Busy, 1).startedAt(30).copy(workspaceId = "ws-fix"),
+    buildSession("Review the 3‑D Secure fix", "Review the 3‑D Secure fix", WEBSHOP, STUDIO_MAC, SessionStatus.Idle, 10, PUSH_REQUEST)
+        .copy(workspaceId = "ws-fix", role = "review"),
     buildSession("${SEED_PREFIX}203", "Read the Stripe v14 changelog", WEBSHOP, STUDIO_MAC, SessionStatus.Idle, 20),
-    buildSession("${SEED_PREFIX}019", "Migrate ops dashboards", OPS, STUDIO_MAC, SessionStatus.Busy, 6, GRAFANA_QUESTION),
+    // Beyond the book, a second Thread works in Migrate's workspace, so its row draws two dots.
+    buildSession("${SEED_PREFIX}019", "Migrate ops dashboards", OPS, STUDIO_MAC, SessionStatus.Busy, 6, GRAFANA_QUESTION).copy(workspaceId = "ws-migrate"),
+    buildSession("Move the Grafana alerts", "Move the Grafana alerts", OPS, BUILD_BOX_1, SessionStatus.Busy, 2).copy(workspaceId = "ws-migrate"),
     buildSession("${SEED_PREFIX}03b", "Investigate backup timeouts", OPS, BUILD_BOX_1, SessionStatus.Busy, 6),
     buildSession("${SEED_PREFIX}00c", "Refactor cart totals", WEBSHOP, BUILD_BOX_1, SessionStatus.Busy, 22),
     buildSession("${SEED_PREFIX}0f7", "Webhook retry backoff", PAYMENTS, BUILD_BOX_1, SessionStatus.Busy, 3),
