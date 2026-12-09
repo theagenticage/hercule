@@ -5,6 +5,7 @@ import android.app.Application
 import android.app.Notification
 import android.app.NotificationManager
 import android.graphics.Bitmap
+import android.os.Handler
 import android.os.Looper
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -42,13 +43,17 @@ import java.security.KeyStoreException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import kotlin.coroutines.CoroutineContext
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.SharingStarted
@@ -56,6 +61,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.plus
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
@@ -67,6 +75,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowPausedLooper
 
 /** Tests signing in and out against a mock controller, on Robolectric for the service intents. */
 @RunWith(AndroidJUnit4::class)
@@ -97,6 +106,7 @@ class AppGraphTest {
     private fun respondHttp(request: RecordedRequest): MockResponse {
         val bearer = request.headers["Authorization"]?.removePrefix("Bearer ")
         requests += "${request.method} ${request.url.encodedPath} $bearer"
+        wakeMainLooper()
         return when (request.url.encodedPath) {
             "/api/v1/auth/login" -> if ("\"password\":\"right\"" in request.body!!.utf8()) {
                 MockResponse.Builder().body("""{"token":"login-token","expiresAt":"2026-10-20T08:00:00Z"}""").build()
@@ -119,6 +129,7 @@ class AppGraphTest {
 
     private companion object {
         const val APP_ALERT_ID = 10
+        const val SETTLE_ROUNDS = 100
     }
 
     /** Draws nothing: no test here posts an alert. */
@@ -129,6 +140,7 @@ class AppGraphTest {
         override fun readHueColor(sessionId: String) = 0
     }
 
+    private lateinit var appDispatcher: AppDispatcher
     private lateinit var credentialDataStore: DataStore<Preferences>
     private lateinit var credentialStore: CredentialStore
     private lateinit var memoryStore: AlertMemoryStore
@@ -136,16 +148,18 @@ class AppGraphTest {
     /**
      * Builds the graph on DataStore files in a temporary folder, its API Keys encrypted under
      * [encryptionKey], and its credentials and alert memory in the DataStores
-     * [wrapCredentialsFile] and [wrapAlertsFile] return.
+     * [wrapCredentialsFile] and [wrapAlertsFile] return. The graph, its stores and its files run
+     * on [appDispatcher].
      */
     private fun TestScope.buildGraph(
         encryptionKey: () -> SecretKey = { aesKey },
         wrapCredentialsFile: (DataStore<Preferences>) -> DataStore<Preferences> = { it },
         wrapAlertsFile: (DataStore<Preferences>) -> DataStore<Preferences> = { it },
     ): AppGraph {
-        fun openDataStore(name: String) = PreferenceDataStoreFactory.create(scope = backgroundScope) { File(folder.root, "$name.preferences_pb") }
+        appDispatcher = AppDispatcher(StandardTestDispatcher(testScheduler))
+        fun openDataStore(name: String) = PreferenceDataStoreFactory.create(scope = backgroundScope + appDispatcher) { File(folder.root, "$name.preferences_pb") }
         credentialDataStore = wrapCredentialsFile(openDataStore("credentials"))
-        credentialStore = CredentialStore(credentialDataStore, encryptionKey)
+        credentialStore = CredentialStore(credentialDataStore, appDispatcher, encryptionKey)
         memoryStore = AlertMemoryStore(wrapAlertsFile(openDataStore("alerts")))
         return AppGraph(
             context,
@@ -154,6 +168,7 @@ class AppGraphTest {
             AlertPoster(context, faces),
             OkHttpClient(),
             BackgroundPermissions(context, openDataStore("background_permissions")),
+            appDispatcher,
         )
     }
 
@@ -164,24 +179,24 @@ class AppGraphTest {
     }
 
     /** Waits until the activity draws [text]. */
-    private suspend fun TestScope.awaitScreenText(text: String) {
-        awaitValue {
-            shadowOf(Looper.getMainLooper()).idle()
-            Unit.takeIf { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
-        }
+    private fun TestScope.awaitScreenText(text: String) {
+        awaitValue { Unit.takeIf { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() } }
     }
 
     /**
-     * Gives the app time to finish what its screen started, such as reading the stored
-     * credentials, so a test can check that the screen did not move away afterwards.
+     * Runs the scheduler and the main looper until a round of both dispatches nothing to
+     * [appDispatcher]. Whatever the screen started, such as reading the stored credentials, has
+     * then ended, so a test can check that the screen did not move away afterwards. Fails when
+     * the app is still busy after [SETTLE_ROUNDS] rounds.
      */
     private fun TestScope.settleApp() {
-        repeat(10) {
+        repeat(SETTLE_ROUNDS) {
+            val seen = appDispatcher.dispatches.get()
             testScheduler.runCurrent()
-            shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(20)
+            compose.waitForIdle()
+            if (appDispatcher.dispatches.get() == seen) return
         }
-        compose.waitForIdle()
+        error("The app was still busy after $SETTLE_ROUNDS rounds.")
     }
 
     private fun takeStartedService() = shadowOf(context).nextStartedService?.component?.className
@@ -285,10 +300,7 @@ class AppGraphTest {
         assertEquals(SignInUiState(controller.origin.toString(), "ada", signingIn = true), reopenedScreen.state.value)
         gate.countDown()
 
-        awaitValue {
-            shadowOf(Looper.getMainLooper()).idle()
-            reopenedScreen.succeededSignIn.value
-        }
+        awaitValue { reopenedScreen.succeededSignIn.value }
         assertEquals(1, requests.count { it.startsWith("POST /api/v1/auth/login") })
     }
 
@@ -298,10 +310,7 @@ class AppGraphTest {
         assertTrue(graph.startSignIn(controller.origin.toString(), "ada", "wrong").result.await() is SignInResult.Refused)
 
         val reopenedScreen = SignInViewModel(graph)
-        val error = awaitValue {
-            shadowOf(Looper.getMainLooper()).idle()
-            reopenedScreen.state.value.error
-        }
+        val error = awaitValue { reopenedScreen.state.value.error }
         assertEquals(SignInUiState(controller.origin.toString(), "ada", error = error), reopenedScreen.state.value)
 
         reopenedScreen.clearError()
@@ -351,10 +360,7 @@ class AppGraphTest {
             assertNull(graph.findUnseenSignIn())
 
             app.moveToState(Lifecycle.State.RESUMED)
-            awaitValue {
-                shadowOf(Looper.getMainLooper()).idle()
-                Unit.takeIf { compose.onAllNodesWithText("Sign in").fetchSemanticsNodes().isEmpty() }
-            }
+            awaitValue { Unit.takeIf { compose.onAllNodesWithText("Sign in").fetchSemanticsNodes().isEmpty() } }
             assertFalse(graph.claimBackgroundPermissionsAsk(), "the app asked when it came back")
         }
     }
@@ -387,7 +393,6 @@ class AppGraphTest {
             // While the sign-in runs, the button shows a spinner instead of "Sign in", so the
             // text is looked for only once the phone is signed in.
             awaitValue {
-                shadowOf(Looper.getMainLooper()).idle()
                 Unit.takeIf { hasCredentials.value && compose.onAllNodesWithText("Sign in").fetchSemanticsNodes().isEmpty() }
             }
         }
@@ -637,20 +642,47 @@ class AppGraphTest {
     }
 
     /**
-     * Runs the scheduler and the main looper's work until [poll] returns a value, for up to 5 s
-     * of real time. The graph runs the app on `Dispatchers.Default` and Robolectric's main
-     * looper, which signal no [dev.hercule.android.controller.TestEvents], so this still checks
-     * every 2 ms: a real-time wait the testing doctrine bans, kept until the graph can run on
-     * the test's dispatcher.
+     * Runs the scheduler and the main looper until [poll] returns a value. Between tries it waits
+     * for the next task posted to the main looper, never for time: the app's own main-thread work
+     * posts there, and [appDispatcher] and the mock controller post an empty task for each step.
+     * A try that gave [appDispatcher] work, such as a read a screen starts while [poll] draws it,
+     * is followed by another at once: idling the looper ate the task that would have woken it.
+     * Fails when 5 s pass with nothing posted.
      */
     private fun <T : Any> TestScope.awaitValue(poll: () -> T?): T {
+        val looper = shadowOf(Looper.getMainLooper()) as ShadowPausedLooper
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
         while (true) {
             testScheduler.runCurrent()
+            val dispatched = appDispatcher.dispatches.get()
+            looper.idle()
             poll()?.let { return it }
-            check(System.nanoTime() < deadline) { "Nothing arrived within 5 s." }
-            Thread.sleep(2)
+            if (appDispatcher.dispatches.get() != dispatched) continue
+            val remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
+            check(remaining > 0) { "Nothing arrived within 5 s." }
+            looper.poll(remaining)
         }
     }
+}
 
+/** Posts an empty task to the main looper, which wakes an awaitValue waiting on it. */
+private fun wakeMainLooper() {
+    Handler(Looper.getMainLooper()).post {}
+}
+
+/**
+ * The dispatcher the graph, its stores and its files run on in these tests: [scheduler], which
+ * also wakes the main looper on every dispatch and counts the dispatches, so a test can wait for
+ * the app's next step and tell when it has none left.
+ */
+private class AppDispatcher(private val scheduler: TestDispatcher) : CoroutineDispatcher() {
+    val dispatches = AtomicInteger()
+
+    override fun isDispatchNeeded(context: CoroutineContext): Boolean = scheduler.isDispatchNeeded(context)
+
+    override fun dispatch(context: CoroutineContext, block: Runnable) {
+        scheduler.dispatch(context, block)
+        dispatches.incrementAndGet()
+        wakeMainLooper()
+    }
 }

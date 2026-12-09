@@ -82,18 +82,13 @@ class BootReceiverTest {
             BackgroundPermissions(application, openDataStore("background_permissions")),
         )
 
-        application.sendBroadcast(Intent(Intent.ACTION_BOOT_COMPLETED).setPackage(application.packageName))
+        val boot = Intent(Intent.ACTION_BOOT_COMPLETED).setPackage(application.packageName)
+        application.sendBroadcast(boot)
+        shadowOf(Looper.getMainLooper()).idle()
+        // The receiver finishes its broadcast only after it has decided, so its end is the barrier.
+        val receiver = shadowOf(application).registeredReceivers.single { it.broadcastReceiver is BootReceiver }.broadcastReceiver
+        shadowOf(shadowOf(receiver).originalPendingResult).future.get(5, TimeUnit.SECONDS)
 
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-        while (true) {
-            shadowOf(Looper.getMainLooper()).idle()
-            val started = shadowOf(application).nextStartedService
-            if (started != null) {
-                assertEquals(ControllerWatchService::class.java.name, started.component?.className)
-                return
-            }
-            check(System.nanoTime() < deadline) { "The service was not started within 5 s." }
-            Thread.sleep(5)
-        }
+        assertEquals(ControllerWatchService::class.java.name, shadowOf(application).nextStartedService?.component?.className)
     }
 }

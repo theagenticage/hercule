@@ -17,6 +17,7 @@ import dev.hercule.android.credentials.StoredCredentials
 import dev.hercule.android.markdown.parseMarkdown
 import dev.hercule.android.threads.GroupRow
 import dev.hercule.android.threads.RowAction
+import dev.hercule.android.ui.FRAME_MILLIS
 import dev.hercule.android.wire.SessionKind
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -34,7 +35,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
@@ -149,12 +149,17 @@ class ThreadViewModelTest {
         return requestIds
     }
 
+    /** Waits as [awaitValue] does, letting a frame of virtual time pass before each try, so the transcript's frame throttle hands on its newest value. */
+    private fun <T : Any> TestScope.awaitValueFrameByFrame(poll: () -> T?): T = awaitValue {
+        advanceTime(FRAME_MILLIS.milliseconds)
+        poll()
+    }
+
     @Test
     fun `draws the bar before the transcript is read, then streams a reply already parsed, one revision a state`() = runTest {
         val store = buildStore()
         val states = CopyOnWriteArrayList<ThreadUiState?>()
-        // On the dispatcher the screen collects it on, so the transcript's frame throttle waits real frames.
-        buildSignallingScope().launch { observeThreadState(store, "s1", flowOf(emptySet())).flowOn(Dispatchers.Default).collect { states += it } }
+        buildSignallingScope().launch { observeThreadState(store, "s1", flowOf(emptySet())).collect { states += it } }
         store.start()
         val socket = acceptHello(controller)
         awaitSubscriptions(socket, setOf("session", "assistant", "runner")).values.forEach { socket.send(buildChunk(it, NOTHING_CHANGED)) }
@@ -173,13 +178,13 @@ class ThreadViewModelTest {
                 """{"_tag":"delta","cursor":"2","items":[{"position":2,"at":"$AT","event":{"_tag":"item.started","turnId":"t1","itemId":"m1","kind":"assistant_message"}}]}""",
             ),
         )
-        awaitValue { states.lastOrNull()?.blocks?.lastOrNull() as? AgentBlock }
+        awaitValueFrameByFrame { states.lastOrNull()?.blocks?.lastOrNull() as? AgentBlock }
         val reply = "First paragraph with **bold**.\n\nSecond paragraph, still being written"
         for (token in reply.chunked(6)) {
             socket.send(buildChunk(tap, """{"_tag":"delta","items":[{"turnId":"t1","itemId":"m1","streamKind":"assistant_text","delta":"${token.replace("\n", "\\n")}"}]}"""))
         }
 
-        val last = awaitValue { states.lastOrNull()?.takeIf { (it.blocks.lastOrNull() as? AgentBlock)?.text == reply && it.documents["m1"]?.document == parseMarkdown("First paragraph with **bold**.\n\n") } }
+        val last = awaitValueFrameByFrame { states.lastOrNull()?.takeIf { (it.blocks.lastOrNull() as? AgentBlock)?.text == reply && it.documents["m1"]?.document == parseMarkdown("First paragraph with **bold**.\n\n") } }
         for (state in states.filterNotNull()) {
             val block = state.blocks.lastOrNull() as? AgentBlock ?: continue
             val parsed = state.documents[block.key] ?: continue

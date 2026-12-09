@@ -411,7 +411,7 @@ class ControllerStoreTest {
 
     @Test
     fun `a forgotten transcript stays stopped, so a late collector of it reads nothing again`() = runTest {
-        val store = buildStore()
+        val store = buildStore(buildSerialApi())
         val first = store.observeTranscript("s1")
         val collection = backgroundScope.launch { first.collect {} }
         awaitValue { first.value }
@@ -419,11 +419,9 @@ class ControllerStoreTest {
         advanceTime(5.seconds)
 
         val late = backgroundScope.launch { first.collect {} }
-        // A read would reach the mock controller on its own thread, so give it real time to.
-        repeat(50) {
-            testScheduler.runCurrent()
-            Thread.sleep(10)
-        }
+        // Runs the late collector until it waits, so a read it started is asked for before s8's.
+        testScheduler.runCurrent()
+        awaitReadOfS8(store)
         late.cancel()
 
         assertEquals(1, s1TranscriptReads.get())
