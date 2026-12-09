@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import dev.hercule.android.app.AppGraph
 import dev.hercule.android.controller.LiveConnectionState
 import dev.hercule.android.ui.STOP_AFTER_MILLIS
+import dev.hercule.android.ui.countWaitingThreads
 import dev.hercule.android.ui.observeLists
 import dev.hercule.android.ui.readFromClient
 import kotlinx.coroutines.Dispatchers
@@ -27,7 +28,7 @@ class YouViewModel(private val graph: AppGraph, assets: AssetManager) : ViewMode
     private val licences = flow { emit(readLicences(assets)) }.flowOn(Dispatchers.IO)
 
     /** How many threads wait on the user, 0 while no client is open or its lists are not read yet. */
-    private val waitingCount = graph.client.readFromClient { client -> client.store.observeLists().map { it?.countWaitingThreads() } }
+    private val waitingCount = graph.client.readFromClient { client -> client.store.observeLists().map { it?.let { lists -> countWaitingThreads(lists.sessions) } } }
 
     /**
      * The account, the live connection, the font licences and the waiting count. The account is

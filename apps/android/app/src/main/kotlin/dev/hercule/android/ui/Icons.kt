@@ -46,6 +46,9 @@ object BureauIcons {
     /** crew.js `chev-d`. */
     val ChevronDown = buildIcon(strokes = listOf("M3.8 6.2L8 10.4l4.2-4.2"))
 
+    /** The desktop's filter (apps/desktop/src/renderer/icons/filter.tsx): three lines, each shorter than the one above. */
+    val Filter = buildIcon(strokes = listOf("M2.6 3.6h10.8M4.6 8h6.8M6.6 12.4h2.8"))
+
     /** crew.js `mic`. */
     val Mic = buildIcon(strokes = listOf("M8 2h0a2.2 2.2 0 0 1 2.2 2.2v3.2a2.2 2.2 0 0 1 -2.2 2.2h-0a2.2 2.2 0 0 1 -2.2 -2.2v-3.2a2.2 2.2 0 0 1 2.2 -2.2z", "M3.6 7.6a4.4 4.4 0 0 0 8.8 0M8 12v2"))
 

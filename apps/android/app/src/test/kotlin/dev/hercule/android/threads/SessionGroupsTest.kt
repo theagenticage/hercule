@@ -14,7 +14,7 @@ import kotlin.time.Instant
 import org.junit.Test
 
 /**
- * Tests [buildSessionGroups] and [orderGroupProjectIds].
+ * Tests [buildSessionGroups], [orderGroupProjectIds] and [pickLastStartedAt].
  *
  * - client-core tests `buildSessionGroups` through `prepareSessionPresentation`: the cases are
  *   copied one for one from the "the groups" block of
@@ -24,6 +24,7 @@ import org.junit.Test
  *   the projects of the live groups and leaves out no project: the cases of
  *   packages/client-core/src/threads/session-groups.test.ts are copied one for one, through the
  *   rows of the live groups with the no-project id dropped, as that function does.
+ * - The `pickLastStartedAt` case is copied from packages/client-core/src/threads/project-rows.test.ts.
  */
 class SessionGroupsTest {
     /** Returns a time [minute] minutes after 09:00. */
@@ -202,5 +203,14 @@ class SessionGroupsTest {
         )
 
         assertEquals(emptyList(), orderProjectIds(sessions))
+    }
+
+    @Test
+    fun `pickLastStartedAt returns the creation time, or a later reopening, and ignores a reopening older than the thread`() {
+        val flaky = thread("s-flaky").copy(createdAt = at(1))
+
+        assertEquals(at(1), pickLastStartedAt(flaky))
+        assertEquals(at(7), pickLastStartedAt(flaky.copy(reopenedAt = at(7))))
+        assertEquals(at(1), pickLastStartedAt(flaky.copy(reopenedAt = at(0))))
     }
 }

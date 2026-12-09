@@ -8,6 +8,7 @@ import dev.hercule.android.office.buildOffice
 import dev.hercule.android.ui.AnsweredRequests
 import dev.hercule.android.ui.CallFailures
 import dev.hercule.android.ui.STOP_AFTER_MILLIS
+import dev.hercule.android.ui.countWaitingThreads
 import dev.hercule.android.ui.observeLists
 import dev.hercule.android.ui.readFromClient
 import dev.hercule.android.ui.tickEveryMinute
@@ -33,7 +34,7 @@ class OfficeViewModel(private val graph: AppGraph) : ViewModel() {
                         buildOffice(it.threads, it.assistants, it.currentSessions, it.runners, it.projects, now),
                         it.projects,
                         answeredRequestIds,
-                        it.countWaitingThreads(),
+                        countWaitingThreads(it.sessions),
                     )
                 }
             }

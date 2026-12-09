@@ -38,7 +38,7 @@ class LiveConnectionTest {
 
     // No jitter, so every wait is exactly its scheduled length.
     private fun TestScope.buildConnection() =
-        LiveConnection(controller.buildApi(), OkHttpClient(), backgroundScope, testScheduler.timeSource, random = { 0.0 })
+        LiveConnection(controller.buildApi(), OkHttpClient(), buildSignallingScope(), testScheduler.timeSource, random = { 0.0 })
 
     @Test
     fun `sends hello first, with a fresh ticket and empty headers, then reports connected`() = runTest {

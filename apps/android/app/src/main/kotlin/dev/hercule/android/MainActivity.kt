@@ -62,6 +62,7 @@ import dev.hercule.android.ui.thread.ThreadViewModel
 import dev.hercule.android.ui.threads.ThreadsScreen
 import dev.hercule.android.ui.threads.ThreadsViewModel
 import dev.hercule.android.wire.SessionKind
+import kotlin.time.Clock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -297,31 +298,49 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
                 }
             }
             entry<Destination.Threads> {
-                val viewModel = viewModel { ThreadsViewModel(graph) }
+                val viewModel = viewModel { ThreadsViewModel(graph.client, Clock.System) }
                 val state by viewModel.state.collectAsStateWithLifecycle()
+                ShowCallFailures(viewModel.calls)
                 val threads = state
                 if (threads == null) {
                     BlankPage()
                 } else {
                     ThreadsScreen(
                         threads,
-                        onOpen = { sessionId -> backStack.add(Destination.Thread(sessionId)) },
+                        onOpenFromRow = { rowKey, sessionId ->
+                            viewModel.recordOpen(rowKey, sessionId)
+                            backStack.add(Destination.Thread(sessionId))
+                        },
+                        onOpenSession = { sessionId -> backStack.add(Destination.Thread(sessionId)) },
+                        onSetWaitingExpanded = viewModel::setWaitingExpanded,
+                        onSetProjectExpanded = viewModel::setProjectExpanded,
+                        onSetWorkingOpen = viewModel::setWorkingOpen,
+                        onSetSnoozedOpen = viewModel::setSnoozedOpen,
                         onToggleDone = viewModel::toggleDone,
                         onShowMoreDone = viewModel::showMoreDone,
+                        onSetGrouping = viewModel::setGrouping,
+                        onSetShow = viewModel::setShow,
+                        onToggleUnfolded = viewModel::toggleUnfolded,
+                        onShowQuiet = viewModel::showQuiet,
                         onSelectTab = selectTab,
                     )
                 }
             }
             entry<Destination.Thread> { destination ->
-                val viewModel = viewModel { ThreadViewModel(graph, destination.sessionId) }
+                val viewModel = viewModel { ThreadViewModel(graph.client, destination.sessionId) }
                 val state by viewModel.state.collectAsStateWithLifecycle()
                 ShowCallFailures(viewModel.calls)
                 // Only a Thread is followed and alerts, so an Agent session is never marked.
                 if (state?.kind == SessionKind.Thread) MarkOnScreen(graph, ThreadAlertKey(destination.sessionId))
-                // While the thread is in front, the things on it are read again at their source.
+                // While the thread is in front, the things on it are read again at their source,
+                // and it is marked seen.
                 LifecycleResumeEffect(viewModel) {
                     val reports = viewModel.startAttentionReports()
-                    onPauseOrDispose { reports.cancel() }
+                    val seen = viewModel.startMarkingSeen()
+                    onPauseOrDispose {
+                        reports.cancel()
+                        seen.cancel()
+                    }
                 }
                 // Read once, when the thread opens: while the thread closes, it is no longer on the
                 // stack, and its back button must not change. An alert opens a thread over the Office.

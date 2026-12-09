@@ -1,37 +1,59 @@
 package dev.hercule.android.ui.threads
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.collapse
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.expand
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -41,17 +63,37 @@ import dev.hercule.android.faces.Face
 import dev.hercule.android.faces.Hue
 import dev.hercule.android.faces.Look
 import dev.hercule.android.faces.Pose
+import dev.hercule.android.office.OfficeFace
+import dev.hercule.android.office.Waiting
+import dev.hercule.android.office.WaitingAssistant
+import dev.hercule.android.office.WaitingSession
+import dev.hercule.android.office.formatAge
 import dev.hercule.android.theme.BoldWeight
 import dev.hercule.android.theme.MediumWeight
 import dev.hercule.android.theme.RegularWeight
+import dev.hercule.android.threads.AttentionTier
+import dev.hercule.android.threads.DEFAULT_SIDEBAR_PREFERENCES
 import dev.hercule.android.threads.DONE_SHELF_STEP
-import dev.hercule.android.threads.ThreadList
-import dev.hercule.android.threads.ThreadRow
+import dev.hercule.android.threads.GroupAsk
+import dev.hercule.android.threads.GroupMember
+import dev.hercule.android.threads.GroupSummary
+import dev.hercule.android.threads.RowLinePart
+import dev.hercule.android.threads.SessionDot
+import dev.hercule.android.threads.SidebarBody
+import dev.hercule.android.threads.SidebarLine
+import dev.hercule.android.threads.SidebarPreferences
+import dev.hercule.android.threads.SidebarRow
+import dev.hercule.android.threads.SidebarView
 import dev.hercule.android.threads.ThreadRowStatus
+import dev.hercule.android.threads.buildRowSecondLine
+import dev.hercule.android.threads.describeThreadRowState
+import dev.hercule.android.threads.formatSessionCount
 import dev.hercule.android.ui.BureauIcon
 import dev.hercule.android.ui.BureauIcons
+import dev.hercule.android.ui.ColleagueFace
 import dev.hercule.android.ui.ColleagueRow
 import dev.hercule.android.ui.CountPill
+import dev.hercule.android.ui.IconButton
 import dev.hercule.android.ui.LaneHead
 import dev.hercule.android.ui.LaneTitle
 import dev.hercule.android.ui.ProjectLabel
@@ -60,45 +102,113 @@ import dev.hercule.android.ui.TabBar
 import dev.hercule.android.ui.buildUiTextStyle
 import dev.hercule.android.ui.bureauColors
 import dev.hercule.android.ui.drawTopHairline
+import dev.hercule.android.ui.formatWake
 import dev.hercule.android.ui.pickProjectTint
 import dev.hercule.android.wire.Project
+import dev.hercule.android.wire.SidebarGrouping
+import dev.hercule.android.wire.SidebarShow
+import java.time.ZoneId
+import kotlin.time.Instant
 
 /**
- * What the Threads screen draws: the [list] from `buildThreadList`, the [projects] that tint each
- * project's swatch, and whether the Done shelf is [doneOpen].
- */
-data class ThreadsUiState(val list: ThreadList, val projects: List<Project>, val doneOpen: Boolean)
-
-/**
- * Draws the Threads screen, the book's mobile/threads.html: the title, then Waiting on you, a
- * section per project and the Done shelf in one list, and the tab bar. With no thread at all it
- * draws the empty state in place of the list.
+ * What the Threads screen draws:
  *
- * [onOpen] opens a row's thread by its session id. [onToggleDone] opens or closes the Done shelf, and [onShowMoreDone]
- * shows more of it. [onSelectTab] switches tabs.
+ * - [view]: the rows and sections, as `selectSidebar` selected them;
+ * - [preferences]: the sidebar preferences as drawn, a choice not yet written and a value this
+ *   build does not know included, which the Arrange sheet ticks and which say why a view that
+ *   holds no row is empty;
+ * - [projects]: the projects, which name and tint each section and row;
+ * - [now] and [zone]: the moment every age is measured from, and the time zone a snooze's end is
+ *   written in;
+ * - [waitingCount]: the badge on the tab bar, the Threads that wait on the user
+ *   (`countWaitingThreads`).
+ */
+data class ThreadsUiState(
+    val view: SidebarView,
+    val preferences: SidebarPreferences,
+    val projects: List<Project>,
+    val now: Instant,
+    val zone: ZoneId,
+    val waitingCount: Int,
+)
+
+/**
+ * Draws the Threads screen, the book's mobile/threads.html: the title with the button that opens
+ * the [ArrangeSheet], then Waiting on you, the
+ * body (the Threads list and the Working shelf, or a section per project), the Snoozed shelf and
+ * the Done shelf in one list, and the tab bar. When the view holds no row at all, shown or
+ * hidden behind a folded shelf or a "more" row, it draws the empty state in place of the list,
+ * or, when a Show choice hid every row, one line that says so with a way back.
+ *
+ * - [onOpenFromRow] opens a session from a row: the row's [SidebarRow.openId] on a tap on the
+ *   row, a line's session on a tap on the line. It receives the row's key and the session's id.
+ *   [onOpenSession] opens the session of a Waiting on you entry.
+ * - [onToggleUnfolded] unfolds or folds a row of 2 or more sessions, and [onShowQuiet] shows the
+ *   quiet sessions of an unfolded row's "n quiet" line; both receive the row's key.
+ * - [onSetWaitingExpanded] and [onSetProjectExpanded] show every entry or row of a section, or
+ *   the first few again.
+ * - [onSetWorkingOpen] and [onSetSnoozedOpen] unfold or fold those shelves.
+ * - [onToggleDone] opens or closes the Done shelf, and [onShowMoreDone] shows more of it.
+ * - [onSetGrouping] and [onSetShow] save a choice of the Arrange sheet; the empty line's "Show
+ *   everything" saves Show as all.
+ * - [onSelectTab] switches tabs.
  */
 @Composable
 fun ThreadsScreen(
     state: ThreadsUiState,
-    onOpen: (sessionId: String) -> Unit,
+    onOpenFromRow: (rowKey: String, sessionId: String) -> Unit,
+    onOpenSession: (sessionId: String) -> Unit,
+    onSetWaitingExpanded: (Boolean) -> Unit,
+    onSetProjectExpanded: (projectId: String?, expanded: Boolean) -> Unit,
+    onSetWorkingOpen: (Boolean) -> Unit,
+    onSetSnoozedOpen: (Boolean) -> Unit,
     onToggleDone: () -> Unit,
     onShowMoreDone: () -> Unit,
+    onSetGrouping: (SidebarGrouping) -> Unit,
+    onSetShow: (SidebarShow) -> Unit,
+    onToggleUnfolded: (rowKey: String) -> Unit,
+    onShowQuiet: (rowKey: String) -> Unit,
     onSelectTab: (Tab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = bureauColors
-    val list = state.list
+    val view = state.view
+    val projectsById = state.projects.associateBy { it.id }
+    val projectName = { projectId: String? -> projectsById[projectId]?.name ?: "No project" }
+    val actions = RowActions(onOpenFromRow, onToggleUnfolded, onShowQuiet)
+    val preferences = state.preferences
+    var arranging by rememberSaveable { mutableStateOf(false) }
+    val showEverything = { onSetShow(SidebarShow.All) }
     Column(modifier.fillMaxSize().background(colors.bg)) {
-        Text(
-            "Threads",
+        Row(
             Modifier
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 10.dp),
-            style = buildUiTextStyle(28.sp, BoldWeight, letterSpacing = (-0.02).em),
-            color = colors.ink,
-        )
-        if (list.isEmpty()) {
-            EmptyThreads(Modifier.weight(1f))
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "Threads",
+                Modifier.weight(1f),
+                style = buildUiTextStyle(28.sp, BoldWeight, letterSpacing = (-0.02).em),
+                color = colors.ink,
+            )
+            // Drawn on while the list is not arranged the default way, so a hidden row is never a
+            // surprise, and TalkBack says so. It opens the choices and toggles nothing, so it stays a button.
+            val arranged = preferences.grouping != DEFAULT_SIDEBAR_PREFERENCES.grouping || preferences.show != DEFAULT_SIDEBAR_PREFERENCES.show
+            IconButton(
+                BureauIcons.Filter,
+                "Arrange threads",
+                onClick = { arranging = true },
+                modifier = Modifier.semantics { stateDescription = if (arranged) "Custom arrangement" else "Default arrangement" },
+                on = arranged,
+            )
+        }
+        if (holdsNoRow(view)) {
+            when (preferences.show) {
+                SidebarShow.NeedsMe -> FilteredEmpty("Nothing needs you", showEverything, Modifier.weight(1f))
+                SidebarShow.HideWorking -> FilteredEmpty("Every thread is working", showEverything, Modifier.weight(1f))
+                else -> EmptyThreads(Modifier.weight(1f))
+            }
         } else {
             LazyColumn(
                 // In landscape the rows keep clear of the camera cutout and the side navigation
@@ -106,57 +216,424 @@ fun ThreadsScreen(
                 Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 20.dp),
             ) {
-                if (list.waiting.isNotEmpty()) {
+                view.waiting?.let { waiting ->
                     item(key = "waiting", contentType = "head") {
                         LaneHead {
                             LaneTitle("Waiting on you")
-                            CountPill(list.waiting.size, waiting = true, Modifier.offset(x = (-2).dp))
+                            CountPill(waiting.rows.size + waiting.hiddenCount, waiting = true, Modifier.offset(x = (-2).dp))
                         }
                     }
-                    addThreadRows("waiting", list.waiting) { row, line ->
-                        ThreadRowLine(row, onOpen, line) { Detail(row) }
+                    itemsIndexed(waiting.rows, key = { _, entry -> "waiting|${entry.sessionId}" }, contentType = { _, _ -> "row" }) { index, entry ->
+                        WaitingLine(entry, state.now, onOpenSession, Modifier.drawRowHairline(index, bureauColors.lineSoft))
                     }
+                    addMoreRow("waiting", waiting.hiddenCount, waiting.canCollapse, "${waiting.hiddenCount} more waiting on you", onSetWaitingExpanded)
                 }
-                list.projects.forEach { section ->
-                    val sectionKey = "project-${section.project?.id}"
-                    item(key = sectionKey, contentType = "head") { ProjectHead(section.project, section.waitingCount, state.projects) }
-                    addThreadRows(sectionKey, section.rows) { row, line ->
-                        ThreadRowLine(row, onOpen, line) { Detail(row) }
-                    }
-                }
-                if (list.doneCount > 0) {
-                    item(key = "done", contentType = "head") { DoneHead(list.doneCount, state.doneOpen, onToggleDone) }
-                    addThreadRows("done", list.doneRows) { row, line ->
-                        // The book dims the whole row, the line above it included.
-                        ThreadRowLine(row, onOpen, Modifier.alpha(0.6f).then(line)) {
-                            val project = row.project
-                            ProjectLabel(project?.name ?: "No project", project?.let { pickProjectTint(it, state.projects, colors) }, colors.muted)
+                when (val body = view.body) {
+                    is SidebarBody.State -> {
+                        if (body.threads.isNotEmpty()) {
+                            item(key = "threads", contentType = "head") { LaneHead { LaneTitle("Threads") } }
+                            addRows("threads", body.threads, state, actions) { SecondLine(buildRowSecondLine(it.row, projectName(it.row.projectId)), state) }
+                        }
+                        body.working?.let { working ->
+                            item(key = "working", contentType = "head") { ShelfHead("Working", working.count, working.open) { onSetWorkingOpen(!working.open) } }
+                            addRows("working", working.rows, state, actions) { SecondLine(buildRowSecondLine(it.row, projectName(it.row.projectId)), state) }
                         }
                     }
-                    if (list.hiddenDoneCount > 0) {
-                        item(key = "done-more", contentType = "more") { ShowMoreRow(minOf(list.hiddenDoneCount, DONE_SHELF_STEP), onShowMoreDone) }
+                    is SidebarBody.Project -> body.projects.forEach { section ->
+                        val sectionKey = "project|${section.projectId}"
+                        item(key = sectionKey, contentType = "head") { ProjectHead(section.projectId?.let(projectsById::get), section.waitingCount, state.projects) }
+                        addRows(sectionKey, section.rows, state, actions) { SecondLine(buildRowSecondLine(it.row), state) }
+                        addMoreRow(sectionKey, section.hiddenCount, section.canCollapse, "${section.hiddenCount} more") {
+                            onSetProjectExpanded(section.projectId, it)
+                        }
+                    }
+                }
+                view.snoozed?.let { snoozed ->
+                    item(key = "snoozed", contentType = "head") { ShelfHead("Snoozed", snoozed.count, snoozed.open) { onSetSnoozedOpen(!snoozed.open) } }
+                    addRows("snoozed", snoozed.rows, state, actions) {
+                        SecondLine(buildRowSecondLine(it.row, projectName(it.row.projectId), it.row.snooze), state)
+                    }
+                }
+                val done = view.doneShelf
+                if (done.count > 0) {
+                    item(key = "done", contentType = "head") { ShelfHead("Done", done.count, done.open, onToggleDone) }
+                    // The book dims the whole row, the line above it included, and so its lines.
+                    addRows("done", done.rows, state, actions, Modifier.alpha(0.6f)) { DoneSecondLine(it, state) }
+                    if (done.hiddenCount > 0) {
+                        item(key = "done|more", contentType = "more") {
+                            ShowMoreRow("Show ${minOf(done.hiddenCount, DONE_SHELF_STEP)} more", fewer = false, onShowMoreDone)
+                        }
                     }
                 }
             }
         }
-        TabBar(Tab.Threads, list.waiting.size, onSelectTab)
+        TabBar(Tab.Threads, state.waitingCount, onSelectTab)
     }
+    if (arranging) ArrangeSheet(preferences, onSetGrouping, onSetShow, onDismiss = { arranging = false })
 }
 
 /**
- * Adds [rows] to the list. [content] draws each row with the modifier it is given, which draws
- * the hairline above every row but the first, the book's `.row + .row`. A thread waiting on the
- * user is listed twice, so each key starts with its section's [sectionKey].
+ * Checks whether [view] holds no row anywhere: nothing waits, the body is empty, and no shelf
+ * holds a row, folded or not. A view whose only rows are in a folded shelf still draws the
+ * shelf's head, so the rows can be unfolded.
  */
-private fun LazyListScope.addThreadRows(sectionKey: String, rows: List<ThreadRow>, content: @Composable (ThreadRow, Modifier) -> Unit) {
-    itemsIndexed(rows, key = { _, row -> "$sectionKey-${row.sessionId}" }, contentType = { _, _ -> "row" }) { index, row ->
-        content(row, if (index > 0) Modifier.drawTopHairline(bureauColors.lineSoft) else Modifier)
+private fun holdsNoRow(view: SidebarView): Boolean {
+    val bodyIsEmpty = when (val body = view.body) {
+        is SidebarBody.State -> body.threads.isEmpty() && body.working == null
+        is SidebarBody.Project -> body.projects.isEmpty()
+    }
+    return view.waiting == null && bodyIsEmpty && view.snoozed == null && view.doneShelf.count == 0
+}
+
+/** Draws the hairline above the row at [index] of a section unless it is the first, the book's `.row + .row`. */
+private fun Modifier.drawRowHairline(index: Int, color: Color): Modifier = if (index > 0) drawTopHairline(color) else this
+
+/** What a tap on a row or one of its lines does: the screen's callbacks of the same names. */
+private class RowActions(
+    val onOpenFromRow: (rowKey: String, sessionId: String) -> Unit,
+    val onToggleUnfolded: (rowKey: String) -> Unit,
+    val onShowQuiet: (rowKey: String) -> Unit,
+)
+
+/**
+ * Adds [rows] to the list, each followed by one item per line while it is unfolded. Every item
+ * is keyed by [sectionKey] and its row's key, because a row can be listed in two sections, and a
+ * line by its session too. [modifier] applies to the rows and their lines alike, and
+ * [secondLine] draws each row's second line.
+ */
+private fun LazyListScope.addRows(
+    sectionKey: String,
+    rows: List<SidebarRow>,
+    state: ThreadsUiState,
+    actions: RowActions,
+    modifier: Modifier = Modifier,
+    secondLine: @Composable RowScope.(SidebarRow) -> Unit,
+) {
+    rows.forEachIndexed { index, row ->
+        val rowKey = row.row.key
+        item(key = "$sectionKey|$rowKey", contentType = "row") {
+            GroupRowLine(
+                row,
+                onOpen = { actions.onOpenFromRow(rowKey, row.openId) },
+                onToggleUnfolded = { actions.onToggleUnfolded(rowKey) },
+                modifier = modifier.drawRowHairline(index, bureauColors.lineSoft),
+            ) { secondLine(row) }
+        }
+        row.lines.forEach { line ->
+            when (line) {
+                is SidebarLine.Member -> item(key = "$sectionKey|$rowKey|${line.member.sessionId}", contentType = "line") {
+                    MemberLine(line.member, state, onOpen = { actions.onOpenFromRow(rowKey, line.member.sessionId) }, modifier)
+                }
+                is SidebarLine.Quiet -> item(key = "$sectionKey|$rowKey|quiet", contentType = "quiet") {
+                    QuietLine(line.count, onShow = { actions.onShowQuiet(rowKey) }, modifier)
+                }
+            }
+        }
     }
 }
 
 /**
- * Draws a project's head: its swatch and name, and how many of its threads wait on the user when
- * any does. A null [project] is the threads in no project.
+ * Draws a row of one group, the book's `.row`, with the desktop's group row on its first line:
+ *
+ * - the face, seeded by the lead's id, in the row's pose;
+ * - the unread mark and a bold title while [SidebarRow.row] is unread, which TalkBack says as the
+ *   row's state; else a title in the muted ink while the row is in the working tier, which an
+ *   unread row never is, so the rows that need the user stand out;
+ * - for a group of 2 or more sessions, its [DotsButton], which unfolds and folds the row with
+ *   [onToggleUnfolded], a target of its own beside the row's;
+ * - [secondLine] under the title.
+ *
+ * A tap elsewhere on the row calls [onOpen].
+ */
+@Composable
+private fun GroupRowLine(
+    row: SidebarRow,
+    onOpen: () -> Unit,
+    onToggleUnfolded: () -> Unit,
+    modifier: Modifier,
+    secondLine: @Composable RowScope.() -> Unit,
+) {
+    val colors = bureauColors
+    val group = row.row
+    Row(
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = 62.dp)
+            .clickable(role = Role.Button, onClickLabel = "Open ${group.title}", onClick = onOpen)
+            .semantics { if (group.unread) stateDescription = "Unread" }
+            .padding(horizontal = 8.dp, vertical = 9.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ColleagueFace(OfficeFace(seed = group.leadId, pose = group.pose, isAssistant = false), 36.dp, badgeRing = colors.bg)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (group.unread) UnreadMark()
+                Text(
+                    group.title,
+                    Modifier.weight(1f),
+                    style = buildUiTextStyle(15.sp, if (group.unread) BoldWeight else MediumWeight),
+                    color = if (group.attention.tier == AttentionTier.Working) colors.muted else colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                group.summary?.let { DotsButton(it, row.unfolded, onToggleUnfolded) }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, content = secondLine)
+        }
+    }
+}
+
+/**
+ * Draws the dots of a group of 2 or more sessions, the desktop's `.side-dots`: one 8 dp dot per
+ * [GroupSummary.dots], then "+n" in faint for [GroupSummary.hiddenCount], then a chevron that
+ * points up while the row is [unfolded]. It is one button, touched 48 dp tall, even with no dot
+ * to draw, that calls [onToggle]. TalkBack names it "<summary>. Unfold" or "<summary>. Fold" and
+ * says whether the row is expanded.
+ */
+@Composable
+private fun DotsButton(summary: GroupSummary, unfolded: Boolean, onToggle: () -> Unit) {
+    val colors = bureauColors
+    Row(
+        Modifier
+            .clickable(role = Role.Button, onClick = onToggle)
+            .clearAndSetSemantics {
+                contentDescription = "${summary.label}. ${if (unfolded) "Fold" else "Unfold"}"
+                if (unfolded) {
+                    collapse { onToggle(); true }
+                } else {
+                    expand { onToggle(); true }
+                }
+            }
+            .heightIn(min = 22.dp)
+            .padding(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // The dots come in urgency order and never change place.
+        summary.dots.forEach { SessionDotMark(it) }
+        if (summary.hiddenCount > 0) {
+            Text(
+                "+${summary.hiddenCount}",
+                Modifier.padding(start = 2.dp),
+                style = buildUiTextStyle(11.sp, MediumWeight).copy(fontFeatureSettings = TABULAR_FIGURES),
+                color = colors.faint,
+            )
+        }
+        BureauIcon(BureauIcons.ChevronDown, colors.muted, Modifier.rotate(if (unfolded) 180f else 0f), size = 12.dp)
+    }
+}
+
+/** Draws one dot of a group, the desktop's `.side-dot`: filled in the waiting colour or the working colour, or an empty ring while quiet. */
+@Composable
+private fun SessionDotMark(dot: SessionDot) {
+    val colors = bureauColors
+    val dotModifier = Modifier.size(8.dp)
+    Box(
+        when (dot) {
+            SessionDot.Waiting -> dotModifier.background(colors.you, CircleShape).border(1.dp, colors.youInk.copy(alpha = 0.35f), CircleShape)
+            SessionDot.Working -> dotModifier.background(colors.accentInk, CircleShape)
+            SessionDot.Quiet -> dotModifier.border(1.5.dp, colors.faint, CircleShape)
+        },
+    )
+}
+
+/** Draws the unread mark, the desktop's `.side-unread`: a 6 dp dot in the ink. It is decorative; the row or line says "Unread" as its state. */
+@Composable
+private fun UnreadMark() {
+    Box(Modifier.size(6.dp).background(bureauColors.ink, CircleShape))
+}
+
+/**
+ * Where an unfolded row's lines start: under the row's title, past the row's 8 dp padding, its
+ * 36 dp face and the 12 dp gap after it.
+ */
+private val LINE_INDENT = 56.dp
+
+/**
+ * Draws one session of an unfolded row, 48 dp tall: the unread mark while [GroupMember.unread],
+ * its label, then its state word, or its age when it has none, and a check for a Thread marked
+ * Done. TalkBack names it [GroupMember.accessibleName]. A tap calls [onOpen].
+ */
+@Composable
+private fun MemberLine(member: GroupMember, state: ThreadsUiState, onOpen: () -> Unit, modifier: Modifier) {
+    val colors = bureauColors
+    val status = if (member.status == ThreadRowStatus.Age) {
+        RowLinePart.Age(member.activityAt)
+    } else {
+        RowLinePart.State(member.status, describeThreadRowState(member.status))
+    }
+    Row(
+        modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .clickable(role = Role.Button, onClick = onOpen)
+            .semantics {
+                contentDescription = member.accessibleName
+                if (member.unread) stateDescription = "Unread"
+            }
+            .padding(start = LINE_INDENT, end = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (member.unread) UnreadMark()
+        Text(member.label, Modifier.weight(1f), style = buildUiTextStyle(13.sp), color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            buildLineText(listOf(status), state),
+            style = buildUiTextStyle(12.sp).copy(fontFeatureSettings = TABULAR_FIGURES),
+            color = colors.faint,
+            maxLines = 1,
+        )
+        if (member.done) BureauIcon(BureauIcons.Check, colors.ok, size = 12.dp)
+    }
+}
+
+/** Draws the "n quiet" line of an unfolded row, 48 dp tall, which stands for [count] quiet sessions. A tap calls [onShow], which shows them. */
+@Composable
+private fun QuietLine(count: Int, onShow: () -> Unit, modifier: Modifier) {
+    val colors = bureauColors
+    Row(
+        modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .clickable(role = Role.Button, onClick = onShow)
+            .padding(start = LINE_INDENT, end = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("$count quiet", style = buildUiTextStyle(12.sp).copy(fontFeatureSettings = TABULAR_FIGURES), color = colors.muted)
+        BureauIcon(BureauIcons.ChevronDown, colors.faint, size = 12.dp)
+    }
+}
+
+/** Draws a row's second line from its [parts] (see [buildLineText]), in the muted ink, cut at its end. */
+@Composable
+private fun SecondLine(parts: List<RowLinePart>, state: ThreadsUiState) {
+    Text(
+        buildLineText(parts, state),
+        style = buildUiTextStyle(12.sp, RegularWeight).copy(fontFeatureSettings = TABULAR_FIGURES),
+        color = bureauColors.muted,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+/**
+ * Adds the last row of a capped section: "[moreLabel]" while it hides [hiddenCount] entries, or
+ * "Show fewer" when [canCollapse]. [onSetExpanded] receives true to show every entry.
+ */
+private fun LazyListScope.addMoreRow(sectionKey: String, hiddenCount: Int, canCollapse: Boolean, moreLabel: String, onSetExpanded: (Boolean) -> Unit) {
+    if (hiddenCount == 0 && !canCollapse) return
+    item(key = "$sectionKey|more", contentType = "more") {
+        if (canCollapse) {
+            ShowMoreRow("Show fewer", fewer = true) { onSetExpanded(false) }
+        } else {
+            ShowMoreRow(moreLabel, fewer = false) { onSetExpanded(true) }
+        }
+    }
+}
+
+/**
+ * Writes a row's second line from its [parts], joined by " · ", in the colours of the desktop's
+ * sidebar: Working in the accent's ink, Approval and Question bold in the waiting colour, Queued
+ * and Offline faint, and the question in the waiting colour, after the asking session's label in
+ * bold.
+ */
+@Composable
+private fun buildLineText(parts: List<RowLinePart>, state: ThreadsUiState): AnnotatedString {
+    val colors = bureauColors
+    return buildAnnotatedString {
+        parts.forEachIndexed { index, part ->
+            if (index > 0) append(" · ")
+            when (part) {
+                is RowLinePart.State -> {
+                    val style = when (part.status) {
+                        ThreadRowStatus.Working -> SpanStyle(color = colors.accentInk)
+                        ThreadRowStatus.Approval, ThreadRowStatus.Question -> SpanStyle(color = colors.youInk, fontWeight = BoldWeight)
+                        ThreadRowStatus.Queued, ThreadRowStatus.Offline, ThreadRowStatus.Age -> SpanStyle(color = colors.faint)
+                    }
+                    withStyle(style) { append(part.word) }
+                }
+                is RowLinePart.Ask -> withStyle(SpanStyle(color = colors.youInk)) { appendAsk(part.ask) }
+                is RowLinePart.Project -> append(part.name)
+                is RowLinePart.Age -> append(formatAge(part.at, state.now))
+                is RowLinePart.Wake -> append(formatWake(part.until, state.now, state.zone))
+            }
+        }
+    }
+}
+
+/** Appends what [ask] asks: "<label> asks · <question>" with the label in bold, or the question alone when the lead asks. */
+private fun AnnotatedString.Builder.appendAsk(ask: GroupAsk) {
+    ask.askerLabel?.let {
+        withStyle(SpanStyle(fontWeight = BoldWeight)) { append(it) }
+        append(" asks · ")
+    }
+    append(ask.question)
+}
+
+/**
+ * Draws one entry of Waiting on you: the face of its session, waiting; the name of the row that
+ * holds the session; its age; and the question in the waiting colour, after the asking session's
+ * label when it is not the lead. A tap opens the asking session.
+ */
+@Composable
+private fun WaitingLine(entry: Waiting, now: Instant, onOpen: (sessionId: String) -> Unit, modifier: Modifier) {
+    val colors = bureauColors
+    val (title, askerLabel) = when (entry) {
+        is WaitingSession -> entry.groupName to entry.askerLabel
+        is WaitingAssistant -> entry.name to null
+    }
+    ColleagueRow(
+        OfficeFace(seed = entry.sessionId, pose = Pose.Waiting, isAssistant = false),
+        title,
+        onOpen = { onOpen(entry.sessionId) },
+        end = { StatusWord(formatAge(entry.activityAt, now)) },
+        modifier = modifier,
+    ) {
+        Text(
+            buildAnnotatedString { appendAsk(GroupAsk(askerLabel, entry.question)) },
+            style = buildUiTextStyle(12.sp, MediumWeight),
+            color = colors.youInk,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Draws the second line of a row of the Done shelf: the project's swatch and name, or "No
+ * project", then the row's session count when it holds two or more sessions ("3 threads"), then
+ * the time since it was done.
+ */
+@Composable
+private fun RowScope.DoneSecondLine(row: SidebarRow, state: ThreadsUiState) {
+    val colors = bureauColors
+    val group = row.row
+    val project = state.projects.firstOrNull { it.id == group.projectId }
+    val after = listOfNotNull(
+        group.summary?.let { formatSessionCount(group.members.map { it.kind }) },
+        // Every row of the Done shelf has a doneAt.
+        formatAge(checkNotNull(group.doneAt), state.now),
+    )
+    // A long name ellipsizes, so the session count and the age always show.
+    ProjectLabel(
+        project?.name ?: "No project",
+        project?.let { pickProjectTint(it, state.projects, colors) },
+        colors.muted,
+        Modifier.weight(1f, fill = false),
+    )
+    Text(
+        after.joinToString(" · ", prefix = " · "),
+        style = buildUiTextStyle(12.sp).copy(fontFeatureSettings = TABULAR_FIGURES),
+        color = colors.muted,
+        maxLines = 1,
+    )
+}
+
+/**
+ * Draws a project's head: its swatch and name, and how many of its sessions wait on the user when
+ * any does. A null [project] is the rows in no project, whose swatch is an outline only.
  */
 @Composable
 private fun ProjectHead(project: Project?, waitingCount: Int, projects: List<Project>) {
@@ -179,65 +656,46 @@ private fun ProjectHead(project: Project?, waitingCount: Int, projects: List<Pro
     }
 }
 
-/** Draws the Done shelf's head, the book's `.done-h`: "Done", the count, and a chevron that turns up while [open]. */
+/**
+ * Draws a shelf's head, the book's `.done-h`: the [title], the [count], and a chevron that turns
+ * up while the shelf is [open]. A tap calls [onToggle].
+ */
 @Composable
-private fun DoneHead(count: Int, open: Boolean, onToggle: () -> Unit) {
+private fun ShelfHead(title: String, count: Int, open: Boolean, onToggle: () -> Unit) {
     val colors = bureauColors
     // The book's head is 44 dp tall; 48 dp keeps the touch area Android asks for.
     LaneHead(
         Modifier
             .heightIn(min = 48.dp)
-            .clickable(role = Role.Button, onClickLabel = if (open) "Hide Done threads" else "Show Done threads", onClick = onToggle),
+            .clickable(role = Role.Button, onClickLabel = if (open) "Hide $title threads" else "Show $title threads", onClick = onToggle),
     ) {
-        LaneTitle("Done")
+        LaneTitle(title)
         CountPill(count, waiting = false, Modifier.offset(x = (-2).dp))
         Spacer(Modifier.weight(1f))
         BureauIcon(BureauIcons.ChevronDown, colors.muted, Modifier.rotate(if (open) 180f else 0f))
     }
 }
 
-/** Draws the Done shelf's last row, the book's `.more-row`, which shows [count] more Done threads. */
+/** Draws the last row of a section, the book's `.more-row`: [label], and a chevron that points up when the row shows [fewer] rows. */
 @Composable
-private fun ShowMoreRow(count: Int, onShowMore: () -> Unit) {
+private fun ShowMoreRow(label: String, fewer: Boolean, onClick: () -> Unit) {
     val colors = bureauColors
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 54.dp)
             .drawTopHairline(colors.lineSoft)
-            .clickable(role = Role.Button, onClick = onShowMore)
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("Show $count more", Modifier.weight(1f), style = buildUiTextStyle(13.sp, MediumWeight), color = colors.ink)
-        BureauIcon(BureauIcons.ChevronDown, colors.muted)
+        Text(label, Modifier.weight(1f), style = buildUiTextStyle(13.sp, MediumWeight), color = colors.ink)
+        BureauIcon(BureauIcons.ChevronDown, colors.muted, Modifier.rotate(if (fewer) 180f else 0f))
     }
 }
 
-/** Draws one thread's row, with [row]'s status at the right end of its title and [detail] under it. */
-@Composable
-private fun ThreadRowLine(row: ThreadRow, onOpen: (sessionId: String) -> Unit, modifier: Modifier = Modifier, detail: @Composable () -> Unit) {
-    ColleagueRow(row.face, row.title, onOpen = { onOpen(row.sessionId) }, end = { Status(row) }, detail = { detail() }, modifier = modifier)
-}
-
-/**
- * Draws a row's status slot: its age, the waiting or the working mark, or the word "queued" or
- * "offline", in the book's `.when`.
- */
-@Composable
-private fun Status(row: ThreadRow) {
-    val colors = bureauColors
-    when (row.status) {
-        ThreadRowStatus.Approval, ThreadRowStatus.Question -> BureauIcon(BureauIcons.WaitingMark, colors.you)
-        ThreadRowStatus.Working -> BureauIcon(BureauIcons.WorkingMark, colors.muted)
-        ThreadRowStatus.Queued -> StatusWord("queued")
-        ThreadRowStatus.Offline -> StatusWord("offline")
-        ThreadRowStatus.Age -> StatusWord(row.age)
-    }
-}
-
-/** Draws a word or an age in the status slot: small and faint. */
+/** Draws the age at the end of a Waiting on you entry: small and faint. */
 @Composable
 private fun StatusWord(text: String) {
     Text(text, style = buildUiTextStyle(12.sp).copy(fontFeatureSettings = TABULAR_FIGURES), color = bureauColors.faint)
@@ -245,20 +703,6 @@ private fun StatusWord(text: String) {
 
 /** The OpenType feature for figures of one width, the book's `font-variant-numeric: tabular-nums`, so ages and counts line up. */
 private const val TABULAR_FIGURES = "tnum"
-
-/** Draws a row's second line: the question in the waiting colour while the thread waits, the pose's words otherwise. */
-@Composable
-private fun Detail(row: ThreadRow) {
-    val colors = bureauColors
-    val waiting = row.face.pose == Pose.Waiting
-    Text(
-        row.detail,
-        style = buildUiTextStyle(12.sp, if (waiting) MediumWeight else RegularWeight),
-        color = if (waiting) colors.youInk else colors.muted,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-    )
-}
 
 /** The book's look for the assistant every new install starts with, named Hercule: crew.js `CAST.Hercule`. */
 private val FirstAssistantLook = Look(Hue.Sky, BodyShape.Round, listOf(Accessory.Tache, Accessory.Homburg), headwear = null)
@@ -284,5 +728,33 @@ private fun EmptyThreads(modifier: Modifier) {
             color = colors.muted,
             textAlign = TextAlign.Center,
         )
+    }
+}
+
+/**
+ * Draws the list's place when the Show choice hid every row, as the desktop does: [reason], then
+ * "Show everything", which calls [onShowEverything], in one centred line.
+ */
+@Composable
+private fun FilteredEmpty(reason: String, onShowEverything: () -> Unit, modifier: Modifier) {
+    val colors = bureauColors
+    val style = buildUiTextStyle(13.sp)
+    Row(
+        modifier.fillMaxWidth().padding(horizontal = 20.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.Top,
+    ) {
+        Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("$reason · ", style = style, color = colors.muted)
+            Text(
+                "Show everything",
+                Modifier
+                    .heightIn(min = 48.dp)
+                    .clickable(role = Role.Button, onClick = onShowEverything)
+                    .wrapContentHeight(),
+                style = buildUiTextStyle(13.sp, MediumWeight),
+                color = colors.accentInk,
+            )
+        }
     }
 }

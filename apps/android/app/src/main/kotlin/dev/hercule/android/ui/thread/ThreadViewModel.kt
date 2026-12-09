@@ -2,18 +2,20 @@ package dev.hercule.android.ui.thread
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import dev.hercule.android.app.AppGraph
+import dev.hercule.android.app.ControllerClient
 import dev.hercule.android.controller.ControllerStore
 import dev.hercule.android.markdown.DocumentKey
 import dev.hercule.android.office.OfficeFace
 import dev.hercule.android.office.decideThreadPose
 import dev.hercule.android.threads.MessageSender
+import dev.hercule.android.threads.decideMarkSeenThrough
 import dev.hercule.android.threads.describeSender
 import dev.hercule.android.threads.findResumeBlockedReason
 import dev.hercule.android.ui.AnsweredRequests
 import dev.hercule.android.ui.CallFailures
 import dev.hercule.android.ui.STOP_AFTER_MILLIS
 import dev.hercule.android.ui.StoreLists
+import dev.hercule.android.ui.countWaitingThreads
 import dev.hercule.android.ui.markdown.MessageAuthor
 import dev.hercule.android.ui.markdown.MessageDocuments
 import dev.hercule.android.ui.markdown.ParsedMessage
@@ -44,31 +46,34 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.scan
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /** Holds the state of the thread whose session is [sessionId], and sends its answers and messages. */
-class ThreadViewModel(private val graph: AppGraph, private val sessionId: String) : ViewModel() {
+class ThreadViewModel(private val client: StateFlow<ControllerClient?>, private val sessionId: String) : ViewModel() {
     /** The failures of the calls this screen makes, for the screen to show. */
     val calls = CallFailures()
 
     private val answered = AnsweredRequests()
 
+    private val seen = SeenTracker()
+
     /** The thread, or null while it has not been read. See [observeThreadState]. */
-    val state: StateFlow<ThreadUiState?> = graph.client
-        .readFromClient { client -> observeThreadState(client.store, sessionId, answered.ids) }
+    val state: StateFlow<ThreadUiState?> = client
+        .readFromClient { observeThreadState(it.store, sessionId, answered.ids).flowOn(Dispatchers.Default) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MILLIS), null)
 
     /** Answers the approval Request [requestId] with [decision], unless it is answered already. */
     fun decide(requestId: String, decision: ApprovalDecision) {
-        answered.launchAnswer(calls, viewModelScope, graph.client.value, requestId) {
+        answered.launchAnswer(calls, viewModelScope, client.value, requestId) {
             it.respondToApprovalRequest(sessionId, requestId, decision)
         }
     }
 
     /** Answers the question Request [requestId] with [answers], unless it is answered already. */
     fun answer(requestId: String, answers: QuestionAnswers) {
-        answered.launchAnswer(calls, viewModelScope, graph.client.value, requestId) {
+        answered.launchAnswer(calls, viewModelScope, client.value, requestId) {
             it.respondToQuestion(sessionId, requestId, answers)
         }
     }
@@ -80,12 +85,21 @@ class ThreadViewModel(private val graph: AppGraph, private val sessionId: String
      * in front, and cancel it when it is not.
      */
     fun startAttentionReports(): Job = viewModelScope.launch {
-        repeatAttentionReports { graph.client.value?.api?.reportAttention(AttentionTarget("thread", sessionId)) }
+        repeatAttentionReports { client.value?.api?.reportAttention(AttentionTarget("thread", sessionId)) }
+    }
+
+    /**
+     * Marks the thread's session seen while it is drawn ([SeenTracker] over
+     * [ThreadUiState.seenThrough]), until the returned job is cancelled. Start it while the
+     * screen is in front, and cancel it when it is not.
+     */
+    fun startMarkingSeen(): Job = viewModelScope.launch {
+        seen.follow(state.map { it?.seenThrough }) { client.value?.store?.markSeen(sessionId, it) }
     }
 
     /** Sends [text] to the thread's session, and calls [onFailure] when it was not sent. */
     fun send(text: String, onFailure: () -> Unit) {
-        calls.launchCall(viewModelScope, graph.client.value, onFailure) { it.sendSessionInput(sessionId, SessionInputPayload(text)) }
+        calls.launchCall(viewModelScope, client.value, onFailure) { it.sendSessionInput(sessionId, SessionInputPayload(text)) }
     }
 }
 
@@ -159,7 +173,8 @@ internal fun decideMessageSenders(blocks: List<ThreadBlock>, lists: StoreLists, 
 /**
  * Returns the state of the thread whose session is [sessionId], kept current from [store] while
  * the flow is collected. Its session is the one [ControllerStore.sessions] holds, or, once it has
- * left that list, the one [ControllerStore.observeSession] reads. It holds null until the store
+ * left that list, the one [ControllerStore.observeSession] reads, the last one held standing in
+ * until that read answers. It holds null until the store
  * has read the lists and the session.
  * [answeredRequestIds] holds the Requests answered from the screen, as [AnsweredRequests.ids]
  * does.
@@ -167,10 +182,11 @@ internal fun decideMessageSenders(blocks: List<ThreadBlock>, lists: StoreLists, 
  * The bar is drawn as soon as the lists are read: until the transcript has been read too, the
  * state has no blocks, so a long transcript does not keep the whole screen blank.
  *
- * Everything is worked out off the main thread: the blocks, and the markdown of each message,
- * which [MessageDocuments] parses, the newest first. The transcript is read at most once a
- * frame ([throttleToFrames]), so a burst of tokens builds one state, and no token waits longer
- * than a frame.
+ * It runs on its collector's dispatcher, and [ThreadViewModel] collects it on
+ * [Dispatchers.Default], so everything is worked out off the main thread: the blocks, and the
+ * markdown of each message, which [MessageDocuments] parses, the newest first. The transcript
+ * is read at most once a frame ([throttleToFrames]), so a burst of tokens builds one state, and
+ * no token waits longer than a frame.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 internal fun observeThreadState(store: ControllerStore, sessionId: String, answeredRequestIds: Flow<Set<String>>): Flow<ThreadUiState?> =
@@ -179,13 +195,15 @@ internal fun observeThreadState(store: ControllerStore, sessionId: String, answe
         val documents = MessageDocuments(store.documentCache, this)
         val listedSession = store.sessions.map { sessions -> sessions?.find { it.id == sessionId } }
         // A session that left the store's list while open, such as one archived elsewhere, is
-        // read on its own. Only a Thread or an Agent session opens here.
+        // read on its own. Until that read answers, the screen keeps the session it last had.
+        // Only a Thread or an Agent session opens here.
         val unlistedSession = store.sessions
             .map { sessions -> sessions != null && sessions.none { it.id == sessionId } }
             .distinctUntilChanged()
             .flatMapLatest { unlisted -> if (unlisted) store.observeSession(sessionId) else flowOf(null) }
-            .map { read -> read?.takeIf { it.kind == SessionKind.Thread || it.kind == SessionKind.Agent } }
         val session = combine(listedSession, unlistedSession) { listed, read -> listed ?: read }
+            .scan(null as Session?) { held, current -> current ?: held }
+            .map { it?.takeIf { it.kind == SessionKind.Thread || it.kind == SessionKind.Agent } }
         combine(
             combine(store.observeLists(), store.senderSessions, session, ::Triple),
             store.observeTranscript(sessionId).throttleToFrames(),
@@ -206,7 +224,7 @@ internal fun observeThreadState(store: ControllerStore, sessionId: String, answe
                 blocks = blocks,
                 openRequest = session.openRequests.firstOrNull(),
                 openRequestAnswered = session.openRequests.firstOrNull()?.requestId in answeredIds,
-                waitingCount = lists.countWaitingThreads(),
+                waitingCount = countWaitingThreads(lists.sessions),
                 resumeBlockedReason = findResumeBlockedReason(session),
                 now = now,
                 zone = ZoneId.systemDefault(),
@@ -214,6 +232,7 @@ internal fun observeThreadState(store: ControllerStore, sessionId: String, answe
                 documentCache = store.documentCache,
                 sessionId = sessionId,
                 senders = senders,
+                seenThrough = decideMarkSeenThrough(session),
             )
         }.collect { send(it) }
-    }.flowOn(Dispatchers.Default)
+    }

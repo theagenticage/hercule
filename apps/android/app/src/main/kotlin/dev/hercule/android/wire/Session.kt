@@ -186,6 +186,10 @@ data class SessionInputPayload(
     val steer: Boolean? = null,
 )
 
+/** The body of `session.markSeen` (`POST /api/v1/sessions/{id}/seen`): the point the user has seen the session through. */
+@Serializable
+data class SessionMarkSeenInput(val seenThroughAt: Instant)
+
 /** What `session.input` returns: the stored input's id and what happened to it. */
 @Serializable
 data class SessionInputOutcome(

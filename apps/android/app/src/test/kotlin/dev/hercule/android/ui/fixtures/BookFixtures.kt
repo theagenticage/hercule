@@ -4,8 +4,10 @@ import dev.hercule.android.controller.LiveConnectionState
 import dev.hercule.android.faces.Pose
 import dev.hercule.android.office.OfficeFace
 import dev.hercule.android.office.buildOffice
+import dev.hercule.android.office.listWaiting
 import dev.hercule.android.ui.assistant.AssistantUiState
 import dev.hercule.android.ui.assistant.ReminderCard
+import dev.hercule.android.ui.countWaitingThreads
 import dev.hercule.android.ui.you.YouUiState
 import dev.hercule.android.ui.you.Licence
 import dev.hercule.android.ui.StoreLists
@@ -14,7 +16,12 @@ import dev.hercule.android.ui.office.OfficeUiState
 import dev.hercule.android.ui.thread.ThreadUiState
 import dev.hercule.android.ui.thread.buildThreadBlocks
 import dev.hercule.android.threads.DONE_SHELF_LIMIT
-import dev.hercule.android.threads.buildThreadList
+import dev.hercule.android.threads.DEFAULT_SIDEBAR_PREFERENCES
+import dev.hercule.android.threads.ExpandedSections
+import dev.hercule.android.threads.SidebarChoices
+import dev.hercule.android.threads.SidebarPreferences
+import dev.hercule.android.threads.prepareSessionPresentation
+import dev.hercule.android.threads.selectSidebar
 import dev.hercule.android.ui.threads.ThreadsUiState
 import dev.hercule.android.wire.AccessMode
 import dev.hercule.android.wire.ApprovalDecision
@@ -38,10 +45,12 @@ import dev.hercule.android.wire.Session
 import dev.hercule.android.wire.SessionKind
 import dev.hercule.android.wire.SessionRequest
 import dev.hercule.android.wire.SessionStatus
+import dev.hercule.android.wire.SidebarGrouping
 import dev.hercule.android.wire.StreamKind
 import dev.hercule.android.wire.ThreadDone
 import dev.hercule.android.wire.TranscriptRow
 import java.time.ZoneId
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
@@ -176,7 +185,7 @@ fun buildBookOfficeState(): OfficeUiState = OfficeUiState(
     ),
     projects = PROJECTS,
     answeredRequestIds = emptySet(),
-    waitingCount = BOOK_LISTS.countWaitingThreads(),
+    waitingCount = countWaitingThreads(BOOK_LISTS.sessions),
 )
 
 /**
@@ -194,7 +203,7 @@ fun buildBookThreadState(request: SessionRequest = PUSH_REQUEST): ThreadUiState 
         blocks = buildThreadBlocks(transcript, listOf(request)),
         openRequest = request,
         openRequestAnswered = false,
-        waitingCount = BOOK_LISTS.countWaitingThreads(),
+        waitingCount = countWaitingThreads(BOOK_LISTS.sessions),
         resumeBlockedReason = null,
         now = BOOK_NOW,
         zone = UTC,
@@ -243,7 +252,9 @@ private val THREAD_SESSIONS: List<Session> = listOf(
         .copy(resumable = true),
     buildSession("${SEED_PREFIX}043", "Ship release v2.15", PAYMENTS, BUILD_BOX_2, SessionStatus.Busy, 2, PUBLISH_QUESTION).startedAt(45),
     buildSession("${SEED_PREFIX}02d", "Payout report for September", PAYMENTS, BUILD_BOX_1, SessionStatus.Busy, 14).startedAt(55),
-    buildSession("${SEED_PREFIX}0d5", "Add iDEAL research", PAYMENTS, BUILD_BOX_2, SessionStatus.Idle, 60).startedAt(120),
+    // Its last turn ended after the user last looked, so its row is unread.
+    buildSession("${SEED_PREFIX}0d5", "Add iDEAL research", PAYMENTS, BUILD_BOX_2, SessionStatus.Idle, 60).startedAt(120)
+        .copy(lastTurnEndedAt = BOOK_NOW - 60.minutes, seenThroughAt = BOOK_NOW - 90.minutes),
     buildSession("Refund webhook for partial captures", "Refund webhook for partial captures", PAYMENTS, BUILD_BOX_2, SessionStatus.Exited, 3 * 1440)
         .copy(resumable = true),
     buildSession("${SEED_PREFIX}019", "Migrate ops dashboards", OPS, STUDIO_MAC, SessionStatus.Busy, 6, GRAFANA_QUESTION).startedAt(48),
@@ -252,11 +263,60 @@ private val THREAD_SESSIONS: List<Session> = listOf(
     buildSession("Clean up the old nginx config", "Clean up the old nginx config", OPS, BUILD_BOX_2, SessionStatus.Exited, 5 * 1440),
     buildSession("Compare Postgres backup tools", "Compare Postgres backup tools", null, BUILD_BOX_2, SessionStatus.Exited, 2 * 1440)
         .copy(resumable = true),
-) + buildDoneSessions()
+) + buildSplitSessions() + buildDoneSessions()
+
+/** The workspace of [buildSplitSessions], whose row the Threads screen draws unfolded. */
+private const val SPLIT_WORKSPACE_ID = "ws-split"
+
+/** The workspace of two Threads marked Done, whose row on the Done shelf the Threads screen draws unfolded. */
+private const val DOCS_WORKSPACE_ID = "ws-docs"
+
+/** The workspace of [buildByStateSessions]' resting row, which the Threads screen draws unfolded. */
+private const val COPY_WORKSPACE_ID = "ws-copy"
 
 /**
- * Returns the 37 threads marked Done: the ten the open shelf shows, marked from 40 minutes to a
- * week before [BOOK_NOW], and 27 marked earlier, which "Show 25 more" would show.
+ * Returns the sessions the book has none of and the By state list needs: one webshop workspace
+ * at rest, which makes an unread row of three sessions in Threads (an idle Thread whose last turn
+ * the user has not seen, an idle Thread and an ended review Agent session), and two Threads
+ * snoozed until tomorrow morning, for the Snoozed shelf. By state, every row of the book's own
+ * workspace of six works, so it is on the folded Working shelf.
+ */
+private fun buildByStateSessions(): List<Session> {
+    val copy = listOf(
+        buildSession("Rewrite the checkout copy", "Rewrite the checkout copy", WEBSHOP, STUDIO_MAC, SessionStatus.Idle, 25).startedAt(150)
+            .copy(lastTurnEndedAt = BOOK_NOW - 25.minutes, seenThroughAt = BOOK_NOW - 50.minutes),
+        buildSession("Shorten the error messages", "Shorten the error messages", WEBSHOP, STUDIO_MAC, SessionStatus.Idle, 70).startedAt(140),
+        buildSession("Review the checkout copy", "Review the checkout copy", WEBSHOP, STUDIO_MAC, SessionStatus.Exited, 80).startedAt(130)
+            .copy(kind = SessionKind.Agent, role = "review", agentId = "agent-copy-review"),
+    ).map { it.copy(workspaceId = COPY_WORKSPACE_ID) }
+    val snoozed = listOf("Plan the Q4 price test" to WEBSHOP, "Chase the bank on payout delays" to PAYMENTS).mapIndexed { index, (title, project) ->
+        buildSession(title, title, project, BUILD_BOX_2, SessionStatus.Idle, 200 + index * 60)
+            .copy(snoozedAt = BOOK_NOW - 30.minutes, snoozedUntil = BOOK_NOW + 18.hours, snoozeId = "snooze-$index")
+    }
+    return copy + snoozed
+}
+
+/**
+ * Returns the six sessions of one ops workspace, which make one row: two Threads at work, and
+ * four quiet sessions, which its unfolded lines fold into "4 quiet": two idle Threads, a Thread
+ * marked Done, and an ended review Agent session. Its dots are the four counted sessions, three
+ * dots and "+1".
+ */
+private fun buildSplitSessions(): List<Session> = listOf(
+    buildSession("Split the deploy pipeline", "Split the deploy pipeline", OPS, STUDIO_MAC, SessionStatus.Busy, 3).startedAt(240),
+    buildSession("Move the build cache", "Move the build cache", OPS, STUDIO_MAC, SessionStatus.Busy, 8).startedAt(230),
+    buildSession("Write the migration notes", "Write the migration notes", OPS, STUDIO_MAC, SessionStatus.Idle, 70).startedAt(220),
+    buildSession("Check the load tests", "Check the load tests", OPS, STUDIO_MAC, SessionStatus.Idle, 90).startedAt(210),
+    buildSession("Draft the rollout plan", "Draft the rollout plan", OPS, STUDIO_MAC, SessionStatus.Idle, 100).startedAt(200)
+        .copy(done = ThreadDone(BOOK_NOW - 100.minutes, "user")),
+    buildSession("Review the pipeline split", "Review the pipeline split", OPS, STUDIO_MAC, SessionStatus.Exited, 110).startedAt(190)
+        .copy(kind = SessionKind.Agent, role = "review", agentId = "agent-review"),
+).map { it.copy(workspaceId = SPLIT_WORKSPACE_ID) }
+
+/**
+ * Returns the threads marked Done, 38 rows: ten marked from 40 minutes to a week before
+ * [BOOK_NOW], a row of two marked Done together 90 minutes before it, and 27 marked earlier. The
+ * open shelf shows the newest ten, and "Show 25 more" the others.
  */
 private fun buildDoneSessions(): List<Session> {
     val shown = listOf(
@@ -272,37 +332,63 @@ private fun buildDoneSessions(): List<Session> {
         Triple("Move backups to the new bucket", OPS, 7 * 1440),
     )
     val earlier = (1..27).map { Triple("Older done thread $it", WEBSHOP, (7 + it) * 1440) }
-    return (shown + earlier).mapIndexed { index, (title, project, doneMinutesAgo) ->
+    val single = (shown + earlier).mapIndexed { index, (title, project, doneMinutesAgo) ->
         // The two marked Done most recently are still idle; the others have exited since.
         val status = if (index < 2) SessionStatus.Idle else SessionStatus.Exited
         buildSession(title, title, project, BUILD_BOX_2, status, doneMinutesAgo)
             .copy(resumable = true, done = ThreadDone(BOOK_NOW - doneMinutesAgo.minutes, "user"))
     }
+    // One row of two Threads, marked Done together: its dots button has no dot, and its lines end in a check.
+    val docs = listOf("Update the API docs", "Proofread the API docs").map { title ->
+        buildSession(title, title, WEBSHOP, BUILD_BOX_2, SessionStatus.Exited, 90)
+            .copy(resumable = true, workspaceId = DOCS_WORKSPACE_ID, done = ThreadDone(BOOK_NOW - 90.minutes, "user"))
+    }
+    return single + docs
 }
 
 /** Returns [this] session started [minutesAgo] minutes before [BOOK_NOW]. */
 private fun Session.startedAt(minutesAgo: Int): Session =
     copy(createdAt = BOOK_NOW - minutesAgo.minutes, startedAt = BOOK_NOW - minutesAgo.minutes)
 
-/** Returns the Threads list of threads.html, with the Done shelf open on its newest ten when [doneOpen]. */
-fun buildBookThreadsState(doneOpen: Boolean): ThreadsUiState = ThreadsUiState(
-    list = buildThreadList(
-        THREAD_SESSIONS,
-        listOf(BUILD_BOX_1, STUDIO_MAC, BUILD_BOX_2),
-        PROJECTS,
-        BOOK_NOW,
-        doneLimit = if (doneOpen) DONE_SHELF_LIMIT else null,
-    ),
-    projects = PROJECTS,
-    doneOpen = doneOpen,
-)
+/**
+ * Returns the Threads screen of threads.html, arranged as [preferences] say (grouped by project
+ * as the book draws it, unless a test says otherwise), with the Done shelf open on its newest ten
+ * when [doneOpen]. Beyond the book, iDEAL's row is unread, and two rows of several sessions are
+ * unfolded: the ops workspace's, with its "4 quiet" line, and the Done shelf's two docs Threads.
+ * The rows come from the real `prepareSessionPresentation` and `selectSidebar`.
+ */
+fun buildBookThreadsState(
+    doneOpen: Boolean,
+    preferences: SidebarPreferences = DEFAULT_SIDEBAR_PREFERENCES.copy(grouping = SidebarGrouping.Project),
+): ThreadsUiState = buildThreadsState(THREAD_SESSIONS, doneShelfLimit = if (doneOpen) DONE_SHELF_LIMIT else null, preferences)
 
-/** Returns the Threads screen of threads.html?state=empty: no thread at all. */
-fun buildEmptyThreadsState(): ThreadsUiState = ThreadsUiState(
-    list = buildThreadList(emptyList(), emptyList(), PROJECTS, BOOK_NOW, doneLimit = null),
-    projects = PROJECTS,
-    doneOpen = false,
-)
+/**
+ * Returns the Threads screen of threads.html arranged the default way, By state with every row
+ * shown, the Working shelf folded and the Done shelf closed, with [buildByStateSessions] added so
+ * that Threads holds an unfolded row of several sessions and the Snoozed shelf is drawn.
+ */
+fun buildByStateThreadsState(): ThreadsUiState =
+    buildThreadsState(THREAD_SESSIONS + buildByStateSessions(), doneShelfLimit = null, DEFAULT_SIDEBAR_PREFERENCES)
+
+/** Returns the Threads screen of threads.html?state=empty: no thread at all, arranged the default way. */
+fun buildEmptyThreadsState(): ThreadsUiState =
+    buildThreadsState(emptyList(), doneShelfLimit = null, DEFAULT_SIDEBAR_PREFERENCES)
+
+/** Returns the Threads screen of [sessions] on the book's runners and projects, arranged as [preferences] say, at [BOOK_NOW]. */
+private fun buildThreadsState(sessions: List<Session>, doneShelfLimit: Int?, preferences: SidebarPreferences): ThreadsUiState {
+    val presentation = prepareSessionPresentation(sessions, PROJECTS, listOf(BUILD_BOX_1, STUDIO_MAC, BUILD_BOX_2))
+    val choices = SidebarChoices(
+        now = BOOK_NOW,
+        waiting = listWaiting(presentation.waitingSessions, emptyList(), emptyMap()),
+        expanded = ExpandedSections(waiting = false, projectIds = emptySet()),
+        doneShelfLimit = doneShelfLimit,
+        unfolded = setOf("workspace:$SPLIT_WORKSPACE_ID", "workspace:$DOCS_WORKSPACE_ID", "workspace:$COPY_WORKSPACE_ID"),
+        quietShown = emptySet(),
+        lastOpen = emptyMap(),
+        preferences = preferences,
+    )
+    return ThreadsUiState(selectSidebar(presentation, choices), preferences, PROJECTS, BOOK_NOW, ZoneId.of("UTC"), countWaitingThreads(sessions))
+}
 
 /** The moment the Fix thread's turn started: 09:02 UTC. */
 private val TURN_START: Instant = Instant.parse("2026-09-29T09:02:00Z")

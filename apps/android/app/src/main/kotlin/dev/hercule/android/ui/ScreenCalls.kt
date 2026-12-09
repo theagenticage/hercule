@@ -117,12 +117,12 @@ fun ShowCallFailures(failures: CallFailures) {
 }
 
 /**
- * Returns a flow of the current time: now, then again at every whole minute, so that ages such
- * as "10m" stay true while a screen is on show.
+ * Returns a flow of the current time on [clock]: now, then again at every whole minute, so that
+ * ages such as "10m" stay true while a screen is on show.
  */
-fun tickEveryMinute(): Flow<Instant> = flow {
+fun tickEveryMinute(clock: Clock = Clock.System): Flow<Instant> = flow {
     while (true) {
-        val now = Clock.System.now()
+        val now = clock.now()
         emit(now)
         val untilNextMinute = 1.minutes.inWholeMilliseconds - now.toEpochMilliseconds() % 1.minutes.inWholeMilliseconds
         delay(untilNextMinute)

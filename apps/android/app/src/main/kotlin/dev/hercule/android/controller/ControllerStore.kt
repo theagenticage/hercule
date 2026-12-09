@@ -18,7 +18,9 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
+import kotlin.time.Instant
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
@@ -152,6 +154,9 @@ class ControllerStore(
     // The ids of the sessions [readSenderSession] has started to read, so each is read once.
     private val senderSessionReads = ConcurrentHashMap.newKeySet<String>()
 
+    // Holds the seen marks' writes ([markSeen]) to one at a time.
+    private val seenWrites = Mutex()
+
     // The session push and the assistants push are followed by two coroutines, and both read
     // assistants' current sessions. This lock makes "is this read still the newest one, and is
     // its assistant still there?" and the write that follows one step. It is never held
@@ -196,6 +201,30 @@ class ControllerStore(
         scope.launch {
             val session = readOrNull { api.readSession(sessionId) }
             mutableSenderSessions.update { it + (sessionId to session) }
+        }
+    }
+
+    /**
+     * Tells the controller the user has seen session [sessionId] through [seenThroughAt]
+     * (`session.markSeen`). The write runs in this store's scope, so it goes out even when the
+     * screen that asked for it has gone, as on the desktop: the user did see the session.
+     *
+     * Writes run one at a time, in the order they were asked for, so a later point never
+     * overtakes an earlier one. A write that fails is dropped and shows nothing, which is the
+     * desktop's rule: the next turn that ends writes again. The new mark reaches [sessions]
+     * through the controller's `session` push, as every other change of a session does.
+     */
+    fun markSeen(sessionId: String, seenThroughAt: Instant) {
+        // Started undispatched, so the write queues on the lock, which is fair, before this
+        // returns: the writes keep the order of the calls.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            seenWrites.withLock {
+                try {
+                    api.markSeen(sessionId, seenThroughAt)
+                } catch (e: Exception) {
+                    if (!isCallFailure(e)) throw e
+                }
+            }
         }
     }
 
@@ -394,7 +423,7 @@ class ControllerStore(
             val session = try {
                 api.readCurrentConversationSession(assistant.mainConversationId)
             } catch (e: Exception) {
-                if (isReadFailure(e)) continue else throw e
+                if (isCallFailure(e)) continue else throw e
             }
             synchronized(currentSessionLock) {
                 val stillListed = mutableAssistants.value.orEmpty().any { it.id == assistant.id }
@@ -486,11 +515,11 @@ internal fun findNewRows(held: List<TranscriptRow>, incoming: List<TranscriptRow
 private suspend fun <T> readOrNull(read: suspend () -> T): T? = try {
     read()
 } catch (e: Exception) {
-    if (isReadFailure(e)) null else throw e
+    if (isCallFailure(e)) null else throw e
 }
 
-/** Checks whether [e] is a failed read rather than a bug or a cancellation. */
-private fun isReadFailure(e: Exception): Boolean =
+/** Checks whether [e] is a failed call to the controller rather than a bug or a cancellation. */
+private fun isCallFailure(e: Exception): Boolean =
     e is IOException || e is ControllerApiException || e is SerializationException
 
 /**
