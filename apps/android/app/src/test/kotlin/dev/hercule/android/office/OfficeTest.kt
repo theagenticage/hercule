@@ -49,13 +49,14 @@ class OfficeTest {
     )
 
     private val publish = buildCommandRequest("q-publish", "npm publish")
+    private val tag = buildCommandRequest("q-tag", "git tag v2.15")
 
     private val sessions = listOf(
         buildSession("s-3ds", "Fix 3-D Secure checkout", SessionStatus.Busy, runnerId = studio.id, projectId = webshop.id, openRequests = listOf(push), lastActivityAt = ago(10.minutes)),
         buildSession("s-ops", "Migrate ops dashboards", SessionStatus.Idle, runnerId = studio.id, projectId = ops.id, openRequests = listOf(grafana), lastActivityAt = ago(6.minutes)),
         // A working lead whose reviewer, on another runner, waits: the row waits, and its face sits on the lead's runner.
         buildSession("s-pay", "Payout report", SessionStatus.Busy, runnerId = box.id, projectId = webshop.id, lastActivityAt = ago(1.minutes)).copy(workspaceId = "w-pay"),
-        buildSession("s-pay-review", "Review the payout report", SessionStatus.Idle, agentId = "ag-review", runnerId = studio.id, openRequests = listOf(publish), lastActivityAt = ago(4.minutes), kind = SessionKind.Agent)
+        buildSession("s-pay-review", "Review the payout report", SessionStatus.Idle, agentId = "ag-review", runnerId = studio.id, openRequests = listOf(publish, tag), lastActivityAt = ago(4.minutes), kind = SessionKind.Agent)
             .copy(workspaceId = "w-pay", role = "review"),
         // A Done lead whose Agent partner works.
         buildSession("s-cart", "Refactor cart totals", SessionStatus.Idle, runnerId = box.id, projectId = webshop.id, lastActivityAt = ago(300.minutes))
@@ -109,13 +110,13 @@ class OfficeTest {
         assertEquals("10m", lane.oldestAge)
         assertEquals(
             listOf("Run git push -u origin fix/3ds-eu-cards?", "Keep the old Grafana folder?", "review asks · Run npm publish?"),
-            lane.rows.map { it.detail },
+            lane.rows.map { it.state },
         )
         assertEquals(push, lane.rows.first().request)
     }
 
     @Test
-    fun `puts a row whose reviewer waits beside a working lead in Waiting only, opening the reviewer with its Request`() {
+    fun `puts a row whose reviewer waits beside a working lead in Waiting only, opening the reviewer with its oldest Request`() {
         val row = office.lanes.flatMap { it.rows }.single { it.key == "workspace:w-pay" }
         assertEquals(Pose.Waiting, row.pose)
         assertEquals("Payout report", row.title)
@@ -133,9 +134,9 @@ class OfficeTest {
         assertEquals(listOf("Ada", "Webhook retry backoff", "Rotate staging secrets", "Refactor cart totals"), lane.rows.map { it.title })
         assertEquals(listOf("now", "3m", "15m", "22m"), lane.rows.map { it.age })
         assertEquals("22m", lane.oldestAge)
-        // An assistant reads "Assistant"; a row with no project, or one the list does not
-        // hold, shows its state alone.
-        assertEquals(listOf("Assistant · working", "working", "working", "webshop · working"), lane.rows.map { it.detail })
+        // A row whose project the list does not hold has none.
+        assertEquals(listOf("working", "working", "working", "working"), lane.rows.map { it.state })
+        assertEquals(listOf(null, null, null, "webshop"), lane.rows.map { it.project?.name })
     }
 
     @Test
@@ -154,14 +155,14 @@ class OfficeTest {
         val kitRow = lane.rows.last()
         assertNull(kitRow.sessionId)
         assertEquals(OfficeFace("a-kit", Pose.Idle, isAssistant = true), kitRow.face)
-        assertEquals("Assistant · idle", kitRow.detail)
+        assertEquals("idle", kitRow.state)
     }
 
     @Test
     fun `seats the asleep assistants in the lobby and in no lane`() {
         assertEquals(listOf("a-juno"), office.lobby.map { it.assistantId })
         assertEquals(Pose.Asleep, office.lobby.single().pose)
-        assertEquals("Assistant · asleep", office.lobby.single().detail)
+        assertEquals("asleep", office.lobby.single().state)
         assertEquals(emptyList(), office.lanes.flatMap { it.rows }.filter { it.assistantId == "a-juno" })
     }
 

@@ -82,15 +82,7 @@ data class OfficeRow(
     val askerLabel: String?,
     val state: String,
     val request: SessionRequest?,
-) {
-    /**
-     * The row's second line, as the screen draws it: the state alone while the row waits, else
-     * `<project> · <state>` for a group row, `Assistant · <state>` for an assistant, and the
-     * state alone for a group row with no project.
-     */
-    val detail: String
-        get() = if (pose == Pose.Waiting) state else listOfNotNull(if (assistantId != null) "Assistant" else project?.name, state).joinToString(" · ")
-}
+)
 
 /**
  * A face to draw: [seed] and [pose]. An assistant's face is drawn with `buildAssistantLook`,
