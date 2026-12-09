@@ -1,6 +1,14 @@
 package dev.hercule.android.ui.threads
 
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
@@ -17,6 +25,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.captureRoboImage
 import dev.hercule.android.threads.RowAction
 import dev.hercule.android.threads.RowChange
+import dev.hercule.android.threads.RowSwipes
 import dev.hercule.android.ui.BureauTheme
 import dev.hercule.android.ui.fixtures.buildBookThreadsState
 import kotlin.test.assertEquals
@@ -31,7 +40,8 @@ import org.robolectric.annotation.GraphicsMode
  * Tests the swipes on a Threads row with real touch input (spec 18 §Threads, "Row actions", "The
  * gestures"): let go past half the row's width it acts, sooner it springs back whatever the
  * swipe's speed, the row is drawn in its place after, a direction with no action does not move
- * it, and a swipe right to Snooze opens the sheet at the choices. Draws a row mid-swipe.
+ * it, a row that loses its swipes while held goes back, and a swipe right to Snooze opens the
+ * sheet at the choices. Draws a row mid-swipe.
  */
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -167,6 +177,31 @@ class RowSwipeTest {
 
         assertTrue(held < before)
         assertEquals(held, leftOf(live))
+    }
+
+    @Test
+    fun `a row that loses its swipes while held goes back to its place and does nothing`() {
+        var swipes by mutableStateOf(RowSwipes(left = null, right = RowAction.Snooze))
+        val swiped = mutableListOf<RowAction>()
+        compose.setContent {
+            BureauTheme(dark = false) {
+                SwipeRow(swipes, onSwipe = { swiped += it }) { Text("Row", Modifier.fillMaxWidth().height(62.dp)) }
+            }
+        }
+        val before = leftOf("Row")
+        compose.onNodeWithText("Row").performTouchInput {
+            down(center)
+            moveBy(Offset(width * 0.8f, 0f))
+        }
+
+        // As when every Thread of the row is marked Done elsewhere and its Agent session asks.
+        swipes = RowSwipes(left = null, right = null)
+        compose.waitForIdle()
+        compose.onNodeWithText("Row").performTouchInput { up() }
+        compose.waitForIdle()
+
+        assertEquals(before, leftOf("Row"))
+        assertTrue(swiped.isEmpty())
     }
 
     @Test

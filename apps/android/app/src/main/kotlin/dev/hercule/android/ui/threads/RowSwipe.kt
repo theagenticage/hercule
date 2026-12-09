@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -44,7 +45,8 @@ import kotlinx.coroutines.launch
  * width, [onSwipe] gets the action; either way the row then springs back, so a row that stays
  * after its action is drawn in its place. Only where the row is let go decides, never how fast it
  * moved. A swipe the system cancels only springs back, and the next swipe stops a spring still on
- * its way, so the row stays under the finger. A direction with no action does not move the row.
+ * its way, so the row stays under the finger. A direction with no action does not move the row,
+ * and a row that loses both while swiped goes back to its place at once, doing nothing.
  *
  * Built on [detectHorizontalDragGestures], which tells a swipe let go from one cancelled.
  * SwipeToDismissBox and anchoredDraggable also settle by the fling's speed, past a fixed speed
@@ -63,6 +65,13 @@ fun SwipeRow(swipes: RowSwipes, onSwipe: (RowAction) -> Unit, content: @Composab
     val currentOnSwipe by rememberUpdatedState(onSwipe)
     val release = { springBack = scope.launch { animate(offset, 0f) { value, _ -> offset = value } } }
     val swipeable = swipes.left != null || swipes.right != null
+    // A row that can no longer be swiped ends the gesture without a cancel, so it is put back here.
+    LaunchedEffect(swipeable) {
+        if (!swipeable) {
+            springBack?.cancel()
+            offset = 0f
+        }
+    }
     Box(Modifier.onSizeChanged { width = it.width }) {
         when {
             offset < 0 -> swipes.left?.let { SwipeAction(it, AbsoluteAlignment.CenterRight, Modifier.matchParentSize()) }
