@@ -15,9 +15,8 @@ import org.junit.Test
 /**
  * Tests [decideThreadRowStatus]. The cases are copied one for one from
  * packages/client-core/src/threads/pose.test.ts: the `decideThreadRowStatus` cases, and the
- * `decideThreadRowEnd` cases, which this port folds in. The source tells an approval from a
- * question; this port does not, so its question case reads as one waiting mark here. The
- * source's poses are tested in office/SessionPoseTest.kt.
+ * `decideThreadRowEnd` cases, which this port folds in, its waiting mark read as the approval or
+ * question the row names. The source's poses are tested in office/SessionPoseTest.kt.
  */
 class ThreadRowStatusTest {
     private val request = buildCommandRequest("req-1", "git push")
