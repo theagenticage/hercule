@@ -94,7 +94,15 @@ export const sweepArtifactFiles: Effect.Effect<void, SqlError, SqlClient.SqlClie
       const stray = names.filter(
         (name) => TEMP_FILE.test(name) || (HASH.test(name) && !named.has(name)),
       );
-      await Promise.all(stray.map((name) => rm(join(folder, name), { force: true })));
+      // Every removal ends before the sweep returns, the failed ones too: a
+      // removal still running once the controller serves could delete a
+      // file a put has just named again.
+      const removed = await Promise.allSettled(
+        stray.map((name) => rm(join(folder, name), { force: true })),
+      );
+      const failures = removed.filter((result) => result.status === "rejected");
+      if (failures.length > 0)
+        throw new AggregateError(failures.map((failure): unknown => failure.reason));
     }).pipe(
       Effect.catch((error) =>
         Effect.logWarning(

@@ -55,6 +55,7 @@ import {
   listArtifactFileHashes,
 } from "../artifacts";
 import { buildAttachmentPath, buildAttachmentsDirectory } from "../attachments";
+import { MAX_REQUEST_BODY_BYTES } from "../http/server";
 import { binaryVersion, lockDatabaseFile, openDatabaseCopy, takeControllerLock } from "../db";
 import {
   createMasterKey,
@@ -334,8 +335,9 @@ const storedSkillRevisionHashes = Effect.flatMap(SqlClient.SqlClient, (sql) =>
 /**
  * Checks the artifact file at the bytes `range` of `transferFile`, and
  * writes it to `artifacts/<hash>` in the Data Root at `dataDir`. Fails with
- * `PromotionReceiveError` when its bytes do not hash to `range.hash`, which
- * means it changed on the way, or when the write fails.
+ * `PromotionReceiveError` when it is larger than a put may send or its bytes
+ * do not hash to `range.hash`, which means it changed on the way, or when
+ * the write fails.
  */
 const receiveArtifactFile = (
   transferFile: string,
@@ -343,13 +345,23 @@ const receiveArtifactFile = (
   dataDir: string,
 ): Effect.Effect<void, PromotionReceiveError | TransferBundleError> =>
   Effect.gen(function* () {
-    const content = yield* readRange(transferFile, range.start, range.end);
-    if (hashArtifactContent(content) !== range.hash) {
-      return yield* new PromotionReceiveError({
+    const changedOnTheWay = (problem: string) =>
+      new PromotionReceiveError({
         message:
-          `the artifact file ${range.hash} does not hash to its name, so the transfer was ` +
+          `the artifact file ${range.hash} ${problem}, so the transfer was ` +
           `changed on the way. Start the promotion again with a new promotion token`,
       });
+    // A put's whole body fits the API's limit, so no file it wrote is larger.
+    // Checked before the file is read into memory.
+    const byteLength = range.end - range.start;
+    if (byteLength > MAX_REQUEST_BODY_BYTES) {
+      return yield* changedOnTheWay(
+        `is ${String(byteLength)} bytes, more than the ${String(MAX_REQUEST_BODY_BYTES)} a put may send`,
+      );
+    }
+    const content = yield* readRange(transferFile, range.start, range.end);
+    if (hashArtifactContent(content) !== range.hash) {
+      return yield* changedOnTheWay("does not hash to its name");
     }
     const path = buildArtifactFilePath(dataDir, range.hash);
     yield* Effect.try({

@@ -73,6 +73,23 @@ describe("the boot sweep", () => {
     expect(left).toEqual([named, "notes.txt"].sort());
   });
 
+  it("ends every removal before it returns, also when one fails", async () => {
+    const left = await run((dataDir) =>
+      Effect.gen(function* () {
+        const folder = buildArtifactsFolder(dataDir);
+        // A directory cannot be removed without `recursive`, so its removal fails.
+        mkdirSync(join(folder, ".tmp-directory"), { recursive: true });
+        for (let index = 0; index < 50; index++) {
+          writeFileSync(join(folder, hashArtifactContent(`<p>${String(index)}</p>`)), "content");
+        }
+        yield* sweepArtifactFiles;
+        return readdirSync(folder);
+      }),
+    );
+
+    expect(left).toEqual([".tmp-directory"]);
+  });
+
   it("does nothing on a Data Root with no artifacts folder", async () => {
     const folderExists = await run((dataDir) =>
       Effect.gen(function* () {

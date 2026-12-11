@@ -28,6 +28,7 @@ import {
 import { CurrentActor, type Actor } from "../actor";
 import { HerculeHome } from "../config";
 import { buildArtifactFilePath, hashArtifactContent } from "../artifacts";
+import { MAX_REQUEST_BODY_BYTES } from "../http/server";
 import { binaryVersion, openDatabase, openDatabaseCopy, runMigrations } from "../db";
 import { AuditLogLayer } from "../events";
 import { createMasterKey, openKeyStore, type SecurityRunner } from "../secrets";
@@ -386,6 +387,21 @@ describe("receiveTransfer", () => {
     expect(readFileSync(buildArtifactFilePath(paths.dataDir, PAGE.hash), "utf8")).toBe(
       PAGE.content,
     );
+  });
+
+  it("refuses an artifact file larger than a put may send, before it reads it", async () => {
+    const content = "x".repeat(MAX_REQUEST_BODY_BYTES + 1);
+    const paths = buildHomeB();
+    const exit = await Effect.runPromiseExit(
+      receiveIntoHome(
+        paths,
+        await writeTransfer(1, [], [{ hash: hashArtifactContent(content), content }]),
+      ),
+    );
+    expect(JSON.stringify(exit)).toContain(
+      `is ${String(MAX_REQUEST_BODY_BYTES + 1)} bytes, more than the ${String(MAX_REQUEST_BODY_BYTES)} a put may send`,
+    );
+    expectHomeLeftEmpty(paths);
   });
 
   it("refuses an artifact file that does not hash to its name", async () => {
