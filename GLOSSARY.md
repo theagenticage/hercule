@@ -205,7 +205,7 @@ An HTML page a session puts with `hercule artifact put` to show the user somethi
 _Avoid_: attachment (an Attachment is an image in a prompt or a tool result, not an Artifact), visualization, viz, widget, canvas, preview
 
 **Artifact Revision**:
-One immutable version of an Artifact: its title, its HTML, the data its page reads as `hercule.data`, whether its page may send one message to its thread (put with `--input`), and a note on what changed. Revision 1 is the first put; `put --id` adds the next. A reply keeps showing the revision it was written with.
+One immutable version of an Artifact: its title, its HTML, the data its page reads as `hercule.data`, whether its page may send messages to its thread (put with `--input true`), and a note on what changed. Revision 1 is the first put; `put --id` adds the next. A reply keeps showing the revision it was written with.
 _Avoid_: version, draft
 
 **Attachment**:
