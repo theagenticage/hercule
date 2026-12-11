@@ -200,6 +200,14 @@ _Avoid_: prompt (the first message as the spawn carries it), composer state
 What the composer hands the system when the user sends: the message draft plus every config pick made since the last submission. On a draft thread it starts the thread; on an active thread it is one input, the picks applied to the session before the input is stored.
 _Avoid_: send, payload, message (bare)
 
+**Artifact**:
+An HTML page a session puts with `hercule artifact put` to show the user something seeing explains better than reading: UI mockups and design options, diagrams, tables, charts, small tools. It belongs to the session that put it and keeps every Artifact Revision. A reply shows one revision where `![title](artifact:<id>@<revision>)` stands, in a sandboxed frame that wears the app's theme and has no network; the thread's Artifacts pane shows the newest and lists the artifacts of every thread of the workspace. Its HTML and data live in the controller's database, so it outlives its workspace and every client on every machine shows it. Only `html` artifacts exist in v1.
+_Avoid_: attachment (an Attachment is an image in a prompt or a tool result, not an Artifact), visualization, viz, widget, canvas, preview
+
+**Artifact Revision**:
+One immutable version of an Artifact: its title, its HTML, the data its page reads as `hercule.data`, whether its page may send one message to its thread (put with `--input`), and a note on what changed. Revision 1 is the first put; `put --id` adds the next. A reply keeps showing the revision it was written with.
+_Avoid_: version, draft
+
 **Attachment**:
 An image the controller stores and a transcript references by id. It has one of two owners: an input, when the user attaches the image to a prompt, or a tool result, when an agent's tool returned the image (a `Read` of a screenshot). Its bytes are a file in the Data Root and its metadata a row; an input, a fork, a frame and the stream carry only its id and metadata, never its bytes. An upload no input references is swept after 24 hours; one an input references, and every tool result's image, lives as long as the session. PNG, JPEG, GIF or WebP, at most 10 MiB, at most 10 per input.
 _Avoid_: file, upload (the act, not the thing), blob, tool image or screenshot as a separate concept (it is an Attachment owned by a tool result), image chip (there is no chip; images sit on the composer's shelf); attachment for a checkout registered with `workspace.attach` (that is an adopted checkout)

@@ -436,6 +436,7 @@ export {
   EMPTY_PROMPT_MESSAGE,
   MAX_INPUT_ANSWER_WAIT,
   MAX_THREAD_THINGS,
+  ArtifactContextReference,
   ContextReference,
   EntityContextReference,
   MAX_REVIEW_COMMENTS_PER_INPUT,
@@ -473,6 +474,20 @@ export {
   isReviewThreadUrl,
   type PostingChoice,
 } from "./groups/review-comment";
+export {
+  ARTIFACT_KINDS,
+  ArtifactKind,
+  ArtifactPutInput,
+  ArtifactQuery,
+  ArtifactRevision,
+  ArtifactRevisionNumber,
+  ArtifactRevisionSummary,
+  ArtifactSummary,
+  ArtifactWithRevision,
+  MAX_ARTIFACT_HTML_LENGTH,
+  MAX_ARTIFACT_NOTE_LENGTH,
+  MAX_ARTIFACT_TITLE_LENGTH,
+} from "./groups/artifact";
 export {
   Attachment,
   AttachmentId,

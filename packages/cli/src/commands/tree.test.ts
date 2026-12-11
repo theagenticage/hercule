@@ -150,7 +150,13 @@ describe("a command's fields against the schema", () => {
     // `runner metrics` reads points by runner and then oldest first, and
     // `initiative list` and `review-comment list` read in creation order, so
     // they page with --limit and --cursor but take no --sort.
-    const FIXED_ORDER = ["signal list", "runner metrics", "initiative list", "review-comment list"];
+    const FIXED_ORDER = [
+      "signal list",
+      "runner metrics",
+      "initiative list",
+      "review-comment list",
+      "artifact list",
+    ];
     const paged = COMMANDS.filter((command) => command.paged);
     expect(paged.length).toBeGreaterThan(0);
     for (const command of paged) {

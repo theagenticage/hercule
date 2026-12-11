@@ -53,6 +53,10 @@ export const GRANT_FAMILY_TEXT: Readonly<
     label: "Wiki",
     hint: "Pages agents write about a repository, for the agents after them.",
   },
+  artifact: {
+    label: "Artifacts",
+    hint: "HTML pages a session shows in its replies and in the Artifacts pane.",
+  },
   skill: {
     label: "Skills",
     hint: "Your skills. Write proposes a new version. Apply puts one in place or deletes a skill.",

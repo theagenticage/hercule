@@ -38,6 +38,7 @@ import {
 } from "../errors";
 import { Actor, Id, Timestamp, TimestampWithOffset } from "../ids";
 import { UnenforcedSpecField } from "./agent";
+import { ArtifactRevisionNumber } from "./artifact";
 import { AttachmentId, MAX_ATTACHMENTS_PER_INPUT } from "./attachment";
 import { McpServerIds, SessionMcpServer } from "./mcp-server";
 import { PermissionRequest } from "./permission";
@@ -677,16 +678,37 @@ export type ReviewCommentContextReference = Schema.Schema.Type<
 >;
 
 /**
+ * The Artifact Revision whose page sent a message, with `hercule.send`. It
+ * makes the message's provenance durable: every client shows the message as
+ * "From <title>", and the controller tells the agent which page sent it. The
+ * controller refuses it unless the artifact belongs to the session the
+ * message goes to and that revision takes input.
+ *
+ * `title` is the revision's title, which the controller writes into the
+ * stored reference; a title the caller sends is replaced. So the message
+ * keeps the title it was sent under after the artifact is renamed.
+ */
+export const ArtifactContextReference = closedStruct({
+  kind: Schema.Literal("artifact"),
+  artifactId: Id,
+  revision: ArtifactRevisionNumber,
+  title: Schema.optionalKey(Schema.String),
+});
+
+export type ArtifactContextReference = Schema.Schema.Type<typeof ArtifactContextReference>;
+
+/**
  * One piece of context an input was sent with, as `Input.context` reads it.
  * Context only tells the agent about something. It never takes anything on:
  * to make a Task of things, use `newTask`.
  *
- * Each prompt call takes one kind only: `session.spawn` takes `entity`
- * references, and `session.input` takes `reviewComment` references.
+ * `session.spawn` takes `entity` references. `session.input` takes
+ * `reviewComment` references, or one `artifact` reference alone.
  */
 export const ContextReference = Schema.Union([
   EntityContextReference,
   ReviewCommentContextReference,
+  ArtifactContextReference,
 ]);
 
 export type ContextReference = Schema.Schema.Type<typeof ContextReference>;
@@ -877,6 +899,14 @@ export const SessionUpdateInput = closedStruct(SESSION_UPDATE_FIELDS);
 
 export type SessionUpdateInput = Schema.Schema.Type<typeof SessionUpdateInput>;
 
+/** Refuses an `artifact` reference that is not the only context of a message. */
+const refuseArtifactBesideOthers = Schema.makeFilter(
+  (context: ReadonlyArray<{ readonly kind: string }>) =>
+    context.length > 1 && context.some(({ kind }) => kind === "artifact")
+      ? "An artifact reference is the only context of the message it sent; send Review Comments in another message."
+      : undefined,
+);
+
 /**
  * The fields of `session.input`'s body: one turn's input, whether to steer it,
  * the key that makes a retry safe, and the Review Comments it carries.
@@ -900,19 +930,28 @@ export const SESSION_INPUT_PAYLOAD_FIELDS = {
    */
   dedupKey: Schema.optionalKey(DedupKey),
   /**
-   * The Review Comments this message carries to the agent, in the order the
-   * agent reads them: 1 to `MAX_REVIEW_COMMENTS_PER_INPUT`, each once. Each
-   * must be a comment of this session that is `open` or `included`; the
-   * controller writes them into a review block after the words and marks
-   * them `sent`. With `context`, `text` may be blank. A session caller also
-   * needs `review.read` and `session.read`.
+   * Either the Review Comments this message carries to the agent, or the one
+   * Artifact Revision that sent it.
+   *
+   * Review Comments come in the order the agent reads them: 1 to
+   * `MAX_REVIEW_COMMENTS_PER_INPUT`, each once. Each must be a comment of
+   * this session that is `open` or `included`; the controller writes them
+   * into a review block after the words and marks them `sent`. With
+   * `context`, `text` may be blank. A session caller also needs
+   * `review.read` and `session.read`.
+   *
+   * An `artifact` reference stands alone. See `ArtifactContextReference`.
    */
   context: Schema.optionalKey(
-    atMost(ReviewCommentContextReference, MAX_REVIEW_COMMENTS_PER_INPUT).check(
+    atMost(
+      Schema.Union([ReviewCommentContextReference, ArtifactContextReference]),
+      MAX_REVIEW_COMMENTS_PER_INPUT,
+    ).check(
       Schema.isMinLength(1),
       Schema.isUnique({
         message: "Each Review Comment can be listed once in context; remove the repeated id.",
       }),
+      refuseArtifactBesideOthers,
     ),
   ),
 } as const;

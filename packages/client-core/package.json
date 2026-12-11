@@ -6,6 +6,7 @@
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
+    "./artifacts": "./src/artifacts/index.ts",
     "./changes": "./src/changes/index.ts",
     "./cleanup": "./src/fleet/cleanup.ts",
     "./cleanup-progress": "./src/fleet/cleanup-progress.ts",
