@@ -28,7 +28,7 @@ import {
 import { CurrentActor, type Actor } from "../actor";
 import { HerculeHome } from "../config";
 import { buildArtifactFilePath, hashArtifactContent } from "../artifacts";
-import { MAX_REQUEST_BODY_BYTES } from "../http/server";
+import { MAX_REQUEST_BODY_BYTES } from "../http/limits";
 import { binaryVersion, openDatabase, openDatabaseCopy, runMigrations } from "../db";
 import { AuditLogLayer } from "../events";
 import { createMasterKey, openKeyStore, type SecurityRunner } from "../secrets";

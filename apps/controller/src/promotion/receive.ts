@@ -55,7 +55,7 @@ import {
   listArtifactFileHashes,
 } from "../artifacts";
 import { buildAttachmentPath, buildAttachmentsDirectory } from "../attachments";
-import { MAX_REQUEST_BODY_BYTES } from "../http/server";
+import { MAX_REQUEST_BODY_BYTES } from "../http/limits";
 import { binaryVersion, lockDatabaseFile, openDatabaseCopy, takeControllerLock } from "../db";
 import {
   createMasterKey,

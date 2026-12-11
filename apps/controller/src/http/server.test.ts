@@ -19,7 +19,7 @@ import {
   withServer,
 } from "./testing";
 import { buildSkillArchive, MAX_SKILL_BYTES, RUNNER_ATTACHMENTS_PATH } from "@hercule/protocol";
-import { MAX_REQUEST_BODY_BYTES, MAX_UPLOAD_BODY_BYTES } from "./server";
+import { MAX_REQUEST_BODY_BYTES, MAX_UPLOAD_BODY_BYTES } from "./limits";
 
 describe("before setup completes", () => {
   it("serves setup.read, gates all other operations (including case-insensitive and doubled-slash paths), rejects bad setup tokens, and returns 404 for unknown paths", async () => {
