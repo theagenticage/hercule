@@ -49,6 +49,7 @@ export function SendingMessages({
           text={sentTexts[index]!.text}
           context={sentTexts[index]!.context}
           review={sentTexts[index]!.review}
+          artifact={sentTexts[index]!.artifact}
         />
       ))}
     </div>
@@ -61,6 +62,7 @@ function SendingMessage({
   text,
   context,
   review,
+  artifact,
 }: {
   readonly input: Input;
   /** The user's words, apart from the context block. */
@@ -69,13 +71,15 @@ function SendingMessage({
   readonly context: SentText["context"];
   /** The Review Comments the message carries, when its text ends in their block. */
   readonly review: SentText["review"];
+  /** The Artifact Revision whose page sent the message, when one did. */
+  readonly artifact: SentText["artifact"];
 }): JSX.Element | null {
   const { images, observe } = useAttachmentImages(input.attachments);
   const senderSessionId = readInputSender(input);
   if (text === "" && images.length === 0 && context === undefined && review === undefined)
     return null;
   const bubble = (
-    <WithMessageContext context={context} review={review}>
+    <WithMessageContext context={context} review={review} artifact={artifact}>
       {text === "" && images.length === 0 ? null : (
         <MessageBubble
           text={text}

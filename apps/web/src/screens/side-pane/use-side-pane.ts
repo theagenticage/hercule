@@ -37,7 +37,7 @@ type Layouts = ReadonlyMap<string, SidePaneLayout>;
  * A value kept in browser storage under one key, which every component that
  * reads it through `useSyncExternalStore` sees change at once.
  */
-interface StoredValue<T> {
+export interface StoredValue<T> {
   readonly read: () => T;
   readonly write: (value: T) => void;
   readonly subscribe: (listener: () => void) => () => void;
@@ -50,7 +50,7 @@ interface StoredValue<T> {
  * or refuses a write, the value lives in memory until a write succeeds again,
  * such as once the storage has room, or until the page reloads.
  */
-const createStoredValue = <T>(
+export const createStoredValue = <T>(
   storage: () => Storage,
   key: string,
   parse: (raw: string | null) => T,

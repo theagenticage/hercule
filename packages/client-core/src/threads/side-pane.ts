@@ -42,7 +42,10 @@ export const SIDE_PANE_SURFACES: readonly {
   readonly tab: SidePaneTab;
   /** The key that opens the tab while the chooser or the menu shows. */
   readonly key: string;
-}[] = [{ tab: SUBAGENTS_TAB, key: "S" }];
+}[] = [
+  { tab: SUBAGENTS_TAB, key: "S" },
+  { tab: ARTIFACTS_TAB, key: "A" },
+];
 
 /** The name of each kind of tab. */
 const TAB_NAMES: Readonly<Record<SidePaneTab["kind"], string>> = {

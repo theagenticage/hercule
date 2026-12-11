@@ -7,10 +7,17 @@
  *   message;
  * - the review block: the Review Comments the message carried, read on any
  *   message (`splitPromptContext`, through `@hercule/client-core`).
+ *
+ * Over the bubble of a message an artifact's page sent, "From" and the
+ * artifact's title say where it came from.
  */
 import type { JSX, ReactNode } from "react";
 import { describeCommentLines } from "@hercule/client-core/changes";
-import type { PromptContextBlock, ReviewContextBlock } from "@hercule/contract";
+import type {
+  ArtifactContextLine,
+  PromptContextBlock,
+  ReviewContextBlock,
+} from "@hercule/contract";
 import { countComments } from "../review/count-comments";
 import { Excerpt } from "../review/excerpt";
 
@@ -87,24 +94,44 @@ export function ReviewFold({ review }: { readonly review: ReviewContextBlock }):
 }
 
 /**
- * Draws a message's bubble and, under it on the right like the bubble, the
- * folded context block and the folded review block, each when the message
- * carries one. Returns the bubble alone when there is neither, so a plain
- * message keeps its layout.
+ * Draws a message's bubble and, on the right like the bubble, "From" and the
+ * artifact's title over it, and the folded context block and the folded
+ * review block under it, each when the message carries one. Returns the
+ * bubble alone when there is none, so a plain message keeps its layout.
  */
 export function WithMessageContext({
   context,
   review,
+  artifact,
   children,
 }: {
   readonly context: PromptContextBlock | undefined;
   readonly review: ReviewContextBlock | undefined;
+  /** The Artifact Revision whose page sent the message, when one did. */
+  readonly artifact: ArtifactContextLine | undefined;
   /** The message's bubble. */
   readonly children: ReactNode;
 }): JSX.Element {
-  if (context === undefined && review === undefined) return <>{children}</>;
+  if (context === undefined && review === undefined && artifact === undefined)
+    return <>{children}</>;
   return (
     <div className="flex w-full flex-col items-end gap-1">
+      {artifact === undefined ? null : (
+        <p className="flex max-w-[80%] items-center gap-1.5 text-meta text-faint">
+          <svg
+            viewBox="0 0 16 16"
+            className="size-3 shrink-0"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={1.3}
+            aria-hidden="true"
+          >
+            <rect x="2.5" y="3" width="11" height="10" rx="2" />
+            <path d="M2.5 6h11" />
+          </svg>
+          <span className="min-w-0 truncate">From {artifact.title}</span>
+        </p>
+      )}
       {children}
       {context === undefined ? null : <MessageContext context={context} />}
       {review === undefined ? null : <ReviewFold review={review} />}

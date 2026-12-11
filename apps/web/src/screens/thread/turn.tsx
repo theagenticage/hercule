@@ -101,7 +101,11 @@ function UserMessage({ message }: { readonly message: ThreadUserMessage }): JSX.
   )
     return null;
   const bubble = (
-    <WithMessageContext context={message.context} review={message.review}>
+    <WithMessageContext
+      context={message.context}
+      review={message.review}
+      artifact={message.artifact}
+    >
       {message.text === "" && images.length === 0 ? null : (
         <MessageBubble
           text={message.text}
