@@ -55,6 +55,7 @@ import {
   threadsQuery,
   workspacesQuery,
 } from "../../app/queries";
+import { useAwaitingFirstPush } from "../../app/live";
 import { readRecentModels, rememberRecentModel } from "../../app/recent-models";
 import { useShownRequestId } from "../../app/request-drafts";
 import { useWindowVisible } from "../../app/window-visibility";
@@ -340,7 +341,13 @@ export function ThreadComposer({
     ...reviewCommentsQuery(client, sessionId),
     subscribed: useWindowVisible(),
   });
-  const commentsRead = comments.isSuccess && !comments.isStale;
+  // Send also waits for the controller's first push on the thread's `reviewComment` subscription.
+  // The thread reads its comments before it subscribes, so a comment changed in between is not in
+  // that read, and the push marks the read stale. Without this wait Send would open on the first
+  // read and shut again at the push, and a send in between would be dropped. A subscription that
+  // never pushes keeps Send shut; while the live connection is down, nothing waits for it.
+  const awaitingCommentsPush = useAwaitingFirstPush(controller.live, "reviewComment");
+  const commentsRead = comments.isSuccess && !comments.isStale && !awaitingCommentsPush;
   const commentsFailure = commentsRead ? null : comments.error;
   const included = listIncludedComments(comments.data ?? NO_COMMENTS);
   // The row also shows to add kept comments, when nothing is included yet.

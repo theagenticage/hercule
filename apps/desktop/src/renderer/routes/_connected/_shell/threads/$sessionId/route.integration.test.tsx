@@ -487,3 +487,56 @@ describe("a thread opened from its saved copy", () => {
     expect(readTranscriptReads(calls, sessionId)).toEqual([{ after: null, subagentId: null }]);
   });
 });
+
+describe("Send in a thread that opens with an unsent message", () => {
+  const sessionId = THREAD_FIXTURES.finished.session.id;
+
+  beforeEach(() => {
+    stubElementSize(800, 800);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("stays shut until the comments are read after the controller's first push, then opens for good", async () => {
+    const { app } = openApp("/");
+    const { router, live } = await app;
+    await live.waitForFirstPushes();
+    act(() => {
+      router.options.context.controller!.pendingSubmissions.writeText(sessionId, "Add a retry");
+    });
+    live.withholdFirstPush("reviewComment");
+    // Send's state each time the page has finished drawing a change to it:
+    // what the user sees, and what a menu command or a key press finds.
+    const seen: string[] = [];
+    const watch = new MutationObserver(() => {
+      const send = screen.queryByRole("button", { name: "Send" });
+      if (send === null) return;
+      const shown = send.getAttribute("aria-disabled") === null ? "open" : "shut";
+      if (seen.at(-1) !== shown) seen.push(shown);
+    });
+    watch.observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["aria-disabled"],
+    });
+
+    await act(() => router.navigate({ to: "/threads/$sessionId", params: { sessionId } }));
+    const send = await screen.findByRole("button", { name: "Send" });
+    await waitFor(() => {
+      expect(live.countSubscriptions("reviewComment")).toBe(1);
+    });
+    expect(send.getAttribute("aria-disabled")).toBe("true");
+
+    act(() => {
+      live.pushInvalidation("reviewComment");
+    });
+    await waitFor(() => {
+      expect(send.getAttribute("aria-disabled")).toBeNull();
+    });
+    watch.disconnect();
+    expect(seen).toEqual(["shut", "open"]);
+  });
+});

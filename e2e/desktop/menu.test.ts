@@ -35,7 +35,7 @@ import {
   readMenuLabels,
   readOpenThreadTitle,
 } from "./harness";
-import { locateComposer, waitForSendEnabled, watchCommentReads } from "./composer-helpers";
+import { locateComposer, waitForSendEnabled } from "./composer-helpers";
 
 /** Opens the one thread of a scripted runner in a signed-in app, and returns the app, its page and its composer's message field. */
 async function openThreadComposer() {
@@ -129,7 +129,6 @@ describe("the menu bar", () => {
     await waitForStatus(thread.id, "idle");
     const { app, page } = await openSignedIn(url);
     await keepWindowOnTop(app);
-    await watchCommentReads(page);
     await openThread(page, "Why does the checkout test fail?");
     const field = page.getByRole("textbox", { name: "Message" });
 

@@ -10,7 +10,8 @@
  * - replies to the three messages the transport needs to work: its keepalive
  *   ping, `hello` and `ping`;
  * - answers each subscription to a mutable topic with the push the
- *   controller sends first, which says every record may have changed.
+ *   controller sends first, which says every record may have changed, unless
+ *   the test withholds it (`withholdFirstPush`).
  *
  * The test drives everything else.
  *
@@ -60,6 +61,9 @@ export class StubSocket {
   closedWith: { readonly code: number; readonly reason: string } | null = null;
 
   private readonly listeners = new Map<string, Array<Listener>>();
+
+  /** The topics whose new subscriptions get no first push from the stub (`withholdFirstPush`). */
+  private readonly withheld = new Set<string>();
 
   constructor(url: string) {
     this.url = url;
@@ -146,6 +150,15 @@ export class StubSocket {
     }
   }
 
+  /**
+   * Stops answering each new subscription to the mutable topic `topic` with
+   * the controller's first push. The test sends that push itself, with `push`,
+   * when it is ready to.
+   */
+  withholdFirstPush(topic: string): void {
+    this.withheld.add(topic);
+  }
+
   /** Sends a stream chunk for a call the client has open. */
   chunk(requestId: unknown, values: ReadonlyArray<unknown>): void {
     this.deliver({ _tag: "Chunk", requestId, values });
@@ -186,7 +199,7 @@ export class StubSocket {
       });
     } else if (frame.tag === "subscribe") {
       const topic = (frame.payload as { readonly topic: LiveTopic }).topic;
-      if (isAppendOnlyLiveTopic(topic)) return;
+      if (isAppendOnlyLiveTopic(topic) || this.withheld.has(topic)) return;
       const first: LiveMessage =
         topic === "session"
           ? { _tag: "invalidate", ids: [], kind: "updated", conversationIds: {} }
