@@ -1363,11 +1363,16 @@ jobs:
       # for the newer commit publishes instead.
       - name: Publish the edge prerelease
         run: |
-          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
-          if [ "$main_sha" != "$GITHUB_SHA" ]; then
-            echo "::notice::main is at ${main_sha::7} now, not ${GITHUB_SHA::7}, so the run for the newer commit publishes edge."
-            exit 0
-          fi
+          # Run before the upload, and again after it: the upload takes about a
+          # minute, and `main` may move meanwhile.
+          stop_if_main_moved() {
+            main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+            if [ "$main_sha" != "$GITHUB_SHA" ]; then
+              echo "::notice::main is at ${main_sha::7} now, not ${GITHUB_SHA::7}, so the run for the newer commit publishes edge."
+              exit 0
+            fi
+          }
+          stop_if_main_moved
           title="$TAG (${GITHUB_SHA::7})"
           notes="$RUNNER_TEMP/notes.md"
           cat > "$notes" <<EOF
@@ -1381,12 +1386,14 @@ jobs:
 
           On macOS this installs the desktop app too. On Linux it prints the commands that install the desktop app's \`.deb\` or Arch package, which need root.
           EOF
-          # A run that stopped halfway may have left its draft.
+          # A run that stopped halfway, or found `main` moved after its upload,
+          # may have left its draft.
           draft_tag="$TAG-draft"
           gh release delete "$draft_tag" --yes > /dev/null 2>&1 || true
           gh release create "$draft_tag" edge-assets/* --draft --target "$GITHUB_SHA" --prerelease \
             --title "$title" --notes-file "$notes"
           draft_url=$(gh release view "$draft_tag" --json apiUrl --jq .apiUrl)
+          stop_if_main_moved
           # The release or the tag may be gone already, after a run that
           # stopped halfway. A tag that is still there is caught below.
           gh release delete "$TAG" --yes > /dev/null 2>&1 || true
