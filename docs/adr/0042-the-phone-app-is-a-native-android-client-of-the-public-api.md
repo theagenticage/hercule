@@ -47,6 +47,8 @@ The open risk of that design was the battery. The prototype measured it on the p
 - **UnifiedPush through a self-hosted ntfy.** Rejected for the same reason: it needs a controller change and a second app on the phone, to save battery the socket does not spend.
 - **The controller's Notifications as the alert source.** Rejected. A Notification is Hercule's message about itself, and a thread's open Request is not one. The desktop already derives its alerts from live Request state; the phone doing the same keeps one rule for both apps.
 
+*(Note added 2026-12-11, [#1511](https://github.com/theagenticage/hercule/issues/1511).)* The phone shows an Artifact's page in a WebView of its own. That is not the webview of the web app this decision rejects: it shows one agent's page in the controller's artifact frame, full screen, and every screen around it stays native (spec 18 §Artifacts).
+
 ## Consequences
 
 - **Ported logic can drift.** The phone shares no code with `client-core`, so the functions it ports, such as `listWaiting`, `formatRequestQuestion`, `decideThreadPose`, `describeCapacity` and `decideOpenReply`, exist twice. Spec 18 lists them all. Each Kotlin port names its source file in its docstring and carries its source's test cases, copied case by case. A change to a ported `client-core` function changes its Kotlin port and the copied tests in the same pull request.

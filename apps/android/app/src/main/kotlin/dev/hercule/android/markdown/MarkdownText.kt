@@ -225,6 +225,7 @@ private fun appendPlainText(inlines: List<MarkdownInline>, breakText: String, ou
             is MarkdownInline.Text -> out.append(inline.text)
             is MarkdownInline.InlineCode -> out.append(inline.text)
             is MarkdownInline.Image -> out.append(inline.alt)
+            is MarkdownInline.Artifact -> out.append(inline.title)
             is MarkdownInline.Strong -> appendPlainText(inline.children, breakText, out)
             is MarkdownInline.Emphasis -> appendPlainText(inline.children, breakText, out)
             is MarkdownInline.Strikethrough -> appendPlainText(inline.children, breakText, out)

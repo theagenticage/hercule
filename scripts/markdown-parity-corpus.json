@@ -4890,5 +4890,61 @@
   {
     "id": "app-link:html-anchor",
     "input": "<a href=\"hercule://machine/0193c4a2-7b1e-7000-8000-000000000001\">Mac Studio</a>"
+  },
+  {
+    "id": "artifact:own-paragraph",
+    "input": "Here it is:\n\n![Commits per week](artifact:019b0a4e-7c3d-7a11-8f00-3c2b1a000001@3)"
+  },
+  {
+    "id": "artifact:empty-title",
+    "input": "![](artifact:019b0a4e-7c3d-7a11-8f00-3c2b1a000001@12)"
+  },
+  {
+    "id": "artifact:inside-text",
+    "input": "See ![Chart *one*](artifact:019b0a4e-7c3d-7a11-8f00-3c2b1a000001@1) and ![Two](artifact:019b0a4e-7c3d-7a11-8f00-3c2b1a000001@2) here."
+  },
+  {
+    "id": "artifact:no-revision",
+    "input": "![Chart](artifact:019b0a4e-7c3d-7a11-8f00-3c2b1a000001)"
+  },
+  {
+    "id": "artifact:revision-zero",
+    "input": "![Chart](artifact:019b0a4e-7c3d-7a11-8f00-3c2b1a000001@0)"
+  },
+  {
+    "id": "artifact:revision-fraction",
+    "input": "![Chart](artifact:019b0a4e-7c3d-7a11-8f00-3c2b1a000001@1.5)"
+  },
+  {
+    "id": "artifact:revision-negative",
+    "input": "![Chart](artifact:019b0a4e-7c3d-7a11-8f00-3c2b1a000001@-1)"
+  },
+  {
+    "id": "artifact:revision-too-large",
+    "input": "![Chart](artifact:019b0a4e-7c3d-7a11-8f00-3c2b1a000001@99999999999999999999)"
+  },
+  {
+    "id": "artifact:not-an-id",
+    "input": "![Chart](artifact:not-an-id@1)"
+  },
+  {
+    "id": "artifact:uppercase-id",
+    "input": "![Chart](artifact:019B0A4E-7C3D-7A11-8F00-3C2B1A000001@1)"
+  },
+  {
+    "id": "artifact:uppercase-scheme",
+    "input": "![Chart](ARTIFACT:019b0a4e-7c3d-7a11-8f00-3c2b1a000001@1)"
+  },
+  {
+    "id": "artifact:link",
+    "input": "[Chart](artifact:019b0a4e-7c3d-7a11-8f00-3c2b1a000001@1)"
+  },
+  {
+    "id": "artifact:html-image",
+    "input": "<img src=\"artifact:019b0a4e-7c3d-7a11-8f00-3c2b1a000001@1\" alt=\"Chart\">"
+  },
+  {
+    "id": "artifact:escaped-address",
+    "input": "![Chart](artifact:019b0a4e-7c3d-7a11-8f00-3c2b1a000001&#64;2)"
   }
 ]

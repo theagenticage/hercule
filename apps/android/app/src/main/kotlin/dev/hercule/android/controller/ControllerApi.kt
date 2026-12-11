@@ -5,6 +5,8 @@ import dev.hercule.android.wire.ApiErrorCode
 import dev.hercule.android.wire.ApiErrorEnvelope
 import dev.hercule.android.wire.ApiKeyCreateInput
 import dev.hercule.android.wire.ApprovalDecision
+import dev.hercule.android.wire.ArtifactSummary
+import dev.hercule.android.wire.ArtifactWithRevision
 import dev.hercule.android.wire.Assistant
 import dev.hercule.android.wire.AttentionTarget
 import dev.hercule.android.wire.ConversationMessage
@@ -209,6 +211,23 @@ class ControllerApi(
             SessionInputOutcome.serializer(),
             sessionInputClient,
         )
+
+    /** Reads [revision] of the artifact [artifactId] in full (`artifact.read`). */
+    suspend fun readArtifact(artifactId: String, revision: Long): ArtifactWithRevision =
+        send("GET", buildUrl("artifacts", artifactId) { addQueryParameter("revision", revision.toString()) }, null, ArtifactWithRevision.serializer())
+
+    /**
+     * Lists artifacts newest first (`artifact.query`), reading every page: those of every session
+     * of the workspace [workspaceId] when it is given, otherwise those of the session [sessionId].
+     */
+    suspend fun listArtifacts(sessionId: String, workspaceId: String?): List<ArtifactSummary> =
+        readAllPages(ArtifactSummary.serializer()) { cursor ->
+            buildUrl("artifacts") {
+                if (workspaceId != null) addQueryParameter("workspaceId", workspaceId) else addQueryParameter("sessionId", sessionId)
+                addQueryParameter("limit", PAGE_LIMIT)
+                if (cursor != null) addQueryParameter("cursor", cursor)
+            }
+        }
 
     /** Answers the approval request [requestId] of a session and returns the updated session. */
     suspend fun respondToApprovalRequest(

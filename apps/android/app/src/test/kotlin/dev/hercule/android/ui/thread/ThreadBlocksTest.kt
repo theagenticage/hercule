@@ -1,5 +1,6 @@
 package dev.hercule.android.ui.thread
 
+import dev.hercule.android.artifacts.ArtifactLine
 import dev.hercule.android.wire.ApprovalDecision
 import dev.hercule.android.wire.CommandApproval
 import dev.hercule.android.wire.ExitReason
@@ -1138,6 +1139,15 @@ class ThreadBlocksTest {
         val tails = mapOf("m" to "Streamed before the command")
 
         assertEquals(buildThreadBlocks(toRows(events), emptyList(), tails), ThreadBlockBuilder().build(toRows(events), emptyList(), tails))
+    }
+
+    @Test
+    fun `splits the artifact line off a message an artifact's page sent`() {
+        val id = "019b0a4e-7c3d-7a11-8f00-3c2b1a000001"
+        val line = "Sent by the user's click in the artifact \"Pick a plan\" (artifact:$id@2)."
+        val blocks = buildThreadBlocks(listOf(buildTurnStarted("t1", 0)) + buildUserMessage("t1", "u1", 0, "Go with B\n\n$line"), emptyList())
+
+        assertEquals(listOf(UserBlock("u1", "Go with B", buildInstant(0), artifact = ArtifactLine(id, 2, "Pick a plan"))), blocks)
     }
 
     private var position = 0L

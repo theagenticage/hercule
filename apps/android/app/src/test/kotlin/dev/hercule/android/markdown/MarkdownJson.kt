@@ -92,6 +92,13 @@ private fun encodeInline(inline: MarkdownInline): JsonObject =
                 "width" to inline.width?.let(::JsonPrimitive),
                 "height" to inline.height?.let(::JsonPrimitive),
             )
+        is MarkdownInline.Artifact ->
+            node(
+                "artifact",
+                "artifactId" to JsonPrimitive(inline.artifactId),
+                "revision" to JsonPrimitive(inline.revision),
+                "title" to JsonPrimitive(inline.title),
+            )
         is MarkdownInline.Checkbox -> node("checkbox", "checked" to JsonPrimitive(inline.checked))
         is MarkdownInline.FootnoteReference ->
             node("footnoteReference", "number" to JsonPrimitive(inline.number), "isFirstReference" to JsonPrimitive(inline.isFirstReference))

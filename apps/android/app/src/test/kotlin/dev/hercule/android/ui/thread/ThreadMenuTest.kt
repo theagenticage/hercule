@@ -5,7 +5,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -37,8 +36,8 @@ import org.robolectric.annotation.GraphicsMode
 /**
  * Tests the Thread screen's ⋮ menu (spec 18 §Thread, "The ⋮ menu"): it lists the actions of the
  * row that holds the session on screen, a tap takes one on that row, its Snooze shows the choices
- * under a Back row, its Archive… asks about the row as it was at the tap, and a session no row
- * holds has no menu. Draws the book's Fix thread with its menu open.
+ * under a Back row, its Archive… asks about the row as it was at the tap, and Artifacts opens
+ * the thread's artifacts, also for a session no row holds. Draws the book's Fix thread with its menu open.
  */
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -54,6 +53,9 @@ class ThreadMenuTest {
 
     /** The plans the Archive dialog sent. */
     private val archived = mutableListOf<ArchivePlan>()
+
+    /** How many times Artifacts was tapped. */
+    private var openedArtifacts = 0
 
     private var state by mutableStateOf(buildBookThreadState())
 
@@ -78,6 +80,7 @@ class ThreadMenuTest {
                     onRowAction = { row, change -> taken += row.title to change },
                     readArchiveKeptDays = { 7 },
                     onArchive = { archived += it },
+                    onOpenArtifacts = { openedArtifacts++ },
                 )
             }
         }
@@ -121,11 +124,17 @@ class ThreadMenuTest {
     }
 
     @Test
-    fun `a session no row holds has no menu`() {
+    fun `a session no row holds has a menu of Artifacts alone, and Artifacts opens them`() {
         // As the screen draws a session the list no longer holds.
         show(buildBookThreadState().copy(row = null, menuActions = emptyList()))
 
-        compose.onAllNodesWithContentDescription("More").assertCountEquals(0)
+        openMenu()
+        val shown = entriesShown()
+        tap("Artifacts")
+
+        assertEquals(emptyList(), shown)
+        assertEquals(1, openedArtifacts)
+        compose.onAllNodesWithText("Artifacts").assertCountEquals(0)
     }
 
     @Test

@@ -230,7 +230,7 @@ private fun RowActionSheet(title: String, onDismiss: () -> Unit, items: @Composa
  * reason as its second line, and takes no tap.
  */
 @Composable
-private fun SheetItem(label: String, onClick: () -> Unit, blockReason: String? = null, trailing: @Composable () -> Unit = {}) {
+internal fun SheetItem(label: String, onClick: () -> Unit, blockReason: String? = null, trailing: @Composable () -> Unit = {}) {
     val colors = bureauColors
     Row(
         Modifier

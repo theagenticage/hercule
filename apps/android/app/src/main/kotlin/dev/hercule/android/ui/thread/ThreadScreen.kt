@@ -91,6 +91,7 @@ import dev.hercule.android.ui.markdown.MessageAuthor
 import dev.hercule.android.ui.markdown.MessageMarkdown
 import dev.hercule.android.ui.threads.ArchiveDialog
 import dev.hercule.android.ui.threads.RowActionItems
+import dev.hercule.android.ui.threads.SheetItem
 import dev.hercule.android.ui.threads.planArchiveRow
 import dev.hercule.android.ui.withoutReportedWidth
 import dev.hercule.android.wire.ApprovalDecision
@@ -180,6 +181,7 @@ fun ThreadScreen(
     onRowAction: (GroupRow, RowChange) -> Unit,
     readArchiveKeptDays: suspend () -> Int?,
     onArchive: (ArchivePlan) -> Unit,
+    onOpenArtifacts: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = bureauColors
@@ -203,11 +205,9 @@ fun ThreadScreen(
             backBadge = state.waitingCount.takeIf { it > 0 },
             head = { ThreadHead(state) },
             trailing = {
-                state.row?.let { row ->
-                    ThreadMenu(row, state.menuActions, state.now, state.zone, onRowAction) {
-                        val plan = planArchiveRow(row)
-                        scope.launch { readArchiveKeptDays()?.let { archiving = plan to it } }
-                    }
+                ThreadMenu(state.row, state.menuActions, state.now, state.zone, onOpenArtifacts, onRowAction) { row ->
+                    val plan = planArchiveRow(row)
+                    scope.launch { readArchiveKeptDays()?.let { archiving = plan to it } }
                 }
             },
         )
@@ -239,13 +239,22 @@ fun ThreadScreen(
 }
 
 /**
- * Draws the bar's ⋮ menu for [row], the row that holds the session on screen: an icon button
- * "More" that opens [actions] ([listThreadMenuActions]) at [now] in [zone] as [RowActionItems], so
- * its Snooze shows the snooze choices in the same menu. A change closes the menu and calls
- * [onAct] with the row; Archive… closes it and calls [onArchive].
+ * Draws the bar's ⋮ menu: an icon button "More" that opens Artifacts, which closes the menu and
+ * calls [onOpenArtifacts], then, when there is a [row] that holds the session on screen, its
+ * [actions] ([listThreadMenuActions]) at [now] in [zone] as [RowActionItems], so its Snooze shows
+ * the snooze choices in the same menu. A change closes the menu and calls [onAct] with the row;
+ * Archive… closes it and calls [onArchive] with the row.
  */
 @Composable
-private fun ThreadMenu(row: GroupRow, actions: List<RowAction>, now: Instant, zone: ZoneId, onAct: (GroupRow, RowChange) -> Unit, onArchive: () -> Unit) {
+private fun ThreadMenu(
+    row: GroupRow?,
+    actions: List<RowAction>,
+    now: Instant,
+    zone: ZoneId,
+    onOpenArtifacts: () -> Unit,
+    onAct: (GroupRow, RowChange) -> Unit,
+    onArchive: (GroupRow) -> Unit,
+) {
     val colors = bureauColors
     var open by rememberSaveable { mutableStateOf(false) }
     Box {
@@ -263,21 +272,27 @@ private fun ThreadMenu(row: GroupRow, actions: List<RowAction>, now: Instant, zo
             shadowElevation = 8.dp,
             border = BorderStroke(1.dp, colors.line),
         ) {
-            RowActionItems(
-                row,
-                actions,
-                atChoices = false,
-                now,
-                zone,
-                onChange = { change ->
-                    open = false
-                    onAct(row, change)
-                },
-                onArchive = {
-                    open = false
-                    onArchive()
-                },
-            )
+            SheetItem("Artifacts", onClick = {
+                open = false
+                onOpenArtifacts()
+            })
+            if (row != null) {
+                RowActionItems(
+                    row,
+                    actions,
+                    atChoices = false,
+                    now,
+                    zone,
+                    onChange = { change ->
+                        open = false
+                        onAct(row, change)
+                    },
+                    onArchive = {
+                        open = false
+                        onArchive(row)
+                    },
+                )
+            }
         }
     }
 }
@@ -391,7 +406,8 @@ private fun TranscriptRow(
             val author = if (block.senderSessionId == null) MessageAuthor.User else MessageAuthor.AnotherAgent
             UserBubble(
                 block.text,
-                formatClockTime(block.at, zone),
+                // A message an artifact's page sent says so, by the title it had then.
+                block.artifact?.let { "From ${it.title} · " }.orEmpty() + formatClockTime(block.at, zone),
                 author,
                 parsed = parsed,
                 cache = cache,
