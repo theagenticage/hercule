@@ -875,6 +875,6 @@ const readArtifactLine = (
   if (typeof title !== "string") return undefined;
   return {
     words: at === 0 ? "" : text.slice(0, at - BLOCK_SEPARATOR.length),
-    artifact: { artifactId: match[2]!, revision: Number(match[3]), title },
+    artifact: { artifactId: match[2], revision: Number(match[3]), title },
   };
 };
