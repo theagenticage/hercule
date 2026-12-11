@@ -1054,15 +1054,18 @@ export function answerWithEmptyPage(_request: IncomingMessage, response: ServerR
 }
 
 /** The page's global object, with the frames `recordFrames` keeps on it. */
-type FrameRecordingGlobal = typeof globalThis & {
+export type FrameRecordingGlobal = typeof globalThis & {
   sentFrames?: string[];
   receivedFrames?: string[];
+  receivedAt?: number[];
 };
 
 /**
  * Starts recording the frames the page sends and receives on its WebSockets,
  * as text: every frame sent, in `sentFrames`, and every frame received from
- * then on, in `receivedFrames`, both on the page's global object.
+ * then on, in `receivedFrames`, both on the page's global object. `receivedAt`
+ * holds when each received frame arrived, on the page's `performance.now()`
+ * clock: the time its event was made, before the page's own listeners ran.
  *
  * It runs in the page, handed over as a function to `page.evaluate` or as
  * source text, so it closes over nothing in this file.
@@ -1075,8 +1078,10 @@ type FrameRecordingGlobal = typeof globalThis & {
 export function recordFrames(): void {
   const sent: string[] = [];
   const received: string[] = [];
+  const receivedAt: number[] = [];
   (globalThis as FrameRecordingGlobal).sentFrames = sent;
   (globalThis as FrameRecordingGlobal).receivedFrames = received;
+  (globalThis as FrameRecordingGlobal).receivedAt = receivedAt;
   const listened = new WeakSet<WebSocket>();
   // The original `send` is kept apart from any socket, and called below with
   // each socket as `this`.
@@ -1086,6 +1091,7 @@ export function recordFrames(): void {
       listened.add(this);
       this.addEventListener("message", (event: MessageEvent<unknown>) => {
         received.push(typeof event.data === "string" ? event.data : "");
+        receivedAt.push(event.timeStamp);
       });
     }
     sent.push(typeof data === "string" ? data : new TextDecoder().decode(data as ArrayBuffer));

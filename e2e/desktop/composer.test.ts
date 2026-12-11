@@ -25,7 +25,7 @@ import {
   readFieldPlaceholder,
   readFieldText,
 } from "./harness";
-import { locateComposer, readBox, waitForSendEnabled } from "./composer-helpers";
+import { locateComposer, readBox, waitForSendEnabled, watchCommentReads } from "./composer-helpers";
 
 /**
  * A real PNG, 4 × 3 pixels of one colour, that Chromium decodes. The unit
@@ -52,6 +52,7 @@ describe("the composer", () => {
     await waitForStatus(thread.id, "idle");
     const { app, page } = await openSignedIn(url);
     await keepWindowOnTop(app);
+    await watchCommentReads(page);
     await openThread(page, "Why does the checkout test fail?");
     const composer = locateComposer(page);
 
@@ -75,6 +76,7 @@ describe("the composer", () => {
     await waitForStatus(thread.id, "idle");
     const { app, page } = await openSignedIn(url);
     await keepWindowOnTop(app);
+    await watchCommentReads(page);
     await openThread(page, "Why does the checkout test fail?");
     const composer = locateComposer(page);
 
@@ -112,6 +114,7 @@ describe("the composer", () => {
     await waitForStatus(thread.id, "idle");
     const { app, page } = await openSignedIn(url);
     await keepWindowOnTop(app);
+    await watchCommentReads(page);
     await openThread(page, "Why does the checkout test fail?");
     const composer = locateComposer(page);
     const sendBox = await readBox(composer.send);
@@ -199,6 +202,7 @@ describe("the composer", () => {
     await waitForStatus(thread.id, "idle");
     const { app, page } = await openSignedIn(url);
     await keepWindowOnTop(app);
+    await watchCommentReads(page);
     await openThread(page, "Why does the checkout test fail?");
     const composer = locateComposer(page);
     expect(await composer.note.textContent()).toBe("");
