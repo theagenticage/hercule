@@ -52,9 +52,13 @@ describe("ReviewFold", () => {
 
     expect(fold.getAttribute("aria-expanded")).toBe("true");
     const [first, second] = screen.getAllByRole("listitem");
-    expect(within(first!).getByText("src/checkout/payment.ts:22–23")).not.toBeNull();
+    // The full path is the place's title; the folders may be cut short, never the name and lines.
+    expect(within(first!).getByTitle("src/checkout/payment.ts").textContent).toBe(
+      "src/checkout/payment.ts:22–23",
+    );
+    // The line numbers are one column, then the code.
     expect(first!.querySelector(".review-excerpt")?.textContent).toBe(
-      "22if (needsThreeDSecure(result)) {23  const confirmed = await confirm();",
+      "22\n23if (needsThreeDSecure(result)) {\n  const confirmed = await confirm();",
     );
     expect(within(first!).getByText("Log the challenge before it opens.")).not.toBeNull();
     // The user's own comment names no author; a session's says it is a finding.

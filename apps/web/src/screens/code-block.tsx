@@ -71,7 +71,7 @@ const subscribeToNothing = (): (() => void) => () => undefined;
  * plain. A block without a language never loads the highlighter, which is a
  * lazy chunk of its own, never part of the first paint.
  */
-function useSyntaxRuns(
+export function useSyntaxRuns(
   text: string,
   language: string | undefined,
 ): ReadonlyArray<SyntaxRun> | null {

@@ -12,7 +12,7 @@
  * artifact's title say where it came from.
  */
 import type { JSX, ReactNode } from "react";
-import { describeCommentLines } from "@hercule/client-core/changes";
+import { describeCommentFolder, describeCommentPlace } from "@hercule/client-core/changes";
 import type {
   ArtifactContextLine,
   PromptContextBlock,
@@ -59,9 +59,11 @@ const nameAuthor = (author: string): string | undefined =>
 
 /**
  * Draws the Review Comments a message carried, folded until the reader opens
- * it: "Review · N comments", then a card per comment as it was sent, with its
- * file and lines, who wrote it when not the user, the lines it quotes and its
- * text.
+ * it: "Review · N comments", then a card per comment as it was sent, drawn
+ * as GitHub draws one: a head with its file and lines, and who wrote it when
+ * not the user, then the lines it quotes, then its text. A long path loses
+ * the end of its folders to an ellipsis, so the file's name and lines always
+ * show.
  */
 export function ReviewFold({ review }: { readonly review: ReviewContextBlock }): JSX.Element {
   return (
@@ -70,21 +72,31 @@ export function ReviewFold({ review }: { readonly review: ReviewContextBlock }):
       <ol className="mt-1 flex w-full flex-col gap-1.5">
         {review.comments.map((comment) => {
           const author = nameAuthor(comment.author);
+          const folder = describeCommentFolder(comment.path);
           return (
             <li
               key={comment.id}
-              className="rounded-card border border-line-soft bg-surface px-3 py-2 text-row text-ink"
+              className="overflow-hidden rounded-card border border-line-soft bg-surface text-row text-ink"
             >
-              <p className="flex items-center gap-2 text-meta">
-                <span className="min-w-0 truncate font-mono text-fine text-muted">
-                  {comment.path}:{describeCommentLines(comment)}
+              <p className="flex items-center gap-2 border-b border-line-soft px-3 py-2 text-meta">
+                <span className="flex min-w-0 font-mono text-fine text-muted" title={comment.path}>
+                  <span className="truncate">{folder}</span>
+                  <span className="shrink-0 whitespace-pre">
+                    {folder === "" ? "" : "/"}
+                    {describeCommentPlace(comment)}
+                  </span>
                 </span>
                 {author === undefined ? null : (
                   <span className="shrink-0 text-faint">{author}</span>
                 )}
               </p>
-              <Excerpt excerpt={comment.excerpt} firstLine={comment.startLine} />
-              <p className="mt-1.5 wrap-break-word whitespace-pre-wrap">{comment.body}</p>
+              <Excerpt
+                excerpt={comment.excerpt}
+                path={comment.path}
+                firstLine={comment.startLine}
+                className="mt-0 rounded-none border-x-0 border-t-0"
+              />
+              <p className="px-3 py-2 wrap-break-word whitespace-pre-wrap">{comment.body}</p>
             </li>
           );
         })}
