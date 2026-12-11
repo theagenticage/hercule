@@ -242,7 +242,7 @@ export function ReviewThreadCard({
         ) : null}
       </div>
       {excerpt === undefined || lines === undefined ? null : (
-        <Excerpt excerpt={excerpt} firstLine={lines.startLine} />
+        <Excerpt excerpt={excerpt} path={thread.path} firstLine={lines.startLine} />
       )}
       {unfolded
         ? thread.comments.map((each, index) => (

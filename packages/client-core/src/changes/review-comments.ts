@@ -73,6 +73,13 @@ export const describeCommentPlace = (
   `${anchor.path.slice(anchor.path.lastIndexOf("/") + 1)}:${describeCommentLines(anchor)}`;
 
 /**
+ * Returns the folders of a comment's file: `src/app` for `src/app/cart.ts`,
+ * and an empty string for a file at the root.
+ */
+export const describeCommentFolder = (path: string): string =>
+  path.slice(0, Math.max(path.lastIndexOf("/"), 0));
+
+/**
  * Returns the comments that go with the user's next message, the composer's
  * chips, in the order they were included.
  */

@@ -131,8 +131,13 @@
   padding: 0;
   list-style: none;
 }
+/* Each card is drawn as GitHub draws a review comment: a head with the
+   file, the quoted lines flush under it, then the text, each divided by a
+   line. The quoted lines keep their sunken box, which 12px code needs for
+   its contrast. */
 .review-sent-card {
-  padding: 8px;
+  overflow: hidden;
+  padding-bottom: 8px;
   border-radius: var(--r-sm);
   background: var(--raised);
   box-shadow: inset 0 0 0 1px var(--line-soft);
@@ -143,8 +148,24 @@
   align-items: center;
   gap: 8px;
   margin: 0;
-  padding: 0 2px 6px;
+  padding: 8px 12px;
+  box-shadow: inset 0 -1px 0 var(--line-soft);
   font-size: var(--t-12);
+}
+/* The folders give way first, so the file's name and lines always show. */
+.review-sent-head .review-place {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.review-place-folder {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.review-sent-card .review-excerpt {
+  border-radius: 0;
+  box-shadow: inset 0 -1px 0 var(--line-soft);
 }
 .review-body {
   margin: 8px 2px 2px;
@@ -152,11 +173,14 @@
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+.review-sent-card .review-body {
+  margin: 8px 12px 0;
+}
 
 /* ---------- The lines a comment quotes ---------- */
+/* The numbers are one column, as wide as the longest number, beside the code. */
 .review-excerpt {
   display: flex;
-  flex-direction: column;
   margin: 0;
   padding: 6px 0;
   overflow-x: auto;
@@ -169,20 +193,17 @@
   font-size: var(--t-12);
   line-height: 1.6;
 }
-.review-excerpt-line {
-  display: flex;
-  padding-right: 10px;
-}
 .review-excerpt-no {
   flex: none;
-  width: 34px;
-  padding-right: 10px;
+  box-sizing: border-box;
+  min-width: 34px;
+  padding: 0 12px;
   color: var(--faint);
   text-align: right;
   user-select: none;
 }
 .review-excerpt code {
-  padding: 0;
+  padding: 0 12px 0 0;
   background: none;
   font-size: inherit;
   white-space: pre;

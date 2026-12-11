@@ -12,6 +12,7 @@ import { cutExcerpt } from "./patch-lines";
 import {
   buildReviewContext,
   decideRemovalFromMessage,
+  describeCommentFolder,
   describeCommentPlace,
   describeCommentRange,
   includeKeptComments,
@@ -239,6 +240,8 @@ describe("review comment list, formatting, and mutation helpers", () => {
       ),
     ).toEqual(["first", "second"]);
 
+    expect(describeCommentFolder("src/app/cart.ts")).toBe("src/app");
+    expect(describeCommentFolder("cart.ts")).toBe("");
     expect(describeCommentPlace({ path: "src/cart.ts", startLine: 11, endLine: 11 })).toBe(
       "cart.ts:11",
     );

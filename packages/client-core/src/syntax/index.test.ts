@@ -138,4 +138,13 @@ describe("the syntax store", () => {
     expect(listener).not.toHaveBeenCalled();
     expect(loads).toBe(1);
   });
+
+  it("colours a file's code by the extension of its name", async () => {
+    const { readFileLanguage, readSyntaxRuns } = await importLoadedStore();
+
+    expect(readFileLanguage("src/Users/User.cs")).toBe("cs");
+    expect(readFileLanguage("src/v1.2/Makefile")).toBeUndefined();
+    expect(readFileLanguage(".gitignore")).toBeUndefined();
+    expect(readSyntaxRuns("public bool IsDeleted;", readFileLanguage("User.cs")!)).not.toBeNull();
+  });
 });
