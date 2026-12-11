@@ -1350,8 +1350,10 @@ jobs:
       # The tag cannot be moved: GitHub refuses to let this job's token point
       # a tag at a commit whose workflow files differ from those of the commit
       # the tag points at now. So each publish deletes the release and its
-      # tag, and creates both again. An install in the minute between finds no
-      # release and refuses.
+      # tag, and creates both again. The assets go up first, to a draft under
+      # the tag `edge-draft`, while the current release stays in place; the
+      # swap after it is three API calls, so an install or an `upgrade` job
+      # finds no release for a second or two, not for the whole upload.
       #
       # GitHub also refuses to create the tag on a commit whose workflow files
       # differ from those on `main`. So when `main` has moved on since this
@@ -1361,11 +1363,16 @@ jobs:
       # for the newer commit publishes instead.
       - name: Publish the edge prerelease
         run: |
-          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
-          if [ "$main_sha" != "$GITHUB_SHA" ]; then
-            echo "::notice::main is at ${main_sha::7} now, not ${GITHUB_SHA::7}, so the run for the newer commit publishes edge."
-            exit 0
-          fi
+          # Run before the upload, and again after it: the upload takes about a
+          # minute, and `main` may move meanwhile.
+          stop_if_main_moved() {
+            main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+            if [ "$main_sha" != "$GITHUB_SHA" ]; then
+              echo "::notice::main is at ${main_sha::7} now, not ${GITHUB_SHA::7}, so the run for the newer commit publishes edge."
+              exit 0
+            fi
+          }
+          stop_if_main_moved
           title="$TAG (${GITHUB_SHA::7})"
           notes="$RUNNER_TEMP/notes.md"
           cat > "$notes" <<EOF
@@ -1379,18 +1386,27 @@ jobs:
 
           On macOS this installs the desktop app too. On Linux it prints the commands that install the desktop app's \`.deb\` or Arch package, which need root.
           EOF
+          # A run that stopped halfway, or found `main` moved after its upload,
+          # may have left its draft.
+          draft_tag="$TAG-draft"
+          gh release delete "$draft_tag" --yes > /dev/null 2>&1 || true
+          gh release create "$draft_tag" edge-assets/* --draft --target "$GITHUB_SHA" --prerelease \
+            --title "$title" --notes-file "$notes"
+          draft_url=$(gh release view "$draft_tag" --json apiUrl --jq .apiUrl)
+          stop_if_main_moved
           # The release or the tag may be gone already, after a run that
           # stopped halfway. A tag that is still there is caught below.
           gh release delete "$TAG" --yes > /dev/null 2>&1 || true
           gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" > /dev/null 2>&1 || true
-          # `--target` is ignored when the tag still exists, and the new
+          # `target_commitish` is ignored when the tag still exists, and the new
           # release would then point at an older commit than its assets.
           if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" > /dev/null 2>&1; then
-            echo "::error::Deleting the $TAG tag failed, so nothing was published. Delete the $TAG release and tag, then run this job again."
+            echo "::error::Deleting the $TAG tag failed, so the draft was not published. Delete the $TAG release and tag, then run this job again."
             exit 1
           fi
-          gh release create "$TAG" edge-assets/* --target "$GITHUB_SHA" --prerelease \
-            --title "$title" --notes-file "$notes"
+          # Publishing the draft creates the tag at `target_commitish`.
+          gh api --method PATCH "$draft_url" -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" \
+            -F draft=false > /dev/null
           # Checks the result itself, whatever went wrong on the way.
           tagged_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)
           if [ "$tagged_sha" != "$GITHUB_SHA" ]; then
