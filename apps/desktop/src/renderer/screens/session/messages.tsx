@@ -22,10 +22,16 @@ import {
   type Pose,
   type SenderReading,
 } from "@hercule/client-core";
-import type { Attachment, PromptContextBlock, ReviewContextBlock } from "@hercule/contract";
+import type {
+  ArtifactContextLine,
+  Attachment,
+  PromptContextBlock,
+  ReviewContextBlock,
+} from "@hercule/contract";
 import { buildHueStyle, Face, type Look } from "../../faces";
 import { CheckIcon } from "../../icons/check";
 import { CopyIcon } from "../../icons/copy";
+import { PaletteIcon } from "../../icons/palette";
 import { SentImages } from "../attachments/sent-images";
 import { ReviewFold } from "../review/review-fold";
 import { useCopyResult } from "../use-copy-result";
@@ -222,16 +228,22 @@ function SkillMessageText({
   );
 }
 
+/** Returns `artifact` as one text, which tells two artifact lines apart. */
+const formatArtifactLine = (artifact: ArtifactContextLine | undefined): string | undefined =>
+  artifact && `${artifact.artifactId}@${String(artifact.revision)} ${artifact.title}`;
+
 /**
  * Checks whether a message's props are the same as before, for `memo`. Props
  * are compared one by one, except two that the transcript builds again each
  * time it groups its rows: the context block (read out of the message's text)
- * counts as the same when its text is, and the attachments when their ids are.
+ * counts as the same when its text is, the artifact that sent it when its
+ * line is, and the attachments when their ids are.
  */
 export const hasSameMessageProps = <
   Props extends {
     readonly context?: PromptContextBlock | undefined;
     readonly review?: ReviewContextBlock | undefined;
+    readonly artifact?: ArtifactContextLine | undefined;
     readonly attachments: readonly Attachment[];
   },
 >(
@@ -244,12 +256,14 @@ export const hasSameMessageProps = <
         ? previous.context?.text === next.context?.text
         : key === "review"
           ? previous.review?.text === next.review?.text
-          : key === "attachments"
-            ? previous.attachments.length === next.attachments.length &&
-              previous.attachments.every(
-                (attachment, index) => attachment.id === next.attachments[index]?.id,
-              )
-            : Object.is(previous[key as keyof Props], next[key as keyof Props]);
+          : key === "artifact"
+            ? formatArtifactLine(previous.artifact) === formatArtifactLine(next.artifact)
+            : key === "attachments"
+              ? previous.attachments.length === next.attachments.length &&
+                previous.attachments.every(
+                  (attachment, index) => attachment.id === next.attachments[index]?.id,
+                )
+              : Object.is(previous[key as keyof Props], next[key as keyof Props]);
     if (!isSame) return false;
   }
   return true;
@@ -273,6 +287,8 @@ export const hasSameMessageProps = <
  * under them (`MessageContext`), and the message is 88% of the column.
  * When it carried Review Comments, `review` folds them under the bubble
  * (`ReviewFold`), and the message is 88% of the column too.
+ * A message an artifact's page sent reads "From" and the artifact's title
+ * above the bubble (`artifact`), the title it had when it sent.
  * A message sent with images and no text draws no bubble. A message steered
  * into the running turn reads "Steered" before its time. A message still on
  * its way into the session reads "Sending…" in place of its time.
@@ -290,6 +306,7 @@ export const UserMessage = memo(function UserMessage({
   text,
   context,
   review,
+  artifact,
   attachments,
   at,
   timezone,
@@ -303,6 +320,7 @@ export const UserMessage = memo(function UserMessage({
   readonly text: string;
   readonly context?: PromptContextBlock | undefined;
   readonly review?: ReviewContextBlock | undefined;
+  readonly artifact?: ArtifactContextLine | undefined;
   readonly attachments: readonly Attachment[];
   readonly at: string;
   readonly timezone: string;
@@ -332,6 +350,12 @@ export const UserMessage = memo(function UserMessage({
         {sender === undefined ? null : (
           <div className="msg-sender">
             {agent === undefined ? <SenderChipPlaceholder /> : <SenderChip sender={agent} />}
+          </div>
+        )}
+        {artifact === undefined ? null : (
+          <div className="msg-from">
+            <PaletteIcon size={12} />
+            From {artifact.title}
           </div>
         )}
         {attachments.length === 0 ? null : <SentImages attachments={attachments} />}

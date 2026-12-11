@@ -36,6 +36,10 @@ const buildConnectSources = (url: string): ReadonlyArray<string> => {
  * - `style-src` allows `'unsafe-inline'`: the diff view draws with inline
  *   `style` attributes and `<style>` elements in its shadow roots.
  *
+ * Frames may come from the controller's origin only, and with no controller
+ * from nowhere: the artifact frame (spec 13 §The artifact frame), which the
+ * renderer embeds sandboxed, is served by the controller.
+ *
  * Images may also come from:
  *
  * - `blob:` URLs: the renderer reads an attached image with the token in a
@@ -58,6 +62,7 @@ export const buildContentSecurityPolicy = (
     "default-src 'self'",
     `script-src 'self' 'wasm-unsafe-eval'${inlineScript}`,
     `connect-src ${connectSources.length === 0 ? "'none'" : connectSources.join(" ")}`,
+    `frame-src ${controllerUrl === null ? "'none'" : new URL(controllerUrl).origin}`,
     "img-src 'self' data: blob: https:",
     "font-src 'self'",
     "style-src 'self' 'unsafe-inline'",

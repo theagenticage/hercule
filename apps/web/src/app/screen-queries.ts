@@ -107,6 +107,42 @@ export const reviewCommentsQuery = (client: HerculeClient, sessionId: string) =>
   });
 
 /**
+ * Reads the artifacts of one session, or of every session that ran in one
+ * workspace, newest first, for the Artifacts surface's browser.
+ */
+export const artifactsQuery = (client: HerculeClient, scope: "session" | "workspace", id: string) =>
+  queryOptions({
+    queryKey: queryKeys.artifacts(scope, id),
+    queryFn: () =>
+      readEveryPage((page) =>
+        client.artifact.query({
+          query: scope === "session" ? { ...page, sessionId: id } : { ...page, workspaceId: id },
+        }),
+      ),
+  });
+
+/**
+ * Reads one artifact with its newest revision in full, its HTML and data, and
+ * the list of its revisions. A new revision reads it again.
+ */
+export const artifactNewestQuery = (client: HerculeClient, id: string) =>
+  queryOptions({
+    queryKey: queryKeys.artifactNewest(id),
+    queryFn: () => client.artifact.read({ params: { id }, query: {} }),
+  });
+
+/**
+ * Reads one artifact with the revision `revision` in full. A revision never
+ * changes, so it is never read again; its list of revisions may lag.
+ */
+export const artifactRevisionQuery = (client: HerculeClient, id: string, revision: number) =>
+  queryOptions({
+    queryKey: queryKeys.artifactRevision(id, revision),
+    queryFn: () => client.artifact.read({ params: { id }, query: { revision } }),
+    staleTime: Infinity,
+  });
+
+/**
  * Reads every project in a single page, for the project pickers. There are few
  * projects. If a task's project is not in the page, the task shows the project
  * id instead of claiming it has no project.

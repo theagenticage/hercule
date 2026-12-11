@@ -193,4 +193,22 @@ describe("UserMessage", () => {
     fireEvent.pointerEnter(fallbackChip);
     expect(queryCard()).toBeNull();
   });
+
+  it("names the artifact a message was sent from", () => {
+    render(
+      <UserMessage
+        text="Show March"
+        attachments={[]}
+        at="2026-09-29T09:14:00.000Z"
+        timezone="UTC"
+        today={Date.UTC(2026, 8, 29)}
+        artifact={{
+          artifactId: "019b0a4e-7c3d-7a11-8f00-3c2b1a0000a1",
+          revision: 2,
+          title: "Commits per week",
+        }}
+      />,
+    );
+    expect(screen.getByText("From Commits per week")).toBeTruthy();
+  });
 });

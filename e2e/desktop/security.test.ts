@@ -31,10 +31,10 @@ const APP_ORIGIN = "app://hercule";
 
 /**
  * The policy for a page with no saved controller, exactly as spec 17
- * (§Content-Security-Policy) writes it: `connect-src` is `'none'`.
+ * (§Content-Security-Policy) writes it: `connect-src` and `frame-src` are `'none'`.
  */
 const POLICY_WITHOUT_CONTROLLER =
-  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; img-src 'self' data: blob: https:; font-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'none'";
+  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; frame-src 'none'; img-src 'self' data: blob: https:; font-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'none'";
 
 /**
  * Makes the page break its own policy with a request `connect-src` refuses,
@@ -102,7 +102,7 @@ describe("the page's policy", () => {
     expect(violation!.policy).toBe(POLICY_WITHOUT_CONTROLLER);
   });
 
-  it("names the saved controller in connect-src, and nothing else", async () => {
+  it("names the saved controller in connect-src and frame-src, and nothing else", async () => {
     const controller = await startServerForTest((_request, response) => response.end());
     const { page } = await launchWithSavedController(controller.url);
     const ws = controller.url.replace(/^http:/, "ws:");
@@ -112,10 +112,48 @@ describe("the page's policy", () => {
     expect(violation!.directive).toBe("connect-src");
     expect(violation!.policy).toBe(
       POLICY_WITHOUT_CONTROLLER.replace(
-        "connect-src 'none'",
-        `connect-src ${controller.url} ${ws}`,
+        "connect-src 'none'; frame-src 'none'",
+        `connect-src ${controller.url} ${ws}; frame-src ${controller.url}`,
       ),
     );
+  });
+
+  it("embeds a frame from the saved controller and refuses one from any other origin", async () => {
+    const controller = await startServerForTest(answerWithEmptyPage);
+    const other = await startServerForTest(answerWithEmptyPage);
+    const { page } = await launchWithSavedController(controller.url);
+
+    const refused = await page.evaluate(
+      ([allowed, refused]) =>
+        new Promise<string[]>((resolve) => {
+          // A frame is checked as it starts to load, so the allowed frame's violation, were
+          // there one, comes before its load. Done once it has loaded and the other is refused.
+          const blocked: string[] = [];
+          let loaded = false;
+          const settle = (): void => {
+            if (loaded && blocked.length > 0) resolve(blocked);
+          };
+          document.addEventListener("securitypolicyviolation", (event) => {
+            if (event.effectiveDirective !== "frame-src") return;
+            blocked.push(event.blockedURI);
+            settle();
+          });
+          for (const url of [allowed!, refused!]) {
+            const frame = document.createElement("iframe");
+            frame.src = url;
+            if (url === allowed)
+              frame.onload = () => {
+                loaded = true;
+                settle();
+              };
+            document.body.append(frame);
+          }
+        }),
+      [`${controller.url}/artifact-frame/`, `${other.url}/artifact-frame/`],
+    );
+
+    // Chromium reports a refused frame of another origin by its origin alone.
+    expect(refused).toEqual([other.url]);
   });
 
   it("comes as a header with every file the app scheme serves, and with its 404", async () => {
@@ -222,7 +260,43 @@ describe("navigation and new windows", () => {
     expect(page.url()).toBe(`${APP_ORIGIN}/`);
   });
 
-  it("denies window.open, opening http and https links in the default browser and nothing else", async () => {
+  it("keeps an artifact frame on the frame document: it cannot navigate itself anywhere else", async () => {
+    const requested: string[] = [];
+    const controller = await startServerForTest((request, response) => {
+      requested.push(request.url!);
+      answerWithEmptyPage(request, response);
+    });
+    const { app, page } = await launchWithSavedController(controller.url);
+
+    const prevented = await app.evaluate(async ({ BrowserWindow }, frameUrl) => {
+      const contents = BrowserWindow.getAllWindows()[0]!.webContents;
+      const seen = new Map<string, boolean>();
+      const settled = new Promise<void>((resolve) => {
+        contents.on("will-frame-navigate", (event) => {
+          if (event.isMainFrame) return;
+          seen.set(new URL(event.url).pathname, event.defaultPrevented);
+          if (event.url.endsWith("/elsewhere")) resolve();
+        });
+      });
+      await contents.executeJavaScript(`new Promise((resolve) => {
+        const frame = document.createElement("iframe");
+        frame.sandbox = "allow-scripts";
+        frame.src = ${JSON.stringify(frameUrl)};
+        frame.onload = () => { frame.src = ${JSON.stringify(`${frameUrl}../elsewhere`)}; resolve(); };
+        document.body.append(frame);
+      })`);
+      await settled;
+      return Object.fromEntries(seen);
+    }, `${controller.url}/artifact-frame/`);
+
+    expect(prevented["/elsewhere"]).toBe(true);
+    expect(prevented["/artifact-frame/"]).not.toBe(true);
+    expect(requested).toContain("/artifact-frame/");
+    expect(requested).not.toContain("/elsewhere");
+    expect(page.url()).toBe(`${APP_ORIGIN}/`);
+  });
+
+  it("denies window.open, opening http, https and mailto links with the system and nothing else", async () => {
     const { app, page } = await launchForTest();
     const readOpened = await recordExternalOpens(app);
 
@@ -238,7 +312,11 @@ describe("navigation and new windows", () => {
     ]);
 
     expect(opened).toEqual([true, true, true, true, true]);
-    expect(await readOpened()).toEqual(["https://example.com/", "http://example.com/"]);
+    expect(await readOpened()).toEqual([
+      "https://example.com/",
+      "http://example.com/",
+      "mailto:someone@example.com",
+    ]);
     expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);
   });
 });

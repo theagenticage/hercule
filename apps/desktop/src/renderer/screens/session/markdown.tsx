@@ -21,7 +21,7 @@
  * a `<form>` shows its text but never a form. A caller can turn that off with
  * `embeddedHtml={false}`, which shows every tag as the characters written.
  */
-import { Component, Fragment, memo, useId, type JSX, type ReactNode } from "react";
+import { Component, Fragment, lazy, memo, Suspense, useId, type JSX, type ReactNode } from "react";
 import "./markdown.css";
 import {
   parseMarkdown,
@@ -33,6 +33,12 @@ import type { SessionSkill } from "@hercule/contract";
 import { CodeBlock } from "./code-block";
 import { AppLinkChip } from "./app-link-chip";
 import { HoverableSkillChip } from "./skill-chip";
+
+/**
+ * An artifact inside a message, loaded the first time a message shows one,
+ * so its code is not in the first screen's chunk.
+ */
+const ArtifactBlock = lazy(() => import("../artifacts/artifact-block"));
 
 /** What drawing a message needs besides the tree. */
 interface DrawContext {
@@ -101,6 +107,8 @@ function ImageLink({
  *   drawn as its text, or an image's address when it has no alt text. The
  *   address is relative to a file the screen cannot open, such as a skill's
  *   `reference.md`, so a link would lead nowhere.
+ * - An artifact is drawn as a block by its paragraph (`drawArtifactParagraph`).
+ *   One anywhere else, such as in a table cell or a link, is its title.
  * - A task item's checkbox and a footnote's back link each come with the
  *   space that separates them from the text beside them, so each is a
  *   Fragment: there is no single element to key.
@@ -247,6 +255,8 @@ function drawBlock(
 ): JSX.Element {
   switch (block.type) {
     case "paragraph":
+      if (block.children.some((inline) => inline.type === "artifact"))
+        return <Fragment key={key}>{drawArtifactParagraph(block.children, context)}</Fragment>;
       // A bare paragraph has no element to carry the key.
       return tight ? (
         <Fragment key={key}>{drawInlines(block.children, context)}</Fragment>
@@ -308,6 +318,51 @@ function drawBlock(
         </details>
       );
   }
+}
+
+/**
+ * Draws a paragraph that holds artifacts: each artifact as a block of its own
+ * (`ArtifactBlock`), between paragraphs of the text around it. A run of text
+ * that is only white space, such as the line break before a reference, is
+ * left out.
+ */
+function drawArtifactParagraph(
+  inlines: ReadonlyArray<MarkdownInline>,
+  context: DrawContext,
+): JSX.Element[] {
+  const drawn: JSX.Element[] = [];
+  let run: MarkdownInline[] = [];
+  const endRun = (): void => {
+    if (
+      run.some(
+        (inline) =>
+          inline.type !== "break" && !(inline.type === "text" && inline.text.trim() === ""),
+      )
+    )
+      drawn.push(<p key={drawn.length}>{drawInlines(run, context)}</p>);
+    run = [];
+  };
+  for (const inline of inlines) {
+    if (inline.type !== "artifact") {
+      run.push(inline);
+      continue;
+    }
+    endRun();
+    drawn.push(
+      <Suspense
+        key={drawn.length}
+        fallback={<div className="artifact-note">Drawing {inline.title}…</div>}
+      >
+        <ArtifactBlock
+          artifactId={inline.artifactId}
+          revision={inline.revision}
+          title={inline.title}
+        />
+      </Suspense>,
+    );
+  }
+  endRun();
+  return drawn;
 }
 
 /**

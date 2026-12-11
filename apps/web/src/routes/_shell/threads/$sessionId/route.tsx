@@ -18,6 +18,7 @@ import {
   workspacesQuery,
 } from "../../../../app/screen-queries";
 import { SidePaneSlot } from "../../../../app/side-pane-slot";
+import { ArtifactViewerContext } from "../../../../screens/artifacts/artifact-host";
 import { useSourceStaleness } from "../../../../screens/entity/use-source-staleness";
 import { ThreadDraftsProvider } from "../../../../app/thread-drafts";
 import { hasOpenOverlay } from "../../../../screens/side-pane/has-open-overlay";
@@ -101,6 +102,8 @@ const leavesMaximize = (event: KeyboardEvent): boolean =>
  * - `session` refetches the session when it changes elsewhere, such as a
  *   queued input being delivered, a turn finishing or a Request opening.
  * - `subagent` refetches the session's subagents when one starts or changes.
+ * - `artifact` refetches the artifacts the thread's pages and its side pane
+ *   show when one is put, while the page can be seen.
  * - On the thread's own page, which draws the Thread Card, `task`,
  *   `externalEntity` and `reviewComment` read again what the card draws,
  *   while the page can be seen (`useDocumentVisible`). They are held too
@@ -114,6 +117,9 @@ const leavesMaximize = (event: KeyboardEvent): boolean =>
  * While the tab can be seen, it also reports attention to the thread, so the
  * things its Task links and the pull requests of its branches are read again
  * at their source, even when the thread is archived (`useEntityAttention`).
+ *
+ * The thread's pages and its side pane show artifacts as viewed from this
+ * thread (`ArtifactViewerContext`): a page sends only to it.
  *
  * The side pane belongs to the work (`resolveWorkKey`), not the thread, so
  * it stays mounted, and keeps its scroll and its surface's state, while the
@@ -149,6 +155,7 @@ function ThreadLayout(): JSX.Element {
   useLiveInvalidation(live, queryClient, "task", cardLive);
   useLiveInvalidation(live, queryClient, "externalEntity", cardLive);
   useLiveInvalidation(live, queryClient, "reviewComment", cardLive);
+  useLiveInvalidation(live, queryClient, "artifact", visible);
   // What closed Entity tabs read from a source goes stale on a push that names it.
   useSourceStaleness(live, queryClient, visible);
   useEntityAttention(client, { kind: "thread", id: sessionId });
@@ -167,7 +174,7 @@ function ThreadLayout(): JSX.Element {
   }, [maximized, workKey]);
 
   return (
-    <>
+    <ArtifactViewerContext value={{ sessionId, workKey }}>
       <SidePaneSlot covers={maximized}>
         <SidePane workKey={workKey} sessionId={sessionId} openSubagentId={subagentId} />
       </SidePaneSlot>
@@ -184,6 +191,6 @@ function ThreadLayout(): JSX.Element {
           <Outlet />
         </ThreadDraftsProvider>
       </ThreadCardHost>
-    </>
+    </ArtifactViewerContext>
   );
 }

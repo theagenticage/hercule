@@ -3,6 +3,7 @@ import { Outlet, createFileRoute } from "@tanstack/react-router";
 import { isNotFound } from "@hercule/client-core";
 import { throwScreenNotFound } from "../../../../../app/last-screen";
 import {
+  ARTIFACT_TOPICS,
   REVIEW_COMMENT_TOPICS,
   useScreenTopicsLive,
   useSubagentsLive,
@@ -101,7 +102,8 @@ function ThreadPending(): JSX.Element {
  * only a thread's pages show subagents (spec 17 §What subagents cost); the
  * Office's drawer subscribes it the same way while it shows a thread. So is
  * the `reviewComment` topic, while the window can be seen too
- * (`REVIEW_COMMENT_TOPICS`). The shell already holds the `session` topic.
+ * (`REVIEW_COMMENT_TOPICS`), and so is the `artifact` topic
+ * (`ARTIFACT_TOPICS`). The shell already holds the `session` topic.
  *
  * The side pane of the thread's work stays as it was while the main pane
  * moves between the thread's pages, and between the sibling threads of the
@@ -112,6 +114,7 @@ function ThreadLayout(): JSX.Element {
   const { sessionId } = Route.useParams();
   useSubagentsLive(controller.live, queryClient, sessionId);
   useScreenTopicsLive(controller.live, queryClient, REVIEW_COMMENT_TOPICS);
+  useScreenTopicsLive(controller.live, queryClient, ARTIFACT_TOPICS);
   useKeepRequestDrafts(sessionId);
   useKeepThreadCopy(controller, queryClient, sessionId);
   useEntityAttention(controller.client, { kind: "thread", id: sessionId });

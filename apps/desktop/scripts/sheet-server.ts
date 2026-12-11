@@ -57,6 +57,56 @@ function serveDesigns(): Plugin {
   };
 }
 
+/** The artifact frame's runtime, its base sheet and the fonts the sheet asks for, as the controller embeds them. */
+const frameDir = fileURLToPath(
+  new URL("../../controller/src/http/artifact-frame/", import.meta.url),
+);
+const frameFontDirs = [
+  fileURLToPath(new URL("../../../packages/ui/src/fonts/", import.meta.url)),
+  fileURLToPath(new URL("../src/renderer/styles/fonts/", import.meta.url)),
+];
+
+/**
+ * Returns a Vite plugin that serves the artifact frame under /artifact-frame/,
+ * as the controller does (apps/controller/src/http/artifact-frame), so a
+ * specimen whose controller is this server draws its artifacts in the real
+ * frame. Only the document and its fonts are served.
+ */
+function serveArtifactFrame(): Plugin {
+  return {
+    name: "serve-artifact-frame",
+    configureServer(server) {
+      server.middlewares.use("/artifact-frame", (request, response, next) => {
+        const { pathname } = new URL(request.url ?? "/", "http://frame");
+        if (pathname === "/") {
+          Promise.all([
+            readFile(join(frameDir, "runtime.js"), "utf8"),
+            readFile(join(frameDir, "runtime.css"), "utf8"),
+          ]).then(([runtime, baseSheet]) => {
+            response.setHeader("Content-Type", "text/html; charset=utf-8");
+            response.end(
+              `<!doctype html>\n<html><head><meta charset="utf-8"><style>${baseSheet}</style></head>\n<body><script>${runtime}</script></body></html>\n`,
+            );
+          }, next);
+          return;
+        }
+        // The URL parser drops any `..` segment, so the name stays inside the font folders.
+        const name = /^\/fonts\/([\w.-]+\.woff2)$/.exec(pathname)?.[1];
+        if (name === undefined) return next();
+        Promise.any(frameFontDirs.map((dir) => readFile(join(dir, name)))).then(
+          (contents) => {
+            // The frame's origin is opaque, as the controller's frame is, so its fonts need CORS.
+            response.setHeader("Access-Control-Allow-Origin", "*");
+            response.setHeader("Content-Type", "font/woff2");
+            response.end(contents);
+          },
+          () => next(),
+        );
+      });
+    },
+  };
+}
+
 /**
  * Runs Electron with `captureScript` as its main file, which loads the sheets
  * from `sheetsUrl` and keeps its settings in `userDataDir`. Returns
@@ -125,7 +175,8 @@ export interface SpecimenServer {
 
 /**
  * Starts the renderer's Vite dev server on a free loopback port, serving the
- * specimen sheets under /specimens/ and docs/design under /design/. Returns
+ * specimen sheets under /specimens/, docs/design under /design/ and the
+ * artifact frame under /artifact-frame/. Returns
  * the sheets' address and a function that stops the server. Fails when the
  * server cannot start.
  */
@@ -141,7 +192,7 @@ export async function startSpecimenServer(): Promise<SpecimenServer> {
     // and reloads every open page, which destroys a page a capture is
     // reading. On a fresh machine, such as CI, that happened mid-run.
     optimizeDeps: { entries: ["specimens/*.html"] },
-    plugins: [serveDesigns()],
+    plugins: [serveDesigns(), serveArtifactFrame()],
     logLevel: "warn",
   });
   await server.listen();

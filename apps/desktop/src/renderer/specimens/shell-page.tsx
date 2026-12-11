@@ -54,6 +54,8 @@ import {
 } from "@tanstack/react-router";
 import type {
   Agent,
+  ArtifactSummary,
+  ArtifactWithRevision,
   Assistant,
   Connection,
   ConversationMessage,
@@ -115,6 +117,9 @@ import { HARNESSES, PROVIDERS } from "@hercule/client-core/testing";
 import type { Bridge } from "../../ipc/bridge";
 import {
   agentsQuery,
+  artifactNewestQuery,
+  artifactRevisionQuery,
+  artifactsQuery,
   assistantsQuery,
   connectionsQuery,
   controllerQuery,
@@ -345,6 +350,22 @@ export interface ThreadScreenRecords {
   readonly reviewComments?: ReadonlyArray<ReviewComment>;
   /** What the sources of the things the Task links answer, by entity id. None when left out. */
   readonly entityReads?: ReadonlyMap<string, EntitySourceRecords>;
+  /**
+   * The artifacts the thread's replies and its side pane read. With them, the controller's
+   * address is the specimen server's, which serves the real artifact frame. None when left out.
+   */
+  readonly artifacts?: ThreadArtifactsRecords;
+}
+
+/** What the artifacts of a thread's replies and of its side pane read. */
+export interface ThreadArtifactsRecords {
+  /** The artifacts drawn, each read at its revision, which is also its newest. */
+  readonly shown: ReadonlyArray<ArtifactWithRevision>;
+  /** The revisions a reply names whose read never answers, so the reply shows "Drawing". */
+  readonly reading: ReadonlyArray<{ readonly artifactId: string; readonly revision: number }>;
+  /** The thread's artifacts and its workspace's, newest first, as the browser lists them. */
+  readonly own: ReadonlyArray<ArtifactSummary>;
+  readonly workspace: ReadonlyArray<ArtifactSummary>;
 }
 
 /**
@@ -1021,6 +1042,29 @@ const seedQueryCache = (
         staleTime: 0,
       });
     }
+    if (opened.artifacts !== undefined) {
+      const { shown, reading, own, workspace } = opened.artifacts;
+      for (const artifact of shown) {
+        queryClient.setQueryData(artifactNewestQuery(client, artifact.id).queryKey, artifact);
+        queryClient.setQueryData(
+          artifactRevisionQuery(client, artifact.id, artifact.revision.revision).queryKey,
+          artifact,
+        );
+      }
+      for (const { artifactId, revision } of reading) {
+        const { queryKey } = artifactRevisionQuery(client, artifactId, revision);
+        keptReadingHashes.add(hashKey(queryKey));
+        void queryClient.prefetchQuery({
+          queryKey,
+          queryFn: () => new Promise<never>(() => undefined),
+        });
+      }
+      queryClient.setQueryData(artifactsQuery(client, "session", sessionId).queryKey, own);
+      queryClient.setQueryData(
+        artifactsQuery(client, "workspace", opened.session.workspaceId!).queryKey,
+        workspace,
+      );
+    }
     for (const sender of opened.senders ?? []) {
       queryClient.setQueryData(senderSessionQuery(client, sender.id).queryKey, sender.session);
     }
@@ -1168,6 +1212,7 @@ const buildRouter = (
   pendingSubmissions: PendingSubmissions,
   path: string,
   openThreadId: string | undefined,
+  controllerUrl: string,
   live: Live = SILENT_LIVE,
 ) => {
   const rootRoute = createRootRoute();
@@ -1181,7 +1226,7 @@ const buildRouter = (
   // (`uploads`, `threadCopies`), so a store added to it and missing here is a
   // type error.
   const controller: Omit<SavedController, "uploads" | "threadCopies"> = {
-    url: CONTROLLER_URL,
+    url: controllerUrl,
     client,
     live,
     pendingSubmissions,
@@ -1843,6 +1888,8 @@ async function mountShellSpecimen(
     pendingSubmissions,
     path,
     screens.thread?.session.id,
+    // The artifact frame is served by the specimen server (scripts/sheet-server.ts).
+    screens.thread?.artifacts === undefined ? CONTROLLER_URL : location.origin,
     screens.inbox?.isOffline === true ? OFFLINE_LIVE : SILENT_LIVE,
   );
   await router.load();

@@ -6,7 +6,7 @@
  * - a stretch plays once and ends standing, even with ambient motion off;
  * - an assistant's hat counts toward the height of its head.
  */
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { SessionPose } from "@hercule/client-core";
 import { buildAssistantLook, buildLook, type Look } from "../../../faces";
 import { STRETCH_SECONDS, type Action, type ColleagueRig } from "../../engine/contracts";
@@ -14,11 +14,18 @@ import type { Colleague } from "../../world/types";
 import { buildColleagueRig, setAmbientMotion } from "./index";
 import tokens from "../../../styles/tokens.css?raw";
 
+// Its test files share one page, so the sheet leaves with this file: later
+// files would otherwise read the tokens' motion durations and wait on motion.
+const style = document.createElement("style");
+
 beforeAll(() => {
   // The rig paints itself from the design tokens, which jsdom only has once tokens.css is loaded.
-  const style = document.createElement("style");
   style.textContent = tokens;
   document.head.append(style);
+});
+
+afterAll(() => {
+  style.remove();
 });
 
 afterEach(() => setAmbientMotion(true));

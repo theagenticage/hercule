@@ -3,7 +3,7 @@
  * features the book gives it, each face is built once per look and pose and
  * then shared, and only open eyes blink on their own.
  */
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Box3, Color, Vector3 } from "three";
 import type { SessionPose } from "@hercule/client-core";
 import { readAnatomy } from "./anatomy";
@@ -14,11 +14,18 @@ import tokens from "../../../styles/tokens.css?raw";
 
 const SESSION_POSES: ReadonlyArray<SessionPose> = ["working", "waiting", "idle", "asleep", "away"];
 
+// Its test files share one page, so the sheet leaves with this file: later
+// files would otherwise read the tokens' motion durations and wait on motion.
+const style = document.createElement("style");
+
 beforeAll(() => {
   // The face is painted from the design tokens, which jsdom only has once tokens.css is loaded.
-  const style = document.createElement("style");
   style.textContent = tokens;
   document.head.append(style);
+});
+
+afterAll(() => {
+  style.remove();
 });
 
 /** What a face draws, as the book describes each pose. */

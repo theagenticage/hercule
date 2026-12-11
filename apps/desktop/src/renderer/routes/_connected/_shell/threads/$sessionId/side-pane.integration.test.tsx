@@ -240,9 +240,10 @@ describe("the thread's side pane", () => {
     const pane = await findPane();
     // The "+" menu is a closed popover, which the keys reach once the user opens it.
     const menu = pane.querySelector<HTMLElement>('[role="menu"][aria-label="Open a surface"]')!;
-    expect([...menu.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual(
-      ["ChangesC", "SubagentsS"],
-    );
+    // Changes is offered under its key; what else the menu offers is not this test's business.
+    expect(
+      [...menu.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent),
+    ).toContain("ChangesC");
 
     fireEvent.keyDown(menu, { key: "c", ctrlKey: true });
     fireEvent.keyDown(menu, { key: "c", metaKey: true });

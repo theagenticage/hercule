@@ -166,3 +166,15 @@ table :is(th, td)[data-align="right"] {
 .markdown-failed {
   white-space: pre-wrap;
 }
+
+/* Not in the book. The line an artifact shows while its code loads and its
+   revision is read, and when the revision cannot be read: "Drawing <title>…".
+   The artifact itself is styled by artifacts.css. */
+.artifact-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: var(--t-13);
+}

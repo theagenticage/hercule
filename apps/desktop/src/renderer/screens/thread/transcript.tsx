@@ -102,6 +102,8 @@ const CONTEXT_CARD_ROW_HEIGHT = 104;
  * comments" adds the same.
  */
 const CONTEXT_FOLD_HEIGHT = 32;
+/** The height "From <artifact>" adds above a bubble an artifact's page sent, in CSS pixels: its 18px row and the 4px under it. */
+const FROM_ROW_HEIGHT = 22;
 /** The height the sender's chip adds above a bubble another agent sent, in CSS pixels: its 18px row and the 4px under it. */
 const SENDER_ROW_HEIGHT = 22;
 
@@ -124,7 +126,8 @@ const estimateBlockHeight = (block: ThreadBlock): number => {
           : CONTEXT_CARD_ROW_HEIGHT * Math.ceil(block.context.things.length / 2) +
             CONTEXT_FOLD_HEIGHT) +
         (block.review === undefined ? 0 : CONTEXT_FOLD_HEIGHT) +
-        (block.senderSessionId === undefined ? 0 : SENDER_ROW_HEIGHT)
+        (block.senderSessionId === undefined ? 0 : SENDER_ROW_HEIGHT) +
+        (block.artifact === undefined ? 0 : FROM_ROW_HEIGHT)
       );
     case "agent":
       return (
@@ -289,6 +292,7 @@ export function Transcript({
             text={block.text}
             context={block.context}
             review={block.review}
+            artifact={block.artifact}
             attachments={block.attachments}
             at={block.at}
             timezone={timezone}
