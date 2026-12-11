@@ -80,7 +80,7 @@ const countTabWaiting = (
   tab: SidePaneTab,
   comments: readonly CardWaitingComment[] | undefined,
 ): number => {
-  if (tab.kind === "subagents" || comments === undefined) return 0;
+  if (tab.kind === "subagents" || tab.kind === "artifacts" || comments === undefined) return 0;
   return comments.filter((comment) =>
     tab.kind === "changes"
       ? comment.checkoutId === tab.checkoutId
