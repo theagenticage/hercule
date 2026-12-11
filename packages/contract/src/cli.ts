@@ -6260,7 +6260,7 @@ export const CLI = {
       },
       input: {
         flag: "input",
-        help: "true lets the page send one message to this thread with hercule.send(text), from a click or key press. A revision without it keeps the previous revision's setting.",
+        help: "true lets the page send messages to this thread with hercule.send(text), only from a click or key press. A revision without it keeps the previous revision's setting.",
       },
       note: {
         flag: "note",

@@ -11,6 +11,7 @@ import type { EntityFieldValue } from "./groups/external-entity";
 import {
   appendPromptContext,
   composePrompt,
+  formatArtifactContext,
   formatReviewContext,
   replacePromptContextBoundary,
   splitPromptContext,
@@ -671,5 +672,28 @@ describe("a review block, for any comments and words", () => {
         expect(splitPromptContext(composePrompt(edited, replaced)).review?.comments).toEqual(list);
       }),
     );
+  });
+});
+
+describe("the artifact line", () => {
+  const artifact = { artifactId: FIRST_ID, revision: 2, title: 'Pick "B" (artifact:x@1).' };
+
+  it("reads back the revision and its title after the words, or alone", () => {
+    const line = formatArtifactContext(artifact);
+    expect(line).toBe(
+      `Sent by the user's click in the artifact "Pick \\"B\\" (artifact:x@1)." (artifact:${FIRST_ID}@2).`,
+    );
+    expect(splitPromptContext(composePrompt("Go with B.\n", line))).toEqual({
+      words: "Go with B.\n",
+      artifact,
+    });
+    expect(splitPromptContext(composePrompt("", line))).toEqual({ words: "", artifact });
+  });
+
+  it("is not found unless it is the last line, after a blank line", () => {
+    const line = formatArtifactContext(artifact);
+    expect(splitPromptContext(`Go with B.\n${line}`).artifact).toBeUndefined();
+    expect(splitPromptContext(`${line}\n\nmore`).artifact).toBeUndefined();
+    expect(splitPromptContext(line.replace(FIRST_ID, "not-an-id")).artifact).toBeUndefined();
   });
 });

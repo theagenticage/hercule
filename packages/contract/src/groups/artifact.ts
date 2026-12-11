@@ -52,7 +52,7 @@ const ArtifactHtml = bounded(1, MAX_ARTIFACT_HTML_LENGTH);
 export const ArtifactRevisionSummary = Schema.Struct({
   revision: ArtifactRevisionNumber,
   title: Schema.String,
-  /** Whether the page may send one message to its thread with `hercule.send` (spec 13). */
+  /** Whether the page may send messages to its thread with `hercule.send`, during user activation (spec 13 section 13). */
   takesInput: Schema.Boolean,
   /** What changed, as the author said; absent on a revision put without one. */
   note: Schema.optionalKey(Schema.String),
@@ -82,7 +82,7 @@ export const ArtifactRevision = Schema.Struct({
   ...ArtifactRevisionSummary.fields,
   html: Schema.String,
   /** The JSON value the page reads as `hercule.data`; `null` when the revision has none. */
-  data: Schema.Unknown,
+  data: Schema.Json,
 });
 
 export type ArtifactRevision = Schema.Schema.Type<typeof ArtifactRevision>;
@@ -121,8 +121,8 @@ export const ArtifactPutInput = closedStruct({
   title: Schema.optionalKey(ArtifactTitle),
   html: ArtifactHtml,
   /** Any JSON value; the page reads it as `hercule.data`, which is `null` when there is none. */
-  data: Schema.optionalKey(Schema.Unknown),
-  /** Lets the page send one message to its thread, from a click or key press. */
+  data: Schema.optionalKey(Schema.Json),
+  /** Lets the page send messages to its thread with `hercule.send`, during user activation. */
   input: Schema.optionalKey(Schema.Boolean),
   note: Schema.optionalKey(ArtifactNote),
 });

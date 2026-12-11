@@ -184,8 +184,10 @@ export {
 
 export {
   appendPromptContext,
+  type ArtifactContextLine,
   composePrompt,
   drawBoundaryToken,
+  formatArtifactContext,
   formatReviewContext,
   replacePromptContextBoundary,
   splitPromptContext,
