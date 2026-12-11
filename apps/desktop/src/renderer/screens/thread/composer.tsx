@@ -39,11 +39,7 @@ import {
   listIncludedComments,
   showsReviewRow,
 } from "@hercule/client-core/changes";
-import type {
-  ContextReference,
-  ReviewComment,
-  SessionInputPayload,
-} from "@hercule/contract";
+import type { ContextReference, ReviewComment, SessionInputPayload } from "@hercule/contract";
 import {
   harnessesQuery,
   modelProfilesQuery,
