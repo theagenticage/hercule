@@ -79,10 +79,12 @@ describe("buildQueryKeys", () => {
     assert.deepStrictEqual(buildQueryKeys("reviewComment", []), [queryKeys.reviewComments()]);
   });
 
-  it("reads every artifact listing and read again on an artifact push, which names sessions", () => {
-    const [listings, reads] = buildQueryKeys("artifact", ["session-1"]);
-    assert.isTrue(isPrefixOf(listings!, queryKeys.artifacts("workspace", "workspace-1")));
-    assert.isTrue(isPrefixOf(reads!, queryKeys.artifact("artifact-1", 2)));
+  it("reads every artifact listing and newest read again on an artifact push, never a fixed revision", () => {
+    const keys = buildQueryKeys("artifact", ["session-1"]);
+    const reads = (key: LiveQueryKey): boolean => keys.some((prefix) => isPrefixOf(prefix, key));
+    assert.isTrue(reads(queryKeys.artifacts("workspace", "workspace-1")));
+    assert.isTrue(reads(queryKeys.artifactNewest("artifact-1")));
+    assert.isFalse(reads(queryKeys.artifactRevision("artifact-1", 2)));
   });
 
   it("invalidates Work board, merge check, failure dot, and Task detail keys for ordinary vs derived task pushes", () => {

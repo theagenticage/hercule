@@ -480,16 +480,19 @@ export const queryKeys = {
   artifacts: (scope?: "session" | "workspace", id?: string): LiveQueryKey =>
     scope === undefined ? ["artifacts"] : ["artifacts", scope, id],
   /**
-   * One Artifact with one revision (`artifact.read`): with `revision`, that
-   * revision; with the id alone, the newest; with neither, the prefix of
-   * every read. Each read also lists the revisions, which a put changes.
+   * The newest revision of one Artifact (`artifact.read` without a
+   * revision), with the list of its revisions; without the id, the prefix of
+   * every such read. A put changes both, so the `artifact` topic reads them
+   * again.
    */
-  artifact: (id?: string, revision?: number): LiveQueryKey =>
-    id === undefined
-      ? ["artifact"]
-      : revision === undefined
-        ? ["artifact", id]
-        : ["artifact", id, revision],
+  artifactNewest: (id?: string): LiveQueryKey =>
+    id === undefined ? ["artifact-newest"] : ["artifact-newest", id],
+  /**
+   * One revision of one Artifact (`artifact.read` with the revision). A
+   * revision never changes, so no push reads it again; its list of revisions
+   * may lag, and is read from `artifactNewest`.
+   */
+  artifactRevision: (id: string, revision: number): LiveQueryKey => ["artifact", id, revision],
   /** Every page of the Wiki Page listing, newest first. */
   wikiPages: (): LiveQueryKey => ["wiki-pages"],
   /**
@@ -834,8 +837,9 @@ export const buildQueryKeys = (
   }
   // An Artifact push names the sessions whose artifacts changed, never the
   // artifacts, and a workspace's listing holds several sessions', so every
-  // listing and every read is read again: a read lists the revisions too.
-  if (topic === "artifact") return [queryKeys.artifacts(), queryKeys.artifact()];
+  // listing and every read of a newest revision is read again. A fixed
+  // revision never changes.
+  if (topic === "artifact") return [queryKeys.artifacts(), queryKeys.artifactNewest()];
   // Any Wiki Page change refetches every page of the listing. A page's own
   // read, and its older revisions under the same prefix, is refetched only
   // when the push lists its id, or when the push lists no ids.
