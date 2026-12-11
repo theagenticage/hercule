@@ -1374,9 +1374,30 @@ private class MessageMapper(private val breaks: Boolean, private val embeddedHtm
         val alt = extractPlainText(mapInlines(node.firstChild, source, textStart, textEnd, altContext, document, inLink = true))
         val (rawSrc, rawTitle) = readDestination(node, source, textStart, textEnd, end, document)
         val src = normalizeAddress(decodeCharacterReferences(rawSrc))
+        readArtifactReference(src, alt)?.let { return listOf(it) }
         if (isSafeAddress(src)) return listOf(MarkdownInline.Image(src, alt, decodeTitle(rawTitle)))
         return if (alt.isEmpty()) emptyList() else listOf(MarkdownInline.Text(alt))
     }
+}
+
+/** Matches an artifact reference's address: `artifact:<id>@<revision>`, the revision from 1. */
+private val ARTIFACT_ADDRESS = Regex("^artifact:([^@]*)@([1-9][0-9]*)$")
+
+/** JavaScript's `Number.MAX_SAFE_INTEGER`, the largest revision client-core reads. */
+private const val MAX_SAFE_INTEGER = 9_007_199_254_740_991L
+
+/**
+ * Returns the artifact node an image stands for, or null when its address is not an artifact
+ * reference. A reference with no `@`, an id that is not an id or a revision that is not a
+ * positive whole number is not one, so it falls to the address check, which refuses the scheme.
+ *
+ * A port of `readArtifactReference` in packages/client-core/src/markdown.ts.
+ */
+private fun readArtifactReference(src: String, title: String): MarkdownInline.Artifact? {
+    val match = ARTIFACT_ADDRESS.find(src) ?: return null
+    val (id, digits) = match.destructured
+    val revision = digits.toLongOrNull()?.takeIf { it <= MAX_SAFE_INTEGER } ?: return null
+    return if (isUuidV7(id)) MarkdownInline.Artifact(id, revision, title) else null
 }
 
 /**

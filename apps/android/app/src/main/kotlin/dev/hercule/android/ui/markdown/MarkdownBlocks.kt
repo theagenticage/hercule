@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -54,6 +55,8 @@ import dev.hercule.android.markdown.MarkdownDocument
 import dev.hercule.android.markdown.MarkdownFootnote
 import dev.hercule.android.markdown.MarkdownInline
 import dev.hercule.android.markdown.MarkdownListItem
+import dev.hercule.android.markdown.extractPlainText
+import dev.hercule.android.ui.artifact.ArtifactCard
 
 /*
  * Draws a parsed message, as the desktop's markdown.tsx draws its tree with markdown.css. The
@@ -274,7 +277,7 @@ private fun BlockColumn(
 @Composable
 private fun Block(block: MarkdownBlock, path: String, style: TextStyle, tight: Boolean, listDepth: Int, scope: MessageScope) {
     when (block) {
-        is MarkdownBlock.Paragraph -> InlineBlock(block.children, style, scope)
+        is MarkdownBlock.Paragraph -> ParagraphBlock(block.children, style, scope)
         is MarkdownBlock.Heading -> InlineBlock(block.children, scope.look.buildHeadingStyle(style.color), scope)
         is MarkdownBlock.List -> ListBlock(block, path, style, listDepth, scope)
         is MarkdownBlock.Blockquote -> {
@@ -296,6 +299,32 @@ private fun Block(block: MarkdownBlock, path: String, style: TextStyle, tight: B
         is MarkdownBlock.Table -> MarkdownTable(block, style, scope.look, scope.actions)
         MarkdownBlock.Rule -> Box(Modifier.fillMaxWidth().height(1.dp).background(scope.look.lineSoft))
         is MarkdownBlock.Details -> DetailsBlock(block, path, style, listDepth, scope)
+    }
+}
+
+/**
+ * Draws a paragraph in [style]: its text, and each artifact in it as a card of its own between
+ * the runs of text around it. A run of only white space, such as the line break before a
+ * reference on a line of its own, is left out.
+ */
+@Composable
+private fun ParagraphBlock(inlines: List<MarkdownInline>, style: TextStyle, scope: MessageScope) {
+    if (inlines.none { it is MarkdownInline.Artifact }) return InlineBlock(inlines, style, scope)
+    Column(verticalArrangement = Arrangement.spacedBy(scope.spacing.block)) {
+        val run = mutableListOf<MarkdownInline>()
+        val drawRun = @Composable {
+            if (extractPlainText(run).isNotBlank()) InlineBlock(run.toList(), style, scope)
+            run.clear()
+        }
+        for (inline in inlines) {
+            if (inline is MarkdownInline.Artifact) {
+                drawRun()
+                ArtifactCard(inline)
+            } else {
+                run += inline
+            }
+        }
+        drawRun()
     }
 }
 

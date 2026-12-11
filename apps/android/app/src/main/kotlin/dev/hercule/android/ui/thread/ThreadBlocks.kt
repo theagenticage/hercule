@@ -1,6 +1,8 @@
 package dev.hercule.android.ui.thread
 
 import androidx.compose.runtime.Immutable
+import dev.hercule.android.artifacts.ArtifactLine
+import dev.hercule.android.artifacts.splitArtifactLine
 import dev.hercule.android.ui.assistant.findOpenItem
 import dev.hercule.android.wire.ItemKind
 import dev.hercule.android.wire.ItemStatus
@@ -35,9 +37,17 @@ sealed interface ThreadBlock {
 /**
  * A message sent into the thread: by the user, or by the agent of the session [senderSessionId]
  * when another session's agent sent it (`hercule session input`), which is null for the user's.
+ * A message an artifact's page sent has the [artifact] that sent it, and its [text] is the
+ * words without the artifact line.
  */
 @Immutable
-data class UserBlock(override val key: String, val text: String, val at: Instant, val senderSessionId: String? = null) : ThreadBlock
+data class UserBlock(
+    override val key: String,
+    val text: String,
+    val at: Instant,
+    val senderSessionId: String? = null,
+    val artifact: ArtifactLine? = null,
+) : ThreadBlock
 
 /**
  * The items of one turn between two messages that are drawn ([isDrawnItem]). [startedAt] is the
@@ -275,7 +285,9 @@ fun buildThreadBlocks(
                     ItemKind.UserMessage -> {
                         closeStretch(turn, at)
                         val detail = readDetailObject(event.detail)
-                        slots += Placed(UserBlock(event.itemId, readText(detail, "text").orEmpty(), at, readText(detail, "senderSessionId")?.ifEmpty { null }))
+                        val text = readText(detail, "text").orEmpty()
+                        val sent = splitArtifactLine(text)
+                        slots += Placed(UserBlock(event.itemId, sent?.first ?: text, at, readText(detail, "senderSessionId")?.ifEmpty { null }, sent?.second))
                         // A message steered into the turn starts the next stretch.
                         turn.boundary = at
                     }

@@ -46,7 +46,7 @@ fun describeAppLinkFallback(kind: AppLinkKind, target: String): String =
     if (kind == AppLinkKind.Inbox) target else "${kind.label} · ${target.takeLast(8)}"
 
 /** Checks whether [value] is a canonical lowercase UUIDv7 (`8-4-4-4-12`). */
-private fun isUuidV7(value: String): Boolean {
+internal fun isUuidV7(value: String): Boolean {
     if (value.length != 36) return false
     for (index in value.indices) {
         val c = value[index]
