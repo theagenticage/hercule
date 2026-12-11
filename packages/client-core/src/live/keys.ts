@@ -472,6 +472,24 @@ export const queryKeys = {
   /** One MCP Server, as `mcpServer.read` returns it; without the id, the prefix of every server's page. */
   mcpServer: (id?: string): LiveQueryKey =>
     id === undefined ? ["mcp-server"] : ["mcp-server", id],
+  /**
+   * One listing of Artifacts (`artifact.query`), of a session's or of a
+   * workspace's; with neither, the prefix of every listing. Live topic:
+   * `artifact`, whose push names sessions, so every listing is read again.
+   */
+  artifacts: (scope?: "session" | "workspace", id?: string): LiveQueryKey =>
+    scope === undefined ? ["artifacts"] : ["artifacts", scope, id],
+  /**
+   * One Artifact with one revision (`artifact.read`): with `revision`, that
+   * revision; with the id alone, the newest; with neither, the prefix of
+   * every read. Each read also lists the revisions, which a put changes.
+   */
+  artifact: (id?: string, revision?: number): LiveQueryKey =>
+    id === undefined
+      ? ["artifact"]
+      : revision === undefined
+        ? ["artifact", id]
+        : ["artifact", id, revision],
   /** Every page of the Wiki Page listing, newest first. */
   wikiPages: (): LiveQueryKey => ["wiki-pages"],
   /**
@@ -814,6 +832,10 @@ export const buildQueryKeys = (
       ? [queryKeys.discussions(), queryKeys.discussion()]
       : [queryKeys.discussions(), ...ids.map((id) => queryKeys.discussion(id))];
   }
+  // An Artifact push names the sessions whose artifacts changed, never the
+  // artifacts, and a workspace's listing holds several sessions', so every
+  // listing and every read is read again: a read lists the revisions too.
+  if (topic === "artifact") return [queryKeys.artifacts(), queryKeys.artifact()];
   // Any Wiki Page change refetches every page of the listing. A page's own
   // read, and its older revisions under the same prefix, is refetched only
   // when the push lists its id, or when the push lists no ids.
