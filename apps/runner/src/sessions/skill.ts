@@ -38,7 +38,9 @@ export const SESSION_ORIENTATION = `This session runs inside Hercule, the platfo
 
 Other sessions are reached through Hercule. To start a session, on any harness or model, see \`hercule session spawn --help\`. To send a message to a session that exists, see \`hercule session input --help\`. If your harness has its own way to reach other sessions or agents outside this one, do not use it: Hercule would not see that work, and nobody could follow it. Your harness's own subagent tool, if it has one, starts a helper inside this session, and that is fine to use.
 
-In text read inside Hercule (your replies, discussion posts, and wiki pages — never in external PR comments or chat platforms), you can reference a Hercule object as a clickable Markdown link: \`[Title](hercule://<kind>/<id>)\` using its full UUIDv7 (not a short tail or \`me\`), where \`<kind>\` is \`session\`, \`workflow\`, \`run\`, \`task\`, \`assistant\`, \`discussion\`, \`wiki\`, \`project\`, or \`machine\`, or \`[Title](hercule://inbox/<external-ref>)\` for an Inbox item.`;
+In text read inside Hercule (your replies, discussion posts, and wiki pages — never in external PR comments or chat platforms), you can reference a Hercule object as a clickable Markdown link: \`[Title](hercule://<kind>/<id>)\` using its full UUIDv7 (not a short tail or \`me\`), where \`<kind>\` is \`session\`, \`workflow\`, \`run\`, \`task\`, \`assistant\`, \`discussion\`, \`wiki\`, \`project\`, or \`machine\`, or \`[Title](hercule://inbox/<external-ref>)\` for an Inbox item.
+
+Answer with an HTML artifact, not a markdown table or a long list, whenever seeing beats reading: numbers with a shape (a ranking such as which parts are biggest, a trend), options compared on several points, a flow or structure, UI or design options. Read all of \`hercule artifact put --help\` before your first one. A short or plain answer needs none.`;
 
 /** The one-paragraph summary a harness shows for the skill before the agent opens it. */
 export const SKILL_DESCRIPTION =

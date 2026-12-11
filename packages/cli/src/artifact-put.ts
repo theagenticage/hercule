@@ -45,39 +45,48 @@ export const ARTIFACT_PUT_HELP: HandWrittenHelp = {
   - a design question: mock the screen, or 2-4 options side by side, in real HTML
   - a flow, a structure, a timeline, a state machine
   - numbers with a shape: a trend, a ranking, a distribution
-  - several items compared on several points
+  - several items compared on several points: a table
   Not for an answer a sentence or a short list gives, not for code (use a code
   block), not when the user asked for text. A question that mentions a chart
   ("why does the chart break?") is not a request to draw one.
 
 HOW IT IS SHOWN
   Inside your reply, at the reply's width: about 700px on a desktop, 360px on a
-  phone. Its height follows its content. The user can open it beside the thread
-  or full screen. It wears the app's theme and follows it when it changes.
+  phone, under a header that shows its --title: start with the content, never
+  the title again. Its height follows its content. The user can open it beside
+  the thread or full screen. It wears the app's theme and follows it when it
+  changes.
 
 WHAT TO WRITE
-  A fragment: no <html>, <head> or <body>; content plus any <style> and <script>.
-  Scripts run once, in order. The page has no network: no fetch, no remote
-  scripts, styles, images or fonts, and no libraries are loaded. Plain DOM, CSS
-  and inline SVG do everything; images are data: URLs.
+  These rules win over any other chart or design guide you know.
+  The smallest page that answers, not a dashboard. A fragment: no <html>,
+  <head> or <body>; content plus any <style> and <script>. Scripts run once,
+  in order. Use one script in a { } block; bind events with addEventListener.
+  The page has no network: no fetch, no remote scripts, styles, images or
+  fonts, and no libraries are loaded. Plain DOM, CSS and inline SVG do
+  everything; images are data: URLs.
   The base sheet styles plain elements in the app's look: headings, p, a, code,
   pre, table, button, input, select, textarea, label. Classes: .sub (subtitle),
   .muted, .card, .row (flex), .grid (columns that wrap), .stats (big numbers,
   <small> labels), .chips (toggles; set aria-pressed), button.primary, td.num,
   .axis and .grid-line in SVG. data-tip="text" gives any element a tooltip.
-  Colours come only from the theme: var(--ink) --muted --faint --accent
-  --accent-ink --surface --sunken --raised --line --line-soft --divider --hover
-  --selected --ok --fail; data series use --series-1 to --series-8, in order.
+  Colours come only from the theme: var(--ink) --muted --faint --surface
+  --sunken --raised --line --line-soft --divider --hover --selected --ok --fail,
+  --accent for a fill with --accent-fg for text on it, --accent-ink for accent
+  text; data series use --series-1 to --series-8, in order.
   Mock UI with the same variables and it looks like the app.
   Never set a page background, never hard-code a colour, never wrap everything
   in a card, border or side padding: the thread draws the frame. Use fluid
   widths (%, flex, grid, an SVG viewBox with width="100%"); no vh, no
-  height:100%, nothing fixed wider than 340px.
+  height:100%, nothing fixed wider than 340px. Text in an SVG shrinks with it,
+  so give an SVG with labels a viewBox about 360 wide, width="100%",
+  style="max-width:480px" and text of 12px or more.
 
 DATA
-  --data <file.json> hands the file to the page as hercule.data. Write query
-  results to a file and pass it: the rows never enter your context. Never
-  paste rows into the HTML.
+  --data <file.json> hands the file to the page as hercule.data. Any data the
+  page draws, raw rows or numbers you computed from them, goes in that file;
+  the HTML only draws hercule.data. Write query results straight to the file:
+  the rows never enter your context.
 
 INTERACTION
   Interaction inside the page is free: tabs, filters, sorting, hover, toggles.
@@ -95,8 +104,8 @@ REVISING
 
 IN YOUR REPLY
   put prints ![<title>](artifact:<id>@<rev>). Paste it where it belongs in your
-  reply. The reader sees the artifact: don't describe it, say only what it
-  doesn't show.
+  reply. The reader sees the artifact: never repeat its numbers, rows or list
+  in words; say only what it doesn't show, such as a caveat or a next step.
 
 ERRORS
   put refuses a script that does not parse. An error in the user's view shows
