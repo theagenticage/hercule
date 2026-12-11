@@ -2060,6 +2060,55 @@ export const wikiPageQuery = (client: HerculeClient, pageId: string, revision?: 
   });
 
 /**
+ * Reads the Artifacts of one thread (`scope` "session") or of every thread
+ * of one workspace ("workspace"), newest first, following the cursor to the
+ * last page, for the Artifacts pane's browser. A push on the `artifact`
+ * topic reads them again.
+ */
+export const artifactsQuery = (client: HerculeClient, scope: "session" | "workspace", id: string) =>
+  queryOptions({
+    queryKey: queryKeys.artifacts(scope, id),
+    queryFn: () =>
+      readEveryPage((page) =>
+        client.artifact.query({
+          query: { ...(scope === "session" ? { sessionId: id } : { workspaceId: id }), ...page },
+        }),
+      ),
+    retry: isWorthRetrying,
+    ...LIVE_KEPT_READ_OPTIONS,
+  });
+
+/**
+ * Reads one Artifact at its newest revision, in full, with its revisions'
+ * summaries, for the Artifacts pane and its revision picker. A push on the
+ * `artifact` topic reads it again.
+ */
+export const artifactNewestQuery = (client: HerculeClient, artifactId: string) =>
+  queryOptions({
+    queryKey: queryKeys.artifactNewest(artifactId),
+    queryFn: () => client.artifact.read({ params: { id: artifactId }, query: {} }),
+    retry: isWorthRetrying,
+    ...LIVE_KEPT_READ_OPTIONS,
+  });
+
+/**
+ * Reads revision `revision` of one Artifact, in full: the one a reply names,
+ * or the one the pane's picker chooses. A revision never changes, so nothing
+ * reads it again; its list of revisions may lag the newest read's.
+ */
+export const artifactRevisionQuery = (
+  client: HerculeClient,
+  artifactId: string,
+  revision: number,
+) =>
+  queryOptions({
+    queryKey: queryKeys.artifactRevision(artifactId, revision),
+    queryFn: () => client.artifact.read({ params: { id: artifactId }, query: { revision } }),
+    retry: isWorthRetrying,
+    ...LIVE_KEPT_READ_OPTIONS,
+  });
+
+/**
  * Reads the session whose agent sent a message into a thread, or queued one
  * there, so the message can name its sender. Holds null when the sender
  * cannot be read, as `readSenderSession` says; the message then shows as from

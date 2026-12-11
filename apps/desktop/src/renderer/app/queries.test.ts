@@ -190,7 +190,7 @@ describe("removeQueryOnceUnobserved", () => {
       const removed = holdFourMessages();
       removeQueryOnceUnobserved(removed, KEY);
       expect(readHeldPositions(removed)).toEqual([1, 2, 3, 4]);
-      await vi.runAllTimersAsync();
+      await vi.advanceTimersByTimeAsync(0);
       expect(removed.getQueryCache().find({ queryKey: KEY })).toBeUndefined();
 
       const kept = holdFourMessages();
@@ -198,7 +198,7 @@ describe("removeQueryOnceUnobserved", () => {
       const unsubscribe = new QueryObserver(kept, { queryKey: KEY, enabled: false }).subscribe(
         () => {},
       );
-      await vi.runAllTimersAsync();
+      await vi.advanceTimersByTimeAsync(0);
       expect(readHeldPositions(kept)).toEqual([1, 2, 3, 4]);
       unsubscribe();
     } finally {

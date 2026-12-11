@@ -5,7 +5,7 @@ describe("buildContentSecurityPolicy", () => {
   it("lets the packaged app connect nowhere before a controller is saved", () => {
     // Spec 17's policy, word for word, with connect-src 'none'.
     expect(buildContentSecurityPolicy(null, null)).toBe(
-      "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; img-src 'self' data: blob: https:; " +
+      "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; frame-src 'none'; img-src 'self' data: blob: https:; " +
         "font-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; " +
         "base-uri 'self'; form-action 'none'",
     );
@@ -14,9 +14,15 @@ describe("buildContentSecurityPolicy", () => {
   it("lets the packaged app connect to the saved controller over HTTP and WebSocket only", () => {
     expect(buildContentSecurityPolicy("http://127.0.0.1:4937", null)).toBe(
       "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; " +
-        "connect-src http://127.0.0.1:4937 ws://127.0.0.1:4937; img-src 'self' data: blob: https:; " +
+        "connect-src http://127.0.0.1:4937 ws://127.0.0.1:4937; frame-src http://127.0.0.1:4937; img-src 'self' data: blob: https:; " +
         "font-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; " +
         "base-uri 'self'; form-action 'none'",
+    );
+  });
+
+  it("embeds frames from the saved controller's origin only", () => {
+    expect(buildContentSecurityPolicy("https://hercule.example:8443/some/path", null)).toContain(
+      "; frame-src https://hercule.example:8443; ",
     );
   });
 
@@ -39,7 +45,7 @@ describe("buildContentSecurityPolicy", () => {
     expect(buildContentSecurityPolicy("http://127.0.0.1:4937", "http://127.0.0.1:5199/")).toBe(
       "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'; " +
         "connect-src http://127.0.0.1:4937 ws://127.0.0.1:4937 http://127.0.0.1:5199 ws://127.0.0.1:5199; " +
-        "img-src 'self' data: blob: https:; font-src 'self'; style-src 'self' 'unsafe-inline'; " +
+        "frame-src http://127.0.0.1:4937; img-src 'self' data: blob: https:; font-src 'self'; style-src 'self' 'unsafe-inline'; " +
         "object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'none'",
     );
   });

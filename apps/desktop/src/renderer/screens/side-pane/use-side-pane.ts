@@ -11,7 +11,8 @@
  *   and its sibling threads, and each of their pages, show the pane as the
  *   user left it there. When a thread's work key changes, such as when the
  *   thread moves to another Task, the pane shows the new work's layout; no
- *   state moves between keys.
+ *   state moves between keys. The artifact its Artifacts tab shows is kept
+ *   the same way, beside the layout.
  * - The width is one value for every thread, kept in `localStorage`, because
  *   it depends on the screen rather than on the thread.
  *
@@ -23,6 +24,7 @@ import { CLOSED_SIDE_PANE, parseSidePaneWidth, type SidePaneLayout } from "@herc
 const WIDTH_KEY = "hercule.side-pane.width";
 
 const layouts = new Map<string, SidePaneLayout>();
+const shownArtifacts = new Map<string, string>();
 
 /**
  * Returns a set of listeners with a `subscribe` for `useSyncExternalStore`
@@ -127,6 +129,21 @@ export function useSidePaneLayout(workKey: string): {
 }
 
 /**
+ * Returns the artifact the Artifacts tab of the work `workKey` shows, or
+ * undefined before one is chosen, when `selectThreadArtifacts` picks it.
+ * Renders the caller again when it changes.
+ */
+export function usePaneArtifact(workKey: string): string | undefined {
+  return useSyncExternalStore(layoutListeners.subscribe, () => shownArtifacts.get(workKey));
+}
+
+/** Shows the artifact `artifactId` in the Artifacts tab of the work `workKey`. */
+export const showPaneArtifact = (workKey: string, artifactId: string): void => {
+  shownArtifacts.set(workKey, artifactId);
+  layoutListeners.notify();
+};
+
+/**
  * Returns the width the user last dragged the side pane to, or undefined
  * before the first drag, and a function that stores a new one. When the
  * storage refuses the new width, the pane keeps the width it had, which
@@ -150,5 +167,6 @@ export function useSidePaneWidth(): readonly [number | undefined, (width: number
 /** Forgets every work's side pane layout, so each test starts with every pane closed. */
 export const forgetSidePaneLayouts = (): void => {
   layouts.clear();
+  shownArtifacts.clear();
   layoutListeners.notify();
 };

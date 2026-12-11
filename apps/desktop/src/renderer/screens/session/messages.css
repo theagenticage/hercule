@@ -114,6 +114,19 @@
 .msg-sender > * {
   flex: none;
 }
+/* Not in the book. A message an artifact's page sent reads "From" and the
+   artifact's title above the bubble, on the right like the bubble. */
+.msg-from {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: var(--t-12);
+  line-height: var(--line-18);
+}
+
 /* The agent's bubble takes its hue, as the book's `.chip--who` takes it. In
    a dark theme the full tint reads as a block of colour, so it is mixed into
    the neutral bubble there: the bubble stays as light as the user's beside
