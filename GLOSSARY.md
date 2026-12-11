@@ -201,7 +201,7 @@ What the composer hands the system when the user sends: the message draft plus e
 _Avoid_: send, payload, message (bare)
 
 **Artifact**:
-An HTML page a session puts with `hercule artifact put` to show the user something seeing explains better than reading: UI mockups and design options, diagrams, tables, charts, small tools. It belongs to the session that put it and keeps every Artifact Revision. A reply shows one revision where `![title](artifact:<id>@<revision>)` stands, in a sandboxed frame that wears the app's theme and has no network; the thread's Artifacts pane shows the newest and lists the artifacts of every thread of the workspace. Its HTML and data live in the controller's database, so it outlives its workspace and every client on every machine shows it. Only `html` artifacts exist in v1.
+An HTML page a session puts with `hercule artifact put` to show the user something seeing explains better than reading: UI mockups and design options, diagrams, tables, charts, small tools. It belongs to the session that put it and keeps every Artifact Revision. A reply shows one revision where `![title](artifact:<id>@<revision>)` stands, in a sandboxed frame that wears the app's theme and has no network; the thread's Artifacts pane shows the newest and lists the artifacts of every thread of the workspace. Its rows live in the controller's database and its HTML and data in files in the Data Root, named by their content's hash, so it outlives its workspace and every client on every machine shows it. Only `html` artifacts exist in v1.
 _Avoid_: attachment (an Attachment is an image in a prompt or a tool result, not an Artifact), visualization, viz, widget, canvas, preview
 
 **Artifact Revision**:

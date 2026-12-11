@@ -7,7 +7,8 @@
  * - the header, as JSON;
  * - the database copy;
  * - each attachment file, in header order;
- * - each Skill Revision's archive file, in header order.
+ * - each Skill Revision's archive file, in header order;
+ * - each artifact file, in header order.
  *
  * The format is not a public API payload. The caller holds a promotion token,
  * not a user credential, and only `hercule promote` reads it.
@@ -24,7 +25,7 @@ const MAGIC = new TextEncoder().encode("HCL1");
 const HEADER_START = MAGIC.byteLength + 4;
 
 /** The only format version this build writes and reads. */
-export const TRANSFER_FORMAT_VERSION = 1;
+export const TRANSFER_FORMAT_VERSION = 2;
 
 const ByteLength = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
@@ -46,6 +47,16 @@ export const TransferHeader = Schema.Struct({
   skillRevisions: Schema.Array(
     Schema.Struct({ revisionHash: SkillRevisionHash, byteLength: ByteLength }),
   ),
+  /**
+   * Each artifact file that follows the archives, one per distinct hash an
+   * `artifact_revisions` row names, by that hash, which is also its file name.
+   */
+  artifactFiles: Schema.Array(
+    Schema.Struct({
+      hash: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+      byteLength: ByteLength,
+    }),
+  ),
 });
 
 export type TransferHeader = Schema.Schema.Type<typeof TransferHeader>;
@@ -63,12 +74,13 @@ export interface ByteRange {
   readonly end: number;
 }
 
-/** A transfer file, read: its header, and where the database, each attachment and each Skill Revision archive sit in it. */
+/** A transfer file, read: its header, and where the database and each file after it sit in it. */
 export interface TransferLayout {
   readonly header: TransferHeader;
   readonly database: ByteRange;
   readonly attachments: ReadonlyArray<ByteRange & { readonly id: string }>;
   readonly skillRevisions: ReadonlyArray<ByteRange & { readonly revisionHash: string }>;
+  readonly artifactFiles: ReadonlyArray<ByteRange & { readonly hash: string }>;
 }
 
 /** Encodes the magic, the header length and the header that precede the database bytes. */
@@ -91,21 +103,27 @@ const streamFile = (path: string): Stream.Stream<Uint8Array, TransferBundleError
 
 /**
  * Streams a transfer: the header, then the file at `databasePath`, then each
- * file in `attachmentPaths`, then each file in `skillArchivePaths`. The
- * attachments and the archives must be in the order of `header.attachments`
- * and `header.skillRevisions`. Fails with `TransferBundleError` when a file
- * cannot be read.
+ * file in `attachmentPaths`, `skillArchivePaths` and `artifactFilePaths`,
+ * each in the order of its list in the header (`attachments`,
+ * `skillRevisions`, `artifactFiles`). Fails with `TransferBundleError` when a
+ * file cannot be read.
  */
 export const streamTransfer = (
   header: TransferHeader,
   databasePath: string,
   attachmentPaths: ReadonlyArray<string>,
   skillArchivePaths: ReadonlyArray<string>,
+  artifactFilePaths: ReadonlyArray<string>,
 ): Stream.Stream<Uint8Array, TransferBundleError> =>
   Stream.concat(
     Stream.succeed(encodeTransferHeader(header)),
     Stream.flatMap(
-      Stream.fromIterable([databasePath, ...attachmentPaths, ...skillArchivePaths]),
+      Stream.fromIterable([
+        databasePath,
+        ...attachmentPaths,
+        ...skillArchivePaths,
+        ...artifactFilePaths,
+      ]),
       streamFile,
     ),
   );
@@ -168,6 +186,11 @@ export const readTransferLayout = (
       offset = range.end;
       return range;
     });
+    const artifactFiles = header.artifactFiles.map(({ hash, byteLength }) => {
+      const range = { hash, start: offset, end: offset + byteLength };
+      offset = range.end;
+      return range;
+    });
     if (offset !== size) {
       return yield* new TransferBundleError({
         message:
@@ -176,5 +199,5 @@ export const readTransferLayout = (
             : "the promotion transfer has more bytes than its header accounts for",
       });
     }
-    return { header, database, attachments, skillRevisions };
+    return { header, database, attachments, skillRevisions, artifactFiles };
   });

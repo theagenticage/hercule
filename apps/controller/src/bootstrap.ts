@@ -70,6 +70,7 @@ import { Notifier, NotifierLayer } from "./notifications";
 import { Credentials, CredentialsLayer, hashToken, mintToken } from "./credentials";
 import { Users, UsersLayer } from "./users";
 import { sweepSkillArchives } from "./skills";
+import { sweepArtifactFiles } from "./artifacts";
 import {
   PermissionProfilesLayer,
   SessionTokensLayer,
@@ -539,6 +540,9 @@ export const bootWith = <A, E>(
             error,
           ),
         );
+        // Before the controller serves requests, for the same reason, it
+        // removes the artifact files a put or a crash left behind.
+        yield* sweepArtifactFiles;
         yield* seed;
 
         // After the migrations and the identity, because a plugin that
