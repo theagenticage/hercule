@@ -34,7 +34,7 @@ ARG NODE_VERSION=24.14.0
 ARG BUN_VERSION=1.4.4
 ARG PNPM_VERSION=10.12.1
 
-ENV ELECTRON_CACHE=/cache/electron \
+ENV electron_config_cache=/cache/electron \
     ELECTRON_BUILDER_CACHE=/cache/electron-builder
 
 RUN pacman -Syu --noconfirm --needed --disable-sandbox \
