@@ -27,6 +27,7 @@ import {
 } from "@hercule/protocol";
 import { CurrentActor, type Actor } from "../actor";
 import { HerculeHome } from "../config";
+import { buildArtifactFilePath, hashArtifactContent } from "../artifacts";
 import { binaryVersion, openDatabase, openDatabaseCopy, runMigrations } from "../db";
 import { AuditLogLayer } from "../events";
 import { createMasterKey, openKeyStore, type SecurityRunner } from "../secrets";
@@ -39,6 +40,9 @@ import {
 import { streamTransfer, TRANSFER_FORMAT_VERSION } from "./bundle";
 import { encodeBase64Url } from "./crypto";
 import { receiveTransfer, reserveHome } from "./receive";
+
+/** An artifact file a test transfer carries. */
+const PAGE = { hash: hashArtifactContent("<p>page</p>"), content: "<p>page</p>" };
 
 /** The controller every transfer in this file comes from, and the one its preview showed. */
 const CONTROLLER_ID = "0198e4b0-0000-7000-8000-000000000001";
@@ -61,12 +65,14 @@ interface SentSkillRevision {
 
 /**
  * Writes a transfer of the database at `database` to a file and returns its
- * path. It carries each of `skillRevisions` after the database.
+ * path. It carries each of `skillRevisions`, then each of `artifactFiles`,
+ * after the database.
  */
 const writeTransferOf = async (
   database: string,
   schemaVersion: number,
   skillRevisions: ReadonlyArray<SentSkillRevision>,
+  artifactFiles: ReadonlyArray<{ readonly hash: string; readonly content: string }> = [],
 ): Promise<string> => {
   const header = {
     formatVersion: TRANSFER_FORMAT_VERSION,
@@ -79,6 +85,10 @@ const writeTransferOf = async (
       revisionHash,
       byteLength: archive.byteLength,
     })),
+    artifactFiles: artifactFiles.map(({ hash, content }) => ({
+      hash,
+      byteLength: Buffer.byteLength(content),
+    })),
   } as const;
   const archivePaths = skillRevisions.map(({ archive }, index) => {
     const path = join(dir, `sent-${String(index)}.tar`);
@@ -86,7 +96,19 @@ const writeTransferOf = async (
     return path;
   });
   const chunks = await Effect.runPromise(
-    Stream.runCollect(streamTransfer(header, database, [], archivePaths)),
+    Stream.runCollect(
+      streamTransfer(
+        header,
+        database,
+        [],
+        archivePaths,
+        artifactFiles.map(({ content }, index) => {
+          const path = join(dir, `sent-artifact-${String(index)}`);
+          writeFileSync(path, content);
+          return path;
+        }),
+      ),
+    ),
   );
   const path = join(dir, "transfer");
   writeFileSync(path, Buffer.concat([...chunks]));
@@ -95,13 +117,15 @@ const writeTransferOf = async (
 
 /**
  * Writes a transfer to a file and returns its path. Its database holds an
- * empty `secrets` table and a `skill_revisions` row per hash of
- * `skillRevisions`, the two tables a receive reads, so the transfer is
- * received whole. It carries each of `skillRevisions` after the database.
+ * empty `secrets` table, a `skill_revisions` row per hash of
+ * `skillRevisions`, and an `artifact_revisions` row naming each hash of
+ * `artifactFiles`, the tables a receive reads, so the transfer is received
+ * whole. It carries each of them after the database.
  */
 const writeTransfer = async (
   schemaVersion: number,
   skillRevisions: ReadonlyArray<SentSkillRevision> = [],
+  artifactFiles: ReadonlyArray<{ readonly hash: string; readonly content: string }> = [],
 ): Promise<string> => {
   const database = join(dir, "database");
   await Effect.runPromise(
@@ -112,9 +136,13 @@ const writeTransfer = async (
       for (const { revisionHash } of skillRevisions) {
         yield* sql`INSERT INTO skill_revisions (hash) VALUES (${revisionHash})`;
       }
+      yield* sql`CREATE TABLE artifact_revisions (html_hash, data_hash)`;
+      for (const { hash } of artifactFiles) {
+        yield* sql`INSERT INTO artifact_revisions (html_hash) VALUES (${hash})`;
+      }
     }).pipe(Effect.provide(openDatabaseCopy(database))),
   );
-  return writeTransferOf(database, schemaVersion, skillRevisions);
+  return writeTransferOf(database, schemaVersion, skillRevisions, artifactFiles);
 };
 
 const buildHomeB = () => buildHomePaths(join(dir, "home"), "data");
@@ -297,6 +325,7 @@ describe("reserveHome", () => {
     );
     for (const refusal of refusals) expect(refusal).toContain("is already open");
     expect(readdirSync(paths.dataDir).sort()).toEqual([
+      "artifacts",
       "attachments",
       "controller.lock",
       "hercule.db",
@@ -347,6 +376,25 @@ describe("receiveTransfer", () => {
     );
     expect(JSON.stringify(exit)).toContain(
       `the archive of Skill Revision ${revisionHash} failed its checks (the archive's files do not match the revision's hash), so the transfer was changed on the way`,
+    );
+    expectHomeLeftEmpty(paths);
+  });
+
+  it("writes each artifact file, as sent", async () => {
+    const paths = buildHomeB();
+    await Effect.runPromise(receiveIntoHome(paths, await writeTransfer(1, [], [PAGE])));
+    expect(readFileSync(buildArtifactFilePath(paths.dataDir, PAGE.hash), "utf8")).toBe(
+      PAGE.content,
+    );
+  });
+
+  it("refuses an artifact file that does not hash to its name", async () => {
+    const paths = buildHomeB();
+    const exit = await Effect.runPromiseExit(
+      receiveIntoHome(paths, await writeTransfer(1, [], [{ ...PAGE, content: "<p>forged</p>" }])),
+    );
+    expect(JSON.stringify(exit)).toContain(
+      `the artifact file ${PAGE.hash} does not hash to its name, so the transfer was changed on the way`,
     );
     expectHomeLeftEmpty(paths);
   });

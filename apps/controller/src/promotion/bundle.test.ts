@@ -14,6 +14,7 @@ const header = {
   databaseByteLength: 4,
   attachments: [{ id: "0198e4b0-0000-7000-8000-000000000002", byteLength: 3 }],
   skillRevisions: [{ revisionHash: "c".repeat(64), byteLength: 2 }],
+  artifactFiles: [{ hash: "d".repeat(64), byteLength: 1 }],
 } as const;
 
 let dir: string;
@@ -27,8 +28,9 @@ afterEach(() => {
 });
 
 /**
- * Streams a transfer of a 4-byte database, one 3-byte attachment and one
- * 2-byte Skill Revision archive into a file, and returns its path.
+ * Streams a transfer of a 4-byte database, one 3-byte attachment, one
+ * 2-byte Skill Revision archive and one 1-byte artifact file into a file,
+ * and returns its path.
  */
 const writeTransfer = async (): Promise<string> => {
   const database = join(dir, "database");
@@ -37,8 +39,10 @@ const writeTransfer = async (): Promise<string> => {
   writeFileSync(database, new Uint8Array([1, 2, 3, 4]));
   writeFileSync(attachment, new Uint8Array([9, 8, 7]));
   writeFileSync(archive, new Uint8Array([6, 5]));
+  const artifactFile = join(dir, "artifact");
+  writeFileSync(artifactFile, new Uint8Array([4]));
   const chunks = await Effect.runPromise(
-    Stream.runCollect(streamTransfer(header, database, [attachment], [archive])),
+    Stream.runCollect(streamTransfer(header, database, [attachment], [archive], [artifactFile])),
   );
   const path = join(dir, "transfer");
   writeFileSync(path, Buffer.concat([...chunks]));
@@ -46,7 +50,7 @@ const writeTransfer = async (): Promise<string> => {
 };
 
 describe("the promotion transfer format", () => {
-  it("reads back the header and where the database, each attachment and each Skill Revision sit", async () => {
+  it("reads back the header and where the database and each file after it sit", async () => {
     const path = await writeTransfer();
     const layout = await Effect.runPromise(readTransferLayout(path));
     expect(layout.header).toEqual(header);
@@ -60,6 +64,10 @@ describe("the promotion transfer format", () => {
     const [revision] = layout.skillRevisions;
     expect(revision?.revisionHash).toBe(header.skillRevisions[0].revisionHash);
     expect([...bytes.subarray(revision!.start, revision!.end)]).toEqual([6, 5]);
+    expect(layout.artifactFiles).toHaveLength(1);
+    const [artifactFile] = layout.artifactFiles;
+    expect(artifactFile?.hash).toBe(header.artifactFiles[0].hash);
+    expect([...bytes.subarray(artifactFile!.start, artifactFile!.end)]).toEqual([4]);
   });
 
   it("refuses a file that is not a promotion transfer", async () => {
@@ -97,18 +105,26 @@ describe("the promotion transfer format", () => {
     expect(JSON.stringify(exit)).toContain("header is not one this build can read");
   });
 
-  it("refuses a revision hash that is not a hash, so no file name escapes the skills directory", async () => {
-    const forged = JSON.stringify({
-      ...header,
-      databaseByteLength: 0,
-      attachments: [],
-      skillRevisions: [{ revisionHash: "../../x", byteLength: 0 }],
-    });
-    const length = Buffer.alloc(4);
-    length.writeUInt32BE(Buffer.byteLength(forged));
-    const path = join(dir, "transfer");
-    writeFileSync(path, Buffer.concat([Buffer.from("HCL1"), length, Buffer.from(forged)]));
-    const exit = await Effect.runPromiseExit(readTransferLayout(path));
-    expect(JSON.stringify(exit)).toContain("header is not one this build can read");
-  });
+  it.each([
+    ["a revision hash", { skillRevisions: [{ revisionHash: "../../x", byteLength: 0 }] }],
+    ["an artifact file hash", { artifactFiles: [{ hash: "../../x", byteLength: 0 }] }],
+  ])(
+    "refuses %s that is not a hash, so no file name escapes its directory",
+    async (_, forgedPart) => {
+      const forged = JSON.stringify({
+        ...header,
+        databaseByteLength: 0,
+        attachments: [],
+        skillRevisions: [],
+        artifactFiles: [],
+        ...forgedPart,
+      });
+      const length = Buffer.alloc(4);
+      length.writeUInt32BE(Buffer.byteLength(forged));
+      const path = join(dir, "transfer");
+      writeFileSync(path, Buffer.concat([Buffer.from("HCL1"), length, Buffer.from(forged)]));
+      const exit = await Effect.runPromiseExit(readTransferLayout(path));
+      expect(JSON.stringify(exit)).toContain("header is not one this build can read");
+    },
+  );
 });

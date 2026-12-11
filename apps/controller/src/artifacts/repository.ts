@@ -2,19 +2,14 @@
  * Reads and writes Artifacts and their revisions. Nothing here decides
  * policy: who may put, what a revision copies, what gets logged.
  *
- * A listing and a revision's summary never read a body; only `readRevision`
- * reads the HTML and data, of the one revision asked for.
+ * A revision's HTML and data are files named by their hashes (`files.ts`);
+ * a row keeps only the hashes.
  */
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
-import type {
-  ArtifactKind,
-  ArtifactRevision,
-  ArtifactRevisionSummary,
-  ArtifactSummary,
-} from "@hercule/contract";
+import type { ArtifactKind, ArtifactRevisionSummary, ArtifactSummary } from "@hercule/contract";
 import {
   buildPage,
   mintUuid,
@@ -29,11 +24,11 @@ import {
 /** The artifact without its revisions. */
 export type ArtifactRecord = Omit<ArtifactSummary, "newest">;
 
-/** Everything one revision stores. `data` is JSON text, or `null` for none. */
+/** Everything one revision stores. `dataHash` names the file of its JSON data, or is `null` for none. */
 export interface NewArtifactRevision {
   readonly title: string;
-  readonly html: string;
-  readonly data: string | null;
+  readonly htmlHash: string;
+  readonly dataHash: string | null;
   readonly takesInput: boolean;
   readonly note: string | undefined;
   readonly at: string;
@@ -44,8 +39,14 @@ export interface NewArtifactRevision {
 export interface NewestRevision {
   readonly revision: number;
   readonly title: string;
-  readonly data: string | null;
+  readonly dataHash: string | null;
   readonly takesInput: boolean;
+}
+
+/** One revision's summary, with the hashes of the files of its HTML and data. */
+export interface StoredArtifactRevision extends ArtifactRevisionSummary {
+  readonly htmlHash: string;
+  readonly dataHash: string | null;
 }
 
 /** Which artifacts a listing holds: one session's, or those of every session of a workspace. */
@@ -72,7 +73,7 @@ interface RevisionRow {
 }
 
 const REVISION_COLUMNS =
-  "revision, title, takes_input, note, data IS NOT NULL AS has_data, created_at AS at, actor AS revision_actor";
+  "revision, title, takes_input, note, data_hash IS NOT NULL AS has_data, created_at AS at, actor AS revision_actor";
 
 /** The newest revision of an artifact is the one with the highest number. */
 const NEWEST_REVISION =
@@ -110,9 +111,9 @@ const make = Effect.gen(function* () {
   const insertRevision = (artifactId: string, revision: number, content: NewArtifactRevision) =>
     sql`
       INSERT INTO artifact_revisions
-        (artifact_id, revision, title, html, data, takes_input, note, created_at, actor)
-      VALUES (${uuidFromString(artifactId)}, ${revision}, ${content.title}, ${content.html},
-              ${content.data}, ${content.takesInput ? 1 : 0}, ${content.note ?? null},
+        (artifact_id, revision, title, html_hash, data_hash, takes_input, note, created_at, actor)
+      VALUES (${uuidFromString(artifactId)}, ${revision}, ${content.title}, ${content.htmlHash},
+              ${content.dataHash}, ${content.takesInput ? 1 : 0}, ${content.note ?? null},
               ${content.at}, ${content.actor})
     `;
 
@@ -133,21 +134,21 @@ const make = Effect.gen(function* () {
         (rows) => rows.map(toRevisionSummary),
       ),
 
-    /** Returns one revision with its HTML and data, or `None` when the artifact has no such revision. */
+    /** Returns one revision with the hashes of its files, or `None` when the artifact has no such revision. */
     readRevision: (
       id: string,
       revision: number,
-    ): Effect.Effect<Option.Option<ArtifactRevision>, SqlError> =>
+    ): Effect.Effect<Option.Option<StoredArtifactRevision>, SqlError> =>
       Effect.map(
-        sql<RevisionRow & { readonly html: string; readonly data: string | null }>`
-          SELECT ${sql.literal(REVISION_COLUMNS)}, html, data FROM artifact_revisions
+        sql<RevisionRow & { readonly html_hash: string; readonly data_hash: string | null }>`
+          SELECT ${sql.literal(REVISION_COLUMNS)}, html_hash, data_hash FROM artifact_revisions
           WHERE artifact_id = ${uuidFromString(id)} AND revision = ${revision}
         `,
         (rows) =>
           Option.map(Option.fromNullishOr(rows[0]), (row) => ({
             ...toRevisionSummary(row),
-            html: row.html,
-            data: row.data === null ? null : (JSON.parse(row.data) as ArtifactRevision["data"]),
+            htmlHash: row.html_hash,
+            dataHash: row.data_hash,
           })),
       ),
 
@@ -164,24 +165,24 @@ const make = Effect.gen(function* () {
 
     /**
      * Returns what the next revision copies from the newest: its number, its
-     * title, its data as JSON text or `null`, and whether it takes input.
+     * title, the hash of its data or `null`, and whether it takes input.
      */
     readNewest: (id: string): Effect.Effect<NewestRevision, SqlError> =>
       Effect.map(
         sql<{
           readonly revision: number;
           readonly title: string;
-          readonly data: string | null;
+          readonly data_hash: string | null;
           readonly takes_input: number;
         }>`
-          SELECT revision, title, data, takes_input FROM artifact_revisions
+          SELECT revision, title, data_hash, takes_input FROM artifact_revisions
           WHERE artifact_id = ${uuidFromString(id)} ORDER BY revision DESC LIMIT 1
         `,
         // Every artifact is inserted with its first revision.
         ([row]) => ({
           revision: row!.revision,
           title: row!.title,
-          data: row!.data,
+          dataHash: row!.data_hash,
           takesInput: row!.takes_input === 1,
         }),
       ),
@@ -206,6 +207,17 @@ const make = Effect.gen(function* () {
       }),
 
     insertRevision,
+
+    /** Returns every hash a revision names, for its HTML or its data, once each, sorted. */
+    listFileHashes: (): Effect.Effect<ReadonlyArray<string>, SqlError> =>
+      Effect.map(
+        sql<{ readonly hash: string }>`
+          SELECT html_hash AS hash FROM artifact_revisions
+          UNION SELECT data_hash FROM artifact_revisions WHERE data_hash IS NOT NULL
+          ORDER BY hash
+        `,
+        (rows) => rows.map((row) => row.hash),
+      ),
 
     /** Returns whether a session with this id exists. */
     hasSession: (id: string): Effect.Effect<boolean, SqlError> =>
@@ -249,7 +261,7 @@ const make = Effect.gen(function* () {
         const rows = yield* sql<ArtifactRow & RevisionRow>`
           SELECT * FROM (
             SELECT a.id, a.session_id, a.kind, a.created_at, a.actor, r.revision, r.title,
-                   r.takes_input, r.note, r.data IS NOT NULL AS has_data, r.created_at AS at,
+                   r.takes_input, r.note, r.data_hash IS NOT NULL AS has_data, r.created_at AS at,
                    r.actor AS revision_actor
             FROM artifacts a JOIN artifact_revisions r ON r.artifact_id = a.id
             WHERE ${inScope} AND ${sql.literal(NEWEST_REVISION)}

@@ -10,7 +10,8 @@
  * - The transfer spends the token, freezes this controller, copies the
  *   database and stops every write to it (`PromotionState`), and encrypts
  *   every secret in the copy under the transfer key. It then streams the
- *   copy, the attachment files, and one archive per Skill Revision.
+ *   copy, the attachment files, one archive per Skill Revision, and the
+ *   artifact files.
  * - A cancel ends the freeze, so this controller serves again at once rather
  *   than at the token's expiry.
  *
@@ -19,8 +20,8 @@
  * disk as the database, and removed when the stream ends, or at the next start
  * when the controller stopped first. Nothing else picks
  * it up: a backup copies only the live database, and the transfer carries
- * only the database, the files of attachment rows, and the archives of Skill
- * Revision rows.
+ * only the database, the files of attachment rows, the archives of Skill
+ * Revision rows, and the artifact files revision rows name.
  */
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -40,6 +41,7 @@ import {
   type PromotionInProgress,
   type Unauthenticated,
 } from "@hercule/contract";
+import { buildArtifactFilePath, listArtifactFileHashes } from "../artifacts";
 import { buildAttachmentPath } from "../attachments";
 import { SYSTEM_ACTOR } from "../actor";
 import { HerculeHome } from "../config";
@@ -119,6 +121,7 @@ const make = Effect.gen(function* () {
             schemaVersion: yield* readDatabaseVersion,
             attachmentIds: attachments.map((row) => uuidToString(row.id)),
             revisionHashes: revisions.map((row) => row.hash),
+            artifactHashes: yield* listArtifactFileHashes,
           };
         }).pipe(Effect.provide(openDatabaseCopy(copyPath)));
 
@@ -163,6 +166,21 @@ const make = Effect.gen(function* () {
               `Restore them from a backup, and try again with a new promotion token.`,
           );
         }
+        // As with the archives: no artifact file is ever removed while the
+        // controller serves, and the rows of the copy decide what travels.
+        const artifactFiles = copy.artifactHashes.map((hash) => ({
+          hash,
+          path: buildArtifactFilePath(dataDir, hash),
+        }));
+        const missingArtifactFiles = artifactFiles.filter(({ path }) => !existsSync(path));
+        if (missingArtifactFiles.length > 0) {
+          return yield* createInvalidStateError(
+            `The data directory has lost ${String(missingArtifactFiles.length)} artifact ` +
+              `file(s), so the data cannot be transferred whole: ` +
+              `${missingArtifactFiles.map(({ path }) => path).join(", ")}. ` +
+              `Restore them from a backup, and try again with a new promotion token.`,
+          );
+        }
         const header: TransferHeader = {
           formatVersion: TRANSFER_FORMAT_VERSION,
           controllerId: (yield* identity.readOrDie).id,
@@ -174,12 +192,17 @@ const make = Effect.gen(function* () {
             revisionHash,
             byteLength: statSync(path).size,
           })),
+          artifactFiles: artifactFiles.map(({ hash, path }) => ({
+            hash,
+            byteLength: statSync(path).size,
+          })),
         };
         return streamTransfer(
           header,
           copyPath,
           attachments.map((attachment) => attachment.path),
           archiveFiles.map((archive) => archive.path),
+          artifactFiles.map((file) => file.path),
         ).pipe(Stream.ensuring(removeScratch));
       }).pipe(Effect.onError(() => removeScratch));
     });
@@ -209,7 +232,7 @@ const make = Effect.gen(function* () {
      * transfer. Fails with `Unauthenticated` when the token cannot be spent,
      * with the freeze's errors when the controller is not serving or stays
      * busy for too long, and with `InvalidState` when an attachment's file or
-     * a Skill Revision's archive is missing. The token is spent before the
+     * a Skill Revision's archive or an artifact file is missing. The token is spent before the
      * freeze, so it is used up even when the freeze fails (spec 03 section
      * 8.2).
      *

@@ -29,6 +29,7 @@ import {
   composePrompt,
   MAX_PROMPT_LENGTH,
   type ArtifactContextReference,
+  type ArtifactRevision,
   type ArtifactSummary,
   type ArtifactWithRevision,
   type Forbidden,
@@ -36,8 +37,10 @@ import {
   type Validation,
 } from "@hercule/contract";
 import { currentStamp, requireGrant } from "../actor";
+import { HerculeHome } from "../config";
 import { nowIso, refuseCursor, withTransaction } from "../db";
 import { AuditLog } from "../events";
+import { readArtifactFile, writeArtifactFile } from "./files";
 import { artifactRepository } from "./repository";
 import { findScriptError } from "./scripts";
 
@@ -69,6 +72,7 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const audit = yield* AuditLog;
   const artifacts = yield* artifactRepository;
+  const { dataDir } = yield* HerculeHome;
 
   const readOrFail = (id: string) =>
     Effect.flatMap(
@@ -95,31 +99,42 @@ const make = Effect.gen(function* () {
         const put = yield* Effect.mapError(decodePut(input), createDecodeValidationError);
         const scriptError = findScriptError(put.html);
         if (scriptError !== undefined) return yield* refuse(["html"], scriptError);
-        const data =
-          put.data === undefined ? undefined : put.data === null ? null : JSON.stringify(put.data);
+        // Every refusal comes before the files are written, so a refused put
+        // leaves none behind. An artifact row never changes or goes away, so
+        // the one read here still holds when the transaction runs.
+        const target =
+          put.id !== undefined
+            ? yield* readOrFail(put.id)
+            : actor._tag !== "session"
+              ? yield* refuse([], ONLY_A_SESSION_CREATES)
+              : put.title === undefined
+                ? yield* refuse(["title"], NEEDS_TITLE)
+                : { sessionId: actor.sessionId, title: put.title };
+        const htmlHash = yield* writeArtifactFile(dataDir, put.html);
+        const dataHash =
+          put.data === undefined || put.data === null
+            ? put.data
+            : yield* writeArtifactFile(dataDir, JSON.stringify(put.data));
         return yield* withTransaction(
           sql,
           Effect.gen(function* () {
             const at = yield* nowIso;
             const stamp = yield* currentStamp;
-            let record;
-            let newest;
-            if (put.id === undefined) {
-              if (actor._tag !== "session") return yield* refuse([], ONLY_A_SESSION_CREATES);
-              if (put.title === undefined) return yield* refuse(["title"], NEEDS_TITLE);
-              record = yield* artifacts.insert(actor.sessionId, "html", at, stamp);
-              newest = { revision: 0, title: put.title, data: null, takesInput: false };
-            } else {
-              record = yield* readOrFail(put.id);
-              newest = yield* artifacts.readNewest(put.id);
-            }
+            const record =
+              "id" in target
+                ? target
+                : yield* artifacts.insert(target.sessionId, "html", at, stamp);
+            const newest =
+              "id" in target
+                ? yield* artifacts.readNewest(target.id)
+                : { revision: 0, title: target.title, dataHash: null, takesInput: false };
             const content = {
-              html: put.html,
+              htmlHash,
               note: put.note,
               at,
               actor: stamp,
               title: put.title ?? newest.title,
-              data: data === undefined ? newest.data : data,
+              dataHash: dataHash === undefined ? newest.dataHash : dataHash,
               takesInput: put.input === true || newest.takesInput,
             };
             const revision = newest.revision + 1;
@@ -142,7 +157,7 @@ const make = Effect.gen(function* () {
                 title: content.title,
                 takesInput: content.takesInput,
                 ...(content.note === undefined ? {} : { note: content.note }),
-                hasData: content.data !== null,
+                hasData: content.dataHash !== null,
                 at,
                 actor: stamp,
               },
@@ -204,7 +219,13 @@ const make = Effect.gen(function* () {
         if (Option.isNone(full)) {
           return yield* Effect.fail(createNotFoundError(`no revision ${String(revision)}`));
         }
-        return { ...record, revisions, revision: full.value };
+        const { htmlHash, dataHash, ...summary } = full.value;
+        const html = yield* readArtifactFile(dataDir, htmlHash);
+        const data =
+          dataHash === null
+            ? null
+            : (JSON.parse(yield* readArtifactFile(dataDir, dataHash)) as ArtifactRevision["data"]);
+        return { ...record, revisions, revision: { ...summary, html, data } };
       }),
   };
 });
@@ -218,7 +239,7 @@ export class ArtifactService extends Context.Service<
 export const ArtifactServiceLayer: Layer.Layer<
   ArtifactService,
   never,
-  SqlClient.SqlClient | AuditLog
+  SqlClient.SqlClient | AuditLog | HerculeHome
 > = Layer.effect(ArtifactService)(make);
 
 /**

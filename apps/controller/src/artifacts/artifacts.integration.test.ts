@@ -5,7 +5,9 @@
  * - a put creates revision 1 in the caller's session, and a put with an id
  *   adds the next, copying the title and data left out, keeping input on
  *   once a revision had it; every revision stays readable;
- * - only a session creates an artifact, and a new one needs a title;
+ * - only a session creates an artifact, and a new one needs a title; a
+ *   refused put writes no file;
+ * - each distinct HTML and data is one file in the Data Root;
  * - a script that does not parse is refused, naming the script and its line
  *   in the HTML;
  * - a listing by session or by workspace, newest first, still answers after
@@ -16,6 +18,8 @@
  *   without input;
  * - the `artifact` grants.
  */
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { Effect } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -84,6 +88,12 @@ const runSql = (
       Effect.orDie,
     ),
   );
+
+/** Returns the names of the files in the Data Root's `artifacts/` folder. */
+const listArtifactFiles = (arranged: Arranged): ReadonlyArray<string> => {
+  const folder = join(arranged.harness.home, "data", "artifacts");
+  return existsSync(folder) ? readdirSync(folder) : [];
+};
 
 /** Spawns a busy Thread whose session holds `grants`, and returns its id and token. */
 const spawnArtist = async (arranged: Arranged, grants = ARTIFACT_GRANTS) => {
@@ -186,6 +196,27 @@ describe("artifact.put and artifact.read", () => {
       const untitled = await requestPut(arranged, { html: "<p>x</p>" }, token);
       expect(untitled.status).toBe(400);
       expect((await readErrorBody(untitled)).issues).toEqual([["title"]]);
+      const unknown = await requestPut(
+        arranged,
+        { id: "0199e0e7-7b21-7000-8000-000000000001", html: "<p>x</p>" },
+        token,
+      );
+      expect(unknown.status).toBe(404);
+      // A refused put writes no file.
+      expect(listArtifactFiles(arranged)).toEqual([]);
+    });
+  });
+
+  it("stores each distinct HTML and data once, across revisions and artifacts", async () => {
+    await withFleet(async (arranged) => {
+      const { token } = await spawnArtist(arranged);
+      const page = { html: "<p>same</p>", data: { weeks: [3, 5] } };
+
+      const first = await put(arranged, { title: "One", ...page }, token);
+      await put(arranged, { id: first.id, ...page, note: "again" }, token);
+      await put(arranged, { title: "Two", ...page }, token);
+
+      expect(listArtifactFiles(arranged)).toHaveLength(2);
     });
   });
 

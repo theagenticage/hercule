@@ -24,6 +24,7 @@ import * as Redacted from "effect/Redacted";
 import * as SqlClient from "effect/sql/SqlClient";
 import { buildHomePaths, type HomePaths } from "@hercule/home";
 import { buildSkillArchive, computeSkillRevisionHash, type SkillFile } from "@hercule/protocol";
+import { buildArtifactFilePath, buildArtifactsFolder, hashArtifactContent } from "../artifacts";
 import { buildAttachmentPath } from "../attachments";
 import { HerculeHome } from "../config";
 import { mintToken } from "../credentials";
@@ -155,6 +156,48 @@ const insertSkill = async (
     mkdirSync(buildSkillsFolder(dataDir), { recursive: true });
     writeFileSync(archive, await Effect.runPromise(buildSkillArchive(files)));
   }
+  return hash;
+};
+
+/**
+ * Inserts a thread on A with one artifact whose one revision holds `html`,
+ * writes the HTML's file unless `writeFile` is false, and returns its hash.
+ */
+const insertArtifact = async (harness: ServerHarness, html: string, writeFile = true) => {
+  const sessionId = mintUuid();
+  const artifactId = mintUuid();
+  const hash = hashArtifactContent(html);
+  const at = new Date().toISOString();
+  await Effect.runPromise(
+    Effect.orDie(
+      withTransaction(
+        harness.sql,
+        Effect.gen(function* () {
+          yield* harness.sql`
+            INSERT INTO sessions (
+              id, permission_profile_id, provider_account_id, runner_id, requested_access_mode,
+              access_mode, spec, title, status, created_at, last_activity_at
+            ) VALUES (
+              ${sessionId}, ${mintUuid()}, ${mintUuid()}, ${mintUuid()}, 'full', 'full',
+              ${'{"prompt":"a thread"}'}, 'a thread', 'idle', ${at}, ${at}
+            )
+          `;
+          yield* harness.sql`
+            INSERT INTO artifacts (id, session_id, kind, created_at, actor)
+            VALUES (${artifactId}, ${sessionId}, 'html', ${at}, 'user')
+          `;
+          yield* harness.sql`
+            INSERT INTO artifact_revisions
+              (artifact_id, revision, title, html_hash, data_hash, takes_input, note, created_at, actor)
+            VALUES (${artifactId}, 1, 'Page', ${hash}, NULL, 0, NULL, ${at}, 'user')
+          `;
+        }),
+      ),
+    ),
+  );
+  const dataDir = join(harness.home, "data");
+  mkdirSync(buildArtifactsFolder(dataDir), { recursive: true });
+  if (writeFile) writeFileSync(buildArtifactFilePath(dataDir, hash), html);
   return hash;
 };
 
@@ -335,6 +378,7 @@ describe("promotion transfer", () => {
         [],
       );
       expect(readdirSync(paths.dataDir).sort()).toEqual([
+        "artifacts",
         "attachments",
         "controller.lock",
         "hercule.db",
@@ -607,6 +651,50 @@ describe("promotion transfer", () => {
       const body = await readErrorBody(refused);
       expect(body.code).toBe("invalid_state");
       expect(body.message).toContain(buildSkillArchivePath(join(harness.home, "data"), hash));
+      expect(await storeSecret(harness.base, user)).toBe(200);
+    });
+  });
+
+  it("copies each artifact file once, as stored, and leaves files no row names", async () => {
+    await withServer(async (harness) => {
+      const user = await completeSetup(harness.base);
+      const hash = await insertArtifact(harness, "<p>shared</p>");
+      // A second artifact with the same HTML shares its file, which travels once.
+      expect(await insertArtifact(harness, "<p>shared</p>")).toBe(hash);
+      writeFileSync(buildArtifactFilePath(join(harness.home, "data"), "f".repeat(64)), "");
+
+      const token = await createPromotionToken(harness.base, user);
+      const controllerId = await readPreviewedControllerId(harness.base, token);
+      const response = await requestTransfer(harness.base, token);
+      expect(response.status).toBe(200);
+      const transferFile = await saveTransfer(response);
+      const paths = createHomeB();
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.flatMap(reserveHome(paths, "file"), (home) =>
+            receiveTransfer(home, decodeTokenOrThrow(token), controllerId, transferFile),
+          ),
+        ),
+      );
+
+      expect(readdirSync(buildArtifactsFolder(paths.dataDir))).toEqual([hash]);
+      const received = buildArtifactFilePath(paths.dataDir, hash);
+      expect(readFileSync(received, "utf8")).toBe("<p>shared</p>");
+      expect(statSync(received).mode & 0o777).toBe(0o600);
+    });
+  });
+
+  it("refuses a transfer whose artifact file is gone, names it, and serves again", async () => {
+    await withServer(async (harness) => {
+      const user = await completeSetup(harness.base);
+      const hash = await insertArtifact(harness, "<p>lost</p>", false);
+      const token = await createPromotionToken(harness.base, user);
+
+      const refused = await requestTransfer(harness.base, token);
+      expect(refused.status).toBe(409);
+      const body = await readErrorBody(refused);
+      expect(body.code).toBe("invalid_state");
+      expect(body.message).toContain(buildArtifactFilePath(join(harness.home, "data"), hash));
       expect(await storeSecret(harness.base, user)).toBe(200);
     });
   });

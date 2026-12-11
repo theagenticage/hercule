@@ -45,8 +45,15 @@ import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
+import type { SqlError } from "effect/sql/SqlError";
 import type { HomePaths } from "@hercule/home";
 import { buildSkillArchive, MAX_SKILL_BYTES, verifySkillRevisionArchive } from "@hercule/protocol";
+import {
+  buildArtifactFilePath,
+  buildArtifactsFolder,
+  hashArtifactContent,
+  listArtifactFileHashes,
+} from "../artifacts";
 import { buildAttachmentPath, buildAttachmentsDirectory } from "../attachments";
 import { binaryVersion, lockDatabaseFile, openDatabaseCopy, takeControllerLock } from "../db";
 import {
@@ -118,7 +125,7 @@ const createDirectoryExclusively = (path: string): Effect.Effect<void, Promotion
 /**
  * Reserves the Hercule Home at `paths` for a promotion transfer, and fails
  * with `PromotionReceiveError` when the Home is not empty: when it holds a
- * database, an attachments directory, a skills directory, or a Master Key in the store that
+ * database, an attachments, skills or artifacts directory, or a Master Key in the store that
  * `backend` names. `run` is the `security` CLI the Keychain store uses; tests
  * pass a fake.
  *
@@ -222,12 +229,13 @@ export const reserveHome = (
         ? Effect.void
         : Effect.sync(() => rmSync(attachmentsDirectory, { recursive: true, force: true })),
     );
-    const skillsFolder = buildSkillsFolder(paths.dataDir);
-    yield* Effect.acquireRelease(createDirectoryExclusively(skillsFolder), (_, exit) =>
-      Exit.isSuccess(exit)
-        ? Effect.void
-        : Effect.sync(() => rmSync(skillsFolder, { recursive: true, force: true })),
-    );
+    for (const folder of [buildSkillsFolder(paths.dataDir), buildArtifactsFolder(paths.dataDir)]) {
+      yield* Effect.acquireRelease(createDirectoryExclusively(folder), (_, exit) =>
+        Exit.isSuccess(exit)
+          ? Effect.void
+          : Effect.sync(() => rmSync(folder, { recursive: true, force: true })),
+      );
+    }
 
     const keyStore = openKeyStore(paths, backend, run);
     const existing = yield* keyStore.read.pipe(
@@ -264,43 +272,46 @@ const copyRange = (from: string, range: ByteRange, to: string) =>
   });
 
 /**
- * Checks that a transfer carries one archive for each distinct hash in the
- * `skill_revisions` table of the received database at `database`, and no
- * other archive. `sentHashes` are the hashes the transfer's header lists.
- * Fails with `PromotionReceiveError` naming every hash that is missing,
- * unexpected or listed twice.
+ * Checks that a transfer carries one file for each hash that `storedHashes`
+ * reads from the received database at `database`, and no other file.
+ * `sentHashes` are the hashes the transfer's header lists, and `file` and
+ * `owner` name what they are in the message: "archive" and "Skill
+ * Revision", or "file" and "artifact revision". Fails with
+ * `PromotionReceiveError` naming every hash that is missing, unexpected or
+ * listed twice.
  *
  * The old controller lists exactly those hashes, so any difference means the
- * transfer was changed on the way. Without this check, a row whose archive
- * did not arrive would name a revision whose files are not on this machine,
- * and reading that skill would fail only after the switch.
+ * transfer was changed on the way. Without this check, a row whose file did
+ * not arrive would name content that is not on this machine, and reading it
+ * would fail only after the switch.
  */
-const checkSentSkillRevisions = (
+const checkSentHashes = (
   database: string,
+  storedHashes: Effect.Effect<ReadonlyArray<string>, SqlError, SqlClient.SqlClient>,
   sentHashes: ReadonlyArray<string>,
+  file: string,
+  owner: string,
 ): Effect.Effect<void, PromotionReceiveError> =>
   Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    const rows = yield* sql<{ readonly hash: string }>`SELECT DISTINCT hash FROM skill_revisions`;
-    const storedHashes = new Set(rows.map((row) => row.hash));
+    const stored = new Set(yield* storedHashes);
     const sent = new Set<string>();
     const sentTwice = new Set<string>();
     for (const hash of sentHashes) (sent.has(hash) ? sentTwice : sent).add(hash);
-    const missing = [...storedHashes].filter((hash) => !sent.has(hash));
-    const unexpected = [...sent].filter((hash) => !storedHashes.has(hash));
+    const missing = [...stored].filter((hash) => !sent.has(hash));
+    const unexpected = [...sent].filter((hash) => !stored.has(hash));
 
     const problems: Array<string> = [];
-    if (missing.length > 0) problems.push(`it lacks the archive of ${missing.join(", ")}`);
+    if (missing.length > 0) problems.push(`it lacks the ${file} of ${missing.join(", ")}`);
     if (unexpected.length > 0) {
-      problems.push(`it carries archives no Skill Revision names: ${unexpected.join(", ")}`);
+      problems.push(`it carries ${file}s no ${owner} names: ${unexpected.join(", ")}`);
     }
     if (sentTwice.size > 0) {
-      problems.push(`it carries the archive of ${[...sentTwice].join(", ")} more than once`);
+      problems.push(`it carries the ${file} of ${[...sentTwice].join(", ")} more than once`);
     }
     if (problems.length > 0) {
       return yield* new PromotionReceiveError({
         message:
-          `the promotion transfer does not carry one archive per Skill Revision in its ` +
+          `the promotion transfer does not carry one ${file} per ${owner} in its ` +
           `database: ${problems.join("; ")}. So the transfer was changed on the way. Start the ` +
           `promotion again with a new promotion token`,
       });
@@ -312,6 +323,43 @@ const checkSentSkillRevisions = (
       DatabaseError: (error) => Effect.fail(new PromotionReceiveError({ message: error.message })),
     }),
   );
+
+/** The distinct hashes of the received `skill_revisions`. */
+const storedSkillRevisionHashes = Effect.flatMap(SqlClient.SqlClient, (sql) =>
+  Effect.map(sql<{ readonly hash: string }>`SELECT DISTINCT hash FROM skill_revisions`, (rows) =>
+    rows.map((row) => row.hash),
+  ),
+);
+
+/**
+ * Checks the artifact file at the bytes `range` of `transferFile`, and
+ * writes it to `artifacts/<hash>` in the Data Root at `dataDir`. Fails with
+ * `PromotionReceiveError` when its bytes do not hash to `range.hash`, which
+ * means it changed on the way, or when the write fails.
+ */
+const receiveArtifactFile = (
+  transferFile: string,
+  range: ByteRange & { readonly hash: string },
+  dataDir: string,
+): Effect.Effect<void, PromotionReceiveError | TransferBundleError> =>
+  Effect.gen(function* () {
+    const content = yield* readRange(transferFile, range.start, range.end);
+    if (hashArtifactContent(content) !== range.hash) {
+      return yield* new PromotionReceiveError({
+        message:
+          `the artifact file ${range.hash} does not hash to its name, so the transfer was ` +
+          `changed on the way. Start the promotion again with a new promotion token`,
+      });
+    }
+    const path = buildArtifactFilePath(dataDir, range.hash);
+    yield* Effect.try({
+      try: () => writeFileSync(path, content, { flag: "wx", mode: 0o600 }),
+      catch: (cause) =>
+        new PromotionReceiveError({
+          message: `could not write ${path}: ${readErrorMessage(cause)}`,
+        }),
+    });
+  });
 
 /**
  * Checks the Skill Revision archive at the bytes `range` of `transferFile`,
@@ -387,6 +435,8 @@ const receiveSkillRevision = (
  * - when the transfer's schema is newer than this build;
  * - when the transfer does not carry one archive per Skill Revision in
  *   the received database, or an archive fails its checks;
+ * - when it does not carry one file per hash the received artifact
+ *   revisions name, or a file does not hash to its name;
  * - when the secrets do not decrypt with the token, or a write fails.
  */
 export const receiveTransfer = (
@@ -432,12 +482,25 @@ export const receiveTransfer = (
     for (const attachment of layout.attachments) {
       yield* copyRange(transferFile, attachment, buildAttachmentPath(paths.dataDir, attachment.id));
     }
-    yield* checkSentSkillRevisions(
+    yield* checkSentHashes(
       database,
+      storedSkillRevisionHashes,
       layout.skillRevisions.map((revision) => revision.revisionHash),
+      "archive",
+      "Skill Revision",
     );
     for (const revision of layout.skillRevisions) {
       yield* receiveSkillRevision(transferFile, revision, paths.dataDir);
+    }
+    yield* checkSentHashes(
+      database,
+      listArtifactFileHashes,
+      layout.artifactFiles.map((file) => file.hash),
+      "file",
+      "artifact revision",
+    );
+    for (const file of layout.artifactFiles) {
+      yield* receiveArtifactFile(transferFile, file, paths.dataDir);
     }
 
     // The reservation found the key store empty, and holds the controller

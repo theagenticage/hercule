@@ -267,6 +267,7 @@ describe("promote", () => {
       expect(refusals).toHaveLength(2);
       for (const refusal of refusals) expect(refusal).toContain("is already open");
       expect(readdirSync(options.paths.dataDir).sort()).toEqual([
+        "artifacts",
         "attachments",
         "controller.lock",
         "hercule.db",
