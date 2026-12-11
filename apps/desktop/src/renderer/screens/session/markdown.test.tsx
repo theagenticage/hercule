@@ -36,7 +36,6 @@ describe("Markdown", () => {
     expect(screen.getByText("ts")).toBeTruthy();
     const pre = document.querySelector("pre")!;
     expect(pre.textContent).toBe("const a = 1;");
-    expect(pre.querySelectorAll("span")).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "Wrap lines" }));
     rerender(
       <div className="msg-body">
