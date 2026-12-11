@@ -268,6 +268,8 @@ internal fun buildBlockText(
                                 }
                         }
                     }
+                    // A paragraph draws an artifact as a card; any other block, by its title.
+                    is MarkdownInline.Artifact -> append(inline.title)
                     is MarkdownInline.Image -> {
                         val name = inline.alt.ifEmpty { inline.src }
                         if (inline.src.isEmpty()) append(inline.alt) else appendLink(inline.src, name, inline.title) { append(name) }

@@ -70,6 +70,17 @@ export function isHighlighterLoaded(): boolean {
   return highlighter !== undefined;
 }
 
+/**
+ * Returns the language the code of the file at `path` is coloured as: the
+ * extension of its name, `cs` for `src/User.cs`, which the highlighter knows
+ * as an alias of its language. Returns undefined for a name without one.
+ */
+export function readFileLanguage(path: string): string | undefined {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? name.slice(dot + 1) : undefined;
+}
+
 /** The most blocks whose runs are kept. */
 const CACHE_SIZE = 200;
 

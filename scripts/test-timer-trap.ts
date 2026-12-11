@@ -64,35 +64,22 @@ const assertNotBannedTestWait = (api: string, delay: unknown): void => {
   );
 };
 
-/**
- * Marks the trap as installed in this worker. Vitest runs a setup file again
- * before every test file, also when the files of a worker share one module
- * cache (`isolate: false`), and each run would wrap the wrappers the run
- * before installed, so a call would pass through one wrapper per file the
- * worker has run.
- */
-const INSTALLED = Symbol.for("hercule.test-timer-trap");
+const originalSetTimeout = globalThis.setTimeout;
+globalThis.setTimeout = ((...args: Parameters<typeof globalThis.setTimeout>) => {
+  assertNotBannedTestWait("setTimeout", args[1]);
+  return originalSetTimeout(...args);
+}) as typeof globalThis.setTimeout;
 
-if (!(INSTALLED in globalThis)) {
-  Object.defineProperty(globalThis, INSTALLED, { value: true });
+const originalSetInterval = globalThis.setInterval;
+globalThis.setInterval = ((...args: Parameters<typeof globalThis.setInterval>) => {
+  assertNotBannedTestWait("setInterval", args[1]);
+  return originalSetInterval(...args);
+}) as typeof globalThis.setInterval;
 
-  const originalSetTimeout = globalThis.setTimeout;
-  globalThis.setTimeout = ((...args: Parameters<typeof globalThis.setTimeout>) => {
-    assertNotBannedTestWait("setTimeout", args[1]);
-    return originalSetTimeout(...args);
-  }) as typeof globalThis.setTimeout;
-
-  const originalSetInterval = globalThis.setInterval;
-  globalThis.setInterval = ((...args: Parameters<typeof globalThis.setInterval>) => {
-    assertNotBannedTestWait("setInterval", args[1]);
-    return originalSetInterval(...args);
-  }) as typeof globalThis.setInterval;
-
-  if (typeof globalThis.Bun !== "undefined" && typeof globalThis.Bun.sleep === "function") {
-    const originalBunSleep = globalThis.Bun.sleep.bind(globalThis.Bun);
-    globalThis.Bun.sleep = (ms: number | Date) => {
-      assertNotBannedTestWait("Bun.sleep", ms instanceof Date ? ms.getTime() - Date.now() : ms);
-      return originalBunSleep(ms);
-    };
-  }
+if (typeof globalThis.Bun !== "undefined" && typeof globalThis.Bun.sleep === "function") {
+  const originalBunSleep = globalThis.Bun.sleep.bind(globalThis.Bun);
+  globalThis.Bun.sleep = (ms: number | Date) => {
+    assertNotBannedTestWait("Bun.sleep", ms instanceof Date ? ms.getTime() - Date.now() : ms);
+    return originalBunSleep(ms);
+  };
 }

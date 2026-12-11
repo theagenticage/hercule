@@ -50,8 +50,15 @@ import dev.hercule.android.ui.ShownSnackbar
 import dev.hercule.android.ui.SnackbarHost
 import dev.hercule.android.ui.Tab
 import dev.hercule.android.markdown.AppLinkKind
+import dev.hercule.android.markdown.MarkdownInline
 import dev.hercule.android.ui.markdown.AppLinkOpener
 import dev.hercule.android.ui.markdown.LocalAppLinkOpener
+import dev.hercule.android.ui.artifact.ArtifactListScreen
+import dev.hercule.android.ui.artifact.ArtifactListViewModel
+import dev.hercule.android.ui.artifact.ArtifactViewerScreen
+import dev.hercule.android.ui.artifact.ArtifactViewerViewModel
+import dev.hercule.android.ui.artifact.LocalArtifactOpener
+import dev.hercule.android.ui.artifact.ArtifactRead
 import dev.hercule.android.ui.assistant.AssistantScreen
 import dev.hercule.android.ui.assistant.AssistantViewModel
 import dev.hercule.android.ui.assistant.rememberOnDeviceSpeechInput
@@ -134,6 +141,14 @@ private sealed interface Destination : NavKey {
 
     @Serializable
     data class Assistant(val assistantId: String) : Destination
+
+    /** The Artifacts of the thread [sessionId] and of its workspace's other threads. */
+    @Serializable
+    data class Artifacts(val sessionId: String) : Destination
+
+    /** An Artifact Revision full screen, opened from the thread [viewingSessionId], or from no thread. */
+    @Serializable
+    data class Artifact(val artifactId: String, val revision: Long, val viewingSessionId: String?) : Destination
 
     @Serializable
     data object You : Destination
@@ -264,7 +279,12 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
         ShownSnackbar(message.text, onUndo = message.undo?.let { { rowActions.undo(message) } })
     }
 
-    CompositionLocalProvider(LocalAppLinkOpener provides appLinkOpener) {
+    // A card opens its revision from the thread on top, which decides whether its page may send.
+    val artifactOpener: (MarkdownInline.Artifact) -> Unit = remember(backStack) {
+        { artifact -> backStack.add(Destination.Artifact(artifact.artifactId, artifact.revision, (backStack.lastOrNull() as? Destination.Thread)?.sessionId)) }
+    }
+
+    CompositionLocalProvider(LocalAppLinkOpener provides appLinkOpener, LocalArtifactOpener provides artifactOpener) {
     SnackbarHost(snackbar) {
     NavDisplay(
         backStack = backStack,
@@ -396,6 +416,43 @@ private fun BackStackDisplay(graph: AppGraph, start: Destination, alertDestinati
                         onRowAction = viewModel::takeAction,
                         readArchiveKeptDays = readArchiveKeptDays,
                         onArchive = archive,
+                        onOpenArtifacts = { backStack.add(Destination.Artifacts(destination.sessionId)) },
+                    )
+                }
+            }
+            entry<Destination.Artifacts> { destination ->
+                val viewModel = viewModel { ArtifactListViewModel(graph.client, destination.sessionId) }
+                val state by viewModel.state.collectAsStateWithLifecycle()
+                val read = state
+                if (read == null) {
+                    BlankPage()
+                } else {
+                    ArtifactListScreen(
+                        read.first,
+                        read.second,
+                        onBack = { backStack.removeLastOrNull() },
+                        onOpen = { artifact -> backStack.add(Destination.Artifact(artifact.id, artifact.newest.revision, destination.sessionId)) },
+                    )
+                }
+            }
+            entry<Destination.Artifact> { destination ->
+                val viewModel = viewModel { ArtifactViewerViewModel(graph.client, destination.artifactId, destination.revision, destination.viewingSessionId) }
+                val state by viewModel.state.collectAsStateWithLifecycle()
+                ShowCallFailures(viewModel.calls)
+                val read = state
+                val client = graph.client.collectAsStateWithLifecycle().value
+                if (read == null || client == null) {
+                    BlankPage()
+                } else {
+                    val artifact = (read as? ArtifactRead.Done)?.value
+                    ArtifactViewerScreen(
+                        read,
+                        frameUrl = client.api.origin.resolve("/artifact-frame/").toString(),
+                        input = artifact != null && viewModel.canSend(artifact),
+                        onBack = { backStack.removeLastOrNull() },
+                        onSend = { text -> artifact?.let { viewModel.send(it, text) } },
+                        onAskToFix = artifact?.takeIf(viewModel::canAskToFix)?.let { { error -> viewModel.askToFix(it, error) } },
+                        onFailure = viewModel.calls::report,
                     )
                 }
             }

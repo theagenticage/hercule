@@ -315,8 +315,15 @@ default-src 'self'; script-src 'self'; connect-src <controller> <controller-ws>;
 default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src <controller> <controller-ws>; img-src 'self' data: blob: https:; font-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'none'
 ```
 
+*(Amended 2026-12-11, [#1511](https://github.com/theagenticage/hercule/issues/1511).)* The header gains `frame-src`, after `connect-src`:
+
+```
+default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src <controller> <controller-ws>; frame-src <controller>; img-src 'self' data: blob: https:; font-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'none'
+```
+
 - **`connect-src` names exactly one controller.** The web app's policy has to allow ten loopback ports for its local-runner probe. The desktop policy does not, because main runs that probe (below).
-- **Before a controller is saved,** `connect-src` is `'none'`.
+- **Before a controller is saved,** `connect-src` is `'none'`. *(Added 2026-12-11, [#1511](https://github.com/theagenticage/hercule/issues/1511).)* So is `frame-src`.
+- *(Added 2026-12-11, [#1511](https://github.com/theagenticage/hercule/issues/1511).)* **`frame-src` names the saved controller only.** An [artifact](#artifacts) is drawn in the frame the controller serves at `/artifact-frame/`; no other origin can be framed. Before this, `frame-src` fell back to `default-src 'self'`, which allowed frames of `app://hercule` only, and the app had none.
 - ~~**`style-src` has no `'unsafe-inline'`.**~~ *(Amended 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390): it has, see the relaxations below.)* No component in the first milestone needs a `<style>` element at run time. React sets element styles through the CSSOM, which `style-src` does not govern. *(Amended 2026-10-19, [#767](https://github.com/theagenticage/hercule/issues/767).)* The composer's editor, Tiptap, adds a `<style>` element with its own rules by default, which this policy blocks. The editor is created with that option off, and the few rules it needs are in the app's own stylesheet *(amended 2026-12-03, [#1390](https://github.com/theagenticage/hercule/issues/1390): it stays off by choice now that `style-src` allows `'unsafe-inline'`, so every rule the composer draws with is in the app's stylesheet)* (see **The message field** under **The thread** in [Design system](#design-system)).
 - **Any relaxation is recorded here, with its reason,** as spec 14 does for the web app.
   - *(Amended 2026-10-08, [#465](https://github.com/theagenticage/hercule/issues/465).)* **`img-src` allows `blob:`.** The images attached to prompts are read with the bearer token in a header (`attachment.readContent`), never with the token in a URL, so the renderer shows them through object URLs, which are `blob:` URLs. A `blob:` URL names bytes the renderer itself holds and loads nothing from another origin. The web app's policy has the same relaxation ([./14-web-app.md](./14-web-app.md) §Auth in the client).
@@ -387,9 +394,11 @@ So the released app is signed with one certificate for every build ([Security ba
 
 - **`webPreferences`:** `contextIsolation`, `sandbox` and `webSecurity` are on, and `nodeIntegration` is off. These are Electron's defaults, and a test checks them.
 - **The window never navigates away from `app://hercule`.** `will-navigate` and `will-redirect` are prevented.
+- *(Added 2026-12-11, [#1511](https://github.com/theagenticage/hercule/issues/1511).)* **An artifact frame never leaves the frame document.** `will-frame-navigate` is prevented for any frame but the window's own whose URL is not an `http:` or `https:` URL with the path `/artifact-frame/`. `frame-src` already keeps it on the controller's origin. A page the agent wrote can therefore not swap the sandboxed frame for a page of its own choosing, which could post the messages the app trusts from the frame's window.
 - **External links and new windows:**
   - `window.open` is denied.
   - An `http:` or `https:` link opens in the default browser through `shell.openExternal`.
+  - *(Amended 2026-12-11, [#1511](https://github.com/theagenticage/hercule/issues/1511).)* A `mailto:` address that `window.open` asks for opens in the mail app the same way, because an artifact's page may open one and the app opens a page's links through `window.open`. A `mailto:` link the window navigates to, or that `link.open` asks for, is still refused.
   - Any other scheme is refused.
 - **Permission requests from the renderer are denied,** every one of them: camera, microphone, geolocation, notifications. Main shows notifications itself.
   - **Local network access is denied too, and the renderer still reaches the controller.** Electron 44 has the permission types `local-network-access`, `local-network` and `loopback-network`, but it turns Chromium's Local Network Access checks off, so they do not gate `fetch` (measured 2026-09-29). An end-to-end test reaches a loopback controller with every permission denied. The day Electron turns the checks on, that test fails, and the permission handler must then grant those three types to `app://hercule` alone.
@@ -3612,6 +3621,28 @@ The values are recorded in [Measured](#measured). Every expectation held.
 | Reads | none per turn for the card: Change Totals ride the workspaces read; one `externalEntity.listForTask` per Task; diffs only while the Changes tab is open, 4 files at a time | the stubbed controller's request log |
 | A 40-file diff during a streaming turn | longest main-thread task under 50 ms, DOM render and tokenizing together | `perf:counts`, with the Changes tab open on a 40-file diff while a turn streams |
 
+### Artifacts
+
+*(Added 2026-12-11, [#1511](https://github.com/theagenticage/hercule/issues/1511).)* An artifact is a page an agent shows in its reply (spec 13 §Artifacts). The desktop app draws it as the web app does ([./14-web-app.md](./14-web-app.md)); this section says what is the desktop's own.
+
+- **In a reply.** A paragraph that holds a reference `![title](artifact:<id>@<revision>)` is split there, and the artifact is a block of its own: a box on `--line-soft` with a header line (its title, "can send to this thread" when the page may send, **Open in the side pane** and **Full screen**), then the page. While the module or the revision loads it reads "Drawing <title>…". A page that fails shows its error under it, with **Ask agent to fix**, which sends the error to the thread. The block is its own chunk, loaded by the first reply that holds a reference.
+- **The frame.** The page is drawn in `<iframe sandbox="allow-scripts" src="<controller>/artifact-frame/">`. The app listens before it adds the frame, then on `ready` posts the theme (the app's own variables, its fonts and its colour scheme) and then the revision; it posts the theme again whenever the theme changes. It never puts the token in a URL. The frame takes the height the page reports.
+- **What the app takes from a frame.** Only messages whose `source` is that frame's own window, read with `readFrameMessage`. `send` and `open` are acted on only while `navigator.userActivation.isActive` and the focus is in the frame (`document.activeElement` is the frame), because opening the thread is itself a click. Electron 44 lets a frame focus itself by script without a click of its own, so the focus check is a mitigation, not a guarantee (spec 13 §13); a switch that makes Chromium refuse that focus exists only among the experimental web platform features, which the app does not turn on; `send` only when `canFrameSend` holds, as the user's input to the thread with the artifact as context; `open` goes through `window.open`, so main's rules for external links apply. The user's message then shows "From <title>" above its text.
+- **At most four live frames** (`createLiveFrames`), shared by the replies, the side pane and full screen, so the window never holds more. The side pane and full screen are kept live; among the replies, the most recently seen of those in view are: a reply's frame scrolled out of view stops, so no page runs off screen. A frame that is not live is an empty box at its page's last height (`createFrameHeights`), so the transcript does not jump; the page's state is lost.
+- **The side pane's Artifacts surface.** The artifact opened from a reply, else this thread's newest, else the workspace's newest (`selectThreadArtifacts`): its title, a revision picker, **Download HTML** (an icon button; the stored source, as the agent put it) and **Full screen**. The title keeps the room it needs before the picker, which shrinks to 140px. The title opens the browser: a find field, then **This thread** and **Other threads in this workspace**, each row the title, the thread, the revision and the age. It is read again on the live topic `artifact`.
+- **Full screen** is a `glass-dialog` over the window, 24px from its edges, with the page and Close.
+
+### What artifacts cost
+
+*(Added 2026-12-11, [#1511](https://github.com/theagenticage/hercule/issues/1511).)* Stated before the build, as ADR 0037 asks; the numbers are in [Measured](#measured).
+
+| Cost | Expected | Measured by |
+|---|---|---|
+| Processes | one more renderer process, shared by every artifact frame, while any is mounted (the exception in [Budgets](#budgets)), and none after the last unmounts | the packaged app's process list with 0, 1 and 4 frames, and after unmount |
+| Memory | about +30 MB at worst, for 4 live frames | the same run's summed working set |
+| The first screen's JavaScript | unchanged but for the markdown's split and the lazy import: the block, the frame and the surface are chunks of their own | `perf:counts` |
+| Work while idle, and per streamed token | none: no timer and no polling; a frame is made once, and a reply's token redraws no frame | `perf:counts` |
+
 ## Performance
 
 *(Amended 2026-10-07, [#459](https://github.com/theagenticage/hercule/issues/459).)* **Workspace lifecycle performance gates this change.** Before UI implementation, the expected cost is zero additional persistent processes, zero Git/inspection work while idle and zero Git/inspection work per streamed token. Inspection is bounded and coalesced per workspace on decision-menu open, explicit refresh, completed turns/exit and start/resume. Measure comparable before/after fixtures with the existing desktop scripts: total/per-process memory, idle CPU/wakeups, streaming work and bundle-byte delta. Record actual readings in this section when implemented. A new budget miss requires correction before #459 acceptance; previously accepted unrelated misses stay identified separately. The historical first-milestone guide below does not waive this issue's gate.
@@ -3844,7 +3875,7 @@ These are starting budgets. The first performance pass measures the real thread 
 | Budget | Limit |
 |---|---|
 | Launch | The window shows within 500 ms of spawn (warm), and ~~the last open thread's transcript paints~~ the last screen's content paints within 800 ms *(Amended 2026-10-10, [#395](https://github.com/theagenticage/hercule/issues/395); [#394](https://github.com/theagenticage/hercule/issues/394): the app reopens the last screen, which may be Intake, so the budget is measured with Intake reopening too.)* *(Amended 2026-11-21, [#1243](https://github.com/theagenticage/hercule/issues/1243): Intake is deleted, and a stored Intake screen reopens the Inbox.)* |
-| Processes | The four of the baseline. No hidden windows, and no workers unless a slice justifies one. *(Amended 2026-10-02, [#313](https://github.com/theagenticage/hercule/issues/313).)* [The first run](#the-first-run) starts short-lived commands: the `hercule` binary, the login shell once and `git` once per folder. Each exits or is stopped before the step that started it ends, and none stays running. The controller and runner it starts are Hercule's own processes, under the Service Unit, not the app's |
+| Processes | The four of the baseline. No hidden windows, and no workers unless a slice justifies one. *(Amended 2026-12-11, [#1511](https://github.com/theagenticage/hercule/issues/1511).)* One exception, approved by Rogier on 2026-12-11: while any artifact frame is mounted, Chromium runs the sandboxed frames in one more renderer process, shared by all of them. At most 4 frames are live at once across the thread, the side pane and full screen, about +30 MB at worst; measured +12 to +20 MB by PSS with 4 frames ([Measured](#measured)). *(Amended 2026-10-02, [#313](https://github.com/theagenticage/hercule/issues/313).)* [The first run](#the-first-run) starts short-lived commands: the `hercule` binary, the login shell once and `git` once per folder. Each exits or is stopped before the step that started it ends, and none stays running. The controller and runner it starts are Hercule's own processes, under the Service Unit, not the app's |
 | Memory | Summed physical footprint at most 220 MB, and the renderer at most 100 MB *(amended 2026-09-30, [#275](https://github.com/theagenticage/hercule/issues/275): with a text field focused and with none, because a focused field costs the GPU process 400 MB more while the glass blur is on screen; see [Measured](#measured))* |
 | Idle, window visible, no thread working *(amended 2026-09-30, [#275](https://github.com/theagenticage/hercule/issues/275): and no text field focused)* | Renderer: no wakeups from the app except the live connection's 30-second keepalive *(amended 2026-09-29, [#275](https://github.com/theagenticage/hercule/issues/275): and the change of a time label on screen, which rule 4 allows)*. GPU: at most 12 wakeups a second, the still-page level |
 | Idle, window visible, a text field focused | *(Added 2026-09-30, [#275](https://github.com/theagenticage/hercule/issues/275).)* No wakeups from the app beyond what a focused field costs an empty Electron window: at most 63 a second for the GPU and 4 for the renderer on the reference machine. The field's blinking caret keeps Chromium drawing frames, about 60 a second, however still the rest of the page is |
@@ -6684,6 +6715,22 @@ The reads are the file diffs `workspace.readFileDiff` served, counted by `perf:c
 | The renderer's JavaScript | smaller or equal | +302 bytes, and 202 bytes smaller gzipped (2,262,898 to 2,262,696); the first screen 572,932 to 572,912 gzipped |
 
 - **Verdict:** no read, push, process or timer added, and nothing per streamed token. The board reply grows by one boolean a card; Work draws less.
+
+**Artifacts,** measured 2026-12-11 for [#1511](https://github.com/theagenticage/hercule/issues/1511) in the desktop container on Linux: the packaged test app against the compiled controller, with 1 and then 4 frames of a real artifact page (the commits chart) mounted on a thread and then unmounted, three runs, read from `app.getAppMetrics()` and each process's `/proc/<pid>/smaps_rollup`; and `perf:counts` on the change against its base, against [What artifacts cost](#what-artifacts-cost). *(Added 2026-12-11, [#1511](https://github.com/theagenticage/hercule/issues/1511).)*
+
+| Cost | Expected | Measured |
+|---|---|---|
+| Processes | one more while any frame is mounted, none after | 4 to 5 with 1 frame and with 4 frames, back to 4 after unmount: Chromium puts every frame of the one frame origin in one renderer process |
+| Memory, PSS summed | about +30 MB at worst, for 4 live frames | +6 to +14 MB with 1 frame, +12 to +20 MB with 4; back to the start after unmount. The frames' process holds 35.2 to 35.5 MB PSS (10.3 to 10.4 MB private) with 1 frame and 40.5 to 40.7 MB (15.3 to 15.4 MB private) with 4; the app's renderer drops about 14 MB as shared pages split across one more process |
+| Memory, summed working set | - | +91 to +101 MB with 1 frame, +97 to +105 MB with 4: the working set counts the pages the frames' process shares with the others again, so it overstates what a frame costs |
+| The first screen's JavaScript and CSS, gzipped | unchanged but for the markdown's split and the lazy import | 600,257 to 601,584 bytes: 1,327 more. The markdown's test for an artifact reference and its lazy import, the thread split's artifact host, the "From" line of a message sent from an artifact, and the two reads. The block (0.9 KB gzipped), the frame with its view (3.8 KB) and the side pane's surface (3.6 KB) are chunks of their own, loaded by the first reply that holds a reference and the first Artifacts tab |
+| The whole renderer | - | 6,235,372 to 6,261,202 bytes: 25,830 more, 12,788 gzipped |
+| Main's startup file | - | 179,048 to 179,233 bytes: 185 more, the `will-frame-navigate` guard |
+| Reads, renders, idle timers | none added while no reply holds an artifact | none added: requests, renders, elements and idle timers are unchanged on every step of the counts worlds, which hold no artifact. A reply's streamed token redraws no frame; a frame is made once, when it may be live |
+
+- **The goldens.** 12 are new (`thread-artifacts` and `thread-artifacts-pane`, in the six themes); none moved. The specimen serves the frame document from the controller's own files, so the goldens draw the real frame, its runtime and its fonts.
+- **Not measured:** long tasks while a frame draws, and memory on macOS.
+- **Verdict:** within the expected cost: one renderer process while a frame is mounted and about 20 MB by PSS for the four live frames the app allows.
 
 ## Slices
 

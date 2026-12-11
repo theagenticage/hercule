@@ -185,9 +185,6 @@ describe("storeNewestMessages and storeSentMessage", () => {
 
 describe("removeQueryOnceUnobserved", () => {
   it("removes unobserved queries after commit, and keeps them if re-subscribed first", async () => {
-    // Advances by 0 ms, which runs the removal's zero-delay timer and nothing
-    // else: a timer another test left, such as the garbage collection of a
-    // mutation that is still pending, can schedule itself again without end.
     vi.useFakeTimers();
     try {
       const removed = holdFourMessages();

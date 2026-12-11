@@ -184,6 +184,8 @@ data class SessionInputPayload(
     val options: Map<String, JsonPrimitive>? = null,
     /** True folds the input into a busy session's running turn. Left out, the input queues. */
     val steer: Boolean? = null,
+    /** The artifact revision whose page sent the input, when one did. */
+    val context: List<ArtifactContextReference>? = null,
 )
 
 /** The body of `session.markSeen` (`POST /api/v1/sessions/{id}/seen`): the point the user has seen the session through. */

@@ -17,6 +17,8 @@ import {
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { useMatch, useRouteContext, useSearch } from "@tanstack/react-router";
 import {
+  ARTIFACTS_TAB,
+  openSidePaneTab,
   resolveWorkKey,
   toggleChangesTab,
   toggleSidePaneMaximized,
@@ -28,6 +30,7 @@ import {
   type ThreadCard as ThreadCardModel,
 } from "@hercule/client-core/thread-card";
 import { sessionQuery, workspacesQuery } from "../../app/queries";
+import { ArtifactHostContext } from "../artifacts/artifact-host";
 import { HeaderEnd, type ThreadCardToggle } from "../thread/header-end";
 import { ThreadCard } from "../thread/thread-card";
 import { useThreadCardShown } from "../thread/thread-card-state";
@@ -36,6 +39,7 @@ import {
   MainPaneCoveredContext,
   SidePaneHostContext,
   changeSidePaneLayout,
+  showPaneArtifact,
   useSidePaneLayout,
 } from "./use-side-pane";
 import "./thread-split.css";
@@ -151,6 +155,14 @@ export function ThreadSplit({
   // on any page, so the card's reads run while either needs them.
   const showsCard = subagentId === undefined;
   const card = useThreadCard(sessionId, showsCard || layout.open);
+  // Both panes show artifacts in this thread: it decides whether a page may send.
+  const artifactHost = {
+    sessionId,
+    openInPane: (artifactId: string) => {
+      showPaneArtifact(workKey, artifactId);
+      changeSidePaneLayout(workKey, (current) => openSidePaneTab(current, ARTIFACTS_TAB));
+    },
+  };
 
   useEffect(
     () =>
@@ -192,42 +204,44 @@ export function ThreadSplit({
 
   return (
     <SidePaneHostContext value>
-      <div
-        ref={splitRef}
-        className={
-          maximized
-            ? "thread-split is-pane-open is-maximized"
-            : layout.open
-              ? "thread-split is-pane-open"
-              : hasInlineCard
-                ? "thread-split has-inline-card"
-                : "thread-split"
-        }
-      >
-        <div key={sessionId} className="thread-split-main" inert={maximized}>
-          <MainPaneCoveredContext value={maximized}>{children}</MainPaneCoveredContext>
+      <ArtifactHostContext value={artifactHost}>
+        <div
+          ref={splitRef}
+          className={
+            maximized
+              ? "thread-split is-pane-open is-maximized"
+              : layout.open
+                ? "thread-split is-pane-open"
+                : hasInlineCard
+                  ? "thread-split has-inline-card"
+                  : "thread-split"
+          }
+        >
+          <div key={sessionId} className="thread-split-main" inert={maximized}>
+            <MainPaneCoveredContext value={maximized}>{children}</MainPaneCoveredContext>
+          </div>
+          {layout.open ? (
+            // Nothing is drawn while the pane's code loads, which happens once.
+            <Suspense fallback={null}>
+              <SidePane
+                workKey={workKey}
+                sessionId={sessionId}
+                openSubagentId={subagentId}
+                promoted={card.promoted}
+              />
+            </Suspense>
+          ) : null}
+          <SplitCorner
+            card={card}
+            sessionId={sessionId}
+            workKey={workKey}
+            placement={decideThreadCardPlacement(hasCardRoom, layout.open)}
+            paneSurface={layout.open ? JSON.stringify(layout.shown ?? null) : null}
+            showsCard={showsCard}
+            onInlineChange={setHasInlineCard}
+          />
         </div>
-        {layout.open ? (
-          // Nothing is drawn while the pane's code loads, which happens once.
-          <Suspense fallback={null}>
-            <SidePane
-              workKey={workKey}
-              sessionId={sessionId}
-              openSubagentId={subagentId}
-              promoted={card.promoted}
-            />
-          </Suspense>
-        ) : null}
-        <SplitCorner
-          card={card}
-          sessionId={sessionId}
-          workKey={workKey}
-          placement={decideThreadCardPlacement(hasCardRoom, layout.open)}
-          paneSurface={layout.open ? JSON.stringify(layout.shown ?? null) : null}
-          showsCard={showsCard}
-          onInlineChange={setHasInlineCard}
-        />
-      </div>
+      </ArtifactHostContext>
     </SidePaneHostContext>
   );
 }

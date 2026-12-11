@@ -94,6 +94,9 @@ export const MUTABLE_LIVE_TOPICS = [
   // A Review Comment is read through its session, so this topic's
   // invalidations carry the ids of the sessions whose comments changed.
   "reviewComment",
+  // An Artifact is listed by its session, so this topic's invalidations carry
+  // the ids of the sessions an artifact or a revision was put in.
+  "artifact",
 ] as const;
 
 /**

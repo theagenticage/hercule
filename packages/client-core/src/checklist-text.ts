@@ -68,6 +68,8 @@ const readInlines = (inlines: ReadonlyArray<MarkdownInline>): ChecklistInline[] 
         ];
       case "image":
         return inline.alt === "" ? [] : [{ type: "text", text: inline.alt }];
+      case "artifact":
+        return inline.title === "" ? [] : [{ type: "text", text: inline.title }];
       case "skill":
       case "checkbox":
       case "footnoteReference":

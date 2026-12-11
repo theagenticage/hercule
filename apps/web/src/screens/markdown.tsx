@@ -15,9 +15,13 @@
  */
 import { parseMarkdown } from "@hercule/client-core";
 import type { MarkdownBlock, MarkdownInline, MarkdownTableCell } from "@hercule/client-core";
-import { Component, Fragment, memo, useId, type JSX, type ReactNode } from "react";
+import { Component, Fragment, Suspense, lazy, memo, useId, type JSX, type ReactNode } from "react";
 import { AppLinkChip } from "./app-link-chip";
+import { ArtifactDrawing } from "./artifacts/artifact-host";
 import { CodeBlock } from "./code-block";
+
+/** An artifact's block, loaded the first time a message shows one. */
+const ArtifactBlock = lazy(() => import("./artifacts/artifact-block"));
 
 /** The gap between two blocks, with no gap above the first block in its container. */
 const STACKED = "mt-3 first:mt-0";
@@ -176,6 +180,9 @@ const drawInline = (inline: MarkdownInline, idPrefix: string): string | JSX.Elem
       );
     case "image":
       return drawImage(inline);
+    // An artifact where it cannot stand as a block, such as in a heading or a table cell.
+    case "artifact":
+      return inline.title;
     case "checkbox":
       // Disabled: the message is a record, not a form.
       return (
@@ -212,6 +219,51 @@ const drawInline = (inline: MarkdownInline, idPrefix: string): string | JSX.Elem
   }
 };
 
+type ArtifactInline = Extract<MarkdownInline, { type: "artifact" }>;
+
+/** Checks whether `inline` shows nothing but space: a line break, or text of spaces. */
+const isBlank = (inline: MarkdownInline): boolean =>
+  inline.type === "break" || (inline.type === "text" && inline.text.trim() === "");
+
+/**
+ * Draws a paragraph. An artifact in it stands as a block of its own, between
+ * the runs of text around it, which stay paragraphs; a run of nothing but
+ * spaces and line breaks is left out.
+ */
+const drawParagraph = (inlines: ReadonlyArray<MarkdownInline>, idPrefix: string): JSX.Element => {
+  const parts: (readonly MarkdownInline[] | ArtifactInline)[] = [];
+  let run: MarkdownInline[] = [];
+  for (const inline of inlines) {
+    if (inline.type !== "artifact") {
+      run.push(inline);
+      continue;
+    }
+    parts.push(run, inline);
+    run = [];
+  }
+  if (parts.length === 0) return <p className={PARAGRAPH}>{drawInlines(inlines, idPrefix)}</p>;
+  parts.push(run);
+  return (
+    <>
+      {parts.map((part, index) =>
+        "type" in part ? (
+          <Suspense key={index} fallback={<ArtifactDrawing title={part.title} />}>
+            <ArtifactBlock
+              artifactId={part.artifactId}
+              revision={part.revision}
+              title={part.title}
+            />
+          </Suspense>
+        ) : part.every(isBlank) ? null : (
+          <p key={index} className={PARAGRAPH}>
+            {drawInlines(part, idPrefix)}
+          </p>
+        ),
+      )}
+    </>
+  );
+};
+
 /**
  * Draws blocks one after another, with no wrapper element. `colorsCode` says
  * whether their code blocks are coloured (see `unfinished` on `Markdown`).
@@ -229,7 +281,7 @@ const drawBlocks = (
 const drawBlock = (block: MarkdownBlock, idPrefix: string, colorsCode: boolean): JSX.Element => {
   switch (block.type) {
     case "paragraph":
-      return <p className={PARAGRAPH}>{drawInlines(block.children, idPrefix)}</p>;
+      return drawParagraph(block.children, idPrefix);
     case "heading": {
       const Heading = `h${block.depth}` as const;
       return (

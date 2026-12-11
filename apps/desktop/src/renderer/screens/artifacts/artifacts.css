@@ -1,0 +1,212 @@
+/* Artifacts (artifact-view.tsx, artifact-block.tsx, artifacts-surface.tsx). Not
+   in the book. An artifact's page draws no background, border or padding of
+   its own (the agent guide forbids them), so the app draws the frame around
+   it: a box on the line colour, as a code block is, with a header line above
+   the page. The "Drawing" line is in markdown.css, because the markdown
+   shows it before this file loads. */
+
+.artifact {
+  margin: 0 0 10px;
+  padding: 4px 14px 12px;
+  border-radius: var(--r-md);
+  box-shadow: inset 0 0 0 1px var(--line-soft);
+}
+.artifact-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  font-size: var(--t-13);
+  line-height: 1.4;
+}
+.artifact-title {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: var(--w-medium);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.artifact-can-send {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: var(--t-12);
+}
+.artifact-actions {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  margin-left: auto;
+  margin-right: -6px;
+}
+/* The frame takes the page's height, which the page reports. A frame that is
+   not live holds that height empty. The frame's body pads its page by 2px,
+   room for focus rings, so the frame reaches 2px past the box's padding and
+   the page lines up with the header's title. */
+.artifact-frame {
+  margin: 4px -2px 0;
+}
+.artifact-frame > iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+.artifact-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 6px 6px 6px 10px;
+  border-radius: var(--r-sm);
+  background: var(--fail-tint);
+  color: var(--fail-ink);
+  font-size: var(--t-12);
+}
+.artifact-error > svg {
+  flex: none;
+}
+.artifact-error-text {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-feature-settings: normal;
+  font-variant-ligatures: none;
+  overflow-wrap: anywhere;
+}
+.artifact-error .btn {
+  flex: none;
+}
+.artifact-send-failure {
+  margin: 8px 0 0;
+  color: var(--fail-ink);
+  font-size: var(--t-12);
+}
+.artifact-note--failed {
+  color: var(--fail-ink);
+}
+.artifacts-browser > .artifact-note {
+  margin: 8px 10px 0;
+}
+
+/* Full screen: the frame over the whole window, but for a margin, on the
+   dialog's glass. The page scrolls inside it. */
+.glass-dialog.artifact-full {
+  width: calc(100% - 48px);
+  max-width: none;
+  height: calc(100% - 48px);
+  max-height: none;
+  margin: 24px;
+  padding: 4px 20px 20px;
+}
+.artifact-full .artifact-frame {
+  flex: none;
+}
+.artifact-full[open] {
+  overflow-y: auto;
+}
+
+/* The side pane's Artifacts surface: the artifact shown, or the browser. */
+.artifacts-surface {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 16px 16px;
+}
+.artifacts-surface .artifact {
+  margin: 0;
+}
+/* The title opens the browser: text, a chevron, and the hover of a button. */
+.artifact-browse {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  margin-left: -6px;
+  padding: 3px 6px;
+  border-radius: var(--r-xs);
+  color: var(--ink);
+}
+.artifact-browse:hover {
+  background: var(--hover);
+}
+.artifact-browse > svg {
+  flex: none;
+  color: var(--muted);
+}
+.artifact-revision {
+  height: 22px;
+  max-width: 140px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--r-btn);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--t-12);
+}
+.artifact-revision:hover {
+  background: var(--hover);
+}
+.artifacts-browser > .field {
+  width: 100%;
+  margin: 8px 0 4px;
+}
+.artifacts-section {
+  margin: 12px 0 4px 10px;
+  color: var(--faint);
+  font-size: var(--t-11);
+  font-weight: var(--w-bold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.artifacts-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.artifacts-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: var(--r-md);
+  text-align: left;
+  line-height: 1.35;
+  transition: background var(--dur-1);
+}
+.artifacts-row:hover {
+  background: var(--hover);
+}
+.artifacts-row-title {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: var(--t-13);
+  font-weight: var(--w-medium);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.artifacts-row-meta {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--t-12);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.artifacts-empty {
+  margin: 0;
+  padding: 8px 10px;
+  color: var(--muted);
+  font-size: var(--t-12);
+}
+.artifacts-empty p {
+  margin: 0 0 4px;
+}
+.artifacts-empty-title {
+  color: var(--ink);
+  font-size: var(--t-13);
+  font-weight: var(--w-medium);
+}

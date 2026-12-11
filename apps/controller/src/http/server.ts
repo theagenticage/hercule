@@ -15,7 +15,7 @@
  * 6. the credential middleware and the static grant check (`./middleware.ts`);
  * 7. the derived route's decoding, then the one-line handler.
  *
- * Ten paths are not derived from the contract's HttpApi declaration. None
+ * Twelve paths are not derived from the contract's HttpApi declaration. None
  * of them reaches steps 6 and 7 or gets the span of step 5, and they differ
  * in which of the two gates they pass:
  *
@@ -55,6 +55,10 @@
  *   - the runner socket at `GET /api/v1/runners/socket`, which presents a
  *     runner's durable credential that no operation accepts and no grant
  *     applies to.
+ * - The artifact frame at `GET /artifact-frame/` and its fonts at
+ *   `GET /artifact-frame/fonts/:file` (`./artifact-frame`) pass neither gate:
+ *   they are fixed files with no user data, which every client loads
+ *   without a credential.
  *
  * The listener's drain (`./drain.ts`) sits between CORS and the body limit,
  * and the MCP Gateway has its own: once the controller is stopping, a request
@@ -151,6 +155,7 @@ import {
   RunnerSocketRouteLayer,
 } from "../runners";
 import { resumeUnfinishedRuns } from "../runs";
+import { ArtifactFrameRouteLayer } from "./artifact-frame";
 import { withMcpRoute } from "./mcp";
 import { handlerLayers } from "./routes";
 import { withWebBundle, type WebBundle } from "./static";
@@ -461,6 +466,7 @@ const buildApplication = (bundle: WebBundle | undefined) =>
         PromotionTransferRouteLayer,
         PromotionFleetRouteLayer,
         RunnerSocketRouteLayer,
+        ArtifactFrameRouteLayer,
       ),
     );
     return withMcpRoute(

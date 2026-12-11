@@ -984,6 +984,7 @@ export {
   type ThreadTab,
 } from "./threads/siblings";
 export {
+  ARTIFACTS_TAB,
   CLOSED_SIDE_PANE,
   MIN_MAIN_PANE_WIDTH,
   MIN_SIDE_PANE_WIDTH,

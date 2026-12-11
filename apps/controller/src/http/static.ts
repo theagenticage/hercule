@@ -97,6 +97,10 @@ export const CONTENT_SECURITY_POLICY = [
   // token is in `localStorage`, not on the page, so no rule can match it; the
   // remaining cost is tracked in #503. `script-src` still blocks inline scripts.
   "style-src 'self' 'unsafe-inline'",
+  // An artifact is drawn in the controller's own frame, `/artifact-frame/`,
+  // sandboxed, so its page runs in an opaque origin (spec 13 section 13).
+  // `default-src` allows it already; the frame's one source is said here.
+  "frame-src 'self'",
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self'",

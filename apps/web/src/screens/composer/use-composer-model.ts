@@ -38,6 +38,7 @@ import {
   type UploadQueue,
 } from "@hercule/client-core";
 import type {
+  ContextReference,
   ReviewComment,
   ReviewCommentContextReference,
   SessionInputPayload,
@@ -63,11 +64,15 @@ import { threadSendMutationKey } from "../review/use-review-comments";
 const settleSentComments = async (
   queryClient: QueryClient,
   sessionId: string,
-  context: readonly ReviewCommentContextReference[],
+  context: readonly ContextReference[],
   inputId: string,
 ): Promise<void> => {
   const queryKey = queryKeys.reviewComments(sessionId);
-  const sentIds = new Set(context.map((reference) => reference.commentId));
+  const sentIds = new Set(
+    context.flatMap((reference) =>
+      reference.kind === "reviewComment" ? [reference.commentId] : [],
+    ),
+  );
   await queryClient.cancelQueries({ queryKey });
   queryClient.setQueryData<readonly ReviewComment[]>(queryKey, (comments) =>
     comments?.map((comment) =>

@@ -2,12 +2,13 @@
  * Tests how main opens a link for the renderer (`link.open`): the outcome the
  * renderer gets, and what main logs, when the system cannot open the browser.
  * The link is one a sign-in made, with a one-time `state` in its query, which
- * must reach neither the reply nor the log. Electron's `shell` is faked.
+ * must reach neither the reply nor the log. Electron's `shell` is faked. And
+ * which address main lets a frame in the window load: the artifact frame's.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Effect, Logger } from "effect";
 import { answerIpcMessage } from "./ipc/message";
-import { openInBrowser } from "./security";
+import { isArtifactFrameUrl, openInBrowser } from "./security";
 
 const electron = vi.hoisted(() => ({
   openExternal: (() => Promise.resolve()) as (url: string) => Promise<void>,
@@ -124,5 +125,17 @@ describe("link.open", () => {
     expect(waitAll).toContain("authorizationUrl");
     expect(waitAll).not.toContain("one-time-state");
     expect(waitAll).not.toContain("auth.docs.example");
+  });
+});
+
+describe("isArtifactFrameUrl", () => {
+  it("takes the artifact frame's document over http and https, and nothing else", () => {
+    expect(isArtifactFrameUrl("http://127.0.0.1:4937/artifact-frame/")).toBe(true);
+    expect(isArtifactFrameUrl("https://hercule.example/artifact-frame/")).toBe(true);
+    expect(isArtifactFrameUrl("https://elsewhere.example/?leak=1")).toBe(false);
+    expect(
+      isArtifactFrameUrl("https://hercule.example/artifact-frame/fonts/onest-latin.woff2"),
+    ).toBe(false);
+    expect(isArtifactFrameUrl("data:text/html,<p>hi</p>")).toBe(false);
   });
 });

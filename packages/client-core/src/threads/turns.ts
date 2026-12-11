@@ -23,6 +23,7 @@
 import { Schema } from "effect";
 import {
   Attachment,
+  type ArtifactContextLine,
   type ContextCompactionDetail,
   type PromptContextBlock,
   type ReviewContextBlock,
@@ -170,6 +171,8 @@ export interface ThreadUserMessage {
   readonly context?: PromptContextBlock;
   /** The Review Comments the message carried, when it carried any. Absent otherwise. */
   readonly review?: ReviewContextBlock;
+  /** The Artifact Revision whose page sent the message, when one did. Absent otherwise. */
+  readonly artifact?: ArtifactContextLine;
   /** The images sent with the message, in the order they were attached. Empty when none were. */
   readonly attachments: readonly Attachment[];
   /**

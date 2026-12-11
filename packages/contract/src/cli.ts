@@ -6224,6 +6224,101 @@ export const CLI = {
     },
   },
 
+  // `artifact put` is run by hand: it reads the HTML and the data from files,
+  // which one call of the table's executor cannot do. The row gives its
+  // spelling, its first line of help and its flags; the rest of its help is
+  // the agent guide the command prints itself.
+  "artifact.put": {
+    command: "artifact put",
+    help: "Stores an HTML artifact, or a new revision, and prints the reference that shows it in your reply.",
+    examples: [
+      { args: ["commits.html", "--title", "Commits per week"] },
+      { args: ["open-time.html", "--title", "Open time", "--data", "runs.json"] },
+      {
+        args: [
+          "commits.html",
+          "--id",
+          "0193f3a9-2e5c-7b41-9a6d-1f3a9c2e77b0",
+          "--note",
+          "log scale",
+        ],
+      },
+      { args: ["inbox.html", "--title", "Empty Inbox: three directions", "--input", "true"] },
+    ],
+    fields: {
+      // The command reads the HTML from its `<file>` argument.
+      html: { hidden: true },
+      // The command reads the JSON from the file --data names.
+      data: { hidden: true },
+      id: {
+        flag: "id",
+        help: "The artifact to add a revision to, by its full id, as the reference `artifact:<id>@<revision>` holds it. Leave it out to make a new artifact.",
+      },
+      title: {
+        flag: "title",
+        help: "The title, one line of at most 120 characters. Required for a new artifact; a revision without it keeps the previous title.",
+      },
+      input: {
+        flag: "input",
+        help: "true lets the page send messages to this thread with hercule.send(text), only from a click or key press. A revision without it keeps the previous revision's setting.",
+      },
+      note: {
+        flag: "note",
+        help: "What this revision changed, one line of at most 200 characters.",
+      },
+    },
+    errors: {
+      forbidden: "you lack artifact.write; ask with `hercule permission request <grant>`",
+      not_found: "no such artifact",
+      validation:
+        "a script in the HTML does not parse (the message names the script and its line), the data is not JSON, a new artifact has no title, or the caller is not a session",
+    },
+  },
+  "artifact.query": {
+    command: "artifact list",
+    help: "Lists artifacts, newest first, of one session or of every session of a workspace. --session lists one session's; --workspace lists those of every session that ran in it, also after the workspace was disposed. Each row is the artifact with its newest revision, without the HTML.",
+    examples: [{ args: ["--session", "1f3a9c2e"] }, { args: ["--workspace", "7d4c1b9e"] }],
+    fields: {
+      sessionId: {
+        flag: "session",
+        help: "The session whose artifacts to list, by its id or a tail of eight or more characters. Give this or --workspace.",
+        resolves: "session.query",
+      },
+      workspaceId: {
+        flag: "workspace",
+        help: "The workspace whose sessions' artifacts to list, by its id or a tail of eight or more characters. Give this or --session.",
+        resolves: "workspace.query",
+      },
+    },
+    errors: {
+      forbidden: "you lack artifact.read; ask with `hercule permission request <grant>`",
+      not_found: "no such session or workspace",
+      validation: "neither or both of --session and --workspace were given",
+    },
+  },
+  "artifact.read": {
+    command: "artifact read",
+    help: "Reads one artifact, with one revision in full. That is every revision's title, note and time, newest first, and the HTML and data of the newest revision, or of the one --revision names.",
+    examples: [
+      { args: ["0193f3a9-2e5c-7b41-9a6d-1f3a9c2e77b0"] },
+      { args: ["0193f3a9-2e5c-7b41-9a6d-1f3a9c2e77b0", "--revision", "2"] },
+    ],
+    fields: {
+      id: {
+        positional: true,
+        help: "The artifact's full id, as the reference `artifact:<id>@<revision>` holds it; no tail is resolved here.",
+      },
+      revision: {
+        flag: "revision",
+        help: "The revision to read in full; the newest when left out.",
+      },
+    },
+    errors: {
+      forbidden: "you lack artifact.read; ask with `hercule permission request <grant>`",
+      not_found: "no such artifact or revision",
+    },
+  },
+
   // Images are uploaded through `--image` on `session spawn`, `session input`
   // and `session continue`, which call this for each file, so it has no
   // command of its own.
@@ -6429,6 +6524,11 @@ export const NOUNS = {
   input: {
     summary: "The inputs a session was given, and the queued ones that can still be changed.",
     flow: "hercule input list to see them, then hercule input update, hercule input cancel or hercule input steer while a row is still queued.",
+  },
+  artifact: {
+    summary:
+      "Artifacts: HTML pages a session shows in its replies and in the thread's Artifacts pane, each with every revision kept.",
+    flow: "hercule artifact put <file> stores a page and prints the reference to paste in your reply; put it again with --id for a new revision; hercule artifact list --session <id> lists a session's artifacts.",
   },
   "review-comment": {
     summary:

@@ -72,6 +72,9 @@ const EntitySurface = lazy(() =>
   import("../entity/entity-surface").then((module) => ({ default: module.EntitySurface })),
 );
 
+/** The Artifacts surface, loaded the first time an Artifacts tab shows, with the artifacts' frames. */
+const ArtifactsSurface = lazy(() => import("../artifacts/artifacts-surface"));
+
 /** What a thread with no Task, or whose Task's links are not read yet, links. */
 const NO_ENTITIES: readonly TaskLinkedEntity[] = [];
 
@@ -80,7 +83,7 @@ const countTabWaiting = (
   tab: SidePaneTab,
   comments: readonly CardWaitingComment[] | undefined,
 ): number => {
-  if (tab.kind === "subagents" || comments === undefined) return 0;
+  if (tab.kind === "subagents" || tab.kind === "artifacts" || comments === undefined) return 0;
   return comments.filter((comment) =>
     tab.kind === "changes"
       ? comment.checkoutId === tab.checkoutId
@@ -127,8 +130,8 @@ const focusPaneToggle = (): void => {
  * "Open a surface", and leaves out its "+", which would list the same
  * entries. Both offer the thread's Changes, one per checkout of its
  * workspace, the first with the key C, when it has one, then the entities
- * its Thread Card promotes, the first with the key P, then Subagents
- * (`listSidePaneSurfaces`). A Changes tab names its checkout's repository
+ * its Thread Card promotes, the first with the key P, then Subagents and
+ * Artifacts (`listSidePaneSurfaces`). A Changes tab names its checkout's repository
  * when the workspace has several, an Entity tab its entity's identifier,
  * and each carries the count of the thread's Review Comments on its diff
  * that wait on the user. Its tab bar ends with a button that maximizes the pane, or
@@ -395,7 +398,7 @@ export function SidePane({
                 sessionId={sessionId}
               />
             </Suspense>
-          ) : (
+          ) : shown.kind === "entity" ? (
             // While the surface's code loads, which happens once, it says so where its head
             // then stands.
             <Suspense fallback={<p className="px-4 pt-1 text-row text-muted">Reading…</p>}>
@@ -405,6 +408,10 @@ export function SidePane({
                 linked={readLinkedEntity(shown.entityId)}
                 sessionId={sessionId}
               />
+            </Suspense>
+          ) : (
+            <Suspense fallback={<p className="px-4 pt-1 text-row text-muted">Reading…</p>}>
+              <ArtifactsSurface sessionId={sessionId} workKey={workKey} />
             </Suspense>
           )}
         </div>

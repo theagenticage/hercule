@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  ARTIFACTS_TAB,
   CLOSED_SIDE_PANE,
   SUBAGENTS_TAB,
   closeSidePane,
@@ -57,8 +58,10 @@ describe("side-pane", () => {
     expect(resolveWorkKey({ id: "ses_1", workspaceId: null })).toBe("ses_1");
 
     expect(
-      [SUBAGENTS_TAB, CHANGES_TAB, PULL_REQUEST_TAB].map((tab) => nameSidePaneTab(tab)),
-    ).toEqual(["Subagents", "Changes", "Entity"]);
+      [SUBAGENTS_TAB, CHANGES_TAB, PULL_REQUEST_TAB, ARTIFACTS_TAB].map((tab) =>
+        nameSidePaneTab(tab),
+      ),
+    ).toEqual(["Subagents", "Changes", "Entity", "Artifacts"]);
   });
 
   it("toggles the workspace Changes tab, preferring an existing checkout tab and ignoring empty workspaces", () => {
@@ -132,7 +135,7 @@ describe("side-pane", () => {
   });
 
   it("parses stored and legacy layouts, deduplicates tabs, and falls back to closed for invalid input", () => {
-    const layout = [SUBAGENTS_TAB, CHANGES_TAB, PULL_REQUEST_TAB].reduce(
+    const layout = [SUBAGENTS_TAB, CHANGES_TAB, PULL_REQUEST_TAB, ARTIFACTS_TAB].reduce(
       openSidePaneTab,
       CLOSED_SIDE_PANE,
     );
@@ -170,10 +173,14 @@ describe("side-pane", () => {
 
     const dedupRaw = JSON.stringify({
       open: true,
-      tabs: [PULL_REQUEST_TAB, SUBAGENTS_TAB, { ...PULL_REQUEST_TAB }, "subagents"],
+      tabs: [PULL_REQUEST_TAB, SUBAGENTS_TAB, ARTIFACTS_TAB, { ...PULL_REQUEST_TAB }, "subagents"],
       shown: SUBAGENTS_TAB,
     });
-    expect(parseSidePaneLayout(dedupRaw).tabs).toEqual([PULL_REQUEST_TAB, SUBAGENTS_TAB]);
+    expect(parseSidePaneLayout(dedupRaw).tabs).toEqual([
+      PULL_REQUEST_TAB,
+      SUBAGENTS_TAB,
+      ARTIFACTS_TAB,
+    ]);
 
     expect(
       parseSidePaneLayout('{"open":false,"tabs":[{"kind":"subagents"}],"maximized":true}')

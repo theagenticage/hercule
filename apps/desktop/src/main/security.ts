@@ -41,13 +41,36 @@ export const openInBrowser = (url: string): Effect.Effect<LinkOpenOutcome> =>
       } as const);
 
 /**
+ * Opens a URL `window.open` asked for: a `mailto:` address in the mail app,
+ * because an artifact's page may open one (spec 13 §13) and opens its links
+ * through `window.open`; any other as `openInBrowser` does. The log line
+ * names no address.
+ */
+const openFromWindowOpen = (url: string): Effect.Effect<unknown> =>
+  /^mailto:/i.test(url)
+    ? Effect.tryPromise(() => shell.openExternal(url)).pipe(
+        Effect.catch(() => Effect.logWarning("Could not open a mail address in the mail app.")),
+      )
+    : openInBrowser(url);
+
+/** Checks whether `url` is the artifact frame's document: `/artifact-frame/` over http or https. */
+export const isArtifactFrameUrl = (url: string): boolean =>
+  isHttpUrl(url) && new URL(url).pathname === "/artifact-frame/";
+
+/**
  * Installs the security hooks on `contents`, a web contents just created:
  *
  * - it never navigates and never follows a redirect: the page stays on
  *   `app://hercule`. A link to an `http:` or `https:` URL opens in the
  *   browser instead;
  * - it opens no window: `window.open` and links to a new window are denied,
- *   and an `http:` or `https:` URL opens in the browser instead.
+ *   and an `http:` or `https:` URL opens in the browser instead, a `mailto:`
+ *   address in the mail app.
+ * - a frame inside it loads the artifact frame (`/artifact-frame/`) and
+ *   nothing else. An artifact's page can navigate its own frame anywhere,
+ *   which no Content-Security-Policy stops, and the request would tell that
+ *   address the user's IP and what the page put in the URL. The policy's
+ *   `frame-src` keeps frames to the controller's origin.
  *
  * Electron's hooks are synchronous, so the link is opened by the effect
  * `runEffect` is given, which runs it on main's runtime and so logs like the
@@ -67,8 +90,11 @@ export const secureWebContents = (
     runEffect(Effect.asVoid(openInBrowser(event.url)));
   });
   contents.on("will-redirect", (event) => event.preventDefault());
+  contents.on("will-frame-navigate", (event) => {
+    if (!event.isMainFrame && !isArtifactFrameUrl(event.url)) event.preventDefault();
+  });
   contents.setWindowOpenHandler(({ url }) => {
-    runEffect(Effect.asVoid(openInBrowser(url)));
+    runEffect(Effect.asVoid(openFromWindowOpen(url)));
     return { action: "deny" };
   });
 };

@@ -70,7 +70,8 @@ export const nameChangesCheckouts = (
 export const keySidePaneTab = (tab: SidePaneTab): string => {
   switch (tab.kind) {
     case "subagents":
-      return "subagents";
+    case "artifacts":
+      return tab.kind;
     case "changes":
       return `changes:${tab.workspaceId}:${tab.checkoutId}`;
     case "entity":

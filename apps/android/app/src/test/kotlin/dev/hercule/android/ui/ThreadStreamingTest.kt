@@ -130,6 +130,7 @@ class ThreadStreamingTest {
                     onRowAction = { _, _ -> },
                     readArchiveKeptDays = { null },
                     onArchive = {},
+                    onOpenArtifacts = {},
                 )
             }
         }

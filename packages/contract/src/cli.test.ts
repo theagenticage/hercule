@@ -316,6 +316,10 @@ const COMMANDS: Record<string, string> = {
   "wikiPage.archive": "wiki-page archive",
   "wikiPage.restore": "wiki-page restore",
 
+  "artifact.put": "artifact put",
+  "artifact.query": "artifact list",
+  "artifact.read": "artifact read",
+
   "skill.query": "skill list",
   "skill.read": "skill read",
   "skill.import": "skill import",

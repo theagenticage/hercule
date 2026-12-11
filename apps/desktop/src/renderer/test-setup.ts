@@ -139,21 +139,6 @@ window.ResizeObserver = class {
 };
 
 /**
- * jsdom has no `IntersectionObserver`. A running subagent's row and a Work
- * card watch whether they are on screen with one, so each test that draws
- * them would fail without it. Some of them are drawn by a lazily loaded part,
- * such as the side pane, which a test that runs first in its worker never
- * waits for, so leaving it out fails a test only after another file has
- * loaded that part. The stub reports nothing. A test that needs a report uses
- * `stubIntersectionObserver` (app/testing.tsx).
- */
-window.IntersectionObserver = class {
-  observe(): void {}
-  unobserve(): void {}
-  disconnect(): void {}
-} as unknown as typeof IntersectionObserver;
-
-/**
  * jsdom has no `window.matchMedia`. The Office room asks it whether the user
  * reduced motion each time its shot or its contents change, so each test that
  * moves the first run from one step to the next would fail without it. The

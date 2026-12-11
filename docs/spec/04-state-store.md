@@ -166,6 +166,8 @@ Outside the store:
 - **Size cap.** 10 MiB per image (`MAX_ATTACHMENT_BYTES`), as for uploads. A bigger image is not stored, and the transcript's reference says why.
 - **Backups and promotion** carry these files with the rest of `attachments/`, as already required above.
 
+*(Amended 2026-12-11, [#1511](https://github.com/theagenticage/hercule/issues/1511).)* **Artifacts live in the database**, not in files: `artifacts` (id, session id, kind, creation time, actor) and `artifact_revisions` (artifact id, revision, title, HTML, data as JSON text, takes input, note, time, actor; key artifact id and revision), as `wiki_revisions` keeps page bodies. A revision's HTML is at most 512 Ki characters, and a put, data included, fits the API's 2 MiB body limit, so the database grows by at most that per put. Reads select the HTML and data of one revision only. Promotion and backups carry them with the database.
+
 Other artifacts are out of v1 scope; when they arrive they MUST live inside the Data Root too, so they move with the bundle (ticket 10). *(Amended 2026-10-18, [#312](https://github.com/theagenticage/hercule/issues/312).)* Skill Revision files are the second kind, after Attachments: they live under `skills/` in the Data Root ([Relocatable Data Root](#relocatable-data-root-no-controller-owned-absolute-paths) below). Promotion duration growing with file volume is the accepted cost; streaming or resumable transfer is the known escape hatch.
 
 ### Skill rows

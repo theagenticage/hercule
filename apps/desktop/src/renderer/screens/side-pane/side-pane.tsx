@@ -47,7 +47,12 @@ import { SubagentsSurface } from "../subagents/subagents-surface";
 import { SurfaceChooser, findSurfaceForKey } from "./surface-chooser";
 import { renderTabIcon } from "./surface-icons";
 import { createSurfaceLoader } from "./surface-loader";
-import { useSidePaneLayout, useSidePaneWidth } from "./use-side-pane";
+import {
+  showPaneArtifact,
+  usePaneArtifact,
+  useSidePaneLayout,
+  useSidePaneWidth,
+} from "./use-side-pane";
 import "../thread/menus.css";
 import "./side-pane.css";
 
@@ -75,6 +80,9 @@ const useChangesSurface = createSurfaceLoader(async () => {
  * highlighter on its own, so Reference mode never loads them.
  */
 const useEntitySurface = createSurfaceLoader(() => import("../entity/entity-surface"));
+
+/** The Artifacts surface, loaded the first time an Artifacts tab opens. */
+const useArtifactsSurface = createSurfaceLoader(() => import("../artifacts/artifacts-surface"));
 
 /** What a thread with no Task, or whose Task's links are not read yet, links. */
 const NO_ENTITIES: readonly TaskLinkedEntity[] = [];
@@ -329,13 +337,15 @@ export function SidePane({
               checkoutId={shown.checkoutId}
               sessionId={sessionId}
             />
-          ) : (
+          ) : shown.kind === "entity" ? (
             <EntityPane
               key={keySidePaneTab(shown)}
               entityId={shown.entityId}
               linked={readLinkedEntity(shown.entityId)}
               sessionId={sessionId}
             />
+          ) : (
+            <ArtifactsPane workKey={workKey} sessionId={sessionId} />
           )}
         </div>
       )}
@@ -373,6 +383,33 @@ function EntityPane(props: {
   return (
     <Suspense fallback={null}>
       <loaded.EntitySurface {...props} />
+    </Suspense>
+  );
+}
+
+/**
+ * Renders the Artifacts surface of the work `workKey` once its code has
+ * loaded, and nothing before, showing the artifact last shown there.
+ */
+function ArtifactsPane({
+  workKey,
+  sessionId,
+}: {
+  readonly workKey: string;
+  readonly sessionId: string;
+}): JSX.Element | null {
+  const loaded = useArtifactsSurface();
+  const artifactId = usePaneArtifact(workKey);
+  if (loaded === undefined) return null;
+  return (
+    <Suspense fallback={null}>
+      <loaded.ArtifactsSurface
+        sessionId={sessionId}
+        artifactId={artifactId}
+        onShow={(id) => {
+          showPaneArtifact(workKey, id);
+        }}
+      />
     </Suspense>
   );
 }

@@ -6,6 +6,8 @@
 import { describe, expect, it } from "vitest";
 import type { Resource } from "@hercule/contract";
 import {
+  ARTIFACTS_TAB,
+  SIDE_PANE_SURFACES,
   SUBAGENTS_TAB,
   nameSidePaneTab,
   type SidePaneTab,
@@ -65,18 +67,18 @@ describe("nameEntityTabs", () => {
 });
 
 describe("listSidePaneSurfaces", () => {
-  it("offers Changes per checkout, the first on C, then the promoted entities, the first on P, before Subagents", () => {
+  it("offers Changes per checkout, the first on C, then the promoted entities, the first on P, before the surfaces every thread has", () => {
     expect(listSidePaneSurfaces(TWO_CHECKOUTS, [{ id: "ent_1" }, { id: "ent_2" }])).toEqual([
       { tab: CHANGES_TAB, key: "C" },
       { tab: { ...CHANGES_TAB, checkoutId: "co_2" }, key: undefined },
       { tab: { kind: "entity", entityId: "ent_1" }, key: "P" },
       { tab: { kind: "entity", entityId: "ent_2" }, key: undefined },
-      { tab: SUBAGENTS_TAB, key: "S" },
+      ...SIDE_PANE_SURFACES,
     ]);
   });
 
   it("offers no Changes to a thread without a workspace", () => {
-    expect(listSidePaneSurfaces(undefined, [])).toEqual([{ tab: SUBAGENTS_TAB, key: "S" }]);
+    expect(listSidePaneSurfaces(undefined, [])).toEqual(SIDE_PANE_SURFACES);
   });
 });
 
@@ -87,8 +89,9 @@ describe("keySidePaneTab", () => {
       CHANGES_TAB,
       { ...CHANGES_TAB, checkoutId: "co_2" },
       { kind: "entity", entityId: "ent_1" } as const,
+      ARTIFACTS_TAB,
     ].map(keySidePaneTab);
-    expect(new Set(keys).size).toBe(4);
+    expect(new Set(keys).size).toBe(5);
     expect(keySidePaneTab({ ...CHANGES_TAB })).toBe(keySidePaneTab(CHANGES_TAB));
   });
 });

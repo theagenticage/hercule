@@ -103,7 +103,7 @@ data class MarkdownTableCell(
 @Immutable
 data class MarkdownListItem(val children: List<MarkdownBlock>)
 
-/** An inline element: text, its markup, a link, an image or a footnote's mark. */
+/** An inline element: text, its markup, a link, an image, an artifact or a footnote's mark. */
 @Immutable
 sealed interface MarkdownInline {
     @Immutable
@@ -145,6 +145,14 @@ sealed interface MarkdownInline {
         val width: Int? = null,
         val height: Int? = null,
     ) : MarkdownInline
+
+    /**
+     * An Artifact Revision shown in the message, from an image whose address is
+     * `artifact:<id>@<revision>`. [title] is the image's alt text, which may be empty. A malformed
+     * reference is an image with an unsafe address.
+     */
+    @Immutable
+    data class Artifact(val artifactId: String, val revision: Long, val title: String) : MarkdownInline
 
     /**
      * An internal `hercule://` link that passed validation. [label] is the decoded display text,

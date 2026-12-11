@@ -352,7 +352,11 @@ export function CommentCard({
         ) : null}
       </div>
       {quoted ? (
-        <Excerpt excerpt={comment.anchor.excerpt} firstLine={comment.anchor.startLine} />
+        <Excerpt
+          excerpt={comment.anchor.excerpt}
+          path={comment.anchor.path}
+          firstLine={comment.anchor.startLine}
+        />
       ) : null}
       <p className="mt-1 wrap-break-word whitespace-pre-wrap">{comment.body}</p>
       {actions.error === null ? null : (

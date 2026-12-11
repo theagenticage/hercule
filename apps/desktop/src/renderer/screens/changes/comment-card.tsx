@@ -374,7 +374,11 @@ export function CommentCard({
         ) : null}
       </div>
       {quoted ? (
-        <Excerpt excerpt={comment.anchor.excerpt} firstLine={comment.anchor.startLine} />
+        <Excerpt
+          excerpt={comment.anchor.excerpt}
+          path={comment.anchor.path}
+          firstLine={comment.anchor.startLine}
+        />
       ) : null}
       <p className="review-body">{comment.body}</p>
       {refusal === undefined ? null : <p className="changes-comment-note">{refusal}</p>}

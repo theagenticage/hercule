@@ -60,6 +60,8 @@ describe("the shipped permission profiles", () => {
         // comments sent to it.
         "review.read",
         "review.write",
+        "artifact.read",
+        "artifact.write",
         "event.read",
         "event.emit",
         "memory.read",
@@ -99,6 +101,8 @@ describe("the shipped permission profiles", () => {
         "wiki.write",
         "mcp.read",
         "mcp.use",
+        "artifact.read",
+        "artifact.write",
         "subscription.read",
         "subscription.write",
         "run.read",

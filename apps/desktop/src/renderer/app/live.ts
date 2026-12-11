@@ -304,6 +304,14 @@ export const RUN_TOPICS: readonly MutableLiveTopic[] = ["run"];
  */
 export const REVIEW_COMMENT_TOPICS: readonly MutableLiveTopic[] = ["reviewComment"];
 
+/**
+ * The topic a thread's pages hold while the window can be seen: the
+ * Artifacts, whose pane lists them and offers their revisions. An artifact
+ * inside a reply shows a fixed revision, but its read carries the list of
+ * revisions too.
+ */
+export const ARTIFACT_TOPICS: readonly MutableLiveTopic[] = ["artifact"];
+
 /** The topic the Discussions pages hold. */
 export const DISCUSSION_TOPICS: readonly MutableLiveTopic[] = ["discussion"];
 

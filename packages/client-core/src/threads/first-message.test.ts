@@ -2,12 +2,13 @@
  * Tests which message counts as the session's first, and so folds its
  * context block, in the three places that ask: the thread's turns, its
  * blocks, and the messages still sending; and that a review block folds in
- * every message.
+ * every message, and so does the artifact line.
  */
 import { describe, expect, it } from "vitest";
 import {
   appendPromptContext,
   composePrompt,
+  formatArtifactContext,
   formatReviewContext,
   type Input,
   type TranscriptRow,
@@ -171,5 +172,32 @@ describe("a review block", () => {
   it("folds the first message's entity block and its review block both", () => {
     const split = splitSentText(composePrompt(SENT, review), true);
     expect(split).toMatchObject({ ...FOLDED, review: { comments: [comment] } });
+  });
+});
+
+describe("an artifact line", () => {
+  const artifact = {
+    artifactId: "01a1317e-d8d3-7402-8971-cfcc37f653cd",
+    revision: 2,
+    title: "Empty Inbox: three directions",
+  };
+  const sent = composePrompt("Go with B", formatArtifactContext(artifact));
+  const rows = [buildMessageRow("u1", "t1", sent), buildMessageRow("u2", "t2", sent)];
+
+  it("reads the artifact apart from the words of the first message and of a later one", () => {
+    const fromTurns = buildTurns(rows, SESSION).turns.flatMap((turn) => turn.userMessages);
+    const fromBlocks = buildThreadBlocks(rows, SESSION).filter((block) => block.kind === "user");
+    expect([...fromTurns, ...fromBlocks]).toHaveLength(4);
+    for (const message of [...fromTurns, ...fromBlocks]) {
+      expect(message).toMatchObject({ text: "Go with B", artifact });
+    }
+  });
+
+  it("reads a sending message's artifact from its input's context", () => {
+    const input = {
+      ...buildSendingInput("in-1", "Go with B"),
+      context: [{ kind: "artifact", ...artifact }],
+    } satisfies Input;
+    expect(splitSendingTexts(rows, [input])).toEqual([{ text: "Go with B", artifact }]);
   });
 });

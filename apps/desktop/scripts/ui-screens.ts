@@ -172,6 +172,31 @@ export const UI_SCREENS: ReadonlyArray<UiScreen> = [
     ],
     reducedMotion: true,
   },
+  // Artifacts in the thread's replies, in the real frame: a chart that may send, the message
+  // sent from it, a page that failed with its error, and one still being read.
+  {
+    name: "thread-artifacts",
+    path: "thread-artifacts.html",
+    contentSelector: ".artifact-frame > iframe",
+    nonTextParts: [
+      { selector: COMPOSER_SELECTOR, kind: "boundary" },
+      { selector: ".artifact-head .icon-btn svg", kind: "mark" },
+      { selector: ".artifact-can-send svg", kind: "mark" },
+      { selector: ".artifact-error svg", kind: "mark" },
+    ],
+    reducedMotion: true,
+  },
+  // The chart opened in the side pane, with its title's browser open.
+  {
+    name: "thread-artifacts-pane",
+    path: "thread-artifacts.html?state=pane",
+    contentSelector: ".side-pane .artifacts-row",
+    nonTextParts: [
+      { selector: ".side-pane-tab svg", kind: "mark" },
+      { selector: ".artifacts-browser > .field", kind: "boundary" },
+    ],
+    reducedMotion: true,
+  },
   // The same files side by side, as the toolbar's Split saves it.
   {
     name: "thread-changes-split",

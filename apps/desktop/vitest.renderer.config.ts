@@ -30,14 +30,6 @@ const isolatedRendererTests = findIsolatedRendererTests();
 /**
  * The `desktop-renderer` project of the root `vitest.config.ts`: the
  * renderer's tests on jsdom, sharing one module cache per worker (`isolate: false`).
- *
- * The files of a worker also share one window, so before every test vitest
- * undoes each spy, stubbed global and stubbed environment variable that an
- * earlier test left (`restoreMocks`, `unstubGlobals`, `unstubEnvs`). A stub
- * made in `beforeEach` still holds for its test. Without this, a stub made by
- * a helper, which `findIsolatedRendererTests` cannot see in the test file,
- * reaches the next file in the worker: `holdAnimationFrames` held every
- * animation frame of the next file's first test.
  */
 export default defineProject({
   plugins: [react(), babel({ presets: [reactCompilerPreset()] })],
@@ -46,9 +38,11 @@ export default defineProject({
     environment: "jsdom",
     css: true,
     isolate: false,
-    restoreMocks: true,
+    // Puts back every global a test stubbed before the next test starts, so a
+    // stub a helper never undoes, such as `holdAnimationFrames`'s, cannot
+    // reach the next file this worker runs (see the `react` project in the
+    // root `vitest.config.ts`).
     unstubGlobals: true,
-    unstubEnvs: true,
     globals: true,
     testTimeout: HANG_LIMIT_MS,
     hookTimeout: HANG_LIMIT_MS,

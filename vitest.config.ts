@@ -216,6 +216,13 @@ export default defineConfig({
           name: "react",
           ...reactOnJsdom,
           isolate: false,
+          // A worker of a shared module cache runs one file's tests after
+          // another's, so a global a test helper stubs and never puts back
+          // would reach the next file's first test: a held
+          // `requestAnimationFrame` there runs no frame at all. Each test
+          // starts with the real globals instead. The same holds for
+          // `desktop-main` and `desktop-renderer`.
+          unstubGlobals: true,
           testTimeout: HANG_LIMIT_MS,
           hookTimeout: HANG_LIMIT_MS,
           setupFiles: [timerTrapSetup, "packages/ui/src/test-setup.ts"],
@@ -246,6 +253,8 @@ export default defineConfig({
           name: "desktop-main",
           environment: "node",
           isolate: false,
+          // See the `react` project.
+          unstubGlobals: true,
           testTimeout: HANG_LIMIT_MS,
           hookTimeout: HANG_LIMIT_MS,
           setupFiles: [timerTrapSetup],
