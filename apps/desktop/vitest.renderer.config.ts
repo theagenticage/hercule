@@ -38,6 +38,11 @@ export default defineProject({
     environment: "jsdom",
     css: true,
     isolate: false,
+    // Puts back every global a test stubbed before the next test starts, so a
+    // stub a helper never undoes, such as `holdAnimationFrames`'s, cannot
+    // reach the next file this worker runs (see the `react` project in the
+    // root `vitest.config.ts`).
+    unstubGlobals: true,
     globals: true,
     testTimeout: HANG_LIMIT_MS,
     hookTimeout: HANG_LIMIT_MS,
