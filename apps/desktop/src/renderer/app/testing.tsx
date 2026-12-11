@@ -1537,6 +1537,12 @@ export interface LiveStub {
    * no socket or no such subscription.
    */
   readonly pushUnreadableStreamMessage: (sessionId: string, subagentId?: string) => void;
+  /**
+   * Stops the app's current socket from answering a new subscription to
+   * `topic` with the controller's first push, so the test can play the time
+   * before it arrives. `pushInvalidation` then sends it.
+   */
+  readonly withholdFirstPush: (topic: MutableLiveTopic) => void;
   /** Closes the app's current socket from the controller's end, as a restart or a sleep does. */
   readonly drop: () => void;
   /**
@@ -1652,6 +1658,9 @@ export const buildTestContext = async (
       readSocket().push(buildAgentStreamTopic(sessionId, subagentId), {
         _tag: "from-the-future",
       });
+    },
+    withholdFirstPush: (topic) => {
+      readSocket().withholdFirstPush(topic);
     },
     drop: () => {
       readSocket().drop();
