@@ -80,7 +80,7 @@ const countTabWaiting = (
   tab: SidePaneTab,
   comments: readonly CardWaitingComment[] | undefined,
 ): number => {
-  if (tab.kind === "subagents" || comments === undefined) return 0;
+  if (tab.kind === "subagents" || tab.kind === "artifacts" || comments === undefined) return 0;
   return comments.filter((comment) =>
     tab.kind === "changes"
       ? comment.checkoutId === tab.checkoutId
@@ -395,7 +395,7 @@ export function SidePane({
                 sessionId={sessionId}
               />
             </Suspense>
-          ) : (
+          ) : shown.kind === "entity" ? (
             // While the surface's code loads, which happens once, it says so where its head
             // then stands.
             <Suspense fallback={<p className="px-4 pt-1 text-row text-muted">Reading…</p>}>
@@ -406,7 +406,7 @@ export function SidePane({
                 sessionId={sessionId}
               />
             </Suspense>
-          )}
+          ) : null}
         </div>
       )}
     </aside>

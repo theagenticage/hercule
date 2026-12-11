@@ -12,15 +12,20 @@ import type { Checkout, Id, Session } from "@hercule/contract";
 
 /**
  * One tab of the side pane: the thread's subagents, the changes of one
- * checkout of a workspace, or one linked External Entity.
+ * checkout of a workspace, one linked External Entity, or the artifacts of
+ * the thread's workspace.
  */
 export type SidePaneTab =
   | { readonly kind: "subagents" }
   | { readonly kind: "changes"; readonly workspaceId: Id; readonly checkoutId: Id }
-  | { readonly kind: "entity"; readonly entityId: Id };
+  | { readonly kind: "entity"; readonly entityId: Id }
+  | { readonly kind: "artifacts" };
 
 /** The Subagents tab, the only one of its kind a pane holds. */
 export const SUBAGENTS_TAB: SidePaneTab = { kind: "subagents" };
+
+/** The Artifacts tab, the only one of its kind a pane holds. */
+export const ARTIFACTS_TAB: SidePaneTab = { kind: "artifacts" };
 
 /** What the side pane reads of a thread's workspace: its id and its checkouts. */
 export interface SidePaneWorkspace {
@@ -44,6 +49,7 @@ const TAB_NAMES: Readonly<Record<SidePaneTab["kind"], string>> = {
   subagents: "Subagents",
   changes: "Changes",
   entity: "Entity",
+  artifacts: "Artifacts",
 };
 
 /**
@@ -101,7 +107,8 @@ export const resolveWorkKey = (session: Pick<Session, "id" | "taskId" | "workspa
 export const isSameSidePaneTab = (a: SidePaneTab, b: SidePaneTab): boolean => {
   switch (a.kind) {
     case "subagents":
-      return b.kind === "subagents";
+    case "artifacts":
+      return b.kind === a.kind;
     case "changes":
       return (
         b.kind === "changes" && a.workspaceId === b.workspaceId && a.checkoutId === b.checkoutId
@@ -202,6 +209,7 @@ const isSidePaneTab = (value: unknown): value is SidePaneTab => {
   const tab = value as Record<string, unknown>;
   switch (tab["kind"]) {
     case "subagents":
+    case "artifacts":
       return true;
     case "changes":
       return typeof tab["workspaceId"] === "string" && typeof tab["checkoutId"] === "string";

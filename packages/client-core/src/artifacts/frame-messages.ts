@@ -77,3 +77,21 @@ export const readFrameMessage = (data: unknown): FrameMessage | undefined => {
       return value;
   }
 };
+
+/**
+ * The message "Ask agent to fix" sends to the thread for a page's `error`:
+ * which revision failed, by the reference the agent put, and the error as
+ * the page reported it.
+ */
+export const formatArtifactFixRequest = ({
+  artifactId,
+  revision,
+  title,
+  error,
+}: {
+  readonly artifactId: string;
+  readonly revision: number;
+  readonly title: string;
+  readonly error: string;
+}): string =>
+  `The artifact ${JSON.stringify(title)} (artifact:${artifactId}@${String(revision)}) shows this error. Please fix it.\n\n\`\`\`\n${error}\n\`\`\``;

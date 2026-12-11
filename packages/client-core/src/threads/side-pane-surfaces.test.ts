@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 import type { Resource } from "@hercule/contract";
 import {
+  ARTIFACTS_TAB,
   SUBAGENTS_TAB,
   nameSidePaneTab,
   type SidePaneTab,
@@ -87,8 +88,9 @@ describe("keySidePaneTab", () => {
       CHANGES_TAB,
       { ...CHANGES_TAB, checkoutId: "co_2" },
       { kind: "entity", entityId: "ent_1" } as const,
+      ARTIFACTS_TAB,
     ].map(keySidePaneTab);
-    expect(new Set(keys).size).toBe(4);
+    expect(new Set(keys).size).toBe(5);
     expect(keySidePaneTab({ ...CHANGES_TAB })).toBe(keySidePaneTab(CHANGES_TAB));
   });
 });

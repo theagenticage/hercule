@@ -329,14 +329,14 @@ export function SidePane({
               checkoutId={shown.checkoutId}
               sessionId={sessionId}
             />
-          ) : (
+          ) : shown.kind === "entity" ? (
             <EntityPane
               key={keySidePaneTab(shown)}
               entityId={shown.entityId}
               linked={readLinkedEntity(shown.entityId)}
               sessionId={sessionId}
             />
-          )}
+          ) : null}
         </div>
       )}
     </aside>
