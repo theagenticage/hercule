@@ -9,3 +9,4 @@ export * from "./frame-input";
 export * from "./frame-messages";
 export * from "./frame-theme";
 export * from "./live-frames";
+export * from "./thread-artifacts";
