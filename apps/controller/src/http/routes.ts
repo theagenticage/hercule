@@ -136,6 +136,7 @@ import { SettingsOperations, SettingsOperationsLayer } from "../settings";
 import { LastTextGenerationFailureLayer, TextGenerationModelsLayer } from "../text-generation";
 import { InitiativeService, InitiativeServiceLayer } from "../initiatives";
 import { ReviewCommentService, ReviewCommentServiceLayer } from "../review-comments";
+import { ArtifactService, ArtifactServiceLayer } from "../artifacts";
 import { ProjectService, ProjectServiceLayer } from "../projects";
 import { ResourceService, ResourceServiceLayer } from "../resources";
 import { WorkspaceService } from "../workspaces";
@@ -958,6 +959,18 @@ const reviewCommentRoutes = HttpApiBuilder.group(api, "reviewComment", (handlers
   }),
 );
 
+const artifactRoutes = HttpApiBuilder.group(api, "artifact", (handlers) =>
+  Effect.gen(function* () {
+    const artifacts = yield* ArtifactService;
+    return handlers
+      .handle("put", ({ payload }) => withApiErrors(artifacts.put(payload)))
+      .handle("query", ({ query }) => withApiErrors(artifacts.query(query)))
+      .handle("read", ({ params, query }) =>
+        withApiErrors(artifacts.read({ ...params, ...query })),
+      );
+  }),
+);
+
 /**
  * The images a user attaches to an input. The content is streamed from its
  * file (`buildAttachmentResponse`).
@@ -1221,6 +1234,7 @@ const operationServices = Layer.mergeAll(
   AgentServiceLayer,
   MemoryServiceLayer,
   WikiPageServiceLayer,
+  ArtifactServiceLayer,
   SkillServiceLayer,
   McpServerDomainLayer,
   // The gateway's calls to outside MCP servers. They follow the committed
@@ -1448,6 +1462,7 @@ export const handlerLayers = Layer.mergeAll(
   sessionRoutes,
   inputRoutes,
   reviewCommentRoutes,
+  artifactRoutes,
   transcriptRoutes,
   attachmentRoutes,
 );

@@ -43,6 +43,9 @@ export const GRANT_FAMILIES = {
   agent: ["read", "write"],
   memory: ["read", "write"],
   wiki: ["read", "write"],
+  // Artifacts a session shows in its replies. A family of its own, so the
+  // shipped `worker` profile can put them without any `session` grant.
+  artifact: ["read", "write"],
   // Proposing and applying are two verbs on purpose: `write` lets a session
   // file a proposed Skill Revision, which reaches no session until someone
   // applies it, and `apply` changes what every new Thread loads.

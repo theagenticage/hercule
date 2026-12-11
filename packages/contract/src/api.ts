@@ -11,6 +11,7 @@ import { API_PREFIX } from "./api-prefix";
 import { agent } from "./groups/agent";
 import { apiKey } from "./groups/api-key";
 import { assistant } from "./groups/assistant";
+import { artifact } from "./groups/artifact";
 import { attachment } from "./groups/attachment";
 import { auth } from "./groups/auth";
 import { connection } from "./groups/connection";
@@ -109,6 +110,7 @@ export const api = HttpApi.make("hercule")
     transcript,
     memory,
     wikiPage,
+    artifact,
     skill,
     mcpServer,
     attachment,

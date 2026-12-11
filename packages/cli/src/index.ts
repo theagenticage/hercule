@@ -14,7 +14,7 @@
  * - `session context` reads what surrounds a session with several
  *   operations, so it has no row of its own.
  *
- * Two commands of the table run code of their own too
+ * Three commands of the table run code of their own too
  * (`COMMANDS_RUN_BY_HAND`).
  *
  * Apart from its use of `@hercule/home`, and running the skill folder reader
@@ -47,6 +47,7 @@ import { CredentialError, resolveCredential, resolveUrl } from "./credentials";
 import { EXIT, UsageError } from "./exit";
 import { login, getLoginHelp } from "./login";
 import { SIGN_IN_HELP, signInMcpServer } from "./mcp-sign-in";
+import { ARTIFACT_PUT_HELP, putArtifact } from "./artifact-put";
 import { ADD_REVIEW_COMMENT_HELP, addReviewComment } from "./review-comment-add";
 import { getSessionContextHelp, printSessionContext } from "./session-context";
 import { ignoreClosedOutput, processIo, type Io } from "./io";
@@ -261,6 +262,7 @@ const COMMANDS_RUN_BY_HAND: Partial<
 > = {
   "mcpServer.startSignIn": { help: SIGN_IN_HELP, run: signInMcpServer },
   "reviewComment.create": { help: ADD_REVIEW_COMMENT_HELP, run: addReviewComment },
+  "artifact.put": { help: ARTIFACT_PUT_HELP, run: putArtifact },
 };
 
 /** Parses the global options and runs the command. Returns the exit code. */
@@ -344,7 +346,8 @@ const dispatch = async (argv: readonly string[], io: Io): Promise<number> => {
   if ("command" in found) {
     const tokens = rest.slice(found.taken);
     // The commands the table-driven executor cannot run: one listens for the
-    // browser, the other quotes lines of a diff before it creates a comment.
+    // browser, one quotes lines of a diff before it creates a comment, and one
+    // reads an artifact's HTML and data from files.
     // The table still gives them their spelling and help.
     const byHand = COMMANDS_RUN_BY_HAND[found.command.id];
     if (wantsHelp(tokens)) {

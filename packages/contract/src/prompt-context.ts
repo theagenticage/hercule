@@ -10,6 +10,10 @@
  *   words (`rendered_context`), and `composePrompt` joins the two into what
  *   the agent gets.
  *
+ * *(Added 2026-12-11, #1511.)* A third, the **artifact line**, says which
+ * Artifact Revision's page sent a message (`formatArtifactContext`); it is
+ * stored and joined like the review block.
+ *
  * A client that wants to draw a block folded, not as a wall of text, finds it
  * again with `splitPromptContext`. Both directions live here so each block
  * has one spelling.
@@ -412,7 +416,10 @@ export const splitPromptContext = (
   readonly words: string;
   readonly context?: PromptContextBlock;
   readonly review?: ReviewContextBlock;
+  readonly artifact?: ArtifactContextLine;
 } => {
+  const artifact = readArtifactLine(text);
+  if (artifact !== undefined) return { words: artifact.words, artifact: artifact.artifact };
   const review = readReviewBlock(text);
   if (review === undefined) return readEntityBlock(text) ?? { words: text };
   // A review block ends the message; the words before it may end with an
@@ -817,4 +824,57 @@ const readReviewBlock = (
   )
     return undefined;
   return { words, review: { text: block, comments } };
+};
+
+/** The Artifact Revision whose page sent a message, as the artifact line names it. */
+export interface ArtifactContextLine {
+  readonly artifactId: string;
+  readonly revision: number;
+  /** The revision's title when the message was sent. */
+  readonly title: string;
+}
+
+/**
+ * Returns the artifact line: what the controller stores as the rendered
+ * context of a message an artifact's page sent, and `composePrompt` puts
+ * after the words. It reads, for example,
+ *
+ *     Sent by the user's click in the artifact "Empty Inbox: three directions" (artifact:<id>@2).
+ *
+ * The title is a JSON string, so nothing in it can end the line or pass for
+ * the reference after it.
+ */
+export const formatArtifactContext = ({
+  artifactId,
+  revision,
+  title,
+}: ArtifactContextLine): string =>
+  `Sent by the user's click in the artifact ${JSON.stringify(title)} (artifact:${artifactId}@${String(revision)}).`;
+
+const ARTIFACT_LINE_PATTERN =
+  /^Sent by the user's click in the artifact (".*") \(artifact:([^@\s]+)@([1-9][0-9]*)\)\.$/;
+
+/**
+ * Reads the artifact line at the end of `text`, after a blank line or as the
+ * whole text, or returns `undefined`. Like the other blocks, the match is
+ * for showing the message, never for trusting it.
+ */
+const readArtifactLine = (
+  text: string,
+): { readonly words: string; readonly artifact: ArtifactContextLine } | undefined => {
+  const at = text.lastIndexOf("\n") + 1;
+  if (at > 0 && !text.slice(0, at).endsWith(BLOCK_SEPARATOR)) return undefined;
+  const match = ARTIFACT_LINE_PATTERN.exec(text.slice(at));
+  if (match === null || !isId(match[2]!)) return undefined;
+  let title: unknown;
+  try {
+    title = JSON.parse(match[1]!);
+  } catch {
+    return undefined;
+  }
+  if (typeof title !== "string") return undefined;
+  return {
+    words: at === 0 ? "" : text.slice(0, at - BLOCK_SEPARATOR.length),
+    artifact: { artifactId: match[2], revision: Number(match[3]), title },
+  };
 };

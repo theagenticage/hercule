@@ -375,6 +375,17 @@ const toKebabCase = (name: string): string =>
   name.replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase();
 
 /**
+ * Returns the objects an `itemKey` list holds: the list's element, or, when
+ * the list holds a union of objects, the one member with the `itemKey` key.
+ */
+const findItemObject = (element: Ast | undefined, itemKey: string): Ast | undefined =>
+  element?._tag === "Union"
+    ? element.types?.find((member) =>
+        member.propertySignatures?.some((property) => String(property.name) === itemKey),
+      )
+    : element;
+
+/**
  * Returns the type of the `itemKey` key of the objects in a list field. Throws
  * when the field is not a list of objects with that key, because the table is
  * wrong.
@@ -400,8 +411,9 @@ const buildField = (
   carriedIn: FieldCarrier,
   schema: unknown,
 ): Field => {
-  const element = readElementType(ast);
   const itemKey = "itemKey" in row ? row.itemKey : undefined;
+  const element =
+    itemKey === undefined ? readElementType(ast) : findItemObject(readElementType(ast), itemKey);
   // A list of objects is typed by the key the words fill, so the words are
   // checked as that key is.
   const value = itemKey === undefined ? (element ?? ast) : readItemKeyType(name, element, itemKey);

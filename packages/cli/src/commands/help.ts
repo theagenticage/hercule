@@ -255,9 +255,13 @@ const buildFlagRow = (
  * hand-written command may print something else than its operation returns.
  */
 export interface HandWrittenHelp {
+  /** The arguments it reads itself, after the table's positionals, in usage and in `arguments:`. */
+  readonly arguments?: ReadonlyArray<{ readonly label: string; readonly help: string }>;
   readonly flags: ReadonlyArray<FlagRow>;
   /** Replaces the `returns:` section, which otherwise lists the operation's answer. */
   readonly prints: string;
+  /** Text printed as it is after the errors, for a command whose help is a guide. */
+  readonly guide?: string;
 }
 
 /**
@@ -277,7 +281,15 @@ export const buildCommandHelp = (
     ...command.query,
   ];
   const onStdin = command.payload.filter((field) => field.stdin);
-  const shape = command.positionals.map(formatPositionalShape).join(" ");
+  const extraArguments = handWritten?.arguments ?? [];
+  const positionals = [
+    ...command.positionals.map((field) => ({
+      label: formatPositionalShape(field),
+      help: `${field.help}${field.choices === undefined ? "" : ` One of: ${[...field.choices.keys()].join(", ")}.`}`,
+    })),
+    ...extraArguments,
+  ];
+  const shape = positionals.map(({ label }) => label).join(" ");
   const lines: Array<string> = [...wrapParagraph(command.help, "")];
 
   const takesFlags =
@@ -298,17 +310,11 @@ export const buildCommandHelp = (
     lines.push(...buildShellExample(command, example.args, example.stdin));
   }
 
-  if (command.positionals.length > 0) {
-    const width = Math.max(
-      ...command.positionals.map((field) => formatPositionalShape(field).length),
-    );
+  if (positionals.length > 0) {
+    const width = Math.max(...positionals.map(({ label }) => label.length));
     lines.push("", "arguments:");
-    for (const field of command.positionals) {
-      const closed =
-        field.choices === undefined ? "" : ` One of: ${[...field.choices.keys()].join(", ")}.`;
-      lines.push(
-        ...formatLabelledText(formatPositionalShape(field), width, `${field.help}${closed}`),
-      );
+    for (const { label, help } of positionals) {
+      lines.push(...formatLabelledText(label, width, help));
     }
   }
 
@@ -456,6 +462,8 @@ export const buildCommandHelp = (
         : describeGenericError(command, code));
     lines.push(...formatLabelledText(code, width, meaning));
   }
+
+  if (handWritten?.guide !== undefined) lines.push("", ...handWritten.guide.split("\n"));
 
   const next = listMentionedCommands(command);
   if (next.length > 0) {

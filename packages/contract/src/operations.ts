@@ -1198,6 +1198,9 @@ const TABLE = {
     path: "/api/v1/sessions/:id/transcript",
   },
   "transcript.query": { requires: "session.read", method: "GET", path: "/api/v1/transcripts" },
+  "artifact.put": { requires: "artifact.write", method: "POST", path: "/api/v1/artifacts" },
+  "artifact.query": { requires: "artifact.read", method: "GET", path: "/api/v1/artifacts" },
+  "artifact.read": { requires: "artifact.read", method: "GET", path: "/api/v1/artifacts/:id" },
   "attachment.create": {
     requires: "session.steer",
     method: "POST",

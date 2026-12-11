@@ -39,11 +39,7 @@ import {
   listIncludedComments,
   showsReviewRow,
 } from "@hercule/client-core/changes";
-import type {
-  ReviewComment,
-  ReviewCommentContextReference,
-  SessionInputPayload,
-} from "@hercule/contract";
+import type { ContextReference, ReviewComment, SessionInputPayload } from "@hercule/contract";
 import {
   harnessesQuery,
   modelProfilesQuery,
@@ -111,11 +107,15 @@ const NO_COMMENTS: readonly ReviewComment[] = [];
 const settleSentComments = async (
   queryClient: QueryClient,
   sessionId: string,
-  context: readonly ReviewCommentContextReference[],
+  context: readonly ContextReference[],
   inputId: string,
 ): Promise<void> => {
   const queryKey = queryKeys.reviewComments(sessionId);
-  const sentIds = new Set(context.map((reference) => reference.commentId));
+  const sentIds = new Set(
+    context.flatMap((reference) =>
+      reference.kind === "reviewComment" ? [reference.commentId] : [],
+    ),
+  );
   await queryClient.cancelQueries({ queryKey });
   queryClient.setQueryData<readonly ReviewComment[]>(queryKey, (held) =>
     held?.map((comment) =>
