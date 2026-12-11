@@ -827,6 +827,49 @@ describe("parseMarkdown addresses", () => {
   });
 });
 
+describe("parseMarkdown artifact references", () => {
+  const id = "019b0a4e-7c3d-7a11-8f00-3c2b1a000001";
+
+  it("makes an image of an artifact revision an artifact node, titled by its alt text", () => {
+    expect(parseMarkdown(`Here it is:\n\n![Commits per week](artifact:${id}@3)`)).toEqual(
+      blocks(
+        paragraph(text("Here it is:")),
+        paragraph({
+          type: "artifact",
+          artifactId: id,
+          revision: 3,
+          title: "Commits per week",
+        }),
+      ),
+    );
+    expect(parseMarkdown(`![](artifact:${id}@12)`)).toEqual(
+      blocks(paragraph({ type: "artifact", artifactId: id, revision: 12, title: "" })),
+    );
+  });
+
+  it("keeps only the alt text of a malformed reference, as of any unsafe image", () => {
+    for (const address of [
+      `artifact:${id}`,
+      `artifact:${id}@0`,
+      `artifact:${id}@1.5`,
+      `artifact:${id}@-1`,
+      `artifact:${id}@99999999999999999999`,
+      "artifact:not-an-id@1",
+      `artifact:${id.toUpperCase()}@1`,
+      `ARTIFACT:${id}@1`,
+    ]) {
+      expect(parseMarkdown(`![Chart](${address})`)).toEqual(blocks(paragraph(text("Chart"))));
+    }
+  });
+
+  it("refuses the artifact scheme in a link and in an HTML image", () => {
+    expect(parseMarkdown(`[Chart](artifact:${id}@1)`)).toEqual(blocks(paragraph(text("Chart"))));
+    expect(parseMarkdown(`<img src="artifact:${id}@1" alt="Chart">`)).toEqual(
+      blocks(paragraph(text("Chart"))),
+    );
+  });
+});
+
 describe("parseMarkdown character references", () => {
   it("decodes valid named and numeric references once and replaces invalid or control code points", () => {
     expect(parseMarkdown("AT&amp;T &copy; &#35; &#x23; &#X41;")).toEqual(

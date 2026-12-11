@@ -168,6 +168,8 @@ function drawInline(
       ) : (
         <ImageLink key={key} src={inline.src} alt={inline.alt} title={inline.title} />
       );
+    case "artifact":
+      return inline.title;
     case "checkbox":
       return (
         <Fragment key={key}>

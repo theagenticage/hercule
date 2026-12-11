@@ -85,7 +85,7 @@ export interface MarkdownListItem {
   readonly children: ReadonlyArray<MarkdownBlock>;
 }
 
-/** An inline element: text, its markup, a link, an image, a skill or a footnote's mark. */
+/** An inline element: text, its markup, a link, an image, an artifact, a skill or a footnote's mark. */
 export type MarkdownInline =
   | { readonly type: "text"; readonly text: string }
   | {
@@ -116,6 +116,17 @@ export type MarkdownInline =
       readonly title: string | undefined;
       readonly width?: number;
       readonly height?: number;
+    }
+  /**
+   * An Artifact Revision shown in the message, from an image whose address
+   * is `artifact:<id>@<revision>`. `title` is the image's alt text, which may
+   * be empty. A malformed reference is an image with an unsafe address.
+   */
+  | {
+      readonly type: "artifact";
+      readonly artifactId: string;
+      readonly revision: number;
+      readonly title: string;
     }
   /**
    * An internal link (`[Title](hercule://<kind>/<target>)` or a bare UUIDv7

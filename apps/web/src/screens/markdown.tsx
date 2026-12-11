@@ -176,6 +176,8 @@ const drawInline = (inline: MarkdownInline, idPrefix: string): string | JSX.Elem
       );
     case "image":
       return drawImage(inline);
+    case "artifact":
+      return inline.title;
     case "checkbox":
       // Disabled: the message is a record, not a form.
       return (

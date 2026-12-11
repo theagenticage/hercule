@@ -14,11 +14,14 @@
  *   is kept as text instead.
  * - A link or an image whose address is unsafe, such as `javascript:`, is not
  *   in the tree. A link keeps its text, and an image keeps its alt text.
+ *   `artifact:` is unsafe too, except in the one shape that makes an
+ *   `artifact` node: a markdown image `![title](artifact:<id>@<revision>)`.
  * - Character references are decoded, so `AT&amp;T` reads `AT&T`.
  * - Link and image addresses are percent-encoded, so an address never holds a
  *   space, a quote or a backslash.
  */
 
+import { isId } from "@hercule/contract";
 import { Marked, type MarkedExtension, type MarkedToken, type Token, type Tokens } from "marked";
 import { parseAppLinkUri, splitBareAppLinks } from "./app-link";
 import { buildBlocksFromPieces, buildInlinesFromPieces, type HtmlPiece } from "./markdown-html";
@@ -305,6 +308,23 @@ const parserWithoutBreaks = createParser(false);
 const decodeTitle = (title: string | null | undefined): string | undefined =>
   title ? decodeCharacterReferences(title) : undefined;
 
+/** Matches an artifact reference's address: `artifact:<id>@<revision>`, the revision from 1. */
+const ARTIFACT_ADDRESS = /^artifact:([^@]*)@([1-9][0-9]*)$/;
+
+/**
+ * Returns the artifact node an image stands for, or undefined when its
+ * address is not an artifact reference. A reference with no `@`, an id that
+ * is not an id or a revision that is not a positive whole number is not one,
+ * so it falls to the address check, which refuses the scheme.
+ */
+const readArtifactReference = (src: string, title: string): MarkdownInline | undefined => {
+  const match = ARTIFACT_ADDRESS.exec(src);
+  const revision = Number(match?.[2]);
+  return match !== null && isId(match[1]) && Number.isSafeInteger(revision)
+    ? { type: "artifact", artifactId: match[1], revision, title }
+    : undefined;
+};
+
 /**
  * Returns the label with case ignored, as CommonMark ignores it in a link
  * label: `[^Note]` and `[^note]` are one label. A label holds no whitespace,
@@ -474,6 +494,8 @@ const mapInline = (token: Token, context: MappingContext): MarkdownInline[] => {
       // The alt text is plain text, so a footnote reference in it must not take a number.
       // It is mapped with numbering of its own, which is thrown away.
       const alt = extractPlainText(mapInlines(known.tokens, { ...context, numbered: new Map() }));
+      const artifact = readArtifactReference(src, alt);
+      if (artifact !== undefined) return [artifact];
       if (isSafeAddress(src)) return [{ type: "image", src, alt, title: decodeTitle(known.title) }];
       return alt === "" ? [] : [{ type: "text", text: alt }];
     }

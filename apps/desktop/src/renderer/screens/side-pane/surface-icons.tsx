@@ -8,6 +8,7 @@ import type { EntityStatus } from "@hercule/contract";
 import { CrewIcon } from "../../icons/crew";
 import { DiffIcon } from "../../icons/diff";
 import { ExternalIcon } from "../../icons/external";
+import { PaletteIcon } from "../../icons/palette";
 import { EntityStatusIcon } from "../desk/status-shape";
 
 /** The icon of each kind of tab. */
@@ -15,6 +16,7 @@ export const SURFACE_ICONS: Readonly<Record<SidePaneTab["kind"], JSX.Element>> =
   subagents: <CrewIcon size={14} />,
   changes: <DiffIcon size={14} />,
   entity: <ExternalIcon size={14} />,
+  artifacts: <PaletteIcon size={14} />,
 };
 
 /**

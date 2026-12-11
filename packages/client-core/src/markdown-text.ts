@@ -124,6 +124,8 @@ export const extractPlainText = (inlines: ReadonlyArray<MarkdownInline>, breakTe
           return inline.text;
         case "image":
           return inline.alt;
+        case "artifact":
+          return inline.title;
         case "strong":
         case "emphasis":
         case "strikethrough":

@@ -13,6 +13,11 @@
  * the block says, comment by comment, so it hides nothing an agent could
  * slip past the user.
  *
+ * The artifact line, which names the Artifact Revision whose page sent a
+ * message, is read apart from the words of every message too. A message
+ * still sending holds its words alone, so its artifact comes from the
+ * input's `context`.
+ *
  * The thread's turns, its blocks and the messages still sending all decide
  * here, so they never read a block differently.
  */
@@ -24,7 +29,7 @@ import type { ThreadUserMessage } from "./turns";
 type ItemStarted = Extract<TranscriptRow["event"], { _tag: "item.started" }>;
 
 /** The fields of a `ThreadUserMessage` that come from the text that was sent. */
-export type SentText = Pick<ThreadUserMessage, "text" | "context" | "review">;
+export type SentText = Pick<ThreadUserMessage, "text" | "context" | "review" | "artifact">;
 
 /** What separates a block from the words before it. */
 const BLOCK_SEPARATOR = "\n\n";
@@ -32,12 +37,14 @@ const BLOCK_SEPARATOR = "\n\n";
 /**
  * Splits the text of a sent message into the user's words (`text`), the
  * entity block the controller appended to the session's first message
- * (`context`), and the review block it appended to any message (`review`),
- * when there is one. With `isFirstMessage` false, an entity block stays in
- * the words.
+ * (`context`), and the review block or the artifact line it appended to any
+ * message (`review`, `artifact`), when there is one. With `isFirstMessage`
+ * false, an entity block stays in the words.
  */
 export const splitSentText = (sentText: string, isFirstMessage: boolean): SentText => {
-  const { words, context, review } = splitPromptContext(sentText);
+  const { words, context, review, artifact } = splitPromptContext(sentText);
+  // An artifact's message is the words its page sent and the line, nothing else.
+  if (artifact !== undefined) return { text: words, artifact };
   const reviewed = review === undefined ? {} : { review };
   if (isFirstMessage)
     return { text: words, ...(context === undefined ? {} : { context }), ...reviewed };
@@ -79,6 +86,8 @@ export const findFirstMessageItemId = (
  * - the transcript's first message has the same text: the input is still
  *   sending for a moment after its message reached the transcript. Folding it
  *   shows nothing the transcript's own copy, already split, does not show.
+ *
+ * An input sent from an artifact's page carries that artifact as `artifact`.
  */
 export const splitSendingTexts = (
   rows: readonly TranscriptRow[],
@@ -86,7 +95,15 @@ export const splitSendingTexts = (
 ): readonly SentText[] => {
   const first = findFirstUserMessage(rows);
   const firstText = first === undefined ? undefined : readJsonObject(first.detail)?.text;
-  return sending.map((input, index) =>
-    splitSentText(input.text, index === 0 && (first === undefined || input.text === firstText)),
-  );
+  return sending.map((input, index) => {
+    const split = splitSentText(
+      input.text,
+      index === 0 && (first === undefined || input.text === firstText),
+    );
+    const sentFrom = input.context?.find((reference) => reference.kind === "artifact");
+    // The controller writes the title into the stored reference, so a stored input has one.
+    if (sentFrom?.title === undefined) return split;
+    const { artifactId, revision, title } = sentFrom;
+    return { ...split, artifact: { artifactId, revision, title } };
+  });
 };
