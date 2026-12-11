@@ -102,39 +102,28 @@ const make = Effect.gen(function* () {
           Effect.gen(function* () {
             const at = yield* nowIso;
             const stamp = yield* currentStamp;
-            const common = { html: put.html, note: put.note, at, actor: stamp };
             let record;
-            let revision;
+            let newest;
             if (put.id === undefined) {
               if (actor._tag !== "session") return yield* refuse([], ONLY_A_SESSION_CREATES);
               if (put.title === undefined) return yield* refuse(["title"], NEEDS_TITLE);
-              const content = {
-                ...common,
-                title: put.title,
-                data: data ?? null,
-                takesInput: put.input === true,
-              };
-              const id = yield* artifacts.insert(actor.sessionId, "html", content);
-              record = {
-                id,
-                sessionId: actor.sessionId,
-                kind: "html" as const,
-                createdAt: at,
-                createdBy: stamp,
-              };
-              revision = { number: 1, content };
+              record = yield* artifacts.insert(actor.sessionId, "html", at, stamp);
+              newest = { revision: 0, title: put.title, data: null, takesInput: false };
             } else {
               record = yield* readOrFail(put.id);
-              const newest = yield* artifacts.readNewest(put.id);
-              const content = {
-                ...common,
-                title: put.title ?? newest.title,
-                data: data === undefined ? newest.data : data,
-                takesInput: put.input === true || newest.takesInput,
-              };
-              yield* artifacts.insertRevision(put.id, newest.revision + 1, content);
-              revision = { number: newest.revision + 1, content };
+              newest = yield* artifacts.readNewest(put.id);
             }
+            const content = {
+              html: put.html,
+              note: put.note,
+              at,
+              actor: stamp,
+              title: put.title ?? newest.title,
+              data: data === undefined ? newest.data : data,
+              takesInput: put.input === true || newest.takesInput,
+            };
+            const revision = newest.revision + 1;
+            yield* artifacts.insertRevision(record.id, revision, content);
             yield* audit.append({
               kind: "artifact.put",
               actor: stamp,
@@ -142,15 +131,14 @@ const make = Effect.gen(function* () {
               payload: {
                 artifactId: record.id,
                 sessionId: record.sessionId,
-                revision: revision.number,
+                revision,
               },
               at,
             });
-            const { content } = revision;
             return {
               ...record,
               newest: {
-                revision: revision.number,
+                revision,
                 title: content.title,
                 takesInput: content.takesInput,
                 ...(content.note === undefined ? {} : { note: content.note }),

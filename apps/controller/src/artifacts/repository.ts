@@ -186,21 +186,23 @@ const make = Effect.gen(function* () {
         }),
       ),
 
-    /** Inserts an artifact with its first revision, and returns its id. */
+    /**
+     * Inserts an artifact and returns it. Its first revision follows in the
+     * same transaction, with `insertRevision`.
+     */
     insert: (
       sessionId: string,
       kind: ArtifactKind,
-      content: NewArtifactRevision,
-    ): Effect.Effect<string, SqlError> =>
+      at: string,
+      actor: string,
+    ): Effect.Effect<ArtifactRecord, SqlError> =>
       Effect.gen(function* () {
         const id = uuidToString(mintUuid());
         yield* sql`
           INSERT INTO artifacts (id, session_id, kind, created_at, actor)
-          VALUES (${uuidFromString(id)}, ${uuidFromString(sessionId)}, ${kind}, ${content.at},
-                  ${content.actor})
+          VALUES (${uuidFromString(id)}, ${uuidFromString(sessionId)}, ${kind}, ${at}, ${actor})
         `;
-        yield* insertRevision(id, 1, content);
-        return id;
+        return { id, sessionId, kind, createdAt: at, createdBy: actor };
       }),
 
     insertRevision,
