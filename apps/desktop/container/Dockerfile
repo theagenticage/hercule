@@ -47,7 +47,7 @@ RUN test -n "${BUN_VERSION}" && test -n "${PNPM_VERSION}" && test -n "${PLAYWRIG
     || { echo "Build this image with 'node apps/desktop/container/image.ts ensure', which passes BUN_VERSION, PNPM_VERSION and PLAYWRIGHT_VERSION." >&2; exit 1; }
 
 ENV DEBIAN_FRONTEND=noninteractive \
-    ELECTRON_CACHE=/cache/electron \
+    electron_config_cache=/cache/electron \
     ELECTRON_BUILDER_CACHE=/cache/electron-builder \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
