@@ -44,8 +44,12 @@ const SERIES_COLOURS = {
 
 /**
  * Builds the `theme` message for a frame: each of `FRAME_THEME_VARS` with
- * the value `readVar` returns for it, and the series colours of `mode`. An
- * app posts it when a frame is ready and again on every theme change.
+ * the value `readVar` returns for it, the series colours of `mode`, and
+ * `color-scheme`, which the frame sets on its root like the variables. Both
+ * apps set `color-scheme` to the theme's mode, and Chromium paints an opaque
+ * backdrop behind a frame whose colour scheme differs from its embedder's,
+ * so without it a dark theme draws every artifact on white. An app posts the
+ * message when a frame is ready and again on every theme change.
  */
 export const buildFrameTheme = (
   readVar: (name: FrameThemeVar) => string,
@@ -58,5 +62,6 @@ export const buildFrameTheme = (
       `--series-${index + 1}`,
       colour,
     ]),
+    ["color-scheme", mode],
   ]),
 });

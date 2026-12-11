@@ -18,8 +18,14 @@ describe("buildFrameTheme", () => {
     expect(vars["--font-ui"]).toBe("app value of --font-ui");
     expect(vars["--font-mono"]).toBe("app value of --font-mono");
     for (const [name, value] of Object.entries(vars)) {
-      if (!name.startsWith("--series-")) expect(value).toBe(`app value of ${name}`);
+      if (name.startsWith("--") && !name.startsWith("--series-"))
+        expect(value).toBe(`app value of ${name}`);
     }
+  });
+
+  it("sets the frame's colour scheme to the mode, so a dark frame has no light backdrop", () => {
+    expect(buildFrameTheme(() => "", "dark").vars["color-scheme"]).toBe("dark");
+    expect(buildFrameTheme(() => "", "light").vars["color-scheme"]).toBe("light");
   });
 
   it("posts the crew wheel of the mode as eight series, in order", () => {
