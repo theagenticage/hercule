@@ -1,5 +1,6 @@
 import { CLI, NOUNS } from "@hercule/contract";
 import { describe, expect, it } from "vitest";
+import { separateArtifactFiles } from "../artifact-put";
 import { separateAnchorFlags } from "../review-comment-add";
 import { formatPositionalShape, parseArguments } from "./args";
 import { COMMANDS, findCommandByWords, findMentions } from "./tree";
@@ -450,10 +451,15 @@ describe("the placeholders a usage line shows", () => {
 /**
  * Returns an example's arguments without the flags a command run by hand
  * reads itself, which the table's parser does not know. `review-comment add`
- * reads the flags that say which lines its comment is about.
+ * reads the flags that say which lines its comment is about, and
+ * `artifact put` its HTML file and `--data`.
  */
 const readTableArguments = (id: string, args: ReadonlyArray<string>): ReadonlyArray<string> =>
-  id === "reviewComment.create" ? separateAnchorFlags(args, "review-comment add").rest : args;
+  id === "reviewComment.create"
+    ? separateAnchorFlags(args, "review-comment add").rest
+    : id === "artifact.put"
+      ? separateArtifactFiles(args, "artifact put").rest
+      : args;
 
 // The contract's own test checks the examples' shape; this checks that the parser accepts them.
 describe("every example in the table", () => {

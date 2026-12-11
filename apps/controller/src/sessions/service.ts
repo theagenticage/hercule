@@ -180,7 +180,7 @@ import {
 } from "./inputs";
 import { SessionEditObserver } from "./edit-observer";
 import { SessionInputObserver } from "./input-observer";
-import { requireReviewContextGrants } from "./review-context";
+import { carriesReviewComments, requireReviewContextGrants } from "./review-context";
 import { SessionObserver, type SessionEndReason } from "./observer";
 import { sessionRecordComposer } from "./records";
 import { isResumeHeld } from "./resume-hold";
@@ -521,9 +521,12 @@ export interface TakeInputRequest<E> {
    */
   readonly buildResumeSpec: ((session: StoredSession) => Effect.Effect<string, E>) | undefined;
   readonly text: string;
-  /** The Review Comments the input carries, as the caller named them; absent for none. */
+  /**
+   * The Review Comments the input carries, as the caller named them, or the
+   * artifact reference of a message an artifact's page sent; absent for none.
+   */
   readonly context?: ReadonlyArray<ContextReference>;
-  /** The review block written from `context`; present exactly when `context` is. */
+  /** The review block or the artifact line written from `context`; present exactly when `context` is. */
   readonly renderedContext?: string;
   /** The ids of the input's images, from `attachment.create`, in order. */
   readonly attachments: ReadonlyArray<string>;
@@ -598,7 +601,9 @@ export type RecordedInputAnswer =
  * The message of a refused `input.update` whose new words and the input's
  * review block together are longer than a prompt may be.
  */
-const TOO_LONG_WITH_REVIEW = `The words and the Review Comments the input carries together pass the ${MAX_PROMPT_LENGTH.toLocaleString("en-US")} characters a prompt may hold. Write shorter words.`;
+/** Refuses edited words that, with what the input carries (Review Comments or an artifact line), make too long a prompt. */
+const tooLongWithContext = (carried: string) =>
+  `The words and the ${carried} the input carries together pass the ${MAX_PROMPT_LENGTH.toLocaleString("en-US")} characters a prompt may hold. Write shorter words.`;
 
 /**
  * Converts a stored input to the contract's shape. The review block stays on
@@ -4922,6 +4927,10 @@ const make = Effect.gen(function* () {
      * input also needs `review.read` and `session.read`. When the new words
      * contain the review block's boundary token, the block gets a fresh one
      * (`replacePromptContextBoundary`), so the words can never end it.
+     *
+     * An input an artifact's page sent keeps its artifact reference and its
+     * artifact line as they were: the message still came from that page,
+     * and only its words change. It needs no review grant.
      */
     updateInput: (input: InputUpdate): Effect.Effect<Input, InputError> =>
       Effect.gen(function* () {
@@ -4935,14 +4944,21 @@ const make = Effect.gen(function* () {
           sql,
           Effect.gen(function* () {
             const row = yield* queuedInput(id, inputId);
-            if (row.renderedContext !== null) yield* requireReviewContextGrants;
+            const review = carriesReviewComments(row);
+            if (review) yield* requireReviewContextGrants;
+            // An artifact line has no boundary: it stays as the page sent it.
             const renderedContext =
-              row.renderedContext === null
-                ? null
+              row.renderedContext === null || !review
+                ? row.renderedContext
                 : replacePromptContextBoundary(row.renderedContext, text);
             if (composePrompt(text, renderedContext).length > MAX_PROMPT_LENGTH)
               return yield* Effect.fail(
-                createValidationError([{ path: ["text"], message: TOO_LONG_WITH_REVIEW }]),
+                createValidationError([
+                  {
+                    path: ["text"],
+                    message: tooLongWithContext(review ? "Review Comments" : "artifact line"),
+                  },
+                ]),
               );
             const references =
               attachments === undefined

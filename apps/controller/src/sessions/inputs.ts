@@ -45,8 +45,9 @@ export interface StoredInput {
   readonly context: ReadonlyArray<ContextReference> | null;
   /**
    * The review block written from the Review Comments the input carried, or
-   * null when it carried none. The agent gets `composePrompt(text,
-   * renderedContext)`.
+   * the artifact line of a message an artifact's page sent
+   * (`formatArtifactContext`), or null for neither. The agent gets
+   * `composePrompt(text, renderedContext)`.
    */
   readonly renderedContext: string | null;
   /** The images the input carries, in the order the user attached them. */
@@ -195,7 +196,8 @@ interface CancelledRow {
 }
 
 /** The columns a cancelling statement returns for `cancelInputs`. */
-const CANCELLED_COLUMNS = "id, rendered_context IS NOT NULL AS carries_review";
+const CANCELLED_COLUMNS =
+  "id, coalesce(json_extract(context, '$[0].kind') = 'reviewComment', 0) AS carries_review";
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -549,7 +551,7 @@ const make = Effect.gen(function* () {
      * text pass as another's, and keeping the `subscription` source would let
      * it pass as a subscription's notice, with no sender named.
      *
-     * `renderedContext` is the input's review block, which changes only when
+     * `renderedContext` is the input's review block or artifact line, which changes only when
      * its boundary token was rotated for the new text; null for an input with
      * none. The input's `context` is never changed.
      *

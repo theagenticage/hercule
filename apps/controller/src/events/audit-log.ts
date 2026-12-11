@@ -121,6 +121,7 @@ export const AUDIT_KINDS = [
   "reviewComment.created",
   "reviewComment.updated",
   "reviewComment.deleted",
+  "artifact.put",
   // One per tool call a session sends through the MCP Gateway. It names no
   // record, so it announces no live topic.
   "mcpTool.called",
@@ -302,6 +303,9 @@ const RECORD_KINDS = {
   "reviewComment.created": "updated",
   "reviewComment.updated": "updated",
   "reviewComment.deleted": "updated",
+  // An Artifact is listed by its session, so the record this entry names is
+  // the session, whose list of artifacts changed.
+  "artifact.put": "updated",
 } as const satisfies Partial<Record<AuditKind, InvalidateKind>>;
 
 type RecordAuditKind = keyof typeof RECORD_KINDS;

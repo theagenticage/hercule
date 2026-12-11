@@ -49,6 +49,8 @@ import {
   SESSION_UPDATE_FIELDS,
   SessionInterruptInput,
   type Forbidden,
+  type ArtifactContextReference,
+  type ContextReference,
   type ReviewCommentContextReference,
   type Session,
   type SessionIdsInput,
@@ -76,6 +78,7 @@ import {
   providerAccountRepository,
 } from "../../provider-accounts";
 import { ReviewCommentService } from "../../review-comments";
+import { checkArtifactSend } from "../../artifacts";
 import { RunnerConnections, type SendOutcome } from "../../runners";
 import { absorbFailures } from "../../absorbing";
 import {
@@ -85,6 +88,7 @@ import {
   isResumeHeld,
   readSessionOrFail,
   refuseArchived,
+  carriesReviewComments,
   requireReviewContextGrants,
   sessionRecordComposer,
   SessionService,
@@ -739,8 +743,8 @@ const make = Effect.gen(function* () {
    */
   const storeInput = (
     input: InputInput,
-    review?: {
-      readonly context: ReadonlyArray<ReviewCommentContextReference>;
+    carried?: {
+      readonly context: ReadonlyArray<ContextReference>;
       readonly renderedContext: string;
     },
   ): Effect.Effect<{ readonly session: StoredSession; readonly row: StoredInput }, InputError> =>
@@ -769,7 +773,7 @@ const make = Effect.gen(function* () {
                 ? undefined
                 : (now: StoredSession) => buildResumeSpec(now, modelSelection, nativeSessionId),
             text,
-            ...review,
+            ...carried,
             attachments: attachments ?? [],
             at,
             claimWhenIdle: true,
@@ -1352,6 +1356,12 @@ const make = Effect.gen(function* () {
      * (`ReviewCommentService.renderForInput`), stores the input, and marks
      * the comments `sent` with it (`ReviewCommentService.markSent`). The
      * agent gets the words and the block together (`buildTurnInput`).
+     *
+     * `context` may instead be one `artifact` reference: the message an
+     * artifact's page sent. The same transaction checks that the artifact
+     * is the session's own and the revision takes input, and stores the
+     * reference with the revision's title and the artifact line as the
+     * rendered context (`checkArtifactSend`).
      */
     input: (call: InputCall): Effect.Effect<SessionInputOutcome, InputError> =>
       Effect.gen(function* () {
@@ -1363,7 +1373,15 @@ const make = Effect.gen(function* () {
           decodeInputCall(call),
           createDecodeValidationError,
         );
-        if (context !== undefined) yield* requireReviewContextGrants;
+        const artifact = context?.find(
+          (reference): reference is ArtifactContextReference => reference.kind === "artifact",
+        );
+        // The schema lets an artifact reference stand only alone.
+        const comments =
+          context === undefined || artifact !== undefined
+            ? undefined
+            : (context as ReadonlyArray<ReviewCommentContextReference>);
+        if (comments !== undefined) yield* requireReviewContextGrants;
         const actor = yield* CurrentActor;
         const steered = steer ?? (actor._tag === "session" && actor.sessionId !== input.id);
         if (steered) yield* requireGrant("input.steer");
@@ -1387,19 +1405,31 @@ const make = Effect.gen(function* () {
             // an unknown one is `not_found` rather than a refusal of its
             // comments.
             if (context !== undefined) yield* readSession(input.id);
-            const review =
-              context === undefined
-                ? undefined
-                : {
-                    context,
-                    renderedContext: yield* reviewComments.renderForInput(
-                      input.id,
-                      context,
-                      input.text,
+            const carried =
+              artifact !== undefined
+                ? yield* Effect.map(
+                    Effect.provideService(
+                      checkArtifactSend(input.id, artifact, input.text),
+                      SqlClient.SqlClient,
+                      sql,
                     ),
-                  };
-            const { session, row } = yield* storeInput(input, review);
-            if (context !== undefined) yield* reviewComments.markSent(input.id, context, row.id);
+                    ({ reference, renderedContext }) => ({
+                      context: [reference],
+                      renderedContext,
+                    }),
+                  )
+                : comments === undefined
+                  ? undefined
+                  : {
+                      context: comments,
+                      renderedContext: yield* reviewComments.renderForInput(
+                        input.id,
+                        comments,
+                        input.text,
+                      ),
+                    };
+            const { session, row } = yield* storeInput(input, carried);
+            if (comments !== undefined) yield* reviewComments.markSent(input.id, comments, row.id);
             if (dedupKey !== undefined) {
               yield* dedupKeys.recordDedupKey("session.input", dedupKey, row.id);
             }
@@ -1498,7 +1528,7 @@ const make = Effect.gen(function* () {
         // from another session fails with not_found, whatever this session's
         // status is.
         const row = yield* sessions.queuedInput(sessionId, inputId);
-        if (row.renderedContext !== null) yield* requireReviewContextGrants;
+        if (carriesReviewComments(row)) yield* requireReviewContextGrants;
         if (session.status !== "busy") return yield* Effect.fail(createInvalidStateError(NOT_BUSY));
         const outcome = yield* steerInto(session, row);
         if (Option.isNone(outcome)) return yield* Effect.fail(createInvalidStateError(NOT_WAITING));

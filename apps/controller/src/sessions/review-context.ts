@@ -28,3 +28,12 @@ export const requireReviewContextGrants: Effect.Effect<void, Forbidden> = Effect
     return refused === undefined ? Effect.void : Effect.fail(refused);
   },
 );
+
+/**
+ * Returns whether a stored input carries Review Comments. An input sent by
+ * an artifact's page also has a rendered context, the artifact line, which
+ * needs no review grant and has no boundary to rotate.
+ */
+export const carriesReviewComments = (input: {
+  readonly context: ReadonlyArray<{ readonly kind: string }> | null;
+}): boolean => input.context?.[0]?.kind === "reviewComment";

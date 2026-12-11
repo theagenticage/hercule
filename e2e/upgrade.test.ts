@@ -15,7 +15,8 @@
  * `unrestricted` and `assistant` only), migration 126 gives the `mcp` grants
  * (to the shipped profiles only: a custom profile keeps its grants),
  * migration 141 gives the `review` grants (to `assistant` and `unrestricted`
- * only, never `worker`), and one
+ * only, never `worker`), migration 151 gives the `artifact` grants (to
+ * `assistant`, `worker` and `unrestricted`), and one
  * open signal whose match values migration 73 sorts by name. The session holds two inputs, one with
  * an image, which migration 77 copies into a rebuilt `session_inputs`. The
  * session's turns hold tool calls from its own agent and from a subagent
@@ -298,6 +299,19 @@ const SKILL_GRANTS_BY_PROFILE: Readonly<Record<string, ReadonlyArray<string>>> =
   assistant: ["skill.read", "skill.write"],
   unrestricted: ["skill.read"],
   worker: [],
+};
+
+/**
+ * The migration that adds the `artifact` grants of
+ * `ARTIFACT_GRANTS_BY_PROFILE` to the shipped profiles.
+ */
+const ARTIFACT_GRANTS_MIGRATION = 151;
+
+/** The `artifact` grants each shipped profile holds from migration 151 on. */
+const ARTIFACT_GRANTS_BY_PROFILE: Readonly<Record<string, ReadonlyArray<string>>> = {
+  assistant: ["artifact.read", "artifact.write"],
+  unrestricted: ["artifact.read", "artifact.write"],
+  worker: ["artifact.read", "artifact.write"],
 };
 
 /** The name of the profile the fixture makes, which no migration of grants may change. */
@@ -3229,6 +3243,20 @@ describe("upgrading from the previous edge release", () => {
         );
       }
 
+      // The same holds for the artifact grants, which no edge build before
+      // migration 151 knew.
+      if (readMigrationVersion(home) < ARTIFACT_GRANTS_MIGRATION) {
+        for (const name of Object.keys(ARTIFACT_GRANTS_BY_PROFILE)) {
+          const profile = profiles.find((one) => one.name === name);
+          expect(profile, `the edge database has no ${name} profile`).toBeDefined();
+          expect(profile?.grants.filter((grant) => grant.startsWith("artifact."))).toEqual([]);
+        }
+      } else {
+        console.log(
+          `The edge database already ran migration ${String(ARTIFACT_GRANTS_MIGRATION)}: checking that the artifact grants survive the upgrade.`,
+        );
+      }
+
       // The same holds for the mcp grants, which no edge build before
       // migration 126 knew.
       const mcpGrantsMigrated = readMigrationVersion(home) < MCP_GRANTS_MIGRATION;
@@ -3964,6 +3992,13 @@ describe("upgrading from the previous edge release", () => {
         // Every grant the edge build seeded is still there beside the new ones.
         const seeded = profiles.find((profile) => profile.name === name);
         expect(listed?.grants).toEqual(expect.arrayContaining([...(seeded?.grants ?? [])]));
+      }
+      for (const [name, grants] of Object.entries(ARTIFACT_GRANTS_BY_PROFILE)) {
+        const listed = upgradedProfiles.find((profile) => profile.name === name);
+        expect(
+          listed?.grants.filter((grant) => grant.startsWith("artifact.")).sort(),
+          `the artifact grants of ${name} after the upgrade`,
+        ).toEqual([...grants].sort());
       }
       expect(
         upgradedProfiles.find((profile) => profile.id === customProfile.id)?.grants,
