@@ -5,6 +5,7 @@
  */
 import {
   Suspense,
+  lazy,
   useEffect,
   useId,
   useLayoutEffect,
@@ -39,7 +40,6 @@ import { HeaderEnd, type ThreadCardToggle } from "../thread/header-end";
 import { ThreadCard } from "../thread/thread-card";
 import { useThreadCardShown } from "../thread/thread-card-state";
 import { useThreadCard } from "../thread/use-thread-card";
-import { createSurfaceLoader } from "./surface-loader";
 import { SurfaceLoadFailure } from "./surface-load-failure";
 import {
   MainPaneCoveredContext,
@@ -51,12 +51,33 @@ import {
 } from "./use-side-pane";
 import "./thread-split.css";
 
+/** What the side pane takes from the split. */
+type SidePaneProps = Parameters<typeof import("./side-pane").SidePane>[0];
+
 /**
- * The side pane's code, loaded the first time a thread's pane opens, so it
+ * The side pane, loaded the first time a thread's pane opens, so its code
  * and its surfaces' code stay out of the first screen's chunk (spec 17
- * §What subagents cost).
+ * §What subagents cost). When its code fails to load, the pane says so in
+ * its place (`FailedSidePane`) rather than throwing, which would take the
+ * thread with it. The failure is kept, as Chromium keeps the failed import,
+ * until the window reloads.
+ *
+ * It stays a `React.lazy` part rather than `createSurfaceLoader`'s, so the
+ * pane still appears after React's reveal throttle. Drawn the moment its code
+ * arrived, the pane narrowed the main pane during the thread's first frames,
+ * and the captures of the thread beside it then often ended with the
+ * transcript off its bottom and the composer shrunk.
  */
-const useSidePaneCode = createSurfaceLoader(() => import("./side-pane"));
+const SidePane = lazy(() =>
+  import("./side-pane").then(
+    (module) => ({ default: module.SidePane }),
+    (error: unknown) => ({
+      default: function SidePaneLoadFailure({ workKey }: SidePaneProps) {
+        return <FailedSidePane workKey={workKey} error={error} />;
+      },
+    }),
+  ),
+);
 
 /** The transcript column's width, as session/transcript.css draws it. */
 const TRANSCRIPT_COLUMN_WIDTH = 760;
@@ -228,12 +249,15 @@ export function ThreadSplit({
             <MainPaneCoveredContext value={maximized}>{children}</MainPaneCoveredContext>
           </div>
           {layout.open ? (
-            <LoadedSidePane
-              workKey={workKey}
-              sessionId={sessionId}
-              openSubagentId={subagentId}
-              promoted={card.promoted}
-            />
+            // Nothing is drawn while the pane's code loads, which happens once.
+            <Suspense fallback={null}>
+              <SidePane
+                workKey={workKey}
+                sessionId={sessionId}
+                openSubagentId={subagentId}
+                promoted={card.promoted}
+              />
+            </Suspense>
           ) : null}
           <SplitCorner
             card={card}
@@ -247,29 +271,6 @@ export function ThreadSplit({
         </div>
       </ArtifactHostContext>
     </SidePaneHostContext>
-  );
-}
-
-/**
- * Renders the side pane of the work `workKey` once its code has loaded, and
- * nothing before, which happens once. The Suspense boundary is for the
- * pane's own reads, never for its code (see surface-loader.ts). When the
- * code failed to load, it draws `FailedSidePane` in its place.
- */
-function LoadedSidePane(props: {
-  readonly workKey: string;
-  readonly sessionId: string;
-  readonly openSubagentId: string | undefined;
-  readonly promoted: ThreadCardModel["promoted"];
-}): JSX.Element | null {
-  const load = useSidePaneCode();
-  if (load.status === "loading") return null;
-  if (load.status === "failed")
-    return <FailedSidePane workKey={props.workKey} error={load.error} />;
-  return (
-    <Suspense fallback={null}>
-      <load.value.SidePane {...props} />
-    </Suspense>
   );
 }
 
