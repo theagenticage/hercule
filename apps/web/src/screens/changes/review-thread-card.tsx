@@ -24,7 +24,7 @@ import { Excerpt } from "../review/excerpt";
 import { useReviewCommentActions } from "../review/use-review-comments";
 import { SourceMark } from "../source-mark";
 import { useDocumentVisible } from "../use-document-visible";
-import { CARD, CARD_BUTTON } from "./comment-card";
+import { CARD, CARD_BUTTON, CARD_HEAD, CARD_NAMED_AUTHOR } from "./comment-card";
 import { focusCard } from "./focus-card";
 
 /** The entity whose thread a card shows: what the card names and what a quote of it points at. */
@@ -193,18 +193,20 @@ export function ReviewThreadCard({
           : "border-line bg-raised text-ink shadow-card",
       )}
     >
-      <div className="flex min-h-6 items-center gap-2">
-        <span
-          title={first.url}
-          className="flex min-w-0 items-center gap-1.5 text-meta font-emph [&>svg]:text-muted"
-        >
-          <SourceMark />
-          <span className="truncate">{first.author.name}</span>
+      <div className={CARD_HEAD}>
+        <span className={CARD_NAMED_AUTHOR}>
+          <span
+            title={first.url}
+            className="flex min-w-0 items-center gap-1.5 text-meta font-emph [&>svg]:text-muted"
+          >
+            <SourceMark />
+            <span className="truncate">{first.author.name}</span>
+          </span>
+          <span className={cn(tag, "font-mono")}>{entity.identifier}</span>
+          {thread.resolved ? <span className={tag}>Resolved</span> : null}
+          {thread.outdated ? <span className={tag}>Outdated</span> : null}
         </span>
-        <span className={cn(tag, "font-mono")}>{entity.identifier}</span>
-        {thread.resolved ? <span className={tag}>Resolved</span> : null}
-        {thread.outdated ? <span className={tag}>Outdated</span> : null}
-        <span className="flex-1" />
+
         {action}
         {thread.resolved ? (
           <button
