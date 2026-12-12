@@ -894,6 +894,7 @@ export {
   EntityLink,
   EntityLinkInput,
   EntityLinkResult,
+  EntityUnlinkInput,
   EntityPeer,
   EntityPerson,
   EntityRepository,

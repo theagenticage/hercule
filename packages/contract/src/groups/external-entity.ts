@@ -1840,6 +1840,21 @@ export const EntityLinkInput = Schema.Struct({
 export type EntityLinkInput = Schema.Schema.Type<typeof EntityLinkInput>;
 
 /**
+ * The input of `unlink`: that of `link`, and `undoesLink`, true when the call
+ * undoes the user's `link` for the targets in its `created`. Then the user's
+ * own claim is taken back and an agent's claim stays current, whichever was
+ * made first: undoing a link is not "Not related". A target with no claim of
+ * the user's had its agent claim restored by that link, and it is refused
+ * again. A session takes back agent claims either way.
+ */
+export const EntityUnlinkInput = Schema.Struct({
+  ...EntityLinkInput.fields,
+  undoesLink: Schema.optionalKey(Schema.Boolean),
+});
+
+export type EntityUnlinkInput = Schema.Schema.Type<typeof EntityUnlinkInput>;
+
+/**
  * What `link` returns. `created` lists the targets whose claim this call
  * wrote, in the order of `toRefs`. A target the caller had already linked to
  * `fromRef`, in either direction, is left out: nothing changed for it. A
@@ -2158,14 +2173,16 @@ export const externalEntity = HttpApiGroup.make("externalEntity")
       error: [Unauthenticated, Forbidden, Validation, NotFound, InvalidState, Internal],
     }),
     /**
-     * Removes the user's own claim between one thing and each of several, in
-     * either direction, in one transaction, and says per target whether one
-     * was removed and what is left. A claim a source made stays. A target
-     * given twice fails `InvalidState`. User only.
+     * Takes back the links between one thing and each of several, in either
+     * direction, in one transaction, and says per target whether one was
+     * removed and what is left. The user removes their own claims and calls
+     * every agent's Not related, unless `undoesLink` says the call undoes a
+     * link; a session with `entity.link` removes only agents' claims. A claim
+     * a source made stays. A target given twice fails `InvalidState`.
      * The refs travel in a body because they hold `:`, `/` and `#`.
      */
     HttpApiEndpoint.post("unlink", "/external-entities/links/remove", {
-      payload: EntityLinkInput,
+      payload: EntityUnlinkInput,
       success: EntityUnlinkResult,
       error: [Unauthenticated, Forbidden, Validation, InvalidState, Internal],
     }),

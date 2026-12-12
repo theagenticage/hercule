@@ -2566,6 +2566,69 @@ describe("an agent's link", () => {
     expect(result.statesAtLast).toEqual([{ claim_type: "agent", state: "current" }]);
   });
 
+  it("undoes the user's link without calling an agent's link Not related, whichever came first", async () => {
+    const result = await run(({ service, sql, report, connectionId }) =>
+      Effect.gen(function* () {
+        yield* report(
+          connectionId,
+          ["1", "2", "3", "4", "5"].map((id) => buildObservation(id)),
+        );
+        const asTriage = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          Effect.provideService(effect, CurrentActor, TRIAGE_SESSION);
+        // The agent links 1-2 before the user's link, and 1-5, which the user calls Not related.
+        yield* asTriage(
+          service.link({ fromRef: ticketRef("1"), toRefs: [ticketRef("2"), ticketRef("5")] }),
+        );
+        yield* service.unlink({ fromRef: ticketRef("1"), toRefs: [ticketRef("5")] });
+        // The user links from a stale picker: 2 is the agent's already, 5 is restored.
+        const linked = yield* service.link({
+          fromRef: ticketRef("1"),
+          toRefs: [ticketRef("2"), ticketRef("3"), ticketRef("4"), ticketRef("5")],
+        });
+        // The agent links 4-1 after the user's link, the other way round.
+        yield* asTriage(service.link({ fromRef: ticketRef("4"), toRefs: [ticketRef("1")] }));
+        const undone = yield* service.unlink({
+          fromRef: ticketRef("1"),
+          toRefs: linked.created,
+          undoesLink: true,
+        });
+        const claims = () =>
+          sql<{ readonly to_ref: string; readonly claim_type: string; readonly state: string }>`
+            SELECT to_ref, claim_type, state FROM external_entity_relation_claims ORDER BY id`;
+        const afterUndo = yield* claims();
+        const group = yield* service.readInboxGroup(ticketRef("1"));
+        // The user's own Unlink of a pair both linked still calls the agent's link Not related.
+        yield* service.link({ fromRef: ticketRef("2"), toRefs: [ticketRef("1")] });
+        yield* service.unlink({ fromRef: ticketRef("1"), toRefs: [ticketRef("2")] });
+        const afterUnlink = yield* claims();
+        return { linked, undone, afterUndo, group, afterUnlink };
+      }),
+    );
+    expect(result.linked.created).toEqual([
+      ticketRef("2"),
+      ticketRef("3"),
+      ticketRef("4"),
+      ticketRef("5"),
+    ]);
+    expect(result.undone.results).toEqual([
+      { toRef: ticketRef("2"), removed: true, remaining: "agent" },
+      { toRef: ticketRef("3"), removed: true },
+      { toRef: ticketRef("4"), removed: true, remaining: "agent" },
+      { toRef: ticketRef("5"), removed: true },
+    ]);
+    expect(result.afterUndo).toEqual([
+      { to_ref: ticketRef("2"), claim_type: "agent", state: "current" },
+      { to_ref: ticketRef("5"), claim_type: "agent", state: "refused" },
+      { to_ref: ticketRef("1"), claim_type: "agent", state: "current" },
+    ]);
+    expect(result.group.links.map((link) => link.claim.type)).toEqual(["agent", "agent"]);
+    expect(result.afterUnlink).toEqual([
+      { to_ref: ticketRef("2"), claim_type: "agent", state: "refused" },
+      { to_ref: ticketRef("5"), claim_type: "agent", state: "refused" },
+      { to_ref: ticketRef("1"), claim_type: "agent", state: "current" },
+    ]);
+  });
+
   it("refuses a session without entity.link and a workflow step, and writes nothing", async () => {
     const result = await run(({ service, sql, report, connectionId }) =>
       Effect.gen(function* () {
