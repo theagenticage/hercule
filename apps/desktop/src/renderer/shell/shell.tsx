@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, type JSX, type ReactNode } from "react";
 import { useRouteContext } from "@tanstack/react-router";
+import { formatAccelerator, MENU_ACCELERATORS } from "../../ipc/menu-accelerators";
 import { SidebarIcon } from "../icons/sidebar";
 import { drawSidebarWidth, SidebarHandle } from "./sidebar-handle";
 import { DoneToastHost } from "./done-toast";
@@ -124,7 +125,7 @@ export function Shell({
           ref={showRef}
           type="button"
           className="icon-btn side-show"
-          title="Show the sidebar ⌘B"
+          title={`Show the sidebar ${formatAccelerator(MENU_ACCELERATORS.toggleSidebar, bridge.platform)}`}
           onClick={toggleSidebar}
         >
           <SidebarIcon />
