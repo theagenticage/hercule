@@ -90,7 +90,7 @@ class ThreadsViewModelTest {
     /** The bodies of the settings writes, in order. */
     private val updates = CopyOnWriteArrayList<String>()
 
-    private val client = ControllerClient(StoredCredentials(controller.origin.toString(), "user", "k1", "key-1"), OkHttpClient(), recommendSnackbarTimeout = { base, _ -> base })
+    private val client = ControllerClient(StoredCredentials(controller.origin.toString(), "user", "k1", "key-1"), OkHttpClient(), recommendSnackbarTimeout = { base, _ -> base }, log = {})
     private lateinit var viewModel: ThreadsViewModel
 
     @After

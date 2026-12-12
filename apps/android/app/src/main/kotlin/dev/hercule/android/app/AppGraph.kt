@@ -356,7 +356,7 @@ class AppGraph(
     private suspend fun openStoredClient(): ControllerClient? {
         mutableClient.value?.let { return it }
         val credentials = readCredentials() ?: return null
-        val client = ControllerClient(credentials, httpClient, ::recommendSnackbarTimeout)
+        val client = ControllerClient(credentials, httpClient, ::recommendSnackbarTimeout) { Log.w("ControllerStore", it) }
         val pipeline = AlertPipeline(client.store, alertMemoryStore, keyOnScreen, mutableFollowedSessionId, poster::apply)
         // Without a handler a failed pipeline would crash the app.
         val pipelineFailureHandler = CoroutineExceptionHandler { _, error ->
