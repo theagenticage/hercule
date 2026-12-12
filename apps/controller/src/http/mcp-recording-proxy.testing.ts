@@ -42,6 +42,12 @@ export interface RecordingProxy {
    * recorded when it arrives, with no `status` until the answer comes.
    */
   readonly delayRequests: (rpcMethod: string, ms: number) => void;
+  /**
+   * Returns the first message the gateway sent on the stream of the first
+   * request with this JSON-RPC method: at once when it has already arrived,
+   * and otherwise when it arrives, even if the request has not been sent yet.
+   */
+  readonly readFirstStreamed: (rpcMethod: string) => Promise<string>;
   readonly stop: () => Promise<void>;
 }
 
@@ -117,6 +123,8 @@ export const startRecordingProxy = (
   const seen: Array<ObservedRequest> = [];
   let withholding = false;
   const delays = new Map<string, number>();
+  /** Who waits for the first message on the stream of the first request with each JSON-RPC method. */
+  const firstStreamedWaiters = new Map<string, Array<(method: string) => void>>();
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -173,6 +181,13 @@ export const startRecordingProxy = (
       const [toClient, toRecord] = answer.body.tee();
       void readEventStream(toRecord, (message) => {
         observed.streamed.push(message.method ?? "(response)");
+        const isFirst = seen.find((one) => one.rpcMethod === observed.rpcMethod) === observed;
+        if (isFirst && observed.streamed.length === 1) {
+          for (const resolve of firstStreamedWaiters.get(observed.rpcMethod) ?? []) {
+            resolve(observed.streamed[0]!);
+          }
+          firstStreamedWaiters.delete(observed.rpcMethod);
+        }
       });
       return new Response(toClient.pipeThrough(buildListChangedFilter(() => withholding)), {
         status: answer.status,
@@ -188,6 +203,16 @@ export const startRecordingProxy = (
     },
     delayRequests: (rpcMethod, ms) => {
       delays.set(rpcMethod, ms);
+    },
+    readFirstStreamed: (rpcMethod) => {
+      const arrived = seen.find((one) => one.rpcMethod === rpcMethod)?.streamed[0];
+      if (arrived !== undefined) return Promise.resolve(arrived);
+      const { promise, resolve } = Promise.withResolvers<string>();
+      firstStreamedWaiters.set(rpcMethod, [
+        ...(firstStreamedWaiters.get(rpcMethod) ?? []),
+        resolve,
+      ]);
+      return promise;
     },
     stop: async () => {
       await server.stop(true);
