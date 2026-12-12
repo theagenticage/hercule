@@ -15,9 +15,11 @@
  * a push that names no session (the controller's first push on a
  * subscription, so a cold start and every reconnect), several sessions, a
  * session created or deleted, or one the list does not hold; a list that is
- * not shown (it is only marked out of date, and nothing is read), out of date
- * already, or being read; a failed read; and an answer that might be older
- * than something the list was given meanwhile.
+ * not shown (it is only marked out of date, and nothing is read) or out of
+ * date already; a failed read; and an answer that might be older than
+ * something the list was given meanwhile. A push that arrives while the whole
+ * list is being read reads its session once that read answers, because the
+ * read may have started before the change.
  */
 import type { Query, QueryClient, QueryKey } from "@tanstack/query-core";
 import { partialMatchKey } from "@tanstack/query-core";
