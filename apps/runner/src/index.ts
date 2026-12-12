@@ -31,7 +31,6 @@ import {
 import { makeProcessLogLayer } from "@hercule/process-log";
 import { LocalAnnouncement, MAX_RUNNER_FAILURE_LENGTH } from "@hercule/protocol";
 import { makeSupervisorLayer } from "@hercule/service";
-import { runCredentialAction } from "./credentials";
 import { FileClockUnavailable, runDaemon, ToolingUnavailable } from "./daemon";
 import { runJoinCommand } from "./join";
 import { runLocalRunner } from "./local";
@@ -230,12 +229,6 @@ export async function run(argv: readonly string[]): Promise<void> {
       verb === "--local",
     );
   }
-  if (verb === "git-credential") {
-    // git runs this command for each request. It reads no Home, so it runs
-    // inside a session too.
-    return await runCredentialAction(rest.slice(1));
-  }
-
   const args = rest.slice(1);
 
   // Only `join` and `set-controller` are left. Without this check, any other
