@@ -39,6 +39,9 @@ import type { EventBody } from "../app/testing";
 import { ADA, buildAssistantSession } from "./assistant-states-fixture";
 import type { SidebarRecords, ThreadScreenRecords } from "./shell-page";
 import { PROVIDER_PLUGINS } from "./settings-providers-fixture";
+import CHECKOUT_3DS_MODAL from "./tool-images/checkout-3ds-modal.webp";
+import CHECKOUT_DECLINED from "./tool-images/checkout-declined.webp";
+import CHECKOUT_MOBILE from "./tool-images/checkout-mobile.webp";
 import {
   buildSpecimenSession,
   CLAUDE_OPUS,
@@ -655,6 +658,89 @@ export const FIX_THREAD_THINKING: ThreadScreenRecords = {
 export const FIX_THREAD_WITH_RESULTS: ThreadScreenRecords = {
   ...FIX_THREAD,
   transcript: buildTranscript(FIX_STEPS_WITH_RESULTS),
+};
+
+/** The ids of the images the Fix thread's screenshot steps returned, which the controller stored. */
+const SHOT_IDS = {
+  declined: "01a0ec64-a100-7000-8000-000000000001",
+  modal: "01a0ec64-a100-7000-8000-000000000002",
+  mobile: "01a0ec64-a100-7000-8000-000000000003",
+  receipt: "01a0ec64-a100-7000-8000-000000000004",
+} as const;
+
+/** Returns a stored image's reference in a step's result, as the runner writes it. */
+const storedShot = (id: string, sizeBytes: number) =>
+  ({ type: "image", attachment: { id, mimeType: "image/png", sizeBytes } }) as const;
+
+/**
+ * The Fix thread after its tests passed, checking the checkout by eye before
+ * it asks to push: it reads the screenshot it took of the bug, takes two of
+ * the fixed checkout with the Playwright MCP server, desktop and phone, then
+ * reads two more shots. The receipt's file is stored but its read fails, and
+ * the full-page shot was too large to keep. The last two reads fold into one
+ * row, "Read 2 files".
+ */
+const FIX_STEPS_WITH_SCREENSHOTS: ReadonlyArray<TranscriptStep> = FIX_STEPS.flatMap(
+  (step): TranscriptStep[] => {
+    const [seconds, event] = step;
+    if (seconds !== 431 || event._tag !== "item.started") return [step];
+    const read = (
+      from: number,
+      itemId: string,
+      path: string,
+      content: ReadonlyArray<
+        ReturnType<typeof storedShot> | { readonly type: "image"; readonly unavailable: string }
+      >,
+    ) =>
+      runTool([from, from + 1], itemId, "file_read", "Read", { file_path: path }).map((readStep) =>
+        setCompletion(readStep, itemId, "completed", { content }),
+      );
+    return [
+      ...read(305, "it-shot-before", "/tmp/checkout-shots/declined-before-fix.png", [
+        storedShot(SHOT_IDS.declined, 52_584),
+      ]),
+      ...runItem([312, 318], "it-shot-after", "tool_call", {
+        name: "browser_take_screenshot",
+        server: "playwright",
+        input: { url: "http://localhost:5173/checkout", sizes: "1280x800, 390x844" },
+      }).map((shotStep) =>
+        setCompletion(shotStep, "it-shot-after", "completed", {
+          content: [
+            {
+              type: "text",
+              text: "Took 2 screenshots of http://localhost:5173/checkout: 1280\u00d7800 and 390\u00d7844.",
+            },
+            storedShot(SHOT_IDS.modal, 68_274),
+            storedShot(SHOT_IDS.mobile, 35_029),
+          ],
+        }),
+      ),
+      ...read(322, "it-shot-receipt", "/tmp/checkout-shots/receipt.png", [
+        storedShot(SHOT_IDS.receipt, 41_200),
+      ]),
+      ...read(324, "it-shot-full", "/tmp/checkout-shots/checkout-full-page.png", [
+        { type: "image", unavailable: "The image is larger than 10 MB, so it was not kept." },
+      ]),
+      step,
+    ];
+  },
+);
+
+/**
+ * The Fix thread with screenshots among its work, for the thread specimen's
+ * `?state=images`, and the image files the fake controller answers with.
+ */
+export const FIX_THREAD_WITH_SCREENSHOTS: ThreadScreenRecords = {
+  ...FIX_THREAD,
+  session: { ...FIX_SESSION, status: "idle", openRequests: [] },
+  transcript: buildTranscript(FIX_STEPS_WITH_SCREENSHOTS),
+  queuedInputs: [],
+  toolImages: new Map([
+    [SHOT_IDS.declined, CHECKOUT_DECLINED],
+    [SHOT_IDS.modal, CHECKOUT_3DS_MODAL],
+    [SHOT_IDS.mobile, CHECKOUT_MOBILE],
+    [SHOT_IDS.receipt, null],
+  ]),
 };
 
 /** The Fix thread's agent asks to start the release workflow, which its profile does not allow. */

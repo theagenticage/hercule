@@ -187,24 +187,46 @@
 
 /* ---------- The images in a tool's result ---------- */
 /* Under a step, at its left edge: as many 210px tiles as fit in a row, the
-   same tiles as the bubble's. An image the controller could not keep is a
-   quiet line under them, in the muted ink and not in the failure colour:
-   the tool still ran, and the reason is information, not an alarm. */
+   same tiles as the bubble's. A screenshot is drawn whole, centred on the
+   tile's sunken ground, not cropped as a photo is. */
 .tool-result-images {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.tool-result-image-tiles {
   display: grid;
   grid-template-columns: repeat(auto-fill, 210px);
   gap: 8px;
 }
-.tool-result-image-unavailable {
+.tool-result-images .image-tile img {
+  object-fit: contain;
+}
+
+/* ---------- A tile with no image ---------- */
+/* An image that was not kept or did not load keeps its tile's place and
+   size, so the grid does not shift, and says why in the muted ink, not in
+   the failure colour: the tool still ran, and the reason is information,
+   not an alarm. */
+.image-placeholder {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  padding: 12px 14px;
+  cursor: default;
+}
+.image-placeholder-title {
   margin: 0;
+  color: var(--ink);
+  font-size: var(--t-12);
+  font-weight: var(--w-medium);
+}
+.image-placeholder-detail {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
   color: var(--muted);
   font-size: var(--t-11);
-  line-height: 1.5;
+  line-height: 1.45;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow-wrap: anywhere;
 }
 
 /* ---------- The lightbox ---------- */
@@ -233,6 +255,11 @@
 /* Until its bytes load, the image has no source and takes no room. */
 .lightbox-image:not([src]) {
   display: none;
+}
+.lightbox-failed {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--t-12);
 }
 .lightbox-caption {
   margin: 0;

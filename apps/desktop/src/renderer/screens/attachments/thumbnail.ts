@@ -41,7 +41,13 @@ export function useThumbnail(source: Blob, width: number, height: number): Blob 
   );
   useEffect(() => {
     const cancel = new AbortController();
-    buildThumbnail(source, toDevicePixels(width), toDevicePixels(height), cancel.signal).then(
+    buildThumbnail(
+      source,
+      toDevicePixels(width),
+      toDevicePixels(height),
+      "cover",
+      cancel.signal,
+    ).then(
       (thumbnail) => {
         if (!cancel.signal.aborted) setBuilt({ source, thumbnail });
       },

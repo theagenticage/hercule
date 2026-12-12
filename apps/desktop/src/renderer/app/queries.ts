@@ -67,7 +67,7 @@ import {
 } from "@hercule/contract";
 import type { Bridge } from "../../ipc/bridge";
 import type { ThreadCopies } from "./thread-copies";
-import { buildThumbnail } from "./thumbnails";
+import { buildThumbnail, type ThumbnailFit } from "./thumbnails";
 
 /**
  * Reads whether the controller's first run has been completed. Works without
@@ -1818,9 +1818,9 @@ export const attachmentContentQuery = (client: HerculeClient, id: string) =>
   });
 
 /**
- * Builds a thumbnail of a stored image, `width` × `height` device pixels,
- * for the images above a user's bubble, in a queued input's row, and under
- * a tool's step.
+ * Builds a thumbnail of a stored image, at most `width` × `height` device
+ * pixels and fitted to that box as `fit` says, for the images above a user's
+ * bubble, in a queued input's row, and under a tool's step.
  * Only the small WebP is cached: the image's full bytes are taken from the
  * cache when an upload left them there, and read from the controller
  * otherwise, and are dropped once the thumbnail is built.
@@ -1836,14 +1836,15 @@ export const attachmentThumbnailQuery = (
   id: string,
   width: number,
   height: number,
+  fit: ThumbnailFit,
 ) =>
   queryOptions({
-    queryKey: [...queryKeys.attachmentContent(id), "thumbnail", width, height] as const,
+    queryKey: [...queryKeys.attachmentContent(id), "thumbnail", width, height, fit] as const,
     queryFn: async ({ signal }) => {
       const content =
         queryClient.getQueryData(attachmentContentQuery(client, id).queryKey) ??
         (await client.readAttachmentContent(id));
-      return buildThumbnail(content, width, height, signal);
+      return buildThumbnail(content, width, height, fit, signal);
     },
     staleTime: Infinity,
     gcTime: 60_000,
