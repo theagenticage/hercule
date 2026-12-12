@@ -2,7 +2,7 @@
 
 Hercule is a self-hosted agent orchestration platform: one always-on controller, runners that host agent sessions, event-triggered workflows, and assistants with memory bound to chat channels. The product is called **Hercule**; "agentick" and "agentick-next" are retired names - never use them in code, docs, commits, or issues.
 
-**Status: implementing v1 from an assembled spec.** The spec is normative. Your job is to build what it says, as simply as possible, and to surface conflicts instead of resolving them silently.
+**Status: implementing v1.** There is no separate spec: Rogier retired `docs/spec` on 2026-12-12 (#1530). The ticket says what to build; the ADRs, `GLOSSARY.md` and the code are the record of what was decided. Your job is to build what the ticket asks, as simply as possible, and to surface conflicts instead of resolving them silently.
 
 ## The system in one breath
 
@@ -15,11 +15,11 @@ Before writing code:
 1. **`GLOSSARY.md`** - the vocabulary. Use its terms exactly, in code identifiers too, and respect the "Avoid" lists.
 2. **`CODING_STANDARDS.md`** - how names and comments are written. Read it before you write or review code.
 3. **`docs/testing-doctrine.md`** - the Test Quality Doctrine and Anti-Flake Policy. Read it before writing, changing, or reviewing any test.
-4. **The spec document that owns your area** - `docs/spec/` (map in `docs/spec/README.md`). Normative text you can build from.
-5. **The ADRs that touch your area** - `docs/adr/`. The "why" behind the spec.
-6. **For UI work**: `docs/design-language.md` for the web app; for the desktop app, `docs/spec/17-desktop-app.md`, which says what to build, and the goldens in `apps/desktop/ui-goldens/` and `tokens.css`, which say how it looks (the Crew Bureau book is the frozen record of how it was first drawn).
+4. **The ticket and the issues it links** - what to build, and the decisions already made about it.
+5. **The ADRs that touch your area** - `docs/adr/`. The "why" behind the design.
+6. **For UI work**: `docs/design-language.md` for the web app; for the desktop app, the goldens in `apps/desktop/ui-goldens/` and `tokens.css`, which say how it looks (the Crew Bureau book is the frozen record of how it was first drawn).
 
-If what you're about to build contradicts the spec or an ADR, stop and say so explicitly ("Contradicts ADR-0007 because..."). Never silently deviate; never silently pick one of several possible readings. If the spec leaves your question open, check `docs/spec/16-open-items.md` first - it may already be marked an implementer's choice or handed to a ticket.
+If what you're about to build contradicts an ADR or the ticket, stop and say so explicitly ("Contradicts ADR-0007 because..."). Never silently deviate; never silently pick one of several possible readings. If the ticket leaves your question open, search the open issues first - it may already be handed to a ticket - and otherwise ask.
 
 ## Engineering philosophy
 
@@ -30,12 +30,12 @@ Development cost carries almost no weight here. Optimize, in order, for: correct
 - No features beyond what the ticket asks.
 - No abstractions for single-use code. An abstraction earns its place with its second consumer, not with a prediction.
 - No configurability, options, or "flexibility" nobody asked for.
-- No error handling for states the types or the spec already rule out.
+- No error handling for states the types or the domain rules already rule out.
 - If you wrote 200 lines and it could be 50, rewrite it before presenting it.
 
 The test: would a senior engineer call this overcomplicated? Then it is.
 
-**Think before coding.** State your assumptions. If multiple interpretations of the ticket or spec exist, present them - don't pick one silently. If a simpler approach than the ticket implies exists, say so and push back.
+**Think before coding.** State your assumptions. If multiple interpretations of the ticket exist, present them - don't pick one silently. If a simpler approach than the ticket implies exists, say so and push back.
 
 **Boyscouting.** Leave the codebase better than you found it. A warning, a lint error, a flaky test, a UI detail that looks off - fix it even when it's unrelated to your task, and mention that you did.
 
@@ -45,7 +45,7 @@ The test: would a senior engineer call this overcomplicated? Then it is.
 
 ## Hard rules
 
-These come from the spec and ADRs; restated here because violating them is expensive.
+These come from the ADRs and from Rogier's decisions; restated here because violating them is expensive.
 
 - **Effect 4 everywhere on the backend; Effect Schema is the only schema language. No Zod in the codebase.** (ADR 0031)
 - **Every operation is a method on an Effect service.** Its service is its domain's service, or a controller daemon use case when the operation sends a frame to a runner or is the last resort for breaking a cycle in the domain graph. Touching a second domain is not, on its own, a reason to move an operation up. Permission enforcement and actor stamping live inside the method; a transport handler is one line. No operation logic in any handler. (ADR 0031, ADR 0033)
@@ -55,7 +55,7 @@ These come from the spec and ADRs; restated here because violating them is expen
 - **No repo-local Hercule config.** The controller's state is the single source of truth; repositories hold no Hercule configuration.
 - **Never edit generated files by hand** (derived clients, OpenAPI documents, lockfiles).
 - **Every operation has a CLI row.** An operation added to `packages/contract` lands its row in the CLI table beside the operation table in the same change: spelling, purpose, examples and a line per field, or `hidden: true` with the reason. The row type and the tree tests refuse a contract without it.
-- **Never silently substitute behaviour.** Access-mode fallback, trigger pauses, dropped events: the system tells the user; so do you. One exception, decided by Rogier on 2026-10-18 (#749): the edit watch of spec 19 §4.1 is best effort, so what it cannot observe goes to the runner's log, never to a thread. A second, decided by Rogier on 2026-10-26 (#613): a session whose GitHub Connection has no usable token at start gets no `GH_TOKEN`, and `gh` then falls back to the machine's own login without a message.
+- **Never silently substitute behaviour.** Access-mode fallback, trigger pauses, dropped events: the system tells the user; so do you. One exception, decided by Rogier on 2026-10-18 (#749): the edit watch behind Edit Overlaps is best effort, so what it cannot observe goes to the runner's log, never to a thread. A second, decided by Rogier on 2026-10-26 (#613): a session whose GitHub Connection has no usable token at start gets no `GH_TOKEN`, and `gh` then falls back to the machine's own login without a message.
 - **In the desktop app, performance and resource use come first** (ADR 0037). How to measure a change: `apps/desktop/AGENTS.md`.
 - **Never touch `~/.hercule`.** That is the user's live Hercule Home: its database, credentials, runner state and backups. Any run you start (a proof run, an e2e check, a migration try-out, a `hercule` command that writes) uses a throwaway home: `HERCULE_HOME=<scratch dir>` or `--home <scratch dir>`, created for that run and deleted after. Reading `~/.hercule/config.toml` to learn a port is fine; running a controller, runner, or migration against it is not, even when you believe the change is additive. A migration edited in place is the standing example: the live database already ran the old version and would break on the new one.
 - **A migration that rewrites existing rows adds a fixture to the upgrade test.** The upgrade test (`e2e/upgrade.test.ts`) fills a database with the previous edge build and migrates it to the new binary. A migration that transforms data (the provider remodel, qualified harness ids, any UPDATE or data-shape change) must add test coverage for the rows it rewrites: create those rows with the edge binary, verify they migrate and are still readable. A migration that only adds tables, columns, or indexes needs no new fixture.
@@ -125,7 +125,7 @@ pnpm install
 pnpm typecheck   # bun check (TypeScript 7) over the backend, packages/ui, apps/web, and apps/desktop
 pnpm lint        # oxlint for the rules that need types, eslint --max-warnings 0 for the rest, then oxfmt --check
 pnpm test        # vitest across every package: the backend on Bun, the React packages on Node
-pnpm dep-lint    # the runner entrypoint links no controller package; each desktop layer links only what spec 17 allows; the ACP client links no npm package but `effect`; only sessions/context.ts imports the runner's user-material/; the controller's domains, and the controller daemon's folders, form a DAG
+pnpm dep-lint    # the runner entrypoint links no controller package; each desktop layer links only what its rule allows; the ACP client links no npm package but `effect`; only sessions/context.ts imports the runner's user-material/; the controller's domains, and the controller daemon's folders, form a DAG
 ```
 
 To run only some tests, pass paths to one half of `pnpm test`. Plain `vitest run <path>` fails on backend files, which need Bun.

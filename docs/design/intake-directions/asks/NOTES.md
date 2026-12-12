@@ -2,8 +2,8 @@
 
 > **Superseded 2026-10-10 ([#395](https://github.com/theagenticage/hercule/issues/395)).** These notes
 > are kept as history. The model they led to is written in
-> [spec 10 §9](../../../spec/10-triage-intake-and-notifications.md#9-signals), the desktop screen in
-> [spec 17 §Intake](../../../spec/17-desktop-app.md#intake), and the decision in
+> [spec 10 §9](https://github.com/theagenticage/hercule/blob/739f2368b/docs/spec/10-triage-intake-and-notifications.md#9-signals), the desktop screen in
+> [spec 17 §Intake](https://github.com/theagenticage/hercule/blob/739f2368b/docs/spec/17-desktop-app.md#intake), and the decision in
 > [ADR 0040](../../../adr/0040-intake-holds-signals-notifications-are-hercules-own-messages.md). Where
 > these notes disagree with those documents, the documents win: an "ask" is now a **Signal**, and a
 > signal is its own record, not a Notification.

@@ -4,7 +4,7 @@ Date: 2026-11-12
 
 ## Status
 
-Accepted by [Work overview: a Task's lead reports its stage (#1113)](https://github.com/theagenticage/hercule/issues/1113), part of [#1026](https://github.com/theagenticage/hercule/issues/1026). Amends [ADR 0053](./0053-a-text-generation-describes-a-task-it-never-moves-one.md), whose last consequence forbids any path to the Task row for what a model says about a Task, and [ADR 0055](./0055-facts-move-cards-through-editable-workflows.md): a Fact that agrees with a reported stage takes over the cause, and Landed now means "finished from the agents' side, waiting for the user". Keeps [ADR 0052](./0052-tasks-have-a-stage-and-threads-join-them.md) true: the core never moves a stage on its own. The rules are in [spec 09](../spec/09-tasks.md#stage-reports), [spec 11](../spec/11-public-api-and-agent-surface.md) and [spec 17](../spec/17-desktop-app.md#a-card-moving-by-itself).
+Accepted by [Work overview: a Task's lead reports its stage (#1113)](https://github.com/theagenticage/hercule/issues/1113), part of [#1026](https://github.com/theagenticage/hercule/issues/1026). Amends [ADR 0053](./0053-a-text-generation-describes-a-task-it-never-moves-one.md), whose last consequence forbids any path to the Task row for what a model says about a Task, and [ADR 0055](./0055-facts-move-cards-through-editable-workflows.md): a Fact that agrees with a reported stage takes over the cause, and Landed now means "finished from the agents' side, waiting for the user". Keeps [ADR 0052](./0052-tasks-have-a-stage-and-threads-join-them.md) true: the core never moves a stage on its own.
 
 ## Context
 

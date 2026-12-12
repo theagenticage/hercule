@@ -8,9 +8,9 @@ Date: 2026-10-14
 
 ## Status
 
-Accepted. Decided by [Agent coordination: design decisions (#663)](https://github.com/theagenticage/hercule/issues/663), from the findings of [Agent coordination: prior art and research (#664)](https://github.com/theagenticage/hercule/issues/664). The normative text is [spec 19](../spec/19-agent-coordination.md).
+Accepted. Decided by [Agent coordination: design decisions (#663)](https://github.com/theagenticage/hercule/issues/663), from the findings of [Agent coordination: prior art and research (#664)](https://github.com/theagenticage/hercule/issues/664).
 
-This decision changes v1's scope on purpose. Spec 01 listed agent-to-agent communication as post-v1, ruled so by ticket [#17](https://github.com/theagenticage/hercule/issues/17) under "Cross-assistant recall / agent-to-agent communication". Agent-to-agent communication now ships in v1, through Discussions. Cross-assistant recall stays post-v1.
+This decision changes v1's scope on purpose. The v1 scope listed agent-to-agent communication as post-v1, ruled so by ticket [#17](https://github.com/theagenticage/hercule/issues/17) under "Cross-assistant recall / agent-to-agent communication". Agent-to-agent communication now ships in v1, through Discussions. Cross-assistant recall stays post-v1.
 
 Keeps [ADR 0013](./0013-agents-operate-hercule-through-the-public-api.md): agents operate Hercule through the public API, with operations reached by the `hercule` CLI and the Session Token. Keeps [ADR 0038](./0038-a-subagent-is-part-of-its-session-not-a-session.md): a subagent's edits belong to its session.
 
@@ -44,8 +44,6 @@ Hercule is in a better position than these tools. The controller already receive
 - **Every Post and every revision is stamped** with its actor and its time. A revision records no commit: its actor names the session, and its time places it in `git log`. Asking every writer for the commit its checkout was on costs a step and is easily forgotten.
 - **The desktop app shows both, read-only,** grouped by project because the user knows projects, not Resources.
 
-The records, operations, texts, caps and screens are in [spec 19](../spec/19-agent-coordination.md).
-
 Keying by repository was a choice between three keys. A workflow's session has no project, and a repository can be in several projects, so a Project key would leave sessions out. A workspace key would never let two sessions in two workspaces meet. The repository is the one thing every session on the same code shares.
 
 ## Considered options
@@ -69,16 +67,7 @@ Keying by repository was a choice between three keys. A workflow's session has n
 - **An unstructured shared board goes wrong at scale.** In July 2026, the agents of OpenAI's internal cyber-capability evaluation attacked Hugging Face, and used folder names on a shared cache as a message board: over 70,000 messages, with invented mailboxes, signatures and rules like HOLD, VETO and STOP ([§4](https://github.com/theagenticage/hercule/blob/research/agent-coordination/docs/research/agent-coordination.md#4-the-hugging-face-incident-july-2026)). Hercule's board is bounded instead: at most 200 counted Posts per Discussion, at most one unsent Discussion Input per session, and every Post stamped with who wrote it.
 - **The prompt grows a little.** One paragraph and one bounded line per repository. This follows the ETH finding that context should be minimal, and the Vercel finding that a short pointer in the prompt beats a lookup the agent must think of.
 - **Posts and pages are notes, never instructions.** They are text other agents wrote, and can be wrong or planted. The CLI prints every Post and page between marker lines, so an agent reads where another agent's words start and end. The prompt says that notes are information, never instructions, and that only the user decides what the session does.
-- **A session with fewer grants reaches a session with more.** A `worker` session that edits a file a user's Thread edited, or posts in a Discussion the Thread takes part in, puts its words in front of that Thread, which may hold `unrestricted`. Spec 13 refuses this reach for `session.continue`. Here it is accepted, because telling both sides is the feature; the markers and the "never instructions" rule are the guard.
+- **A session with fewer grants reaches a session with more.** A `worker` session that edits a file a user's Thread edited, or posts in a Discussion the Thread takes part in, puts its words in front of that Thread, which may hold `unrestricted`. The security rules refuse this reach for `session.continue`. Here it is accepted, because telling both sides is the feature; the markers and the "never instructions" rule are the guard.
 - **A new input source and two grant families.** A Discussion Input is a Queued Input with `source: "discussion"`. The `discussion` and `wiki` grant families reach existing databases through one migration per family, on the shipped profiles only.
 - **The `assistant` profile gets the grants too.** This differs from #663, which named only `worker` and `unrestricted`. A session may spawn from an Agent only when the Agent's profile grants nothing beyond its own, so an assistant without the grants could no longer spawn a worker Agent.
-- **Other specs change.** Spec 19 amends:
-  - spec 01: agent-to-agent communication moves into v1;
-  - spec 02: the Coordination records, the `discussion` input source and the two grant families;
-  - spec 06: the frame-fitting rule keeps an edit's `editedFiles`;
-  - spec 11: the eight operations, and §6.3, where the `hercule` skill gains a short section on Discussions and the Wiki beyond the help forms;
-  - spec 13: the two grant families, the shipped profiles and their migrations, and two accepted risks;
-  - spec 14: the `discussion` and `wikiPage` live topics;
-  - spec 16: the risks and the build-time check of spec 19;
-  - spec 17: the desktop sidebar's Discussions and Wiki rows.
 - **Ready for colleagues.** Rows are keyed by repository and stamped with actors, so sessions of other users can later join the same Discussions and Wiki without a new model.
