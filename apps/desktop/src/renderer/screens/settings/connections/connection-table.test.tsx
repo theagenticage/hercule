@@ -93,9 +93,9 @@ describe("ConnectionTable", () => {
     expect(screen.queryByRole("button", { name: /^agent tools/ })).toBeNull();
   });
 
-  it("draws a connected Connection's source warning as its health, wrapped, in the attention tone, and counts it as not failing", () => {
+  it("draws a connected Connection's source warning in place of healthy, and does not count it as failing", () => {
     const warning =
-      "Hercule was not connected to Slack from 09:12 to 10:05 UTC on 12 Dec, so some mentions may be missing. Check Slack for them.";
+      "Hercule was not connected to Slack from 09:12 to 10:05 UTC on 12 Dec. Check Slack for mentions from then.";
     render(
       <ConnectionTable
         connections={[{ ...CONNECTION, sourceWarning: warning }]}
@@ -110,10 +110,8 @@ describe("ConnectionTable", () => {
       />,
     );
 
-    const health = screen.getByText(warning);
-    expect(health.className).toBe("health health--attention");
-    expect(health.querySelector(".dot")?.className).toBe("dot dot--attention");
-    expect(health.closest(".conn")?.className).toBe("conn");
+    expect(screen.getByText(warning).getAttribute("title")).toBe(warning);
+    expect(screen.queryByText("healthy")).toBeNull();
     expect(screen.getByText("failing").parentElement!.textContent).toBe("0failing");
   });
 
