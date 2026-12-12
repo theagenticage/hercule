@@ -64,7 +64,7 @@ import {
   type ServerHarness,
 } from "../http/testing";
 import { Live } from "../daemon";
-import { UUID_PATTERN, withTransaction } from "../db";
+import { AfterCommit, UUID_PATTERN, withTransaction } from "../db";
 import { buildHarnessDefinition, buildPluginWithProviderPerHarness } from "../plugins/testing";
 import { importTestSkill } from "../skills/testing";
 import { sessionRepository } from "./repository";
@@ -512,6 +512,33 @@ const startIdleSession = async (arranged: Arranged, prompt: string): Promise<Ses
 
 const listInputFrames = (wire: Wire): ReadonlyArray<SessionInput> =>
   listFrames<SessionInput>(wire, "sessionInput");
+
+/**
+ * Runs `effect` with the live sessions' services, and interrupts it as the
+ * `nth` transaction it commits announces its changes, as a client that hangs
+ * up while that transaction commits. The interrupt waits for the commit's
+ * after-commit work, so it lands on the caller's next step. Nothing reaches a
+ * live screen meanwhile: the test reads the database.
+ */
+const runInterruptedAtCommit = <A, E>(
+  arranged: Arranged,
+  nth: number,
+  effect: Effect.Effect<A, E, Live>,
+): Promise<Exit.Exit<A, E>> => {
+  let published = 0;
+  const interruptingListener = {
+    publish: () =>
+      Effect.withFiber<void>((fiber) =>
+        Effect.sync(() => {
+          published += 1;
+          if (published === nth) fiber.interruptUnsafe();
+        }),
+      ),
+  };
+  return arranged.harness.runWithLiveSessions(
+    Effect.provideService(effect, AfterCommit, interruptingListener),
+  );
+};
 
 const reportExited = (wire: Wire, sessionId: string, seq: number): void =>
   reportEvent(wire, seq, {
@@ -2142,6 +2169,102 @@ describe("the queue at the transition to idle", () => {
       // The tick is stopped so that only the change to idle could send the
       // input again.
       { eventRoutingInterval: NO_TICK, inputDeadline: EXPIRING_INPUT_DEADLINE },
+    );
+  });
+
+  it("records the runner's answer to an input whose caller hangs up while it waits, and never sends it again", async () => {
+    await withFleet(
+      async (arranged) => {
+        const session = await startIdleSession(arranged, "zero");
+        arranged.wire.answering(() => undefined);
+        const exit = await arranged.harness.runWithLiveSessions(
+          Effect.gen(function* () {
+            const live = yield* Live;
+            const caller = yield* Effect.forkChild(live.input({ id: session.id, text: "one" }));
+            yield* Effect.promise(() =>
+              waitForFrames<SessionInput>(arranged.wire, "sessionInput", 1),
+            );
+            yield* Fiber.interrupt(caller);
+          }),
+        );
+        expect(Exit.isSuccess(exit)).toBe(true);
+
+        arranged.wire.release("opened");
+        const row = await waitUntil("recorded the answer", async () => {
+          const one = (await listInputs(arranged, session.id))[1];
+          return one?.status === "delivered" ? one : undefined;
+        });
+        expect(row).toMatchObject({ text: "one", delivery: "opened", sentAt: null });
+        await waitForSession(arranged, session.id, (one) => one.status === "busy");
+        expect(listInputFrames(arranged.wire)).toHaveLength(1);
+      },
+      { eventRoutingInterval: NO_TICK },
+    );
+  });
+
+  // The input is stored already claimed, because the session is idle. A
+  // caller that stopped between that commit and the send left it claimed and
+  // never sent, and every later input of the session queued behind it (#917).
+  it("sends an input once when its caller hangs up as the input is stored, and records the runner's answer", async () => {
+    await withFleet(
+      async (arranged) => {
+        const session = await startIdleSession(arranged, "zero");
+
+        const exit = await runInterruptedAtCommit(
+          arranged,
+          1,
+          Effect.flatMap(Live, (live) =>
+            live.input({ id: session.id, text: "one", dedupKey: "hung-up" }),
+          ),
+        );
+
+        expect(Exit.hasInterrupts(exit)).toBe(true);
+        const [sent] = await waitForFrames<SessionInput>(arranged.wire, "sessionInput", 1);
+        expect(sent!.input.text).toBe("one");
+        const row = await waitUntil("recorded the answer", async () => {
+          const one = (await listInputs(arranged, session.id))[1];
+          return one?.status === "delivered" ? one : undefined;
+        });
+        expect(row).toMatchObject({ text: "one", delivery: "opened", sentAt: null });
+        await waitForSession(arranged, session.id, (one) => one.status === "busy");
+        // The client's retry is answered with the same input, and sends nothing.
+        const retry = await sendInput(arranged, session.id, { text: "one", dedupKey: "hung-up" });
+        expect(await retry.json()).toEqual({ inputId: row.id, result: "opened" });
+        expect(listInputFrames(arranged.wire)).toHaveLength(1);
+      },
+      { eventRoutingInterval: NO_TICK },
+    );
+  });
+
+  // The input's own commit announces first, then dispatch's claim of the
+  // start. A caller that stopped between that claim and the send left the
+  // session `starting` with its input claimed, and no start sent.
+  it("starts a resumed session once when its caller hangs up as dispatch claims the start", async () => {
+    await withFleet(
+      async (arranged) => {
+        const session = await startAndEndSession(arranged, "zero");
+
+        const exit = await runInterruptedAtCommit(
+          arranged,
+          2,
+          Effect.flatMap(Live, (live) => live.input({ id: session.id, text: "one" })),
+        );
+
+        expect(Exit.hasInterrupts(exit)).toBe(true);
+        const starts = await waitForStartFrames(arranged, session.id, 2);
+        expect(starts[1]!.spec.continue).toEqual({ nativeSessionId: "native-1", mode: "resume" });
+        const row = await waitUntil("recorded the answer", async () => {
+          const one = (await listInputs(arranged, session.id))[1];
+          return one?.status === "delivered" ? one : undefined;
+        });
+        expect(row).toMatchObject({ text: "one", delivery: "opened", sentAt: null });
+        expect(
+          listFrames<SessionStart>(arranged.wire, "sessionStart").filter(
+            (frame) => frame.sessionId === session.id,
+          ),
+        ).toHaveLength(2);
+      },
+      { eventRoutingInterval: NO_TICK },
     );
   });
 
