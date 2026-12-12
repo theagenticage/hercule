@@ -318,6 +318,7 @@ export {
   type MarkdownInline,
   type MarkdownTableCell,
 } from "./markdown";
+export { extractPlainText } from "./markdown-text";
 export {
   listWaiting,
   listWaitingRunSessions,

@@ -13,7 +13,7 @@
  * plugin: agents emit only a small set of elements, and every class below is
  * already used elsewhere in the app.
  */
-import { parseMarkdown } from "@hercule/client-core";
+import { extractPlainText, parseMarkdown } from "@hercule/client-core";
 import type { MarkdownBlock, MarkdownInline, MarkdownTableCell } from "@hercule/client-core";
 import { Component, Fragment, Suspense, lazy, memo, useId, type JSX, type ReactNode } from "react";
 import { AppLinkChip } from "./app-link-chip";
@@ -193,9 +193,9 @@ const drawInline = (inline: MarkdownInline, idPrefix: string): string | JSX.Elem
     // An artifact where it cannot stand as a block, such as in a heading or a table cell.
     case "artifact":
       return inline.title;
-    // A task item draws its own box (`drawTaskParagraph`).
+    // A task item draws its own box, with its name (see the "list" case of `drawBlock`).
     case "checkbox":
-      return drawTaskBox(inline.checked, INLINE_BOX);
+      return drawTaskBox(inline.checked, INLINE_BOX, undefined);
     case "footnoteReference":
       return (
         <sup>
@@ -225,34 +225,25 @@ const drawInline = (inline: MarkdownInline, idPrefix: string): string | JSX.Elem
   }
 };
 
-/** Draws a task item's box. It is disabled: the message is a record, not a form. */
-const drawTaskBox = (checked: boolean, className: string): JSX.Element => (
+/**
+ * Draws a task item's box, named by its item's text when it has one. It is
+ * disabled: the message is a record, not a form.
+ */
+const drawTaskBox = (
+  checked: boolean,
+  className: string,
+  name: string | undefined,
+): JSX.Element => (
   <>
-    <input type="checkbox" checked={checked} disabled className={className} />{" "}
+    <input
+      type="checkbox"
+      checked={checked}
+      disabled
+      aria-label={name}
+      className={className}
+    />{" "}
   </>
 );
-
-/**
- * Draws the first paragraph of a task item, which starts with its box, as a
- * label of the box, so the box is named by the item's text. A loose list
- * keeps it a paragraph. An artifact in it is drawn by its title, as in a
- * heading.
- */
-const drawTaskParagraph = (
-  inlines: ReadonlyArray<MarkdownInline>,
-  checked: boolean,
-  bulleted: boolean,
-  loose: boolean,
-  idPrefix: string,
-): JSX.Element => {
-  const label = (
-    <label>
-      {drawTaskBox(checked, bulleted ? HANGING_BOX : INLINE_BOX)}
-      {drawInlines(inlines.slice(1), idPrefix)}
-    </label>
-  );
-  return loose ? <p className={PARAGRAPH}>{label}</p> : label;
-};
 
 type ArtifactInline = Extract<MarkdownInline, { type: "artifact" }>;
 
@@ -263,9 +254,14 @@ const isBlank = (inline: MarkdownInline): boolean =>
 /**
  * Draws a paragraph. An artifact in it stands as a block of its own, between
  * the runs of text around it, which stay paragraphs; a run of nothing but
- * spaces and line breaks is left out.
+ * spaces and line breaks is left out. `lead`, a task item's box, starts the
+ * first run, which is then kept even when blank.
  */
-const drawParagraph = (inlines: ReadonlyArray<MarkdownInline>, idPrefix: string): JSX.Element => {
+const drawParagraph = (
+  inlines: ReadonlyArray<MarkdownInline>,
+  idPrefix: string,
+  lead?: ReactNode,
+): JSX.Element => {
   const parts: (readonly MarkdownInline[] | ArtifactInline)[] = [];
   let run: MarkdownInline[] = [];
   for (const inline of inlines) {
@@ -276,7 +272,14 @@ const drawParagraph = (inlines: ReadonlyArray<MarkdownInline>, idPrefix: string)
     parts.push(run, inline);
     run = [];
   }
-  if (parts.length === 0) return <p className={PARAGRAPH}>{drawInlines(inlines, idPrefix)}</p>;
+  if (parts.length === 0) {
+    return (
+      <p className={PARAGRAPH}>
+        {lead}
+        {drawInlines(inlines, idPrefix)}
+      </p>
+    );
+  }
   parts.push(run);
   return (
     <>
@@ -289,8 +292,9 @@ const drawParagraph = (inlines: ReadonlyArray<MarkdownInline>, idPrefix: string)
               title={part.title}
             />
           </Suspense>
-        ) : part.every(isBlank) ? null : (
+        ) : part.every(isBlank) && (index > 0 || lead === undefined) ? null : (
           <p key={index} className={PARAGRAPH}>
+            {index === 0 ? lead : null}
             {drawInlines(part, idPrefix)}
           </p>
         ),
@@ -326,22 +330,44 @@ const drawBlock = (block: MarkdownBlock, idPrefix: string, colorsCode: boolean):
     case "list": {
       const bulleted = block.start === undefined;
       const items = block.items.map((item, index) => {
-        // A task item's box is the first inline of its first paragraph.
+        // A task item's box is the first inline of its first paragraph. It is
+        // drawn as that paragraph's lead, named by the paragraph's text.
         const first = item.children[0];
         const box = first?.type === "paragraph" ? first.children[0] : undefined;
-        const task = box?.type === "checkbox" ? box : undefined;
+        const lead =
+          box?.type === "checkbox" && first?.type === "paragraph"
+            ? drawTaskBox(
+                box.checked,
+                bulleted ? HANGING_BOX : INLINE_BOX,
+                extractPlainText(first.children).trim(),
+              )
+            : undefined;
         return (
-          <li key={index} className={task && bulleted ? BULLETED_TASK_ITEM : LIST_ITEM}>
-            {item.children.map((child, childIndex) => (
-              <Fragment key={childIndex}>
-                {task && childIndex === 0 && child.type === "paragraph"
-                  ? drawTaskParagraph(child.children, task.checked, bulleted, block.loose, idPrefix)
-                  : // A tight list shows an item's paragraphs as bare text.
-                    child.type === "paragraph" && !block.loose
-                    ? drawInlines(child.children, idPrefix)
-                    : drawBlock(child, idPrefix, colorsCode)}
-              </Fragment>
-            ))}
+          <li key={index} className={lead && bulleted ? BULLETED_TASK_ITEM : LIST_ITEM}>
+            {item.children.map((child, childIndex) => {
+              if (child.type !== "paragraph") {
+                return (
+                  <Fragment key={childIndex}>{drawBlock(child, idPrefix, colorsCode)}</Fragment>
+                );
+              }
+              const paragraphLead = childIndex === 0 ? lead : undefined;
+              const inlines = paragraphLead ? child.children.slice(1) : child.children;
+              return (
+                <Fragment key={childIndex}>
+                  {
+                    // A tight list shows an item's paragraphs as bare text.
+                    block.loose ? (
+                      drawParagraph(inlines, idPrefix, paragraphLead)
+                    ) : (
+                      <>
+                        {paragraphLead}
+                        {drawInlines(inlines, idPrefix)}
+                      </>
+                    )
+                  }
+                </Fragment>
+              );
+            })}
           </li>
         );
       });
