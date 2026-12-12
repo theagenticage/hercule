@@ -191,9 +191,10 @@ function InboxRow(): JSX.Element {
  * new decisions under "Needs you" alike: what arrived since the last look.
  *
  * The count is read under the marker, so a visit, which moves the marker,
- * reads it under a new key. That read does not suspend: the row draws no
- * count until it answers, which after a visit is 0 anyway. The count of the
- * marker the window opened with is read by the shell's loader.
+ * reads it under a new key. The read does not suspend and the shell's loader
+ * does not wait for it: the row draws no count until it answers, and none
+ * when it fails. It is read again on a `notification` push while the window
+ * is visible, and when the window shows (see `VISIBLE_SHELL_TOPICS`).
  *
  * It is its own component, so a change of the count draws this row alone. A
  * screen reader reads the count with the name: "Notifications, 3 new".
