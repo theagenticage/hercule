@@ -40,6 +40,7 @@
     "./syntax": "./src/syntax/index.ts",
     "./thread-card": "./src/threads/thread-card.ts",
     "./timeline-limit": "./src/timeline-limit.ts",
+    "./triage": "./src/triage.ts",
     "./workspace-threads": "./src/threads/workspace-threads.ts",
     "./workflow-detail-rows": "./src/workflow-detail-rows.ts",
     "./wiki-history": "./src/wiki-history.ts",
