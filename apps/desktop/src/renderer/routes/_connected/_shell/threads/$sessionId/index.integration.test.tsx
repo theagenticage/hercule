@@ -189,6 +189,28 @@ describe("a thread opened at a position", () => {
     });
   });
 
+  it("lands on the block of a row among the latest turns while the earlier turns are still read", async () => {
+    // The thread is longer than the first page from the end, so it opens with
+    // its latest turns, under the line about the earlier ones, which counts
+    // as a block of the list. The older rows are never answered.
+    const olderRows = holdAnswer();
+    const { router } = await openApp(
+      `/threads/${SESSION_ID}?position=${String(findAnswerPosition(30))}`,
+      (call) =>
+        new URLSearchParams(call.search).has("cursor")
+          ? olderRows.handler()
+          : answerTranscriptRead(LONG_THREAD)(call),
+    );
+
+    const block = await findBlock("Answer 30");
+    await waitFor(() => {
+      expect(block.getAttribute("data-landed")).toBe("");
+    });
+    await waitFor(() => {
+      expect(router.state.location.search).toEqual({});
+    });
+  });
+
   it.each([-3, 0])(
     "opens at the bottom when the param is %i, which is not a position",
     async (value) => {

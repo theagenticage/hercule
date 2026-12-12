@@ -4,7 +4,7 @@
  * current. The agent's page and the first moments of a new Thread both draw
  * from it.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { noop, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { notFound, useRouteContext } from "@tanstack/react-router";
 import {
@@ -152,6 +152,13 @@ export const useLiveThreadBlocks = (
         ? buildSessionAgentState(current)
         : buildSubagentAgentState(subagent, current),
   }).data;
+  // How much of the transcript the cache holds, followed as a store of its
+  // own: it changes together with the cached rows, but is not part of them,
+  // so a memoized read of it would keep the first answer.
+  const extent = useSyncExternalStore(
+    (onChange) => queryClient.getQueryCache().subscribe(onChange),
+    () => readTranscriptExtent(queryClient, sessionId, subagentId),
+  );
   // The blocks are built in this read's `select`, not from `rows` above.
   // Query compares the new blocks with the previous ones and returns each
   // block that is equal as the same object, so the memoized blocks skip it.
@@ -160,9 +167,6 @@ export const useLiveThreadBlocks = (
   // the rows themselves. Query compares by position in the list: when a block
   // appears or disappears earlier in the list (a waiting block once its
   // Request closes), the blocks after it draw once more.
-  // Read while rendering: it changes only together with the cached rows, so
-  // every render that sees new rows sees the extent they have.
-  const extent = readTranscriptExtent(queryClient, sessionId, subagentId);
   const threadBlocks = useSuspenseQuery({
     ...transcriptQuery(client, sessionId, subagentId),
     select: (transcriptRows) => buildThreadBlocks(transcriptRows, agent, extent),
@@ -240,7 +244,9 @@ export const useLiveThreadBlocks = (
       isRowAbsent,
       threadBlocks,
       shownBlocks,
-      subagent === undefined ? 0 : 1,
+      // The lead above the blocks: the subagent's, or the line about the
+      // earlier turns (see `AgentPage`).
+      subagent === undefined && extent === "whole" ? 0 : 1,
     ),
   };
 };
