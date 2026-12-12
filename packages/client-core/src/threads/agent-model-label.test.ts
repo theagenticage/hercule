@@ -52,26 +52,40 @@ describe("labelSiblingModels", () => {
     "claude-opus-5-5": "Opus 5.5",
   };
   const nameOf = (agent: { readonly model: string }): string => names[agent.model] ?? agent.model;
+  const markOf = (agent: { readonly mark: string }): string => agent.mark;
 
   it("labels only the threads that share a mark with a thread on another model", () => {
     const agents = [
-      { sessionId: "review", harnessId: "claude-code", model: "claude-sonnet-5-5" },
-      { sessionId: "notes", harnessId: "claude-code", model: "claude-opus-5-5" },
-      { sessionId: "docs", harnessId: "claude-code", model: "claude-sonnet-5-5" },
-      { sessionId: "keys", harnessId: "codex", model: "gpt-6" },
+      { sessionId: "review", mark: "claude", model: "claude-sonnet-5-5" },
+      { sessionId: "notes", mark: "claude", model: "claude-opus-5-5" },
+      { sessionId: "docs", mark: "claude", model: "claude-sonnet-5-5" },
+      { sessionId: "keys", mark: "openai", model: "gpt-6" },
     ];
-    expect([...labelSiblingModels(agents, nameOf)]).toEqual([
+    expect([...labelSiblingModels(agents, markOf, nameOf)]).toEqual([
       ["review", "Sonnet"],
       ["notes", "Opus"],
       ["docs", "Sonnet"],
     ]);
   });
 
+  it("compares the agents by the mark they draw, not by their harness", () => {
+    // pi on Anthropic draws Claude's mark, beside Claude Code; pi on OpenRouter draws OpenRouter's.
+    const agents = [
+      { sessionId: "review", harnessId: "claude-code", mark: "claude", model: "claude-sonnet-5-5" },
+      { sessionId: "notes", harnessId: "pi", mark: "claude", model: "claude-opus-5-5" },
+      { sessionId: "keys", harnessId: "pi", mark: "openrouter", model: "gpt-6" },
+    ];
+    expect([...labelSiblingModels(agents, markOf, nameOf)]).toEqual([
+      ["review", "Sonnet"],
+      ["notes", "Opus"],
+    ]);
+  });
+
   it("labels nothing when every thread behind a mark runs one model", () => {
     const agents = [
-      { sessionId: "review", harnessId: "claude-code", model: "claude-sonnet-5-5" },
-      { sessionId: "docs", harnessId: "claude-code", model: "claude-sonnet-5-5" },
+      { sessionId: "review", mark: "claude", model: "claude-sonnet-5-5" },
+      { sessionId: "docs", mark: "claude", model: "claude-sonnet-5-5" },
     ];
-    expect(labelSiblingModels(agents, nameOf).size).toBe(0);
+    expect(labelSiblingModels(agents, markOf, nameOf).size).toBe(0);
   });
 });

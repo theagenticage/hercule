@@ -42,8 +42,8 @@ import {
   type ThreadCard as ThreadCardModel,
   type ThreadCardRow,
 } from "@hercule/client-core/thread-card";
-import type { Subagent } from "@hercule/contract";
-import { providerAccountsQuery, subagentsQuery } from "../../app/queries";
+import type { ProviderAccount, Subagent } from "@hercule/contract";
+import { providerAccountsQuery, providersQuery, subagentsQuery } from "../../app/queries";
 import { useWindowVisible } from "../../app/window-visibility";
 import { BranchIcon } from "../../icons/branch";
 import { ChevronRightIcon } from "../../icons/chevron-right";
@@ -60,6 +60,7 @@ import { EntityStatusIcon } from "../desk/status-shape";
 import { changeSidePaneLayout } from "../side-pane/use-side-pane";
 import { WorkspaceDetailsTrigger } from "../workspace/details-trigger";
 import { AgentCard, AgentCardContext, createAgentCardStore, useAgentCard } from "./agent-card";
+import { findAgentMarkKey } from "./agent-mark";
 import { AgentLineBody, FoldOpenContext } from "./agent-line-body";
 import { useLinkedUnfolded } from "./thread-card-state";
 import { useHeldValue, useHold } from "./use-hold";
@@ -792,16 +793,23 @@ function AgentsGroup({
   const [openFolds, setOpenFolds] = useState<ReadonlySet<string>>(() => new Set());
   const { client } = useRouteContext({ from: "/_connected" }).controller;
   const accounts = useSuspenseQuery(providerAccountsQuery(client)).data;
+  const providers = useSuspenseQuery(providersQuery(client)).data;
   const [cardStore] = useState(createAgentCardStore);
+  const accountOf = (row: SiblingCardRow): ProviderAccount | undefined =>
+    accounts.find((each) => each.id === row.providerAccountId);
   const group: GroupState = {
     holding,
     openFolds,
-    modelLabels: labelSiblingModels(agents.siblings, (row) =>
-      findModelName(
-        accounts.find((each) => each.id === row.providerAccountId),
-        row.harnessId,
-        row.model,
-      ),
+    modelLabels: labelSiblingModels(
+      agents.siblings,
+      (row) => {
+        const providerId = accountOf(row)?.providerId;
+        return findAgentMarkKey(
+          row.harnessId,
+          providers.find((each) => each.id === providerId),
+        );
+      },
+      (row) => findModelName(accountOf(row), row.harnessId, row.model),
     ),
     toggleSiblingFold: (sessionId) => {
       setOpenFolds((current) => {

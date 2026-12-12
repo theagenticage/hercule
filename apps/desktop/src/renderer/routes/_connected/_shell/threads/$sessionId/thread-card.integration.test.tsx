@@ -353,16 +353,31 @@ describe("the Thread Card", () => {
       );
     });
 
+    const onModel = (session: Session, model: string): Session => ({
+      ...session,
+      modelSelection: { model, options: {} },
+    });
+
     it("names the model beside the mark where two threads behind one mark run different models", async () => {
-      const onModel = (session: Session, model: string): Session => ({
-        ...session,
-        modelSelection: { model, options: {} },
-      });
       await openApp(`/threads/${SESSION_ID}`, 1400, {
         threads: withSiblings(
           onModel(WAITING, "claude-sonnet-5"),
           onModel(SECOND, "claude-opus-5"),
         ),
+      });
+      const card = await screen.findByRole("complementary", { name: "Thread card" });
+      const rowOf = (name: RegExp): HTMLElement => within(card).getByRole("link", { name });
+      expect(within(rowOf(/Write the retry runbook/)).getByText("Sonnet")).toBeTruthy();
+      expect(within(rowOf(/Audit the retry policy/)).getByText("Opus")).toBeTruthy();
+    });
+
+    it("compares the rows by the mark they draw, so pi on Anthropic is told apart from Claude Code", async () => {
+      // pi has no mark of its own, so on the Anthropic account it draws Claude's, as Claude Code does.
+      await openApp(`/threads/${SESSION_ID}`, 1400, {
+        threads: withSiblings(onModel(WAITING, "claude-sonnet-5"), {
+          ...onModel(SECOND, "claude-opus-5"),
+          harnessId: "pi/pi",
+        }),
       });
       const card = await screen.findByRole("complementary", { name: "Thread card" });
       const rowOf = (name: RegExp): HTMLElement => within(card).getByRole("link", { name });
@@ -393,7 +408,11 @@ describe("the Thread Card", () => {
       expect(within(hover).getByText(/Claude Sonnet 5/)).toBeTruthy();
       expect(within(hover).getByText("Run git push?")).toBeTruthy();
 
-      fireEvent.keyDown(row, { key: "Escape" });
+      // Esc closes a card the pointer opened while the focus is elsewhere, as in the composer,
+      // and takes the key, so nothing around the card closes with it.
+      const composer = screen.getByRole("textbox");
+      composer.focus();
+      expect(fireEvent.keyDown(composer, { key: "Escape" })).toBe(false);
       expect(findCard()).toBeNull();
 
       await userEvent.unhover(row);

@@ -66,26 +66,29 @@ export const labelModels = (
 /** What `labelSiblingModels` reads of an agent row: the thread, its harness and model. */
 export interface ModelledAgent {
   readonly sessionId: string;
-  readonly harnessId: string;
   readonly model: string;
 }
 
 /**
- * Returns the model label of each of `agents` that shares its harness, and so
- * its mark, with another of them on another model, keyed by session id. The
- * thread the user is in is not one of them: its composer names its model,
- * and counting it would label every row in the common case of a lead on one
- * model with helpers on another. Every one of the work's other threads
- * counts, the folded ones too, so unfolding or folding them never adds or
- * takes a label from a row on screen.
+ * Returns the model label of each of `agents` that draws the same mark as
+ * another of them on another model, keyed by session id. `markOf` says which
+ * mark an agent draws, as the screen resolves it: a harness can draw the mark
+ * of its provider, as pi does, so two harnesses can share one mark and one
+ * harness can draw several. The thread the user is in is not one of them:
+ * its composer names its model, and counting it would label every row in the
+ * common case of a lead on one model with helpers on another. Every one of
+ * the work's other threads counts, the folded ones too, so unfolding or
+ * folding them never adds or takes a label from a row on screen.
  */
 export const labelSiblingModels = <T extends ModelledAgent>(
   agents: readonly T[],
+  markOf: (agent: T) => string,
   nameOf: (agent: T) => string,
 ): ReadonlyMap<string, string> => {
   const labels = new Map<string, string>();
-  for (const harnessId of new Set(agents.map((agent) => agent.harnessId))) {
-    const behind = agents.filter((agent) => agent.harnessId === harnessId);
+  const marks = agents.map(markOf);
+  for (const mark of new Set(marks)) {
+    const behind = agents.filter((_, index) => marks[index] === mark);
     const names = new Map(behind.map((agent) => [agent.model, nameOf(agent)]));
     const byModel = labelModels(
       behind.map((agent) => agent.model),

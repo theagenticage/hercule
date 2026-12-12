@@ -25,7 +25,6 @@ import {
   useSyncExternalStore,
   type FocusEvent,
   type JSX,
-  type KeyboardEvent,
   type PointerEvent,
 } from "react";
 import { useSuspenseQuery } from "@tanstack/react-query";
@@ -34,6 +33,7 @@ import { describeAgent, buildProviderAccountName } from "@hercule/client-core";
 import { describeAgentCardState, type AgentLine } from "@hercule/client-core/thread-card";
 import { useAgeWords } from "../../app/age-clock";
 import { providerAccountsQuery, providersQuery } from "../../app/queries";
+import { takeEscapeFirst } from "../changes/draft-escape";
 import { AgentMark } from "./agent-mark";
 import "./agent-card.css";
 
@@ -111,14 +111,15 @@ interface AgentCardTriggerProps {
   readonly onPointerDown: () => void;
   readonly onFocus: (event: FocusEvent<HTMLElement>) => void;
   readonly onBlur: () => void;
-  readonly onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
 }
 
 /**
  * Returns the press element of the row `key` while its card is open, else
  * null, and the handlers its press spreads. A press closes the card and keeps
  * it closed until the pointer leaves the row, so the card never reopens under
- * a click. The window losing focus closes it.
+ * a click. The window losing focus closes it, and so does Esc wherever the
+ * focus is, as in the composer under a card the pointer opened: the card takes
+ * the key before a floating Thread Card around it would close.
  */
 export const useAgentCard = (
   key: string,
@@ -129,6 +130,13 @@ export const useAgentCard = (
     return current?.key === key ? current : null;
   });
   const pressed = useRef(false);
+  const isOpen = open !== null;
+  useEffect(() => {
+    if (!isOpen || store === null) return;
+    return takeEscapeFirst(() => {
+      store.close(key);
+    });
+  }, [isOpen, store, key]);
   useEffect(() => {
     if (store === null) return;
     const close = (): void => {
@@ -161,14 +169,6 @@ export const useAgentCard = (
       },
       onBlur: () => {
         store?.close(key);
-      },
-      onKeyDown: (event) => {
-        if (event.key === "Escape" && open !== null) {
-          // Esc closes the card, and only the card: a floating Thread Card stays open.
-          event.preventDefault();
-          event.stopPropagation();
-          store?.close(key);
-        }
       },
     },
   };

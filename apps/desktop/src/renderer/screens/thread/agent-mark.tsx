@@ -16,6 +16,25 @@ import { HarnessLogo, hasHarnessMark } from "./harness-logo";
 /** The size of a mark on a row. */
 const MARK_SIZE = 16;
 
+/** What `AgentMark` reads of an agent's provider to choose its mark. */
+interface MarkProvider {
+  readonly pluginId: string;
+  readonly defaultHarnessId: string;
+}
+
+/**
+ * Returns which mark `AgentMark` draws for an agent in the harness
+ * `harnessId` on `provider`, as a key two agents share exactly when they draw
+ * the same mark, undefined `provider` when the account is gone. The rows'
+ * model labels compare agents by it, since pi on Anthropic draws Claude's mark.
+ */
+export const findAgentMarkKey = (harnessId: string, provider: MarkProvider | undefined): string =>
+  hasHarnessMark(harnessId)
+    ? `harness:${harnessId}`
+    : provider !== undefined && hasHarnessMark(provider.defaultHarnessId)
+      ? `harness:${provider.defaultHarnessId}`
+      : `plugin:${provider?.pluginId ?? ""}`;
+
 /**
  * Renders the mark of the model an agent runs in the harness `harnessId` on
  * the provider `providerId`, undefined when the account it runs on is gone.
