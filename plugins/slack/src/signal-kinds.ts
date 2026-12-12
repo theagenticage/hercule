@@ -1,14 +1,13 @@
 /**
- * The kinds of Signal Slack's events raise: a mention of the user in a
- * channel, and a direct message to the user.
+ * The kind of Signal Slack's events raise: a mention of the user in a channel.
  *
- * Both rules answer `yes`: the source emits only what names the user, so no
+ * Its rule answers `yes`: the source emits only what names the user, so no
  * Slack event goes to the Screener. The thread is the event's first ref (see
- * `buildThingRef`), so a newer message in the same thread or conversation
- * replaces the open signal, and the user's own message there ends it.
+ * `buildThreadRef`), so a newer mention in the same thread replaces the open
+ * signal, and the user's own reply there ends it.
  *
- * `build` reads nothing from Slack: the event carries the message and the
- * messages around it, and the signal lays them out. There are no answers:
+ * `build` reads nothing from Slack: the event carries the mention and the
+ * earlier messages of its thread, and the signal lays them out. There are no answers:
  * the plugin never writes to Slack, so the user replies in Slack, where the
  * signal's link opens the message.
  */
@@ -23,10 +22,10 @@ import {
   type SignalKindDeclaration,
   type StoredEvent,
 } from "@hercule/plugin-host";
-import { DIRECT_MESSAGE_KIND, MENTIONED_KIND, MessagePayload, REPLIED_KIND } from "./kinds";
+import { MENTIONED_KIND, MentionPayload, REPLIED_KIND } from "./kinds";
 import { collapseWhitespace, cutText, slackTsToIso } from "./text";
 
-/** The thread of both kinds: the thread or conversation, by its External Ref. */
+/** The thread of a mention, by its External Ref. */
 const THREAD_REF = "event.refs[0]";
 
 /**
@@ -35,23 +34,11 @@ const THREAD_REF = "event.refs[0]";
  */
 const MAX_TITLE_LENGTH = 200;
 
-/** The end both kinds have: the user wrote in the thread or conversation. */
+/** How a mention ends: the user replied in its thread. */
 const REPLIED_END: SignalEndDeclaration = {
   eventKind: REPLIED_KIND,
   resolution: "decided",
   outcome: '"Answered in Slack"',
-};
-
-/** Returns where the message was written, as a row says it: `#design`, "Direct message". */
-const buildPlace = ({ channel }: MessagePayload): string => {
-  switch (channel.kind) {
-    case "channel":
-      return `#${channel.name ?? "channel"}`;
-    case "dm":
-      return "Direct message";
-    case "group-dm":
-      return "Group message";
-  }
 };
 
 /** Returns one message of the `messages` block, its text cut to the block's limit and marked when cut. */
@@ -71,14 +58,14 @@ const buildMessage = (
 });
 
 /**
- * Builds the signal of a mention or a direct message: the message as its
- * title, asked by its author, and a `messages` block with the messages before
- * it, the message itself, and the messages after it. Fails with a
- * `PluginError` when the payload is not the one the plugin emits.
+ * Builds the signal of a mention: the message as its title, asked by its
+ * author, and a `messages` block with the earlier messages of its thread and
+ * the mention itself. Fails with a `PluginError` when the payload is not the
+ * one the plugin emits.
  */
-const buildMessageSignal = (event: StoredEvent): Effect.Effect<SignalDraft, PluginError> =>
+const buildMentionSignal = (event: StoredEvent): Effect.Effect<SignalDraft, PluginError> =>
   Effect.map(
-    Schema.decodeUnknownEffect(MessagePayload)(event.payload).pipe(
+    Schema.decodeUnknownEffect(MentionPayload)(event.payload).pipe(
       Effect.mapError(
         (error) =>
           new PluginError({
@@ -97,18 +84,14 @@ const buildMessageSignal = (event: StoredEvent): Effect.Effect<SignalDraft, Plug
         title:
           line === "" ? `Message from ${message.author.name}` : cutText(line, MAX_TITLE_LENGTH),
         asker: message.author.name,
-        place: buildPlace(payload),
+        place: `#${payload.channel.name ?? "channel"}`,
         priority: "normal",
         blocks: [
           {
             type: "messages",
             messages: [
-              ...payload.before.map((nearby) => buildMessage(nearby, {})),
-              buildMessage(message, {
-                ...url,
-                ...(event.kind === MENTIONED_KIND ? { mentionsYou: true as const } : {}),
-              }),
-              ...payload.after.map((nearby) => buildMessage(nearby, {})),
+              ...payload.earlier.map((earlier) => buildMessage(earlier, {})),
+              buildMessage(message, { ...url, mentionsYou: true }),
             ],
             omitted: 0,
           },
@@ -118,7 +101,7 @@ const buildMessageSignal = (event: StoredEvent): Effect.Effect<SignalDraft, Plug
     },
   );
 
-/** The signal kinds of the Slack event source. */
+/** The signal kinds of the "Slack mentions" event source. */
 export const SLACK_SIGNAL_KINDS: ReadonlyArray<SignalKindDeclaration> = [
   {
     word: "mention",
@@ -137,22 +120,6 @@ export const SLACK_SIGNAL_KINDS: ReadonlyArray<SignalKindDeclaration> = [
       { name: "author", label: "From", path: "event.author" },
     ],
     ends: [REPLIED_END],
-    build: buildMessageSignal,
-  },
-  {
-    word: "direct-message",
-    label: "Direct message",
-    description: "Someone sent you a direct message in Slack.",
-    noun: "direct message",
-    asks: true,
-    from: [DIRECT_MESSAGE_KIND],
-    rule: '"yes"',
-    guidance: "Someone sent the user a Slack direct message. It is always a signal.",
-    threadRef: THREAD_REF,
-    namesYou: true,
-    priority: "normal",
-    matchFields: [{ name: "author", label: "From", path: "event.author" }],
-    ends: [REPLIED_END],
-    build: buildMessageSignal,
+    build: buildMentionSignal,
   },
 ];

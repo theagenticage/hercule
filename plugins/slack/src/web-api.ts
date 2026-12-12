@@ -1,9 +1,8 @@
 /**
- * The Slack Web API calls the event source makes with the user's own token:
- * the Real-time Search API, which finds the messages that mention the user,
- * their direct messages and their own replies, and the two reads that name a
- * person and a channel. Every call only reads: the plugin never writes to
- * Slack.
+ * The Slack Web API calls the "Slack mentions" Connection makes: who the user
+ * token belongs to, the Socket Mode address the app token opens, and the reads
+ * that name a person and a channel, link a message and fetch the thread a
+ * mention is in. Every call only reads: the plugin never writes to Slack.
  */
 import { Duration, Effect, Schema, Stream } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -18,8 +17,8 @@ const SLACK_API = "https://slack.com/api";
 const REQUEST_TIMEOUT = Duration.seconds(30);
 
 /**
- * The most bytes of an answer that Hercule reads. A search page holds at most
- * 20 messages with their context, well under this.
+ * The most bytes of an answer that Hercule reads. A page of a thread holds at
+ * most `THREAD_PAGE_SIZE` messages, well under this.
  */
 const MAX_ANSWER_BYTES = 1024 * 1024;
 
@@ -38,6 +37,7 @@ const AUTH_ERROR_CODES = new Set([
   "account_inactive",
   "missing_scope",
   "no_permission",
+  "not_allowed_token_type",
 ]);
 
 /** Slack asked Hercule to wait before it asks again. */
@@ -78,29 +78,26 @@ const readJson = (stream: Stream.Stream<Uint8Array, unknown>) =>
 
 /**
  * One argument of a Web API method. Every method takes form-encoded
- * arguments, while only some take JSON, so the plugin sends a form: a list as
- * one comma-separated value, as Slack documents for `channel_types`.
+ * arguments, while only some take JSON, so the plugin sends a form.
  */
-export type SlackArgument = string | number | boolean | ReadonlyArray<string>;
+export type SlackArgument = string | number | boolean;
 
 /** Encodes the arguments as an `application/x-www-form-urlencoded` body. */
 const encodeArguments = (args: Readonly<Record<string, SlackArgument>>): string =>
   new URLSearchParams(
-    Object.entries(args).map(([name, value]): [string, string] => [
-      name,
-      typeof value === "string" ? value : Array.isArray(value) ? value.join(",") : String(value),
-    ]),
+    Object.entries(args).map(([name, value]): [string, string] => [name, String(value)]),
   ).toString();
 
 /** The envelope of every Web API answer. */
 const Envelope = Schema.Struct({ ok: Schema.Boolean, error: Schema.optionalKey(Schema.String) });
 
 /**
- * Posts `args` to the Web API method `method` with the user's token,
+ * Posts `args` to the Web API method `method` with `token`,
  * and returns the answer decoded with `schema`. Fails with an `AuthError` when
  * Slack refuses the token, `SlackRateLimited` on HTTP 429 or `ratelimited`,
  * and a `PluginError` for anything else. A message never quotes Slack's
- * answer or the request, which hold messages and the token.
+ * answer or the request, which hold messages, tokens and the Socket Mode
+ * address.
  */
 export const callSlack = <S extends Schema.Decoder<unknown>>(
   method: string,
@@ -173,88 +170,32 @@ export const callSlack = <S extends Schema.Decoder<unknown>>(
     }),
   );
 
-/** One message around a search result, as `include_context_messages` returns it. */
-const ContextMessage = Schema.Struct({
-  ts: Schema.String,
-  text: Schema.optionalKey(Schema.String),
-  user_id: Schema.optionalKey(Schema.String),
+const IdentityAnswer = Schema.Struct({
+  team_id: Schema.String,
+  user_id: Schema.String,
+  team: Schema.optionalKey(Schema.String),
+  user: Schema.optionalKey(Schema.String),
 });
 
-export type ContextMessage = Schema.Schema.Type<typeof ContextMessage>;
+/** Who a user token belongs to, as `auth.test` says. */
+export type SlackIdentity = Schema.Schema.Type<typeof IdentityAnswer>;
 
-/**
- * One message the search found. Only the fields the plugin reads: the rest,
- * such as blocks, is dropped by decoding and never stored.
- */
-const FoundMessage = Schema.Struct({
-  author_user_id: Schema.optionalKey(Schema.String),
-  author_name: Schema.optionalKey(Schema.String),
-  team_id: Schema.optionalKey(Schema.String),
-  channel_id: Schema.String,
-  channel_name: Schema.optionalKey(Schema.String),
-  message_ts: Schema.String,
-  content: Schema.optionalKey(Schema.String),
-  is_author_bot: Schema.optionalKey(Schema.Boolean),
-  permalink: Schema.optionalKey(Schema.String),
-  context_messages: Schema.optionalKey(
-    Schema.Struct({
-      before: Schema.optionalKey(Schema.Array(ContextMessage)),
-      after: Schema.optionalKey(Schema.Array(ContextMessage)),
-    }),
-  ),
-});
-
-export type FoundMessage = Schema.Schema.Type<typeof FoundMessage>;
-
-const SearchAnswer = Schema.Struct({
-  results: Schema.optionalKey(
-    Schema.Struct({ messages: Schema.optionalKey(Schema.Array(FoundMessage)) }),
-  ),
-});
-
-/** The most results one search page returns, and what the plugin asks for. */
-export const SEARCH_PAGE_SIZE = 20;
-
-/** What one search asks Slack for. */
-export interface MessageSearch {
-  /** Slack's search query, such as `<@U123>` or `is:dm`. */
-  readonly query: string;
-  readonly channelTypes: ReadonlyArray<"public_channel" | "private_channel" | "mpim" | "im">;
-  /** UNIX seconds: only messages after it. */
-  readonly after: number;
-  /** Whether to ask for the messages around each result. */
-  readonly withContext: boolean;
-}
-
-/**
- * Searches messages with `assistant.search.context`, oldest first, one page
- * of at most `SEARCH_PAGE_SIZE`. Keyword search, not semantic: sorting by
- * time turns semantic search off, so a query matches exactly.
- */
-export const searchMessages = (
+/** Returns the workspace and the user a user token belongs to. */
+export const readIdentity = (
   token: string,
-  search: MessageSearch,
-): Effect.Effect<ReadonlyArray<FoundMessage>, SlackCallError, HttpClient.HttpClient> =>
-  Effect.map(
-    callSlack(
-      "assistant.search.context",
-      token,
-      {
-        query: search.query,
-        channel_types: search.channelTypes,
-        content_types: ["messages"],
-        include_context_messages: search.withContext,
-        include_bots: false,
-        sort: "timestamp",
-        sort_dir: "asc",
-        after: search.after,
-        limit: SEARCH_PAGE_SIZE,
-        disable_semantic_search: true,
-      },
-      SearchAnswer,
-    ),
-    (answer) => answer.results?.messages ?? [],
-  );
+): Effect.Effect<SlackIdentity, SlackCallError, HttpClient.HttpClient> =>
+  callSlack("auth.test", token, {}, IdentityAnswer);
+
+const SocketAnswer = Schema.Struct({ url: Schema.String });
+
+/**
+ * Returns a fresh Socket Mode address for the app token. The address is a
+ * secret of its own, good for one connection, so nothing logs it.
+ */
+export const openSocketAddress = (
+  appToken: string,
+): Effect.Effect<string, SlackCallError, HttpClient.HttpClient> =>
+  Effect.map(callSlack("apps.connections.open", appToken, {}, SocketAnswer), ({ url }) => url);
 
 const UserAnswer = Schema.Struct({
   user: Schema.Struct({
@@ -295,4 +236,66 @@ export const readChannelName = (
   Effect.map(
     callSlack("conversations.info", token, { channel: channelId }, ConversationAnswer),
     ({ channel }) => channel.name,
+  );
+
+/** The most messages of a thread one read asks for. */
+export const THREAD_PAGE_SIZE = 200;
+
+/**
+ * One message of a thread, as `conversations.replies` returns it. Only the
+ * fields the plugin reads: the rest, such as blocks and files, is dropped by
+ * decoding and never stored.
+ */
+const ThreadMessage = Schema.Struct({
+  ts: Schema.String,
+  user: Schema.optionalKey(Schema.String),
+  text: Schema.optionalKey(Schema.String),
+  bot_id: Schema.optionalKey(Schema.String),
+  subtype: Schema.optionalKey(Schema.String),
+});
+
+export type ThreadMessage = Schema.Schema.Type<typeof ThreadMessage>;
+
+const RepliesAnswer = Schema.Struct({ messages: Schema.Array(ThreadMessage) });
+
+/**
+ * Returns the thread whose first message is `threadTs`, oldest first, up to
+ * and including the message `latest`: the first `THREAD_PAGE_SIZE` messages,
+ * which always hold the thread's first message.
+ */
+export const readThread = (
+  token: string,
+  thread: { readonly channel: string; readonly threadTs: string; readonly latest: string },
+): Effect.Effect<ReadonlyArray<ThreadMessage>, SlackCallError, HttpClient.HttpClient> =>
+  Effect.map(
+    callSlack(
+      "conversations.replies",
+      token,
+      {
+        channel: thread.channel,
+        ts: thread.threadTs,
+        latest: thread.latest,
+        inclusive: true,
+        limit: THREAD_PAGE_SIZE,
+      },
+      RepliesAnswer,
+    ),
+    ({ messages }) => messages,
+  );
+
+const PermalinkAnswer = Schema.Struct({ permalink: Schema.String });
+
+/** Returns the address that opens one message in Slack. */
+export const readPermalink = (
+  token: string,
+  message: { readonly channel: string; readonly ts: string },
+): Effect.Effect<string, SlackCallError, HttpClient.HttpClient> =>
+  Effect.map(
+    callSlack(
+      "chat.getPermalink",
+      token,
+      { channel: message.channel, message_ts: message.ts },
+      PermalinkAnswer,
+    ),
+    ({ permalink }) => permalink,
   );

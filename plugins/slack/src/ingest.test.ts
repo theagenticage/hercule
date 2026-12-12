@@ -1,294 +1,483 @@
 /**
- * Tests the `messages` feed as a tape: a fake workspace that gains messages
- * between polls, and what each poll reports and emits. Also how a poll fails.
+ * Tests the Slack mentions ingest end to end against a fake Slack: events
+ * pushed over a real Socket Mode connection on this machine, what is kept and
+ * acknowledged, and what each poll reports and emits. Time moves only on the
+ * test clock.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { Effect, Result } from "effect";
-import { AuthError, type OpenSignal } from "@hercule/plugin-host";
-import { pollWithConnection } from "./ingest";
+import { TestClock } from "effect/testing";
+import type { IngestHandle, OpenSignal } from "@hercule/plugin-host";
+import { MAX_PENDING, MENTIONS_FEED, openWithClient } from "./ingest";
+import { APP_TOKEN_FIELD, USER_TOKEN_FIELD } from "./mentions-connection-type";
 import {
   ADA,
+  APP_TOKEN,
   buildFakeSlack,
   buildIngestHarness,
+  buildMessageEvent,
+  buildPermalink,
   CONNECTION,
+  INCIDENT,
   JUN,
+  LAUNCH,
   MARTA,
   TEAM,
-  TEST_TOKEN,
+  USER_TOKEN,
   type FakeMessage,
+  type FakeSlack,
+  type IngestHarness,
 } from "./testing";
 
-/** 2026-12-12 09:00 UTC, the clock of every test, in UNIX seconds. */
+/** 2026-12-12 09:00 UTC in UNIX seconds, where every message of the tests starts. */
 const START = 1_797_066_000;
 
-beforeEach(() => {
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(START * 1000);
-});
-
-afterEach(() => {
-  vi.useRealTimers();
-});
-
-/** A Slack timestamp `minutes` after the start of the tests. */
+/** A Slack timestamp `minutes` after `START`. */
 const tsAt = (minutes: number, sequence = 1): string =>
   `${String(START + minutes * 60)}.${String(sequence).padStart(6, "0")}`;
 
-/** A fake workspace, a harness, and a way to poll at a minute of the tape. */
-const buildTape = () => {
-  const slack = buildFakeSlack();
-  const harness = buildIngestHarness();
-  const poll = async (minute: number) => {
-    vi.setSystemTime((START + minute * 60) * 1000);
-    return Effect.runPromise(
-      Effect.result(pollWithConnection("messages", CONNECTION, harness.context)).pipe(
-        Effect.provide(slack.layer),
-      ),
-    );
-  };
-  const post = (message: FakeMessage) => void slack.messages.push(message);
-  /** Marks the signal of `ref` open, as the core does once an event raised it. */
-  const openSignal = (ref: string) =>
-    harness.openSignals.push({
-      kind: "slack/mention",
-      threadRef: ref,
-      event: { dedupKey: "x", occurredAt: "2026-12-12T09:00:00.000Z" },
-      raisedAt: "2026-12-12T09:00:00.000Z",
-    } satisfies OpenSignal);
-  return { slack, harness, poll, post, openSignal };
+const pollOnce = (handle: IngestHandle) => Effect.result(handle.poll(MENTIONS_FEED));
+
+/** What a test drives: the fake Slack, the host's side, and the open handle. */
+interface Open {
+  readonly slack: FakeSlack;
+  readonly harness: IngestHarness;
+  readonly handle: IngestHandle;
+  /** Adds the message to the workspace, pushes its event, and waits until it is acknowledged. */
+  readonly post: (
+    message: FakeMessage,
+    options?: Parameters<typeof buildMessageEvent>[1],
+  ) => Effect.Effect<void>;
+  readonly poll: () => ReturnType<typeof pollOnce>;
+}
+
+/** Waits until the fake Slack's `condition` holds. */
+const until = (slack: FakeSlack, condition: () => boolean) =>
+  Effect.promise(() => slack.socket.until(condition));
+
+/**
+ * Opens a handle against a fresh fake Slack on the test clock, waits for its
+ * first Socket Mode connection, runs `test`, and closes everything.
+ */
+const withOpenHandle = (
+  test: (open: Open) => Effect.Effect<void, unknown>,
+  harness: IngestHarness = buildIngestHarness(),
+) =>
+  Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const slack = buildFakeSlack();
+        yield* Effect.addFinalizer(() => Effect.sync(slack.socket.stop));
+        const handle = yield* openWithClient(CONNECTION, harness.context, slack.layer);
+        yield* Effect.addFinalizer(() => handle.close);
+        yield* until(slack, () => slack.socket.isOpen());
+        yield* test({
+          slack,
+          harness,
+          handle,
+          post: (message, options) =>
+            Effect.suspend(() => {
+              slack.messages.push(message);
+              const id = slack.socket.push(buildMessageEvent(message, options));
+              return until(slack, () => slack.socket.acknowledged.includes(id));
+            }),
+          poll: () => pollOnce(handle),
+        });
+      }),
+    ).pipe(Effect.provide(TestClock.layer())),
+  );
+
+/** Returns the keys of what the handle kept and has not yet put on the Inbox. */
+const listKept = (harness: IngestHarness) =>
+  [...harness.state.keys()].filter((key) => key.startsWith("pending/"));
+
+/** Marks the signal of the harness's first event open, as the core does once the event raised it. */
+const openFirstSignal = (harness: IngestHarness) => {
+  const [event] = harness.events;
+  harness.openSignals.push({
+    kind: "slack/mention",
+    threadRef: event!.refs[0]!,
+    event: { dedupKey: event!.dedupKey, occurredAt: event!.occurredAt },
+    raisedAt: event!.occurredAt,
+  } satisfies OpenSignal);
 };
 
-const THREAD_REF = `slack:thread:${TEAM}/C0DESIGN/${tsAt(2)}`;
+const ROOT: FakeMessage = {
+  channel: LAUNCH.id,
+  ts: tsAt(0),
+  user: JUN.id,
+  text: "Launch checklist for Thursday: who owns the status page?",
+};
 
-describe("the messages feed", () => {
-  it("records where it stands on its first poll and brings no history", async () => {
-    const tape = buildTape();
-    tape.post({ channel: "D0MARTA", ts: tsAt(-30), user: MARTA.id, text: "old news" });
+describe("a mention in a thread", () => {
+  const mention: FakeMessage = {
+    channel: LAUNCH.id,
+    ts: tsAt(5),
+    threadTs: ROOT.ts,
+    user: MARTA.id,
+    text: `<@${ADA.id}> can you take the status page? &lt;3`,
+  };
 
-    expect(Result.isSuccess(await tape.poll(0))).toBe(true);
+  it("is kept before Slack is told it arrived, and reaches the Inbox on the next poll", () =>
+    withOpenHandle(({ slack, harness, post, poll }) =>
+      Effect.gen(function* () {
+        slack.messages.push(ROOT);
+        yield* post(mention);
+        expect(listKept(harness)).toHaveLength(1);
+        expect(harness.events).toEqual([]);
 
-    expect(tape.harness.events).toEqual([]);
-    expect(tape.slack.calls).toEqual([]);
-  });
-
-  it("reports a mention in a thread with the thread around it, then emits it", async () => {
-    const tape = buildTape();
-    await tape.poll(0);
-    tape.post({
-      channel: "C0DESIGN",
-      channelName: "design",
-      ts: tsAt(2),
-      user: JUN.id,
-      text: "Should the empty state show a hint?",
-    });
-    tape.post({
-      channel: "C0DESIGN",
-      channelName: "design",
-      ts: tsAt(3),
-      threadTs: tsAt(2),
-      user: MARTA.id,
-      text: `<@${ADA.id}> can you check this with <@${JUN.id}> before Friday? &lt;3`,
-    });
-
-    await tape.poll(4);
-
-    expect(tape.harness.observed).toEqual([
-      expect.objectContaining({
-        kind: "thread",
-        ref: THREAD_REF,
-        title: "Should the empty state show a hint?",
-        url: `https://acme.slack.com/archives/C0DESIGN/p${tsAt(3).replace(".", "")}?thread_ts=${tsAt(2)}&cid=C0DESIGN`,
-        lifecycle: "open",
-        concerns: [],
-        fields: { channel: "design", author: JUN.name },
+        expect(Result.isSuccess(yield* poll())).toBe(true);
+        const ref = `slack:thread:${TEAM}/${LAUNCH.id}/${ROOT.ts}`;
+        const permalink = buildPermalink(mention);
+        expect(harness.observed).toEqual([
+          {
+            ref,
+            url: permalink,
+            kind: "thread",
+            title: ROOT.text,
+            lifecycle: "open",
+            concerns: [],
+            sourceCreatedAt: "2026-12-12T09:00:00.000Z",
+            sourceUpdatedAt: "2026-12-12T09:05:00.000Z",
+            fields: { channel: "launch", author: "Jun Park" },
+          },
+        ]);
+        expect(harness.events).toEqual([
+          {
+            kind: "slack.mentioned",
+            dedupKey: `slack.mentioned:${TEAM}/${LAUNCH.id}/${mention.ts}`,
+            occurredAt: "2026-12-12T09:05:00.000Z",
+            refs: [ref],
+            url: permalink,
+            title: "Marta Kovacs mentioned you in #launch",
+            author: "Marta Kovacs",
+            payload: {
+              team: TEAM,
+              channel: { id: LAUNCH.id, name: "launch", private: false },
+              message: {
+                ts: mention.ts,
+                threadTs: ROOT.ts,
+                author: { id: MARTA.id, name: "Marta Kovacs" },
+                text: "@Ada can you take the status page? <3",
+                permalink,
+              },
+              earlier: [{ ts: ROOT.ts, author: { id: JUN.id, name: "Jun Park" }, text: ROOT.text }],
+            },
+          },
+        ]);
+        expect(listKept(harness)).toEqual([]);
       }),
-    ]);
-    expect(tape.harness.events).toHaveLength(1);
-    expect(tape.harness.events[0]).toMatchObject({
-      kind: "slack.mentioned",
-      dedupKey: `slack.mentioned:${TEAM}/C0DESIGN/${tsAt(3)}`,
-      refs: [THREAD_REF],
-      title: "Marta Kovacs mentioned you in #design",
-      author: MARTA.name,
-      payload: {
-        channel: { id: "C0DESIGN", name: "design", kind: "channel" },
-        message: {
-          threadTs: tsAt(2),
-          author: { id: MARTA.id, name: MARTA.name },
-          text: "@Ada can you check this with @Jun Park before Friday? <3",
-        },
-        before: [{ author: JUN, text: "Should the empty state show a hint?" }],
-        after: [],
-      },
-    });
-  });
+    ));
 
-  it("puts every direct message from one person on one conversation, and skips the user's own", async () => {
-    const tape = buildTape();
-    await tape.poll(0);
-    tape.post({ channel: "D0MARTA", ts: tsAt(1), user: MARTA.id, text: "Got a minute?" });
-    tape.post({
-      channel: "D0MARTA",
-      ts: tsAt(2),
-      user: MARTA.id,
-      text: "The invoice is off by 12%.",
-    });
+  it("keeps only the thread's first message and the last 8 before the mention", () =>
+    withOpenHandle(({ slack, harness, post, poll }) =>
+      Effect.gen(function* () {
+        slack.messages.push(ROOT);
+        const replies = Array.from({ length: 12 }, (_, index) => ({
+          channel: LAUNCH.id,
+          ts: tsAt(1, index + 1),
+          threadTs: ROOT.ts,
+          user: JUN.id,
+          text: `note ${String(index + 1)}`,
+        }));
+        slack.messages.push(...replies, {
+          channel: LAUNCH.id,
+          ts: tsAt(1, 50),
+          threadTs: ROOT.ts,
+          user: JUN.id,
+          text: "Jun joined",
+          subtype: "channel_join",
+        });
+        yield* post(mention);
+        // A later reply is not the mention's context.
+        slack.messages.push({ ...mention, ts: tsAt(9), text: "after" });
 
-    await tape.poll(3);
-
-    const ref = `slack:conversation:${TEAM}/D0MARTA`;
-    expect(tape.harness.events.map((event) => [event.kind, event.refs])).toEqual([
-      ["slack.direct-message", [ref]],
-      ["slack.direct-message", [ref]],
-    ]);
-    expect(tape.harness.observed.at(-1)).toMatchObject({
-      kind: "conversation",
-      ref,
-      title: "The invoice is off by 12%.",
-      fields: { with: MARTA.name, author: MARTA.name },
-    });
-    expect(tape.harness.events[1]?.payload).toMatchObject({
-      channel: { kind: "dm", name: null },
-      before: [{ text: "Got a minute?" }],
-    });
-  });
-
-  it("names a group direct message by its people", async () => {
-    const tape = buildTape();
-    await tape.poll(0);
-    tape.post({
-      channel: "G0GROUP",
-      channelName: "mpdm-marta--jun--ada-1",
-      ts: tsAt(1),
-      user: JUN.id,
-      text: "Lunch?",
-    });
-
-    await tape.poll(2);
-
-    expect(tape.harness.observed[0]).toMatchObject({
-      kind: "conversation",
-      fields: { with: "marta, jun, ada" },
-    });
-    expect(tape.harness.events[0]?.payload).toMatchObject({
-      channel: { kind: "group-dm", name: "marta, jun, ada" },
-    });
-  });
-
-  it("emits the user's answer where a signal is open, and never what they wrote", async () => {
-    const tape = buildTape();
-    await tape.poll(0);
-    tape.openSignal(THREAD_REF);
-    tape.post({ channel: "C0DESIGN", ts: tsAt(3), threadTs: tsAt(2), user: ADA.id, text: "On it" });
-    tape.post({ channel: "C0RANDOM", ts: tsAt(3, 2), user: ADA.id, text: "Morning all" });
-
-    await tape.poll(4);
-
-    expect(tape.harness.events).toEqual([
-      expect.objectContaining({
-        kind: "slack.replied",
-        refs: [THREAD_REF],
-        payload: {
-          team: TEAM,
-          channel: { id: "C0DESIGN", kind: "channel" },
-          message: { ts: tsAt(3), threadTs: tsAt(2) },
-        },
+        yield* poll();
+        const payload = harness.events[0]?.payload as { earlier: Array<{ text: string }> };
+        expect(payload.earlier.map(({ text }) => text)).toEqual([
+          ROOT.text,
+          ...replies.slice(-8).map(({ text }) => text),
+        ]);
       }),
-    ]);
-    expect(tape.harness.observed).toEqual([]);
+    ));
+});
+
+describe("a mention that starts no thread", () => {
+  it("lands on a thread of its own, with no context, in a private channel too", () =>
+    withOpenHandle(({ slack, harness, post, poll }) =>
+      Effect.gen(function* () {
+        const mention: FakeMessage = {
+          channel: INCIDENT.id,
+          ts: tsAt(3),
+          user: JUN.id,
+          text: `<@${ADA.id}> paging you for the rollback`,
+        };
+        yield* post(mention);
+        yield* poll();
+        expect(harness.events.map(({ refs }) => refs)).toEqual([
+          [`slack:thread:${TEAM}/${INCIDENT.id}/${mention.ts}`],
+        ]);
+        expect(harness.events[0]?.payload).toMatchObject({
+          channel: { id: INCIDENT.id, name: "incident-42", private: true },
+          earlier: [],
+        });
+        expect(slack.calls.map(({ method }) => method)).not.toContain("conversations.replies");
+      }),
+    ));
+});
+
+describe("what is not a mention of the user", () => {
+  it("is acknowledged and dropped at once: not kept, not read from Slack, not emitted", () =>
+    withOpenHandle(({ slack, harness, post, poll }) =>
+      Effect.gen(function* () {
+        yield* post({ channel: LAUNCH.id, ts: tsAt(1), user: JUN.id, text: "lunch?" });
+        yield* post({ channel: LAUNCH.id, ts: tsAt(2), user: ADA.id, text: `<@${ADA.id}> me` });
+        yield* post({
+          channel: LAUNCH.id,
+          ts: tsAt(3),
+          user: JUN.id,
+          text: `<@${ADA.id}> edited`,
+          subtype: "message_changed",
+        });
+        yield* post({ channel: LAUNCH.id, ts: tsAt(4), user: JUN.id, text: `<@${JUN.id}> self` });
+        expect(listKept(harness)).toEqual([]);
+
+        expect(Result.isSuccess(yield* poll())).toBe(true);
+        expect(harness.events).toEqual([]);
+        expect(slack.calls.map(({ method }) => method)).toEqual(["apps.connections.open"]);
+      }),
+    ));
+
+  it("from another workspace or for another person is dropped, and the poll says so once", () =>
+    withOpenHandle(({ harness, post, poll }) =>
+      Effect.gen(function* () {
+        const text = `<@${ADA.id}> hello`;
+        yield* post({ channel: LAUNCH.id, ts: tsAt(1), user: JUN.id, text }, { team: "T0OTHER" });
+        yield* post(
+          { channel: LAUNCH.id, ts: tsAt(2), user: JUN.id, text },
+          { authorizedUser: MARTA.id },
+        );
+        expect(listKept(harness)).toEqual([]);
+
+        const polled = yield* poll();
+        expect(Result.isFailure(polled) && polled.failure.message).toContain(
+          "Slack sent 2 events for another workspace or person",
+        );
+        expect(harness.events).toEqual([]);
+        expect(Result.isSuccess(yield* poll())).toBe(true);
+      }),
+    ));
+});
+
+describe("the user's reply", () => {
+  const mention: FakeMessage = {
+    channel: LAUNCH.id,
+    ts: tsAt(10),
+    threadTs: ROOT.ts,
+    user: MARTA.id,
+    text: `<@${ADA.id}> ready?`,
+  };
+  const replyAt = (minutes: number): FakeMessage => ({
+    channel: LAUNCH.id,
+    ts: tsAt(minutes),
+    threadTs: ROOT.ts,
+    user: ADA.id,
+    text: "On it, my private words.",
   });
+  const listReplied = (harness: IngestHarness) =>
+    harness.events.filter(({ kind }) => kind === "slack.replied");
 
-  it("ends a mention it found in the same poll when the user answered after it", async () => {
-    const tape = buildTape();
-    await tape.poll(0);
-    tape.post({ channel: "C0DESIGN", ts: tsAt(2), user: MARTA.id, text: `<@${ADA.id}> ready?` });
-    tape.post({ channel: "C0DESIGN", ts: tsAt(3), threadTs: tsAt(2), user: ADA.id, text: "Yes" });
+  it("ends the mention it came after, and keeps none of its text", () =>
+    withOpenHandle(({ harness, post, poll }) =>
+      Effect.gen(function* () {
+        yield* post(mention);
+        yield* poll();
+        openFirstSignal(harness);
 
-    await tape.poll(4);
+        yield* post(replyAt(12));
+        yield* poll();
+        expect(listReplied(harness)).toEqual([
+          {
+            kind: "slack.replied",
+            dedupKey: `slack.replied:${TEAM}/${LAUNCH.id}/${tsAt(12)}`,
+            occurredAt: "2026-12-12T09:12:00.000Z",
+            refs: [`slack:thread:${TEAM}/${LAUNCH.id}/${ROOT.ts}`],
+            title: "You replied in a Slack thread",
+            author: null,
+            payload: {
+              team: TEAM,
+              channel: { id: LAUNCH.id },
+              message: { ts: tsAt(12), threadTs: ROOT.ts },
+            },
+          },
+        ]);
+        expect(JSON.stringify(harness.events)).not.toContain("private words");
+      }),
+    ));
 
-    expect(tape.harness.events.map((event) => event.kind)).toEqual([
-      "slack.mentioned",
-      "slack.replied",
-    ]);
-  });
+  it("written before a newer mention never ends it, even when both arrive in one poll", () =>
+    withOpenHandle(({ harness, post, poll }) =>
+      Effect.gen(function* () {
+        yield* post(replyAt(8));
+        yield* post(mention);
+        yield* poll();
+        expect(harness.events.map(({ kind }) => kind)).toEqual(["slack.mentioned"]);
 
-  it("does not search the user's own channel messages while no mention is open", async () => {
-    const tape = buildTape();
-    await tape.poll(0);
+        // Another reply older than the mention, now that its signal is open.
+        openFirstSignal(harness);
+        yield* post(replyAt(9));
+        yield* poll();
+        expect(listReplied(harness)).toEqual([]);
+      }),
+    ));
 
-    await tape.poll(2);
+  it("where no mention is open emits nothing", () =>
+    withOpenHandle(({ harness, post, poll }) =>
+      Effect.gen(function* () {
+        yield* post(replyAt(12));
+        yield* poll();
+        expect(harness.events).toEqual([]);
+        expect(listKept(harness)).toEqual([]);
+      }),
+    ));
+});
 
-    expect(tape.slack.calls.map((call) => call.args.get("query"))).toEqual([
-      `<@${ADA.id}>`,
-      "is:dm",
-    ]);
-  });
+describe("when the poll cannot finish", () => {
+  const mention: FakeMessage = {
+    channel: LAUNCH.id,
+    ts: tsAt(2),
+    user: MARTA.id,
+    text: `<@${ADA.id}> quick one`,
+  };
 
-  it("asks Slack with the user's token for keyword matches, oldest first, from a little before the last poll", async () => {
-    const tape = buildTape();
-    await tape.poll(0);
-    await tape.poll(2);
-    tape.slack.calls.length = 0;
+  it("keeps the mention and waits as long as Slack asks, when Slack limits the rate", () =>
+    withOpenHandle(({ slack, harness, post, poll }) =>
+      Effect.gen(function* () {
+        yield* post(mention);
+        slack.failures.set("chat.getPermalink", { status: 429, headers: { "retry-after": "30" } });
+        expect(yield* poll()).toEqual(Result.succeed({ nextAfterSeconds: 30 }));
+        expect(listKept(harness)).toHaveLength(1);
 
-    await tape.poll(4);
+        slack.failures.clear();
+        yield* poll();
+        expect(harness.events).toHaveLength(1);
+      }),
+    ));
 
-    const search = tape.slack.calls[0]!;
-    expect(search.authorization).toBe(`Bearer ${TEST_TOKEN}`);
-    expect(Object.fromEntries(search.args)).toMatchObject({
-      channel_types: "public_channel,private_channel",
-      sort: "timestamp",
-      sort_dir: "asc",
-      include_bots: "false",
-      disable_semantic_search: "true",
-      after: String(START + 2 * 60 - 600),
-      limit: "20",
-    });
-  });
+  it("keeps the mention and asks to reconnect, when Slack refuses the user token", () =>
+    withOpenHandle(({ slack, harness, post, poll }) =>
+      Effect.gen(function* () {
+        yield* post(mention);
+        slack.failures.set("chat.getPermalink", {
+          status: 200,
+          body: { ok: false, error: "token_revoked" },
+        });
+        const polled = yield* poll();
+        expect(Result.isFailure(polled) && polled.failure._tag).toBe("AuthError");
+        expect(listKept(harness)).toHaveLength(1);
+      }),
+    ));
 
-  it("reads on from the last message of a full page", async () => {
-    const tape = buildTape();
-    await tape.poll(0);
-    for (let i = 1; i <= 25; i += 1) {
-      const ts = `${String(START + 60 + i)}.000100`;
-      tape.post({ channel: "D0MARTA", ts, user: MARTA.id, text: `ping ${String(i)}` });
+  it("reports the mentions it could not keep, when too many are waiting", () => {
+    const harness = buildIngestHarness();
+    for (let index = 0; index < MAX_PENDING; index += 1) {
+      harness.state.set(`pending/waiting-${String(index)}`, "not a message");
     }
-
-    await tape.poll(2);
-    await tape.poll(4);
-
-    expect(tape.harness.events).toHaveLength(25);
-    expect(tape.harness.state.get("after.dms")).toBe(START + 4 * 60 - 600);
-  });
-
-  it("waits as long as Slack asks when it is limited, and keeps its cursors", async () => {
-    const tape = buildTape();
-    await tape.poll(0);
-    tape.slack.fail = { status: 429, headers: { "retry-after": "90" } };
-
-    const result = await tape.poll(2);
-
-    expect(result).toEqual(Result.succeed({ nextAfterSeconds: 90 }));
-    expect(tape.harness.state.get("after.mentions")).toBe(START);
-  });
-
-  it("fails with an AuthError when Slack no longer accepts the sign-in", async () => {
-    const tape = buildTape();
-    await tape.poll(0);
-    tape.slack.fail = { status: 200, body: { ok: false, error: "token_revoked" } };
-
-    const result = await tape.poll(2);
-
-    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(AuthError);
-  });
-
-  it("fails with an AuthError when the Connection holds no token", async () => {
-    const harness = buildIngestHarness({});
-    const result = await Effect.runPromise(
-      Effect.result(pollWithConnection("messages", CONNECTION, harness.context)).pipe(
-        Effect.provide(buildFakeSlack().layer),
-      ),
+    return withOpenHandle(
+      ({ post, poll }) =>
+        Effect.gen(function* () {
+          yield* post(mention);
+          const polled = yield* poll();
+          expect(Result.isFailure(polled) && polled.failure.message).toContain(
+            `1 mentions arrived while ${String(MAX_PENDING)} were waiting`,
+          );
+        }),
+      harness,
     );
+  });
+});
 
-    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(AuthError);
+describe("the Socket Mode connection", () => {
+  it("moves to a new connection when Slack asks, and goes on receiving", () =>
+    withOpenHandle(({ slack, harness, post, poll }) =>
+      Effect.gen(function* () {
+        slack.socket.sayDisconnect();
+        yield* until(slack, () => slack.socket.opened() === 2 && slack.socket.isOpen());
+        yield* post({ channel: LAUNCH.id, ts: tsAt(4), user: JUN.id, text: `<@${ADA.id}> hi` });
+        expect(Result.isSuccess(yield* poll())).toBe(true);
+        expect(harness.events).toHaveLength(1);
+      }),
+    ));
+
+  it("reports a time it was down, once", () =>
+    withOpenHandle(({ slack, poll }) =>
+      Effect.gen(function* () {
+        const hold = slack.socket.holdHello();
+        slack.socket.sayDisconnect();
+        yield* Effect.promise(() => hold.opened);
+        yield* TestClock.adjust("5 minutes");
+        hold.release();
+        // An event acknowledged on the second connection orders the poll after its hello.
+        yield* Effect.promise(() => {
+          const id = slack.socket.push({ not: "an event this source reads" });
+          return slack.socket.until(() => slack.socket.acknowledged.includes(id));
+        });
+
+        const polled = yield* poll();
+        expect(Result.isFailure(polled) && polled.failure.message).toBe(
+          "Hercule was not connected to Slack from 00:00 UTC to 00:05 UTC, so mentions sent then are not on the Inbox.",
+        );
+        expect(Result.isSuccess(yield* poll())).toBe(true);
+      }),
+    ));
+
+  it("says on every poll that it is down, after a minute without a connection", () =>
+    withOpenHandle(({ slack, poll }) =>
+      Effect.gen(function* () {
+        const hold = slack.socket.holdHello();
+        slack.socket.sayDisconnect();
+        yield* Effect.promise(() => hold.opened);
+        expect(Result.isSuccess(yield* poll())).toBe(true);
+
+        yield* TestClock.adjust("2 minutes");
+        for (const polled of [yield* poll(), yield* poll()]) {
+          expect(Result.isFailure(polled) && polled.failure.message).toBe(
+            "Hercule has not been connected to Slack since 00:00 UTC, so mentions sent since then are missing. It keeps trying.",
+          );
+        }
+        hold.release();
+      }),
+    ));
+
+  it("never puts the tokens or the socket address in a message", () =>
+    withOpenHandle(({ slack, poll }) =>
+      Effect.gen(function* () {
+        const hold = slack.socket.holdHello();
+        slack.socket.sayDisconnect();
+        yield* Effect.promise(() => hold.opened);
+        yield* TestClock.adjust("2 minutes");
+        const polled = yield* poll();
+        const message = Result.isFailure(polled) ? polled.failure.message : "";
+        expect(message).not.toBe("");
+        for (const secret of [USER_TOKEN, APP_TOKEN, slack.socket.address]) {
+          expect(message).not.toContain(secret);
+        }
+        hold.release();
+      }),
+    ));
+});
+
+describe("opening", () => {
+  it("fails with an AuthError when the Connection has no app token", async () => {
+    const slack = buildFakeSlack();
+    try {
+      const harness = buildIngestHarness({ [USER_TOKEN_FIELD]: USER_TOKEN, [APP_TOKEN_FIELD]: "" });
+      const opened = await Effect.runPromise(
+        Effect.result(openWithClient(CONNECTION, harness.context, slack.layer)),
+      );
+      expect(Result.isFailure(opened) && opened.failure._tag).toBe("AuthError");
+    } finally {
+      slack.socket.stop();
+    }
   });
 });
