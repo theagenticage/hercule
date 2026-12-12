@@ -129,16 +129,12 @@ export interface InboxListHandle {
 function renderInboxLine({
   entry,
   plugins,
-  position,
-  size,
   isCurrent,
   isSelected,
   actions,
 }: {
   readonly entry: InboxListEntry;
   readonly plugins: ReadonlyArray<PluginIdentity>;
-  readonly position: number;
-  readonly size: number;
   readonly isCurrent: boolean;
   readonly isSelected: boolean;
   readonly actions: InboxListActions | null;
@@ -151,8 +147,6 @@ function renderInboxLine({
           key={entry.key}
           view={entry.view}
           plugins={plugins}
-          position={position}
-          size={size}
           current={isCurrent}
           selected={isSelected}
           actions={actions}
@@ -232,8 +226,6 @@ function LeavingCopy({
       {renderInboxLine({
         entry,
         plugins,
-        position: 1,
-        size: 1,
         isCurrent: false,
         isSelected: false,
         actions: null,
@@ -306,6 +298,7 @@ export function InboxList({
   readonly handle?: Ref<InboxListHandle> | undefined;
 }): JSX.Element {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const rowsRef = useRef<HTMLDivElement>(null);
   const rowActions = useStableActions(actions);
   const reserve = footReserve ?? 0;
   const focusRequested = focusRequest ?? 0;
@@ -336,6 +329,27 @@ export function InboxList({
     arriving: arriving ?? NO_ROWS,
     flightsRef,
     droppedRef,
+  });
+
+  // A row at level 1 is told its place in the list here, after each render, and not by a prop: a row taken in or out
+  // above it, or a page read below, changes the place of every row, and would draw every row again for that number.
+  // Only a value that changed is written, so the page restyles no row whose place stayed.
+  const indexByKey = useMemo(
+    () => new Map(entries.map((entry, index) => [entry.key, index] as const)),
+    [entries],
+  );
+  useLayoutEffect(() => {
+    const size = String(entries.length);
+    for (const element of rowsRef.current!.children) {
+      const key = (element as HTMLElement).dataset.ref;
+      const index = key === undefined ? undefined : indexByKey.get(key);
+      if (index === undefined || entries[index]!.kind !== "thing") continue;
+      const position = String(index + 1);
+      if (element.getAttribute("aria-posinset") !== position) {
+        element.setAttribute("aria-posinset", position);
+      }
+      if (element.getAttribute("aria-setsize") !== size) element.setAttribute("aria-setsize", size);
+    }
   });
 
   // Carrying a row onto another links them. The gesture listens only while a row is pressed or held.
@@ -442,6 +456,7 @@ export function InboxList({
       <div ref={scrollRef} className="ib-scroll" style={{ scrollPaddingBottom: foot }}>
         <div className="ib-lines" style={{ paddingBottom: foot }}>
           <div
+            ref={rowsRef}
             className="ib-rows"
             role="tree"
             aria-label={label}
@@ -466,8 +481,6 @@ export function InboxList({
                 renderInboxLine({
                   entry: line.item.entry,
                   plugins,
-                  position: line.item.index + 1,
-                  size: entries.length,
                   isCurrent: line.item.key === currentKey,
                   isSelected: selection.has(line.item.key),
                   actions: rowActions,
