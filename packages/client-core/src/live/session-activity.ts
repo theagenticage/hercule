@@ -10,7 +10,7 @@
  * cache holds: the session lists and a conversation's current session. An
  * assistant's "Last active" and the web app's recency follow from it.
  */
-import type { QueryClient } from "@tanstack/query-core";
+import type { Query, QueryClient } from "@tanstack/query-core";
 import type { Session } from "@hercule/contract";
 import { queryKeys } from "./keys";
 
@@ -56,19 +56,80 @@ const moveData = (data: unknown, activity: Activity): unknown => {
   return undefined;
 };
 
+/** Returns `held` with each session of `next` at the later of its two last activities. */
+const mergeActivity = (held: Activity, next: Activity): Activity => {
+  const merged: Record<string, string> = { ...held };
+  for (const [id, at] of Object.entries(next)) {
+    const before = merged[id];
+    if (before === undefined || Date.parse(at) > Date.parse(before)) merged[id] = at;
+  }
+  return merged;
+};
+
+/**
+ * Writes `activity` into what `query` holds. A query marked out of date is
+ * left alone: writing into it would clear the mark, and its next use reads it
+ * anyway.
+ */
+const writeInto = (queryClient: QueryClient, query: Query, activity: Activity): void => {
+  if (query.state.isInvalidated) return;
+  const moved = moveData(query.state.data, activity);
+  if (moved !== undefined) queryClient.setQueryData(query.queryKey, moved);
+};
+
+/**
+ * The activity each query is to have written once more when the read it is
+ * running answers, with that read. Holding one entry per read keeps many
+ * pushes during a long read, such as one paused while offline, to one
+ * callback.
+ */
+const writesAfterRead = new WeakMap<
+  Query,
+  { readonly read: Promise<unknown>; activity: Activity }
+>();
+
+/**
+ * Writes `activity` into `query` once more when the read it is running
+ * answers. That read may have run on the controller before the change the
+ * push reports, and its answer replaces whatever was written meanwhile. The
+ * write is skipped when the read fails or is cancelled: a read that replaces
+ * it starts after the push. It is also skipped when the query has left the
+ * cache, as on sign-out, or was replaced under its key, because writing by
+ * key would create it again.
+ */
+const writeAfterRead = (queryClient: QueryClient, query: Query, activity: Activity): void => {
+  const read = query.promise;
+  if (query.state.fetchStatus === "idle" || read === undefined) return;
+  const held = writesAfterRead.get(query);
+  if (held?.read === read) {
+    held.activity = mergeActivity(held.activity, activity);
+    return;
+  }
+  const entry = { read, activity };
+  writesAfterRead.set(query, entry);
+  const settle = (answered: boolean): void => {
+    if (writesAfterRead.get(query) === entry) writesAfterRead.delete(query);
+    if (answered && queryClient.getQueryCache().get(query.queryHash) === query) {
+      writeInto(queryClient, query, entry.activity);
+    }
+  };
+  read.then(
+    () => settle(true),
+    () => settle(false),
+  );
+};
+
 /**
  * Writes `activity` into every session list and conversation session the
- * cache holds. A held last activity only moves forward, because a read can
- * be newer than a push that arrives after it. A query already marked out of
- * date is left alone: writing into it would clear the mark, and its next use
- * reads it anyway.
+ * cache holds, and again into each of them that is being read once its read
+ * answers. A held last activity only moves forward, because a read can be
+ * newer than a push that arrives after it.
  */
 export const writeSessionActivity = (queryClient: QueryClient, activity: Activity): void => {
   for (const queryKey of [queryKeys.sessions(), queryKeys.conversationSession()]) {
     for (const query of queryClient.getQueryCache().findAll({ queryKey })) {
-      if (query.state.isInvalidated) continue;
-      const moved = moveData(query.state.data, activity);
-      if (moved !== undefined) queryClient.setQueryData(query.queryKey, moved);
+      writeInto(queryClient, query, activity);
+      writeAfterRead(queryClient, query, activity);
     }
   }
 };
