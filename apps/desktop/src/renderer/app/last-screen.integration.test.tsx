@@ -8,6 +8,7 @@ import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { DEFAULT_APPEARANCE } from "../../ipc/appearance";
 import type { Appearance } from "../../ipc/contract";
+import { reloadOnScreen } from "./last-screen";
 import {
   buildDiscussionsWikiHandlers,
   DISCUSSION_ID,
@@ -150,6 +151,19 @@ describe("a launch", () => {
     expect(readStoredScreen()).toBe(threadPath);
     await act(() => router.invalidate());
     expect(readStoredScreen()).toBe(threadPath);
+  });
+
+  it("opens the screen a reload asked for once, before Open on, then launches as before", async () => {
+    // jsdom does not navigate; the launches below stand for the reloaded window.
+    const reload = vi.fn();
+    vi.stubGlobal("location", { ...location, reload });
+    reloadOnScreen(threadPath);
+    expect(reload).toHaveBeenCalledOnce();
+    vi.unstubAllGlobals();
+
+    expect((await launch("office")).router.state.location.pathname).toBe(threadPath);
+    cleanup();
+    expect((await launch("office")).router.state.location.pathname).toBe("/office");
   });
 });
 

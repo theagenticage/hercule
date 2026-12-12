@@ -13,6 +13,11 @@
  * drawer. The path is kept in `localStorage`, one entry per controller URL,
  * because a thread or an assistant means nothing to another controller.
  *
+ * A reload asked for with `reloadOnScreen` opens the screen it names once,
+ * before the stored one and whatever Open on says, because the user expects
+ * to stay where they were. It is kept in `sessionStorage`, which lives as long
+ * as the window and survives its reload.
+ *
  * A screen opened at launch is marked in its history entry's state. The user
  * did not ask for that screen this time, so when what it shows is gone, its
  * route goes to the new-thread screen instead of showing "not found" (see
@@ -67,6 +72,31 @@ const buildStorageKey = (controllerUrl: string): string => `last-screen:${contro
  * kept the last open thread's id for `controllerUrl`.
  */
 const buildLegacyThreadKey = (controllerUrl: string): string => `last-thread:${controllerUrl}`;
+
+/** The `sessionStorage` key that holds the screen a reload opens again (`reloadOnScreen`). */
+const RELOAD_SCREEN_KEY = "reload-screen";
+
+/**
+ * Reloads the window, and opens the screen at `path` again once it has
+ * reloaded, whatever Open on says. A reload clears everything the window
+ * holds in memory, such as what the user typed in a composer and has not
+ * sent.
+ */
+export const reloadOnScreen = (path: string): void => {
+  sessionStorage.setItem(RELOAD_SCREEN_KEY, path);
+  location.reload();
+};
+
+/**
+ * Returns the path `reloadOnScreen` stored before the window reloaded, or
+ * `null` when there is none, and forgets it, so only the launch right after
+ * the reload opens it.
+ */
+const takeReloadScreen = (): string | null => {
+  const path = sessionStorage.getItem(RELOAD_SCREEN_KEY);
+  sessionStorage.removeItem(RELOAD_SCREEN_KEY);
+  return path;
+};
 
 /**
  * Returns the path of the last screen for `controllerUrl`, or `null` when
@@ -141,6 +171,7 @@ const leadsToCountedScreen = (router: RegisteredRouter, path: string): boolean =
 /**
  * Sends `router` to the screen a launch opens for `controllerUrl`:
  *
+ * - the screen a reload asked to open again (`reloadOnScreen`);
  * - the Office, when `openOn` is `office`;
  * - otherwise the last screen, when one is stored and its path still leads
  *   to a counted screen;
@@ -154,7 +185,8 @@ export const openLaunchScreen = (
   controllerUrl: string,
   openOn: Appearance["openOn"],
 ): void => {
-  const path = openOn === "office" ? "/office" : readLastScreen(controllerUrl);
+  const path =
+    takeReloadScreen() ?? (openOn === "office" ? "/office" : readLastScreen(controllerUrl));
   const screen = path !== null && leadsToCountedScreen(router, path) ? path : "/";
   router.history.replace(screen, { openedAtLaunch: true });
 };

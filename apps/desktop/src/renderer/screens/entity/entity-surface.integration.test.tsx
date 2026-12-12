@@ -230,6 +230,7 @@ const renderEntity = (
           entityId={entity.id}
           linked={{ kind: "linked", entity }}
           sessionId={sessionId}
+          onClose={() => undefined}
         />
       </Suspense>
     ),
@@ -1070,6 +1071,7 @@ describe("Review mode's Add all to message", () => {
                 entityId={PULL_REQUEST.id}
                 linked={{ kind: "linked", entity: PULL_REQUEST }}
                 sessionId={shown}
+                onClose={() => undefined}
               />
             </Suspense>
           </>
