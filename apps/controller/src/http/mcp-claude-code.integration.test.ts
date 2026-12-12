@@ -423,6 +423,17 @@ describe.skipIf(claude === undefined)("the real Claude Code on the MCP Gateway",
     await withGateway({ upstream, answerDiscoverLikeOlderServer: false }, async (rig) => {
       await withClaude(rig, async (running) => {
         await waitForTools(running, ALPHA_TOOLS);
+        // The CLI may open the listen stream after it lists: Claude Code 2.1.345 opens it about a
+        // second after it connects. A change is announced only on an open stream, so wait for it.
+        expect(
+          await waitWithin(
+            STEP_MS,
+            () =>
+              requestsOf(rig.proxy.seen, "subscriptions/listen")[0]?.streamed[0] ===
+              "notifications/subscriptions/acknowledged",
+          ),
+          "subscriptions/listen acknowledged",
+        ).toBe(true);
 
         // The CLI tries the new era first, and the gateway answers it, so no MCP session is ever opened.
         const afterStart = rig.proxy.seen.map(describeRequest);
@@ -432,7 +443,6 @@ describe.skipIf(claude === undefined)("the real Claude Code on the MCP Gateway",
         expect(requestsOf(rig.proxy.seen, "initialize")).toEqual([]);
         expect(rig.proxy.seen.every((one) => one.sessionId === null)).toBe(true);
         const [listen] = requestsOf(rig.proxy.seen, "subscriptions/listen");
-        expect(listen?.streamed[0]).toBe("notifications/subscriptions/acknowledged");
         const listsBefore = requestsOf(rig.proxy.seen, "tools/list").length;
         const changesBefore = countListChanged([listen!]);
 
