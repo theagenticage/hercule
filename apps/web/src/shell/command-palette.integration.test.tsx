@@ -250,6 +250,40 @@ describe("the command palette", () => {
     expect(readPaletteCalls(api.calls)).toHaveLength(2);
   });
 
+  it("asks for no further page once it closes during its read", async () => {
+    const user = userEvent.setup();
+    let release = (): void => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let paletteReads = 0;
+    const { api } = await openApp({
+      sessions: async (call) => {
+        if (!call.search.includes("kind=thread")) return { body: { items: SESSIONS } };
+        paletteReads += 1;
+        if (paletteReads > 1) return servePages(() => SESSIONS, 50, keepSession)(call);
+        // The first opening's first page answers only once the palette is closed, naming a next page.
+        await held;
+        return { body: { items: [SESSIONS[1]], nextCursor: "1" } };
+      },
+    });
+
+    await pressChord(user);
+    await findPalette();
+    await user.keyboard("{Escape}");
+    release();
+
+    // A later opening's read has answered by the time a page the first could still ask for is asked.
+    await pressChord(user);
+    const palette = await findPalette();
+    await waitFor(() => {
+      expect(readOptions(palette)[0]).toMatch(/^Write the changelog/);
+    });
+    expect(
+      readPaletteCalls(api.calls).map((call) => new URLSearchParams(call.search).get("cursor")),
+    ).toEqual([null, null]);
+  });
+
   it("finds every open thread and project, past the pages that newer runs and assistants fill", async () => {
     const user = userEvent.setup();
     const agentId = "01a06d02-6000-7000-8000-000000000001";

@@ -48,13 +48,14 @@ type Entry = PaletteThreadItem | PaletteProjectItem | CommandItem;
  * page of the Threads that are not archived and of the projects, whatever the
  * sidebar has read. Each opening has its own key, so it never starts from an
  * earlier opening's rows, and nothing reads it again while it is open. It
- * leaves the cache when the palette closes. A failed read is not retried: the
+ * leaves the cache when the palette closes, which aborts a read still under
+ * way, so no further page is asked for. A failed read is not retried: the
  * palette says so, and the next opening reads again.
  */
 const paletteCorpusQuery = (client: HerculeClient, openedAt: number) =>
   queryOptions({
     queryKey: queryKeys.paletteCorpus(openedAt),
-    queryFn: () => readPaletteCorpus(client),
+    queryFn: ({ signal }) => readPaletteCorpus(client, signal),
     staleTime: Infinity,
     gcTime: 0,
     retry: false,
