@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { InboxLinkTo, type InboxLinkToResult } from "./inbox-link-to";
+import { InboxLinkTo, type InboxLinkToFailure, type InboxLinkToResult } from "./inbox-link-to";
 
 const RESULTS: readonly InboxLinkToResult[] = [
   { ref: "linear:issue:1", identifier: "SHOP-150", title: "Slot cache", source: "linear" },
@@ -10,12 +10,18 @@ const RESULTS: readonly InboxLinkToResult[] = [
 ];
 
 const renderLinkTo = (
-  options: { results?: readonly InboxLinkToResult[]; highlighted?: number } = {},
+  options: {
+    results?: readonly InboxLinkToResult[];
+    highlighted?: number;
+    searching?: boolean;
+    failure?: InboxLinkToFailure;
+  } = {},
 ) => {
   const calls = {
     onQueryChange: vi.fn<(query: string) => void>(),
     onHighlightChange: vi.fn<(index: number) => void>(),
     onPick: vi.fn<(ref: string) => void>(),
+    onRetry: vi.fn<() => void>(),
     onClose: vi.fn<() => void>(),
   };
   const row = document.createElement("div");
@@ -30,6 +36,8 @@ const renderLinkTo = (
       results={options.results ?? RESULTS}
       highlighted={options.highlighted ?? 0}
       plugins={[]}
+      searching={options.searching ?? false}
+      failure={options.failure ?? null}
       {...calls}
     />,
   );
@@ -61,9 +69,12 @@ describe("InboxLinkTo", () => {
         results={[]}
         highlighted={0}
         plugins={[]}
+        searching={false}
+        failure={null}
         onQueryChange={vi.fn()}
         onHighlightChange={vi.fn()}
         onPick={vi.fn()}
+        onRetry={vi.fn()}
         onClose={vi.fn()}
       />,
     );
@@ -101,5 +112,68 @@ describe("InboxLinkTo", () => {
     await userEvent.keyboard("{Enter}");
     expect(empty.onPick).not.toHaveBeenCalled();
     empty.row.remove();
+  });
+
+  it("while the search has not answered, lists nothing and neither shows nor speaks Nothing matches", () => {
+    const { row } = renderLinkTo({ results: [], searching: true });
+    expect(screen.queryByText("Nothing matches.")).toBeNull();
+    expect(screen.getByRole("status", { hidden: true }).textContent).toBe("");
+    row.remove();
+  });
+
+  it("says why a failed search failed, offers Try again from the field and the button, and shows no empty state", async () => {
+    const failure = { reason: "Unknown mode find.", retrying: false };
+    const { onRetry, onPick, onClose, row, view } = renderLinkTo({ results: [], failure });
+    const field = screen.getByRole("combobox", { hidden: true });
+    expect(screen.getByRole("alert", { hidden: true }).textContent).toContain(
+      "Could not search the Inbox: Unknown mode find.",
+    );
+    expect(screen.queryByText("Nothing matches.")).toBeNull();
+    expect(screen.queryAllByRole("option", { hidden: true })).toHaveLength(0);
+    expect(screen.getByRole("status", { hidden: true }).textContent).toBe("");
+
+    await userEvent.keyboard("{Enter}");
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(onPick).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(field);
+
+    const tryAgain = screen.getByRole("button", { name: "Try again", hidden: true });
+    // jsdom draws the popover hidden, so Tab skips its button: focus it as Tab would.
+    tryAgain.focus();
+    await userEvent.keyboard(" ");
+    expect(onRetry).toHaveBeenCalledTimes(2);
+    tryAgain.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(onRetry).toHaveBeenCalledTimes(3);
+    await userEvent.click(tryAgain);
+    expect(onRetry).toHaveBeenCalledTimes(4);
+    expect(document.activeElement).toBe(field);
+
+    view.rerender(
+      <InboxLinkTo
+        anchor={row}
+        fromLabel="#6213"
+        query=""
+        results={[]}
+        highlighted={0}
+        plugins={[]}
+        searching={false}
+        failure={{ ...failure, retrying: true }}
+        onQueryChange={vi.fn()}
+        onHighlightChange={vi.fn()}
+        onPick={onPick}
+        onRetry={onRetry}
+        onClose={onClose}
+      />,
+    );
+    const retrying = screen.getByRole("button", { name: "Trying again…", hidden: true });
+    expect(retrying.getAttribute("aria-disabled")).toBe("true");
+    await userEvent.keyboard("{Enter}");
+    await userEvent.click(retrying);
+    expect(onRetry).toHaveBeenCalledTimes(4);
+
+    await userEvent.keyboard("{Escape}");
+    expect(onClose).toHaveBeenCalledOnce();
+    row.remove();
   });
 });
