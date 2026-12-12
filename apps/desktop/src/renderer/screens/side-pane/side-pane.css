@@ -114,7 +114,8 @@
 }
 /* Sibling tabs give way before the open tab, and no tab gets narrower than
    its icon and its close button: the button's 9px and 4px of padding around
-   the 14px icon, then the close's 20px and its 4px margin. */
+   the 14px icon, then the close's 20px and its 4px margin. A tab with Review
+   Comments waiting keeps their count instead, however many digits it has. */
 .side-pane-tab {
   position: relative;
   display: inline-flex;
@@ -126,6 +127,9 @@
   color: var(--muted);
   font-weight: var(--w-medium);
 }
+.side-pane-tab:has(.comment-bubble) {
+  min-width: min-content;
+}
 .side-pane-tab:hover {
   background: var(--hover);
 }
@@ -136,29 +140,46 @@
 }
 /* Not in the prototype, whose tabs never run short of room. A tab's name is
    cut with an ellipsis while about four letters of it fit (3.5em), so never
-   to a lone "S" or "Su…". Below that it wraps to a second line, under the tab,
-   where the overflow hides it. The tab then shows its icon alone, in its
-   middle, and the name is still the tab's accessible name and its tooltip.
-   The strut, a first item as tall as the tab, keeps the first line the tab's
-   height, and the negative margin takes back the gap after it. */
+   to a lone "S" or "Su…". Below that it wraps to a second line of the label,
+   under the tab, where the overflow hides it. The label then shows its icon
+   alone, in its middle, and below the icon's width nothing, while a count
+   after it keeps its own column, so the count gives way last. The name is
+   still the tab's accessible name and its tooltip. The strut, a first item as
+   tall as the tab, keeps the first line the tab's height. The space after the
+   icon and after the name goes with the last of them on that line, so a
+   label showing neither leaves none before the count; with no count after
+   it, the negative margin takes it back. */
 .side-pane-tab > button:first-child {
-  display: inline-flex;
-  flex-wrap: wrap;
-  justify-content: center;
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-template-columns: minmax(0, auto);
   align-items: center;
-  gap: 6px;
   min-width: 0;
   height: 100%;
   padding: 0 4px 0 9px;
   overflow: hidden;
   white-space: nowrap;
 }
-.side-pane-tab > button:first-child::before {
+.side-pane-tab-label {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+}
+.side-pane-tab-label::before {
   content: "";
   height: 100%;
+}
+.side-pane-tab-label > * {
+  margin-inline-end: 6px;
+}
+.side-pane-tab-label:last-child {
   margin-inline-end: -6px;
 }
-.side-pane-tab > button:first-child > svg {
+.side-pane-tab-label > svg {
   flex: none;
 }
 .side-pane-tab-name {
@@ -190,7 +211,7 @@
    its name. A sibling closes once it is open, as a narrow tab does in a
    browser. */
 @container side-pane-tabs (width < 360px) {
-  .side-pane-tab:not(.is-on) {
+  .side-pane-tab:not(.is-on, :has(.comment-bubble)) {
     min-width: calc(9px + 14px + 9px);
   }
   .side-pane-tab:not(.is-on) > button:first-child {

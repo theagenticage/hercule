@@ -517,8 +517,10 @@ function SurfaceTab({
         title={name}
         onClick={onSelect}
       >
-        {icon}
-        <span className="side-pane-tab-name">{name}</span>
+        <span className="side-pane-tab-label">
+          {icon}
+          <span className="side-pane-tab-name">{name}</span>
+        </span>
         <CommentBubble count={waiting} />
       </button>
       <button
