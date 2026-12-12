@@ -42,7 +42,8 @@ export const canReadNextPage = (
 /**
  * Renders the line that ends a list whose next page could not be read: the
  * error, and the Retry that reads the page again. It draws nothing while the
- * last read of the next page did not fail.
+ * last read of the next page did not fail. A list that pages with its own
+ * code, such as the Inbox, gives the same fields.
  *
  * `pageName` names the page in the line, "the next page" unless given, such
  * as "earlier messages" for a list that reads upwards.
@@ -55,7 +56,12 @@ export function NextPageFailure({
   read,
   pageName,
 }: {
-  readonly read: NextPageRead;
+  readonly read: Pick<
+    NextPageRead,
+    "isFetchNextPageError" | "isFetchingNextPage" | "fetchNextPage"
+  > & {
+    readonly error: unknown;
+  };
   readonly pageName?: string;
 }): JSX.Element | null {
   if (!read.isFetchNextPageError) return null;
