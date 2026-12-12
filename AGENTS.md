@@ -2,7 +2,7 @@
 
 Hercule is a self-hosted agent orchestration platform: one always-on controller, runners that host agent sessions, event-triggered workflows, and assistants with memory bound to chat channels. The product is called **Hercule**; "agentick" and "agentick-next" are retired names - never use them in code, docs, commits, or issues.
 
-**Status: implementing v1.** There is no separate spec: Rogier retired `docs/spec` on 2026-12-12 (#1530). The ticket says what to build; the ADRs, `GLOSSARY.md` and the code are the record of what was decided. Your job is to build what the ticket asks, as simply as possible, and to surface conflicts instead of resolving them silently.
+**Status: implementing v1.** The ticket says what to build; the ADRs, `GLOSSARY.md` and the code are the record of what was decided. Your job is to build what the ticket asks, as simply as possible, and to surface conflicts instead of resolving them silently.
 
 ## The system in one breath
 
