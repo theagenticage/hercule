@@ -93,6 +93,8 @@ export interface FakeBridge {
   readonly waitingLists: readonly EncodedIpcRequest<"waiting.set">[];
   /** Each list of Now signals the app sent main for its notifications, oldest first. */
   readonly urgentSignalLists: readonly EncodedIpcRequest<"urgentSignals.set">[];
+  /** Each list of Threads and their last turn ends the app sent main for its notifications, oldest first. */
+  readonly turnResultLists: readonly EncodedIpcRequest<"turnResults.set">[];
   /**
    * Asks the app to open a thread or an assistant, as main does for a Go
    * menu item and a notification's click.
@@ -198,6 +200,7 @@ export const createFakeBridge = ({
   const goMenus: EncodedIpcRequest<"goMenu.set">[] = [];
   const waitingLists: EncodedIpcRequest<"waiting.set">[] = [];
   const urgentSignalLists: EncodedIpcRequest<"urgentSignals.set">[] = [];
+  const turnResultLists: EncodedIpcRequest<"turnResults.set">[] = [];
   return {
     bridge: {
       platform,
@@ -237,6 +240,12 @@ export const createFakeBridge = ({
       urgentSignals: {
         set: (signals) => {
           urgentSignalLists.push(signals);
+          return Promise.resolve(undefined);
+        },
+      },
+      turnResults: {
+        set: (results) => {
+          turnResultLists.push(results);
           return Promise.resolve(undefined);
         },
       },
@@ -313,6 +322,7 @@ export const createFakeBridge = ({
     goMenus,
     waitingLists,
     urgentSignalLists,
+    turnResultLists,
     firstRunWrites,
     appearanceWrites,
     openedLinks,

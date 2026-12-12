@@ -31,6 +31,7 @@ import { AppSettings, NoControllerSaved } from "./app-settings";
 import { MainWindow } from "./main-window";
 import { MainMenu } from "./menu";
 import { SafeStorage } from "./safe-storage";
+import { TurnResultNotifications } from "./turn-result-notifications";
 import { UrgentSignalNotifications } from "./urgent-signal-notifications";
 import { WaitingNotifications } from "./waiting-notifications";
 
@@ -52,7 +53,8 @@ const decodeTokenForController = Schema.decodeUnknownOption(TokenForController);
 
 /**
  * Builds the token service on the settings file, the key store, the menu, the
- * window, the waiting notifications and the urgent signals' notifications.
+ * window, the waiting notifications, the urgent signals' notifications and
+ * the turn ends' notifications.
  */
 const make = Effect.gen(function* () {
   const settings = yield* AppSettings;
@@ -61,10 +63,12 @@ const make = Effect.gen(function* () {
   const window = yield* MainWindow;
   const notifications = yield* WaitingNotifications;
   const urgentSignalNotifications = yield* UrgentSignalNotifications;
+  const turnResultNotifications = yield* TurnResultNotifications;
 
   /**
-   * Tells the menu, the waiting notifications and the urgent signals'
-   * notifications whether the user is signed in. Signed in, Sign Out is
+   * Tells the menu, the waiting notifications, the urgent signals'
+   * notifications and the turn ends' notifications whether the user is
+   * signed in. Signed in, Sign Out is
    * enabled and the app may ask to notify. Signed out, Sign Out is disabled,
    * and the Go menu, the dock badge and every notification are emptied.
    */
@@ -74,6 +78,7 @@ const make = Effect.gen(function* () {
         menu.setSignedIn(signedIn),
         notifications.setSignedIn(signedIn),
         urgentSignalNotifications.setSignedIn(signedIn),
+        turnResultNotifications.setSignedIn(signedIn),
       ],
       { discard: true },
     );
@@ -222,4 +227,5 @@ export const StoredTokenLayer: Layer.Layer<
   | MainWindow
   | WaitingNotifications
   | UrgentSignalNotifications
+  | TurnResultNotifications
 > = Layer.effect(StoredToken)(make);

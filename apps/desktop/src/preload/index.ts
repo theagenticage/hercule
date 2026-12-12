@@ -93,6 +93,9 @@ const bridge: Bridge = {
   urgentSignals: {
     set: (signals) => invokeChannel("urgentSignals.set", signals),
   },
+  turnResults: {
+    set: (results) => invokeChannel("turnResults.set", results),
+  },
   localController: {
     find: () => invokeChannel("localController.find"),
     start: () => invokeChannel("localController.start"),

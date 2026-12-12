@@ -484,6 +484,61 @@ describe("File > New Thread and Go menu commands", () => {
   });
 });
 
+describe("the Threads' turn ends", () => {
+  it("sends each Thread with its last turn end to main, and again only when a turn end changes", async () => {
+    let threads = SIDEBAR_FIXTURE.threads;
+    const { fake, live } = await startShell({
+      handlers: { "GET /api/v1/sessions": () => ({ body: { items: threads } }) },
+    });
+    const readFlaky = () =>
+      fake.turnResultLists.at(-1)?.find((each) => each.sessionId === FIXTURE_THREAD_IDS.flaky);
+    expect(fake.turnResultLists).toHaveLength(1);
+    expect(fake.turnResultLists[0]!.map((each) => each.sessionId)).toEqual(
+      SIDEBAR_FIXTURE.threads
+        .filter((thread) => thread.kind === "thread" && thread.archived === undefined)
+        .map((thread) => thread.id),
+    );
+
+    const update = (change: Partial<Session>): void => {
+      threads = threads.map((thread) =>
+        thread.id === FIXTURE_THREAD_IDS.flaky ? { ...thread, ...change } : thread,
+      );
+      act(() => {
+        live.pushInvalidation("session", [FIXTURE_THREAD_IDS.flaky]);
+      });
+    };
+    // A Request that opens ends no turn: the waiting list changes, this one does not.
+    const waitingSends = fake.waitingLists.length;
+    update({
+      openRequests: [
+        {
+          requestId: "req-turn",
+          itemId: "tool-turn",
+          kind: "command_approval",
+          decisions: ["allow", "deny"],
+          detail: { command: "pnpm test" },
+        },
+      ],
+    });
+    await waitFor(() => {
+      expect(fake.waitingLists.length).toBeGreaterThan(waitingSends);
+    });
+    expect(fake.turnResultLists).toHaveLength(1);
+
+    update({ lastTurnEndedAt: "2026-12-12T09:05:00.000Z", lastTurnState: "failed" });
+    await waitFor(() => {
+      expect(readFlaky()).toEqual({
+        sessionId: FIXTURE_THREAD_IDS.flaky,
+        title: "Fix flaky webhook tests",
+        lastTurn: { endedAt: "2026-12-12T09:05:00.000Z", state: "failed" },
+        seen: false,
+        snooze: null,
+      });
+    });
+    expect(fake.turnResultLists).toHaveLength(2);
+  });
+});
+
 /** The fixture's one waiting thread, as the shell sends it to main. */
 const RUNBOOK_WAITING = {
   destination: { kind: "thread", sessionId: FIXTURE_THREAD_IDS.runbook },

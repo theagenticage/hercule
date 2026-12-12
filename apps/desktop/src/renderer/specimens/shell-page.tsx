@@ -610,6 +610,9 @@ const REFUSING_BRIDGE: Bridge = {
   urgentSignals: {
     set: () => Promise.resolve(undefined),
   },
+  turnResults: {
+    set: () => Promise.resolve(undefined),
+  },
   localController: {
     find: () => Promise.reject(buildBridgeCallError("localController.find")),
     start: () => Promise.reject(buildBridgeCallError("localController.start")),
