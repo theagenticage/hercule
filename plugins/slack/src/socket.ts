@@ -10,8 +10,8 @@
  *
  * The connection drops now and then, and Slack also asks the app to move to
  * a new one (`disconnect`). The loop opens a new connection each time, at
- * once after a `disconnect` and with a growing wait after a failure, and
- * notes in `SocketWatch` when it was down. It stops only when Slack refuses
+ * once after a `disconnect` and with a growing wait after a failure, which
+ * starts over once a connection worked, and notes in `SocketWatch` when it was down. It stops only when Slack refuses
  * the app-level token, which only the user can fix.
  *
  * The Socket Mode address is a secret, good for one connection: it is never
@@ -202,11 +202,11 @@ export const runSocket = (
         continue;
       }
       const ending = yield* serveConnection(address.success, accept, watch);
+      const { connected } = yield* Ref.get(watch);
       yield* markDown(watch);
-      if (ending === "disconnect") {
-        wait = FIRST_RETRY;
-        continue;
-      }
+      // A connection Slack said hello on worked, so the waits start over.
+      if (connected) wait = FIRST_RETRY;
+      if (ending === "disconnect") continue;
       yield* Effect.sleep(wait);
       wait = Duration.min(Duration.times(wait, 2), MAX_RETRY);
     }
