@@ -704,6 +704,10 @@ importers:
       effect:
         specifier: 4.0.7
         version: 4.0.7
+    devDependencies:
+      '@hercule/contract':
+        specifier: workspace:*
+        version: link:../../packages/contract
 
   plugins/zai:
     dependencies:
