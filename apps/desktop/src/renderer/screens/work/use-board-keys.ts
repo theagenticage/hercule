@@ -151,20 +151,23 @@ export const useBoardKeys = (input: BoardKeysInput): BoardKeys => {
 
   // Find: the first match is active until an arrow key chooses another. A
   // choice belongs to the text it was made for, so typing starts at the top.
+  // The handler reads only what it uses, so the Find box keeps it while the current card moves.
+  const { findText, setFindText } = view;
+  const { onOpenCard } = input;
   const activeFindId =
     chosenMatch !== null &&
-    chosenMatch.text === view.findText &&
+    chosenMatch.text === findText &&
     findMatches.some((card) => card.id === chosenMatch.id)
       ? chosenMatch.id
       : (findMatches[0]?.id ?? null);
 
   const handleFindKeys = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
     if (event.key === "Escape") {
-      view.setFindText("");
+      setFindText("");
       event.currentTarget.blur();
     } else if (event.key === "Enter") {
       const match = findMatches.find((card) => card.id === activeFindId);
-      if (match !== undefined) input.onOpenCard(match);
+      if (match !== undefined) onOpenCard(match);
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const at = findMatches.findIndex((card) => card.id === activeFindId);
@@ -172,7 +175,7 @@ export const useBoardKeys = (input: BoardKeysInput): BoardKeys => {
         findMatches[
           Math.max(0, Math.min(findMatches.length - 1, at + (event.key === "ArrowDown" ? 1 : -1)))
         ];
-      if (next !== undefined) setChosenMatch({ text: view.findText, id: next.id });
+      if (next !== undefined) setChosenMatch({ text: findText, id: next.id });
     }
   };
 

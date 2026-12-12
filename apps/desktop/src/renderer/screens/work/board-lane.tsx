@@ -1,4 +1,4 @@
-import type { JSX } from "react";
+import { memo, type JSX } from "react";
 import type { PluginIdentity } from "@hercule/client-core";
 import { buildRelationProgress } from "@hercule/client-core/desk";
 import { ChevronRightIcon } from "../../icons/chevron-right";
@@ -17,7 +17,7 @@ import {
 } from "@hercule/client-core/work";
 import { PluginMark } from "../../marks";
 import { HueFlag, ProgressBar } from "../desk";
-import { BoardCell } from "./board-cell";
+import { BoardCell, findTabStopInCell } from "./board-cell";
 import type { PressedKeys } from "./work-card";
 
 /** The Initiatives a lane holds when the caller passes none. */
@@ -96,8 +96,12 @@ function OutsideFacts({ outside }: { readonly outside: OutsideLane }): JSX.Eleme
  *
  * The section carries `data-lane-id`, the head `data-lane-head`, and the line
  * of counts `data-fold-row`, which motion and keyboard code find them by.
+ *
+ * The lane is memoized. The board passes it the tab stop only when the card
+ * stands in this lane, so a walk with J draws again only the lanes it leaves
+ * and enters.
  */
-export function BoardLane({
+export const BoardLane = memo(function BoardLane({
   arrangedLane,
   plugins,
   initiativeFlags,
@@ -239,7 +243,7 @@ export function BoardLane({
               plugins={plugins}
               cardPlaces={outside?.cardPlaces}
               initiativeFlags={initiativeFlags}
-              tabStop={tabStop}
+              tabStop={findTabStopInCell(cell, tabStop)}
               isStill={isStill}
               canWriteSummaries={canWriteSummaries}
               selectedIds={selectedIds}
@@ -253,4 +257,4 @@ export function BoardLane({
       )}
     </section>
   );
-}
+});

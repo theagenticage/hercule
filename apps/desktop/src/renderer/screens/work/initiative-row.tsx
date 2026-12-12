@@ -1,4 +1,4 @@
-import { useState, type JSX, type KeyboardEvent, type ReactNode } from "react";
+import { memo, useState, type JSX, type KeyboardEvent, type ReactNode } from "react";
 import type { PluginIdentity } from "@hercule/client-core";
 import {
   STAGE_NAMES,
@@ -12,7 +12,7 @@ import type { WorkCard } from "@hercule/contract";
 import { ChevronRightIcon } from "../../icons/chevron-right";
 import { ComposeIcon } from "../../icons/compose";
 import { buildHueStyle, HueFlag } from "../desk";
-import { BoardCell } from "./board-cell";
+import { BoardCell, findTabStopInCell } from "./board-cell";
 import type { PressedKeys } from "./work-card";
 import "./initiatives.css";
 
@@ -236,7 +236,7 @@ function InitiativeLine({
  * find them by. `data-place` is `lane` for a row drawn under its Project's
  * lane and `top` for one drawn above the lanes.
  */
-export function InitiativeRow({
+export const InitiativeRow = memo(function InitiativeRow({
   arrangedLane,
   facts,
   plugins,
@@ -334,7 +334,7 @@ export function InitiativeRow({
                 cell={cell}
                 plugins={plugins}
                 cardPlaces={undefined}
-                tabStop={tabStop}
+                tabStop={findTabStopInCell(cell, tabStop)}
                 isStill={isStill}
                 canWriteSummaries={canWriteSummaries}
                 selectedIds={selectedIds}
@@ -349,7 +349,7 @@ export function InitiativeRow({
       )}
     </section>
   );
-}
+});
 
 /**
  * Renders the block of rows On top: the heading "Initiatives" with how many

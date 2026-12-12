@@ -635,8 +635,11 @@ export function WorkScreen({
   const pressCard = useCallback((card: WorkCard, keys: PressedKeys): void => {
     latestPressCard.current(card, keys);
   }, []);
+  // Taken out of the view, so what calls them keeps its identity while the current card moves: a
+  // call such as `view.toggleFold()` would tie it to the whole view (see `useViewMotion`).
+  const { foldEverything: foldTargets, toggleFold: toggleTargetFold, setGroupBy } = view;
   const foldEverything = (): void => {
-    view.foldEverything(arrangement.everyLane.map((each) => each.lane));
+    foldTargets(arrangement.everyLane.map((each) => each.lane));
   };
   const keys = useBoardKeys({
     view,
@@ -680,7 +683,7 @@ export function WorkScreen({
   // ---------- What the screen draws ----------
   const toggleFold = (laneId: string): void => {
     const lane = arrangement.findLane(laneId)?.lane;
-    if (lane !== undefined) view.toggleFold(lane);
+    if (lane !== undefined) toggleTargetFold(lane);
   };
   let state: DeskState = "board";
   let body: JSX.Element | null;
@@ -762,7 +765,7 @@ export function WorkScreen({
           groupings={groupings}
           groupBy={groupBy}
           onGroupByChange={(next) => {
-            if (next !== groupBy) view.setGroupBy(next);
+            if (next !== groupBy) setGroupBy(next);
           }}
           plugins={plugins}
           facets={facets}
