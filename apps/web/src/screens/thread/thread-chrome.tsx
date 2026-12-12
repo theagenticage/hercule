@@ -79,7 +79,7 @@ function SessionAgentChrome({
   readonly session: Session;
 }): JSX.Element {
   const projects = useQuery(projectsQuery(client)).data?.items ?? [];
-  const workspaces = useQuery(workspacesQuery(client)).data?.items ?? [];
+  const workspaces = useQuery(workspacesQuery(client)).data ?? [];
   const sessions = useQuery(sessionsQuery(client)).data?.items ?? [];
   const workspace = workspaces.find((each) => each.id === session.workspaceId);
   const project = projects.find((each) => each.id === session.projectId);
