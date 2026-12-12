@@ -76,7 +76,10 @@ data class WorkBlock(
  * a reasoning item thought, as Markdown: its `reasoning_text` deltas joined in order. It is
  * empty while no text has landed, when the harness sent none, and for any other kind.
  * [isPageFetch] says whether a web search fetched a page rather than searched: its detail names
- * the `url` it fetched.
+ * the `url` it fetched. [toolName] is the tool a tool call used, with its MCP server
+ * ([readToolCallName]), and "" for any other kind. [fallbackLabel] is an `unknown` item's label
+ * ([readUnknownLabel]), and "" when it has none. [todoSteps] are a todo list's steps, and empty
+ * for any other kind.
  */
 @Immutable
 data class WorkItem(
@@ -88,6 +91,14 @@ data class WorkItem(
     val status: ItemStatus?,
     val reasoningText: String = "",
     val isPageFetch: Boolean = false,
+    val toolName: String = "",
+    val fallbackLabel: String = "",
+    val todoSteps: List<TodoStep> = emptyList(),
+    /**
+     * The text the item returned, read from its `item.completed` row by [readResultText] and so
+     * at most 4096 characters, or empty while it runs and when it returned none.
+     */
+    val resultText: String = "",
 )
 
 /**
@@ -206,6 +217,9 @@ fun buildThreadBlocks(
     val turns = HashMap<String, BuildingTurn>()
     val agents = HashMap<String, BuildingAgent>()
     val workItems = HashMap<String, Pair<BuildingStretch, Int>>()
+    // The latest decoded detail of each compaction, from its start or an update, by item id, to
+    // merge with the detail of the row that completes it.
+    val compactions = HashMap<String, CompactionDetail>()
     var current: BuildingTurn? = null
     // The turns whose `turn.started` row came since the harness last started.
     var startedTurnIds = HashSet<String>()
@@ -316,8 +330,12 @@ fun buildThreadBlocks(
                         // with the item that opened it, or its divider would count forever.
                         if (turn.finished) stretch.endedAt = at
                         workItems[event.itemId] = stretch to stretch.items.size
-                        val started = WorkItem(event.itemId, event.kind, target = "", targetIsCode = false, paths = emptyList(), status = null)
+                        // A todo list is a snapshot of the agent's steps, not a step that runs,
+                        // so it starts completed; a failed completion still makes it failed.
+                        val status = if (event.kind == ItemKind.TodoList) ItemStatus.Completed else null
+                        val started = WorkItem(event.itemId, event.kind, target = "", targetIsCode = false, paths = emptyList(), status = status)
                         stretch.items += readWorkItemDetail(started, event.kind, event.detail)
+                        if (event.kind == ItemKind.ContextCompaction) readCompactionDetail(event.detail)?.let { compactions[event.itemId] = it }
                     }
                 }
             }
@@ -325,14 +343,16 @@ fun buildThreadBlocks(
                 // Looked up by id rather than by turn: a harness can complete an item after its
                 // turn was interrupted, under a turn of its own.
                 val agent = agents[event.itemId]
-                if (agent != null) agent.turn.boundary = at else updateWorkItem(event.itemId) { it.copy(status = event.status) }
+                if (agent != null) agent.turn.boundary = at else updateWorkItem(event.itemId) { completeWorkItem(it, event.kind, event.detail, compactions[it.itemId]).copy(status = event.status) }
             }
-            // An update re-reads what the item acts on, as its start did; one without a detail
-            // leaves the item as it was. Client-core also drops a todo list's update whose list
-            // does not decode, but the app reads no todo list from a detail, so it has no such
-            // case.
+            // An update re-reads what the item acts on, as its start did. One without a detail
+            // leaves the item as it was, and so does a todo list's whose list does not decode, so
+            // a list is never emptied by a detail the runner left off.
             is HarnessEvent.ItemUpdated -> if (event.subagentId == null && event.detail != null) {
-                updateWorkItem(event.itemId) { readWorkItemDetail(it, event.kind, event.detail) }
+                if (event.kind != ItemKind.TodoList || readTodoListDetail(event.detail) != null) {
+                    updateWorkItem(event.itemId) { readWorkItemDetail(it, event.kind, event.detail) }
+                    if (event.kind == ItemKind.ContextCompaction) readCompactionDetail(event.detail)?.let { compactions[event.itemId] = it }
+                }
             }
             is HarnessEvent.ContentDelta -> if (event.subagentId == null) {
                 when (event.streamKind) {
@@ -487,66 +507,144 @@ private class BuildingStretch(val startedAt: Instant) : Slot {
 private class BuildingEnding(val turn: BuildingTurn, var state: TurnState?, var at: Instant) : Slot
 
 /**
- * Returns [item] with what it acts on read from the [rawDetail] of an `item.started` or
- * `item.updated` row of [kind], so an update redraws exactly what a start draws. Every key of the
- * detail is optional, because each harness spells its detail its own way:
+ * Returns [item] with what it acts on read from the [rawDetail] of an `item.started`,
+ * `item.updated` or `item.completed` row of [kind], so an update redraws exactly what a start
+ * draws. Every key of the detail is optional, because each harness spells its detail its own
+ * way. The target ([readWorkItemTarget]) is:
  *
- * - a command reads `command`, else the tool input's `command`;
- * - a file change or read reads `paths`, `path`, else the input's `file_path`, `notebook_path`
- *   or `path`;
- * - a file search reads `pattern`, else the input's `pattern`, and `path`;
- * - a tool call, and a web search, reads what [describeToolCallTarget] finds; a web search's is
- *   code when it fetched a page, so a fetched URL reads as code and a query as words;
- * - anything else reads `description`, else the tool's `name`.
+ * - a file read's `path`, and a file search's `pattern` and `path`, from their fixed fields;
+ * - a tool call's command, path, query or description ([describeToolCallTarget]), never its
+ *   tool's name, which the row shows as its label;
+ * - a todo list's step in progress, without its progress count, which the row shows in its label;
+ * - a web search's summary ([summarizeDetail]), code when it fetched a page;
+ * - for any other kind, the target the web's row shows ([describeItemTarget]), code for a command,
+ *   a file change and an image generation.
+ *
+ * A todo list whose detail does not decode keeps the steps it had.
+ *
+ * Ported from `readWorkItemDetail` and `readWorkItemTarget` in
+ * packages/client-core/src/threads/blocks.ts.
  */
 private fun readWorkItemDetail(item: WorkItem, kind: ItemKind, rawDetail: JsonElement?): WorkItem {
+    val isPageFetch = kind == ItemKind.WebSearch && !readText(readDetailObject(rawDetail), "url").isNullOrEmpty()
+    val todoSteps = if (kind == ItemKind.TodoList) readTodoListDetail(rawDetail) ?: item.todoSteps else emptyList()
+    val (target, isCode) = readWorkItemTarget(kind, rawDetail, todoSteps, isPageFetch)
+    return item.copy(
+        target = target,
+        targetIsCode = isCode,
+        paths = readItemPaths(kind, rawDetail),
+        isPageFetch = isPageFetch,
+        toolName = if (kind == ItemKind.ToolCall) readToolCallName(rawDetail) else "",
+        fallbackLabel = if (kind == ItemKind.Unknown) readUnknownLabel(rawDetail) else "",
+        todoSteps = todoSteps,
+    )
+}
+
+/** Returns what an item of [kind] acted on, and whether that is code (see [readWorkItemDetail]). */
+private fun readWorkItemTarget(kind: ItemKind, rawDetail: JsonElement?, todoSteps: List<TodoStep>, isPageFetch: Boolean): Pair<String, Boolean> {
     val detail = readDetailObject(rawDetail)
-    val input = detail?.get("input") as? JsonObject
-    val paths = when (kind) {
-        ItemKind.FileRead, ItemKind.FileChange -> {
-            val listed = (detail?.get("paths") as? JsonArray)
-                ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.content }
-            listed ?: listOfNotNull(
-                readText(detail, "path") ?: readText(input, "file_path") ?: readText(input, "notebook_path") ?: readText(input, "path"),
-            )
+    return when (kind) {
+        ItemKind.FileRead, ItemKind.FileSearch -> {
+            val pattern = readText(detail, "pattern").orEmpty()
+            val path = readText(detail, "path").orEmpty()
+            (if (pattern.isNotEmpty() && path.isNotEmpty()) "$pattern in $path" else pattern.ifEmpty { path }) to true
         }
-        else -> emptyList()
-    }
-    // The adapter writes `url` for a page fetch and `query` for a search, whatever the harness
-    // calls its tools, so this is how the two are told apart (client-core's `readFetchedUrl`).
-    val isPageFetch = kind == ItemKind.WebSearch && !readText(detail, "url").isNullOrEmpty()
-    val (target, isCode) = when (kind) {
-        ItemKind.CommandExecution -> (readText(detail, "command") ?: readText(input, "command")).orEmpty() to true
-        ItemKind.FileRead, ItemKind.FileChange -> paths.joinToString(", ") to true
-        ItemKind.FileSearch -> {
-            val pattern = readText(detail, "pattern") ?: readText(input, "pattern")
-            val path = readText(detail, "path")
-            listOfNotNull(pattern, path).joinToString(" in ") to true
-        }
-        // Client-core summarizes the detail here, and also falls back to the tool's name and then
-        // the detail's JSON when no field is set; the app does not port that fallback.
-        ItemKind.WebSearch -> describeToolCallTarget(detail).first to isPageFetch
-        // Its detail is the thought itself, which the row opens to.
-        ItemKind.Reasoning -> "" to false
         ItemKind.ToolCall -> describeToolCallTarget(detail)
-        else -> (readText(detail, "description") ?: readText(input, "description") ?: readText(detail, "name")).orEmpty() to false
+        ItemKind.TodoList -> summarizeTodoList(todoSteps).current to false
+        ItemKind.WebSearch -> summarizeDetail(rawDetail) to isPageFetch
+        else -> describeItemTarget(kind, rawDetail) to (kind == ItemKind.CommandExecution || kind == ItemKind.FileChange || kind == ItemKind.ImageGeneration)
     }
-    return item.copy(target = target, targetIsCode = isCode, paths = paths, isPageFetch = isPageFetch)
 }
 
 /**
- * Returns what a tool call acted on, in one line, and whether that is code: the first of the
- * input's `command`, `command`, the input's `file_path`, `pattern`, `path`, the first of `paths`
- * and `url` that is set, as code, else the first of the input's `query`, `query`, the input's
- * `description` and `description`, as words. Empty when that value is not a string, or none is
- * set: the row already shows the tool's name as its label.
+ * Returns the one-line target the web's row shows for an item of [kind], one that is neither a
+ * todo list nor a file read, file search, tool call or web search:
  *
- * Ported from `describeToolCallTarget` in packages/client-core/src/threads/turns.ts.
+ * - a compaction's token counts ([describeCompactionTarget]), or "" when its detail does not
+ *   decode;
+ * - an `unknown` item's label, when it has one;
+ * - how long a wait asked to wait ([describeWaitTarget]);
+ * - the path an image generation saved the image to;
+ * - for any other kind, a summary of the detail ([summarizeDetail]).
+ *
+ * Ported from `readItemDetail` and `describeDetailTarget` in
+ * packages/client-core/src/threads/turns.ts.
  */
-private fun describeToolCallTarget(detail: JsonObject?): Pair<String, Boolean> {
+private fun describeItemTarget(kind: ItemKind, rawDetail: JsonElement?): String {
+    val label = if (kind == ItemKind.Unknown) readUnknownLabel(rawDetail) else ""
+    return when {
+        kind == ItemKind.ContextCompaction -> readCompactionDetail(rawDetail)?.let(::describeCompactionTarget).orEmpty()
+        label.isNotEmpty() -> label
+        kind == ItemKind.Wait -> describeWaitTarget(rawDetail)
+        kind == ItemKind.ImageGeneration -> cutToTargetLine(readImageGenerationPath(rawDetail))
+        else -> summarizeDetail(rawDetail)
+    }
+}
+
+/**
+ * Returns [item] once the [rawDetail] of its `item.completed` row of [kind] landed, before its
+ * status is set. Two kinds take something from the row:
+ *
+ * - a todo list takes the final list the completion carries, when it decodes;
+ * - a compaction merges the completion's detail over [latestCompaction], the latest one its start
+ *   or an update gave, so a field given earlier survives a completion without it. When the row
+ *   holds a compaction detail, the target is read from the merged detail; without one, the
+ *   target the start gave stays.
+ *
+ * Any other kind keeps its target whatever the completion carries.
+ *
+ * The item also takes its result text ([WorkItem.resultText]): a compaction's summary, from the
+ * merged detail; reasoning none, since what it thought is its `reasoningText`; any other kind
+ * the text of the row's `detail.content`, read by [readResultText]. Only that bounded text is
+ * kept, never the content itself, and it is read once here rather than each time a row opens.
+ *
+ * Ported from `buildCompletedItem` in packages/client-core/src/threads/turns.ts, with the reading
+ * of `resultContent` that `buildStepRow` in work-rows.ts does.
+ */
+private fun completeWorkItem(item: WorkItem, kind: ItemKind, rawDetail: JsonElement?, latestCompaction: CompactionDetail?): WorkItem {
+    if (item.kind == ItemKind.ContextCompaction) {
+        val completion = readCompactionDetail(rawDetail)
+        val merged = if (completion == null) latestCompaction else latestCompaction?.mergedWith(completion) ?: completion
+        val target = if (completion == null || merged == null) item.target else describeCompactionTarget(merged)
+        return item.copy(target = target, resultText = cutResultText(merged?.summary.orEmpty(), MAX_RESULT_TEXT_LENGTH))
+    }
+    val completed = if (kind == ItemKind.TodoList && readTodoListDetail(rawDetail) != null) readWorkItemDetail(item, kind, rawDetail) else item
+    return if (item.kind == ItemKind.Reasoning) completed else completed.copy(resultText = readResultText(readDetailObject(rawDetail)?.get("content")))
+}
+
+/**
+ * Returns the files an item of [kind] touched, as its detail names them, or none for an item
+ * that is neither a file change nor a file read:
+ *
+ * - a file read names one, in the fixed field `path`;
+ * - a file change names its `paths` list when that is a list of strings only, else one path from
+ *   the tool's input (`file_path`, `notebook_path`, `path`) or the detail's `path`.
+ *
+ * Ported from `readItemPaths` in packages/client-core/src/threads/blocks.ts.
+ */
+private fun readItemPaths(kind: ItemKind, rawDetail: JsonElement?): List<String> {
+    val detail = readDetailObject(rawDetail)
+    if (kind == ItemKind.FileRead) return listOfNotNull(readText(detail, "path"))
+    if (kind != ItemKind.FileChange) return emptyList()
+    val listed = (detail?.get("paths") as? JsonArray)?.map { (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.content }
+    if (listed != null && listed.all { it != null }) return listed.filterNotNull()
+    val input = detail?.get("input") as? JsonObject
+    return listOfNotNull(readText(input, "file_path") ?: readText(input, "notebook_path") ?: readText(input, "path") ?: readText(detail, "path"))
+}
+
+/**
+ * Returns the field of an item's [detail] worth showing in a row, as it is found, and whether it
+ * is code: the first of the input's `command`, `command`, the input's `file_path`, `pattern`,
+ * `path`, the first of `paths` and `url` that is set, as code, else the first of the input's
+ * `query`, `query`, the input's `description` and `description`, as words. The first one set
+ * wins, even when it is not a string. Null when none is set.
+ *
+ * Ported from `findDetailField` in packages/client-core/src/threads/turns.ts.
+ */
+private fun findDetailField(detail: JsonObject?): Pair<JsonElement, Boolean>? {
     val input = detail?.get("input") as? JsonObject
     fun findSet(vararg values: JsonElement?): JsonElement? = values.firstOrNull { it != null && it !is JsonNull }
-    val code = findSet(
+    findSet(
         input?.get("command"),
         detail?.get("command"),
         input?.get("file_path"),
@@ -554,10 +652,37 @@ private fun describeToolCallTarget(detail: JsonObject?): Pair<String, Boolean> {
         detail?.get("path"),
         (detail?.get("paths") as? JsonArray)?.firstOrNull(),
         detail?.get("url"),
-    )
-    val value = code ?: findSet(input?.get("query"), detail?.get("query"), input?.get("description"), detail?.get("description"))
+    )?.let { return it to true }
+    return findSet(input?.get("query"), detail?.get("query"), input?.get("description"), detail?.get("description"))?.let { it to false }
+}
+
+/**
+ * Returns what a tool call acted on, in one line, and whether that is code: the field
+ * [findDetailField] finds, when that is a string. Empty otherwise: unlike [summarizeDetail], it
+ * never falls back to the tool's name or the JSON, because the row already shows the name as its
+ * label.
+ *
+ * Ported from `describeToolCallTarget` in packages/client-core/src/threads/turns.ts.
+ */
+private fun describeToolCallTarget(detail: JsonObject?): Pair<String, Boolean> {
+    val (value, isCode) = findDetailField(detail) ?: return "" to false
     val text = (value as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return "" to false
-    return cutToTargetLine(text) to (code != null)
+    return cutToTargetLine(text) to isCode
+}
+
+/**
+ * Returns a one-line summary of an item's [detail], cut by [cutToTargetLine]. A string is used as
+ * it is. Any other value is summarized by the field [findDetailField] finds, else by the tool's
+ * name ([readToolCallName]); when that value is not a string, the detail is shown as compact
+ * JSON. "" for no detail.
+ *
+ * Ported from `summarizeDetail` in packages/client-core/src/threads/turns.ts.
+ */
+private fun summarizeDetail(detail: JsonElement?): String {
+    if (detail == null || detail is JsonNull) return ""
+    (detail as? JsonPrimitive)?.takeIf { it.isString }?.let { return cutToTargetLine(it.content) }
+    val value = findDetailField(readDetailObject(detail))?.first ?: readToolCallName(detail).ifEmpty { null }?.let(::JsonPrimitive)
+    return cutToTargetLine((value as? JsonPrimitive)?.takeIf { it.isString }?.content ?: detail.toString())
 }
 
 /** Returns the first line of [text], cut to [MAX_TARGET_LENGTH] characters with an ellipsis. */
@@ -615,11 +740,11 @@ fun summarizeWork(items: List<WorkItem>): List<String> =
         }
 
 /** Returns how many files [items] name: the distinct paths, plus one per item that names none. */
-private fun countDistinctFiles(items: List<WorkItem>): Int =
+internal fun countDistinctFiles(items: List<WorkItem>): Int =
     items.flatMap { it.paths }.toSet().size + items.count { it.paths.isEmpty() }
 
 /** Returns [count] followed by [noun], with an "s" when the count is not one. */
-private fun formatCount(count: Int, noun: String): String = "$count $noun${if (count == 1) "" else "s"}"
+internal fun formatCount(count: Int, noun: String): String = "$count $noun${if (count == 1) "" else "s"}"
 
 /**
  * Formats a duration for the "Worked for" divider: "31s", "12m 4s", "1h 4m". Seconds are left

@@ -197,25 +197,33 @@ private val FIRST = splitPromptContext(SENT)!!.let { (words, context) -> UserBlo
 private const val ANSWER = "The Sentry error and #6244 are one bug. The payment step reads `quote.deliveryCost` before the " +
     "quote has loaded, so for about 300 ms it is `undefined`. #6271 is unrelated.\n\nShall I guard the read?"
 
-private fun commands(prefix: String, count: Int) = (1..count).map {
-    WorkItem("$prefix$it", ItemKind.CommandExecution, "pnpm vitest run src/checkout/step-$it.test.ts", targetIsCode = true, paths = emptyList(), status = ItemStatus.Completed)
+/**
+ * Returns [count] steps that take turns between reading a file and running its test, so that no
+ * two in a row fold into one row and each draws a row of its own.
+ */
+private fun steps(prefix: String, count: Int) = (1..count).map {
+    if (it % 2 == 0) {
+        WorkItem("$prefix$it", ItemKind.CommandExecution, "pnpm vitest run src/checkout/step-$it.test.ts", targetIsCode = true, paths = emptyList(), status = ItemStatus.Completed)
+    } else {
+        WorkItem("$prefix$it", ItemKind.FileRead, "src/checkout/step-$it.ts", targetIsCode = true, paths = listOf("src/checkout/step-$it.ts"), status = ItemStatus.Completed)
+    }
 }
 
 private val SHORT = listOf(
     FIRST,
-    WorkBlock("work-c1", commands("c", 2), AT, AT + 40.seconds, reasoningOnly = false),
+    WorkBlock("work-c1", steps("c", 2), AT, AT + 40.seconds, reasoningOnly = false),
     AgentBlock("a1", ANSWER, AT + 40.seconds, model = null),
 )
 
 private val LONG = listOf(
     FIRST,
-    WorkBlock("work-c1", commands("c", 2), AT, AT + 40.seconds, reasoningOnly = false),
+    WorkBlock("work-c1", steps("c", 2), AT, AT + 40.seconds, reasoningOnly = false),
     AgentBlock("a1", ANSWER, AT + 40.seconds, model = null),
     UserBlock("u2", "Yes, guard it and add a test.", AT + 60.seconds),
     WorkBlock(
         "work-r1",
         listOf(WorkItem("r1", ItemKind.Reasoning, "", targetIsCode = false, paths = emptyList(), status = ItemStatus.Completed, reasoningText = "The quote loads async. ".repeat(30))) +
-            commands("d", 14),
+            steps("d", 14),
         AT + 60.seconds,
         AT + 250.seconds,
         reasoningOnly = false,

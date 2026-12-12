@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -81,6 +82,7 @@ import dev.hercule.android.ui.NavBar
 import dev.hercule.android.ui.SnackbarAbove
 import dev.hercule.android.ui.TextRun
 import dev.hercule.android.ui.UserBubble
+import dev.hercule.android.ui.buildMonoTextStyle
 import dev.hercule.android.ui.buildUiTextStyle
 import dev.hercule.android.ui.bureauColors
 import dev.hercule.android.ui.formatClockTime
@@ -98,8 +100,6 @@ import dev.hercule.android.ui.threads.SheetItem
 import dev.hercule.android.ui.threads.planArchiveRow
 import dev.hercule.android.ui.withoutReportedWidth
 import dev.hercule.android.wire.ApprovalDecision
-import dev.hercule.android.wire.ItemKind
-import dev.hercule.android.wire.ItemStatus
 import dev.hercule.android.wire.QuestionAnswers
 import dev.hercule.android.wire.SessionKind
 import dev.hercule.android.wire.SessionRequest
@@ -459,22 +459,24 @@ private fun TranscriptRow(
 }
 
 /**
- * Returns the keys in [opened] that belong to [block]: its own, and the "Thought" rows of its
- * items ([buildThoughtKey]). It is the empty set, one instance, for a block nobody opened, so
- * such a row is skipped when another block opens.
+ * Returns the keys in [opened] that belong to [block]: its own, and those of the rows of its items
+ * ([WorkRow.key]: `row:<itemId>` for a row, `step:<itemId>` for a step in a group). It is the
+ * empty set, one instance, for a block nobody opened, so such a row is skipped when another block
+ * opens.
  */
 private fun readOpenKeys(block: WorkBlock, opened: List<String>): Set<String> {
     if (opened.isEmpty()) return emptySet()
-    val keys = opened.filter { key -> key == block.key || block.items.any { buildThoughtKey(it.itemId) == key } }
+    val keys = opened.filter { key -> key == block.key || block.items.any { key == "row:${it.itemId}" || key == "step:${it.itemId}" } }
     return if (keys.isEmpty()) emptySet() else keys.toSet()
 }
 
-/** Returns the key under which the transcript keeps a "Thought" row of item [itemId] open. */
+/** Returns the key under which the transcript keeps the parsed thought of item [itemId]. */
 private fun buildThoughtKey(itemId: String): String = "thought-$itemId"
 
 /**
  * Draws a work stretch's divider, the book's `.worked`: "Worked for 2m 14s ›", the stretch's
- * summary, and a hairline filling the rest of the line. A tap opens it to one row per item. A
+ * summary, and a hairline filling the rest of the line. A tap opens it to its rows
+ * ([buildWorkRows]), built only while it is open. A
  * stretch of reasoning alone reads "Thought for 4s ›" once it ended, and opens straight to what
  * the agent thought, with no "Thought" row in between. [openKeys] holds the keys of the divider
  * and the rows the user opened, and [onToggle] opens or shuts the one with the key it is passed.
@@ -503,15 +505,7 @@ private fun WorkDivider(block: WorkBlock, now: Instant, openKeys: Set<String>, o
             if (block.reasoningOnly) {
                 ThoughtBox(block.items, cache, sessionId)
             } else {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    block.items.forEach { item ->
-                        val thoughtKey = buildThoughtKey(item.itemId)
-                        WorkItemRow(item, thoughtKey in openKeys, onToggle = { onToggle(thoughtKey) })
-                        if (thoughtKey in openKeys && item.kind == ItemKind.Reasoning) {
-                            Box(Modifier.padding(start = 22.dp)) { ThoughtBox(listOf(item), cache, sessionId) }
-                        }
-                    }
-                }
+                WorkRowList(remember(block.items) { buildWorkRows(block.items) }, openKeys, onToggle, cache, sessionId)
             }
         }
     }
@@ -554,52 +548,163 @@ private fun ThoughtBox(items: List<WorkItem>, cache: DocumentCache?, sessionId: 
 }
 
 /**
- * Draws one item of an opened work stretch: an icon for its kind, its verb, and its target, as
- * code for a command or a path. A kind this build does not know gets the generic "Step" row.
- * Reasoning with text is a "Thought" row the user taps to show or hide what the agent thought,
- * which is [open] when shown; [onToggle] shows or hides it.
+ * Draws what an open step returned, [text], in the desktop's output box: the sunken colour inside
+ * a hairline, the muted ink, scrolling down past ten lines. Text that [isCode] is drawn in the
+ * mono face at 11 sp in whole lines, and scrolls sideways; any other text, such as a compaction's
+ * summary, in the UI face at 12 sp, wrapped. Both keep the text's own line breaks.
+ *
+ * Ported from the desktop's `WorkRowOutput` (apps/desktop/src/renderer/screens/thread/work-rows.tsx),
+ * without the images a step returned, which the phone does not draw yet.
  */
 @Composable
-private fun WorkItemRow(item: WorkItem, open: Boolean, onToggle: () -> Unit) {
+private fun WorkOutputBox(text: String, isCode: Boolean) {
     val colors = bureauColors
-    val (icon, verb) = when (item.kind) {
-        ItemKind.CommandExecution -> BureauIcons.Terminal to "Ran"
-        ItemKind.FileChange -> BureauIcons.Diff to "Edited"
-        ItemKind.FileRead -> BureauIcons.File to "Read"
-        ItemKind.FileSearch -> BureauIcons.File to "Searched"
-        ItemKind.WebSearch -> BureauIcons.Question to "Searched the web"
-        ItemKind.ToolCall -> BureauIcons.Terminal to "Used"
-        ItemKind.Subagent -> BureauIcons.User to "Ran a subagent"
-        ItemKind.Plan -> BureauIcons.Check to "Planned"
-        ItemKind.ContextCompaction -> BureauIcons.Memory to "Compacted the context"
-        ItemKind.Error -> BureauIcons.Close to "Error"
-        ItemKind.Reasoning -> BureauIcons.Sparkle to "Thought"
-        else -> BureauIcons.Question to "Step"
+    val shape = RoundedCornerShape(9.dp)
+    val style = if (isCode) buildMonoTextStyle(11.sp, lineHeight = 1.6f) else buildUiTextStyle(12.sp, lineHeight = 1.6f)
+    // Ten lines, in dp at the font scale in use, so an eleventh line never shows cut in half
+    // below the tenth.
+    val tenLines = with(LocalDensity.current) { (style.fontSize * 1.6f * 10).toDp() }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(max = tenLines + 16.dp)
+            .background(colors.sunken, shape)
+            .border(1.dp, colors.lineSoft, shape)
+            // The inset sits outside the scrolling area, which then clips at a line's edge.
+            .padding(vertical = 8.dp, horizontal = 10.dp)
+            .verticalScroll(rememberScrollState())
+            .then(if (isCode) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
+    ) {
+        Text(text, style = style, color = colors.muted, softWrap = !isCode)
     }
-    val failed = item.status == ItemStatus.Failed || item.status == ItemStatus.Declined
-    // Only reasoning with text is drawn, so every reasoning row has something to open.
-    val canOpen = item.kind == ItemKind.Reasoning
-    val rowModifier = if (canOpen) {
-        Modifier.keepInPlaceWhenToggled(open).clickable(role = Role.Button, onClickLabel = if (open) "Hide the thinking" else "Show the thinking", onClick = onToggle)
+}
+
+/**
+ * Draws [rows], and below each open row its steps, its todo list, what it thought or what it
+ * returned. [openKeys] holds the keys of the rows the user opened, and [onToggle] opens or shuts
+ * the row with the key it is passed. What an open row shows starts at the row's label, 22 dp in:
+ * the 14 dp icon and the 8 dp gap.
+ *
+ * Ported from the desktop's `WorkRowList` (apps/desktop/src/renderer/screens/thread/work-rows.tsx),
+ * without a step's images, which the phone does not draw yet.
+ */
+@Composable
+private fun WorkRowList(rows: List<WorkRow>, openKeys: Set<String>, onToggle: (String) -> Unit, cache: DocumentCache?, sessionId: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        rows.forEach { row ->
+            key(row.key) {
+                val open = row.canOpen && row.key in openKeys
+                WorkRowLine(row, open, onToggle = { onToggle(row.key) })
+                if (open) {
+                    Box(Modifier.padding(start = 22.dp)) {
+                        when {
+                            row.steps.isNotEmpty() -> WorkRowList(row.steps, openKeys, onToggle, cache, sessionId)
+                            row.todoSteps != null -> TodoStepList(row.todoSteps)
+                            row.reasoning != null -> ThoughtBox(listOf(row.reasoning), cache, sessionId)
+                            else -> WorkOutputBox(row.output, row.outputIsCode)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Draws one row of an opened work stretch: its icon, its label and target, its result when that
+ * is not completed, and a chevron when it has something to open, which is [open] when shown;
+ * [onToggle] shows or hides it. A target that is code, such as a command or a path, is drawn in
+ * the mono face. A todo list's target, the step in progress, is set apart from its progress by a
+ * middle dot: "Tasks 2/5 · Write the test".
+ *
+ * A failed step shows a small cross and any other result its word, such as "running", both muted:
+ * the agent's work went on, and the turn's own ending says when the turn failed.
+ */
+@Composable
+private fun WorkRowLine(row: WorkRow, open: Boolean, onToggle: () -> Unit) {
+    val colors = bureauColors
+    val rowModifier = if (row.canOpen) {
+        val what = when {
+            row.steps.isNotEmpty() -> "steps"
+            row.todoSteps != null -> "tasks"
+            row.reasoning != null -> "thinking"
+            else -> "output"
+        }
+        Modifier.keepInPlaceWhenToggled(open).clickable(role = Role.Button, onClickLabel = if (open) "Hide the $what" else "Show the $what", onClick = onToggle)
     } else {
         Modifier
     }
     Row(rowModifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
-        Box(Modifier.padding(top = 2.dp)) { BureauIcon(icon, if (failed) colors.failInk else colors.faint, size = 14.dp) }
+        Box(Modifier.padding(top = 2.dp)) { BureauIcon(WORK_ROW_ICONS.getValue(row.icon), colors.faint, size = 14.dp) }
         val runs = buildList {
-            add(TextRun(if (item.target.isEmpty()) verb else "$verb ", false))
-            if (item.target.isNotEmpty()) add(TextRun(item.target, item.targetIsCode))
-            if (item.status == ItemStatus.Failed) add(TextRun(" · failed", false))
-            if (item.status == ItemStatus.Declined) add(TextRun(" · declined", false))
+            add(TextRun(row.label, false))
+            if (row.target.isNotEmpty()) {
+                add(TextRun(if (row.todoSteps != null) " · " else " ", false))
+                add(TextRun(row.target, row.targetIsCode))
+            }
         }
-        CodeText(
-            runs,
-            buildUiTextStyle(12.sp, lineHeight = 1.4f).copy(color = if (failed) colors.failInk else colors.muted),
-            InlineCodeStyle(11.5.sp, colors.ink),
-            Modifier.weight(1f),
-            maxLines = 2,
-        )
-        if (canOpen) Box(Modifier.padding(top = 2.dp)) { BureauIcon(if (open) BureauIcons.ChevronDown else BureauIcons.ChevronRight, colors.faint, size = 12.dp) }
+        val textStyle = buildUiTextStyle(12.sp, lineHeight = 1.4f).copy(color = colors.muted)
+        // The result sits right after the words, which give up room to it before they wrap.
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+            CodeText(runs, textStyle, InlineCodeStyle(11.5.sp, colors.ink), Modifier.weight(1f, fill = false), maxLines = 2)
+            when (row.result) {
+                WorkRowResult.Completed -> Unit
+                WorkRowResult.Failed -> Box(Modifier.padding(top = 2.dp).semantics { contentDescription = "Failed" }) { BureauIcon(BureauIcons.Close, colors.muted, size = 12.dp) }
+                WorkRowResult.Running -> Text("running", style = textStyle)
+                WorkRowResult.Declined -> Text("declined", style = textStyle)
+            }
+        }
+        if (row.canOpen) Box(Modifier.padding(top = 2.dp)) { BureauIcon(if (open) BureauIcons.ChevronDown else BureauIcons.ChevronRight, colors.faint, size = 12.dp) }
+    }
+}
+
+/** The icon each [WorkRowIcon] is drawn with, as the desktop's `WORK_ROW_ICONS`. */
+private val WORK_ROW_ICONS: Map<WorkRowIcon, ImageVector> = mapOf(
+    WorkRowIcon.Eye to BureauIcons.Eye,
+    WorkRowIcon.Search to BureauIcons.Search,
+    WorkRowIcon.Terminal to BureauIcons.Terminal,
+    WorkRowIcon.File to BureauIcons.File,
+    WorkRowIcon.Globe to BureauIcons.Globe,
+    WorkRowIcon.Puzzle to BureauIcons.Puzzle,
+    WorkRowIcon.Crew to BureauIcons.Crew,
+    WorkRowIcon.List to BureauIcons.List,
+    WorkRowIcon.Tasks to BureauIcons.Tasks,
+    WorkRowIcon.Sparkle to BureauIcons.Sparkle,
+    WorkRowIcon.Close to BureauIcons.Close,
+    WorkRowIcon.Question to BureauIcons.Question,
+    WorkRowIcon.Compress to BureauIcons.Compress,
+    WorkRowIcon.Clock to BureauIcons.Clock,
+    WorkRowIcon.Palette to BureauIcons.Palette,
+    WorkRowIcon.More to BureauIcons.MoreAcross,
+)
+
+/**
+ * Draws the steps of an open todo list, in the agent's order, one per line: the step's mark, then
+ * its text, which wraps. A finished step is quiet, its ring and check muted; the step in progress
+ * is lit, its ringed dot in the live colour and its words in ink; a step that has not started
+ * keeps an empty faint ring. Each mark is named for screen readers by its step's status.
+ *
+ * Ported from the desktop's `TodoStepList` (apps/desktop/src/renderer/screens/thread/work-rows.tsx).
+ */
+@Composable
+private fun TodoStepList(steps: List<TodoStep>) {
+    val colors = bureauColors
+    Column {
+        steps.forEach { step ->
+            val (mark, markColor, name) = when (step.status) {
+                TodoStepStatus.Completed -> Triple(BureauIcons.DoneMark, colors.muted, "Completed")
+                TodoStepStatus.InProgress -> Triple(BureauIcons.WaitingMark, colors.live, "In progress")
+                TodoStepStatus.Pending -> Triple(BureauIcons.PendingMark, colors.faint, "Pending")
+            }
+            Row(Modifier.padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+                Box(Modifier.padding(top = 2.dp).semantics { contentDescription = name }) { BureauIcon(mark, markColor, size = 12.dp) }
+                Text(
+                    step.text,
+                    style = buildUiTextStyle(12.sp, lineHeight = 1.4f),
+                    color = if (step.status == TodoStepStatus.InProgress) colors.ink else colors.muted,
+                )
+            }
+        }
     }
 }
 
