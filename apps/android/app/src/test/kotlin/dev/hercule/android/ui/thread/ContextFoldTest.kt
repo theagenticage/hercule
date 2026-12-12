@@ -5,9 +5,6 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.swipeDown
-import androidx.compose.ui.test.hasScrollAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.captureRoboImage
 import dev.hercule.android.ui.ScreenFrame
@@ -70,10 +67,8 @@ class ContextFoldTest {
     private fun captureThread(dark: Boolean, open: Boolean) {
         compose.setContent { ScreenFrame(dark) { DrawThread() } }
         if (open) {
+            // Drawn as the tap leaves it, with no scroll after: the fold stays under the finger.
             compose.onNodeWithText("Context sent with it").performClick()
-            // The list keeps its newest row at the bottom, so the opened block pushes the
-            // message up out of view. The user scrolls back up to it.
-            compose.onNode(hasScrollAction()).performTouchInput { swipeDown() }
         }
         compose.onRoot().captureRoboImage()
     }
