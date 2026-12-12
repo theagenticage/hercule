@@ -133,7 +133,7 @@ button.table-row.tbl-steps:hover + .table-row.tbl-steps::before {
   left: 0;
   padding-right: 6px;
   background: var(--surface);
-  color: var(--faint);
+  color: var(--muted);
   font-size: var(--t-12);
   white-space: nowrap;
   transform: translateY(-50%);
