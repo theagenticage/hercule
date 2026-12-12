@@ -911,6 +911,7 @@ export { findResumeBlockedReason } from "./threads/resume-blocked";
 export {
   archiveRows,
   buildArchiveTitle,
+  findArchiveAllBlockReason,
   findArchiveBlockReason,
   planArchiveAll,
   type ArchivePlan,
