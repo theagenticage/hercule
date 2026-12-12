@@ -1454,7 +1454,7 @@ describe("Workflows > the triggers panel", () => {
   it("pauses and resumes a start trigger, and shows its new status", async () => {
     const user = userEvent.setup();
     const { api, queryClient, live } = await openTriggers([ON_LABEL], {
-      overrides: { "GET /api/v1/notifications": { body: { items: [] } } },
+      overrides: { "GET /api/v1/notifications/count": { body: { count: 0 } } },
     });
     const panel = await findTriggersPanel();
     // The first push on each new subscription reads its queries again, so
@@ -1464,7 +1464,7 @@ describe("Workflows > the triggers panel", () => {
     });
     await waitForIdleRequests(queryClient);
     const notificationReads = () =>
-      api.calls.filter((call) => call.path === "/api/v1/notifications").length;
+      api.calls.filter((call) => call.path === "/api/v1/notifications/count").length;
     const readsBefore = notificationReads();
 
     await user.click(
@@ -1490,7 +1490,7 @@ describe("Workflows > the triggers panel", () => {
   it("resumes a tripped trigger with its held events, and reads the notifications again", async () => {
     const user = userEvent.setup();
     const { api, queryClient, live } = await openTriggers([TRIPPED], {
-      overrides: { "GET /api/v1/notifications": { body: { items: [] } } },
+      overrides: { "GET /api/v1/notifications/count": { body: { count: 0 } } },
     });
     const panel = await findTriggersPanel();
     // The first push on each new subscription reads its queries again, so
@@ -1500,7 +1500,7 @@ describe("Workflows > the triggers panel", () => {
     });
     await waitForIdleRequests(queryClient);
     const notificationReads = () =>
-      api.calls.filter((call) => call.path === "/api/v1/notifications").length;
+      api.calls.filter((call) => call.path === "/api/v1/notifications/count").length;
     const readsBefore = notificationReads();
 
     await user.click(

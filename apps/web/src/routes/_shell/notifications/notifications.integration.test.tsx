@@ -2,9 +2,9 @@
  * Tests for the notification center at `/notifications` and the sidebar's
  * count of new notifications.
  *
- * The stub controller serves `notification.query` from the notifications a
- * test holds, and applies `since`, `limit` and the cursor like the real
- * controller. It keeps the settings a test starts with and applies every
+ * The stub controller serves `notification.query` and `notification.count`
+ * from the notifications a test holds, and applies `since`, `limit`, the
+ * cursor and the count's cap like the real controller. It keeps the settings a test starts with and applies every
  * `settings.update`, so a test can check both what the screen wrote and what
  * it shows afterwards.
  */
@@ -12,7 +12,7 @@ import { describe, expect, it } from "vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { formatTimeContext } from "@hercule/client-core";
-import type { Notification } from "@hercule/contract";
+import { NOTIFICATION_COUNT_CAP, type Notification } from "@hercule/contract";
 import {
   buildErrorBody,
   expectInDocumentOrder,
@@ -88,6 +88,17 @@ const buildNotificationQuery =
     };
   };
 
+/** Builds `notification.count`: the notifications since `since`, at most the cap. */
+const buildNotificationCount =
+  (held: () => readonly Notification[]): Handler =>
+  (call: Call) => {
+    const since = new URLSearchParams(call.search).get("since");
+    const matching = held().filter(
+      (each) => since === null || Date.parse(each.createdAt) >= Date.parse(since),
+    );
+    return { body: { count: Math.min(matching.length, NOTIFICATION_COUNT_CAP) } };
+  };
+
 /**
  * Builds a stub controller holding `notifications` (read on every request, so
  * a test can add to the array) and user settings that start as `user`.
@@ -115,6 +126,7 @@ const buildController = ({
       return { body: { controller: {}, user: stored } };
     },
     "GET /api/v1/notifications": buildNotificationQuery(() => notifications),
+    "GET /api/v1/notifications/count": buildNotificationCount(() => notifications),
     ...handlers,
   });
   return { api, readStored: () => stored };
@@ -412,9 +424,10 @@ describe("the sidebar's notifications count", () => {
     const { live } = await renderApp({ path: "/check-in", api: api.fetch, token: "held" });
 
     expect(await within(getNotificationsLink()).findByText("2")).toBeDefined();
-    const read = api.calls.find((call) => call.path === "/api/v1/notifications");
+    const read = api.calls.find((call) => call.path === "/api/v1/notifications/count");
     expect(new URLSearchParams(read?.search).get("since")).toBe(marker);
-    expect(new URLSearchParams(read?.search).get("limit")).toBe("100");
+    // The count reads a number, never the notifications themselves.
+    expect(api.calls.some((call) => call.path === "/api/v1/notifications")).toBe(false);
 
     await waitFor(() => {
       expect(live.topics()).toContain("notification");
@@ -426,5 +439,15 @@ describe("the sidebar's notifications count", () => {
     });
 
     expect(await within(getNotificationsLink()).findByText("3")).toBeDefined();
+  });
+
+  it("reads 99+ once the count reaches the cap", async () => {
+    const notifications = Array.from({ length: NOTIFICATION_COUNT_CAP + 20 }, (_, index) =>
+      buildNotification(index + 1, index),
+    );
+    const { api } = buildController({ notifications });
+    await renderApp({ path: "/check-in", api: api.fetch, token: "held" });
+
+    expect(await within(getNotificationsLink()).findByText("99+")).toBeDefined();
   });
 });

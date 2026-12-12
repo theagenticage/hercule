@@ -1092,7 +1092,8 @@ export {
   type SenderReading,
   waitForOptionalReads,
 } from "./threads/sender";
-export { HELD_EVENT_PREVIEW_LIMIT, UNSEEN_COUNT_READ_LIMIT } from "./read-limits";
+export { HELD_EVENT_PREVIEW_LIMIT } from "./read-limits";
+export { readUnseenNotificationCount, type NotificationCountClient } from "./notification-count";
 export {
   resolveBrowserTimezone,
   resolveDisplayTimezone,
