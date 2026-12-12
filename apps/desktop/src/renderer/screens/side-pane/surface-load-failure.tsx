@@ -5,7 +5,7 @@
  * module is the one that failed.
  */
 import type { JSX } from "react";
-import { useRouterState } from "@tanstack/react-router";
+import { useRouteContext, useRouterState } from "@tanstack/react-router";
 import { readErrorMessage } from "@hercule/client-core";
 import { reloadOnScreen } from "../../app/last-screen";
 import "./surface-load-failure.css";
@@ -40,6 +40,7 @@ export function SurfaceLoadFailure({
   readonly onClose: () => void;
 }): JSX.Element {
   const { title, closeLabel } = FAILED_PART_WORDS[part];
+  const { controller } = useRouteContext({ from: "/_connected" });
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   return (
     <div className="surface-load-failure">
@@ -58,7 +59,7 @@ export function SurfaceLoadFailure({
           type="button"
           className="btn"
           onClick={() => {
-            reloadOnScreen(pathname);
+            reloadOnScreen(controller.url, pathname);
           }}
         >
           Reload Hercule

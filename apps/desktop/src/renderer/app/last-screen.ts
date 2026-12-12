@@ -16,7 +16,10 @@
  * A reload asked for with `reloadOnScreen` opens the screen it names once,
  * before the stored one and whatever Open on says, because the user expects
  * to stay where they were. It is kept in `sessionStorage`, which lives as long
- * as the window and survives its reload.
+ * as the window and survives its reload, together with the controller it
+ * belongs to. It holds until the reloaded window opens a counted screen, so a
+ * sign-in the reload asks for, when the token was not stored, still leads
+ * there; a launch on another controller forgets it.
  *
  * A screen opened at launch is marked in its history entry's state. The user
  * did not ask for that screen this time, so when what it shows is gone, its
@@ -73,29 +76,36 @@ const buildStorageKey = (controllerUrl: string): string => `last-screen:${contro
  */
 const buildLegacyThreadKey = (controllerUrl: string): string => `last-thread:${controllerUrl}`;
 
-/** The `sessionStorage` key that holds the screen a reload opens again (`reloadOnScreen`). */
+/**
+ * The `sessionStorage` key that holds the screen a reload opens again, and
+ * the controller it belongs to (`reloadOnScreen`).
+ */
 const RELOAD_SCREEN_KEY = "reload-screen";
 
 /**
- * Reloads the window, and opens the screen at `path` again once it has
- * reloaded, whatever Open on says. A reload clears everything the window
- * holds in memory, such as what the user typed in a composer and has not
- * sent.
+ * Reloads the window, and opens the screen at `path` on `controllerUrl` again
+ * once it has reloaded, whatever Open on says. A reload clears everything the
+ * window holds in memory, such as what the user typed in a composer and has
+ * not sent.
  */
-export const reloadOnScreen = (path: string): void => {
-  sessionStorage.setItem(RELOAD_SCREEN_KEY, path);
+export const reloadOnScreen = (controllerUrl: string, path: string): void => {
+  sessionStorage.setItem(RELOAD_SCREEN_KEY, JSON.stringify({ controllerUrl, path }));
   location.reload();
 };
 
 /**
- * Returns the path `reloadOnScreen` stored before the window reloaded, or
- * `null` when there is none, and forgets it, so only the launch right after
- * the reload opens it.
+ * Returns the path `reloadOnScreen` stored for `controllerUrl` before the
+ * window reloaded, or `null` when there is none. A path stored for another
+ * controller is forgotten.
  */
-const takeReloadScreen = (): string | null => {
-  const path = sessionStorage.getItem(RELOAD_SCREEN_KEY);
+const readReloadScreen = (controllerUrl: string): string | null => {
+  const stored = sessionStorage.getItem(RELOAD_SCREEN_KEY);
+  if (stored === null) return null;
+  // Only `reloadOnScreen` writes this key, so it always holds its JSON.
+  const reload = JSON.parse(stored) as { controllerUrl: string; path: string };
+  if (reload.controllerUrl === controllerUrl) return reload.path;
   sessionStorage.removeItem(RELOAD_SCREEN_KEY);
-  return path;
+  return null;
 };
 
 /**
@@ -178,7 +188,8 @@ const leadsToCountedScreen = (router: RegisteredRouter, path: string): boolean =
  * - otherwise the new-thread screen, so the app never opens on a "not found".
  *
  * Call it before the router first loads, and again after a sign-in, because
- * a sign-in comes before the screen a launch opens.
+ * a sign-in comes before the screen a launch opens. The screen a reload asked
+ * for is forgotten once a counted screen opens (`trackLastScreen`).
  */
 export const openLaunchScreen = (
   router: RegisteredRouter,
@@ -186,14 +197,16 @@ export const openLaunchScreen = (
   openOn: Appearance["openOn"],
 ): void => {
   const path =
-    takeReloadScreen() ?? (openOn === "office" ? "/office" : readLastScreen(controllerUrl));
+    readReloadScreen(controllerUrl) ??
+    (openOn === "office" ? "/office" : readLastScreen(controllerUrl));
   const screen = path !== null && leadsToCountedScreen(router, path) ? path : "/";
   router.history.replace(screen, { openedAtLaunch: true });
 };
 
 /**
  * Stores each counted screen `router` settles on as the last screen for
- * `controllerUrl`, for as long as the router lives.
+ * `controllerUrl`, for as long as the router lives. The first one is where a
+ * launch arrived, so it also forgets the screen a reload asked for.
  *
  * Quitting the app navigates nowhere, so the screen open at quit stays
  * stored. A screen whose record turns out to be gone is stored as well: the
@@ -208,10 +221,10 @@ export const openLaunchScreen = (
  */
 export const trackLastScreen = (router: RegisteredRouter, controllerUrl: string): void => {
   router.subscribe("onResolved", ({ fromLocation, toLocation }) => {
+    if (!countsAsLastScreen(router.state.matches.map((match) => match.routeId))) return;
+    sessionStorage.removeItem(RELOAD_SCREEN_KEY);
     if (isOpenedAtLaunch(toLocation) && !isHistoryReturn(fromLocation, toLocation)) return;
-    if (countsAsLastScreen(router.state.matches.map((match) => match.routeId))) {
-      rememberLastScreen(controllerUrl, toLocation.pathname);
-    }
+    rememberLastScreen(controllerUrl, toLocation.pathname);
   });
 };
 

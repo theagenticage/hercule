@@ -157,11 +157,21 @@ describe("a launch", () => {
     // jsdom does not navigate; the launches below stand for the reloaded window.
     const reload = vi.fn();
     vi.stubGlobal("location", { ...location, reload });
-    reloadOnScreen(threadPath);
+    reloadOnScreen(CONTROLLER_URL, threadPath);
     expect(reload).toHaveBeenCalledOnce();
     vi.unstubAllGlobals();
 
     expect((await launch("office")).router.state.location.pathname).toBe(threadPath);
+    cleanup();
+    expect((await launch("office")).router.state.location.pathname).toBe("/office");
+  });
+
+  it("forgets the screen a reload asked for when it launches on another controller", async () => {
+    vi.stubGlobal("location", { ...location, reload: vi.fn() });
+    reloadOnScreen("http://another.test", threadPath);
+    vi.unstubAllGlobals();
+
+    expect((await launch("office")).router.state.location.pathname).toBe("/office");
     cleanup();
     expect((await launch("office")).router.state.location.pathname).toBe("/office");
   });
@@ -186,6 +196,24 @@ describe("a sign-in at launch", () => {
       expect(readStoredScreen()).toBe(threadPath);
       cleanup();
     }
+  });
+
+  it("leads to the screen a reload asked for, when the reload lost the token", async () => {
+    vi.stubGlobal("location", { ...location, reload: vi.fn() });
+    reloadOnScreen(CONTROLLER_URL, threadPath);
+    vi.unstubAllGlobals();
+
+    const { router } = await launch("office", null);
+    expect(router.state.location.pathname).toBe("/login");
+    const user = userEvent.setup();
+    await user.type(screen.getByRole("textbox", { name: "Username" }), "rogier");
+    await user.type(screen.getByLabelText("Password"), "hunter2");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(threadPath);
+    });
+    cleanup();
+    expect((await launch("office")).router.state.location.pathname).toBe("/office");
   });
 });
 
