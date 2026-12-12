@@ -1803,6 +1803,9 @@ export type EntityLinkInput = Schema.Schema.Type<typeof EntityLinkInput>;
  * wrote, in the order of `toRefs`. A target the caller had already linked to
  * `fromRef`, in either direction, is left out: nothing changed for it. A
  * caller that wants to undo the call unlinks only the targets in `created`.
+ * When the user links a pair they called "Not related" after an agent linked
+ * it, the agent's claim is restored rather than a claim of the user's written,
+ * and the target is in `created`.
  *
  * `refused` lists, for a session, the targets the user called "Not related"
  * to `fromRef` after an agent linked them. An agent never links such a pair

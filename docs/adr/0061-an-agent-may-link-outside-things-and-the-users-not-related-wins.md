@@ -22,8 +22,8 @@ Until now a link was the user's alone: `externalEntity.link` and `externalEntity
 1. **An agent's link is a claim of its own type, `agent`.** It sits between `person` and `text` in firmness, and it joins and groups like a `person` claim. It is stamped with the session that made it (`session:<id>`) and keeps the id of the Agent the session ran as (null for a Thread), so the Inbox names who linked the pair ("Triage linked these") after the session is pruned. It has no foreign key: a deleted Agent leaves its links, which then read as an agent's. One agent claim per pair and direction is kept, whichever session made it.
 2. **Linking is the grant `entity.link`, and only the user gives it.** A session may link and unlink when its profile holds `entity.link`. The grant is in `GRANTS_ONLY_THE_USER_GIVES`, so the seeded `unrestricted` profile does not hold it, and no session can give it to another. A run is refused: a step acts as its session, and a run actor has no profile to hold the grant.
 3. **A session takes back only an agent's link.** An unlink by a session deletes the current agent claims of the pair and nothing else. A link the user made, or one a source reports, stays.
-4. **The user's "Not related" wins.** When the user unlinks a pair that an agent linked, the agent claim is kept with the state `refused`. A refused claim joins nothing and is never read as a link. An agent that links the pair again writes nothing, and the answer names the pair in `refused`, so the agent learns the user decided. The user can still link the pair: that writes a `person` claim.
-5. **The Inbox shows the difference.** A pair linked by an agent reads "<Agent> linked these", and its button reads "Not related". A pair the user linked keeps "You linked these" and "Unlink". The CLI's `entity group` prints `agent <name>` beside such a pair.
+4. **The user's "Not related" wins.** When the user unlinks a pair that an agent linked, the agent claim is kept with the state `refused`. A refused claim joins nothing and is never read as a link. An agent that links the pair again writes nothing, and the answer names the pair in `refused`, so the agent learns the user decided. The user takes it back by linking the pair again, which is what Undo after "Not related" does: the agent's claim is current again and no `person` claim is written, so the pair reads "<Agent> linked these" as it did.
+5. **The Inbox shows the difference.** A pair linked by an agent reads "<Agent> linked these", and its button reads "Not related". A pair the user linked keeps "You linked these" and "Unlink". Both buttons are in the group pane and in the Linked section of a thing's pane, because an agent may link an Inbox thing to one outside the Inbox, and that thing has no group pane. The CLI's `entity group` prints `agent <name>` beside such a pair.
 
 ## Considered options
 
@@ -31,7 +31,7 @@ Until now a link was the user's alone: `externalEntity.link` and `externalEntity
 - **Delete the agent's claim on "Not related".** Rejected: the next run links the pair again. Keeping it refused is the record that the user decided.
 - **Let `unrestricted` hold `entity.link`.** Rejected: every Thread could regroup the Inbox. The user gives the grant to the one profile that should link.
 - **Let a run actor link.** Rejected: a run has no profile, so nothing the user chose would limit it.
-- **Undo after "Not related" restores the agent's claim.** Not done in this slice: undo re-links the pair as the user's own link, as it did before. The pair is linked again, but now reads "You linked these".
+- **Undo after "Not related" writes the user's own link.** Rejected: the pair would then read "You linked these", a claim the user never made, and a later Not related would be an Unlink.
 
 ## Consequences
 
