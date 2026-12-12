@@ -35,8 +35,9 @@ const isAnimationPlaying = (element: Element): boolean =>
  * lists it, with `DiffFileCard`. The surface draws only the diffs of the
  * files in and near its view (`drawn`), so only an unfolded drawn file reads
  * its diff and draws it; an undrawn file draws its header and keeps its
- * body's room. A file stays drawn while a comment form in it is open
- * (`DiffHoldContext`), so the form keeps its text. A read still waiting when
+ * body's room. A file stays drawn while a comment form in it is open or
+ * lines in it are picked (`DiffHoldContext`), so the form keeps its text
+ * and the pick its lines. A read still waiting when
  * the file stops being drawn, and no other part of the surface wants it, is
  * not sent. "Not current" says when the last read of it failed.
  *
@@ -114,15 +115,15 @@ export const DiffFile = memo(function DiffFile({
 }): JSX.Element {
   const { client } = useRouteContext({ from: "/_shell" });
   const sectionRef = useRef<HTMLElement>(null);
-  // The comment forms open in the file, which keep it drawn.
-  const [openForms, setOpenForms] = useState(0);
+  // What keeps the file drawn: its open comment forms and its picked lines.
+  const [holds, setHolds] = useState(0);
   const holdDiff = useStableCallback(() => {
-    setOpenForms((count) => count + 1);
+    setHolds((count) => count + 1);
     return () => {
-      setOpenForms((count) => count - 1);
+      setHolds((count) => count - 1);
     };
   });
-  const shown = drawn || openForms > 0;
+  const shown = drawn || holds > 0;
   // An undrawn file does not observe its diff, so a read of it still waiting is not sent once
   // no part of the surface wants it. It still draws what the cache holds when it renders.
   const subscribed = useDocumentVisible() && shown;

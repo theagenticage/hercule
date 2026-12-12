@@ -15,6 +15,7 @@
  */
 import {
   useCallback,
+  useContext,
   useEffect,
   useRef,
   useState,
@@ -37,6 +38,7 @@ import {
   type PickPoint,
 } from "@hercule/client-core/changes";
 import { useStableCallback } from "../use-stable-callback";
+import { DiffHoldContext, DiffPickContext } from "./diff-hold";
 import { takeEscapeFirst } from "./draft-escape";
 
 /**
@@ -548,6 +550,22 @@ export function DiffView({
     gesture.current?.stop();
     gesture.current = null;
   };
+  // Picked lines keep their diff drawn, wherever the list scrolls, so a shift-click or the "+"
+  // can still extend them, and a pick in another diff drops them, so only one diff is held.
+  const holdDiff = useContext(DiffHoldContext);
+  const takePick = useContext(DiffPickContext);
+  useEffect(() => {
+    if (!holdsEscape) return undefined;
+    const giveBack = takePick?.(() => {
+      drop();
+      setPick(null);
+    });
+    const release = holdDiff?.();
+    return () => {
+      giveBack?.();
+      release?.();
+    };
+  }, [holdsEscape, takePick, holdDiff]);
   /** Returns the press, or null when there is none or it was not made on this thread and patch, which it then drops. */
   const current = (): Gesture | null => {
     const press = gesture.current;

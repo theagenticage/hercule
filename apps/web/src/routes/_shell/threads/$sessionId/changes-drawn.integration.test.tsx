@@ -5,10 +5,15 @@
  * when its file leaves that window is never sent, and nothing is sent once
  * the tab closes. A comment form open in a file keeps its diff drawn.
  *
+ * Lines picked in a diff keep it drawn too, and one pick at a time.
+ *
  * jsdom does no layout, so an IntersectionObserver stand-in lets the test say
- * which files show, and the diff library is replaced by a stand-in that
- * marks a drawn diff and offers the gutter's "+".
+ * which files show. jsdom draws no shadow root the diff library could fill,
+ * so its `FileDiff` is replaced by a stand-in that marks a drawn diff, keeps
+ * the props the app's adapter draws it with, and offers the gutter's "+":
+ * the tests call the handlers the library would.
  */
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -17,7 +22,7 @@ import { buildCheckout, buildWorkspace } from "@hercule/client-core/threads/test
 import type { QueryClient } from "@tanstack/react-query";
 import type { FileDiff } from "@hercule/contract";
 import { renderApp, stubApi, type Call } from "../../../../app/testing";
-import type { DiffCommenting } from "../../../../screens/changes/diff-view";
+import type { DiffSelectionHandlers } from "../../../../screens/changes/diff-view";
 import {
   ACCOUNT_STARTED,
   PROFILE_STARTED,
@@ -31,28 +36,68 @@ import {
 vi.mock("../../../../screens/changes/diff-view", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../../screens/changes/diff-view")>()),
   preloadDiffHighlighter: () => Promise.resolve(),
-  DiffView: ({
-    notes,
-    commenting,
-  }: {
-    readonly notes: readonly { readonly key: string; readonly content: unknown }[];
-    readonly commenting: DiffCommenting | undefined;
-  }) => (
-    <div data-stub-diff="">
-      {notes.map((note) => (
-        <div key={note.key}>{note.content as never}</div>
-      ))}
-      <button
-        type="button"
-        onClick={() => {
-          commenting?.onComment({ side: "new", startLine: 1, endLine: 1 });
-        }}
-      >
-        Comment on line 1
-      </button>
-    </div>
-  ),
 }));
+
+/** What the stand-in for the library's `FileDiff` keeps of the props it is drawn with. */
+interface DrawnDiff {
+  readonly fileDiff: { readonly name: string };
+  readonly options: Partial<DiffSelectionHandlers>;
+  readonly selectedLines: unknown;
+  readonly lineAnnotations: readonly { readonly metadata: { readonly key: string } }[];
+  readonly renderAnnotation: (annotation: unknown) => ReactNode;
+}
+
+const library = vi.hoisted(() => ({
+  /** The props each file's diff is drawn with, by path, while it is in the page. */
+  drawn: new Map<string, DrawnDiff>(),
+  /** How many times each file's diff was put in the page, by path. */
+  mounts: new Map<string, number>(),
+}));
+
+/** A range of lines as the library reports it. */
+type SelectedLineRange = NonNullable<Parameters<DiffSelectionHandlers["onLineSelectionStart"]>[0]>;
+
+/** Line 1 of a file's new side, as the library reports it. */
+const LINE_1: SelectedLineRange = { start: 1, end: 1, side: "additions" };
+
+vi.mock("@pierre/diffs/react", async (importOriginal) => {
+  const { useEffect } = await import("react");
+  return {
+    ...(await importOriginal<Record<string, unknown>>()),
+    FileDiff: function FileDiff(props: DrawnDiff) {
+      const path = props.fileDiff.name;
+      library.drawn.set(path, props);
+      useEffect(() => {
+        library.drawn.set(path, props);
+      });
+      useEffect(() => {
+        library.mounts.set(path, (library.mounts.get(path) ?? 0) + 1);
+        return () => {
+          library.drawn.delete(path);
+        };
+      }, [path]);
+      const { options } = props;
+      return (
+        <div data-stub-diff="">
+          {props.lineAnnotations.map((annotation) => (
+            <div key={annotation.metadata.key}>{props.renderAnnotation(annotation)}</div>
+          ))}
+          {/* A press and release on the gutter's "+", as the library reports one. */}
+          <button
+            type="button"
+            onClick={() => {
+              options.onLineSelectionStart?.(LINE_1);
+              options.onGutterUtilityClick?.(LINE_1);
+              options.onLineSelectionEnd?.(null);
+            }}
+          >
+            Comment on line 1
+          </button>
+        </div>
+      );
+    },
+  };
+});
 
 /** The files' elements the stand-in observer watches, and the callback that reports on them. */
 const watched = new Set<Element>();
@@ -79,6 +124,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  library.mounts.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   sessionStorage.clear();
@@ -346,4 +392,54 @@ it("fades in a diff that arrives on screen once, until its animation ends, and n
   await userEvent.click(within(section(0)).getByRole("button", { expanded: false }));
   expect(section(0).querySelector("[data-stub-diff]")).not.toBeNull();
   expect(section(0).querySelector("[data-diff-arriving]")).toBeNull();
+});
+
+/** Calls the handlers the library calls for a press on `range` in the diff of `path`, and for its release. */
+const pressLines = (path: string, range: SelectedLineRange, release = true): void => {
+  act(() => {
+    library.drawn.get(path)!.options.onLineSelectionStart!(range);
+  });
+  if (!release) return;
+  act(() => {
+    library.drawn.get(path)!.options.onLineSelectionEnd!(null);
+  });
+};
+
+it("keeps a picked line, and its diff in the page, however far the list scrolls, one pick at a time", async () => {
+  await openChanges();
+  showFiles([0]);
+  await waitFor(() => {
+    expect(readDrawn()).toEqual(pathsOf(span(0, 2)));
+  });
+  const mounts = library.mounts.get(pathOf(0));
+  // A press scrolled away from before its release.
+  pressLines(pathOf(0), LINE_1, false);
+  showFiles([30]);
+  await waitFor(() => {
+    expect(readDrawn()).toEqual([pathOf(0), ...pathsOf(span(28, 32))]);
+  });
+  act(() => {
+    library.drawn.get(pathOf(0))!.options.onLineSelectionEnd!(null);
+  });
+  expect(library.drawn.get(pathOf(0))!.selectedLines).toEqual(LINE_1);
+  // Back again, the very diff the line was picked in extends it on a shift-click.
+  showFiles([0]);
+  expect(library.mounts.get(pathOf(0))).toBe(mounts);
+  pressLines(pathOf(0), { start: 1, end: 2, side: "additions", endSide: "additions" });
+  const first = document.querySelector<HTMLElement>(`[data-file-path="${pathOf(0)}"]`)!;
+  expect(within(first).getByRole("textbox")).toBeDefined();
+  // A pick in another file drops the one before, whose diff the list then lets go.
+  await userEvent.click(within(first).getByRole("button", { name: "Cancel" }));
+  // The focus Cancel held leaves with it, unannounced, so the list keeps its file until it moves.
+  await userEvent.click(screen.getByRole("region", { name: "Changed files' diffs" }));
+  pressLines(pathOf(1), LINE_1);
+  showFiles([30]);
+  await waitFor(() => {
+    expect(readDrawn()).toEqual([pathOf(1), ...pathsOf(span(28, 32))]);
+  });
+  pressLines(pathOf(30), LINE_1);
+  await waitFor(() => {
+    expect(readDrawn()).toEqual(pathsOf(span(28, 32)));
+  });
+  expect(library.drawn.get(pathOf(30))!.selectedLines).toEqual(LINE_1);
 });

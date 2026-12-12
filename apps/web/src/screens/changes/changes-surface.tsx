@@ -4,7 +4,15 @@
  * with `import()` the first time a Changes tab opens, together with the
  * diff's library and its highlighter, so none of it is on the first paint.
  */
-import { useEffect, useEffectEvent, useRef, useState, type JSX, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type JSX,
+  type ReactNode,
+} from "react";
 import { flushSync } from "react-dom";
 import { useQueries, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
@@ -53,6 +61,7 @@ import { readDiffKey, type DiffKeyAction } from "./diff-keys";
 import { DIFF_TOKENS } from "./diff-view";
 import { FileRows } from "./file-rows";
 import { ReviewThreadCard } from "./review-thread-card";
+import { DiffPickContext } from "./diff-hold";
 import { useChangesRefresh } from "./use-changes-refresh";
 import { useDiffLayout } from "./use-diff-layout";
 import { CHANGES_SCROLLER_ATTRIBUTE } from "./use-file-diffs";
@@ -125,8 +134,9 @@ const findCurrentFile = (sections: readonly HTMLElement[], scroller: HTMLElement
  *   drawn, but only the diffs of the files on screen and `FILE_OVERSCAN`
  *   past each edge are drawn and read, at most 4 reads at a time, and the 2
  *   files after those and the 1 before are read ahead (`pickObservedPaths`).
- *   A read still waiting when its file leaves that window is not sent. A
- *   file over 400 changed lines, a lockfile and a generated file start
+ *   A read still waiting when its file leaves that window is not sent. The
+ *   file holding the focus, an open form or the lines picked (one pick at
+ *   a time) stays drawn wherever the list scrolls. A file over 400 changed lines, a lockfile and a generated file start
  *   folded, and so does a file marked Viewed.
  *
  * It reads the file list when it opens and again 2 seconds after the thread
@@ -316,6 +326,17 @@ export function ChangesSurface({
   // The file that holds the focus, whose diff stays drawn however far the list scrolls: a
   // focused element taken out of the page drops the focus to the page's body.
   const [focusedPath, setFocusedPath] = useState<string | undefined>(undefined);
+
+  // Lines are picked in one diff at a time, which its pick keeps drawn: a pick in another diff
+  // drops the one before (`DiffPickContext`).
+  const dropPick = useRef<(() => void) | undefined>(undefined);
+  const takePick = useCallback((drop: () => void) => {
+    dropPick.current?.();
+    dropPick.current = drop;
+    return () => {
+      if (dropPick.current === drop) dropPick.current = undefined;
+    };
+  }, []);
 
   // Only the diffs of the files on screen and `FILE_OVERSCAN` past each edge are drawn, with
   // the file holding the focus and the file of the comment to focus.
@@ -654,7 +675,7 @@ export function ChangesSurface({
           if (!event.currentTarget.contains(event.relatedTarget)) setFocusedPath(undefined);
         }}
       >
-        {body}
+        <DiffPickContext value={takePick}>{body}</DiffPickContext>
       </div>
     </section>
   );
