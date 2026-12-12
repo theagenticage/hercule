@@ -329,7 +329,7 @@ export const UserMessage = memo(function UserMessage({
   readonly today: number;
   readonly steered?: boolean;
   readonly sending?: boolean;
-  readonly unsent?: boolean;
+  readonly unsent?: boolean | undefined;
   readonly sender?: SenderReading | "loading";
   readonly skills?: readonly string[];
   readonly sessionId?: string;
