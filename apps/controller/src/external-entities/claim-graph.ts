@@ -215,8 +215,8 @@ export const makeClaimGraph = (sql: SqlClient.SqlClient) => {
      * for the detail read of one entity.
      *
      * A pair of peers appears once, in either direction, under its firmest
-     * claim: `source`, then `person`, then `text` (see `readLinksAndHints`).
-     * It is a link when a source or a person claims it, else a hint. It
+     * claim: `source`, then `person`, then `agent`, then `text` (see `readLinksAndHints`).
+     * It is a link when a source, a person or an agent claims it, else a hint. It
      * returns at most `limit + 1` of each, so the caller can tell that some
      * were cut. A claim names only its plugin or its actor, never the
      * Connection. The conflicts are the claims stored as `conflicted` that

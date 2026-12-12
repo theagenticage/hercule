@@ -194,6 +194,29 @@
   font-size: var(--t-12);
   line-height: 16px;
 }
+/* Unlink or Not related, after the words of who linked the thing: drawn like the group pane's, shown while the row is hovered or holds the focus. */
+.ib-pane-unlink {
+  padding: 0 4px;
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: var(--t-12);
+  line-height: 16px;
+  text-decoration: underline;
+  text-decoration-color: var(--line);
+  text-underline-offset: 2px;
+  opacity: 0;
+}
+.ib-pane-link:hover .ib-pane-unlink,
+.ib-pane-link:focus-within .ib-pane-unlink {
+  opacity: 1;
+}
+.ib-pane-unlink:hover {
+  color: var(--ink);
+}
+.ib-pane-unlink:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
 
 /* What happened: the time, then the sentence. */
 .ib-pane-history li {

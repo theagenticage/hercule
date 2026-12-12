@@ -32,7 +32,7 @@ const VIEW: InboxGroupPaneView = {
       from: { pluginId: "github", name: "#6244", isIdentifier: true },
       to: { pluginId: "github", name: "Cache the cost", isIdentifier: false },
       claim: "You linked these",
-      canUnlink: true,
+      unlink: "Unlink",
     },
     {
       fromRef: "github:pull:6244",
@@ -40,7 +40,15 @@ const VIEW: InboxGroupPaneView = {
       from: { pluginId: "github", name: "#6244", isIdentifier: true },
       to: { pluginId: "github", name: "#10", isIdentifier: true },
       claim: "GitHub reports this",
-      canUnlink: false,
+      unlink: undefined,
+    },
+    {
+      fromRef: "github:issue:9",
+      toRef: "sentry:issue:WEBSHOP-3DS",
+      from: { pluginId: "github", name: "Cache the cost", isIdentifier: false },
+      to: { pluginId: "sentry", name: "WEBSHOP-3DS", isIdentifier: true },
+      claim: "Triage linked these",
+      unlink: "Not related",
     },
   ],
   isCut: false,
@@ -60,7 +68,7 @@ const renderPane = (view: InboxGroupPaneView = VIEW) => {
 };
 
 describe("InboxGroupPane", () => {
-  it("walks to members, unlinks only user-claimed pairs with both ends, and shows cut note when truncated", async () => {
+  it("walks to members, unlinks only user- or agent-claimed pairs with both ends, and shows cut note when truncated", async () => {
     const calls = renderPane();
     expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(VIEW.title);
     expect(screen.queryByText(/so the list is cut/)).toBeNull();
@@ -73,6 +81,14 @@ describe("InboxGroupPane", () => {
     expect(calls.onUnlink).toHaveBeenCalledWith(
       { ref: "github:pull:6244", identifier: "#6244", title: "" },
       { ref: "github:issue:9", identifier: "", title: "Cache the cost" },
+    );
+    expect(screen.getByText("Triage linked these")).toBeTruthy();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Cache the cost and WEBSHOP-3DS are not related" }),
+    );
+    expect(calls.onUnlink).toHaveBeenLastCalledWith(
+      { ref: "github:issue:9", identifier: "", title: "Cache the cost" },
+      { ref: "sentry:issue:WEBSHOP-3DS", identifier: "WEBSHOP-3DS", title: "" },
     );
 
     calls.rerender(

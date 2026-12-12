@@ -287,6 +287,10 @@ export interface NounRow {
  * controller refuses a session token for it with 403 even when the session's
  * profile holds the grant, so requesting the grant would not help.
  */
+/** The forbidden line of `entity link` and `entity unlink`. */
+const ENTITY_LINK_FORBIDDEN =
+  "the session's profile does not hold `entity.link`, which only the user gives, or a workflow step called it; ask the user to link the things instead";
+
 const USER_ONLY_FORBIDDEN =
   "only the user may make this call: a session token is refused whatever grants its profile holds, so a Permission Request cannot help; ask the user to run the command instead";
 
@@ -1853,7 +1857,7 @@ export const CLI = {
 
   "externalEntity.link": {
     command: "entity link",
-    help: "Links one thing from another system to one or more others, as your own claims, in one call. Linked tickets and pull requests show together on the Inbox and on Work. A thing may be one Hercule has not read yet; it is read on the next refresh. Nothing is written on any source. All or none: if one target is not a ref, is the thing itself or is given twice, nothing is linked. Returns `created`, the targets this call linked; one you had linked already is left out and nothing changed for it. Remove links with `hercule entity unlink`. At most 1000 targets.",
+    help: "Links one thing from another system to one or more others, in one call. Linked tickets and pull requests show together on the Inbox and on Work. Run by the user, the links are the user's own. Run by a session whose profile holds `entity.link`, such as triage, they are an agent's: the Inbox says which Agent linked them, and the user can call them Not related. The user linking such a pair again takes Not related back and restores the agent's link. A thing may be one Hercule has not read yet; it is read on the next refresh. Nothing is written on any source. All or none: if one target is not a ref, is the thing itself or is given twice, nothing is linked. Returns `created`, the targets this call linked; one you had linked already is left out and nothing changed for it. For a session, `refused` lists the targets the user called Not related: an agent never links those again. Remove links with `hercule entity unlink`. At most 1000 targets.",
     examples: [
       {
         args: [
@@ -1884,14 +1888,14 @@ export const CLI = {
       },
     },
     errors: {
-      forbidden: USER_ONLY_FORBIDDEN,
+      forbidden: ENTITY_LINK_FORBIDDEN,
       invalid_state:
         "a target is the thing itself, is given twice, or is not a ref; the message says which. Nothing was linked",
     },
   },
   "externalEntity.unlink": {
     command: "entity unlink",
-    help: "Removes your own links between one thing and one or more others, in either direction, in one call. Returns one entry per target: whether a link was removed, and the firmest claim that still joins the two, if a source or a mention is left. Only your own link can be removed here. Nothing is written on any source. At most 1000 targets.",
+    help: "Removes links between one thing and one or more others, in either direction, in one call. Run by the user, it removes the user's own links and marks every agent's link Not related, so no agent links the pair again. Run by a session whose profile holds `entity.link`, it removes only agents' links. Returns one entry per target: whether a link was removed, and the firmest claim that still joins the two, if one is left. A source's link and a mention stay. Nothing is written on any source. At most 1000 targets.",
     examples: [
       {
         args: [
@@ -1911,9 +1915,11 @@ export const CLI = {
         flag: "to",
         help: "The external ref of a thing to unlink it from; repeat the flag for several.",
       },
+      // Only the desktop app's Undo after Link to… sets it; a person at a terminal has no use for it.
+      undoesLink: { hidden: true },
     },
     errors: {
-      forbidden: USER_ONLY_FORBIDDEN,
+      forbidden: ENTITY_LINK_FORBIDDEN,
       invalid_state: "a target is given twice. Nothing was unlinked",
     },
   },

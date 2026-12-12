@@ -7,6 +7,7 @@ import { TEST_PLUGINS } from "./inbox-row.testing";
 const renderThing = (props: Partial<Parameters<typeof InboxPaneThing>[0]> = {}) => {
   const onViewTask = vi.fn();
   const onGoTo = vi.fn();
+  const onUnlink = vi.fn();
   const view = render(
     <InboxPaneThing
       title="Fix the checkout total"
@@ -19,10 +20,11 @@ const renderThing = (props: Partial<Parameters<typeof InboxPaneThing>[0]> = {}) 
       plugins={TEST_PLUGINS}
       onViewTask={onViewTask}
       onGoTo={onGoTo}
+      onUnlink={onUnlink}
       {...props}
     />,
   );
-  return { onViewTask, onGoTo, unmount: view.unmount };
+  return { onViewTask, onGoTo, onUnlink, unmount: view.unmount };
 };
 
 describe("InboxPaneThing", () => {
@@ -73,5 +75,43 @@ describe("InboxPaneThing", () => {
     expect(screen.queryByRole("button", { name: /Unlink/ })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Checkout total is off" }));
     expect(onGoTo).toHaveBeenCalledWith("linear:ENG-9");
+  });
+
+  it("offers Unlink for the user's link and Not related for an agent's, and none for a source's", async () => {
+    const yours = {
+      ref: "linear:ENG-7",
+      pluginId: "linear",
+      title: "Basket rounds down",
+      identifier: "ENG-7",
+      claim: "You linked this",
+      unlink: "Unlink",
+    } as const;
+    const agents = {
+      ref: "linear:ENG-8",
+      pluginId: "linear",
+      title: "Slots time out",
+      identifier: "ENG-8",
+      claim: "Triage linked this",
+      unlink: "Not related",
+    } as const;
+    const { onUnlink } = renderThing({
+      links: [
+        yours,
+        agents,
+        {
+          ref: "linear:ENG-9",
+          pluginId: "linear",
+          title: "Checkout total is off",
+          identifier: "ENG-9",
+          claim: "Linear reports this",
+        },
+      ],
+    });
+
+    await userEvent.click(screen.getByRole("button", { name: "Unlink ENG-7" }));
+    expect(onUnlink).toHaveBeenLastCalledWith(yours);
+    await userEvent.click(screen.getByRole("button", { name: "ENG-8 is not related" }));
+    expect(onUnlink).toHaveBeenLastCalledWith(agents);
+    expect(screen.queryByRole("button", { name: /ENG-9/ })).toBeNull();
   });
 });

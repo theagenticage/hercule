@@ -5,8 +5,9 @@
  * a stack on Work.
  *
  * A pair of peers is drawn under its firmest current claim (`source`, then
- * `person`, then `text`). It is a link when a source or a person claims it,
- * and a hint when only text does. A claim whose target is still pending
+ * `person`, then `agent`, then `text`). It is a link when a source, a person
+ * or an agent claims it, and a hint when only text does. An agent claim the
+ * user refused ("Not related") is not current, so it is neither. A claim whose target is still pending
  * (`unresolved:...`) names no ref yet, so it is never a link, a hint or a peer.
  *
  * Every read is one statement however many refs it is given.
@@ -37,7 +38,7 @@ import {
 } from "./entity-records";
 
 /** The claim types, from firmest to weakest. A pair is drawn under its firmest claim. */
-export const CLAIM_TYPES_FIRMEST_FIRST = ["source", "person", "text"] as const;
+export const CLAIM_TYPES_FIRMEST_FIRST = ["source", "person", "agent", "text"] as const;
 
 export type ClaimType = (typeof CLAIM_TYPES_FIRMEST_FIRST)[number];
 
@@ -53,9 +54,10 @@ export const CURRENT_LINKED_SQL =
 
 /**
  * The test for a link that joins two things: `CURRENT_LINKED_SQL` for a claim
- * a source or a person made. A `text` claim is only a hint and joins nothing.
+ * a source, a person or an agent made. A `text` claim is only a hint and
+ * joins nothing.
  */
-export const EFFECTIVE_LINK_SQL = `${CURRENT_LINKED_SQL} AND c.claim_type IN ('source', 'person')`;
+export const EFFECTIVE_LINK_SQL = `${CURRENT_LINKED_SQL} AND c.claim_type IN ('source', 'person', 'agent')`;
 
 /** One row of the pairs statement: the firmest current `linked` claim of a pair, with the plugin of its Connection when it has one. */
 interface PairRow {
@@ -65,13 +67,15 @@ interface PairRow {
   readonly claim_type: ClaimType;
   readonly actor: string | null;
   readonly plugin_id: string | null;
+  /** The name of the Agent that made an `agent` claim, when it still exists. */
+  readonly agent_name: string | null;
   /** The URL or text key the claim came from. Empty for a claim with no evidence. */
   readonly evidence_key: string;
   /** 1 when some person also claims the pair, whatever the firmest claim is. */
   readonly has_person_claim: number;
 }
 
-/** A row whose firmest claim a source or a person made: the pair is a link. */
+/** A row whose firmest claim a source, a person or an agent made: the pair is a link. */
 type LinkRow = PairRow & { readonly claim_type: EntityLink["claim"]["type"] };
 
 /**
@@ -85,7 +89,7 @@ const CLAIM_TYPE_RANK_SQL = `CASE t.claim_type ${CLAIM_TYPES_FIRMEST_FIRST.map(
 /** Checks that the pair joins two things. A pair whose firmest claim is `text` is a hint. */
 const isLinkRow = (row: PairRow): row is LinkRow => row.claim_type !== "text";
 
-/** Converts a row whose firmest claim is a source's or a person's to a link. */
+/** Converts a row whose firmest claim is a source's, a person's or an agent's to a link. */
 const buildLink = (row: LinkRow): EntityLink => ({
   fromRef: row.from_ref,
   toRef: row.to_ref,
@@ -93,6 +97,7 @@ const buildLink = (row: LinkRow): EntityLink => ({
     type: row.claim_type,
     ...(row.plugin_id === null ? {} : { plugin: row.plugin_id }),
     ...(row.actor === null ? {} : { actor: row.actor }),
+    ...(row.agent_name === null ? {} : { agentName: row.agent_name }),
   },
   hasPersonClaim: row.has_person_claim === 1,
 });
@@ -131,13 +136,15 @@ const readFirmestPairs = (
   // drops the claim that both of its ends find when both are in `refs`.
   return sql<PairRow>`
     WITH touching AS (
-      SELECT c.id, c.from_ref, c.to_ref, c.claim_type, c.actor, c.connection_id, c.evidence_key
+      SELECT c.id, c.from_ref, c.to_ref, c.claim_type, c.actor, c.connection_id, c.evidence_key,
+        c.agent_id
       FROM json_each(${refsJson}) r CROSS JOIN external_entity_relation_claims c
         ON c.from_ref = r.value AND ${claimTestSql}
       WHERE c.from_ref <> c.to_ref
         AND (${onlyBothEnds} = 0 OR c.to_ref IN (SELECT value FROM json_each(${refsJson})))
       UNION
-      SELECT c.id, c.from_ref, c.to_ref, c.claim_type, c.actor, c.connection_id, c.evidence_key
+      SELECT c.id, c.from_ref, c.to_ref, c.claim_type, c.actor, c.connection_id, c.evidence_key,
+        c.agent_id
       FROM json_each(${refsJson}) r CROSS JOIN external_entity_relation_claims c
         ON c.to_ref = r.value AND ${claimTestSql}
       WHERE c.from_ref <> c.to_ref
@@ -158,16 +165,17 @@ const readFirmestPairs = (
       FROM ranked t
       WHERE t.pair_rank = 1
     )
-    SELECT t.id, t.from_ref, t.to_ref, t.claim_type, t.actor, k.plugin_id, t.evidence_key,
-      t.has_person_claim
+    SELECT t.id, t.from_ref, t.to_ref, t.claim_type, t.actor, k.plugin_id, a.name AS agent_name,
+      t.evidence_key, t.has_person_claim
     FROM firmest t LEFT JOIN connections k ON k.id = t.connection_id
+      LEFT JOIN agents a ON a.id = t.agent_id
     WHERE t.list_rank <= ${rowsPerList}
     ORDER BY t.id`;
 };
 
 /**
  * Reads the links of `refs` that join two things: every pair that a source or
- * a person claims, with one end in `refs`, once, under its firmest claim, in
+ * a person or an agent claims, with one end in `refs`, once, under its firmest claim, in
  * the order of that claim's id. A `text` claim is not read, so a pair that
  * only text mentions has no link here. `hasPersonClaim` is true when a person
  * also claims the pair, so the person's own claim can be removed even when a
@@ -184,8 +192,8 @@ export const readLinks = (
   );
 
 /**
- * Reads the links between two things of `refs`: every pair that a source or a
- * person claims and whose two ends are both in `refs`, once, under its firmest
+ * Reads the links between two things of `refs`: every pair that a source, a
+ * person or an agent claims and whose two ends are both in `refs`, once, under its firmest
  * claim, in the order of that claim's id, as `readLinks` reads them. At most
  * `limit` links are returned, and `complete` is false when more exist.
  *
@@ -205,7 +213,7 @@ export const readLinksAmong = (
  * Reads the links and the hints of `refs`: every pair that has a current
  * `linked` claim with one end in `refs`, once, under its firmest claim, each
  * list in the order of that claim's id. Among claims of one type the oldest
- * wins. A pair is a link when a source or a person claims it, even if text
+ * wins. A pair is a link when a source, a person or an agent claims it, even if text
  * mentions it too, and a hint when only text does. A claim names only its
  * plugin or its actor, never the Connection. A thing linked to itself is no
  * pair, and a pending target is no end.

@@ -47,8 +47,9 @@ function Claim({ row }: { readonly row: PlaceRow }): JSX.Element | null {
 }
 
 /**
- * Renders the button that removes a link the user made, or nothing for a row
- * whose link the user cannot remove. It takes no room until the row is
+ * Renders the button that removes a link the user made, or says an agent's
+ * link is wrong ("Not related"), or nothing for a row whose link the user
+ * cannot remove. It takes no room until the row is
  * hovered or has the focus, so the row's end sits against the right edge at
  * rest. The button ignores the second click of a double click, so a double
  * click on a Link button cannot undo itself.
@@ -61,12 +62,18 @@ function UnlinkButton({
   readonly onUnlink?: ((row: PlaceRow) => void) | undefined;
 }): JSX.Element | null {
   if (row.link?.canUnlink !== true || onUnlink === undefined) return null;
+  const name = row.isLocked ? row.noun : row.title;
+  const isNotRelated = row.link.kind !== "own" && row.link.unlink === "Not related";
   return (
     <button
       type="button"
       className="relation-unlink"
-      title="Remove this link. The source is not told."
-      aria-label={`Remove the link to ${row.isLocked ? row.noun : row.title}`}
+      title={
+        isNotRelated
+          ? "Not related. The agent will not link these again. The source is not told."
+          : "Remove this link. The source is not told."
+      }
+      aria-label={isNotRelated ? `${name} is not related` : `Remove the link to ${name}`}
       onClick={(event) => {
         // The second click of a double click may land here: the first one linked a thing, and this button took its place under the pointer.
         if (event.detail > 1) return;
@@ -270,7 +277,7 @@ function RelationRow({
  * `onWalk`, `canWalk` and `isKindShown` apply to every row (see `RelationRow`).
  *
  * The same rows draw the things linked to a thing (`buildLinkedRows`).
- * `onUnlink` is called with a row whose link the user made, when its button is
+ * `onUnlink` is called with a row whose link the user can take back, when its button is
  * pressed. `onLink` is called with a hint's row, when its Link button is
  * pressed. A row is plain when its handler is left out.
  */
