@@ -17,7 +17,7 @@
  * The Socket Mode address is a secret, good for one connection: it is never
  * logged and never part of a message.
  */
-import { Clock, Duration, Effect, Option, Ref, Schema } from "effect";
+import { Clock, Duration, Effect, Layer, Option, Ref, Schema } from "effect";
 import type * as HttpClient from "effect/http/HttpClient";
 import * as Socket from "effect/socket/Socket";
 import type { AuthError, PluginError } from "@hercule/plugin-host";
@@ -122,9 +122,34 @@ const serveConnection = (
       }
     }),
   ).pipe(
-    Effect.provide(Socket.layerWebSocketConstructorGlobal),
+    Effect.provide(Layer.succeed(Socket.WebSocketConstructor)(openWebSocket)),
     Effect.catch(() => Effect.succeed("failed" as const)),
   );
+
+/** How long a closed connection waits for Slack to answer the close before it is cut. */
+const CLOSE_GRACE_MS = 1000;
+
+/**
+ * Opens a WebSocket whose `close` cannot hang. Bun keeps the process alive
+ * for as long as a closed WebSocket waits for the peer to answer the close,
+ * which over a broken network is forever, and the controller could then never
+ * stop. So a connection Slack has not let go of a second after `close` is cut
+ * with Bun's `terminate`.
+ */
+const openWebSocket = (url: string): Socket.WebSocketLike => {
+  const ws = new globalThis.WebSocket(url);
+  const close = ws.close.bind(ws);
+  ws.close = (code?: number, reason?: string) => {
+    close(code, reason);
+    const terminate = (ws as { terminate?: () => void }).terminate;
+    if (terminate === undefined) return;
+    const timer = setTimeout(() => {
+      if (ws.readyState !== globalThis.WebSocket.CLOSED) terminate.call(ws);
+    }, CLOSE_GRACE_MS);
+    ws.addEventListener("close", () => clearTimeout(timer), { once: true });
+  };
+  return ws;
+};
 
 /** Notes that a connection is open, and the gap before it when it was long. */
 const markConnected = (watch: Ref.Ref<SocketWatch>) =>
