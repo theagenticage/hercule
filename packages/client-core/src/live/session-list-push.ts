@@ -32,33 +32,53 @@ import { writeSessionActivity } from "./session-activity";
 
 /**
  * The read of one session running for a list: which session, whether a push
- * named it again while the read ran, and how many times the list's data had
- * been written when the read started, or `WAITING` while it waits for a
- * whole-list read to answer first.
+ * named it again while the read ran, and the list's data when the read
+ * started, or `WAITING` while it waits for a whole-list read to answer first.
  */
 interface SessionRead {
   readonly id: string;
-  readonly dataUpdateCount: number;
+  readonly data: unknown;
   namedAgain: boolean;
 }
 
-const WAITING = -1;
+const WAITING = Symbol("waiting");
 
 /** The one session read each list has running, at most. */
 const runningReads = new WeakMap<Query, SessionRead>();
 
 /**
+ * Checks whether the list's data `held` is `start`, or `start` with only some
+ * sessions' last activity moved, as a counts-only push writes it
+ * (`writeSessionActivity`). A row it moved keeps every other field.
+ */
+const onlyActivityMoved = (start: unknown, held: unknown): boolean => {
+  if (start === held) return true;
+  if (!Array.isArray(start) || !Array.isArray(held) || start.length !== held.length) return false;
+  return (held as readonly Session[]).every((row, index) => {
+    const was = (start as readonly Session[])[index]!;
+    return (
+      row === was ||
+      (Object.keys(row) as Array<keyof Session>).every(
+        (key) => key === "lastActivityAt" || row[key] === was[key],
+      )
+    );
+  });
+};
+
+/**
  * Returns the session read `list` has running, unless the list's data was
- * written since it started: a whole-list read answered, as after a reconnect,
- * or an action wrote a guess. Such a read is superseded and forgotten, so a
- * read that never answers cannot hold the list's one read for good.
+ * changed since it started by more than a last activity: a whole-list read
+ * answered, as after a reconnect. That read started after the read of one
+ * session, so after the push it was for, and holds the change. The session
+ * read is superseded and forgotten, so a read that never answers cannot hold
+ * the list's one read for good.
  */
 const findRunningRead = (list: Query): SessionRead | undefined => {
   const running = runningReads.get(list);
   if (
     running === undefined ||
-    running.dataUpdateCount === WAITING ||
-    running.dataUpdateCount === list.state.dataUpdateCount
+    running.data === WAITING ||
+    onlyActivityMoved(running.data, list.state.data)
   ) {
     return running;
   }
@@ -88,14 +108,15 @@ const canUpdateInPlace = (list: Query, id: string): boolean =>
  *
  * - One session read runs for the list at a time. A push naming the same
  *   session while it runs reads it once more after it; a push naming another
- *   reads the whole list. Once the list's data is written by anything else,
- *   the running read is superseded: its answer is dropped, and the next push
- *   starts a read of its own.
+ *   reads the whole list. Once the list's data changes by more than a last
+ *   activity, the running read is superseded: its answer is dropped, and the
+ *   next push starts a read of its own.
  * - The answer is written only into the same list, still current and not
- *   being read, whose data nothing wrote since the read started. When the
- *   list is out of date or being read by then, that later read holds the
- *   change and the answer is dropped. When its data was written meanwhile,
- *   by a whole-list read or by a guess an action wrote, which of the two is
+ *   being read, whose data changed since the read started by at most the
+ *   last activity a counts-only push writes; the later of the two last
+ *   activities is kept. When the list is out of date or being read by then,
+ *   that later read holds the change and the answer is dropped. When its data
+ *   changed otherwise meanwhile, as by a whole-list read, which of the two is
  *   newer is unknown, so the whole list is read. A list that left the cache,
  *   as on sign-out, is not created again.
  * - A failed read, a session not found included, reads the whole list.
@@ -150,7 +171,7 @@ const readSessionAfter = (
   id: string,
   listRead: Promise<unknown>,
 ): void => {
-  const read: SessionRead = { id, dataUpdateCount: WAITING, namedAgain: false };
+  const read: SessionRead = { id, data: WAITING, namedAgain: false };
   runningReads.set(list, read);
   const start = (): void => {
     if (runningReads.get(list) !== read) return;
@@ -169,7 +190,7 @@ const readSession = (
   list: Query,
   id: string,
 ): void => {
-  const read: SessionRead = { id, dataUpdateCount: list.state.dataUpdateCount, namedAgain: false };
+  const read: SessionRead = { id, data: list.state.data, namedAgain: false };
   runningReads.set(list, read);
   const settle = (session: Session | undefined): void => {
     // A superseded read: what superseded it keeps the list current.
@@ -177,7 +198,7 @@ const readSession = (
     runningReads.delete(list);
     if (queryClient.getQueryCache().get(list.queryHash) !== list) return;
     const { state } = list;
-    if (session === undefined || state.dataUpdateCount !== read.dataUpdateCount) {
+    if (session === undefined || !onlyActivityMoved(read.data, state.data)) {
       invalidateWithoutCancelling(queryClient, list.queryKey);
       return;
     }
@@ -192,9 +213,18 @@ const readSession = (
       else invalidateWithoutCancelling(queryClient, list.queryKey);
       return;
     }
+    // A counts-only push during the read may carry a later last activity.
     queryClient.setQueryData<readonly Session[]>(list.queryKey, (held) =>
       held?.flatMap((row) =>
-        row.id !== id ? [row] : session.status === "exited" ? [] : [session],
+        row.id !== id
+          ? [row]
+          : session.status === "exited"
+            ? []
+            : [
+                Date.parse(row.lastActivityAt) > Date.parse(session.lastActivityAt)
+                  ? { ...session, lastActivityAt: row.lastActivityAt }
+                  : session,
+              ],
       ),
     );
   };
