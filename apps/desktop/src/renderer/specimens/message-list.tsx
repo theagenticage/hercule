@@ -4,7 +4,9 @@
  * scrolling element laid out as the thread's transcript lays out its own,
  * with the blocks in normal flow between two spacers and the browser's scroll
  * anchoring off. Nothing else of the app is drawn, so a test changes a block's
- * height directly (`[data-block]`) and nothing else moves the view.
+ * height directly (`[data-block]`) and nothing else moves the view. A field
+ * outside the list, "Reply", stands in for the composer, and its "Send"
+ * button calls `scrollToBottom`, as sending a message does.
  *
  * The page marks `<html>` with `data-ready` once the list has opened at the
  * bottom, and with `data-following`, `"true"` or `"false"`, each time the list
@@ -35,7 +37,7 @@ const noteFollowing = (following: boolean): void => {
 
 function MessageListSpecimen(): JSX.Element {
   "use no memo";
-  const { virtualizer, scrollRef, columnRef, noteScroll } = useMessageList({
+  const { virtualizer, scrollRef, columnRef, noteScroll, scrollToBottom } = useMessageList({
     count: BLOCK_COUNT,
     estimateSize: readBlockHeight,
     getItemKey,
@@ -48,35 +50,48 @@ function MessageListSpecimen(): JSX.Element {
   const last = items.at(-1);
   const end = SCROLL_MARGIN + virtualizer.getTotalSize();
   return (
-    <section
-      ref={scrollRef}
-      aria-label="Transcript"
-      onScroll={noteScroll}
-      style={{ height: "100vh", overflowY: "auto", overflowAnchor: "none" }}
-    >
-      <div
-        ref={columnRef}
-        style={{
-          paddingTop: SCROLL_MARGIN,
-          paddingBottom: END_PADDING,
-          width: 640,
-          margin: "0 auto",
-        }}
+    <>
+      <section
+        ref={scrollRef}
+        aria-label="Transcript"
+        onScroll={noteScroll}
+        style={{ height: "100vh", overflowY: "auto", overflowAnchor: "none" }}
       >
-        {first === undefined ? null : <div style={{ height: first.start - SCROLL_MARGIN }} />}
-        {items.map(({ index, key }) => (
-          <div key={key} ref={virtualizer.measureElement} data-index={index}>
-            <div
-              data-block={index}
-              style={{ height: readBlockHeight(index), borderBottom: "1px solid #ccc" }}
-            >
-              Block {index}
+        <div
+          ref={columnRef}
+          style={{
+            paddingTop: SCROLL_MARGIN,
+            paddingBottom: END_PADDING,
+            width: 640,
+            margin: "0 auto",
+          }}
+        >
+          {first === undefined ? null : <div style={{ height: first.start - SCROLL_MARGIN }} />}
+          {items.map(({ index, key }) => (
+            <div key={key} ref={virtualizer.measureElement} data-index={index}>
+              <div
+                data-block={index}
+                style={{ height: readBlockHeight(index), borderBottom: "1px solid #ccc" }}
+              >
+                Block {index}
+              </div>
             </div>
-          </div>
-        ))}
-        {last === undefined ? null : <div style={{ height: end - last.end }} />}
-      </div>
-    </section>
+          ))}
+          {last === undefined ? null : <div style={{ height: end - last.end }} />}
+        </div>
+      </section>
+      <textarea
+        aria-label="Reply"
+        style={{ position: "fixed", left: 16, bottom: 16, width: 320 }}
+      />
+      <button
+        type="button"
+        onClick={scrollToBottom}
+        style={{ position: "fixed", left: 352, bottom: 16 }}
+      >
+        Send
+      </button>
+    </>
   );
 }
 
