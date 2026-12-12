@@ -2968,7 +2968,7 @@ export const CLI = {
   },
   "triage.setUp": {
     command: "triage set-up",
-    help: "Sets triage up: its own profile, an Agent and a workflow, each named Triage. The profile reads the Inbox and holds `entity.link`. The Agent runs on the account, harness and model you name, edits no file and has no web tools (a harness that ignores that list says so in `hercule agent read`). The workflow has a schedule (every two hours from 8:00 to 18:00 on weekdays, in your time zone) and one agent step. The schedule starts off; turn it on with `hercule triage update --enabled true`, or start one run now with `hercule run start --workflow <id>`. Run again, it keeps whatever survived: the Agent with your Playbook, the profile with your linking choice, and the schedule. It makes anew what is gone (an Agent with the starting Playbook, a profile with linking off) and brings the instructions to this release's text. Repairing a changed triage turns its schedule off. Only the user sets it up. Fails with validation when an Agent must be made and --account is left off, or the account or harness cannot run it.",
+    help: "Sets triage up: its own profile, an Agent and a workflow, each named Triage. The profile holds `task.read`, `signal.read`, `workflow.read`, `run.read` and `connection.read`. With them a run can read every Task, Signal, workflow, run and Connection in the account, not only the Inbox and its own runs; only its instructions ask it to read no more than those. A new profile also holds `entity.link`, so linking starts on; `hercule triage update --linking false` takes it away. The Agent runs on the account, harness and model you name, and asks to go without file edits, file writes and web tools; that holds only where its harness enforces it, and `hercule agent read` lists what is not enforced under `unenforced`. It keeps a shell on the runner, where only its instructions keep it from using logins such as `gh`. The workflow has a schedule (every two hours from 8:00 to 18:00 on weekdays, in your time zone) and one agent step. The schedule starts off; turn it on with `hercule triage update --enabled true`, or start one run now with `hercule run start --workflow <id>`. Run again, it keeps whatever survived: the Agent with your Playbook, the profile with your linking choice, and the schedule. It makes anew what is gone (an Agent with the starting Playbook, a profile with linking off) and brings the instructions to this release's text. Repairing a changed triage turns its schedule off. Only the user sets it up. Fails with validation when an Agent must be made and --account is left off, or the account or harness cannot run it.",
     examples: [
       { args: ["--account", "4f2c9a1e"] },
       { args: ["--account", "4f2c9a1e", "--model", "claude-sonnet-5-5"] },
@@ -3012,7 +3012,7 @@ export const CLI = {
       },
       schedule: {
         flag: "schedule",
-        help: "When runs start, as a cron schedule of five fields read in your time zone, such as `0 8-18/2 * * 1-5`.",
+        help: "When runs start, as a cron schedule of five fields, such as `0 8-18/2 * * 1-5`. It is read in your time zone, or in the time zone the schedule trigger names, which it keeps.",
       },
       playbook: {
         flag: "playbook",
@@ -3020,7 +3020,7 @@ export const CLI = {
       },
       linking: {
         flag: "linking",
-        help: "`true` lets a run link things in your Inbox (the profile holds `entity.link`), `false` lets it only report what it would link.",
+        help: "`true` lets a run link things in your Inbox (the profile holds `entity.link`), `false` lets it only report what it would link. `false` reaches every run on the Triage profile at once, one already going too; a run started on another profile keeps that profile's grants.",
       },
     },
     errors: { forbidden: USER_ONLY_FORBIDDEN },

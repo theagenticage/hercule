@@ -42,7 +42,7 @@ export const TRIAGE_READ_GRANTS: ReadonlyArray<Grant> = [
   "run.read",
 ];
 
-/** The tool families a run goes without: it edits no file and reads nothing from the web. */
+/** The tool families triage's Agent asks to go without: file edits, file writes and the web. Only a harness that enforces the list holds a run to it. */
 export const TRIAGE_DISALLOWED_TOOLS: ReadonlyArray<DisallowedTool> = [
   "edit",
   "write",

@@ -156,7 +156,7 @@ describe("Settings > Triage", () => {
     expect(within(holds).getByRole("generic", { name: "Tools" }).textContent).toBe("Enforced");
     expect(within(holds).getByText(/Claude Code enforces this/)).toBeDefined();
     expect(within(holds).getByRole("generic", { name: "Shell" }).textContent).toBe("Not enforced");
-    expect(within(holds).getByText(/local logins such as gh/)).toBeDefined();
+    expect(within(holds).getByText(/stop it using logins like gh on the runner/)).toBeDefined();
     // Nothing that starts a run is drawn before it is set up.
     expect(screen.queryByRole("button", { name: "Run now" })).toBeNull();
 

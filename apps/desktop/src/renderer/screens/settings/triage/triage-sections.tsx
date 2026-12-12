@@ -48,7 +48,7 @@ export function TriagePermissionsSection({
       <ValueRow label="Tools" hint={tools.words} value={tools.value} />
       <ValueRow
         label="Shell"
-        hint="The Agent can run shell commands on the runner. Only its instructions prevent it from using local logins such as gh."
+        hint="The Agent can run shell commands. Only its instructions stop it using logins like gh on the runner."
         value="Not enforced"
       />
     </section>
