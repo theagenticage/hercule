@@ -92,6 +92,36 @@ describe("the replies of an assistant in turn-end mode", () => {
     });
   });
 
+  it("stores a turn's reply when its end arrives after the next turn started, and each reply holds only its own turn's text", async () => {
+    await withAgentFleet(async (arranged) => {
+      const { conversation } = await readDefaultConversation(arranged);
+      const session = await startConversationSession(arranged, conversation.id, "hi");
+      const base = () => ({ eventId: crypto.randomUUID(), sessionId: session.id, at });
+      reportEvent(arranged.wire, 2, { ...base(), _tag: "turn.started", turnId: "t1" });
+      await waitForSession(arranged, session.id, (one) => one.status === "busy");
+      const afterFirst = reportAssistantText(arranged, session.id, 3, "t1", 1, "first answer");
+      // The harness starts t2 before it reports the end of t1 (Codex does).
+      reportEvent(arranged.wire, afterFirst, { ...base(), _tag: "turn.started", turnId: "t2" });
+      const afterSecond = reportAssistantText(
+        arranged,
+        session.id,
+        afterFirst + 1,
+        "t2",
+        1,
+        "second answer",
+      );
+      const end = { _tag: "turn.completed", state: "completed" } as const;
+      reportEvent(arranged.wire, afterSecond, { ...base(), ...end, turnId: "t1" });
+      reportEvent(arranged.wire, afterSecond + 1, { ...base(), ...end, turnId: "t2" });
+      await waitForSession(arranged, session.id, (one) => one.status !== "busy");
+
+      expect(await listAnswers(arranged, conversation.id)).toEqual([
+        ["assistant", "first answer", "t1-item-1"],
+        ["assistant", "second answer", "t2-item-1"],
+      ]);
+    });
+  });
+
   it("keeps the name a reply was written under after the assistant is renamed", async () => {
     await withAgentFleet(async (arranged) => {
       const { assistant, conversation } = await readDefaultConversation(arranged);
