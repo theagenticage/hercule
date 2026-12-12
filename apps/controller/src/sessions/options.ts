@@ -57,14 +57,15 @@ const DEFAULT_INACTIVITY_TIMEOUT_MINUTES = 30;
 const MINUTE_MS = 60_000;
 
 /**
- * What every spec sends as `timeouts.absoluteMs`. Only a runner from before
- * #621 reads it, and stops a session that long after its process started; a
- * newer runner never stops a session for its age. Twenty-four days keeps
- * such a runner from stopping a Thread in use until it is upgraded. It stays
- * below 2^31 - 1 milliseconds, the longest delay one `setTimeout` takes: a
- * longer one fires at once, and an older runner may sleep on a single timer.
+ * What every spec sends as `timeouts.absoluteMs`: the eight hours a runner
+ * from before #621 always enforced, and still enforces. Only such a runner
+ * reads it; a newer runner ignores it and never stops a session for its age.
+ * So removing the age limit takes upgrading the runners, not only the
+ * controller. The value is not raised for older runners: a runner cut off
+ * from its controller would keep its sessions working long after the
+ * controller ended them and their tokens.
  */
-export const OLDER_RUNNER_AGE_LIMIT_MS = 24 * 24 * 60 * MINUTE_MS;
+export const OLDER_RUNNER_AGE_LIMIT_MS = 8 * 60 * MINUTE_MS;
 
 /** Returns the timeouts every session starts with, converted from minutes in the settings to milliseconds for the wire. */
 export const buildTimeouts = (

@@ -187,13 +187,10 @@ describe("buildStepSessionTimeouts and buildContinuingSpec", () => {
 });
 
 describe("buildTimeouts", () => {
-  it("sends an age limit an older runner can wait for on one timer, and that is far past eight hours", () => {
-    const { absoluteMs } = buildTimeouts(CONTROLLER);
-
-    // A longer delay makes `setTimeout` fire at once, which would stop every
-    // session on an older runner as soon as it started.
-    expect(absoluteMs).toBeLessThanOrEqual(2 ** 31 - 1);
-    expect(absoluteMs).toBeGreaterThanOrEqual(7 * 24 * 60 * MINUTE_MS);
+  it("sends an older runner the eight-hour age limit it always had, which a newer runner ignores", () => {
+    // A longer value would let an older runner cut off from its controller
+    // keep its sessions working long after the controller ended them.
+    expect(buildTimeouts(CONTROLLER).absoluteMs).toBe(8 * 60 * MINUTE_MS);
   });
 });
 

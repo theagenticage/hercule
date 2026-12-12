@@ -330,9 +330,10 @@ export const SessionSpec = Schema.Struct({
    * `absoluteMs` is read only by a runner from before #621, which stops a
    * session that long after its process started. A newer runner ignores it:
    * it never stops a session for its age. The key stays required so an older
-   * runner still decodes the start, and the controller sends a value long
-   * enough that such a runner, in practice, does not stop a session for its
-   * age either (`OLDER_RUNNER_AGE_LIMIT_MS` in the controller).
+   * runner still decodes the start, and the controller sends the eight hours
+   * such a runner always enforced (`OLDER_RUNNER_AGE_LIMIT_MS` in the
+   * controller). So a session on an older runner is still stopped at eight
+   * hours; removing the limit takes upgrading the runner.
    *
    * `idleMs` is optional. With it, the supervisor stops a session that has
    * sat between turns that long, with the exit reason `idle_unload`, which
