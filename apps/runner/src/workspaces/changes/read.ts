@@ -488,40 +488,6 @@ const answerWithoutPatch = (diff: TreeDiff, file: ChangedFile): FileDiff | undef
 };
 
 /**
- * Reads the File Diff of `file`, a file the comparison lists, with git's
- * patch of exactly that path. The patch is left out for a binary file, a
- * file whose content was left out, and a patch over `MAX_PATCH_BYTES`. Fails
- * with a message for the user when git cannot read the patch.
- */
-const readPatch = (
-  repository: OpenRepository,
-  diff: TreeDiff,
-  file: ChangedFile,
-): Effect.Effect<FileDiff, Error> =>
-  Effect.gen(function* () {
-    const known = answerWithoutPatch(diff, file);
-    if (known !== undefined) return known;
-    const patched = yield* runBoundedGit(
-      [
-        "diff",
-        ...PATCH_OPTIONS,
-        diff.ends.from,
-        diff.to,
-        "--",
-        ...buildExactPathspecs(file.path, file.previousPath, diff.files),
-      ],
-      { env: buildTreeEnv(repository.shadow, true), maxOutputBytes: MAX_PATCH_BYTES },
-    );
-    if (patched.overflowed) return { ...file, patch: null, patchOmitted: "tooLarge" };
-    if (patched.exitCode !== 0)
-      return yield* failWithDetail(
-        "git could not read the patch. The runner's log has git's message.",
-        extractFirstLine(patched.stderr),
-      );
-    return { ...file, patch: decoder.decode(patched.stdout) };
-  });
-
-/**
  * The most output kept from git when it reads the patches of several files in
  * one run: the room of a whole answer, plus one patch that may not fit in it.
  * An answer holds no more than that, so git is stopped there, and a file whose
@@ -645,11 +611,98 @@ const splitJointPatch = (
 };
 
 /**
+ * Checks whether `file` is a rename between a path and a path inside it, as
+ * where a file became a folder that holds its content (`place` to
+ * `place/child`), or the reverse.
+ */
+const isRenameWithinItsFolder = (
+  file: ChangedFile,
+): file is ChangedFile & { readonly previousPath: string } =>
+  file.previousPath !== null &&
+  (file.path.startsWith(`${file.previousPath}/`) || file.previousPath.startsWith(`${file.path}/`));
+
+/**
+ * Reads the patch of `file`, a rename within its folder
+ * (`isRenameWithinItsFolder`), without the exclusions of
+ * `buildExactPathspecs`. The exclusion of the outer path's folder would also
+ * hide the rename's inner end, so git could not pair the two and would show a
+ * deletion or an addition alone. The run names both ends, so its output may
+ * also hold other changed files inside the folder; the rename's own part is
+ * taken by its header (`splitJointPatch`). Returns undefined when that part
+ * is not certain, or git fails: the output was cut at its cap, or git paired
+ * the ends differently from the comparison.
+ */
+const readRenameWithinItsFolder = (
+  repository: OpenRepository,
+  diff: TreeDiff,
+  file: ChangedFile & { readonly previousPath: string },
+): Effect.Effect<FileDiff | undefined, Error> =>
+  Effect.gen(function* () {
+    const patched = yield* runBoundedGit(
+      [
+        // The header is matched as git quotes it by default; never let a config change that.
+        "-c",
+        "core.quotePath=true",
+        "diff",
+        ...PATCH_OPTIONS,
+        diff.ends.from,
+        diff.to,
+        "--",
+        `:(literal)${file.previousPath}`,
+        `:(literal)${file.path}`,
+      ],
+      { env: buildTreeEnv(repository.shadow, true), maxOutputBytes: MAX_JOINT_PATCH_BYTES },
+    );
+    if (patched.exitCode !== 0 && !patched.overflowed) return undefined;
+    return splitJointPatch(patched.stdout, patched.overflowed, [file]).get(file.path);
+  });
+
+/**
+ * Reads the File Diff of `file`, a file the comparison lists, with git's
+ * patch of exactly that path. The patch is left out for a binary file, a
+ * file whose content was left out, and a patch over `MAX_PATCH_BYTES`. A
+ * rename within its folder is read by `readRenameWithinItsFolder` first, and
+ * as any other file when that read is not certain. Fails with a message for
+ * the user when git cannot read the patch.
+ */
+const readPatch = (
+  repository: OpenRepository,
+  diff: TreeDiff,
+  file: ChangedFile,
+): Effect.Effect<FileDiff, Error> =>
+  Effect.gen(function* () {
+    const known = answerWithoutPatch(diff, file);
+    if (known !== undefined) return known;
+    if (isRenameWithinItsFolder(file)) {
+      const rename = yield* readRenameWithinItsFolder(repository, diff, file);
+      if (rename !== undefined) return rename;
+    }
+    const patched = yield* runBoundedGit(
+      [
+        "diff",
+        ...PATCH_OPTIONS,
+        diff.ends.from,
+        diff.to,
+        "--",
+        ...buildExactPathspecs(file.path, file.previousPath, diff.files),
+      ],
+      { env: buildTreeEnv(repository.shadow, true), maxOutputBytes: MAX_PATCH_BYTES },
+    );
+    if (patched.overflowed) return { ...file, patch: null, patchOmitted: "tooLarge" };
+    if (patched.exitCode !== 0)
+      return yield* failWithDetail(
+        "git could not read the patch. The runner's log has git's message.",
+        extractFirstLine(patched.stderr),
+      );
+    return { ...file, patch: decoder.decode(patched.stdout) };
+  });
+
+/**
  * Checks whether the patch of `file` can come from a joint run
  * (`readJointPatch`): git must read its patch, and its own read needs no
- * exclusion (`buildExactPathspecs`). An exclusion can change what git pairs
- * and shows for the file itself, as where a file became a folder that holds
- * its content, so such a file is read on its own.
+ * exclusion (`buildExactPathspecs`). Such a file is read on its own
+ * (`readPatch`), whose pathspecs differ from the joint run's, so that a batch
+ * answers each file as its single read does.
  */
 const canShareJointPatch = (diff: TreeDiff, file: ChangedFile): boolean =>
   answerWithoutPatch(diff, file) === undefined &&
