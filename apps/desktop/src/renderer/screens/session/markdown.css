@@ -31,6 +31,30 @@
 :is(.msg-body, .bubble) li > :is(ul, ol) {
   margin-bottom: 0;
 }
+/* A task item's box (`task-item`, from markdown.tsx) is centred on the
+   item's first line. In a bulleted list it takes the bullet's place: it hangs
+   in the list's indent, whatever that indent is, so the item's text lines up
+   with the ordinary items beside it and wraps under itself. A numbered list
+   keeps its numbers, and its boxes stay in the line. Not scoped to the
+   messages, as every container's lists hold task items. */
+li.task-item > input:first-child,
+li.task-item > p:first-child > input:first-child {
+  width: 13px;
+  height: 13px;
+  margin: 0 0 0 4px;
+  vertical-align: middle;
+}
+ul > li.task-item {
+  position: relative;
+  list-style: none;
+}
+ul > li.task-item > input:first-child,
+ul > li.task-item > p:first-child > input:first-child {
+  position: absolute;
+  top: calc((1lh - 13px) / 2);
+  right: 100%;
+  margin: 0 8px 0 0;
+}
 :is(.msg-body, .bubble) blockquote {
   padding-left: 12px;
   box-shadow: inset 2px 0 0 var(--line);

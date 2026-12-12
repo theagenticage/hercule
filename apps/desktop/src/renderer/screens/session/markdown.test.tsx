@@ -250,6 +250,34 @@ describe("Markdown", () => {
     expect(paragraphs[0]?.firstElementChild?.tagName).toBe("INPUT");
   });
 
+  it("names each task item's box by its own line, in tight, loose, numbered and nested lists", () => {
+    renderMarkdown(
+      "- [x] Bump the version\n- [ ] Fix the flaky tests\n  - [x] socket test\n  - plain note\n\n" +
+        "1. [ ] Watch the build\n\n- [x] Merge the PR\n\n  Squash it first.\n\n- [ ] Tag",
+    );
+
+    const boxes = screen.getAllByRole("checkbox");
+    expect(boxes.map((box) => box.getAttribute("aria-label"))).toEqual([
+      "Bump the version",
+      "Fix the flaky tests",
+      "socket test",
+      "Watch the build",
+      "Merge the PR",
+      "Tag",
+    ]);
+    expect(boxes.map((box) => box.matches(":checked"))).toEqual([
+      true,
+      false,
+      true,
+      false,
+      true,
+      false,
+    ]);
+    expect(boxes.every((box) => box.matches(":disabled"))).toBe(true);
+    const plain = screen.getAllByRole("listitem").find((item) => item.textContent === "plain note");
+    expect(within(plain!).queryByRole("checkbox")).toBeNull();
+  });
+
   it("links footnote references and back-links in the last paragraph with unique ids per instance", () => {
     expect(renderMarkdown("Plain.").querySelector("section")).toBeNull();
 
