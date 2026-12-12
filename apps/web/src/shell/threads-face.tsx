@@ -18,7 +18,7 @@ import {
 } from "@hercule/client-core";
 import type { ThreadRows, ThreadWorkspace } from "@hercule/contract";
 import { LaneLabel, cn, useMinuteClock } from "@hercule/ui";
-import { useLiveInvalidation } from "../app/live-invalidation";
+import { useLiveInvalidation, useWorkspaceLiveInvalidation } from "../app/live-invalidation";
 import {
   assistantsQuery,
   localRunnerQuery,
@@ -64,7 +64,7 @@ export function ThreadsFace({
   readonly live: Live;
 }): JSX.Element {
   useLiveInvalidation(live, queryClient, "session");
-  useLiveInvalidation(live, queryClient, "workspace");
+  useWorkspaceLiveInvalidation(live, queryClient, client);
   useLiveInvalidation(live, queryClient, "assistant");
   // A row on a runner that goes offline ends in "offline" instead of its age.
   useLiveInvalidation(live, queryClient, "runner");

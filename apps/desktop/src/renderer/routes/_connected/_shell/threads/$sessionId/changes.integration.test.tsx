@@ -373,7 +373,7 @@ describe("the Changes surface", () => {
     expect(listReads(calls, CHANGES_PATH)).toEqual(["list", "list"]);
   });
 
-  it("reads the list again once per observation that saw other changes than the list holds", async () => {
+  it("reads the list again once per observation that saw other changes than the list holds, reading only the observed workspace", async () => {
     let diffs = [RETRY];
     let workspace = WORKSPACE;
     const { calls, live } = await openChanges(
@@ -388,9 +388,13 @@ describe("the Changes surface", () => {
             ),
           },
         }),
+        [`GET /api/v1/workspaces/${WORKSPACE.id}`]: () => ({ body: workspace }),
       },
     );
     await screen.findByTestId("patch");
+    const countWorkspaceListReads = () =>
+      calls.filter((call) => call.path === "/api/v1/workspaces").length;
+    const workspaceListReads = countWorkspaceListReads();
 
     // A formatter rewrote a file at the turn's end: the runner's totals differ from the list.
     diffs = [buildDiff("src/retry.ts", "retry-2")];
@@ -417,6 +421,8 @@ describe("the Changes surface", () => {
     observe(workspace.observedAt!, 1);
     await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
     expect(listReads(calls, CHANGES_PATH)).toEqual(["list", "list"]);
+    // Each observation read its workspace, never every workspace again.
+    expect(countWorkspaceListReads()).toBe(workspaceListReads);
   });
 });
 
