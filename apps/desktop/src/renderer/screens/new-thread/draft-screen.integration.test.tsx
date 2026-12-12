@@ -572,7 +572,7 @@ describe("the new-thread screen", () => {
     expect(readSpawns(calls)).toHaveLength(0);
   });
 
-  it("offers knowledge-work starters in a project without a repository, and says Triage reads GitHub once it is connected", async () => {
+  it("offers knowledge-work starters in a project without a repository, and says what needs work on GitHub shows on the Inbox", async () => {
     await openDraft(`/?project=${WEBSHOP.id}`, {
       "GET /api/v1/resources": { body: { items: [] } },
       "GET /api/v1/connections": { body: { items: [FIXTURE_GITHUB_CONNECTION] } },
