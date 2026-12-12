@@ -359,20 +359,41 @@ describe("invalidateForSessionPush", () => {
     expect(world.listReads).toHaveLength(1);
   });
 
-  it("forgets a session read that never answered once the whole list was read without a push, so the next push about that session reads it", async () => {
+  it.each([
+    ["the same rows", () => [a, b]],
+    ["only a later last activity", () => [{ ...a, lastActivityAt: "2099-01-01T00:00:00.000Z" }, b]],
+    ["another status", () => [{ ...a, status: "busy" as const }, b]],
+  ])(
+    "forgets a session read that never answered once the whole list was read without a push, answering %s, so the next push about that session reads it",
+    async (_, answer) => {
+      const world = buildWorld();
+      world.push({ ids: ["a"] });
+      // The read hangs, and the list is read whole on its own, as when Fleet is opened again.
+      void world.listQuery().fetch();
+      world.listReads[0]!(answer());
+      await settle();
+
+      world.push({ ids: ["a"] });
+      expect(world.sessionReads.map((read) => read.id)).toEqual(["a", "a"]);
+      const busy = { ...a, status: "busy" as const, lastActivityAt: "2099-01-02T00:00:00.000Z" };
+      world.sessionReads[1]!.answer(busy);
+      await settle();
+      expect(world.queryClient.getQueryData<readonly Session[]>(LIVE_LIST_KEY)?.[0]).toEqual(busy);
+      expect(world.listReads).toHaveLength(1);
+    },
+  );
+
+  it("still forgets a session read that never answered when a counts-only push comes after the whole list was read without a push", async () => {
     const world = buildWorld();
+    const later = new Date(Date.parse(a.lastActivityAt) + 60_000).toISOString();
     world.push({ ids: ["a"] });
-    // The read hangs, and the list is read whole on its own, as when Fleet is opened again.
     void world.listQuery().fetch();
-    const busy = { ...a, status: "busy" as const };
-    world.listReads[0]!([busy, b]);
+    world.listReads[0]!([a, b]);
     await settle();
+    world.push({ ids: ["a"], countsOnly: true, lastActivityAt: { a: later } });
 
     world.push({ ids: ["a"] });
     expect(world.sessionReads.map((read) => read.id)).toEqual(["a", "a"]);
-    world.sessionReads[1]!.answer(a);
-    await settle();
-    expect(world.queryClient.getQueryData(LIVE_LIST_KEY)).toEqual([a, b]);
   });
 
   it("forgets a session read that never answered once a push reads the whole list, so a push about that session during that read reads it after", async () => {

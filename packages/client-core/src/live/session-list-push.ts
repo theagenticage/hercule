@@ -32,53 +32,37 @@ import { writeSessionActivity } from "./session-activity";
 
 /**
  * The read of one session running for a list: which session, whether a push
- * named it again while the read ran, and the list's data when the read
- * started, or `WAITING` while it waits for a whole-list read to answer first.
+ * named it again while the read ran, and how many times the list's data had
+ * been written when the read started, not counting the last activity this
+ * module writes since, or `WAITING` while it waits for a whole-list read to
+ * answer first.
  */
 interface SessionRead {
   readonly id: string;
-  readonly data: unknown;
+  dataUpdateCount: number;
   namedAgain: boolean;
 }
 
-const WAITING = Symbol("waiting");
+const WAITING = -1;
 
 /** The one session read each list has running, at most. */
 const runningReads = new WeakMap<Query, SessionRead>();
 
 /**
- * Checks whether the list's data `held` is `start`, or `start` with only some
- * sessions' last activity moved, as a counts-only push writes it
- * (`writeSessionActivity`). A row it moved keeps every other field.
- */
-const onlyActivityMoved = (start: unknown, held: unknown): boolean => {
-  if (start === held) return true;
-  if (!Array.isArray(start) || !Array.isArray(held) || start.length !== held.length) return false;
-  return (held as readonly Session[]).every((row, index) => {
-    const was = (start as readonly Session[])[index]!;
-    return (
-      row === was ||
-      (Object.keys(row) as Array<keyof Session>).every(
-        (key) => key === "lastActivityAt" || row[key] === was[key],
-      )
-    );
-  });
-};
-
-/**
  * Returns the session read `list` has running, unless the list's data was
- * changed since it started by more than a last activity: a whole-list read
- * answered, as after a reconnect. That read started after the read of one
- * session, so after the push it was for, and holds the change. The session
- * read is superseded and forgotten, so a read that never answers cannot hold
- * the list's one read for good.
+ * written since it started by anything but this module's last activity: a
+ * whole-list read answered, as after a reconnect or when Fleet is opened
+ * again. That read started after the read of one session, so after the push
+ * it was for, and holds the change. The session read is superseded and
+ * forgotten, so a read that never answers cannot hold the list's one read for
+ * good.
  */
 const findRunningRead = (list: Query): SessionRead | undefined => {
   const running = runningReads.get(list);
   if (
     running === undefined ||
-    running.data === WAITING ||
-    onlyActivityMoved(running.data, list.state.data)
+    running.dataUpdateCount === WAITING ||
+    running.dataUpdateCount === list.state.dataUpdateCount
   ) {
     return running;
   }
@@ -108,17 +92,18 @@ const canUpdateInPlace = (list: Query, id: string): boolean =>
  *
  * - One session read runs for the list at a time. A push naming the same
  *   session while it runs reads it once more after it; a push naming another
- *   reads the whole list. Once the list's data changes by more than a last
- *   activity, the running read is superseded: its answer is dropped, and the
- *   next push starts a read of its own.
+ *   reads the whole list. Once the list's data is written by anything but
+ *   the last activity a counts-only push writes here, the running read is
+ *   superseded: its answer is dropped, and the next push starts a read of its
+ *   own.
  * - The answer is written only into the same list, still current and not
- *   being read, whose data changed since the read started by at most the
- *   last activity a counts-only push writes; the later of the two last
- *   activities is kept. When the list is out of date or being read by then,
- *   that later read holds the change and the answer is dropped. When its data
- *   changed otherwise meanwhile, as by a whole-list read, which of the two is
- *   newer is unknown, so the whole list is read. A list that left the cache,
- *   as on sign-out, is not created again.
+ *   being read, whose data nothing but that last activity wrote since the
+ *   read started; the later of the two last activities is kept. When the list
+ *   is out of date or being read by then, that later read holds the change
+ *   and the answer is dropped. When its data was written otherwise meanwhile,
+ *   as by a whole-list read, which of the two is newer is unknown, so the
+ *   whole list is read. A list that left the cache, as on sign-out, is not
+ *   created again.
  * - A failed read, a session not found included, reads the whole list.
  *
  * Returns at once; never fails.
@@ -130,8 +115,17 @@ export const invalidateForSessionPush = (
   push: LiveInvalidatePush,
   liveListKey: QueryKey,
 ): void => {
-  if (push.lastActivityAt !== undefined) writeSessionActivity(queryClient, push.lastActivityAt);
   const list = queryClient.getQueryCache().find({ queryKey: liveListKey, exact: true });
+  if (push.lastActivityAt !== undefined) {
+    const written = list?.state.dataUpdateCount;
+    writeSessionActivity(queryClient, push.lastActivityAt);
+    // That write moves no session's status: a running read that nothing else
+    // superseded stays current.
+    const running = list === undefined ? undefined : runningReads.get(list);
+    if (running !== undefined && running.dataUpdateCount === written) {
+      running.dataUpdateCount = list!.state.dataUpdateCount;
+    }
+  }
   const named = keys.some(
     (queryKey) => list !== undefined && partialMatchKey(list.queryKey, queryKey),
   );
@@ -171,7 +165,7 @@ const readSessionAfter = (
   id: string,
   listRead: Promise<unknown>,
 ): void => {
-  const read: SessionRead = { id, data: WAITING, namedAgain: false };
+  const read: SessionRead = { id, dataUpdateCount: WAITING, namedAgain: false };
   runningReads.set(list, read);
   const start = (): void => {
     if (runningReads.get(list) !== read) return;
@@ -180,7 +174,12 @@ const readSessionAfter = (
     if (canUpdateInPlace(list, id)) readSession(queryClient, client, list, id);
     else invalidateWithoutCancelling(queryClient, list.queryKey);
   };
-  listRead.then(start, start);
+  // A counts-only push during the whole-list read writes its last activity
+  // again once that read answers, in a callback queued beside this one; the
+  // session read starts after it, so that write is not taken for a newer
+  // whole-list read.
+  const startAfterWrites = (): void => queueMicrotask(start);
+  listRead.then(startAfterWrites, startAfterWrites);
 };
 
 /** Reads the session `id` and writes it into `list`, as `invalidateForSessionPush` describes. */
@@ -190,7 +189,7 @@ const readSession = (
   list: Query,
   id: string,
 ): void => {
-  const read: SessionRead = { id, data: list.state.data, namedAgain: false };
+  const read: SessionRead = { id, dataUpdateCount: list.state.dataUpdateCount, namedAgain: false };
   runningReads.set(list, read);
   const settle = (session: Session | undefined): void => {
     // A superseded read: what superseded it keeps the list current.
@@ -198,7 +197,7 @@ const readSession = (
     runningReads.delete(list);
     if (queryClient.getQueryCache().get(list.queryHash) !== list) return;
     const { state } = list;
-    if (session === undefined || !onlyActivityMoved(read.data, state.data)) {
+    if (session === undefined || state.dataUpdateCount !== read.dataUpdateCount) {
       invalidateWithoutCancelling(queryClient, list.queryKey);
       return;
     }
