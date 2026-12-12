@@ -19,7 +19,9 @@
  * - its notification is keyed by the Thread, and replaced by the Thread's
  *   next turn end;
  * - it does not ask macOS whether the app may notify: WaitingNotifications
- *   asks when the user signs in.
+ *   asks when the user signs in;
+ * - the user can turn it off on this device, in Settings > System, without
+ *   losing the notifications of a waiting Request or an urgent Signal.
  *
  * These are not the Notifications of Hercule's domain, the messages the
  * controller records for its user.
@@ -27,11 +29,14 @@
  * This module imports no Electron: the layer is given Electron's
  * `Notification` class, so the service is unit tested with a fake.
  */
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
+import type { PlatformError } from "effect/PlatformError";
 import type { TurnResult } from "../ipc/contract";
+import { AppSettings } from "./app-settings";
 import { MainWindow } from "./main-window";
 import type { NativeNotification, WaitingNotificationPlatform } from "./waiting-notifications";
 
@@ -58,6 +63,19 @@ export class TurnResultNotifications extends Context.Service<
     readonly setSignedIn: (signedIn: boolean) => Effect.Effect<void>;
 
     /**
+     * Saves whether these notifications show on this device, in main's
+     * settings file, and then follows it. A save that fails changes nothing.
+     *
+     * Turned back on, they show only a turn that ended at or after that
+     * moment. A turn that ended while they were off is not news, even when
+     * its list arrives later, as after the app was offline. The turn's end is
+     * on the controller's clock and that moment on this device's, so a clock
+     * skew of a few seconds can show a turn that ended just before, or hide
+     * one that ended just after.
+     */
+    readonly saveEnabled: (enabled: boolean) => Effect.Effect<void, PlatformError>;
+
+    /**
      * Takes `results`, every Thread that is not archived with its last turn
      * end, and brings the notifications in line with them. A Thread has at
      * most one notification, about its last turn end:
@@ -66,7 +84,8 @@ export class TurnResultNotifications extends Context.Service<
      *   has just ended a turn. Its notification is removed, and a new one is
      *   shown while the window is not focused, when that turn completed or
      *   failed, the user has not seen it yet, and the Thread was not snoozed
-     *   when the turn ended. A user who has the window in front sees it in the
+     *   when the turn ended, and these notifications were on when it ended
+     *   (see `saveEnabled`). A user who has the window in front sees it in the
      *   sidebar; a turn someone stopped is not news; a snoozed Thread was put
      *   away by the user;
      * - a Thread that was not in the last list is only recorded: its turns
@@ -104,18 +123,22 @@ const heldSnoozeAt = (snooze: TurnResult["snooze"], at: string): boolean =>
 
 /**
  * Checks whether `result` is a turn end to notify, given the Thread as the
- * last list had it, `before`: see `setTurnResults`.
+ * last list had it, `before`, and when the user last turned these
+ * notifications on, `enabledAt`, or null when they have been on since main
+ * started: see `setTurnResults`.
  */
 const isNotifiedTurnEnd = (
   result: TurnResult,
   before: TurnResult | undefined,
+  enabledAt: number | null,
 ): result is NotifiedTurnResult =>
   before !== undefined &&
   result.lastTurn !== null &&
   result.lastTurn.endedAt !== before.lastTurn?.endedAt &&
   result.lastTurn.state !== "interrupted" &&
   !result.seen &&
-  !heldSnoozeAt(before.snooze, result.lastTurn.endedAt);
+  !heldSnoozeAt(before.snooze, result.lastTurn.endedAt) &&
+  (enabledAt === null || Date.parse(result.lastTurn.endedAt) >= enabledAt);
 
 /**
  * Builds the service on `platform`. A notification is kept by its Thread
@@ -124,10 +147,15 @@ const isNotifiedTurnEnd = (
  */
 export const makeTurnResultNotificationsLayer = (
   platform: TurnResultNotificationPlatform,
-): Layer.Layer<TurnResultNotifications, never, MainWindow> =>
+): Layer.Layer<TurnResultNotifications, never, MainWindow | AppSettings> =>
   Layer.effect(TurnResultNotifications)(
     Effect.gen(function* () {
       const window = yield* MainWindow;
+      const settings = yield* AppSettings;
+      let enabled = yield* settings.readTurnResultNotifications;
+      // When the user last turned these notifications on, on main's clock, or
+      // null when they have been on since main started.
+      let enabledAt: number | null = null;
       const runFork = yield* FiberSet.makeRuntime();
       // Each notification shown, and the turn end it shows, keyed by its
       // Thread's session id.
@@ -175,6 +203,12 @@ export const makeTurnResultNotificationsLayer = (
             lastResults = null;
             if (!next) for (const sessionId of [...shown.keys()]) closeNotification(sessionId);
           }),
+        saveEnabled: (next) =>
+          Effect.gen(function* () {
+            yield* settings.saveTurnResultNotifications(next);
+            if (next && !enabled) enabledAt = yield* Clock.currentTimeMillis;
+            enabled = next;
+          }),
         setTurnResults: (results) =>
           Effect.gen(function* () {
             if (!signedIn) return;
@@ -189,9 +223,11 @@ export const makeTurnResultNotificationsLayer = (
             }
             if (previous === null) return;
             const ended = results.filter((result) =>
-              isNotifiedTurnEnd(result, previous.get(result.sessionId)),
+              isNotifiedTurnEnd(result, previous.get(result.sessionId), enabledAt),
             );
-            if (ended.length === 0 || (yield* window.isFocused)) return;
+            // Turned off, the lists are still recorded, so turning it on
+            // again shows nothing for the turns that ended meanwhile.
+            if (ended.length === 0 || !enabled || (yield* window.isFocused)) return;
             for (const result of ended) showNotification(result);
           }),
       };
