@@ -30,6 +30,7 @@ import {
   type HarnessEvent,
   type McpServerWarningReason,
   type SubagentId,
+  type TurnState,
 } from "@hercule/protocol";
 import {
   createNotFoundError,
@@ -199,6 +200,11 @@ export interface StoredSession {
   readonly reopenedAt: string | null;
   /** When the session's own agent last ended a turn; `null` until one has ended. */
   readonly lastTurnEndedAt: string | null;
+  /**
+   * How that turn ended; `null` until a turn has ended, and on a turn that
+   * ended before the state was stored.
+   */
+  readonly lastTurnState: TurnState | null;
   /** How far the user has seen the session; `null` while the user has never seen it. */
   readonly seenThroughAt: string | null;
   /** When the user snoozed the session; `null` while it is not snoozed. */
@@ -382,6 +388,7 @@ interface SessionRow {
   readonly archived_by: string | null;
   readonly reopened_at: string | null;
   readonly last_turn_ended_at: string | null;
+  readonly last_turn_state: string | null;
   readonly seen_through_at: string | null;
   readonly snoozed_at: string | null;
   readonly snoozed_until: string | null;
@@ -408,7 +415,7 @@ const buildColumnList = (): string =>
   "access_mode, native_session_id, model_selection, parent_session_id, status, " +
   "open_requests, usage, usage_process, tool_calls, created_at, started_at, process_started_at, exited_at, exit_reason, " +
   "last_activity_at, crash_guard_armed, done_at, done_by, archived_at, archived_by, reopened_at, " +
-  "last_turn_ended_at, seen_through_at, snoozed_at, snoozed_until, snooze_id, " +
+  "last_turn_ended_at, last_turn_state, seen_through_at, snoozed_at, snoozed_until, snooze_id, " +
   "EXISTS (SELECT 1 FROM session_inputs WHERE session_inputs.session_id = sessions.id " +
   "AND session_inputs.status = 'queued') AS input_waiting, " +
   "(conversation_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM conversations " +
@@ -499,6 +506,7 @@ const toSession = (row: SessionRow): StoredSession => ({
     row.archived_at === null ? null : { at: row.archived_at, by: row.archived_by as string },
   reopenedAt: row.reopened_at,
   lastTurnEndedAt: row.last_turn_ended_at,
+  lastTurnState: row.last_turn_state as TurnState | null,
   seenThroughAt: row.seen_through_at,
   snoozedAt: row.snoozed_at,
   snoozedUntil: row.snoozed_until,
@@ -1709,20 +1717,22 @@ const make = Effect.gen(function* () {
       ),
 
     /**
-     * Stores why the session exited. When it exited in the middle of a turn
-     * (`endedTurn`), that turn ended at the exit: it also sets the time the
-     * session's own agent last ended a turn to the exit time. It decides
-     * nothing: the service writes it in the transaction that moves the session
-     * to `exited`, and ends the snooze for that news (`endSnoozeOnNews`).
+     * Stores why the session exited. When it exited in the middle of a turn,
+     * that turn ended at the exit, in `endedTurn`: it also sets the time the
+     * session's own agent last ended a turn to the exit time, and how that
+     * turn ended to `endedTurn`. It decides nothing: the service writes it in
+     * the transaction that moves the session to `exited`, and ends the snooze
+     * for that news (`endSnoozeOnNews`).
      */
     setExitReason: (
       sessionId: string,
       reason: SessionEndReason,
-      endedTurn: boolean,
+      endedTurn: TurnState | null,
     ): Effect.Effect<void, SqlError> =>
       Effect.asVoid(sql`
         UPDATE sessions SET exit_reason = ${reason},
-          last_turn_ended_at = CASE WHEN ${endedTurn ? 1 : 0} = 1 THEN exited_at ELSE last_turn_ended_at END
+          last_turn_ended_at = CASE WHEN ${endedTurn} IS NULL THEN last_turn_ended_at ELSE exited_at END,
+          last_turn_state = COALESCE(${endedTurn}, last_turn_state)
         WHERE id = ${uuidFromString(sessionId)}
       `),
 
@@ -2295,13 +2305,14 @@ const make = Effect.gen(function* () {
       ),
 
     /**
-     * Sets the time the session's own agent last ended a turn to `at`. An
-     * exited session is left alone, like `touched`. This is not the last
-     * activity time, which every tool event moves.
+     * Sets the time the session's own agent last ended a turn to `at`, and how
+     * that turn ended to `state`. An exited session is left alone, like
+     * `touched`. This is not the last activity time, which every tool event
+     * moves.
      */
-    turnEnded: (sessionId: string, at: string): Effect.Effect<void, SqlError> =>
+    turnEnded: (sessionId: string, at: string, state: TurnState): Effect.Effect<void, SqlError> =>
       Effect.asVoid(
-        sql`UPDATE sessions SET last_turn_ended_at = ${at}
+        sql`UPDATE sessions SET last_turn_ended_at = ${at}, last_turn_state = ${state}
             WHERE id = ${uuidFromString(sessionId)} AND status <> 'exited'`,
       ),
 

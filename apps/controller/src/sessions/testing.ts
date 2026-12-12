@@ -51,6 +51,7 @@ import {
   type SessionStart,
   type TextGenerationOutcome,
   type TextGenerationRequest,
+  type TurnState,
 } from "@hercule/protocol";
 import type { Plugin, HarnessDefinition } from "@hercule/plugin-host";
 import type {
@@ -787,18 +788,23 @@ export const reportTurnStarted = (arranged: Arranged, sessionId: string, seq: nu
   });
 
 /**
- * Reports that the session's turn completed, at sequence number `seq`. The
- * turn is `t<seq - 1>`: the one `reportTurnStarted` opened at the sequence
- * number before.
+ * Reports that the session's turn ended as `state`, `completed` unless given,
+ * at sequence number `seq`. The turn is `t<seq - 1>`: the one
+ * `reportTurnStarted` opened at the sequence number before.
  */
-export const reportTurnCompleted = (arranged: Arranged, sessionId: string, seq: number): void =>
+export const reportTurnCompleted = (
+  arranged: Arranged,
+  sessionId: string,
+  seq: number,
+  state: TurnState = "completed",
+): void =>
   reportEvent(arranged.wire, seq, {
     eventId: crypto.randomUUID(),
     sessionId,
     at,
     _tag: "turn.completed",
     turnId: `t${String(seq - 1)}`,
-    state: "completed",
+    state,
   });
 
 /** A turn end a test reports: the session, and the sequence number of its `turn.completed`. */
