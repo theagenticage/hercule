@@ -145,25 +145,56 @@ describe("TurnResultNotifications", () => {
     expect(seen.notifications).toEqual([]);
   });
 
-  it("shows nothing for a Thread snoozed when its turn ended, until news or until a time to come, but notifies once the snooze is over", async () => {
+  it("shows nothing for a Thread snoozed when its turn ended, until news or until after the turn end on the controller's clock, however late the list arrives, but notifies a turn end after the snooze", async () => {
+    // Long past, so every timed snooze below is over by the time the list arrives.
+    const endedAt = "2001-01-01T09:59:00.000Z";
     const snoozed = (until: string | null): TurnResult => ({ ...UPLOAD, snooze: { until } });
     const seen = await runWithNotifications((notifications) =>
       Effect.all(
         [
           snoozed(null),
-          snoozed("2999-01-01T00:00:00.000Z"),
-          snoozed("2001-01-01T00:00:00.000Z"),
+          snoozed("2001-01-01T10:00:00.000Z"),
+          snoozed("2001-01-01T09:58:00.000Z"),
         ].flatMap((before) => [
           notifications.setSignedIn(false),
           notifications.setSignedIn(true),
           notifications.setTurnResults([before]),
           // The controller ends the snooze when the turn ends.
-          notifications.setTurnResults([endTurn(UPLOAD, "completed")]),
+          notifications.setTurnResults([
+            { ...UPLOAD, lastTurn: { endedAt, state: "completed" }, seen: false, snooze: null },
+          ]),
         ]),
       ),
     );
     expect(describeNotifications(seen)).toEqual([
       ["Fix the flaky upload test", "Finished", "shown"],
+    ]);
+  });
+
+  it("shows nothing for the first list after the page reloads, keeps the notifications shown before it once, and removes those no longer news", async () => {
+    const seen = await runWithNotifications((notifications) =>
+      Effect.gen(function* () {
+        yield* notifications.setSignedIn(true);
+        yield* notifications.setTurnResults([UPLOAD, EFFECT]);
+        yield* notifications.setTurnResults([endTurn(UPLOAD, "completed"), EFFECT]);
+        // The reloaded page reads the token, which signs the user in again.
+        // The Effect Thread's turn failed while it reloaded; the upload
+        // Thread's notification is still news.
+        yield* notifications.setSignedIn(true);
+        yield* notifications.setTurnResults([
+          endTurn(UPLOAD, "completed"),
+          endTurn(EFFECT, "failed"),
+        ]);
+        // The page reloads again, and meanwhile the user read the upload Thread elsewhere.
+        yield* notifications.setSignedIn(true);
+        yield* notifications.setTurnResults([
+          { ...endTurn(UPLOAD, "completed"), seen: true },
+          endTurn(EFFECT, "failed"),
+        ]);
+      }),
+    );
+    expect(describeNotifications(seen)).toEqual([
+      ["Fix the flaky upload test", "Finished", "closed"],
     ]);
   });
 

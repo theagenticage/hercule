@@ -27,7 +27,6 @@
  * This module imports no Electron: the layer is given Electron's
  * `Notification` class, so the service is unit tested with a fake.
  */
-import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
@@ -51,6 +50,10 @@ export class TurnResultNotifications extends Context.Service<
      * notification, because they are about Threads the app can no longer
      * open. Until the user signs in again, the service ignores the lists it
      * is sent.
+     *
+     * The page reads the token once each time it loads, which signs the user
+     * in, so being signed in again while signed in is a reload of the page.
+     * The list after it is a first list too: see `setTurnResults`.
      */
     readonly setSignedIn: (signedIn: boolean) => Effect.Effect<void>;
 
@@ -63,7 +66,7 @@ export class TurnResultNotifications extends Context.Service<
      *   has just ended a turn. Its notification is removed, and a new one is
      *   shown while the window is not focused, when that turn completed or
      *   failed, the user has not seen it yet, and the Thread was not snoozed
-     *   in the last list. A user who has the window in front sees it in the
+     *   when the turn ended. A user who has the window in front sees it in the
      *   sidebar; a turn someone stopped is not news; a snoozed Thread was put
      *   away by the user;
      * - a Thread that was not in the last list is only recorded: its turns
@@ -72,10 +75,16 @@ export class TurnResultNotifications extends Context.Service<
      * - a notification whose Thread left the list, or whose turn end the
      *   user has seen, is removed.
      *
-     * The first list after signing in shows no notification, so that
-     * launching the app, signing in or reconnecting does not repeat every
-     * turn that already ended. A reload of the page keeps the last list, so a
-     * turn that ends during the reload still gets its notification.
+     * The first list after signing in, and after a reload of the page, shows
+     * no notification, so that launching the app, signing in, reconnecting or
+     * reloading does not repeat every turn that ended meanwhile. It still
+     * removes the notifications shown before a reload that are no longer
+     * news, and those that are stay, shown once.
+     *
+     * The controller ends a snooze when a turn ends, so whether the Thread
+     * was snoozed is read from the last list's snooze, against when the turn
+     * ended on the controller's clock: a list that arrives after a timed
+     * snooze is over still reads as snoozed when the turn ended before.
      *
      * Clicking a notification shows and focuses the window, and asks the page
      * to open the Thread.
@@ -89,25 +98,24 @@ type NotifiedTurnResult = TurnResult & {
   readonly lastTurn: { readonly endedAt: string; readonly state: keyof typeof BODY_BY_STATE };
 };
 
-/** Checks whether `snooze` still holds at `now`: it lasts until news, or ends later. */
-const holdsSnooze = (snooze: TurnResult["snooze"], now: number): boolean =>
-  snooze !== null && (snooze.until === null || Date.parse(snooze.until) > now);
+/** Checks whether `snooze` held at `at`: it lasts until news, or ended later. */
+const heldSnoozeAt = (snooze: TurnResult["snooze"], at: string): boolean =>
+  snooze !== null && (snooze.until === null || Date.parse(snooze.until) > Date.parse(at));
 
 /**
  * Checks whether `result` is a turn end to notify, given the Thread as the
- * last list had it, `before`, and the time `now`: see `setTurnResults`.
+ * last list had it, `before`: see `setTurnResults`.
  */
 const isNotifiedTurnEnd = (
   result: TurnResult,
   before: TurnResult | undefined,
-  now: number,
 ): result is NotifiedTurnResult =>
   before !== undefined &&
   result.lastTurn !== null &&
   result.lastTurn.endedAt !== before.lastTurn?.endedAt &&
   result.lastTurn.state !== "interrupted" &&
   !result.seen &&
-  !holdsSnooze(before.snooze, now);
+  !heldSnoozeAt(before.snooze, result.lastTurn.endedAt);
 
 /**
  * Builds the service on `platform`. A notification is kept by its Thread
@@ -130,8 +138,8 @@ export const makeTurnResultNotificationsLayer = (
       // Signed out until the page's first token read signs the user in, as
       // WaitingNotifications is: the page sends no list before that read.
       let signedIn = false;
-      // The last list since the user signed in, keyed by session id, or null
-      // before the first list.
+      // The last list since the user signed in or the page loaded, keyed by
+      // session id, or null before the first list.
       let lastResults: ReadonlyMap<string, TurnResult> | null = null;
 
       const closeNotification = (sessionId: string): void => {
@@ -163,13 +171,9 @@ export const makeTurnResultNotificationsLayer = (
       return {
         setSignedIn: (next) =>
           Effect.sync(() => {
-            // The page reads the token again after each reload, which signs
-            // the user in again; that keeps the last list.
-            if (next === signedIn) return;
             signedIn = next;
-            if (next) return;
             lastResults = null;
-            for (const sessionId of [...shown.keys()]) closeNotification(sessionId);
+            if (!next) for (const sessionId of [...shown.keys()]) closeNotification(sessionId);
           }),
         setTurnResults: (results) =>
           Effect.gen(function* () {
@@ -177,16 +181,15 @@ export const makeTurnResultNotificationsLayer = (
             const previous = lastResults;
             const resultsById = new Map(results.map((result) => [result.sessionId, result]));
             lastResults = resultsById;
-            if (previous === null) return;
             for (const [sessionId, { endedAt }] of [...shown]) {
               const result = resultsById.get(sessionId);
               if (result === undefined || result.seen || result.lastTurn?.endedAt !== endedAt) {
                 closeNotification(sessionId);
               }
             }
-            const now = yield* Clock.currentTimeMillis;
+            if (previous === null) return;
             const ended = results.filter((result) =>
-              isNotifiedTurnEnd(result, previous.get(result.sessionId), now),
+              isNotifiedTurnEnd(result, previous.get(result.sessionId)),
             );
             if (ended.length === 0 || (yield* window.isFocused)) return;
             for (const result of ended) showNotification(result);
