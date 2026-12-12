@@ -117,6 +117,8 @@ export interface GithubResponse {
   readonly requestId?: string;
   readonly etag?: string;
   readonly lastModified?: string;
+  /** `Date`: when GitHub sent the response, in milliseconds since the epoch. Absent when the header is missing or not a date. */
+  readonly servedAt?: number;
   /** `X-Poll-Interval`: the shortest wait GitHub allows before the next poll, in seconds. */
   readonly pollIntervalSeconds?: number;
   /** `Retry-After`, in seconds, sent with a rate limit or a server error. A date is turned into the seconds until it. */
@@ -352,6 +354,7 @@ export const requestGithub = (
     const requestId = header("x-github-request-id");
     const etag = header("etag");
     const lastModified = header("last-modified");
+    const servedAt = Date.parse(header("date") ?? "");
     const pollIntervalSeconds = parseWholeNumber(header("x-poll-interval"));
     const retryAfterSeconds = parseRetryAfter(
       header("retry-after"),
@@ -376,6 +379,7 @@ export const requestGithub = (
       ...(requestId === undefined ? {} : { requestId }),
       ...(etag === undefined ? {} : { etag }),
       ...(lastModified === undefined ? {} : { lastModified }),
+      ...(Number.isNaN(servedAt) ? {} : { servedAt }),
       ...(pollIntervalSeconds === undefined ? {} : { pollIntervalSeconds }),
       ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
       ...(rateLimitLimit === undefined ? {} : { rateLimitLimit }),
