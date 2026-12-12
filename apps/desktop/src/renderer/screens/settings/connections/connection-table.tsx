@@ -140,9 +140,9 @@ export function ConnectionTable({
         </div>
         <span className="spacer" />
         <div className="conn-stats-note">
-          Triage reads these events
+          What they report lands on the Inbox,
           <br />
-          and prepares work for you.
+          and their events can start workflows.
         </div>
       </div>
       <section className="connection-list">

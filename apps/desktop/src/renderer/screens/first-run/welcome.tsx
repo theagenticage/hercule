@@ -148,8 +148,8 @@ export function Welcome({
               Each agent works where you let it. Your own checkout, or a separate copy on its own
               branch.
             </Perk>
-            <Perk icon={<InboxIcon />} title="Work arrives prepared">
-              Triage reads what GitHub sends and brings you Proposals, not notifications.
+            <Perk icon={<InboxIcon />} title="Outside work in one place">
+              Review requests, mentions and failed checks from GitHub land on the Inbox.
             </Perk>
             <Perk icon={<Mark state="waiting" />} title="You keep the decisions">
               When an agent needs you, it raises its hand and waits.

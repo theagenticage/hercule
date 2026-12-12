@@ -224,8 +224,8 @@ function GitHubHeading(): JSX.Element {
       <StepKicker step="github" />
       <h1 className="st-h">Connect GitHub</h1>
       <p className="st-sub">
-        Hercule watches your repositories for new issues, reviews and failed checks. Triage reads
-        them and brings you the ones that need work, ready to accept or dismiss.
+        Hercule follows the issues and pull requests that concern you. Review requests, mentions and
+        failed checks land on the Inbox.
       </p>
     </>
   );
@@ -252,8 +252,8 @@ function TokenForm({
       <StepKicker step="github" />
       <h1 className="st-h">Connect GitHub with a token</h1>
       <p className="st-sub">
-        Create a personal access token on GitHub, then paste it here. Triage reads your repositories
-        with it, as it would after signing in.
+        Create a personal access token on GitHub, then paste it here. Hercule reads GitHub with it,
+        as it would after signing in.
       </p>
       <div className="st-form">
         <FormField
