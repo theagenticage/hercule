@@ -7,7 +7,7 @@
    --ok-tint). Motion lives in tracking.js, on transform and opacity only. */
 
 /* ---------- Rows ---------- */
-/* Rows run the list's full width with the pane closed, as spec 17 amended the drawing, so the list
+/* Rows run the list's full width with the pane closed, as the desktop app design amended the drawing, so the list
    and Tracking under it keep one right edge. */
 .rt-list .asks-scroll > :not(.asks-toast) {
   max-width: none;

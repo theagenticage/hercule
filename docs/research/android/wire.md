@@ -165,7 +165,7 @@ Contract sources:
 
 | Item | Value |
 |---|---|
-| Base | `<controller origin>/api/v1`. The default bind is `127.0.0.1:4937` (`packages/home/src/config.ts:71-72`), so a phone needs the controller bound to a reachable address, for example `http://100.101.102.103:4937/api/v1` over Tailscale. The controller serves plain HTTP only. Spec 13 describes optional Tailscale-managed HTTPS on port 4938 (`docs/spec/13-security.md:19`), but it is not built yet; see the open items |
+| Base | `<controller origin>/api/v1`. The default bind is `127.0.0.1:4937` (`packages/home/src/config.ts:71-72`), so a phone needs the controller bound to a reachable address, for example `http://100.101.102.103:4937/api/v1` over Tailscale. The controller serves plain HTTP only. The security design describes optional Tailscale-managed HTTPS on port 4938 (the security design), but it is not built yet; see the open items |
 | Auth | `Authorization: Bearer <token>` (Effect `HttpApiSecurity.bearer`, `packages/contract/src/security.ts`) |
 | Request body | JSON. Send `Content-Type: application/json` (a `; charset=utf-8` suffix is fine). If the header is absent, the body is read as JSON. Any other content type gets 400 `validation` in the envelope, issue `{"path":[],"message":"the request body must be application/json"}` [Observed]. A body over 2 MiB gets a bare `413` with no envelope (`apps/controller/src/http/server.ts:135`) |
 | Response body | Always JSON (`application/json`), success or error |
@@ -1356,7 +1356,7 @@ Event examples (envelope fields `eventId`, `sessionId`, `at` shown once, elided 
 
 ###### 2.2 Item kinds and their `detail` (with examples)
 
-`detail` is typed as free JSON in the protocol. The shapes below are what the runner adapters actually emit today (Claude: `apps/runner/src/providers/claude-code-normalize.ts`; Codex: `apps/runner/src/providers/codex/normalize.ts:175-245`; user messages: `apps/runner/src/providers/events.ts` `buildUserMessage`). Spec: `docs/spec/06-providers.md` §6.3-6.6. Parse defensively: every key is optional to a client.
+`detail` is typed as free JSON in the protocol. The shapes below are what the runner adapters actually emit today (Claude: `apps/runner/src/providers/claude-code-normalize.ts`; Codex: `apps/runner/src/providers/codex/normalize.ts:175-245`; user messages: `apps/runner/src/providers/events.ts` `buildUserMessage`); the harness design describes them. Parse defensively: every key is optional to a client.
 
 Text of `assistant_message` and `reasoning` never sits in `detail`; it arrives through `content.delta` rows with the same `itemId` (`assistant_text` / `reasoning_text`). Command output arrives as `command_output` deltas.
 
@@ -1834,8 +1834,8 @@ Related: `PATCH /api/v1/sessions/{id}/inputs/{inputId}` (`{ text, attachments? }
 
 #### 4. Ambiguities and gaps
 
-1. **`detail` is untyped.** The protocol types `item.*.detail` as free JSON. Spec 06 §6.3 lists e.g. `user_message {steered?}` and `tool_call {kind}`, but adapters emit more and differ: Claude sends `{name, input, ...}`, Codex sends `{command}` / `{path}` / `{name, kind}`. A client must parse every key as optional and fall back to `unknown`-style rendering.
-2. **Spec vs protocol on `item.updated`.** Spec 06 mentions an `item.updated` event; the protocol union (`sessions.ts:771-786`) has no such tag. Clients should ignore unknown `_tag`s rather than fail.
+1. **`detail` is untyped.** The protocol types `item.*.detail` as free JSON. The harness design lists e.g. `user_message {steered?}` and `tool_call {kind}`, but adapters emit more and differ: Claude sends `{name, input, ...}`, Codex sends `{command}` / `{path}` / `{name, kind}`. A client must parse every key as optional and fall back to `unknown`-style rendering.
+2. **Design vs protocol on `item.updated`.** The harness design mentions an `item.updated` event; the protocol union (`sessions.ts:771-786`) has no such tag. Clients should ignore unknown `_tag`s rather than fail.
 3. **Clock fields that are not `Timestamp`.** `TranscriptRow.at`, every event's `at`, and `Subagent.startedAt/endedAt` are plain strings from the runner clock: not regex-validated, not monotonic across machines. Order by `position`, never by `at`.
 4. **Extra keys silently ignored** on `permission.decide` and `notification.act` (plain `Schema.Struct`), but refused on the session payloads (`closedStruct`). A typo in an optional key on the first two goes unnoticed.
 5. **`Input.actor` is a plain String**, not a validated actor union.
@@ -1859,7 +1859,7 @@ Markers used in this section:
 
 ### B.1 Big picture
 
-- One WebSocket per client, at `ws://<host>:<port>/ws` (`wss://` only once the HTTPS that spec 13 §19 describes is built; today the controller serves plain HTTP). The path is `/ws`. It is not under `/api/v1`, and the handshake has no query string. [Source] `apps/controller/src/live/socket.ts:62`
+- One WebSocket per client, at `ws://<host>:<port>/ws` (`wss://` only once the HTTPS that the security design describes is built; today the controller serves plain HTTP). The path is `/ws`. It is not under `/api/v1`, and the handshake has no query string. [Source] `apps/controller/src/live/socket.ts:62`
 - The handshake needs no `Authorization` header. The server does not check `Origin`, so a native client may send none. [Observed] The capture client sent neither header. [Source] There is no origin check in `socket.ts` or `http/server.ts`.
 - The protocol on the socket is Effect RPC, JSON serialization (`RpcSerialization.layerJson`). [Source] `socket.ts:372-380`
   - One WebSocket **text** frame holds one JSON object.
@@ -2292,7 +2292,7 @@ Assistant rows: for each assistant, `useAssistantRows` reads `currentConversatio
   - the last list resets to null;
   - the badge goes to 0;
   - every notification is closed.
-- **Sign-in**: calls `askToNotify()` (`Notification.isSupported()` in `apps/desktop/src/main/index.ts`; spec 17 l.487).
+- **Sign-in**: calls `askToNotify()` (`Notification.isSupported()` in `apps/desktop/src/main/index.ts`; the desktop app design l.487).
 - **Click** (l.134-141):
   - If the notification is still the current one for its key, its entry is deleted.
   - Then `window.showAndSend("destination.open", destination)` runs.
@@ -2304,7 +2304,7 @@ Assistant rows: for each assistant, `useAssistantRows` reads `currentConversatio
 - **State**: `shown` keyed by `signalId` (l.88); `lastSignalIds` is null at first (l.94).
 - **First list after sign-in**: records the ids only.
 - **What counts as new**: a `signalId` not in the previous list. One notification per signal.
-- **Re-alert**: a signal that leaves the list and comes back, for example from snooze, notifies again. Test at `urgent-signal-notifications.test.ts:141`; spec 17 l.499-504.
+- **Re-alert**: a signal that leaves the list and comes back, for example from snooze, notifies again. Test at `urgent-signal-notifications.test.ts:141`; the desktop app design l.499-504.
 - **Clearing**: a signal no longer in the list closes its notification. The signal may have been resolved, snoozed, or demoted from Now.
 - **Focus**: skipped while focused.
 - **Sign-out**: closes all and resets. This service does not ask for permission and never touches the badge (docstring l.14-22).
@@ -2519,8 +2519,8 @@ Field shapes above follow the contract files cited. The exact `conversationIds` 
 
 Legend:
 
-- **[Parity]** means the desktop does exactly this; cite spec 17.
-- **[Suggestion]** means it is new for the phone and is not in the spec. Each needs Rogier's decision, and some need a spec amendment.
+- **[Parity]** means the desktop does exactly this; cite the desktop app design.
+- **[Suggestion]** means it is new for the phone and is not in the written design. Each needs Rogier's decision, and some need a design-doc amendment.
 
 #### 3.1 What to alert on
 
@@ -2529,8 +2529,8 @@ Legend:
 3. **[Parity]** A new Now Signal in To do. Title = source name; body = signal title.
 4. **[Suggestion]** A new assistant message in an assistant's main conversation.
    - This is the main point of an "assistant MVP" on a phone, but the desktop has no rule for it.
-   - Spec 12 l.310 talks of the assistant saying something "in the DM" on the phone, but defines no notification for it.
-   - Needs a spec 17 / spec 12 amendment, or a phone-specific spec section.
+   - The assistants design l.310 talks of the assistant saying something "in the DM" on the phone, but defines no notification for it.
+   - Needs a desktop app design / assistants design amendment, or a phone-specific design-doc section.
    - Detection:
      - subscribe to `conversation`;
      - on a push whose `ids` contains a watched `mainConversationId`, read `conversation.queryMessages {sort position desc, limit 20}`;
@@ -2582,13 +2582,13 @@ Caveat for background use:
   - Web Push and presence-aware routing ("desktop idle, send to phone") are post-v1.
   - Signals never go to sinks.
 - So the phone must keep the socket open itself, for example from a foreground service.
-- **Flag for the ticket:** an Android app that alerts while backgrounded either needs that foreground service, or a new controller-side push sink, which would be a spec change.
+- **Flag for the ticket:** an Android app that alerts while backgrounded either needs that foreground service, or a new controller-side push sink, which would be a design-doc change.
 
 ---
 
-### 4. Normative spec rules (brief)
+### 4. Normative design rules (brief)
 
-- `docs/spec/17-desktop-app.md`:
+- the desktop app design:
   - **l.486**: the dock badge counts what is waiting on you.
   - **l.487**: ask to notify at sign-in.
   - **l.488**: the badge counts threads and assistants only; "From runs" is excluded.
@@ -2606,21 +2606,21 @@ Caveat for background use:
   - **l.972-973**: in Intake, a new Now signal notifies, nothing else; the badge, Waiting on you and Go show no signals.
   - **l.1179**: the `signal` topic stays subscribed while the window is hidden.
   - **l.3094**: "From runs" in the badge and notifications is post-v1.
-- `docs/spec/10-triage-intake-and-notifications.md`:
+- the triage and notifications design:
   - **l.246**: muting.
   - **l.264-288**: router and sinks; presence-aware routing is post-v1; Signals never go to sinks.
   - **l.375-381**: `core.approval`; a question raises no Notification.
   - **l.386-392**: `core.permission-request`.
-- `docs/spec/01-overview-and-scope.md` **l.130, l.145**: presence-aware routing and Web Push are post-v1.
-- `docs/spec/14-web-app.md` **l.735**: Web Push is post-v1.
-- `docs/spec/12-assistants.md` **l.310**: suppressed means not pushed, but still recorded.
+- the v1 scope **l.130, l.145**: presence-aware routing and Web Push are post-v1.
+- the web app design **l.735**: Web Push is post-v1.
+- the assistants design **l.310**: suppressed means not pushed, but still recorded.
 - `docs/adr/0012`, `docs/adr/0027`: the Notification model, and answered-anywhere-clears-everywhere.
 
 ### 5. Open questions for Rogier
 
-1. Should assistant messages alert on the phone? (Rule 3.1.4.) That is new behaviour and needs a spec amendment.
+1. Should assistant messages alert on the phone? (Rule 3.1.4.) That is new behaviour and needs a design-doc amendment.
 2. Should permission requests alert on the phone? (Rule 3.1.5.) The desktop is silent on them today.
-3. Background delivery: a foreground service holding the WebSocket, or a controller push sink? The second is post-v1 in the spec.
+3. Background delivery: a foreground service holding the WebSocket, or a controller push sink? The second is post-v1 in the written design.
 4. Foreground suppression: the whole app (parity), or only the destination on screen?
 
 
@@ -2876,7 +2876,7 @@ Only one: the working pose's paws tap, and only when the caller passes `animated
 - Keyframes: `translateY(0)` to `translateY(-1.3 user units)`. In CSS that is `calc(-1.3 / 45 * 100%)` of the face's height, i.e. `-1.3 * size / 45` px.
 - `ease-in-out` = cubic-bezier(0.42, 0, 0.58, 1).
 - Off when `prefers-reduced-motion` is not `no-preference` (live). The Android equivalent is the system animator scale / "Remove animations".
-- Animated only for the face of the message the open thread's agent is writing while its turn runs (`screens/session/messages.tsx:55`, `screens/assistant/assistant-screen.tsx:213`). Spec 17 §Rules rule 2 (`docs/spec/17-desktop-app.md:1865-1869`) says faces are otherwise still everywhere.
+- Animated only for the face of the message the open thread's agent is writing while its turn runs (`screens/session/messages.tsx:55`, `screens/assistant/assistant-screen.tsx:213`). The desktop app design's rule 2 says faces are otherwise still everywhere.
 
 The book also animates blink (7.2 s), the waving arm (3.6 s) and the z's (3.4 s) (`docs/design/crew-bureau-2/system.css:128-190`). **The app leaves all three out on purpose**. The port should leave them out as well.
 
@@ -3060,13 +3060,13 @@ Note: when a theme's `--bg` is converted from its oklch in tokens.css, the resul
 
 Other appearance state (not colours): glass level. `theme-init.js` sets `--glass-percent`, and `base.css:56` turns it into `--glass-level`. `data-solid-glass` is set under Reduce transparency or 0% glass. `prefers-reduced-transparency` forces glass to 0 (tokens.css:124-128). On Android, glass is likely out of scope; the solid look is glass level 0.
 
-**Spec 17 pointers** (`docs/spec/17-desktop-app.md`):
-- §Design system (line 519): the book is the pixel reference; faces are seeded by id (540); poses (542); accessible name (555).
-- §Native behaviour (~444-449): the window background is the sRGB `--bg`, and the theme follows the system live.
-- §Settings › Appearance (line 1485, table 1491-1492, mechanics 1515-1520): the five themes; Follow the system with a day and a night theme; glass; theme applied before the first paint; changes snap with no transition.
-- §Rules (line 1851), rule 2 (1865-1869): faces are still, except the working paws of the message being written.
+**What the desktop app design said:**
+- Design system: the book is the pixel reference; faces are seeded by id; poses; accessible name.
+- Native behaviour: the window background is the sRGB `--bg`, and the theme follows the system live.
+- Settings › Appearance: the five themes; Follow the system with a day and a night theme; glass; theme applied before the first paint; changes snap with no transition.
+- Rules, rule 2: faces are still, except the working paws of the message being written.
 
-One divergence to note: spec 17 line 555 says a face's accessible name is "label, pose words", but the code makes the face `aria-hidden` and puts that text on the host row (face.tsx:28-31). The result for a screen reader is the same.
+One divergence to note: the desktop app design says a face's accessible name is "label, pose words", but the code makes the face `aria-hidden` and puts that text on the host row (face.tsx:28-31). The result for a screen reader is the same.
 
 
 ---
@@ -3078,12 +3078,12 @@ Each part also lists its own smaller gaps at its end: A1 §7, A2 §4 and C §5, 
 **Transport and deployment**
 
 1. **How the phone reaches the controller.** The default bind is `127.0.0.1:4937`, so a phone cannot reach it out of the box.
-   - Spec 13 §19 describes optional Tailscale-managed HTTPS on a second port (default 4938).
+   - The security design describes optional Tailscale-managed HTTPS on a second port (default 4938).
    - In this commit the controller serves **plain HTTP only**. Hercule Home has a `tls/` directory (`packages/home/src/paths.ts:167`), but no code serves TLS.
    - The supported way to reach it is a bind to the machine's tailnet address, for example `-c bind.host=100.101.102.103`.
      - The controller warns once at startup when it binds outside loopback and the tailnet ranges (`100.64.0.0/10` and `fd7a:115c:a1e0::/48`), including a wildcard bind. It never refuses to start (`apps/controller/src/http/perimeter.ts`).
      - Tailscale's WireGuard tunnel already encrypts the traffic.
-   - The ticket should plan for `http://<tailnet-ip>:4937` now, and for HTTPS when spec 13 §19 lands.
+   - The ticket should plan for `http://<tailnet-ip>:4937` now, and for HTTPS when the security design lands.
    - Android blocks cleartext HTTP by default, so plain HTTP needs a `network_security_config` that allows it for the controller's host.
 2. **Device credential.** Login tokens roll forward 30 days from last use, and no operation reports the new expiry. An API key never expires and is revoked by hand. Two choices:
    - **API key.** The phone logs in once, mints a key with `apiKey.create`, and keeps the key in Keystore-backed storage. "Sign out" then calls `apiKey.revoke`, not `auth.logout`, which refuses a key with 400.
@@ -3092,7 +3092,7 @@ Each part also lists its own smaller gaps at its end: A1 §7, A2 §4 and C §5, 
 **Live socket**
 
 3. **No idle timeout is set by Hercule.** Bun's default is 120 s. I did not test it, because the RPC `Ping` every 5 s and the `ping` RPC every 30 s keep the socket busy anyway.
-4. **Background alerts need a live socket.** Push to phones is post-v1 in the spec. Alerting while the app is in the background therefore means a foreground service that holds the WebSocket (C §5, question 3). That costs battery and a persistent notification. This is a product decision.
+4. **Background alerts need a live socket.** Push to phones is post-v1 in the written design. Alerting while the app is in the background therefore means a foreground service that holds the WebSocket (C §5, question 3). That costs battery and a persistent notification. This is a product decision.
 5. **Not observed on the wire:**
    - `session:<id>:stream` and `:tap` deltas with real content;
    - a `session` invalidate with real `conversationIds`;

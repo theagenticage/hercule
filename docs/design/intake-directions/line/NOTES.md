@@ -51,11 +51,11 @@ a describe line at the line's size (system.css draws any `b` in an answer at 15p
 
 ## Departures
 
-**Departs from the pinned Intake semantics ("separate views"), spec 10 §Post-v1, spec 14 §The Intake
-view and spec 01 §V1 scope: out of scope, because the direction merges Intake and Check-in into one spine.** The
+**Departs from the pinned Intake semantics ("separate views"), the triage and notifications design's Post-v1 list, the web app design's Intake view and the v1
+scope: out of scope, because the direction merges Intake and Check-in into one spine.** The
 brief asks for this. What it costs:
 
-- **Intake reads run records.** Spec 10 §8: "Intake reads Tasks, Notifications and Events - never
+- **Intake reads run records.** The triage and notifications design: "Intake reads Tasks, Notifications and Events - never
   run outputs". Moving needs run state, Shipped needs a merged pull request or a sent reply, and the
   trace needs a time for every step from event to merge. No record holds the trace today; it would
   be derived by joining Events, the Task, the Notification's answer, the run, and the pull request.
@@ -80,7 +80,7 @@ brief asks for this. What it costs:
   picture" link: the title opens the dossier in the same drawer as the trace (not drawn).
 - The last triage is in the bar, not a line closing the page, because it sits beside "Triage now".
 
-**Departs from spec 10 §7.4 (Bound actions):**
+**Departs from the triage and notifications design (Bound actions):**
 
 - **Navigation-only answers** ("Review first", "Edit the trigger") have no place in the stored
   bound action. It would need a `url` field and a kind that the core describes as "Opens ...".
@@ -131,11 +131,11 @@ The desktop page sets `data-motion="off"`, so the prototype is fully still.
 
 | Animation | Built as | Cost |
 |---|---|---|
-| Now dot | Drawn still on desktop. Spec 17 rule 2 allows one continuous animation, the working face beside a running turn, and Intake has no open thread | none |
+| Now dot | Drawn still on desktop. The desktop app design rule 2 allows one continuous animation, the working face beside a running turn, and Intake has no open thread | none |
 | Working faces in Moving | Drawn still on desktop, for the same rule | none |
-| Tap dot (one event arrives) | One 6px HTML span, `transform` and `opacity`, 320ms, once per event; off with Reduce motion | Compositor only: about 20 frames at 60 Hz per event. Today that is one event every 4 minutes. At 10x it is about 22 a minute, so the build should show at most one dot per tap every 2 seconds, and none while the window is hidden. Not measured; record it in spec 17 §Performance before building |
+| Tap dot (one event arrives) | One 6px HTML span, `transform` and `opacity`, 320ms, once per event; off with Reduce motion | Compositor only: about 20 frames at 60 Hz per event. Today that is one event every 4 minutes. At 10x it is about 22 a minute, so the build should show at most one dot per tap every 2 seconds, and none while the window is hidden. Not measured; record it in the desktop app design's Performance section before building |
 | Answer row hover | `background` transition, `--dur-1`, on a user action | paint only, once |
-| Trace drawer and triage summary | `.glass`, only while open | spec 17's measurement: glass at 0.4 vs 0 adds about 3 GPU and 3 renderer wakeups a second |
+| Trace drawer and triage summary | `.glass`, only while open | the desktop app design's measurement: glass at 0.4 vs 0 adds about 3 GPU and 3 renderer wakeups a second |
 
 On web and mobile the Now dot pulses (`opacity`, 2.4s, infinite) and working faces type.
 

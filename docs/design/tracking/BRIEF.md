@@ -1,8 +1,8 @@
 # Tracking: the drawing
 
-The pixel reference for Tracking: the place in Intake's To do where the user follows the work they handed to agents, until they mark it done. See [spec 17 §Intake](https://github.com/theagenticage/hercule/blob/739f2368b/docs/spec/17-desktop-app.md#intake), [ADR 0046](../../adr/0046-handing-a-signal-off-tracks-the-work-on-a-task.md) and the map [#797](https://github.com/theagenticage/hercule/issues/797). Drawn with Rogier in the design session [#800](https://github.com/theagenticage/hercule/issues/800), on Round Trip from the branch [`prototype/stay-in-the-loop`](https://github.com/theagenticage/hercule/tree/prototype/stay-in-the-loop/docs/design/stay-in-the-loop).
+The pixel reference for Tracking: the place in Intake's To do where the user follows the work they handed to agents, until they mark it done. See the desktop app design's Intake section, [ADR 0046](../../adr/0046-handing-a-signal-off-tracks-the-work-on-a-task.md) and the map [#797](https://github.com/theagenticage/hercule/issues/797). Drawn with Rogier in the design session [#800](https://github.com/theagenticage/hercule/issues/800), on Round Trip from the branch [`prototype/stay-in-the-loop`](https://github.com/theagenticage/hercule/tree/prototype/stay-in-the-loop/docs/design/stay-in-the-loop).
 
-Where this drawing and spec 17 disagree, spec 17 decides.
+Where this drawing and the desktop app design disagree, the desktop app design decides.
 
 Open `index.html` in a browser. It is drawn on the book's tokens and system (`../crew-bureau-2/`), and on the Intake drawing's stylesheet (`../intake-directions/asks/asks.css`), which the app's Intake is a port of. To do shows what the app draws today: Now, Signals and the foot.
 
@@ -127,7 +127,7 @@ Round Trip's: one trip, top to bottom, joined by a hairline.
 | Failed | **Try again**, Mark done, Cancel |
 | Stopped | Try again, Mark done, Cancel |
 
-**What it did, by the output's shape.** A workflow is the user's own, so there is no output contract: the pane draws what the step record holds ([spec 07 §4.3](https://github.com/theagenticage/hercule/blob/739f2368b/docs/spec/07-workflows.md)). Most workflows give their agent steps an `outputSchema`, so a structured value is the common case. A step without one, such as a workflow of a single agent step that just reports back, falls back to the agent's final message.
+**What it did, by the output's shape.** A workflow is the user's own, so there is no output contract: the pane draws what the step record holds (the workflow design). Most workflows give their agent steps an `outputSchema`, so a structured value is the common case. A step without one, such as a workflow of a single agent step that just reports back, falls back to the agent's final message.
 
 | The last agent step | Its output | Drawn as |
 |---|---|---|

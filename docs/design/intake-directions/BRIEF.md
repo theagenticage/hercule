@@ -54,7 +54,7 @@ it. Never call it an inbox, a dashboard or a command center.
 
 ### The v1 inventory every direction must support
 
-Read spec 10 §2-3 and §7.4 (`docs/spec/10-triage-intake-and-notifications.md`), ADR 0022, and the
+Read the triage and notifications design, ADR 0022, and the
 pinned "Intake semantics" in `docs/design-language.md`. In short:
 
 **Decisions.** A decision is a Notification with answers (Bound Actions). Open decisions in
@@ -87,7 +87,7 @@ answer, **Park**, post-v1 (do not draw it as live; a layout that cannot fit it i
 
 **Proposal answers** (v1): **Start X** (`run.start`, only when a fitting workflow exists),
 **Accept** (`task.update` removes label `proposed`: "this is work, keep it in the backlog";
-"not now" means Accept), **Dismiss** (`task.update` status `cancelled`). The spec marks one
+"not now" means Accept), **Dismiss** (`task.update` status `cancelled`). The written design marks one
 primary per decision; triage's suggestion is the primary.
 
 **Made from** is mandatory on every proposal: one entry per source *system* with the system's
@@ -168,9 +168,9 @@ world", "Intake (as of 09:41)" and "At 10x"). The intake pages show the moment *
 3-D Secure thread was started, so the lead Proposal is still open; do not show that thread in any
 "moving" list.
 
-### Corrections to CONTENT.md (it predates the spec on these points)
+### Corrections to CONTENT.md (it predates the written design on these points)
 
-**Breaker answers.** The spec's answers to a tripped breaker are not "Keep held / Release all /
+**Breaker answers.** The written design's answers to a tripped breaker are not "Keep held / Release all /
 Raise bound". Use:
 
 - **Resume** (`trigger.resume`) - "Resumes **Label new issues**: the **34** held events start runs
@@ -302,7 +302,7 @@ look at the existing pages before building.
 
 - **Desktop** (Electron on macOS): always on, keyboard first, a global hotkey, the menu
   bar, native notifications with action buttons, more than one window. Intake on desktop is
-  post-v1 in spec 17, so this is the design it will be built from.
+  post-v1 in the desktop app design, so this is the design it will be built from.
 - **Web** (1280x800 frame): the URL is the state (deep links to one decision, the `?since`
   marker, topic in the URL), opened from anywhere including another person's laptop, the tab
   title and favicon can carry a count, wide screens, "Open in <system>" links in new tabs.
@@ -450,7 +450,7 @@ filter; or a Schedule) on a workflow, with inputs and a Spawn Bound. The UI may 
 underneath ("Adds a start trigger to **Draft reply**: on **gmail.message.received** from **Gmail ·
 rogier@personal** where the sender is a customer and the subject mentions an invoice, at most
 **10 per day**"). Never call it a "rule". An order can only start a workflow; it never runs a
-bindable family the spec forbids (credentials, secrets, infrastructure, permissions, Connection
+bindable family the written design forbids (credentials, secrets, infrastructure, permissions, Connection
 management, bulk deletes).
 
 Main elements:
@@ -496,7 +496,7 @@ Deck (decisions are not dealt one at a time).
    - the states and their URLs,
    - the components the direction adds (class name, what it is, which `system.css` parts it
      reuses),
-   - each place the design departs from the spec, an ADR or the pinned Intake semantics, and why,
+   - each place the design departs from the written design, an ADR or the pinned Intake semantics, and why,
    - what each animation costs on desktop,
    - how one decision renders as one chat message,
    - the counts (buttons and words in view) for each default page.

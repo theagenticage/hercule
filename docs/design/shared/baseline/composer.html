@@ -7,14 +7,14 @@
   scale and the pill hold still. Round 3 (9d69d58) dropped the profile, put logos in the model menu and
   made the tab strip appear only past one thread. All in git history; this file is round 4.
 
-  Round 4, from the reaction to round 3 (t3 code's shape, checked against spec 02):
+  Round 4, from the reaction to round 3 (t3 code's shape, checked against the domain model):
     - A thread starts from a project. "Create new thread" opens a project picker; a project's + in the
       sidebar skips it. The project bounds everything below: its repos, its workspaces.
     - The workspace is the first selector, not the repo. Its entries are t3 code's plus ours:
-        Current checkout   the repo's primary Workspace on the chosen machine (spec 02: kind primary,
+        Current checkout   the repo's primary Workspace on the chosen machine (the domain model: kind primary,
                            one standalone clone, shared; concurrent threads surfaced, not locked)
         New workspace      an ephemeral Workspace: a fresh worktree of the repo on a new branch; in a
-                           project with several repos, a worktree of each, side by side (spec 02's
+                           project with several repos, a worktree of each, side by side (the domain model's
                            multi-repo workspace). ?project=ops (key p) is such a project.
         <existing ones>    the project's live ephemeral workspaces, on whichever machine; joining one
                            sets branch and machine, because the workspace has them

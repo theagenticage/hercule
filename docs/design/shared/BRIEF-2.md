@@ -156,7 +156,7 @@ A new user meets Hercule as a place to run threads, like t3-code, and discovers 
 - **Waiting on you** (Crew's, which Rogier likes): a short section of what waits on Rogier (the 3
   items, threads and runs alike), with the question in one line. Crew iterations show it in both
   tabs, above the rest. Metro iterations may adopt it; if they do, draw it in Metro's idiom.
-- The original's spec change "the office is the home screen" is dropped: the home is Threads.
+- The original's design-doc change "the office is the home screen" is dropped: the home is Threads.
 
 ### 3.3 The thread header row (from Aurora)
 
@@ -271,7 +271,7 @@ to understand what I'm looking at").
 ## 4. The book
 
 Same richness as round 1: the same sections, all 22 screens (plus the scrolled session), the
-office, 10x, adoption and spec changes. Styled in your system, with your tokens. Changes:
+office, 10x, adoption and design-doc changes. Styled in your system, with your tokens. Changes:
 
 1. **Hero** - name, thesis, mark, a brief of at most 90 words, and one line naming your family and
    the step ("Metro, iteration 1").
@@ -289,7 +289,7 @@ office, 10x, adoption and spec changes. Styled in your system, with your tokens.
    in `data-src`, e.g. `data-src="desktop/session-active.html?glass=0" data-state="scrolled"`),
    and the button doctrine table from §3.6.
 6. **Screens** - all 22 plus the scrolled session.
-7. **The office**, **At 10x**, **Adopting it**, **What this design asks the spec to change** - as
+7. **The office**, **At 10x**, **Adopting it**, **What this design asks the written design to change** - as
    in round 1.
 
 The sticky toolbar holds the theme buttons and the glass slider (§3.4).

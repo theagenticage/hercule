@@ -97,7 +97,7 @@ Where `intake.css` names a system class, it only places it or sets its color in 
 - **Departs from the pinned "one calm headline sentence" because** a count and a time ("9
   decisions · about 2 min") tell Rogier when he is done. The full sentence lives on as the receipt
   at the foot of the rail.
-- **Departs from the pinned pulsing Now dot (label, card, topic tab) because** spec 17 allows no
+- **Departs from the pinned pulsing Now dot (label, card, topic tab) because** the desktop app design allows no
   animation while idle. Now is the one red pip and the card's Urgent bars. Nothing pulses, and the
   topic tab carries no dot.
 - **Departs from the pinned "What came in" rows (one per Connection) because** the brief folds
@@ -108,25 +108,25 @@ Where `intake.css` names a system class, it only places it or sets its color in 
 - **Departs from the pinned made-from suffix on the phone because** 390 px has no room for it next
   to the counts. The phone card shows the system mark and the count; the Connection is in the
   evidence.
-- **Departs from spec 10 §7.4 (one answer is one operation, with one core-rendered describe
+- **Departs from the triage and notifications design (one answer is one operation, with one core-rendered describe
   line) for batches.** "Accept all 22" takes Accept on 22 decisions: 22 `notification.act` calls,
   not one. Its describe line ("Removes label proposed from the 22 Tasks above") is a summary the
   client writes, not the core. The members list names every Task, and Split (S) deals each member
   with its own core describe line. Before a build, two things need deciding: who writes the
   summary line, and how a batch shows that some members failed.
-- **Departs from spec 10 §7.4's bindable list for Merge, Reply and Close.** Plugin actions are
+- **Departs from the triage and notifications design's bindable list for Merge, Reply and Close.** Plugin actions are
   not bindable yet. Merge all 4 and Close all 9 are the brief's own
   fixtures; Reply to all 6 in the swarm is mine.
-- **Departs from spec 17 ("One window", "No hidden windows") for the ⌥Space panel.** The panel is
+- **Departs from the desktop app design ("One window", "No hidden windows") for the ⌥Space panel.** The panel is
   a second window, created on the hotkey and destroyed on Esc, never kept hidden and warm. It
   costs one more renderer process (about 18 MB empty, more with the deck) only while it is open,
   and its first card waits on a cold renderer start. To measure: process count and summed
   footprint with the panel open, and hotkey-to-first-card time. The cheaper choice that keeps
   one window: the hotkey raises the main window in a compact deck layout. CSS glass cannot blur
   another app, so a real panel needs native vibrancy, which the window server draws.
-- **Departs from spec 17 for the menu bar extra "4 decisions".** Spec 17 has no menu bar item.
+- **Departs from the desktop app design for the menu bar extra "4 decisions".** The desktop app design has no menu bar item.
   It costs a tray icon in the main process, no new process. The dock badge stays on the threads
-  that wait on Rogier (3), as spec 17 has it.
+  that wait on Rogier (3), as the desktop app design has it.
 
 ## Animation cost on desktop
 
@@ -134,11 +134,11 @@ The prototype draws no motion at all; the desktop page sets `data-motion="off"`.
 
 - **Dealing the next card** (after ↩, a number key, J or K): the card and the peeks move up with
   one transform and opacity transition, no longer than `--dur-3`. It runs on the compositor, does
-  no layout, and costs nothing at rest. It answers a key, so spec 17 allows it.
+  no layout, and costs nothing at rest. It answers a key, so the desktop app design allows it.
 - **Pips**: the fill snaps. One class change, one paint of a small strip.
 - **Undo countdown**: the seconds text changes once a second for 5 seconds after an answer, then
   the timer stops. Five tiny paints per answer, no work while idle.
-- **Faces in Moving**: still. Spec 17 animates only the working face beside the open thread's
+- **Faces in Moving**: still. The desktop app design animates only the working face beside the open thread's
   running turn, and Intake is not a thread.
 - **Evidence**: replaces the rail with no transition.
 - **Panel**: macOS draws its appearance and vibrancy; the renderer does nothing per frame. Its
@@ -147,7 +147,7 @@ The prototype draws no motion at all; the desktop page sets `data-motion="off"`.
 
 ## One decision as one chat message
 
-`mobile/intake.html?state=chat` shows it, following spec 12 §11.6. One card maps to one message:
+`mobile/intake.html?state=chat` shows it, following the assistants design. One card maps to one message:
 
 | On the card | In the Slack message |
 |---|---|
@@ -198,7 +198,7 @@ none.
   Releases 2, and 3 with no topic.
 - **Swarm topic tabs** count decisions, not proposals: Checkout 19, Infrastructure 14, Customers
   44, Releases 10. The brief's 19 / 14 / 17 / 7 count proposals only.
-- **Which answer is the accent answer**: spec 10 §2.4 marks Accept as the primary; the brief says
+- **Which answer is the accent answer**: the triage and notifications design marks Accept as the primary; the brief says
   triage's suggestion is. I followed the brief: Start X when triage suggests a workflow, Accept
   otherwise. Swipe right takes it.
 - **"left = Dismiss"**: not every card has a Dismiss. Left takes the card's quiet answer (Dismiss
@@ -206,9 +206,9 @@ none.
   Unsure, the breaker) has no right swipe. The thumb zone always lists every answer.
 - **"1-4 a numbered answer"**: with "Both" gone no card has more than 3 numbered answers. The key
   list reads "1-9, the answer with that number", because the numbers follow the card.
-- **Chat buttons as "label · describe line"**: spec 12 §11.6 pins one text line per answer and
-  then buttons with the label only. I followed the spec.
-- **"decided on the desktop"**: spec 10 §7.3 writes the outcome line from the answer's origin
+- **Chat buttons as "label · describe line"**: the assistants design pins one text line per answer and
+  then buttons with the label only. I followed the written design.
+- **"decided on the desktop"**: the triage and notifications design writes the outcome line from the answer's origin
   (web, api, a channel). There is no desktop origin, so either the desktop app gets one or the
   line reads "decided in the web app".
 - **Undo** holds the answer in the client for 5 seconds before it is sent. A tab closed or an app

@@ -176,7 +176,7 @@
     stripe: "Stripe",
   };
 
-  // The stamps an event can carry, in the order where the first match wins. Spec 10 §3 owns all but
+  // The stamps an event can carry, in the order where the first match wins. The triage and notifications design owns all but
   // the first two; "→ ask" and "stopped" are this prototype's additions.
   var STAMPS = [
     { key: "ask", label: "→ ask" },

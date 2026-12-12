@@ -103,12 +103,12 @@ Read for depth (skim, then look things up as you need them):
   provenance-first attention; aggregation by default ("6 runs today · all ✓"); "made from" marks;
   receipts ("2,418 events → 6 proposals · ..."); dimmed with the reason, never hidden; the system
   never silently substitutes behaviour. **Keep the semantics. Replace the presentation.**
-- `docs/spec/14-web-app.md` - screen inventory, app shell, thread surface, **the composer** (its
+- the web app design - screen inventory, app shell, thread surface, **the composer** (its
   card and lip: `+` · access mode · model options · model pill · voice · Stop · send; the lip:
   workspace · branch · machine; the permission dock above the card), Intake anatomy, empty states.
-- `docs/spec/10-triage-intake-and-notifications.md` §1-4 and §7 - triage, stamps, proposals,
+- the triage and notifications design - triage, stamps, proposals,
   bound actions.
-- `docs/spec/12-assistants.md` §1, §8, §9 - assistant record, heartbeat, reminders, web chat.
+- the assistants design - assistant record, heartbeat, reminders, web chat.
 
 ## 3. What is wrong with today's design (the "1000x" baseline)
 
@@ -176,9 +176,9 @@ composer), and the calm principle that nothing shouts unless it matters.
 - **Real content only.** Use `CONTENT.md`. No lorem ipsum, no "Item 1". Product name is "Hercule",
   always; never "agentick" or "Hydra".
 - **Plain dash, never em dash** (–/— are banned in visible text; use "-" or "·").
-- **Spec conflicts are allowed but declared.** If your design changes product behaviour (say, a
+- **Design-doc conflicts are allowed but declared.** If your design changes product behaviour (say, a
   different home screen, or merging Intake with Check-in), list it in the book under "What this
-  design asks the spec to change", naming the spec section. Never change semantics silently.
+  design asks the written design to change", naming the design-doc section. Never change semantics silently.
 
 ## 5. Form factors - play to each platform's strengths
 
@@ -264,7 +264,7 @@ padding. Sections, in order:
 8. **Adopting it**: a table mapping today's tokens (`--bg --surface --raised --ink --muted --faint
    --line --line-soft --attn --fail --live --ok`, project dots) to yours, and the first five changes
    you'd make in `packages/ui` and `apps/web` to move Hercule onto this system.
-9. **What this design asks the spec to change** (if anything).
+9. **What this design asks the written design to change** (if anything).
 
 Include `<link rel="stylesheet" href="../shared/frames.css">` and
 `<script src="../shared/book.js" defer></script>` in the book.

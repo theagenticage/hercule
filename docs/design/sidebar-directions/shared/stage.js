@@ -114,7 +114,7 @@
   /* ------------------------------------------------------------------ what a row shows */
 
   /**
-   * Returns a thread's status slot, as spec 17 draws it: { kind, text }. Kind is "working",
+   * Returns a thread's status slot, as the desktop app design draws it: { kind, text }. Kind is "working",
    * "approval", "question", "queued" or "age".
    */
   function decideSlot(t) {

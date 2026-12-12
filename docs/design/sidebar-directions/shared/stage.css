@@ -1,6 +1,6 @@
 /* PROTOTYPE - the stage every sidebar direction draws on. It brings the book's sidebar (system.css)
-   to what the desktop app draws today (apps/desktop/src/renderer/shell/sidebar.css, spec 17
-   §The sidebar): the shared New thread row, the 52px two-line thread row with its status word,
+   to what the desktop app draws today (apps/desktop/src/renderer/shell/sidebar.css, the desktop app design's
+   sidebar section): the shared New thread row, the 52px two-line thread row with its status word,
    the project header's "n need you", the pinned assistants. A direction reuses these classes for
    a thread that is alone, so a lone thread looks exactly like today's row.
 
