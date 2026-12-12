@@ -111,6 +111,8 @@ interface WireReading {
   /** The WebSocket's message payloads by kind: transcript stream, pushes, and the rest. */
   readonly websocket: Record<string, Bytes>;
   readonly checks: Record<string, boolean>;
+  /** When each step of the workload was done, in seconds from the start of the window. */
+  readonly phases: Record<string, number>;
 }
 
 /** Replaces the ids in an API path, so the requests of one operation share one key. */
@@ -457,7 +459,12 @@ async function playWorkload(
   openId: string,
   workerIds: readonly string[],
   idleId: string,
-): Promise<{ queuedShown: boolean; queuedGone: boolean }> {
+): Promise<{ queuedShown: boolean; queuedGone: boolean; phases: Record<string, number> }> {
+  const startedAt = Date.now();
+  const phases: Record<string, number> = {};
+  const mark = (phase: string) => {
+    phases[phase] = (Date.now() - startedAt) / 1_000;
+  };
   const runnerOf = async (id: string) => {
     const { runnerId } = await readSession(fixture, id);
     return fixture.runners.find((runner) => runner.runnerId === runnerId)!;
@@ -476,8 +483,10 @@ async function playWorkload(
     buildTurn(TURN_SECONDS, true),
   );
 
+  mark("turns started");
   await sleep(10_000);
   await fixture.call("POST", `/sessions/${openId}/input`, { text: QUEUED_TEXT });
+  mark("message queued");
   const queuedShown = await pollUntil(
     async () =>
       (await page.locator(".queued", { hasText: QUEUED_TEXT }).count()) > 0 ? true : undefined,
@@ -495,6 +504,7 @@ async function playWorkload(
     runner: fixture.runners[0]!,
     projectId: project!.id,
   });
+  mark("thread spawned");
   // A spawned thread settles busy in the turn its prompt opened.
   const spawnedPlayed = fixture.runners[0]!.playScript(spawned!.id, buildTurn(5, true));
 
@@ -503,7 +513,9 @@ async function playWorkload(
   await sleep(5_000);
   await fixture.call("POST", "/sessions/reopen", { sessionIds: [idleId] });
 
+  mark("Done and reopened");
   await openPlayed;
+  mark("open thread's first turn played");
   // The queued message opens a second turn once the first one ends.
   await pollUntil(
     async () => ((await readSession(fixture, openId)).status === "busy" ? true : undefined),
@@ -511,7 +523,9 @@ async function playWorkload(
   );
   await openRunner.playScript(openId, buildTurn(3, true));
   await waitForStatus(fixture, openId, "idle");
+  mark("queued message's turn ended");
   await Promise.all(workers);
+  mark("other threads idle");
   await spawnedPlayed;
   await waitForStatus(fixture, spawned!.id, "idle");
 
@@ -523,7 +537,8 @@ async function playWorkload(
     () => true,
     () => false,
   );
-  return { queuedShown, queuedGone };
+  mark("queue checked");
+  return { queuedShown, queuedGone, phases };
 }
 
 /** Waits until the proxy has seen no new byte for `quietMs`. */
@@ -607,7 +622,7 @@ async function main(): Promise<void> {
       proxy.reset();
       ws.reset();
       const startedAt = Date.now();
-      const { queuedShown, queuedGone } = await playWorkload(
+      const { queuedShown, queuedGone, phases } = await playWorkload(
         fixture,
         page,
         openId,
@@ -653,6 +668,7 @@ async function main(): Promise<void> {
         http,
         websocket: ws.read(),
         checks,
+        phases,
       };
     } finally {
       await browser.close();
