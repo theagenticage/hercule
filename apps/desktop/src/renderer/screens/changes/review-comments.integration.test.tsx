@@ -12,7 +12,7 @@
  * order, and a button that stands for the gutter's "+" on line 2. The
  * packaged app's end-to-end test drives the real library.
  */
-import { Suspense, useState } from "react";
+import { Suspense, useState, type ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -35,6 +35,8 @@ import { ChangesSurface } from "./changes-surface";
 import type { DiffCommenting, DiffNote } from "./diff-view";
 
 vi.mock("./diff-view", () => ({
+  DiffList: (props: ComponentProps<"div">) => <div {...props} />,
+  revealNote: () => false,
   preloadDiffHighlighter: () => Promise.resolve(),
   DiffView: ({
     notes,

@@ -243,10 +243,14 @@ button.changes-scope:hover {
 }
 
 /* ---------- The files ---------- */
+/* The virtual list places its files and the diff library its lines, each
+   keeping the scroll where it should be, so the browser must not also move it
+   when a file's drawn lines change. */
 .changes-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-anchor: none;
   padding: 0 10px 10px;
 }
 /* The ring sits inside the list, which the pane would clip outside it. */
