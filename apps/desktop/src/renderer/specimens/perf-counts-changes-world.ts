@@ -14,7 +14,7 @@ import {
   type Handler,
 } from "@hercule/client-core/testing";
 import type { FileDiff, ReviewComment, TranscriptRow } from "@hercule/contract";
-import { FIXTURE_THREADS, FIXTURE_WORLD } from "../app/fake-controller";
+import { FIXTURE_THREADS, FIXTURE_WORLD, pageTranscriptRows } from "../app/fake-controller";
 import { buildFixtureChanges, buildFixtureDiff } from "./changes-fixture";
 
 /** How many files the diff holds. */
@@ -132,7 +132,7 @@ export function buildChangesWorld(): Record<string, Handler> {
   return {
     [`GET ${path}`]: { body: CHANGES_THREAD },
     [`GET ${path}/subagents`]: { body: { items: [] } },
-    [`GET ${path}/transcript`]: { body: { items: TRANSCRIPT } },
+    [`GET ${path}/transcript`]: (call) => ({ body: pageTranscriptRows(TRANSCRIPT, call.search) }),
     [`GET ${path}/inputs`]: { body: { items: [] } },
     [`GET ${path}/skills`]: { body: { items: [], skipped: [] } },
     [`GET ${path}/review-comments`]: { body: { items: COMMENTS } },

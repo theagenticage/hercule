@@ -31,6 +31,7 @@ import {
   type RunSummary,
   type Session,
   type Signal,
+  type TranscriptRow,
   type Workspace,
 } from "@hercule/contract";
 
@@ -547,4 +548,30 @@ export const SIDEBAR_FIXTURE: SidebarRecords = {
   runners: [FIXTURE_WORLD.MOSS],
   accounts: [],
   username: "rogier",
+};
+
+/**
+ * Returns the page of `rows` a transcript read with the query `search` gets,
+ * as the controller pages them: only the rows above `after` when the read has
+ * one, newest first when it sorts by `position:desc`, at most `limit` rows,
+ * and a `nextCursor` while rows remain. The cursor is the position of the
+ * page's last row, which the controller would encode opaquely.
+ */
+export const pageTranscriptRows = (
+  rows: readonly TranscriptRow[],
+  search: string,
+): { readonly items: readonly TranscriptRow[]; readonly nextCursor?: string } => {
+  const query = new URLSearchParams(search);
+  const after = Number(query.get("after") ?? 0);
+  const isNewestFirst = query.get("sort") === "position:desc";
+  const cursor = query.get("cursor");
+  const ordered = rows.filter((row) => row.position > after);
+  if (isNewestFirst) ordered.reverse();
+  const start =
+    cursor === null ? 0 : ordered.findIndex((row) => row.position === Number(cursor)) + 1;
+  const limit = Number(query.get("limit") ?? ordered.length);
+  const items = ordered.slice(start, start + limit);
+  return start + limit < ordered.length
+    ? { items, nextCursor: String(items.at(-1)!.position) }
+    : { items };
 };

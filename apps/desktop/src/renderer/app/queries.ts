@@ -2374,7 +2374,7 @@ const ensureTranscriptShown = (
   const cached = queryClient.getQueryData(options.queryKey);
   if (cached !== undefined) return { shown: Promise.resolve(cached), whole };
   const queryHash = hashKey(options.queryKey);
-  let unsubscribe = noop;
+  let unsubscribe: () => void = noop;
   const firstRows = new Promise<readonly TranscriptRow[]>((resolve) => {
     unsubscribe = queryClient.getQueryCache().subscribe((event) => {
       if (event.query.queryHash !== queryHash) return;

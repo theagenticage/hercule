@@ -69,6 +69,7 @@ import {
   buildSidebarHandlers,
   FIXTURE_THREAD_IDS,
   NO_SIDEBAR_RECORDS,
+  pageTranscriptRows,
 } from "./fake-controller";
 import { buildRouterContext, type RouterContext } from "./context";
 import { BODY_SILENCE_MS, HEADER_WAIT_MS } from "./controller-client";
@@ -350,6 +351,7 @@ export {
   BY_PROJECT_SETTINGS,
   FIXTURE_THREAD_IDS,
   NO_SIDEBAR_RECORDS,
+  pageTranscriptRows,
   SIDEBAR_FIXTURE,
   storeMemory,
   type AssistantRecords,
@@ -1229,17 +1231,11 @@ export const THREAD_FIXTURES = {
   },
 } satisfies Readonly<Record<string, ThreadRecords>>;
 
-/** Returns `rows` in the order the transcript read `call` asks for: newest first for `position:desc`. */
-const orderTranscriptRows = (
-  rows: readonly TranscriptRow[],
-  call: Call,
-): readonly TranscriptRow[] =>
-  new URLSearchParams(call.search).get("sort") === "position:desc" ? [...rows].reverse() : rows;
-
 /**
  * Returns the handlers that answer a thread's reads from `thread`: its
- * session, its subagents, each agent's transcript as one page, and its
- * inputs, newest first, as the app asks for them. A transcript read for a
+ * session, its subagents, each agent's transcript paged as the controller
+ * pages it (`pageTranscriptRows`), and its inputs, newest first, as the app
+ * asks for them. A transcript read for a
  * subagent the thread has no transcript for answers `not_found`.
  */
 export const buildThreadHandlers = (thread: ThreadRecords): Readonly<Record<string, Handler>> => {
@@ -1249,12 +1245,11 @@ export const buildThreadHandlers = (thread: ThreadRecords): Readonly<Record<stri
     [`GET ${path}/subagents`]: { body: { items: thread.subagents ?? [] } },
     [`GET ${path}/transcript`]: (call) => {
       const subagentId = new URLSearchParams(call.search).get("subagentId");
-      if (subagentId === null)
-        return { body: { items: orderTranscriptRows(thread.transcript, call) } };
+      if (subagentId === null) return { body: pageTranscriptRows(thread.transcript, call.search) };
       const rows = thread.subagentTranscripts?.[subagentId];
       return rows === undefined
         ? { status: 404, body: buildErrorBody("not_found", `no subagent ${subagentId}`) }
-        : { body: { items: orderTranscriptRows(rows, call) } };
+        : { body: pageTranscriptRows(rows, call.search) };
     },
     [`GET ${path}/inputs`]: { body: { items: [...thread.inputs].reverse() } },
     [`GET ${path}/skills`]: { body: { items: thread.skills ?? [], skipped: [] } },
