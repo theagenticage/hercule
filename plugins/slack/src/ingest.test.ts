@@ -618,7 +618,7 @@ describe("the Socket Mode connection", () => {
         yield* TestClock.adjust("2 minutes");
         for (const polled of [yield* poll(), yield* poll()]) {
           expect(Result.isFailure(polled) && polled.failure.message).toBe(
-            "Hercule has not been connected to Slack since 00:00 UTC on 1 Jan, so mentions sent since then are missing. It keeps trying.",
+            "Hercule has not been connected to Slack since 00:00 UTC on 1 Jan, so mentions sent since then may be missing. It keeps trying.",
           );
         }
         hold.release();

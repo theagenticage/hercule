@@ -738,7 +738,7 @@ const failForTrouble = (handle: Handle): Effect.Effect<void, AuthError | PluginE
           ]),
       ...(!watch.connected && watch.downSince !== null && now - watch.downSince > DOWN_REPORT_MS
         ? [
-            `Hercule has not been connected to Slack since ${formatTime(watch.downSince)} on ${formatDay(watch.downSince)}, so mentions sent since then are missing. It keeps trying.`,
+            `Hercule has not been connected to Slack since ${formatTime(watch.downSince)} on ${formatDay(watch.downSince)}, so mentions sent since then may be missing. It keeps trying.`,
           ]
         : []),
     ];
