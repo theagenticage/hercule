@@ -3,6 +3,7 @@ package dev.hercule.android.office
 import dev.hercule.android.faces.Pose
 import dev.hercule.android.threads.SessionPresentation
 import dev.hercule.android.threads.prepareSessionPresentation
+import dev.hercule.android.wire.LIVE_SESSION_STATUSES
 import dev.hercule.android.wire.Question
 import dev.hercule.android.wire.QuestionOption
 import dev.hercule.android.wire.QuestionRequest
@@ -86,12 +87,17 @@ class OfficeTest {
     private val runners = listOf(studio, box, retired)
     private val projects = listOf(webshop, ops)
 
+    // A workflow step's session: no list but the live sessions holds it, and no lane seats it.
+    private val step = buildSession("s-step", "Run the nightly checks", SessionStatus.Busy, runnerId = studio.id, kind = SessionKind.Run)
+    private val liveSessions = (sessions + currentSessions.values + step).filter { it.status in LIVE_SESSION_STATUSES }
+
     private val office = buildOffice(
         presentation = prepareSessionPresentation(sessions, projects, runners),
         assistants = listOf(milo, kit, juno, ada),
         currentSessions = currentSessions,
         runners = runners,
         projects = projects,
+        liveSessions = liveSessions,
         now = now,
     )
 
@@ -137,7 +143,7 @@ class OfficeTest {
             buildSession("s-notes", "Write the release notes", SessionStatus.Idle, agentId = "ag-notes", runnerId = box.id, openRequests = listOf(grafana), lastActivityAt = ago(12.minutes), kind = SessionKind.Agent)
                 .copy(workspaceId = "w-release"),
         )
-        val office = buildOffice(prepareSessionPresentation(sessions, projects, runners), emptyList(), emptyMap(), runners, projects, now)
+        val office = buildOffice(prepareSessionPresentation(sessions, projects, runners), emptyList(), emptyMap(), runners, projects, sessions, now)
 
         assertEquals(listOf("3 waiting on you"), office.receipt)
         val lane = office.lanes.single()
@@ -210,7 +216,7 @@ class OfficeTest {
     }
 
     @Test
-    fun `draws a field per runner that is not retired, with a face per row on its lead's runner, and its sessions' capacity`() {
+    fun `draws a field per runner that is not retired, with a face per row on its lead's runner, and the capacity its live sessions take`() {
         assertEquals(listOf("r-studio", "r-box"), office.fields.map { it.runner.id })
         val (studioField, boxField) = office.fields
         assertEquals(
@@ -222,8 +228,10 @@ class OfficeTest {
             ),
             studioField.faces,
         )
-        // The reviewer holds a slot on studio-mac though its row's face sits on build-box-1.
-        assertEquals("5 running of 6", studioField.capacity)
+        // The reviewer holds a slot on studio-mac though its row's face sits on build-box-1, and
+        // the workflow step holds one though no lane seats it.
+        assertEquals("6 running of 6", studioField.capacity)
+        assertEquals(emptyList(), office.lanes.flatMap { it.rows }.filter { it.sessionId == step.id })
         assertEquals(listOf("s-pay", "s-hook", "s-queued", "s-cart", "a-milo"), boxField.faces.map { it.seed })
         // Each of the workspace's three Threads, the Done lead's partner and the Agent session
         // in no workspace hold a slot on build-box-1.
@@ -232,7 +240,7 @@ class OfficeTest {
 
     @Test
     fun `draws no lane and no count when nobody is at work`() {
-        val empty = buildOffice(SessionPresentation(emptyList(), emptyList(), emptyList()), emptyList(), emptyMap(), listOf(studio), emptyList(), now)
+        val empty = buildOffice(SessionPresentation(emptyList(), emptyList(), emptyList()), emptyList(), emptyMap(), listOf(studio), emptyList(), emptyList(), now)
         assertEquals(Office(receipt = emptyList(), fields = listOf(OfficeField(studio, emptyList(), "0 running of 6")), lobby = emptyList(), lanes = emptyList()), empty)
     }
 }
