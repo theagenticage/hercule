@@ -805,9 +805,19 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
    * through the grace stops its sessions within a minute of waking, not a
    * whole grace later.
    *
+   * Only the sessions held when the grace ran out are stopped. Each stop
+   * waits on its adapter, and a connection that comes back meanwhile can
+   * start or resume sessions, so the entries are copied first, and each one
+   * is stopped only while it is still the entry for its id. Once the grace
+   * has run out, the stops are this fiber's alone: a new `attach` no longer
+   * interrupts it.
+   *
    * The reason is `runner_restart`, which leaves the harness's native state
-   * behind. The wire has no reason of its own for this stop, and the exit can
-   * only reach a controller that has already ended the session as lost.
+   * behind; the wire has no reason of its own for this stop. Usually the
+   * controller has already ended the session as `runner_lost` and ignores the
+   * exit. But the two clocks run apart by up to a sweep interval, so a
+   * connection that comes back just then can deliver `runner_restart` first,
+   * and the session then exits with that reason.
    */
   const stopSessionsOfLostController = (detachedAt: number): Effect.Effect<void> =>
     Effect.gen(function* () {
@@ -817,11 +827,14 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
         yield* Effect.sleep(Duration.min(Duration.millis(remaining), LOST_CONTROLLER_RECHECK));
       }
       lostControllerWatch = undefined;
-      if (live.size === 0) return;
+      const lost = [...live];
+      if (lost.length === 0) return;
       yield* Effect.logWarning(
-        `Stopping ${String(live.size)} session(s): this runner has not reached its controller for ${String(LOST_RUNNER_GRACE_MS / 3_600_000)} hours.`,
+        `Stopping ${String(lost.length)} session(s): this runner has not reached its controller for ${String(LOST_RUNNER_GRACE_MS / 3_600_000)} hours.`,
       );
-      for (const [sessionId, held] of live) yield* requestStop(sessionId, held, "runner_restart");
+      for (const [sessionId, held] of lost) {
+        if (live.get(sessionId) === held) yield* requestStop(sessionId, held, "runner_restart");
+      }
     });
 
   /**
@@ -1895,6 +1908,9 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
             Effect.gen(function* () {
               if (attached !== connection) return;
               attached = undefined;
+              // A runner that has shut down holds no session, and a timer
+              // armed now would keep the process from exiting.
+              if (stopped) return;
               const detachedAt = yield* Clock.currentTimeMillis;
               lostControllerWatch = yield* Effect.forkDetach(
                 stopSessionsOfLostController(detachedAt),

@@ -25,6 +25,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import {
+  Clock,
   Deferred,
   Duration,
   Effect,
@@ -33,6 +34,7 @@ import {
   Logger,
   PubSub,
   Queue,
+  Scheduler,
   Scope,
   Stream,
 } from "effect";
@@ -217,6 +219,11 @@ interface Fake {
    * ignoring the signal. Its session is only ever abandoned, never seen out.
    */
   stopsSilently: boolean;
+  /**
+   * When set, `stopSession` takes the stop and waits for it to complete
+   * before the harness exits, like a harness that is slow to stop.
+   */
+  stopGate: Deferred.Deferred<void> | undefined;
 }
 
 const createFake = (): Fake => {
@@ -246,6 +253,7 @@ const createFake = (): Fake => {
     answerFails: undefined,
     dies: false,
     stopsSilently: false,
+    stopGate: undefined,
     emit: (event) => {
       PubSub.publishUnsafe(events, event);
     },
@@ -331,8 +339,9 @@ const createFake = (): Fake => {
        * only place that reason can enter the stream.
        */
       stopSession: (sessionId, reason) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
           stops.push({ sessionId, reason });
+          if (fake.stopGate !== undefined) yield* Deferred.await(fake.stopGate);
           if (fake.stopsSilently) return;
           held.delete(sessionId);
           fake.emit({
@@ -2575,17 +2584,56 @@ describe("a connected session that runs past eight hours", () => {
 });
 
 /**
+ * Makes a scheduler that counts the work queued on it, and an effect that runs
+ * that work synchronously until none is left. Fibers forked under the
+ * scheduler queue their first step, and every yield once they have used their
+ * operation budget, on it. A suspended fiber is resumed by whatever wakes it,
+ * not through the scheduler, so once nothing is queued, no fiber forked under
+ * it can move on its own: each has finished or waits on something outside it.
+ */
+const makeQuietScheduler = () => {
+  const base = new Scheduler.MixedScheduler();
+  const dispatchers: Array<Scheduler.SchedulerDispatcher> = [];
+  let queued = 0;
+  const scheduler: Scheduler.Scheduler = {
+    executionMode: base.executionMode,
+    shouldYield: (fiber) => base.shouldYield(fiber),
+    makeDispatcher: () => {
+      const inner = base.makeDispatcher();
+      const dispatcher: Scheduler.SchedulerDispatcher = {
+        scheduleTask: (task, priority) => {
+          queued += 1;
+          inner.scheduleTask(() => {
+            queued -= 1;
+            task();
+          }, priority);
+        },
+        flush: () => inner.flush(),
+      };
+      dispatchers.push(dispatcher);
+      return dispatcher;
+    },
+  };
+  const runUntilQuiet = Effect.sync(() => {
+    while (queued > 0) for (const dispatcher of dispatchers) dispatcher.flush();
+  });
+  return { scheduler, runUntilQuiet };
+};
+
+/**
  * Runs `connected` on the test clock with the supervisor attached, then
  * detaches it, as a dropped socket does, and runs `disconnected` with no
- * connection attached.
+ * connection attached. Everything runs on a quiet scheduler, and
+ * `disconnected` gets the effect that runs it until no fiber can move.
  */
 const runThenDisconnectOnTestClock = <A>(
   fake: Fake,
   supervisor: SessionSupervisor,
   connected: Effect.Effect<void>,
-  disconnected: Effect.Effect<A>,
-): Promise<A> =>
-  Effect.runPromise(
+  disconnected: (runUntilQuiet: Effect.Effect<void>) => Effect.Effect<A>,
+): Promise<A> => {
+  const quiet = makeQuietScheduler();
+  return Effect.runPromise(
     Effect.provide(
       Effect.scoped(
         Effect.gen(function* () {
@@ -2594,12 +2642,13 @@ const runThenDisconnectOnTestClock = <A>(
           yield* Effect.scoped(
             Effect.andThen(supervisor.attach({ controllerReadsFilesEdited: true }), connected),
           );
-          return yield* disconnected;
+          return yield* disconnected(quiet.runUntilQuiet);
         }),
-      ),
+      ).pipe(Effect.provideService(Scheduler.Scheduler, quiet.scheduler)),
       TestClock.layer(),
     ),
   );
+};
 
 describe("a runner that has lost its controller", () => {
   it("stops its sessions once it has had no controller for the lost-runner grace", async () => {
@@ -2610,13 +2659,14 @@ describe("a runner that has lost its controller", () => {
       fake,
       supervisor,
       Effect.andThen(supervisor.start(START), awaitForwarded(sent, 1)),
-      Effect.gen(function* () {
-        yield* TestClock.adjust(LOST_RUNNER_GRACE_MS - 1);
-        const before = [...fake.stops];
-        yield* TestClock.adjust(1);
-        yield* waitOnWallClock("stopped the session", () => fake.stops.length === 1);
-        return before;
-      }),
+      () =>
+        Effect.gen(function* () {
+          yield* TestClock.adjust(LOST_RUNNER_GRACE_MS - 1);
+          const before = [...fake.stops];
+          yield* TestClock.adjust(1);
+          yield* waitOnWallClock("stopped the session", () => fake.stops.length === 1);
+          return before;
+        }),
     );
 
     expect(stopsBeforeGrace).toEqual([]);
@@ -2633,21 +2683,102 @@ describe("a runner that has lost its controller", () => {
       fake,
       supervisor,
       Effect.andThen(supervisor.start(START), awaitForwarded(sent, 1)),
-      Effect.gen(function* () {
-        // Out of reach for most of the grace, then connected for three days.
-        yield* TestClock.adjust(LOST_RUNNER_GRACE_MS - 60_000);
-        yield* attachFor(TestClock.adjust(THREE_DAYS_MS));
-        // Dropped again: the grace counts from this drop, not the first.
-        yield* TestClock.adjust(LOST_RUNNER_GRACE_MS - 1);
-        const before = [...fake.stops];
-        yield* TestClock.adjust(1);
-        yield* waitOnWallClock("stopped the session", () => fake.stops.length === 1);
-        return before;
-      }),
+      () =>
+        Effect.gen(function* () {
+          // Out of reach for most of the grace, then connected for three days.
+          yield* TestClock.adjust(LOST_RUNNER_GRACE_MS - 60_000);
+          yield* attachFor(TestClock.adjust(THREE_DAYS_MS));
+          // Dropped again: the grace counts from this drop, not the first.
+          yield* TestClock.adjust(LOST_RUNNER_GRACE_MS - 1);
+          const before = [...fake.stops];
+          yield* TestClock.adjust(1);
+          yield* waitOnWallClock("stopped the session", () => fake.stops.length === 1);
+          return before;
+        }),
     );
 
     expect(stopsBeforeGrace).toEqual([]);
     expect(fake.stops).toEqual([{ sessionId: SESSION, reason: "runner_restart" }]);
+  });
+
+  it("stops only the sessions it held when the grace ran out, not one started while a slow stop runs", async () => {
+    const fake = createFake();
+    const { supervisor, sent } = buildConnection(fake);
+    const gate = Effect.runSync(Deferred.make<void>());
+
+    await runThenDisconnectOnTestClock(
+      fake,
+      supervisor,
+      Effect.andThen(supervisor.start(START), awaitForwarded(sent, 1)),
+      (runUntilQuiet) =>
+        Effect.gen(function* () {
+          fake.stopGate = gate;
+          yield* TestClock.adjust(LOST_RUNNER_GRACE_MS);
+          yield* waitOnWallClock("asked to stop the first session", () => fake.stops.length === 1);
+          // The controller comes back while the first harness is still stopping,
+          // and starts a second session.
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              yield* supervisor.attach({ controllerReadsFilesEdited: true });
+              yield* supervisor.start(OTHER_START);
+              yield* awaitForwarded(sent, 2);
+              yield* Deferred.succeed(gate, undefined);
+              // The first stop ends, and the stop of the lost sessions runs on
+              // until it has finished or waits on another harness.
+              yield* runUntilQuiet;
+            }),
+          );
+        }),
+    );
+
+    expect(fake.stops).toEqual([{ sessionId: SESSION, reason: "runner_restart" }]);
+  });
+
+  it("leaves a session alone that exited and was started again while a slow stop runs", async () => {
+    const fake = createFake();
+    const { supervisor, sent } = buildConnection(fake);
+    const gate = Effect.runSync(Deferred.make<void>());
+
+    await runThenDisconnectOnTestClock(
+      fake,
+      supervisor,
+      Effect.gen(function* () {
+        yield* supervisor.start(START);
+        yield* supervisor.start(OTHER_START);
+        yield* awaitForwarded(sent, 2);
+      }),
+      (runUntilQuiet) =>
+        Effect.gen(function* () {
+          fake.stopGate = gate;
+          yield* TestClock.adjust(LOST_RUNNER_GRACE_MS);
+          yield* waitOnWallClock("asked to stop the first session", () => fake.stops.length === 1);
+          // The controller comes back while the first harness is still stopping.
+          // The second session's harness exits on its own, and the controller
+          // starts it again under the same id.
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              yield* supervisor.attach({ controllerReadsFilesEdited: true });
+              // The first stop still waits on the gate it took.
+              fake.stopGate = undefined;
+              yield* fake.adapter.stopSession(OTHER_SESSION, "process_exit");
+              yield* waitOnWallClock("sent the second session's exit", () =>
+                listExitReasons(sent).includes("process_exit"),
+              );
+              yield* supervisor.start(OTHER_START);
+              yield* awaitForwarded(sent, 4);
+              yield* Deferred.succeed(gate, undefined);
+              // The first stop ends, and the stop of the lost sessions runs on
+              // until it has finished or waits on another harness.
+              yield* runUntilQuiet;
+            }),
+          );
+        }),
+    );
+
+    expect(fake.stops).toEqual([
+      { sessionId: SESSION, reason: "runner_restart" },
+      { sessionId: OTHER_SESSION, reason: "process_exit" },
+    ]);
   });
 });
 
@@ -3157,6 +3288,52 @@ describe("an announced shutdown", () => {
       { sessionId: OTHER_SESSION, reason: "runner_restart" },
       { sessionId: SESSION, reason: "runner_restart" },
     ]);
+  });
+
+  it("leaves no timer behind when its connection closes after it, so the process can exit", async () => {
+    const fake = createFake();
+    const { supervisor, runner } = buildConnection(fake);
+    const quiet = makeQuietScheduler();
+    let pendingSleeps = 0;
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const clock = yield* Clock.Clock;
+        const counting: Clock.Clock = {
+          currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe(),
+          currentTimeMillis: clock.currentTimeMillis,
+          currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+          currentTimeNanos: clock.currentTimeNanos,
+          monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+          monotonicTimeNanos: clock.monotonicTimeNanos,
+          sleep: (duration) =>
+            Effect.suspend(() => {
+              pendingSleeps += 1;
+              return Effect.ensuring(
+                clock.sleep(duration),
+                Effect.sync(() => {
+                  pendingSleeps -= 1;
+                }),
+              );
+            }),
+        };
+        // The order the runner's exit takes: the shutdown first, then the
+        // socket closes, which detaches the connection.
+        yield* Effect.scoped(
+          Effect.andThen(
+            supervisor.attach({ controllerReadsFilesEdited: true }),
+            runner.shutdown("runner_restart"),
+          ),
+        ).pipe(
+          Effect.provideService(Clock.Clock, counting),
+          Effect.provideService(Scheduler.Scheduler, quiet.scheduler),
+        );
+        // A fiber the detach forked has now run as far as it can by itself.
+        yield* quiet.runUntilQuiet;
+      }),
+    );
+
+    expect(pendingSleeps).toBe(0);
   });
 
   it("still returns when a harness accepts the stop and never exits", async () => {
