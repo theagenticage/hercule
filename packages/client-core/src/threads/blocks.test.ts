@@ -26,6 +26,8 @@ import {
   type ThreadBlock,
 } from "./blocks";
 import type { McpServerWarningEntry } from "../mcp-servers/fix";
+import { describeTurnEnding } from "./turn-divider";
+import { describeWorkStretch } from "./work-summary";
 import { buildWorkRows } from "./work-rows";
 
 type HarnessEvent = TranscriptRow["event"];
@@ -1354,6 +1356,118 @@ describe("buildThreadBlocks", () => {
     );
     expect(listKeys(stoppedSub)).toEqual(["user:u1", "work:c1", "ending:t1"]);
     expect(findBlock(stoppedSub, "ending", "ending:t1").endState).toBeNull();
+  });
+
+  it("leaves the time a turn sat parked on a Request out of its work stretches and its ending (#319)", () => {
+    const resolve = (seconds: number, requestId = "r1"): TranscriptRow =>
+      buildRow({
+        _tag: "request.resolved",
+        ...buildEnvelope(seconds),
+        requestId,
+        decision: "allow",
+      });
+    // The agent works 4s, asks for an approval, the user answers 90s later, and the agent works 6s more.
+    const parked = (): TranscriptRow[] => [
+      buildTurnStarted("t1", 0),
+      ...buildUserMessage("t1", "u1", 0, "Clean up"),
+      buildItemStarted("t1", "c1", "command_execution", 2),
+      buildRequestOpened(4),
+    ];
+    const readStretch = (rows: TranscriptRow[], session: Session, nowSeconds: number) => {
+      const work = buildThreadBlocks(rows, buildSessionAgentState(session)).find(
+        (block) => block.kind === "work",
+      )!;
+      return describeWorkStretch(work, START + nowSeconds * 1000);
+    };
+    const waiting = { ...BUSY, openRequests: [REQUEST] };
+
+    expect(readStretch(parked(), waiting, 64)).toBe("Worked for 4s");
+    expect(readStretch([...parked(), resolve(94)], BUSY, 96)).toBe("Working for 6s");
+    const done = [
+      ...parked(),
+      resolve(94),
+      buildItemCompleted("t1", "c1", "command_execution", 95),
+      ...buildAgentMessage("t1", "a1", 96, "Cleaned up."),
+      buildTurnCompleted("t1", 100),
+    ];
+    // The stretch ends where the agent's message starts, at 96s: 96s less the 90s wait.
+    expect(readStretch(done, IDLE, 500)).toBe("Worked for 6s");
+
+    // The agent's record lags the transcript, either way: the count still stands still while parked.
+    expect(readStretch(parked(), BUSY, 64)).toBe("Working for 4s");
+    expect(readStretch([...parked(), resolve(94)], waiting, 96)).toBe("Worked for 4s");
+
+    // Stopped, or failed, while parked: no resolve row, and the turn's end closes the wait.
+    for (const [state, words] of [
+      ["interrupted", "Stopped after 4s"],
+      ["failed", "Failed after 4s"],
+    ] as const) {
+      const ending = findBlock(
+        buildThreadBlocks(
+          [...parked(), buildTurnCompleted("t1", 50, state)],
+          buildSessionAgentState(IDLE),
+        ),
+        "ending",
+        "ending:t1",
+      );
+      expect(describeTurnEnding(ending)).toBe(words);
+      expect(readStretch([...parked(), buildTurnCompleted("t1", 50, state)], IDLE, 500)).toBe(
+        "Worked for 4s",
+      );
+    }
+
+    // Two Requests that overlap count once, and a later one is left out too.
+    const second: OpenRequest = { ...REQUEST, requestId: "r2", itemId: "c2" };
+    const third: OpenRequest = { ...REQUEST, requestId: "r3", itemId: "c2" };
+    const overlapping = [
+      buildTurnStarted("t1", 0),
+      ...buildUserMessage("t1", "u1", 0, "Clean up"),
+      buildItemStarted("t1", "c1", "command_execution", 1),
+      buildItemStarted("t1", "c2", "command_execution", 1),
+      buildRequestOpened(2),
+      buildRequestOpened(10, second),
+      resolve(30),
+      resolve(40, "r2"),
+      buildRequestOpened(45, third),
+      resolve(55, "r3"),
+      buildTurnCompleted("t1", 60),
+    ];
+    expect(readStretch(overlapping, IDLE, 500)).toBe("Worked for 12s");
+
+    // A later turn keeps none of an earlier turn's waits.
+    const later = [
+      ...done,
+      buildTurnStarted("t2", 200),
+      ...buildUserMessage("t2", "u2", 200, "Again"),
+      buildItemStarted("t2", "c9", "command_execution", 201),
+      buildTurnCompleted("t2", 210, "interrupted"),
+    ];
+    expect(
+      describeTurnEnding(
+        findBlock(buildThreadBlocks(later, buildSessionAgentState(IDLE)), "ending", "ending:t2"),
+      ),
+    ).toBe("Stopped after 10s");
+
+    // A subagent's Request parks the subagent alone: its transcript holds the row,
+    // and the session's own agent keeps counting.
+    const subagent: Subagent = {
+      id: "agent-1",
+      sessionId: BUSY.id,
+      status: "running",
+      toolCalls: 0,
+      startedAt: buildInstant(0),
+    };
+    const askingSub = { ...BUSY, openRequests: [{ ...REQUEST, subagentId: "agent-1" }] };
+    const subWork = buildThreadBlocks(parked(), buildSubagentAgentState(subagent, askingSub)).find(
+      (block) => block.kind === "work",
+    )!;
+    expect(describeWorkStretch(subWork, START + 64_000)).toBe("Worked for 4s");
+    const ownRows = [
+      buildTurnStarted("t1", 0),
+      ...buildUserMessage("t1", "u1", 0, "Delegate"),
+      buildItemStarted("t1", "s1", "subagent", 1),
+    ];
+    expect(readStretch(ownRows, askingSub, 64)).toBe("Working for 1m 4s");
   });
 
   it("extracts file paths, tool names, targets, targetIsCode, and resultContent from tool items", () => {
