@@ -73,10 +73,12 @@ const SHARED_READ_KEYS: ReadonlySet<string> = new Set([
  * its request again: a page reload read the Inbox six times.
  *
  * A change is always followed by a read that starts after its push arrived:
- * the read starts when the window ends, and a push that arrives after that
- * opens a window of its own, which ends in another read. A push never joins a
+ * the window ends in `invalidateWithoutCancelling`, which starts a read, or,
+ * when one is already running, reads again once it ends. A push never joins a
  * read that is already running, because that read may have been answered
- * before the change the push reports.
+ * before the change the push reports. Plain invalidation would join one: a
+ * query that holds no data yet, such as an entity pane's first read, is not
+ * cancelled by it.
  */
 export const SHARED_READ_WINDOW_MS = 50;
 
@@ -131,7 +133,7 @@ const queueSharedReads = (
         for (const listener of [...(inboxPushListeners.get(queryClient) ?? [])]) listener(change);
       }
       for (const queryKey of opened.keys.values()) {
-        void queryClient.invalidateQueries({ queryKey, refetchType: "active" });
+        invalidateWithoutCancelling(queryClient, queryKey);
       }
     }, SHARED_READ_WINDOW_MS);
   }
