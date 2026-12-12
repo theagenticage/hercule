@@ -44,7 +44,11 @@ export interface SocketWatch {
   readonly connected: boolean;
   /** Since when no connection has been open, or null while one is. */
   readonly downSince: number | null;
-  /** Whether a connection was ever open, since the loop started. */
+  /**
+   * Whether a connection was open before: since the loop started, or before
+   * the controller stopped, by the ingest's checkpoint. Only then is the time
+   * down before the next connection a gap.
+   */
   readonly everConnected: boolean;
   /** The times the socket was down for longer than `GAP_THRESHOLD_MS`, not yet reported. */
   readonly gaps: ReadonlyArray<Gap>;
@@ -54,11 +58,16 @@ export interface SocketWatch {
   readonly acceptFailure: PluginError | null;
 }
 
-/** Returns the watch of a loop that starts at `now`. */
-export const startWatch = (now: number): SocketWatch => ({
+/**
+ * Returns the watch of a loop that starts at `now`. `lastLive` is the last
+ * time the Connection was known to be connected before this loop, if ever:
+ * the socket counts as down since then, so the time Hercule was not running
+ * is a gap like any other.
+ */
+export const startWatch = (now: number, lastLive: number | undefined): SocketWatch => ({
   connected: false,
-  downSince: now,
-  everConnected: false,
+  downSince: lastLive ?? now,
+  everConnected: lastLive !== undefined,
   gaps: [],
   refused: null,
   acceptFailure: null,

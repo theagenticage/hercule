@@ -19,12 +19,21 @@
  * kept message into the Inbox's thread and event: it reads the names, the
  * link and the thread from Slack, reports the thread as an External Entity,
  * emits the event, and removes the key. A reply ends a mention only when it
- * came after that mention.
+ * came after that mention, which a small entry per thread remembers across
+ * polls (see `ThreadEntry`).
  *
- * The poll is also where the user hears about what went wrong: a refused
- * token, a time the socket was down, mentions that could not be kept.
+ * The poll is also where the user hears about what went wrong:
+ *
+ * - what is over goes to the Connection's warning (`sourceWarning`), which a
+ *   failed poll could not carry: the times the socket was down for more than
+ *   30 seconds, including while Hercule was not running, which a checkpoint
+ *   in the state tells, and mentions dropped because the queue was full. The
+ *   warning stays a day after the latest of them;
+ * - what is still wrong fails the poll, so the host sets the Connection to
+ *   `error` once it lasts: a refused token, a socket down for over a minute,
+ *   events that are not this Connection's, a mention Slack must send again.
  */
-import { Clock, Effect, Fiber, type Layer, Option, Ref, Schema } from "effect";
+import { Clock, Duration, Effect, Fiber, type Layer, Option, Ref, Schema } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import type * as HttpClient from "effect/http/HttpClient";
 import {
@@ -49,7 +58,7 @@ import {
   type RepliedPayload,
 } from "./kinds";
 import { APP_TOKEN_FIELD, USER_TOKEN_FIELD } from "./mentions-connection-type";
-import { runSocket, startWatch, type Gap, type SocketWatch } from "./socket";
+import { runSocket, startWatch, type SocketWatch } from "./socket";
 import {
   collapseWhitespace,
   cutText,
@@ -77,6 +86,33 @@ const DOWN_REPORT_MS = 60_000;
 
 /** The state key prefix of a kept message. */
 const PENDING_PREFIX = "pending/";
+
+/** The state key prefix of a thread's entry (see `ThreadEntry`). */
+const THREAD_PREFIX = "thread/";
+
+/** The state key of the last time the socket was known to be connected, in milliseconds since the epoch. */
+const LIVE_KEY = "live";
+
+/** The state key of the times mentions may have been missed (see `Missed`). */
+const MISSED_KEY = "missed";
+
+/** How often the handle notes that the socket is connected, so a restart knows since when it was not. */
+const CHECKPOINT_EVERY = Duration.seconds(15);
+
+/** How long the Connection's warning stays after the latest time it names, in milliseconds: a day. */
+export const WARNING_LIFETIME_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * How long a thread's entry with no unanswered mention is kept, in
+ * milliseconds: two hours, how late Slack may deliver an event it delayed.
+ */
+const REPLY_MEMORY_MS = 2 * 60 * 60 * 1000;
+
+/** How old an unanswered mention may get before its entry goes, once its signal is closed: a day. */
+const QUESTION_MEMORY_MS = 24 * 60 * 60 * 1000;
+
+/** How often the thread entries are pruned, in milliseconds. */
+const PRUNE_EVERY_MS = 10 * 60 * 1000;
 
 /** The most messages of the thread kept before a mention, beside the thread's first. */
 const MAX_EARLIER_MESSAGES = 8;
@@ -199,7 +235,17 @@ interface Dropped {
   readonly foreign: number;
   /** Mentions acknowledged but not kept, because `MAX_PENDING` were waiting. */
   readonly overflow: number;
+  /** When the first and the last of those arrived, in milliseconds since the epoch, or null when none did. */
+  readonly overflowFrom: number | null;
+  readonly overflowUntil: number | null;
 }
+
+const NOTHING_DROPPED: Dropped = {
+  foreign: 0,
+  overflow: 0,
+  overflowFrom: null,
+  overflowUntil: null,
+};
 
 /**
  * The names one handle knows, by user id, looked up with `users.info`: at
@@ -346,17 +392,93 @@ const buildObservation = (payload: MentionPayload, ref: string, url: string): En
   };
 };
 
-/** Returns the ts of the mention an open signal stands for, read from its event's dedup key. */
-const readMentionTs = (dedupKey: string): string | undefined =>
-  dedupKey.startsWith(`${MENTIONED_KIND}:`) ? dedupKey.split("/").at(-1) : undefined;
+/** The months as a warning names them. */
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /** Writes a time as people read it in a message: `09:41 UTC`. */
 const formatTime = (millis: number): string =>
   `${new Date(millis).toISOString().slice(11, 16)} UTC`;
 
-/** Returns the sentence that reports one gap. */
-const describeGap = ({ from, to }: Gap): string =>
-  `Hercule was not connected to Slack from ${formatTime(from)} to ${formatTime(to)}, so mentions sent then are not on the Inbox.`;
+/** Writes a day as people read it in a message: `12 Dec`. */
+const formatDay = (millis: number): string => {
+  const date = new Date(millis);
+  return `${String(date.getUTCDate())} ${MONTHS[date.getUTCMonth()]!}`;
+};
+
+/** Writes a span of time: `from 09:12 to 10:05 UTC on 12 Dec`, naming both days when they differ. */
+const formatSpan = (from: number, until: number): string =>
+  formatDay(from) === formatDay(until)
+    ? `from ${formatTime(from).replace(" UTC", "")} to ${formatTime(until)} on ${formatDay(until)}`
+    : `from ${formatTime(from)} on ${formatDay(from)} to ${formatTime(until)} on ${formatDay(until)}`;
+
+/**
+ * What the Connection's warning says: the times mentions may have been
+ * missed, kept in the Connection's state so a restart does not forget them.
+ * Several are summed up into one span, so the warning stays one sentence.
+ */
+const Missed = Schema.Struct({
+  /** The start of the earliest time, in milliseconds since the epoch. */
+  from: Schema.Number,
+  /** The end of the latest time. */
+  until: Schema.Number,
+  /** How many times Hercule was not connected to Slack for longer than `GAP_THRESHOLD_MS`. */
+  offline: Schema.Number,
+  /** How many mentions were dropped because `MAX_PENDING` were waiting. */
+  dropped: Schema.Number,
+});
+
+type Missed = Schema.Schema.Type<typeof Missed>;
+
+/**
+ * Returns the warning for `missed`. It says what Hercule knows and no more:
+ * mentions may be missing while it was not connected, and were dropped when
+ * the queue was full, which it counted.
+ */
+export const describeMissed = ({ from, until, offline, dropped }: Missed): string => {
+  const span = formatSpan(from, until);
+  const check = "Check Slack for mentions from then.";
+  if (offline === 1 && dropped === 0) {
+    return `Hercule was not connected to Slack ${span}, so some mentions may be missing. ${check}`;
+  }
+  if (offline === 0) {
+    return `Hercule dropped ${String(dropped)} ${dropped === 1 ? "mention" : "mentions"} that arrived ${span}, while ${String(MAX_PENDING)} were waiting to reach the Inbox. ${check}`;
+  }
+  const times = offline === 1 ? "once" : `${String(offline)} times`;
+  const alsoDropped =
+    dropped === 0
+      ? ""
+      : `, and dropped ${String(dropped)} ${dropped === 1 ? "mention" : "mentions"} while ${String(MAX_PENDING)} were waiting`;
+  return `Some mentions sent ${span} may be missing: Hercule was not connected to Slack ${times} in that time${alsoDropped}. ${check}`;
+};
+
+/** Adds one more time to `missed`. */
+const addMissed = (missed: Missed | undefined, more: Missed): Missed =>
+  missed === undefined
+    ? more
+    : {
+        from: Math.min(missed.from, more.from),
+        until: Math.max(missed.until, more.until),
+        offline: missed.offline + more.offline,
+        dropped: missed.dropped + more.dropped,
+      };
+
+/**
+ * What the ingest remembers of one thread, under `thread/<channel>/<thread
+ * ts>`: the newest mention put on the Inbox and not yet answered, and the
+ * user's newest reply. Only ids and times, never text.
+ */
+const ThreadEntry = Schema.Struct({
+  question: Schema.NullOr(Schema.String),
+  replied: Schema.NullOr(Schema.String),
+  /** When the entry last changed, in milliseconds since the epoch. */
+  touchedAt: Schema.Number,
+});
+
+type ThreadEntry = Schema.Schema.Type<typeof ThreadEntry>;
+
+/** Returns the later of two Slack timestamps, either of which may be absent. */
+const laterTs = (a: string | null | undefined, b: string): string =>
+  a === null || a === undefined || Number(b) > Number(a) ? b : a;
 
 /** The services one handle's poll uses. */
 interface Handle {
@@ -368,7 +490,17 @@ interface Handle {
   readonly dropped: Ref.Ref<Dropped>;
   readonly names: NameBook;
   readonly channelNames: Map<string, string | null>;
+  /** The warning the last successful poll returned, or undefined before the first one. */
+  readonly lastWarning: Ref.Ref<string | null | undefined>;
+  /** When the thread entries were last pruned, in milliseconds since the epoch. */
+  readonly lastPrune: Ref.Ref<number>;
 }
+
+/** Reads one JSON value of the state, or undefined when it is missing or does not decode. */
+const readState = <A>(context: IngestContext, key: string, schema: Schema.Codec<A>) =>
+  Effect.map(context.state.get(key), (stored) =>
+    Option.getOrUndefined(Option.flatMap(stored, Schema.decodeUnknownOption(schema))),
+  );
 
 /** Reads every kept message, oldest first. A key that no longer decodes is removed. */
 const readPending = (context: IngestContext) =>
@@ -376,10 +508,7 @@ const readPending = (context: IngestContext) =>
     const keys = (yield* context.state.list()).filter((key) => key.startsWith(PENDING_PREFIX));
     const kept: Array<{ readonly key: string; readonly item: Pending }> = [];
     for (const key of keys) {
-      const stored = yield* context.state.get(key);
-      const item = Option.getOrUndefined(
-        Option.flatMap(stored, Schema.decodeUnknownOption(Pending)),
-      );
+      const item = yield* readState(context, key, Pending);
       if (item === undefined) yield* context.state.delete(key);
       else kept.push({ key, item });
     }
@@ -388,7 +517,12 @@ const readPending = (context: IngestContext) =>
 
 /**
  * Turns every kept message into the Inbox's thread and event, oldest first,
- * then reports what went wrong since the last poll.
+ * then sets the Connection's warning and fails for what is still wrong.
+ *
+ * A thread's entry orders a mention and the user's replies across polls,
+ * whatever the core has done with the mention yet: a reply ends a mention
+ * only when it came after it, and a mention that arrives after the user
+ * already replied below it is not put on the Inbox.
  */
 export const pollMentions = (
   handle: Handle,
@@ -396,43 +530,49 @@ export const pollMentions = (
   Effect.gen(function* () {
     const { me, token, context, entities, names } = handle;
     names.startPoll();
-    const pending = yield* readPending(context);
-    // The newest mention by thread, from the open signals and from this poll.
-    const questions = new Map<string, string>();
-    if (pending.some(({ item }) => item.kind === "reply")) {
-      for (const signal of yield* context.openSignals()) {
-        const ts = readMentionTs(signal.event.dedupKey);
-        if (ts !== undefined) questions.set(signal.threadRef, ts);
-      }
-    }
-    for (const { key, item } of pending) {
-      const ref = buildThreadRef(me.team, item.channel, item.threadTs ?? item.ts);
+    for (const { key, item } of yield* readPending(context)) {
+      const threadTs = item.threadTs ?? item.ts;
+      const ref = buildThreadRef(me.team, item.channel, threadTs);
+      const entryKey = `${THREAD_PREFIX}${item.channel}/${threadTs}`;
+      const entry = yield* readState(context, entryKey, ThreadEntry);
+      const now = yield* Clock.currentTimeMillis;
       if (item.kind === "mention") {
-        const payload = yield* buildMentionPayload(me, token, item, names, handle.channelNames);
-        const url = payload.message.permalink ?? buildChannelUrl(me.team, item.channel);
-        yield* entities.refresh([buildObservation(payload, ref, url)]);
-        const who = payload.message.author.name;
-        yield* context.emit({
-          kind: MENTIONED_KIND,
-          dedupKey: `${MENTIONED_KIND}:${me.team}/${item.channel}/${item.ts}`,
-          occurredAt: slackTsToIso(item.ts),
-          payload,
-          refs: [ref],
-          url,
-          title: cutText(
-            `${who} mentioned you in #${payload.channel.name ?? "a channel"}`,
-            MAX_EVENT_TITLE_LENGTH,
-          ),
-          author: who,
-        });
-        const previous = questions.get(ref);
-        if (previous === undefined || Number(item.ts) > Number(previous)) {
-          questions.set(ref, item.ts);
+        const answered =
+          entry?.replied !== null &&
+          entry?.replied !== undefined &&
+          Number(entry.replied) > Number(item.ts);
+        if (!answered) {
+          const payload = yield* buildMentionPayload(me, token, item, names, handle.channelNames);
+          const url = payload.message.permalink ?? buildChannelUrl(me.team, item.channel);
+          yield* entities.refresh([buildObservation(payload, ref, url)]);
+          const who = payload.message.author.name;
+          yield* context.emit({
+            kind: MENTIONED_KIND,
+            dedupKey: `${MENTIONED_KIND}:${me.team}/${item.channel}/${item.ts}`,
+            occurredAt: slackTsToIso(item.ts),
+            payload,
+            refs: [ref],
+            url,
+            title: cutText(
+              `${who} mentioned you in #${payload.channel.name ?? "a channel"}`,
+              MAX_EVENT_TITLE_LENGTH,
+            ),
+            author: who,
+          });
+          const next: ThreadEntry = {
+            question: laterTs(entry?.question, item.ts),
+            replied: entry?.replied ?? null,
+            touchedAt: now,
+          };
+          yield* context.state.set(entryKey, next);
         }
       } else {
-        const question = questions.get(ref);
         // An old reply never ends a newer mention.
-        if (question !== undefined && Number(item.ts) > Number(question)) {
+        const ends =
+          entry?.question !== null &&
+          entry?.question !== undefined &&
+          Number(item.ts) > Number(entry.question);
+        if (ends) {
           const payload: RepliedPayload = {
             team: me.team,
             channel: { id: item.channel },
@@ -447,12 +587,21 @@ export const pollMentions = (
             title: "You replied in a Slack thread",
             author: null,
           });
-          questions.delete(ref);
         }
+        const next: ThreadEntry = {
+          question: ends ? null : (entry?.question ?? null),
+          replied: laterTs(entry?.replied, item.ts),
+          touchedAt: now,
+        };
+        yield* context.state.set(entryKey, next);
       }
       yield* context.state.delete(key);
     }
-    return yield* reportTrouble(handle);
+    yield* pruneThreads(handle);
+    const warning = yield* recordMissed(handle);
+    yield* failForTrouble(handle);
+    const last = yield* Ref.getAndSet(handle.lastWarning, warning);
+    return last === warning ? {} : { sourceWarning: warning };
   }).pipe(
     Effect.catchTag("SlackRateLimited", (limit) =>
       Effect.succeed({ nextAfterSeconds: limit.retryAfterSeconds }),
@@ -460,29 +609,109 @@ export const pollMentions = (
   );
 
 /**
- * Fails the poll with what the user must know, and clears what it reported:
- * a refused app token, events that do not belong to this Connection,
- * mentions that could not be kept, and the times the socket was down.
+ * Removes the thread entries that can no longer matter, at most once every
+ * `PRUNE_EVERY_MS`:
+ *
+ * - an entry with no unanswered mention, `REPLY_MEMORY_MS` after it last
+ *   changed. Its reply only stops a mention Slack delivers late, and Slack
+ *   delivers a delayed event within two hours;
+ * - an entry whose mention is older than `QUESTION_MEMORY_MS` and has no open
+ *   signal: the user is done with it, or it was never raised. The day is far
+ *   longer than the core takes to raise a signal, so a mention whose signal
+ *   is still on its way keeps its entry.
  */
-const reportTrouble = (handle: Handle): Effect.Effect<PollResult, AuthError | PluginError> =>
+const pruneThreads = (handle: Handle): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    const { context, me } = handle;
+    const now = yield* Clock.currentTimeMillis;
+    if (now - (yield* Ref.get(handle.lastPrune)) < PRUNE_EVERY_MS) return;
+    yield* Ref.set(handle.lastPrune, now);
+    let openRefs: ReadonlySet<string> | undefined;
+    for (const key of yield* context.state.list()) {
+      if (!key.startsWith(THREAD_PREFIX)) continue;
+      const entry = yield* readState(context, key, ThreadEntry);
+      if (entry === undefined) {
+        yield* context.state.delete(key);
+        continue;
+      }
+      if (entry.question === null) {
+        if (now - entry.touchedAt > REPLY_MEMORY_MS) yield* context.state.delete(key);
+        continue;
+      }
+      if (now - Number(entry.question) * 1000 <= QUESTION_MEMORY_MS) continue;
+      openRefs ??= new Set((yield* context.openSignals()).map((signal) => signal.threadRef));
+      const [channel = "", threadTs = ""] = key.slice(THREAD_PREFIX.length).split("/");
+      if (!openRefs.has(buildThreadRef(me.team, channel, threadTs))) {
+        yield* context.state.delete(key);
+      }
+    }
+  });
+
+/**
+ * Moves the times the socket was down, and the mentions dropped because the
+ * queue was full, into the Connection's state, and returns the warning they
+ * make: null when there is none, or when the latest is more than
+ * `WARNING_LIFETIME_MS` old.
+ */
+const recordMissed = (handle: Handle): Effect.Effect<string | null> =>
+  Effect.gen(function* () {
+    const { context } = handle;
+    const now = yield* Clock.currentTimeMillis;
+    const { gaps } = yield* Ref.get(handle.watch);
+    const dropped = yield* Ref.get(handle.dropped);
+    let missed = yield* readState(context, MISSED_KEY, Missed);
+    const before = missed;
+    for (const gap of gaps) {
+      missed = addMissed(missed, { from: gap.from, until: gap.to, offline: 1, dropped: 0 });
+    }
+    if (dropped.overflow > 0 && dropped.overflowFrom !== null) {
+      missed = addMissed(missed, {
+        from: dropped.overflowFrom,
+        until: dropped.overflowUntil ?? dropped.overflowFrom,
+        offline: 0,
+        dropped: dropped.overflow,
+      });
+    }
+    if (missed !== undefined && now - missed.until > WARNING_LIFETIME_MS) {
+      yield* context.state.delete(MISSED_KEY);
+      missed = undefined;
+    } else if (missed !== before && missed !== undefined) {
+      yield* context.state.set(MISSED_KEY, missed);
+    }
+    // Only what was recorded is removed: the socket may have added more meanwhile.
+    yield* Ref.update(handle.watch, (state) => ({ ...state, gaps: state.gaps.slice(gaps.length) }));
+    yield* Ref.update(handle.dropped, (state) => {
+      const overflow = state.overflow - dropped.overflow;
+      return {
+        ...state,
+        overflow,
+        overflowFrom: overflow === 0 ? null : state.overflowFrom,
+        overflowUntil: overflow === 0 ? null : state.overflowUntil,
+      };
+    });
+    return missed === undefined ? null : describeMissed(missed);
+  });
+
+/**
+ * Fails the poll for what is wrong now, so the host shows it once it lasts:
+ * a refused app token, events that do not belong to this Connection, a
+ * mention Slack must send again, and a socket that has been down for a
+ * while. What is over is the warning's, not a failure's.
+ */
+const failForTrouble = (handle: Handle): Effect.Effect<void, AuthError | PluginError> =>
   Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     const watch = yield* Ref.getAndUpdate(handle.watch, (state) => ({
       ...state,
-      gaps: [],
       acceptFailure: null,
     }));
     if (watch.refused !== null) return yield* watch.refused;
-    const dropped = yield* Ref.getAndSet(handle.dropped, { foreign: 0, overflow: 0 });
+    const foreign = (yield* Ref.getAndUpdate(handle.dropped, (state) => ({ ...state, foreign: 0 })))
+      .foreign;
     const lines = [
-      ...(dropped.foreign > 0
+      ...(foreign > 0
         ? [
-            `Slack sent ${String(dropped.foreign)} events for another workspace or person, and Hercule dropped them. The two tokens must come from the same app, installed by you: reconnect with both from the Hercule mentions app.`,
-          ]
-        : []),
-      ...(dropped.overflow > 0
-        ? [
-            `${String(dropped.overflow)} mentions arrived while ${String(MAX_PENDING)} were waiting to reach the Inbox, so they are not on it.`,
+            `Slack sent ${String(foreign)} events for another workspace or person, and Hercule dropped them unread. The two tokens must come from the same app, installed by you: reconnect with both from the Hercule mentions app.`,
           ]
         : []),
       ...(watch.acceptFailure === null
@@ -490,16 +719,13 @@ const reportTrouble = (handle: Handle): Effect.Effect<PollResult, AuthError | Pl
         : [
             `A mention could not be kept, and Slack will send it again: ${watch.acceptFailure.message}`,
           ]),
-      ...watch.gaps.map(describeGap),
       ...(!watch.connected && watch.downSince !== null && now - watch.downSince > DOWN_REPORT_MS
         ? [
-            `Hercule has not been connected to Slack since ${formatTime(watch.downSince)}, so mentions sent since then are missing. It keeps trying.`,
+            `Hercule has not been connected to Slack since ${formatTime(watch.downSince)} on ${formatDay(watch.downSince)}, so mentions sent since then are missing. It keeps trying.`,
           ]
         : []),
     ];
-    return lines.length === 0
-      ? {}
-      : yield* Effect.fail(new PluginError({ message: lines.join(" ") }));
+    if (lines.length > 0) yield* Effect.fail(new PluginError({ message: lines.join(" ") }));
   });
 
 /**
@@ -524,7 +750,13 @@ const acceptEvent = (
     ).length;
     if (waiting >= MAX_PENDING) {
       if (sorted.kind === "mention") {
-        yield* Ref.update(dropped, (now) => ({ ...now, overflow: now.overflow + 1 }));
+        const at = yield* Clock.currentTimeMillis;
+        yield* Ref.update(dropped, (now) => ({
+          ...now,
+          overflow: now.overflow + 1,
+          overflowFrom: now.overflowFrom ?? at,
+          overflowUntil: at,
+        }));
       }
       return;
     }
@@ -561,12 +793,21 @@ export const openWithClient = (
           "The Connection is missing a Slack token. Reconnect Slack mentions in Settings > Connections.",
       });
     }
-    const watch = yield* Ref.make(startWatch(yield* Clock.currentTimeMillis));
-    const dropped = yield* Ref.make<Dropped>({ foreign: 0, overflow: 0 });
+    const lastLive = yield* readState(context, LIVE_KEY, Schema.Number);
+    const watch = yield* Ref.make(startWatch(yield* Clock.currentTimeMillis, lastLive));
+    const dropped = yield* Ref.make<Dropped>(NOTHING_DROPPED);
     const socket = yield* Effect.forkDetach(
       runSocket(appToken, (payload) => acceptEvent(me, context, dropped, payload), watch).pipe(
         Effect.provide(httpClient),
       ),
+    );
+    const noteLive = Effect.gen(function* () {
+      if ((yield* Ref.get(watch)).connected) {
+        yield* context.state.set(LIVE_KEY, yield* Clock.currentTimeMillis);
+      }
+    });
+    const checkpoints = yield* Effect.forkDetach(
+      Effect.forever(Effect.andThen(Effect.sleep(CHECKPOINT_EVERY), noteLive)),
     );
     const handle: Handle = {
       me,
@@ -577,6 +818,8 @@ export const openWithClient = (
       dropped,
       names: createNameBook(token),
       channelNames: new Map(),
+      lastWarning: yield* Ref.make<string | null | undefined>(undefined),
+      lastPrune: yield* Ref.make(0),
     };
     return {
       poll: (feed) =>
@@ -585,7 +828,12 @@ export const openWithClient = (
           : Effect.fail(
               new PluginError({ message: `The Slack mentions source has no feed "${feed}".` }),
             ),
-      close: Fiber.interrupt(socket).pipe(Effect.asVoid),
+      // The last checkpoint is written before the socket closes, so the next
+      // open counts the time Hercule was stopped from now.
+      close: noteLive.pipe(
+        Effect.andThen(Fiber.interruptAll([socket, checkpoints])),
+        Effect.asVoid,
+      ),
     };
   });
 

@@ -8,7 +8,13 @@ import { describe, expect, it } from "vitest";
 import { Effect, Result } from "effect";
 import { TestClock } from "effect/testing";
 import type { IngestHandle, OpenSignal } from "@hercule/plugin-host";
-import { MAX_PENDING, MENTIONS_FEED, openWithClient } from "./ingest";
+import {
+  describeMissed,
+  MAX_PENDING,
+  MENTIONS_FEED,
+  openWithClient,
+  WARNING_LIFETIME_MS,
+} from "./ingest";
 import { APP_TOKEN_FIELD, USER_TOKEN_FIELD } from "./mentions-connection-type";
 import {
   ADA,
@@ -62,10 +68,12 @@ const until = (slack: FakeSlack, condition: () => boolean) =>
 const withOpenHandle = (
   test: (open: Open) => Effect.Effect<void, unknown>,
   harness: IngestHarness = buildIngestHarness(),
+  startAt = 0,
 ) =>
   Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
+        yield* TestClock.setTime(startAt);
         const slack = buildFakeSlack();
         yield* Effect.addFinalizer(() => Effect.sync(slack.socket.stop));
         const handle = yield* openWithClient(CONNECTION, harness.context, slack.layer);
@@ -90,6 +98,28 @@ const withOpenHandle = (
 /** Returns the keys of what the handle kept and has not yet put on the Inbox. */
 const listKept = (harness: IngestHarness) =>
   [...harness.state.keys()].filter((key) => key.startsWith("pending/"));
+
+/** Returns the keys of the threads the handle remembers. */
+const listThreads = (harness: IngestHarness) =>
+  [...harness.state.keys()].filter((key) => key.startsWith("thread/"));
+
+/**
+ * Makes the socket drop and come back after `minutes`, and returns once the
+ * new connection said hello: an event acknowledged on it orders what follows
+ * after the hello.
+ */
+const dropFor = (slack: FakeSlack, minutes: number) =>
+  Effect.gen(function* () {
+    const hold = slack.socket.holdHello();
+    slack.socket.sayDisconnect();
+    yield* Effect.promise(() => hold.opened);
+    yield* TestClock.adjust(`${String(minutes)} minutes`);
+    hold.release();
+    yield* Effect.promise(() => {
+      const id = slack.socket.push({ not: "an event this source reads" });
+      return slack.socket.until(() => slack.socket.acknowledged.includes(id));
+    });
+  });
 
 /** Marks the signal of the harness's first event open, as the core does once the event raised it. */
 const openFirstSignal = (harness: IngestHarness) => {
@@ -287,12 +317,14 @@ describe("the user's reply", () => {
   const listReplied = (harness: IngestHarness) =>
     harness.events.filter(({ kind }) => kind === "slack.replied");
 
-  it("ends the mention it came after, and keeps none of its text", () =>
+  it("ends the mention it came after, even before the core raised its signal, and keeps none of its text", () =>
     withOpenHandle(({ harness, post, poll }) =>
       Effect.gen(function* () {
         yield* post(mention);
         yield* poll();
-        openFirstSignal(harness);
+        // The core raises signals on a loop of its own, which may run minutes
+        // behind: no signal is open yet when the reply arrives.
+        expect(harness.openSignals).toEqual([]);
 
         yield* post(replyAt(12));
         yield* poll();
@@ -315,7 +347,7 @@ describe("the user's reply", () => {
       }),
     ));
 
-  it("written before a newer mention never ends it, even when both arrive in one poll", () =>
+  it("written before a newer mention never ends it, in one poll or delivered after it", () =>
     withOpenHandle(({ harness, post, poll }) =>
       Effect.gen(function* () {
         yield* post(replyAt(8));
@@ -331,14 +363,51 @@ describe("the user's reply", () => {
       }),
     ));
 
-  it("where no mention is open emits nothing", () =>
+  it("where no mention is open emits nothing, and is forgotten two hours later", () =>
     withOpenHandle(({ harness, post, poll }) =>
       Effect.gen(function* () {
         yield* post(replyAt(12));
         yield* poll();
         expect(harness.events).toEqual([]);
         expect(listKept(harness)).toEqual([]);
+        expect(listThreads(harness)).toHaveLength(1);
+
+        yield* TestClock.adjust("130 minutes");
+        yield* poll();
+        expect(listThreads(harness)).toEqual([]);
       }),
+    ));
+
+  it("stops a mention Slack delivers after the reply below it from reaching the Inbox", () =>
+    withOpenHandle(({ harness, post, poll }) =>
+      Effect.gen(function* () {
+        yield* post(replyAt(12));
+        yield* poll();
+        // Slack delayed the mention, written at 09:10, past the reply at 09:12.
+        yield* post(mention);
+        yield* poll();
+        expect(harness.events).toEqual([]);
+        expect(harness.observed).toEqual([]);
+      }),
+    ));
+
+  it("forgets an unanswered mention a day later once its signal is closed, and not while it is open", () =>
+    withOpenHandle(
+      ({ harness, post, poll }) =>
+        Effect.gen(function* () {
+          const other = { ...mention, channel: INCIDENT.id, threadTs: undefined, ts: tsAt(11) };
+          yield* post(mention);
+          yield* post(other);
+          yield* poll();
+          openFirstSignal(harness);
+          expect(listThreads(harness)).toHaveLength(2);
+
+          yield* TestClock.adjust("25 hours");
+          yield* poll();
+          expect(listThreads(harness)).toEqual([`thread/${LAUNCH.id}/${ROOT.ts}`]);
+        }),
+      buildIngestHarness(),
+      START * 1000,
     ));
 });
 
@@ -378,7 +447,7 @@ describe("when the poll cannot finish", () => {
       }),
     ));
 
-  it("reports the mentions it could not keep, when too many are waiting", () => {
+  it("warns on the Connection about the mentions it could not keep, when too many are waiting", () => {
     const harness = buildIngestHarness();
     for (let index = 0; index < MAX_PENDING; index += 1) {
       harness.state.set(`pending/waiting-${String(index)}`, "not a message");
@@ -387,12 +456,14 @@ describe("when the poll cannot finish", () => {
       ({ post, poll }) =>
         Effect.gen(function* () {
           yield* post(mention);
-          const polled = yield* poll();
-          expect(Result.isFailure(polled) && polled.failure.message).toContain(
-            `1 mentions arrived while ${String(MAX_PENDING)} were waiting`,
+          expect(yield* poll()).toEqual(
+            Result.succeed({
+              sourceWarning: `Hercule dropped 1 mention that arrived from 09:00 to 09:00 UTC on 12 Dec, while ${String(MAX_PENDING)} were waiting to reach the Inbox. Check Slack for mentions from then.`,
+            }),
           );
         }),
       harness,
+      START * 1000,
     );
   });
 });
@@ -409,27 +480,83 @@ describe("the Socket Mode connection", () => {
       }),
     ));
 
-  it("reports a time it was down, once", () =>
-    withOpenHandle(({ slack, poll }) =>
-      Effect.gen(function* () {
-        const hold = slack.socket.holdHello();
-        slack.socket.sayDisconnect();
-        yield* Effect.promise(() => hold.opened);
-        yield* TestClock.adjust("5 minutes");
-        hold.release();
-        // An event acknowledged on the second connection orders the poll after its hello.
-        yield* Effect.promise(() => {
-          const id = slack.socket.push({ not: "an event this source reads" });
-          return slack.socket.until(() => slack.socket.acknowledged.includes(id));
-        });
+  it("starts with no warning, warns on the Connection about a time it was down, and clears the warning a day later", () =>
+    withOpenHandle(
+      ({ slack, poll }) =>
+        Effect.gen(function* () {
+          expect(yield* poll()).toEqual(Result.succeed({ sourceWarning: null }));
+          yield* dropFor(slack, 5);
 
-        const polled = yield* poll();
-        expect(Result.isFailure(polled) && polled.failure.message).toBe(
-          "Hercule was not connected to Slack from 00:00 UTC to 00:05 UTC, so mentions sent then are not on the Inbox.",
-        );
-        expect(Result.isSuccess(yield* poll())).toBe(true);
-      }),
+          const warning =
+            "Hercule was not connected to Slack from 09:00 to 09:05 UTC on 12 Dec, so some mentions may be missing. Check Slack for mentions from then.";
+          expect(yield* poll()).toEqual(Result.succeed({ sourceWarning: warning }));
+          // Unchanged, so the host is not asked to write it again.
+          expect(yield* poll()).toEqual(Result.succeed({}));
+
+          yield* TestClock.adjust(WARNING_LIFETIME_MS);
+          expect(yield* poll()).toEqual(Result.succeed({}));
+          yield* TestClock.adjust("1 minute");
+          expect(yield* poll()).toEqual(Result.succeed({ sourceWarning: null }));
+        }),
+      buildIngestHarness(),
+      START * 1000,
     ));
+
+  it("sums up several times it was down into one warning", () =>
+    withOpenHandle(
+      ({ slack, poll }) =>
+        Effect.gen(function* () {
+          yield* dropFor(slack, 2);
+          yield* poll();
+          yield* TestClock.adjust("10 minutes");
+          yield* dropFor(slack, 3);
+          expect(yield* poll()).toEqual(
+            Result.succeed({
+              sourceWarning:
+                "Some mentions sent from 09:00 to 09:15 UTC on 12 Dec may be missing: Hercule was not connected to Slack 2 times in that time. Check Slack for mentions from then.",
+            }),
+          );
+        }),
+      buildIngestHarness(),
+      START * 1000,
+    ));
+
+  it("warns about the time Hercule was not running, from the last time it noted it was connected", () => {
+    const harness = buildIngestHarness();
+    return withOpenHandle(
+      ({ handle, poll }) =>
+        Effect.gen(function* () {
+          expect(yield* poll()).toEqual(Result.succeed({ sourceWarning: null }));
+          // Connected for a while: the checkpoint follows.
+          yield* TestClock.adjust("50 seconds");
+          expect(harness.state.get("live")).toBe(START * 1000 + 45_000);
+          // Closing notes the last moment too.
+          yield* TestClock.adjust("10 seconds");
+          yield* handle.close;
+          expect(harness.state.get("live")).toBe(START * 1000 + 60_000);
+
+          // A new handle opens an hour later, as after a restart.
+          const slack = buildFakeSlack();
+          yield* Effect.addFinalizer(() => Effect.sync(slack.socket.stop));
+          yield* TestClock.adjust("1 hour");
+          const reopened = yield* openWithClient(CONNECTION, harness.context, slack.layer);
+          yield* Effect.addFinalizer(() => reopened.close);
+          yield* until(slack, () => slack.socket.isOpen());
+          yield* Effect.promise(() => {
+            const id = slack.socket.push({ not: "an event this source reads" });
+            return slack.socket.until(() => slack.socket.acknowledged.includes(id));
+          });
+          expect(yield* pollOnce(reopened)).toEqual(
+            Result.succeed({
+              sourceWarning:
+                "Hercule was not connected to Slack from 09:01 to 10:01 UTC on 12 Dec, so some mentions may be missing. Check Slack for mentions from then.",
+            }),
+          );
+        }),
+      harness,
+      START * 1000,
+    );
+  });
 
   it("says on every poll that it is down, after a minute without a connection", () =>
     withOpenHandle(({ slack, poll }) =>
@@ -442,7 +569,7 @@ describe("the Socket Mode connection", () => {
         yield* TestClock.adjust("2 minutes");
         for (const polled of [yield* poll(), yield* poll()]) {
           expect(Result.isFailure(polled) && polled.failure.message).toBe(
-            "Hercule has not been connected to Slack since 00:00 UTC, so mentions sent since then are missing. It keeps trying.",
+            "Hercule has not been connected to Slack since 00:00 UTC on 1 Jan, so mentions sent since then are missing. It keeps trying.",
           );
         }
         hold.release();
@@ -465,6 +592,28 @@ describe("the Socket Mode connection", () => {
         hold.release();
       }),
     ));
+});
+
+describe("the Connection's warning", () => {
+  const at = (time: string) => Date.parse(`2026-12-${time}Z`);
+
+  it("names the time exactly for one, sums up several, and says what it counted", () => {
+    expect(
+      describeMissed({ from: at("12T09:12"), until: at("12T10:05"), offline: 1, dropped: 0 }),
+    ).toBe(
+      "Hercule was not connected to Slack from 09:12 to 10:05 UTC on 12 Dec, so some mentions may be missing. Check Slack for mentions from then.",
+    );
+    expect(
+      describeMissed({ from: at("11T23:50"), until: at("12T00:20"), offline: 1, dropped: 0 }),
+    ).toBe(
+      "Hercule was not connected to Slack from 23:50 UTC on 11 Dec to 00:20 UTC on 12 Dec, so some mentions may be missing. Check Slack for mentions from then.",
+    );
+    expect(
+      describeMissed({ from: at("12T08:00"), until: at("12T10:05"), offline: 1, dropped: 3 }),
+    ).toBe(
+      `Some mentions sent from 08:00 to 10:05 UTC on 12 Dec may be missing: Hercule was not connected to Slack once in that time, and dropped 3 mentions while ${String(MAX_PENDING)} were waiting. Check Slack for mentions from then.`,
+    );
+  });
 });
 
 describe("opening", () => {
