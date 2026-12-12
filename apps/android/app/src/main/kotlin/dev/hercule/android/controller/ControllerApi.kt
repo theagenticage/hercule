@@ -12,6 +12,7 @@ import dev.hercule.android.wire.AttentionTarget
 import dev.hercule.android.wire.ConversationMessage
 import dev.hercule.android.wire.ConversationSendInput
 import dev.hercule.android.wire.EntityAttentionInput
+import dev.hercule.android.wire.LIVE_SESSION_STATUSES
 import dev.hercule.android.wire.LoginPayload
 import dev.hercule.android.wire.LoginResult
 import dev.hercule.android.wire.MintedApiKey
@@ -121,6 +122,19 @@ class ControllerApi(
             addQueryParameter("kind", SessionKind.Agent.wire)
             addQueryParameter("doneSince", wireTimestamp(doneSince))
             addQueryParameter("archived", "false")
+            addQueryParameter("limit", PAGE_LIMIT)
+            if (cursor != null) addQueryParameter("cursor", cursor)
+        }
+    }
+
+    /**
+     * Lists every session that has not exited, of every kind and on every runner
+     * (`session.query`), reading every page: what each runner's capacity line counts. The
+     * desktop's Fleet reads the same list (`fleetSessionsQuery`).
+     */
+    suspend fun listLiveSessions(): List<Session> = readAllPages(Session.serializer()) { cursor ->
+        buildUrl("sessions") {
+            LIVE_SESSION_STATUSES.forEach { addQueryParameter("status", it.wire) }
             addQueryParameter("limit", PAGE_LIMIT)
             if (cursor != null) addQueryParameter("cursor", cursor)
         }

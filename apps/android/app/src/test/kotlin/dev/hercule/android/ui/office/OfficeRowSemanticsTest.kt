@@ -40,7 +40,7 @@ class OfficeRowSemanticsTest {
                 .copy(workspaceId = "w-1", role = "review", createdAt = AT + 1.hours),
         )
         val runners = listOf(buildRunner(MOSS_ID, "moss"))
-        val office = buildOffice(prepareSessionPresentation(sessions, emptyList(), runners), emptyList(), emptyMap(), runners, emptyList(), AT + 2.hours)
+        val office = buildOffice(prepareSessionPresentation(sessions, emptyList(), runners), emptyList(), emptyMap(), runners, emptyList(), sessions, AT + 2.hours)
 
         compose.setContent {
             BureauTheme(dark = false) {

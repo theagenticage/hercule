@@ -28,13 +28,17 @@ class OfficeViewModel(private val graph: AppGraph) : ViewModel() {
 
     private val answered = AnsweredRequests()
 
-    /** The Office, or null until the store has read every list. Its ages are redone each minute. */
+    /**
+     * The Office, or null until the store has read every list. Its ages are redone each minute.
+     * Collecting it keeps the store reading [dev.hercule.android.controller.ControllerStore.liveSessions].
+     */
     val state: StateFlow<OfficeUiState?> = graph.client
         .readFromClient { client ->
-            combine(client.store.presentation, client.store.observeLists(), tickEveryMinute(), answered.ids) { presentation, lists, now, answeredRequestIds ->
-                if (presentation == null || lists == null) return@combine null
+            val store = client.store
+            combine(store.presentation, store.observeLists(), store.liveSessions, tickEveryMinute(), answered.ids) { presentation, lists, liveSessions, now, answeredRequestIds ->
+                if (presentation == null || lists == null || liveSessions == null) return@combine null
                 OfficeUiState(
-                    buildOffice(presentation, lists.assistants, lists.currentSessions, lists.runners, lists.projects, now),
+                    buildOffice(presentation, lists.assistants, lists.currentSessions, lists.runners, lists.projects, liveSessions, now),
                     lists.projects,
                     answeredRequestIds,
                     presentation.waitingSessions.size,
