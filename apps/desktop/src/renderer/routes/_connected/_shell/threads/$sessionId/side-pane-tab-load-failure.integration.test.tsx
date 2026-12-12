@@ -74,7 +74,8 @@ it("shows a surface that failed to load in its tab, keeps the thread, and closes
 
   const alert = await within(pane).findByRole("alert");
   expect(within(alert).getByRole("heading", { name: "This tab did not load" })).toBeTruthy();
-  expect(alert.textContent).toContain(CHUNK_ERROR);
+  // The error's own message is there to copy, after the actions.
+  expect(within(pane).getByText(CHUNK_ERROR)).toBeTruthy();
   // The thread is still on screen: the route did not fail.
   expect(screen.queryByText("This screen did not load")).toBeNull();
   expect(screen.getByRole("textbox")).toBeTruthy();

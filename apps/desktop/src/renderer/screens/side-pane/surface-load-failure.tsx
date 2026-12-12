@@ -18,17 +18,17 @@ const FAILED_PART_WORDS = {
 
 /**
  * Renders the failure of the load of `part`'s code: that it did not load,
- * why trying again in place cannot help, the error's own message so the user
- * can report it, and two ways out:
+ * that the thread beside it still works, what a reload costs, two ways out,
+ * and then the error's own message, so the user can report it:
  *
+ * - Close tab, or Close side pane, the suggested answer, runs `onClose`,
+ *   which closes it, so the thread beside it gets its room back and nothing
+ *   is lost.
  * - Reload Hercule reloads the window on the open screen (`reloadOnScreen`).
  *   It is the only way to load the code again, because Chromium keeps a
- *   dynamic import that failed until the page reloads.
- * - Close tab, or Close side pane, runs `onClose`, which closes it, so the
- *   thread beside it gets its room back without a reload.
- *
- * The note under the buttons says what a reload costs: every message the user
- * has typed and not sent, which the window holds only in memory.
+ *   dynamic import that failed until the page reloads. It also clears every
+ *   message the user has typed and not sent, which the window holds only in
+ *   memory, so the lead says so before the buttons.
  */
 export function SurfaceLoadFailure({
   part,
@@ -46,28 +46,25 @@ export function SurfaceLoadFailure({
       <div className="surface-load-failure-text" role="alert">
         <h2 className="surface-load-failure-title">{title}</h2>
         <p className="surface-load-failure-lead">
-          Its code failed to load, and the window keeps that failure until it reloads. The thread
-          beside it still works.
+          Its code failed to load, and only a reload loads it again. You can keep working in the
+          thread. Reloading Hercule clears unsent messages in this window.
         </p>
-        <p className="surface-load-failure-error">{readErrorMessage(error)}</p>
       </div>
       <div className="surface-load-failure-actions">
+        <button type="button" className="btn btn--accent" onClick={onClose}>
+          {closeLabel}
+        </button>
         <button
           type="button"
-          className="btn btn--accent"
+          className="btn"
           onClick={() => {
             reloadOnScreen(pathname);
           }}
         >
           Reload Hercule
         </button>
-        <button type="button" className="btn" onClick={onClose}>
-          {closeLabel}
-        </button>
       </div>
-      <p className="surface-load-failure-note">
-        Reloading opens this thread again and clears every message you have not sent.
-      </p>
+      <p className="surface-load-failure-error">{readErrorMessage(error)}</p>
     </div>
   );
 }

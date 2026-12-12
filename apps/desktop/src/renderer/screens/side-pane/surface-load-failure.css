@@ -38,23 +38,6 @@
   font-size: var(--t-12);
   line-height: var(--line-18);
 }
-/* The error's own message, as the browser wrote it, so it can be copied into
-   a report. A message can hold a long word, such as a chunk's URL, that
-   would otherwise run past the column. */
-.surface-load-failure-error {
-  margin: 6px 0 0;
-  padding: 8px 10px;
-  border-radius: var(--r-xs);
-  color: var(--fail-ink);
-  background: var(--fail-tint);
-  font-family: var(--font-mono);
-  font-feature-settings: normal;
-  font-variant-ligatures: none;
-  font-size: var(--t-11);
-  line-height: var(--line-16);
-  overflow-wrap: anywhere;
-  user-select: text;
-}
 .surface-load-failure-actions {
   display: flex;
   flex-wrap: wrap;
@@ -62,13 +45,22 @@
   width: 100%;
   max-width: 360px;
 }
-.surface-load-failure-note {
+/* The error's own message, as the browser wrote it, so it can be copied into
+   a report. It comes after the buttons in the faint ink of metadata, because
+   the user needs it only to report the failure. A message can hold a long
+   word, such as a chunk's URL, that would otherwise run past the column. */
+.surface-load-failure-error {
   width: 100%;
   max-width: 360px;
-  margin: -8px 0 0;
+  margin: 0;
   color: var(--faint);
+  font-family: var(--font-mono);
+  font-feature-settings: normal;
+  font-variant-ligatures: none;
   font-size: var(--t-11);
   line-height: var(--line-16);
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 
 /* The pane drawn in place of the side pane whose own code failed to load
