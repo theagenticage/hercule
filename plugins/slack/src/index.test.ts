@@ -1,11 +1,12 @@
 /**
  * Tests what the Slack plugin adds to the catalog: the capabilities it asks
- * for, and the connection type and MCP server it registers.
+ * for, and the connection type, event source and MCP server it registers.
  */
 import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
 import type {
   ConnectionTypeContribution,
+  EventSourceContribution,
   McpServerContribution,
   RegistrationHost,
 } from "@hercule/plugin-host";
@@ -15,18 +16,21 @@ import { slack } from "./index";
 const collectContributions = async () => {
   const types: Array<ConnectionTypeContribution> = [];
   const mcpServers: Array<McpServerContribution> = [];
+  const eventSources: Array<EventSourceContribution> = [];
   const host: RegistrationHost = {
     connections: {
       registerType: (contribution) => Effect.sync(() => void types.push(contribution)),
     },
-    eventSources: { register: () => Effect.die("the plugin registers no event sources") },
+    eventSources: {
+      register: (contribution) => Effect.sync(() => void eventSources.push(contribution)),
+    },
     workflowActions: { register: () => Effect.die("the plugin registers no workflow actions") },
     mcpServers: {
       register: (contribution) => Effect.sync(() => void mcpServers.push(contribution)),
     },
   };
   await Effect.runPromise(slack.register(host));
-  return { types, mcpServers };
+  return { types, mcpServers, eventSources };
 };
 
 describe("what the slack plugin registers", () => {
@@ -72,5 +76,32 @@ describe("what the slack plugin registers", () => {
     expect(checklist?.kind === "checklist" && checklist.markdown).toContain(
       "If Slack says an admin must approve the app, ask them right away. If they approve it within 10 minutes, open Slack's page again from here and finish. A slower approval is not supported yet.",
     );
+  });
+
+  it("contributes an event source on the slack type that polls one feed, and asks for what it needs", async () => {
+    const { eventSources } = await collectContributions();
+
+    expect(slack.manifest.capabilities).toEqual(
+      expect.arrayContaining(["event-sources", "events", "entities"]),
+    );
+    expect(eventSources).toHaveLength(1);
+    expect(eventSources[0]).toMatchObject({
+      id: "slack",
+      connectionType: "slack/slack",
+      feeds: { messages: { defaultIntervalSeconds: 120, minIntervalSeconds: 60 } },
+    });
+    expect(Object.keys(eventSources[0]!.kinds)).toEqual([
+      "slack.mentioned",
+      "slack.direct-message",
+      "slack.replied",
+    ]);
+    expect(eventSources[0]!.entityKinds?.map((kind) => kind.word)).toEqual([
+      "thread",
+      "conversation",
+    ]);
+    expect(eventSources[0]!.signalKinds?.map((kind) => kind.word)).toEqual([
+      "mention",
+      "direct-message",
+    ]);
   });
 });
