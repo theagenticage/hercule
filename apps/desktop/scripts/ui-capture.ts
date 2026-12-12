@@ -249,6 +249,7 @@ export async function screenshotVariant(page: Page, variant: UiVariant): Promise
 /** The part of an element `measureVisibleContentBoxes` reads, typed by what it uses, because this program has no DOM types. */
 interface MeasuredElement {
   readonly parentElement: MeasuredElement | null;
+  matches(selector: string): boolean;
   readonly ownerDocument: {
     readonly defaultView: {
       readonly innerWidth: number;
@@ -265,7 +266,9 @@ interface MeasuredElement {
 /**
  * Returns the visible part of every element the screen's content selector
  * matches, in CSS pixels: each element's box cut to the window and to every
- * ancestor that clips its content (any overflow but `visible`). Elements with
+ * ancestor that clips its content (any overflow but `visible`), up to the
+ * first that lies in the top layer, an open popover or a modal dialog, which
+ * the browser draws above the page where no ancestor clips it. Elements with
  * no visible part are left out. Each box is kept apart, not joined into one
  * enclosing box, so the pixels between them, such as a header above a
  * scrolled transcript, never count as content. Fails when nothing matches,
@@ -283,7 +286,11 @@ async function measureVisibleContentBoxes(page: Page, variant: UiVariant): Promi
         top = Math.max(top, 0);
         right = Math.min(right, view.innerWidth);
         bottom = Math.min(bottom, view.innerHeight);
-        for (let ancestor = element.parentElement; ancestor; ancestor = ancestor.parentElement) {
+        for (
+          let inner = element, ancestor = element.parentElement;
+          ancestor !== null && !inner.matches(":popover-open, :modal");
+          inner = ancestor, ancestor = ancestor.parentElement
+        ) {
           const style = view.getComputedStyle(ancestor);
           if (style.overflowX === "visible" && style.overflowY === "visible") continue;
           const clip = ancestor.getBoundingClientRect();
