@@ -70,8 +70,9 @@ const forwardHeaders = (incoming: IncomingMessage): Record<string, string | stri
   }
   headers.host = controller.host;
   if (headers.origin !== undefined) headers.origin = "app://hercule";
-  // Chromium offers Brotli only to localhost or HTTPS; the real link is plain http to another host.
-  headers["accept-encoding"] = "gzip, deflate";
+  // What the desktop app's main process asks the controller for
+  // (`controller-encoding.ts`), whatever this Chromium offered.
+  headers["accept-encoding"] = "gzip, deflate, br";
   return headers;
 };
 
@@ -189,7 +190,10 @@ const latestTurnText = `Turn ${Math.round(state.rowCount / 26) - 1}: let me look
 
 /**
  * Clicks the sidebar row titled `title` and returns the milliseconds from the
- * click until `text` is drawn and painted, read in the page.
+ * click until `text` is drawn inside the transcript's visible box and the
+ * browser has had the next frame to paint it (`shown`), and until the last
+ * transcript read's response ended (`whole`: when the bytes arrived, not
+ * when they were drawn), read in the page.
  */
 const timeOpen = async (
   page: Page,
@@ -207,12 +211,18 @@ const timeOpen = async (
           once: true,
         });
         const check = (): void => {
+          // Drawn inside the transcript's visible box, not only mounted.
+          const view = document.querySelector('section[aria-label="Transcript"]')?.getBoundingClientRect();
           const found =
             clickedAt > 0 &&
-            [...document.querySelectorAll("main *")].some(
-              (element) =>
-                element.childElementCount === 0 && (element.textContent ?? "").includes(wanted),
-            );
+            view !== undefined &&
+            [...document.querySelectorAll("main *")].some((element) => {
+              if (element.childElementCount !== 0 || !(element.textContent ?? "").includes(wanted)) {
+                return false;
+              }
+              const box = element.getBoundingClientRect();
+              return box.height > 0 && box.top >= view.top && box.bottom <= view.bottom;
+            });
           if (found) {
             // The next frame is the one that painted it.
             requestAnimationFrame(() =>
@@ -283,6 +293,74 @@ if (screenshotDir !== undefined) {
   await sleep(400);
   await page.screenshot({ path: join(screenshotDir, "top-when-whole.png") });
   await context.close();
+}
+if (process.env.BENCH_PLACE !== undefined) {
+  // Tracks, frame by frame in one run, where one user prompt sits while the
+  // earlier turns arrive above it: from the top of the latest turns ("top")
+  // or from a prompt mid-list ("mid").
+  const where = process.env.BENCH_PLACE;
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  await context.addInitScript(fakeBridge, { url: apiUrl, token: state.token });
+  const page = await context.newPage();
+  page.on("console", (message) => {
+    if (message.text().startsWith("PROBE")) console.log(message.text());
+  });
+  await page.goto(pageOrigin);
+  await page.waitForLoadState("networkidle");
+  await sleep(1000);
+  await page.locator(".sidebar a, nav a").filter({ hasText: state.title }).first().click();
+  await page.mouse.move(130, 620);
+  await page.getByText(latestTurnText).first().waitFor({ timeout: 60_000 });
+  const last = Math.round(state.rowCount / 26) - 1;
+  const target = where === "top" ? last - 6 : last - 3;
+  const trace = await page.evaluate(
+    `new Promise((resolve) => {
+      const scroller = document.querySelector('section[aria-label="Transcript"]');
+      const prompts = () => [...scroller.querySelectorAll("*")].filter((e) => e.childElementCount === 0 && / the checkout test fails again[.] Can you find out why[?]$/.test(e.textContent ?? ""));
+      if (${JSON.stringify(where)} === "top") scroller.scrollTo({ top: 0 });
+      else scroller.scrollTo({ top: Math.round((scroller.scrollHeight - scroller.clientHeight) / 2) });
+      // The prompt nearest the middle of the view, once the scroll has drawn.
+      let text = "Turn ${target}: the checkout test fails again. Can you find out why?";
+      const find = () => prompts().find((e) => e.textContent === text);
+      const samples = [];
+      const started = performance.now();
+      const tick = () => {
+        // After the frame is drawn: what the reader saw.
+        setTimeout(() => {
+          const element = find();
+          samples.push({ t: Math.round(performance.now() - started), painted: true, y: element === undefined ? null : Math.round(element.getBoundingClientRect().top), scrollTop: Math.round(scroller.scrollTop), scrollHeight: scroller.scrollHeight });
+        });
+        const element = find();
+        samples.push({
+          t: Math.round(performance.now() - started),
+          y: element === undefined ? null : Math.round(element.getBoundingClientRect().top),
+          scrollTop: Math.round(scroller.scrollTop),
+          scrollHeight: scroller.scrollHeight,
+        });
+        if (performance.now() - started < 12000) requestAnimationFrame(tick);
+        else resolve(samples);
+      };
+      setTimeout(() => {
+        if (${JSON.stringify(where)} !== "top") {
+          const nearest = prompts().sort((a, b) => Math.abs(a.getBoundingClientRect().top - 400) - Math.abs(b.getBoundingClientRect().top - 400))[0];
+          if (nearest !== undefined) text = nearest.textContent;
+        }
+        samples.push({ tracking: text });
+        requestAnimationFrame(tick);
+      }, 300);
+    })`,
+  );
+  const samples = trace as { t: number; y: number | null; scrollTop: number; scrollHeight: number }[];
+  const changes = samples.filter(
+    (sample, index) =>
+      index <= 1 ||
+      sample.y !== samples[index - 1]!.y ||
+      sample.scrollHeight !== samples[index - 1]!.scrollHeight,
+  );
+  console.log(JSON.stringify({ where, target, changes }));
+  await page.screenshot({ path: `/tmp/ts-bench/place-${where}-end.png` });
+  await context.close();
+  process.exit(0);
 }
 for (let run = 0; run < runs; run += 1) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
