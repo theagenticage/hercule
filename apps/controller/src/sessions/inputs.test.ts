@@ -186,6 +186,40 @@ describe("an answer to the send that holds the row", () => {
   });
 });
 
+describe("listing one session's inputs", () => {
+  it("lists only the inputs in the status asked for, and every input when none is asked for", async () => {
+    const { delivered, waiting, queued, all } = await Effect.runPromise(
+      Effect.gen(function* () {
+        const inputs = yield* inputRepository;
+        const { sessionId, inputId: delivered } = yield* insertSessionWithInput;
+        yield* inputs.claim(delivered, FIRST_SEND);
+        yield* inputs.markDelivered(delivered, FIRST_SEND, "opened", at);
+        const { id: waiting } = yield* inputs.insert({
+          sessionId,
+          source: "user",
+          actor: "user",
+          text: "and the refund path",
+          at: SECOND_SEND,
+        });
+        const listIds = (status: "queued" | undefined) =>
+          Effect.map(
+            inputs.list({ sessionId, status, limit: 10, cursor: undefined, direction: "desc" }),
+            (page) => page.items.map((input) => input.id),
+          );
+        return {
+          delivered,
+          waiting,
+          queued: yield* listIds("queued"),
+          all: yield* listIds(undefined),
+        };
+      }).pipe(inTransaction, Effect.provide(TestDatabase), Effect.orDie),
+    );
+
+    expect(queued).toEqual([waiting]);
+    expect(all).toEqual([waiting, delivered]);
+  });
+});
+
 describe("claiming an input", () => {
   it("claims nothing once the session has exited, and leaves the input waiting", async () => {
     // A claim decided before an exit can land after it. The input then stays

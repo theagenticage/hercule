@@ -2279,24 +2279,21 @@ export const subagentsQuery = (client: HerculeClient, sessionId: string) =>
 /**
  * Reads a thread's queued inputs, oldest first: the inputs the controller
  * still holds for delivery when the running turn ends. A push on the
- * `session` topic that names the thread reads them again.
+ * `session` topic that names the thread reads them again, unless it says
+ * only the thread's counts changed.
  *
- * `input.query` lists the session's whole input history and cannot filter by
- * status, so this reads one page of the newest inputs and keeps the queued
- * ones. A queue drains oldest first, so the queued inputs are always among
- * the newest; reading from the oldest end, as the web app does, would lose
- * them once a thread has had more inputs than fit on a page.
+ * It asks for the queued inputs alone. The whole history would be read again
+ * on every turn of a long thread, every message text included, to find what
+ * is usually nothing. The read follows the cursor, so a queue longer than a
+ * page is read whole.
  */
 export const queuedInputsQuery = (client: HerculeClient, sessionId: string) =>
   queryOptions({
     queryKey: queryKeys.inputs(sessionId),
-    queryFn: async (): Promise<readonly Input[]> => {
-      const page = await client.input.query({
-        params: { id: sessionId },
-        query: { limit: MAX_PAGE_LIMIT, sort: [{ field: "createdAt", direction: "desc" }] },
-      });
-      return page.items.filter((input) => input.status === "queued").reverse();
-    },
+    queryFn: (): Promise<readonly Input[]> =>
+      readEveryPage((page) =>
+        client.input.query({ params: { id: sessionId }, query: { status: "queued", ...page } }),
+      ),
     retry: isWorthRetrying,
     ...LIVE_KEPT_READ_OPTIONS,
   });

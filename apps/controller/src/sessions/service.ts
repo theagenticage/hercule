@@ -84,6 +84,7 @@ import {
   PassageFilter,
   type ContextReference,
   type Input,
+  InputStatus,
   type Passage,
   type Session,
   type SessionIdsInput,
@@ -255,7 +256,11 @@ const SubagentQueryInput = Schema.Struct({
 
 export type SubagentQueryInput = Schema.Schema.Type<typeof SubagentQueryInput>;
 
-const InputQueryInput = Schema.Struct({ id: Id, ...buildPageInputFields(INPUT_SORT_FIELDS) });
+const InputQueryInput = Schema.Struct({
+  id: Id,
+  status: Schema.optionalKey(InputStatus),
+  ...buildPageInputFields(INPUT_SORT_FIELDS),
+});
 
 export type InputQueryInput = Schema.Schema.Type<typeof InputQueryInput>;
 
@@ -4880,7 +4885,7 @@ const make = Effect.gen(function* () {
     queryInputs: (input: InputQueryInput): Effect.Effect<InputPage, ReadError | NotFound> =>
       Effect.gen(function* () {
         yield* requireGrant("input.query");
-        const { id, limit, cursor, sort } = yield* Effect.mapError(
+        const { id, status, limit, cursor, sort } = yield* Effect.mapError(
           decodeInputQuery(input),
           createDecodeValidationError,
         );
@@ -4888,6 +4893,7 @@ const make = Effect.gen(function* () {
         const listing = yield* refuseCursor(
           inputs.list({
             sessionId: id,
+            status,
             limit: limit ?? DEFAULT_PAGE_LIMIT,
             cursor,
             direction: resolveSortDirection(sort, INPUT_DIRECTION),

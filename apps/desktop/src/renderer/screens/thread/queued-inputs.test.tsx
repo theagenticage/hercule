@@ -34,8 +34,9 @@ const readRows = (): readonly (string | null)[] =>
 
 /**
  * Renders the queued fixture thread. The controller lists the inputs in
- * `remaining`, newest first as it does, so a test that steers or cancels one
- * can take it out of the list.
+ * `remaining`, oldest first as the app asks for them, so a test that steers
+ * or cancels one can take it out of the list. It answers only a read of the
+ * queued inputs: a read of the whole history fails the test.
  */
 const renderQueue = (
   handlers: Parameters<typeof renderThreadPart>[1]["handlers"] = {},
@@ -44,7 +45,10 @@ const renderQueue = (
   renderThreadPart(QueuedInputs, {
     thread: queued,
     handlers: {
-      [`GET ${INPUTS}`]: () => ({ body: { items: [...remaining].reverse() } }),
+      [`GET ${INPUTS}`]: (call) =>
+        new URLSearchParams(call.search).get("status") === "queued"
+          ? { body: { items: remaining } }
+          : { status: 400, body: buildErrorBody("validation", "read the queued inputs alone") },
       ...handlers,
     },
   });
@@ -71,7 +75,7 @@ describe("the queued inputs", () => {
     // Idle thread offers Cancel but no Steer.
     await renderThreadPart(QueuedInputs, {
       thread: { ...queued, session: { ...queued.session, status: "idle" } },
-      handlers: { [`GET ${INPUTS}`]: () => ({ body: { items: [NEWER, OLDER] } }) },
+      handlers: { [`GET ${INPUTS}`]: () => ({ body: { items: [OLDER, NEWER] } }) },
     });
     expect(within(readRow(OLDER)).queryByRole("button", { name: "Steer" })).toBeNull();
     expect(within(readRow(OLDER)).getByRole("button", { name: "Cancel" })).toBeTruthy();

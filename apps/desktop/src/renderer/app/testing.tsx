@@ -1232,7 +1232,7 @@ export const THREAD_FIXTURES = {
 /**
  * Returns the handlers that answer a thread's reads from `thread`: its
  * session, its subagents, each agent's transcript as one page, and its
- * inputs, newest first, as the app asks for them. A transcript read for a
+ * queued inputs, oldest first, as the app asks for them. A transcript read for a
  * subagent the thread has no transcript for answers `not_found`.
  */
 export const buildThreadHandlers = (thread: ThreadRecords): Readonly<Record<string, Handler>> => {
@@ -1248,7 +1248,9 @@ export const buildThreadHandlers = (thread: ThreadRecords): Readonly<Record<stri
         ? { status: 404, body: buildErrorBody("not_found", `no subagent ${subagentId}`) }
         : { body: { items: rows } };
     },
-    [`GET ${path}/inputs`]: { body: { items: [...thread.inputs].reverse() } },
+    [`GET ${path}/inputs`]: {
+      body: { items: thread.inputs.filter((input) => input.status === "queued") },
+    },
     [`GET ${path}/skills`]: { body: { items: thread.skills ?? [], skipped: [] } },
     [`GET ${path}/review-comments`]: { body: { items: thread.reviewComments ?? [] } },
   };
