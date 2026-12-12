@@ -24,6 +24,7 @@ import type { AgentState } from "./agent-state";
 import { readFetchedUrl, readToolCallName, summarizeTodoList } from "./item-detail";
 import { findFirstMessageItemId, splitSendingTexts } from "./first-message";
 import { findOpenItem } from "./open-item";
+import { dropInputsInTranscript } from "./queued-inputs";
 import { readInputSender } from "./sender";
 import {
   buildCompletedItem,
@@ -892,22 +893,24 @@ const findFaceAgent = (
 /**
  * Returns `blocks` with one user block for each input in `sending`, the
  * messages on their way into the session (`splitQueuedInputs`), drawn from
- * their queued inputs until the inputs read them delivered. The transcript
- * can hold a message a moment before that (#623). They go after every other
+ * their queued inputs until the transcript holds their messages or the
+ * inputs read delivered (`dropInputsInTranscript`). They go after every other
  * block, but above a closing status line, so the agent's status stays the
  * last line. Each block is keyed by its input, is marked `sending`, and
  * names the session whose agent sent it, when another session's agent did
  * (`readInputSender`). `rows` are the transcript rows `blocks` were built
- * from: they decide whether the oldest input is the session's first message.
+ * from: they hold the messages that already arrived, and decide whether the
+ * oldest input is the session's first message.
  *
  * Returns `blocks` itself when nothing is sending, so a memoized list keeps
  * its identity.
  */
 export const appendSendingMessages = (
   blocks: readonly ThreadBlock[],
-  sending: readonly Input[],
+  allSending: readonly Input[],
   rows: readonly TranscriptRow[],
 ): readonly ThreadBlock[] => {
+  const sending = dropInputsInTranscript(allSending, rows);
   if (sending.length === 0) return blocks;
   const sentTexts = splitSendingTexts(rows, sending);
   const messages = sending.map((input, index): UserBlock => {

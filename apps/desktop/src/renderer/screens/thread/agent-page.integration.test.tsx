@@ -272,6 +272,65 @@ describe("the thread screen", () => {
     expect(document.querySelector(".queued")).toBeNull();
   });
 
+  describe("a message on its way that reaches the transcript", () => {
+    // The inputs read always answers the input as queued and handed to the
+    // runner: it is held, as when the transcript's row arrives before the
+    // next read of the inputs. Only the row can end the "Sending…" line.
+    const { finished, queued } = THREAD_FIXTURES;
+    const sessionId = finished.session.id;
+    const text = "Bump the Bun pin to 1.3.2 and make sure CI still passes.";
+    const sent = { ...queued.inputs[0]!, sessionId, text, sentAt: "2026-09-10T09:24:59.000Z" };
+
+    /** Opens the finished thread with `sent` on its way, and pushes the turn it opens, its message's detail extended by `detail`. */
+    const openAndPush = async (detail: Readonly<Record<string, unknown>>) => {
+      const { live } = await openThread({ ...finished, inputs: [sent] });
+      // The thread's first message has the same words, and does not stand in for this one.
+      await waitFor(() => {
+        expect(readBlocks().at(-1)).toBe(`${text}Sending…`);
+      });
+      const message = { turnId: "turn-2", itemId: "turn-2-user", kind: "user_message" } as const;
+      act(() => {
+        live.pushStreamRows(
+          sessionId,
+          buildNextRows(
+            sessionId,
+            finished.transcript,
+            { _tag: "turn.started", turnId: "turn-2", model: "claude-sonnet-5" },
+            { _tag: "item.started", ...message, detail: { text, ...detail } },
+            {
+              _tag: "item.completed",
+              ...message,
+              status: "completed",
+              detail: { text, ...detail },
+            },
+          ),
+        );
+      });
+    };
+
+    /** Returns the blocks that hold the message's words. */
+    const readMessageBlocks = (): string[] => readBlocks().filter((block) => block.includes(text));
+
+    it("draws the message once, from the transcript, as soon as its row names the input", async () => {
+      await openAndPush({ inputId: sent.id });
+
+      await waitFor(() => {
+        expect(readBlocks().some((block) => block.endsWith("Sending…"))).toBe(false);
+      });
+      // The thread's first message and the one just delivered, each once.
+      expect(readMessageBlocks()).toHaveLength(2);
+    });
+
+    it("keeps the line while the inputs read it queued when the row names no input, as an older runner writes it", async () => {
+      await openAndPush({});
+
+      await waitFor(() => {
+        expect(readMessageBlocks()).toHaveLength(3);
+      });
+      expect(readMessageBlocks().at(-1)).toBe(`${text}Sending…`);
+    });
+  });
+
   it("rests the face while the thread waits on the user, and says since when", async () => {
     await openThread(THREAD_FIXTURES.waiting);
     const transcript = findTranscript();

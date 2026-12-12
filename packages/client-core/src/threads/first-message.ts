@@ -24,6 +24,7 @@
 import { splitPromptContext, type Input, type TranscriptRow } from "@hercule/contract";
 import { readJsonObject } from "../json-shape";
 import type { AgentState } from "./agent-state";
+import { readMessageInputId } from "./queued-inputs";
 import type { ThreadUserMessage } from "./turns";
 
 type ItemStarted = Extract<TranscriptRow["event"], { _tag: "item.started" }>;
@@ -83,9 +84,13 @@ export const findFirstMessageItemId = (
  * - the transcript `rows` hold no message yet: the first input of a session
  *   is carried by its start, so it is still sending until its message reaches
  *   the transcript; or
- * - the transcript's first message has the same text: the input is still
- *   sending for a moment after its message reached the transcript. Folding it
- *   shows nothing the transcript's own copy, already split, does not show.
+ * - the transcript's first message carries no input id
+ *   (`readMessageInputId`), because an older runner reported it, and has the
+ *   same text: with no id, the input stays sending for a moment after its
+ *   message reached the transcript. Folding it shows nothing the transcript's
+ *   own copy, already split, does not show. A message that carries an id is
+ *   this input's only when the id is the input's, never because the words
+ *   match: a later input with the same words keeps its block as words.
  *
  * An input sent from an artifact's page carries that artifact as `artifact`.
  */
@@ -94,12 +99,13 @@ export const splitSendingTexts = (
   sending: readonly Input[],
 ): readonly SentText[] => {
   const first = findFirstUserMessage(rows);
+  const firstInputId = first === undefined ? undefined : readMessageInputId(first.detail);
   const firstText = first === undefined ? undefined : readJsonObject(first.detail)?.text;
+  const isFirstMessage = (input: Input): boolean =>
+    first === undefined ||
+    (firstInputId === undefined ? input.text === firstText : input.id === firstInputId);
   return sending.map((input, index) => {
-    const split = splitSentText(
-      input.text,
-      index === 0 && (first === undefined || input.text === firstText),
-    );
+    const split = splitSentText(input.text, index === 0 && isFirstMessage(input));
     const sentFrom = input.context?.find((reference) => reference.kind === "artifact");
     // The controller writes the title into the stored reference, so a stored input has one.
     if (sentFrom?.title === undefined) return split;

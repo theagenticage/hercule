@@ -1,10 +1,11 @@
 /**
  * The messages on their way into a session, drawn under its last turn until
- * their inputs read `delivered` (spec 14 §The thread surface).
+ * the transcript holds them or their inputs read `delivered`.
  */
 import type { JSX } from "react";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import {
+  dropInputsInTranscript,
   readInputSender,
   splitQueuedInputs,
   splitSendingTexts,
@@ -21,7 +22,8 @@ import { WithMessageContext } from "./message-context";
 /**
  * Draws each message on its way into the session `sessionId`, oldest first:
  * one the runner was handed, or the one the session's start will carry
- * (`splitQueuedInputs`). Each is a right-aligned bubble with "sending…"
+ * (`splitQueuedInputs`), whose message the transcript does not hold yet
+ * (`dropInputsInTranscript`). Each is a right-aligned bubble with "sending…"
  * under it, so a message the user expects to go straight in never shows as
  * queued. A message another session's agent sent names its sender on that
  * line, as in the transcript (`AgentSentMessage`). Draws nothing when no
@@ -37,9 +39,10 @@ export function SendingMessages({
   const session = useSuspenseQuery(sessionQuery(client, sessionId)).data;
   const inputs = useQuery(inputsQuery(client, sessionId)).data?.items ?? [];
   const transcript = useQuery(transcriptQuery(client, sessionId)).data;
-  const { sending } = splitQueuedInputs(session, inputs);
+  const rows = transcript ?? [];
+  const sending = dropInputsInTranscript(splitQueuedInputs(session, inputs).sending, rows);
   if (sending.length === 0) return null;
-  const sentTexts = splitSendingTexts(transcript ?? [], sending);
+  const sentTexts = splitSendingTexts(rows, sending);
   return (
     <div className="flex flex-col gap-2">
       {sending.map((input, index) => (

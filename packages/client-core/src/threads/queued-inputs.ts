@@ -5,8 +5,9 @@
  * not the row's raw status, so a message that goes straight into the session
  * is never shown as queued.
  */
-import type { Input, Session } from "@hercule/contract";
+import type { Input, Session, TranscriptRow } from "@hercule/contract";
 import { canSteerOrCancelQueuedInputs } from "../assistants/conversation";
+import { readJsonObject } from "../json-shape";
 
 /** A session's queued inputs, split by where the thread's view draws them. */
 export interface QueuedInputPlaces {
@@ -43,6 +44,51 @@ export const splitQueuedInputs = (
     waiting: queued.filter((input) => input.sentAt === null && input !== carriedByStart),
     sending: queued.filter((input) => input.sentAt !== null || input === carriedByStart),
   };
+};
+
+/**
+ * Returns the id of the Queued Input a `user_message` delivered, from its
+ * detail's `inputId`. Returns `undefined` for a message no Queued Input stands
+ * behind, such as an answer to a question, and for every message a runner
+ * older than the field reported.
+ */
+export const readMessageInputId = (detail: unknown): string | undefined => {
+  const inputId = readJsonObject(detail)?.inputId;
+  return typeof inputId === "string" && inputId !== "" ? inputId : undefined;
+};
+
+/**
+ * Returns the inputs of `sending` (`QueuedInputPlaces.sending`) whose message
+ * the transcript `rows` do not hold yet. The message of an input reaches the
+ * transcript before the input reads `delivered`, so without this the thread
+ * would draw the message twice for a moment: once from the transcript and
+ * once as sending.
+ *
+ * A message names its input by id (`readMessageInputId`), never by text, so
+ * two inputs with the same words are told apart. A message with no id, from
+ * an older runner, removes nothing: its input shows as sending until it reads
+ * `delivered`, as before the id existed.
+ *
+ * Returns `sending` itself when it removes nothing, so a memoized list keeps
+ * its identity. Reads no row when nothing is sending, and otherwise reads the
+ * rows from the newest back, stopping once every input is found: a message
+ * on its way lands at the end of the transcript.
+ */
+export const dropInputsInTranscript = (
+  sending: readonly Input[],
+  rows: readonly TranscriptRow[],
+): readonly Input[] => {
+  if (sending.length === 0) return sending;
+  const notFound = new Set(sending.map((input) => input.id));
+  for (let index = rows.length - 1; index >= 0 && notFound.size > 0; index--) {
+    const { event } = rows[index]!;
+    if (event._tag !== "item.started" || event.kind !== "user_message") continue;
+    const inputId = readMessageInputId(event.detail);
+    if (inputId !== undefined) notFound.delete(inputId);
+  }
+  return notFound.size === sending.length
+    ? sending
+    : sending.filter((input) => notFound.has(input.id));
 };
 
 /**
