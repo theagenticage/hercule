@@ -192,17 +192,19 @@ export const formatSubagentTokens = (subagent: Subagent): string | undefined =>
  * "Explore · claude-sonnet-5 · 41.7k tok · 5 tools". The agent type, the
  * model and the tokens are left out when the record does not hold them.
  */
-export const describeSubagentMeta = (subagent: Subagent): string => {
-  const tokens = formatSubagentTokens(subagent);
-  const tools = `${String(subagent.toolCalls)} ${subagent.toolCalls === 1 ? "tool" : "tools"}`;
-  return [
-    subagent.agentType,
-    subagent.model,
-    tokens === undefined ? undefined : `${tokens} tok`,
-    tools,
-  ]
+export const describeSubagentMeta = (subagent: Subagent): string =>
+  [subagent.agentType, subagent.model, describeSubagentUse(subagent)]
     .filter((part) => part !== undefined)
     .join(" · ");
+
+/**
+ * Returns what a subagent has used, such as "41.7k tok · 5 tools". The
+ * tokens are left out when the harness reported no exact count.
+ */
+export const describeSubagentUse = (subagent: Subagent): string => {
+  const tokens = formatSubagentTokens(subagent);
+  const tools = `${String(subagent.toolCalls)} ${subagent.toolCalls === 1 ? "tool" : "tools"}`;
+  return tokens === undefined ? tools : `${tokens} tok · ${tools}`;
 };
 
 /** The Stop button of a running subagent: its label, and its tooltip when it has one. */

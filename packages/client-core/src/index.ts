@@ -626,6 +626,7 @@ export {
   decideSubagentPose,
   describeSubagentLine,
   describeSubagentMeta,
+  describeSubagentUse,
   describeSubagentState,
   describeSubagentStop,
   formatTokenCount,
