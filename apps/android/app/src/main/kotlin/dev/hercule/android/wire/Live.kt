@@ -1,5 +1,6 @@
 package dev.hercule.android.wire
 
+import kotlin.time.Instant
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 
@@ -41,7 +42,9 @@ data class LiveSubscribe(
  *   conversation that session answers, or null for a session in no conversation.
  * - [countsOnly] is true on a `session` push whose sessions changed only their counts (Token
  *   Usage, tool calls) and last activity, which a working agent does about once a second. Their
- *   status is as before. An older controller never sends it, so it decodes to false.
+ *   status, title, Requests and membership in any list are as before. Such a push also carries
+ *   [lastActivityAt]: each named session's last activity once the change was written. An older
+ *   controller sends neither, so [countsOnly] decodes to false.
  */
 @Serializable
 data class Invalidate(
@@ -49,6 +52,7 @@ data class Invalidate(
     val kind: InvalidateKind,
     val conversationIds: Map<String, String?>? = null,
     val countsOnly: Boolean = false,
+    val lastActivityAt: Map<String, Instant>? = null,
 )
 
 /** How the records of an [Invalidate] changed. */
