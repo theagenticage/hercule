@@ -170,19 +170,19 @@ describe("findArchiveAllBlockReason", () => {
     );
   });
 
-  it("says the oldest row is too large when it holds more than 500 Threads, not that rows work", () => {
+  it("says the next row exceeds the limit when the oldest row holds more than 500 Threads, not that rows work", () => {
     const plan = planArchiveAll(describeRows([...oversizedRow(5), doneThread("t-newer", 9)]));
     expect(findArchiveAllBlockReason(plan)).toBe(
-      "No row can be archived here: the oldest one holds more than 500 threads.",
+      "The next row to archive exceeds the 500-thread limit.",
     );
   });
 
-  it("names the oldest row not working when an older row works", () => {
+  it("says the same when an older row works, since that row is skipped", () => {
     const plan = planArchiveAll(
       describeRows([doneThread("t-busy", 1, { status: "busy" }), ...oversizedRow(5)]),
     );
     expect(findArchiveAllBlockReason(plan)).toBe(
-      "No row can be archived here: the oldest one not working holds more than 500 threads.",
+      "The next row to archive exceeds the 500-thread limit.",
     );
   });
 });

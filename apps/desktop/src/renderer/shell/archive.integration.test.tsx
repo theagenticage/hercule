@@ -352,9 +352,7 @@ describe("archiving workspaces with hidden old Done siblings and the 500-thread 
 
     const all = within(nav).getByRole("button", { name: "Archive all" });
     expect(all.getAttribute("aria-disabled")).toBe("true");
-    expect(all.title).toBe(
-      "No row can be archived here: the oldest one not working holds more than 500 threads.",
-    );
+    expect(all.title).toBe("The next row to archive exceeds the 500-thread limit.");
     await userEvent.click(all);
 
     expect(screen.queryByRole("dialog")).toBeNull();
