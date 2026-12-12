@@ -42,6 +42,21 @@ interface SessionRead {
 /** The one session read each list has running, at most. */
 const runningReads = new WeakMap<Query, SessionRead>();
 
+/**
+ * Returns the session read `list` has running, unless the list's data was
+ * written since it started: a whole-list read answered, as after a reconnect,
+ * or an action wrote a guess. Such a read is superseded and forgotten, so a
+ * read that never answers cannot hold the list's one read for good.
+ */
+const findRunningRead = (list: Query): SessionRead | undefined => {
+  const running = runningReads.get(list);
+  if (running === undefined || running.dataUpdateCount === list.state.dataUpdateCount) {
+    return running;
+  }
+  runningReads.delete(list);
+  return undefined;
+};
+
 /** Checks whether `list` is shown, current, not being read, and holds the session `id`. */
 const canUpdateInPlace = (list: Query, id: string): boolean =>
   list.isActive() &&
@@ -60,7 +75,9 @@ const canUpdateInPlace = (list: Query, id: string): boolean =>
  *
  * - One session read runs for the list at a time. A push naming the same
  *   session while it runs reads it once more after it; a push naming another
- *   reads the whole list.
+ *   reads the whole list. Once the list's data is written by anything else,
+ *   the running read is superseded: its answer is dropped, and the next push
+ *   starts a read of its own.
  * - The answer is written only into the same list, still current and not
  *   being read, whose data nothing wrote since the read started. When the
  *   list is out of date or being read by then, that later read holds the
@@ -85,7 +102,7 @@ export const invalidateForSessionPush = (
     (queryKey) => list !== undefined && partialMatchKey(list.queryKey, queryKey),
   );
   const id = push.ids.length === 1 && push.kind === "updated" ? push.ids[0] : undefined;
-  const running = list === undefined ? undefined : runningReads.get(list);
+  const running = list === undefined ? undefined : findRunningRead(list);
   const inPlace =
     list !== undefined &&
     named &&
@@ -110,6 +127,8 @@ const readSession = (
   const read: SessionRead = { id, dataUpdateCount: list.state.dataUpdateCount, namedAgain: false };
   runningReads.set(list, read);
   const settle = (session: Session | undefined): void => {
+    // A superseded read: what superseded it keeps the list current.
+    if (runningReads.get(list) !== read) return;
     runningReads.delete(list);
     if (queryClient.getQueryCache().get(list.queryHash) !== list) return;
     const { state } = list;

@@ -235,6 +235,30 @@ describe("invalidateForSessionPush", () => {
     expect(world.listReads).toHaveLength(0);
   });
 
+  it("forgets a session read that never answered once a reconnect read the whole list, so the next push about that session reads it", async () => {
+    const world = buildWorld();
+    world.push({ ids: ["a"] });
+    // The read hangs. The connection drops and comes back: the controller's
+    // first push names no session, and the whole list is read again.
+    world.push({ ids: [] });
+    await settle();
+    world.listReads[0]!([a, b]);
+    await settle();
+
+    const busy = { ...a, status: "busy" as const };
+    world.push({ ids: ["a"] });
+    expect(world.sessionReads.map((read) => read.id)).toEqual(["a", "a"]);
+    world.sessionReads[1]!.answer(busy);
+    await settle();
+    expect(world.queryClient.getQueryData(LIVE_LIST_KEY)).toEqual([busy, b]);
+
+    // The hung read answers at last, with what it read before the reconnect.
+    world.sessionReads[0]!.answer(a);
+    await settle();
+    expect(world.queryClient.getQueryData(LIVE_LIST_KEY)).toEqual([busy, b]);
+    expect(world.listReads).toHaveLength(1);
+  });
+
   it("reads the whole list when a push names another session during a session read", async () => {
     const world = buildWorld();
     world.push({ ids: ["a"] });
