@@ -8,7 +8,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Project, Session } from "@hercule/contract";
 import { buildProject, buildSession } from "@hercule/client-core/threads/testing";
-import { renderApp, stubApi } from "../app/testing";
+import { renderApp, stubApi, type Call, type Handler } from "../app/testing";
 
 const WEBSHOP: Project = buildProject("01a06d02-4000-7000-8000-000000000001", "Webshop");
 
@@ -35,23 +35,62 @@ const SESSIONS: readonly Session[] = [
   }),
 ];
 
-const openApp = (path = "/tasks") =>
-  renderApp({
-    path,
-    api: stubApi({
-      "GET /api/v1/setup": { body: { complete: true } },
-      "GET /api/v1/settings": {
-        body: {
-          controller: {},
-          user: { "onboarding.completedSteps": ["timezone", "assistant"], timezone: "UTC" },
-        },
+/**
+ * Returns a handler that answers a list as the controller does: the items
+ * `keep` lets through for the request's query, `size` to a page, each page
+ * naming the next by its cursor.
+ */
+const servePages =
+  <Item,>(
+    items: () => readonly Item[],
+    size: number,
+    keep: (item: Item, query: URLSearchParams) => boolean = () => true,
+  ) =>
+  (call: Call): { readonly body: unknown } => {
+    const query = new URLSearchParams(call.search);
+    const kept = items().filter((item) => keep(item, query));
+    const start = Number(query.get("cursor") ?? "0");
+    const end = start + size;
+    return {
+      body: {
+        items: kept.slice(start, end),
+        ...(end < kept.length ? { nextCursor: String(end) } : {}),
       },
-      "GET /api/v1/sessions": { body: { items: SESSIONS } },
-      "GET /api/v1/projects": { body: { items: [WEBSHOP] } },
-      "GET /api/v1/assistants": { body: { items: [] } },
-    }).fetch,
-    token: "held",
+    };
+  };
+
+/** Keeps a session as `session.query` does for the `kind` and `archived` filters. */
+const keepSession = (session: Session, query: URLSearchParams): boolean =>
+  (!query.has("kind") || query.getAll("kind").includes(session.kind)) &&
+  (query.get("archived") !== "false" || session.archived === undefined);
+
+/** The palette's reads of the sessions: the ones that ask for Threads alone. */
+const readPaletteCalls = (calls: readonly Call[]): readonly Call[] =>
+  calls.filter((call) => call.path === "/api/v1/sessions" && call.search.includes("kind=thread"));
+
+const openApp = ({
+  path = "/tasks",
+  sessions = { body: { items: SESSIONS } },
+  projects = { body: { items: [WEBSHOP] } },
+}: {
+  readonly path?: string;
+  readonly sessions?: Handler;
+  readonly projects?: Handler;
+} = {}) => {
+  const api = stubApi({
+    "GET /api/v1/setup": { body: { complete: true } },
+    "GET /api/v1/settings": {
+      body: {
+        controller: {},
+        user: { "onboarding.completedSteps": ["timezone", "assistant"], timezone: "UTC" },
+      },
+    },
+    "GET /api/v1/sessions": sessions,
+    "GET /api/v1/projects": projects,
+    "GET /api/v1/assistants": { body: { items: [] } },
   });
+  return renderApp({ path, api: api.fetch, token: "held" }).then((app) => ({ ...app, api }));
+};
 
 const pressChord = (user: ReturnType<typeof userEvent.setup>) =>
   user.keyboard("{Control>}k{/Control}");
@@ -156,6 +195,127 @@ describe("the command palette", () => {
     await user.keyboard("new thread{Enter}");
     expect(await screen.findByRole("dialog", { name: "New thread in" })).toBeDefined();
     expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
+  });
+
+  it("reads afresh on every opening, and never shows the last opening's rows meanwhile", async () => {
+    const user = userEvent.setup();
+    let threads: readonly Session[] = [SESSIONS[0]!];
+    let held: Promise<void> = Promise.resolve();
+    const { api } = await openApp({
+      sessions: async (call) => {
+        if (call.search.includes("kind=thread")) await held;
+        return servePages(() => threads, 50, keepSession)(call);
+      },
+    });
+
+    await pressChord(user);
+    let palette = await findPalette();
+    await waitFor(() => {
+      expect(readOptions(palette)[0]).toMatch(/^Fix the login redirect/);
+    });
+    await user.keyboard("{Escape}");
+
+    // Another client renames the thread, starts one and archives one.
+    threads = [
+      { ...SESSIONS[0]!, title: "Fix the SSO login redirect" },
+      { ...SESSIONS[1]!, archived: { at: "2026-12-12T09:00:00.000Z", by: "user" } },
+      buildSession({
+        ...WIRE_IDS,
+        id: "01a06d02-2000-7000-8000-000000000003",
+        title: "Rotate the staging keys",
+        lastActivityAt: "2026-12-12T09:30:00.000Z",
+      }),
+    ];
+    let release = (): void => {};
+    held = new Promise((resolve) => {
+      release = resolve;
+    });
+    await pressChord(user);
+    palette = await findPalette();
+    await user.keyboard("login");
+    // Until this opening's read answers, it finds commands alone.
+    expect(within(palette).getByRole("status").textContent).toBe("Reading threads…");
+    expect(readOptions(palette)).toEqual([]);
+
+    release();
+    await waitFor(() => {
+      expect(readOptions(palette)).toEqual([expect.stringMatching(/^Fix the SSO login redirect/)]);
+    });
+    await user.clear(within(palette).getByRole("combobox"));
+    expect(readOptions(palette).slice(0, 2)).toEqual([
+      expect.stringMatching(/^Rotate the staging keys/),
+      expect.stringMatching(/^Fix the SSO login redirect/),
+    ]);
+    // One read per opening, however much was typed.
+    expect(readPaletteCalls(api.calls)).toHaveLength(2);
+  });
+
+  it("finds every open thread and project, past the pages that newer runs and assistants fill", async () => {
+    const user = userEvent.setup();
+    const agentId = "01a06d02-6000-7000-8000-000000000001";
+    const steps = [1, 2, 3].map((n) =>
+      buildSession({
+        ...WIRE_IDS,
+        id: `01a06d02-7000-7000-8000-00000000000${String(n)}`,
+        title: `Triage step ${String(n)}`,
+        agentId,
+        runId: `01a06d02-8000-7000-8000-00000000000${String(n)}`,
+      }),
+    );
+    const assistant = buildSession({
+      ...WIRE_IDS,
+      id: "01a06d02-7000-7000-8000-000000000009",
+      title: "Morning login digest",
+      agentId,
+      conversationId: "01a06d02-9000-7000-8000-000000000001",
+    });
+    const old = (n: number, title: string, over: Partial<Session> = {}): Session =>
+      buildSession({
+        ...WIRE_IDS,
+        id: `01a06d02-2000-7000-8000-00000000001${String(n)}`,
+        title,
+        createdAt: "2026-10-01T09:00:00.000Z",
+        ...over,
+      });
+    // Newest first, as the controller orders them: the steps and the assistant
+    // fill the first pages of an unfiltered read.
+    const sessions = [
+      ...steps,
+      assistant,
+      old(1, "Fix the old login form", {
+        archived: { at: "2026-11-01T09:00:00.000Z", by: "user" },
+      }),
+      old(2, "Fix the login redirect", { lastActivityAt: "2026-12-12T10:00:00.000Z" }),
+      old(3, "Write the changelog"),
+      old(4, "Plan the login audit"),
+    ];
+    const projects = [
+      WEBSHOP,
+      buildProject("01a06d02-4000-7000-8000-000000000002", "Ops"),
+      buildProject("01a06d02-4000-7000-8000-000000000003", "Billing"),
+    ];
+    const { api } = await openApp({
+      sessions: servePages(() => sessions, 2, keepSession),
+      projects: servePages(() => projects, 1),
+    });
+
+    await pressChord(user);
+    const palette = await findPalette();
+    await waitFor(() => {
+      expect(readOptions(palette)[0]).toMatch(/^Fix the login redirect/);
+    });
+    await user.keyboard("login");
+    expect(readOptions(palette)).toEqual([
+      expect.stringMatching(/^Fix the login redirect/),
+      expect.stringMatching(/^Plan the login audit/),
+    ]);
+    await user.clear(within(palette).getByRole("combobox"));
+    await user.keyboard("billing");
+    expect(readOptions(palette)).toEqual(["Billingnew thread"]);
+    // The controller filters the threads, so no page carries a step or an assistant.
+    expect(
+      readPaletteCalls(api.calls).map((call) => new URLSearchParams(call.search).get("archived")),
+    ).toEqual(["false", "false"]);
   });
 
   it("does not open over another overlay", async () => {

@@ -10,19 +10,18 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate, useMatch } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
-import { formatAge, type HerculeClient } from "@hercule/client-core";
+import { queryOptions, useQuery } from "@tanstack/react-query";
+import { formatAge, queryKeys, type HerculeClient } from "@hercule/client-core";
 import {
   buildPaletteThreadAndProjectItems,
   rankPaletteItems,
+  readPaletteCorpus,
   type PaletteItem,
   type PaletteMatch,
   type PaletteProjectItem,
   type PaletteThreadItem,
 } from "@hercule/client-core/palette";
-import type { Project, Session } from "@hercule/contract";
 import { cn, useScrimGutter } from "@hercule/ui";
-import { projectsQuery, sessionsQuery } from "../../app/screen-queries";
 import { Keycap } from "../keycap";
 import { ProjectDot } from "../project-dot";
 
@@ -44,21 +43,22 @@ interface CommandItem extends PaletteItem {
 
 type Entry = PaletteThreadItem | PaletteProjectItem | CommandItem;
 
-/** What the palette finds Threads and projects in, read once. */
-interface Snapshot {
-  readonly sessions: readonly Session[];
-  readonly projects: readonly Project[];
-}
-
 /**
- * The palette's reads of the sessions and the projects: the sidebar's own,
- * so they are usually in the cache already, and are then not read again
- * unless a push has marked them stale.
+ * Reads what one opening of the palette finds Threads and projects in: every
+ * page of the Threads that are not archived and of the projects, whatever the
+ * sidebar has read. Each opening has its own key, so it never starts from an
+ * earlier opening's rows, and nothing reads it again while it is open. It
+ * leaves the cache when the palette closes. A failed read is not retried: the
+ * palette says so, and the next opening reads again.
  */
-const readOnce = <T,>(options: T): T & { readonly staleTime: number } => ({
-  ...options,
-  staleTime: Infinity,
-});
+const paletteCorpusQuery = (client: HerculeClient, openedAt: number) =>
+  queryOptions({
+    queryKey: queryKeys.paletteCorpus(openedAt),
+    queryFn: () => readPaletteCorpus(client),
+    staleTime: Infinity,
+    gcTime: 0,
+    retry: false,
+  });
 
 /**
  * Renders the command palette: one field that finds a Thread, a project or a
@@ -84,9 +84,9 @@ const readOnce = <T,>(options: T): T & { readonly staleTime: number } => ({
  * `commands` says. Running a row calls `onClose` first; the focus then goes
  * where the row takes it, not back.
  *
- * What it finds is read once, when the sessions and the projects are there,
- * so a push never moves a row while the palette is open. Until then it finds
- * the commands alone.
+ * Each opening reads afresh what it finds, and keeps that read while it is
+ * open, so a push never moves a row under the pointer. Until the read is
+ * there it finds the commands alone, and says it is reading.
  */
 export function Palette({
   client,
@@ -100,23 +100,18 @@ export function Palette({
   const navigate = useNavigate();
   const openId =
     useMatch({ from: "/_shell/threads/$sessionId", shouldThrow: false })?.params.sessionId ?? null;
-  const sessionsRead = useQuery(readOnce(sessionsQuery(client))).data;
-  const projectsRead = useQuery(readOnce(projectsQuery(client))).data;
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  if (snapshot === null && sessionsRead !== undefined && projectsRead !== undefined)
-    setSnapshot({ sessions: sessionsRead.items, projects: projectsRead.items });
   const [now] = useState(() => Date.now());
+  const corpus = useQuery(paletteCorpusQuery(client, now));
   // The element that had the focus before the palette opened, which gets it back.
   const [opener] = useState(() => document.activeElement);
   const restoresOpenerRef = useRef(true);
   useScrimGutter(true);
 
-  // One array per snapshot, so the ranker folds each item's words only once.
+  // One array per read, so the ranker folds each item's words only once.
+  const read = corpus.data;
   const entries = useMemo((): readonly Entry[] => {
     const found =
-      snapshot === null
-        ? []
-        : buildPaletteThreadAndProjectItems(snapshot.sessions, snapshot.projects);
+      read === undefined ? [] : buildPaletteThreadAndProjectItems(read.threads, read.projects);
     return [
       ...found,
       ...commands.map((command): CommandItem => ({
@@ -128,7 +123,7 @@ export function Palette({
         command,
       })),
     ];
-  }, [snapshot, commands]);
+  }, [read, commands]);
   const withoutOpen = useMemo(
     () => entries.filter((entry) => entry.key !== `thread:${openId ?? ""}`),
     [entries, openId],
@@ -224,14 +219,17 @@ export function Palette({
   };
 
   const commandsOnly = text.startsWith(">");
-  const status =
-    text === "" || rows.length > 0
-      ? null
-      : commandsOnly
-        ? "No commands match."
-        : snapshot === null
-          ? "Reading threads…"
-          : "Nothing matches.";
+  const status = commandsOnly
+    ? rows.length === 0
+      ? "No commands match."
+      : null
+    : corpus.isPending
+      ? "Reading threads…"
+      : corpus.isError
+        ? "Could not read threads and projects. Close and open again to retry."
+        : text !== "" && rows.length === 0
+          ? "Nothing matches."
+          : null;
 
   return createPortal(
     <div
