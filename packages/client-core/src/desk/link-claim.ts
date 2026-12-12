@@ -32,6 +32,21 @@ export const describeClaim = (
   }
 };
 
+/** What a screen offers to take a link back: the user's own, or an agent's that the user calls wrong. */
+export type UnlinkWords = "Unlink" | "Not related";
+
+/**
+ * Returns what a screen offers to take `link` back, or `undefined` when the
+ * user cannot: "Unlink" when the user claims the pair (a source may report it
+ * as well), "Not related" when an agent's claim is the only one the user may
+ * take back. A source's own claim is never removed. Either way the move is
+ * `externalEntity.unlink`, which keeps an agent's claim as refused.
+ */
+export const decideUnlink = (
+  link: Pick<EntityLink, "claim" | "hasPersonClaim">,
+): UnlinkWords | undefined =>
+  link.hasPersonClaim ? "Unlink" : link.claim.type === "agent" ? "Not related" : undefined;
+
 /**
  * Returns the sentence for a hint, for a hover or a small label: "Found in the
  * description of OPS-47". It names the text the reference was found in

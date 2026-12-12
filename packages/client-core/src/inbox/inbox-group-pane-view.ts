@@ -12,7 +12,7 @@ import {
   type InboxThing,
 } from "@hercule/contract";
 import { readEntityPluginId } from "../desk/entity-words";
-import { describeClaim } from "../desk/link-claim";
+import { decideUnlink, describeClaim, type UnlinkWords } from "../desk/link-claim";
 import { namePlugin, type PluginName } from "../plugin-names";
 import { decideReason } from "./inbox-row";
 
@@ -62,7 +62,7 @@ export interface InboxGroupPanePair {
    * cannot: "Unlink" for the user's own claim, "Not related" for an agent's
    * alone. Either way `onUnlink` takes back every claim the user may.
    */
-  readonly unlink: "Unlink" | "Not related" | undefined;
+  readonly unlink: UnlinkWords | undefined;
 }
 
 /** Everything the pane of a group draws below its head. */
@@ -208,11 +208,7 @@ export const describeInboxGroupPane = (
       from: buildEnd(link.fromRef, peers),
       to: buildEnd(link.toRef, peers),
       claim: describePairClaim(link.claim, context.plugins),
-      unlink: link.hasPersonClaim
-        ? "Unlink"
-        : link.claim.type === "agent"
-          ? "Not related"
-          : undefined,
+      unlink: decideUnlink(link),
     })),
     isCut: !detail.complete,
   };

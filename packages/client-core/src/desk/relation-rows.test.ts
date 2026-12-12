@@ -218,6 +218,21 @@ describe("relation-rows", () => {
       kind: "confirmed",
       claimWords: "You linked this",
       canUnlink: true,
+      unlink: "Unlink",
+    });
+    expect(
+      build([
+        {
+          fromRef: ORDER,
+          toRef: other,
+          claim: { type: "agent", actor: "session:a", agentName: "Triage" },
+        },
+      ]).confirmed[0]?.link,
+    ).toEqual({
+      kind: "confirmed",
+      claimWords: "Triage linked this",
+      canUnlink: true,
+      unlink: "Not related",
     });
     expect(
       build([
@@ -232,6 +247,7 @@ describe("relation-rows", () => {
       kind: "confirmed",
       claimWords: "Quayside reports this",
       canUnlink: true,
+      unlink: "Unlink",
     });
 
     const fromOther = build([], [], [{ fromRef: other, toRef: ORDER, evidenceKey: "description" }]);

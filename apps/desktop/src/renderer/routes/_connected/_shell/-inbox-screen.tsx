@@ -468,6 +468,7 @@ export function InboxScreen({
     onGoTo: goToInPane,
     onHandOff: handOffInPane,
     onLink: linkInPane,
+    onUnlink: unlinkInPane,
   };
   const groupPaneMoves: InboxGroupPaneMoves = {
     onWalkTo: walkInPane,

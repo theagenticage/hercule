@@ -1,6 +1,6 @@
 /** Tests what the pane draws besides its asks: the meta line, the linked things and what happened. */
 import { describe, expect, it } from "vitest";
-import type { EntityLink, EntityPlace } from "@hercule/contract";
+import type { EntityLink, EntityPeer, EntityPlace } from "@hercule/contract";
 import { buildFakeInboxDetail, buildInboxThing } from "./cards.testing";
 import { describePaneMeta, listPaneHistory, listPaneLinks } from "./inbox-pane-view";
 
@@ -134,6 +134,38 @@ describe("listPaneLinks", () => {
     expect(links.map((one) => [one.title, one.lastKnownNote])).toEqual([
       ["Lost", "Last known state - you can no longer open it"],
       ["Ticket", undefined],
+    ]);
+  });
+
+  it("offers Not related for a link only an agent claims, Unlink for the user's, and nothing for a source's", () => {
+    const peer = (ref: string): EntityPeer => ({
+      id: "01a1b576-c999-7000-8000-00000000090" + ref.slice(-1),
+      ref,
+      kind: "acme/ticket",
+      noun: "Ticket",
+      identifier: `ACME-${ref.slice(-1)}`,
+      title: `Ticket ${ref.slice(-1)}`,
+      yours: false,
+      restricted: false,
+    });
+    const refs = ["acme:ticket:1", "acme:ticket:2", "acme:ticket:3"];
+    const claims: ReadonlyArray<Pick<EntityLink, "claim" | "hasPersonClaim">> = [
+      { claim: { type: "agent", actor: "session:a", agentName: "Triage" }, hasPersonClaim: false },
+      { claim: { type: "source", plugin: "acme" }, hasPersonClaim: true },
+      { claim: { type: "source", plugin: "acme" }, hasPersonClaim: false },
+    ];
+    const links = listPaneLinks(
+      {
+        ...detail,
+        links: refs.map((toRef, index) => ({ fromRef: detail.ref, toRef, ...claims[index]! })),
+        peers: refs.map(peer),
+      },
+      [],
+    );
+    expect(links.map((one) => [one.claim, one.unlink])).toEqual([
+      ["Triage linked this", "Not related"],
+      ["acme reports this", "Unlink"],
+      ["acme reports this", undefined],
     ]);
   });
 });

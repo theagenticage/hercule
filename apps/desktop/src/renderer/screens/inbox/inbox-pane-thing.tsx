@@ -93,6 +93,8 @@ function InboxPaneBlockSlot({ blocks }: { readonly blocks: InboxPaneBlocks }): J
  * - `links` is the Linked section, left out when empty.
  * - `history` is What happened, newest first, left out when empty.
  * - `onGoTo` is called with a linked thing's reference when its title is pressed.
+ * - `onUnlink` is called with a linked thing when its Unlink or Not related
+ *   button is pressed. A link has the button its `unlink` names, or none.
  * - `ref` is the element that scrolls, which the keys scroll by a page.
  *
  * Every word comes in as a prop; the component decides nothing.
@@ -111,6 +113,7 @@ export function InboxPaneThing({
   ref,
   onViewTask,
   onGoTo,
+  onUnlink,
 }: {
   readonly externalRef?: string | undefined;
   readonly title: string;
@@ -125,6 +128,7 @@ export function InboxPaneThing({
   readonly ref?: Ref<HTMLDivElement>;
   readonly onViewTask: () => void;
   readonly onGoTo: (ref: string) => void;
+  readonly onUnlink: (link: PaneLink) => void;
 }): JSX.Element {
   const hasAsks = asks !== null && asks !== undefined && asks !== false;
   return (
@@ -190,6 +194,22 @@ export function InboxPaneThing({
                 <span className="ib-pane-link-claim">
                   {link.claim}
                   {link.lastKnownNote}
+                  {link.unlink !== undefined && (
+                    <button
+                      type="button"
+                      className="ib-pane-unlink"
+                      aria-label={
+                        link.unlink === "Unlink"
+                          ? `Unlink ${link.identifier ?? link.title}`
+                          : `${link.identifier ?? link.title} is not related`
+                      }
+                      onClick={() => {
+                        onUnlink(link);
+                      }}
+                    >
+                      {link.unlink}
+                    </button>
+                  )}
                 </span>
               </li>
             ))}

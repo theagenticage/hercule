@@ -5,6 +5,7 @@
  * (`externalEntity.read`), so the pane only draws them.
  */
 import type { EntityRecord, EntityStatus, ExternalEntityDetail } from "@hercule/contract";
+import type { UnlinkWords } from "../desk/link-claim";
 import { buildLinkedRows, type PlaceRow } from "../desk/relation-rows";
 import type { PluginName } from "../plugin-names";
 import { describeAge, formatAge } from "../threads/age";
@@ -85,6 +86,8 @@ export interface PaneLink {
   readonly claim: string;
   /** Present when the thing lost access: the words that say its title and identifier are the last known ones. */
   readonly lastKnownNote?: string | undefined;
+  /** What the button that takes the link back says, or `undefined` when the user cannot (`decideUnlink`). */
+  readonly unlink?: UnlinkWords | undefined;
 }
 
 const buildPaneLink = (row: PlaceRow): PaneLink => ({
@@ -94,6 +97,7 @@ const buildPaneLink = (row: PlaceRow): PaneLink => ({
   identifier: row.isLocked ? undefined : row.identifier,
   lastKnownNote: row.isLocked ? undefined : row.lastKnownNote,
   claim: row.link?.kind === "confirmed" ? row.link.claimWords : "",
+  unlink: row.link?.kind === "confirmed" ? row.link.unlink : undefined,
 });
 
 /**

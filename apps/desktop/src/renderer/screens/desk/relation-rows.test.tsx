@@ -92,7 +92,7 @@ describe("RelationRows", () => {
     expect(screen.queryByRole("link")).toBeNull();
   });
 
-  it("wires onUnlink only for user-claimed links and ignores double-click detail=2", () => {
+  it("wires onUnlink only for user- or agent-claimed links and ignores double-click detail=2", () => {
     const ORDER = "quayside:order:po-1";
     const OTHER = "quayside:order:po-2";
     const other = place({
@@ -102,7 +102,7 @@ describe("RelationRows", () => {
       title: "Chilled crates",
       status: { shape: "fork", tone: "active", label: "Checks failed" },
     });
-    const build = (claim: { type: "source" | "person" }, extra: object = {}) =>
+    const build = (claim: { type: "source" | "person" | "agent" }, extra: object = {}) =>
       buildLinkedRows({
         ref: ORDER,
         hints: [],
@@ -136,6 +136,11 @@ describe("RelationRows", () => {
 
     fireEvent.click(remove, { detail: 1 });
     expect(onUnlink).toHaveBeenCalledExactlyOnceWith(person[0]);
+
+    const agent = build({ type: "agent" }, { actor: "session:a", agentName: "Triage" }).confirmed;
+    rerender(<RelationRows rows={agent} plugins={PLUGINS} onUnlink={onUnlink} />);
+    fireEvent.click(screen.getByRole("button", { name: "Chilled crates is not related" }));
+    expect(onUnlink).toHaveBeenLastCalledWith(agent[0]);
   });
 
   it("wires onLink for hints with evidence wording", async () => {
