@@ -684,7 +684,7 @@
             <ol>
               <li>Ship the card's answer ledger and the keys (↩, 1 to 9, J, K, U) in today's Intake. No spec change.</li>
               <li>Add the strip and the clear state.</li>
-              <li>Add the phone deck and the chat message (spec 12 §11.6).</li>
+              <li>Add the phone deck and the chat message.</li>
               <li>Decide batches with triage marking the groups. Measure the panel against spec 17 last.</li>
             </ol>
           </div>
@@ -784,7 +784,7 @@
           <div class="bk-block">
             <h3>What it contradicts</h3>
             <ul>
-              <li><b>Separate views.</b> It merges Intake and Check-in (pinned semantics, spec 10 §Post-v1). Approvals enter Intake, and the two since markers become one.</li>
+              <li><b>Separate views.</b> It merges Intake and Check-in (pinned semantics). Approvals enter Intake, and the two since markers become one.</li>
               <li><b>Spec 10 §8:</b> "Intake reads Tasks, Notifications and Events, never run outputs". Moving, Shipped and the trace read runs and pull requests. No record holds a trace today.</li>
               <li>It shows only the 4 runs that came through Intake. The other 12 live sessions still need a home.</li>
               <li>Came in sits first, on the left, not at the foot of the page.</li>
@@ -952,9 +952,9 @@
             <tr><td>At ten times the load</td><td class="m">90 decisions, piled by topic behind bigger buttons</td><td class="m">90 decisions on 13 cards: 13 keys, about 4 minutes</td><td class="m">90 calls in topic lanes, counted by tier</td><td class="m">7 decisions. Orders took 1,186 things this week</td></tr>
             <tr><td>Web, in view</td><td class="m">6 buttons, 339 words. 1 of 9 answerable: a list, and one decision open</td><td class="m">6 buttons, 419 words. 1 of 9 answerable. Each card has its own address, for a chat message or a colleague</td><td class="m">8 buttons, 362 words. 2 of 10 answerable. The stage heads are links</td><td class="m">18 buttons, 421 words. 3 of 10 answerable. The same page under the web bar</td></tr>
             <tr><td>Phone</td><td class="m">3 buttons, 133 words</td><td class="m">5 buttons, 131 words. Swipe, and the next decision on the lock screen</td><td class="m">4 buttons, 135 words. The line turns vertical; the run you started is a Live Activity</td><td class="m">3 buttons, 140 words. What orders did first, then the exceptions</td></tr>
-            <tr><td>Chat</td><td class="m">One message per decision (spec 12 §11.6)</td><td class="m">One card is one message. A batch is one message only if triage marks the group</td><td class="m">One message per decision, edited to "now Moving" once answered</td><td class="m">The label and the short describe line on each button. "Always do this" as a link</td></tr>
+            <tr><td>Chat</td><td class="m">One message per decision</td><td class="m">One card is one message. A batch is one message only if triage marks the group</td><td class="m">One message per decision, edited to "now Moving" once answered</td><td class="m">The label and the short describe line on each button. "Always do this" as a link</td></tr>
             <tr><td>Not built yet</td><td class="m">-</td><td class="m">Batch answers, and the panel window</td><td class="m">A trace read that joins Events, Task, answer, run and pull request</td><td class="m">Spawn Bounds, the breaker and held events (#87)</td></tr>
-            <tr><td>Biggest departure</td><td class="m">-</td><td class="m">Batches: one describe line for 22 operations (spec 10 §7.4)</td><td class="m">Merges Intake and Check-in, and reads runs (spec 10 §8)</td><td class="m">Acts without a click (spec 10 §2.5), and approvals in Intake (spec 10 §8)</td></tr>
+            <tr><td>Biggest departure</td><td class="m">-</td><td class="m">Batches: one describe line for 22 operations</td><td class="m">Merges Intake and Check-in, and reads runs</td><td class="m">Acts without a click, and approvals in Intake</td></tr>
             <tr><td>Biggest risk</td><td class="m">-</td><td class="m">Fast answers with no feedback drift into rubber stamping</td><td class="m">Watching replaces deciding: four stages compete for the eye with the one call that matters</td><td class="m">A loose filter acts many times before you look. The preview and the bound carry that weight</td></tr>
             <tr><td>First step with no spec change</td><td class="m">-</td><td class="m">The answer ledger and the keys, in today's Intake</td><td class="m">The answer ledger and the taps, in today's Intake</td><td class="m">None. Its rows need the short describe line, which is a spec change</td></tr>
           </tbody>

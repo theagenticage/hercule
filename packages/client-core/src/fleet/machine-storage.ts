@@ -1,6 +1,6 @@
 /**
  * The pure logic of the Storage section on a machine's page of the desktop
- * Fleet screen (spec 17 §A machine's page point 5): the head with the free
+ * Fleet screen: the head with the free
  * space and the forecast, the disk as one bar in parts, the line on automatic
  * cleanup, and the largest idle workspaces. No function here reads a clock
  * or a store.

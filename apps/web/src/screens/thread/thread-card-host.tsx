@@ -1,6 +1,6 @@
 /**
  * Where the Thread Card sits: inline beside the transcript, or floating over
- * it (spec 14 §Change views on the thread surface).
+ * it.
  */
 import {
   useEffect,

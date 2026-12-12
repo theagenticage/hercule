@@ -188,8 +188,7 @@ export interface ClaudeSession {
 /**
  * A long-lived streaming `query()`: the messages it yields, and the methods to
  * control and end it. Its input is a stream the adapter pushes turns into. The
- * SDK offers control methods and steering only in this streaming-input mode
- * (spec 06 section 10.1).
+ * SDK offers control methods and steering only in this streaming-input mode.
  */
 export interface ClaudeStream extends AsyncIterable<SDKMessage> {
   /** Ends the turn that is running; the session stays up for the next one. */
@@ -352,7 +351,7 @@ const hasCredentialSource = (source: string | undefined): boolean =>
  * knowing the account. A login stored in the account's own config
  * directory reports an email. A credential passed in through the environment,
  * an OAuth token or an API key, reports only where it came from, and works
- * just as well (spec 06 section 3.2).
+ * just as well.
  */
 const hasCredential = (account: Account): boolean =>
   account.email !== undefined ||
@@ -507,7 +506,7 @@ const buildProbeOptions = (ctx: HarnessRunnerContext, binary: string): Options =
  * The input of a live session: an async iterable the adapter pushes turns into,
  * and ends when the session ends. The SDK's `query()` takes its prompt as an
  * iterable, and passing this one keeps the session open for many turns instead
- * of one (spec 06 section 10.1).
+ * of one.
  */
 interface Pushable<A> extends AsyncIterable<A> {
   readonly push: (value: A) => void;
@@ -540,7 +539,7 @@ const createPushable = <A>(): Pushable<A> => {
 };
 
 /**
- * The SDK permission mode for each access mode (spec 06 section 8.1).
+ * The SDK permission mode for each access mode.
  * `approval-required` maps to the SDK's default mode, which asks for approval
  * through `canUseTool`. The callback is passed in every mode, `full-access`
  * included: without it the harness leaves out `AskUserQuestion` altogether.
@@ -794,7 +793,7 @@ const readQueryResult = async (
  * - Hercule's own plugin, which gives the agent Hercule as a tool (spec 06
  *   section 9.3). The runner writes it into a directory at startup.
  * - the library skills folder, when its start named skills from the Skill
- *   Library (spec 06 section 9.4). The runner builds it as a plugin named
+ *   Library. The runner builds it as a plugin named
  *   `skills` for each start.
  *
  * - the repository skills folders, one plugin per checkout that has skills
@@ -836,7 +835,7 @@ const buildPlugins = (ctx: HarnessRunnerContext): NonNullable<Options["plugins"]
  * (the #369 leak). Only the `.claude/skills` of the working directory and of
  * each checkout are listed. A deeper one, for example
  * `web/packages/app/.claude/skills`, cannot be known before the session
- * reads there, and still loads natively (spec 06 section 9.4).
+ * reads there, and still loads natively.
  *
  * A `skillOverrides` entry turns off only the skill with that exact name, so
  * the qualified plugin skills stay loaded. Claude keys a native skill by its
@@ -948,7 +947,7 @@ interface ClaudePromptParts {
 
 /**
  * Returns the text of an input split the way Claude needs it for the Skill
- * References of the text (spec 06 section 9.4, "Composer rules"). Claude runs
+ * References of the text. Claude runs
  * a slash command only when it is the start of the last text part of the
  * message, so an input with skills has two parts. Every reference in the text
  * is replaced by its Claude name. Claude runs only the command, and the model
@@ -1124,7 +1123,7 @@ export const buildMcpServerEntries = (
  * - A Thread that sees User Material loads the user source, which the CLI
  *   reads from its config directory. The runner links the user's own agents,
  *   commands, rules and `CLAUDE.md` into the Harness Home, so this is how
- *   the Thread finds them (spec 06 section 9.1). A Thread's skills are not
+ *   the Thread finds them. A Thread's skills are not
  *   among them: they come from its library skills folder, a plugin
  *   (`buildPlugins`). Every other session leaves the user source out, so an
  *   assistant session or a workflow step never reads those links, even though
@@ -1145,7 +1144,7 @@ export const buildMcpServerEntries = (
  * its calls reach `canUseTool` like any tool, so no allow rule is added for
  * them. So is every way of messaging another Claude session: a session
  * reaches other sessions through Hercule only. Its own subagents stay
- * reachable (spec 06 section 9.1).
+ * reachable.
  */
 const buildSessionOptions = (
   ctx: SessionStartContext,
@@ -1232,12 +1231,12 @@ const buildSessionOptions = (
     includePartialMessages: true,
     // Without this, the SDK sends only a subagent's tool calls and results,
     // and none of its text, so a subagent's transcript would have no words in
-    // it (spec 06 section 13.6).
+    // it.
     forwardSubagentText: true,
     // Without this, the API sends a thinking block with no text in it, so a
     // transcript could show that the agent thought but never what it thought.
     // The flag asks for the API's summary of the thinking instead, which the
-    // agent's own text and its subagents' both carry (spec 06 section 10.1).
+    // agent's own text and its subagents' both carry.
     //
     // The typed `thinking: { type: "adaptive", display: "summarized" }` would
     // also turn thinking on, over a user's own `alwaysThinkingEnabled: false`
@@ -1247,7 +1246,7 @@ const buildSessionOptions = (
     // never in the stream a session reads.
     extraArgs: { "thinking-display": "summarized" },
     // `perTaskStopAffordance` stays unset, so `interrupt()` also stops
-    // background subagents (spec 06 section 13.4).
+    // background subagents.
     model: formatModelArgument(ctx.modelArgument, spec.modelSelection.model),
     ...(effort === undefined ? {} : { effort }),
     permissionMode: PERMISSION_MODES[spec.accessMode],
@@ -1267,7 +1266,7 @@ const buildSessionOptions = (
       // not call, or miss tools it may.
       MCP_DISCOVERY_CACHE: "0",
       // An assistant's session is rotated by the controller instead of being
-      // compacted by the CLI (spec 06 section 9.2). `DISABLE_AUTO_COMPACT`
+      // compacted by the CLI. `DISABLE_AUTO_COMPACT`
       // turns off only the automatic compaction. `DISABLE_COMPACT` would also
       // turn off `/compact`, which the user can still send as a message.
       ...(spec.autoCompaction === false ? { DISABLE_AUTO_COMPACT: "1" } : {}),
@@ -1449,7 +1448,7 @@ export const makeClaudeCodeAdapter = (seam: ClaudeSeam): HarnessAdapter => {
 
   /**
    * Builds the `canUseTool` callback the harness calls to ask for approval
-   * or to ask a question (spec 06 section 8.2). In `full-access` it opens no
+   * or to ask a question. In `full-access` it opens no
    * approval: it refuses every call but a question at once. The promise the
    * callback returns is the park. It stays open until one of these happens:
    *
@@ -1463,8 +1462,7 @@ export const makeClaudeCodeAdapter = (seam: ClaudeSeam): HarnessAdapter => {
    *
    * Each call gets its own park, under a request id the adapter creates, and
    * every answer comes back with that request id. Several parks can be open at
-   * once: the session's own agent and each subagent may ask at the same time
-   * (spec 06 section 13.3).
+   * once: the session's own agent and each subagent may ask at the same time.
    */
   const buildCanUseTool =
     (sessionId: string, accessMode: AccessMode): CanUseTool =>
@@ -1502,8 +1500,7 @@ export const makeClaudeCodeAdapter = (seam: ClaudeSeam): HarnessAdapter => {
       // SDK can ask before the assistant message that starts the turn of the
       // session's own agent has been read from its stream, so open that turn
       // here if none is open yet. A subagent's park never opens it: the
-      // session's own agent is not working just because a subagent asks
-      // (spec 06 section 13.6).
+      // session's own agent is not working just because a subagent asks.
       if (subagentId === undefined) {
         for (const event of openTurn(held.state).events) emit(event);
       }
@@ -1516,7 +1513,7 @@ export const makeClaudeCodeAdapter = (seam: ClaudeSeam): HarnessAdapter => {
         persists.length > 0,
       );
       // A `cancel` from a subagent's request ends only that subagent's turn:
-      // the harness interrupts the agent that asked (spec 06 section 8.1).
+      // the harness interrupts the agent that asked.
       const { result, opened } = openPark(held.parks, held.state, emit, {
         request,
         subagentId,
@@ -1579,7 +1576,7 @@ export const makeClaudeCodeAdapter = (seam: ClaudeSeam): HarnessAdapter => {
     });
 
   /**
-   * Stops a subagent and every subagent below it (spec 06 section 13.4).
+   * Stops a subagent and every subagent below it.
    * Claude Code does not stop a background child when its parent stops, so
    * each one is stopped here:
    *
@@ -1973,7 +1970,7 @@ export const makeClaudeCodeAdapter = (seam: ClaudeSeam): HarnessAdapter => {
         // Nothing is running, so do not send the harness a control request: it
         // would wait on the harness and hold up the connection's other frames.
         // A background subagent can run, or ask, while the session's own agent
-        // is idle, and the interrupt stops it too (spec 06 section 13.4).
+        // is idle, and the interrupt stops it too.
         if (!isAnyAgentWorking(held.state) && held.parks.size === 0) return Effect.void;
         // End the parks before sending the interrupt, not after. The CLI
         // withdraws a pending request once the turn is interrupted, and a

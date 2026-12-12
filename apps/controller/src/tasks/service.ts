@@ -2186,7 +2186,7 @@ const make = Effect.gen(function* () {
 
     /**
      * Reports the stage of the calling session's own Task, as its lead: the
-     * weakest way to move a card (spec 09, "Stage reports"). Returns the
+     * weakest way to move a card. Returns the
      * outcome and one line the caller can act on. A report that leaves the card
      * where it is is a normal result, not an error.
      *

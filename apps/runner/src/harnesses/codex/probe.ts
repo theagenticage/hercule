@@ -188,7 +188,7 @@ const buildModelOptions = (model: Model): ReadonlyArray<ModelOption> => {
     options.push(
       buildSelectOption(
         // A well-known option id: the composer recognises reasoning effort by
-        // the id `effort`, whatever the harness calls it (spec 06 section 3.3).
+        // the id `effort`, whatever the harness calls it.
         "effort",
         "Effort",
         efforts.map(({ reasoningEffort }) => ({

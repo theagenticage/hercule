@@ -1,6 +1,6 @@
 /**
- * Verifies how an archived workspace goes back to automatic cleanup
- * (spec 03 section 6.9), on rows written straight into the database. The
+ * Verifies how an archived workspace goes back to automatic cleanup,
+ * on rows written straight into the database. The
  * sessions domain calls `returnToAutomaticCleanup` from its archive
  * transaction; here the sessions are archived by a plain UPDATE, so the test
  * covers the workspace side alone.

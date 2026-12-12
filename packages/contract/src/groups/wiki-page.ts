@@ -1,6 +1,5 @@
 /**
- * The Wiki: per repository, pages that agents write for the agents after them
- * (spec 19 section 2.3).
+ * The Wiki: per repository, pages that agents write for the agents after them.
  *
  * A Wiki is the set of Wiki Pages of one Resource of kind `repo`; it has no id
  * and no settings of its own. A page is named in its Wiki by a slug that never

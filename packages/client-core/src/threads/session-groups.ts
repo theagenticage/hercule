@@ -1,6 +1,6 @@
 /**
  * Groups the sessions the desktop sidebar holds into rows: the Threads and
- * Agent sessions that work in one workspace are one row (spec 17 §The sidebar).
+ * Agent sessions that work in one workspace are one row.
  */
 import type { Session } from "@hercule/contract";
 import { pickLastStartedAt } from "./project-rows";

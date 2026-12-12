@@ -1,5 +1,5 @@
 /**
- * Lets an account hold a usage window per scope (spec 06 section 18): a
+ * Lets an account hold a usage window per scope: a
  * window may limit only part of the account, such as one model family, and
  * `UsageWindow.scope` names that part. Two windows of the same name in two
  * scopes are two readings, so the scope becomes part of a reading's identity.

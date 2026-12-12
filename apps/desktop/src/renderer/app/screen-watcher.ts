@@ -1,7 +1,7 @@
 /**
  * Tells a row whether it is inside the visible part of its list, so a label
  * in the row that counts time registers with the age clock only while it can
- * be seen (spec 17 §Performance, "No polling, and no timers while idle").
+ * be seen.
  */
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 

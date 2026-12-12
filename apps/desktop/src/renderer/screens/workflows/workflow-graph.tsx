@@ -1,9 +1,8 @@
 /**
  * Draws a workflow's graph: its triggers and steps as cards, and the edges
- * between them (spec 17 §Workflows, "The open workflow"). On a run's page it
+ * between them. On a run's page it
  * also draws the run on top: where the run is at each node and how far it
- * came along each edge, looked up by the ids the graph model gives them
- * (spec 17 §Workflows, "A run's page").
+ * came along each edge, looked up by the ids the graph model gives them.
  */
 import {
   useEffect,

@@ -1,6 +1,6 @@
 /**
  * Builds the model catalog of an Antigravity account from the settings `agy`
- * sends when a conversation is opened or resumed (spec 06 section 3.3). The
+ * sends when a conversation is opened or resumed. The
  * catalog needs no second source: `agy` lists its models in the `model` config
  * option and their effort levels as extra model ids.
  */
@@ -10,7 +10,7 @@ import { truncateFact } from "../text";
 
 /**
  * The models measured to read an image sent in a prompt, by the value of the
- * `model` config option (spec 06 section 3.3). Measured on agy 1.5.25 on
+ * `model` config option. Measured on agy 1.5.25 on
  * 2026-12-07, on a Google AI Ultra and a Gemini Enterprise account: each read
  * a 32 by 32 red PNG and a 10,383,883-byte PNG of random noise itself, with no
  * tool call (`image-models-personal.jsonl` and `image-models-business.jsonl`
@@ -120,7 +120,7 @@ const buildEffortOption = (
   };
   return {
     // A well-known option id: the composer recognises reasoning effort by the
-    // id `effort`, whatever the harness calls it (spec 06 section 3.3).
+    // id `effort`, whatever the harness calls it.
     id: "effort",
     label: "Effort",
     kind: "select",

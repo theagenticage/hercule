@@ -1376,7 +1376,7 @@ describe("stopping a session", () => {
 });
 
 /**
- * What an Agent adds to a pi session (spec 06 section 7):
+ * What an Agent adds to a pi session:
  *
  * - its own instructions;
  * - tool families the session may not use;

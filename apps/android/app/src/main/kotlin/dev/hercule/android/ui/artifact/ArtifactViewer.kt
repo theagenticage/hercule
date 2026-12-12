@@ -106,7 +106,7 @@ class ArtifactViewerViewModel(
 /**
  * Draws an artifact full screen: a bar with its title, its revision and, when the page may send
  * ([input]), "can send to this thread"; under it one WebView on the controller's artifact frame
- * at [frameUrl], which draws the page (spec 18, Artifacts); and under that the error the page
+ * at [frameUrl], which draws the page; and under that the error the page
  * last reported, with "Ask agent to fix" when [onAskToFix] is set. [read] is the revision or why
  * it failed, and [onSend] sends.
  */

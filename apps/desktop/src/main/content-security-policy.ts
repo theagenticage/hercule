@@ -37,7 +37,7 @@ const buildConnectSources = (url: string): ReadonlyArray<string> => {
  *   `style` attributes and `<style>` elements in its shadow roots.
  *
  * Frames may come from the controller's origin only, and with no controller
- * from nowhere: the artifact frame (spec 13 §The artifact frame), which the
+ * from nowhere: the artifact frame, which the
  * renderer embeds sandboxed, is served by the controller.
  *
  * Images may also come from:

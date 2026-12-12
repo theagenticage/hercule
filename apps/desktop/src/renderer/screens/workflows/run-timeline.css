@@ -202,7 +202,7 @@ a.run-bar:hover::before {
   right: -18px;
 }
 
-/* The timeline's arrival (spec 17, "Workflows' motion", item 6). Opening
+/* The timeline's arrival. Opening
    the timeline or stepping to a day is the user's action, so the day's bars
    arrive in a chain:
 

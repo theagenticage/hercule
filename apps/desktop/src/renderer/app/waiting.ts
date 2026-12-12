@@ -39,7 +39,7 @@ export function useWaiting(): Waiting[] {
  * Returns the sessions of runs waiting on the user, most recently active
  * first, as `listWaitingRunSessions` builds them. Waiting on you lists them
  * under "From runs". The Go menu, the dock badge and the notifications leave
- * them out (spec 17 §Native behaviour), so they are not part of `useWaiting`.
+ * them out, so they are not part of `useWaiting`.
  *
  * The list keeps its identity while its entries stay the same, also when
  * another session of the read changes, because Query keeps the previous

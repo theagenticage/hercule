@@ -77,8 +77,8 @@ export const TimeOfDay = Schema.String.check(Schema.isPattern(/^([01]\d|2[0-3]):
 /**
  * The workspace a thread opens in, unless the draft chooses another. There are
  * two values, not three. A former third value, `none`, could never be read
- * back as itself: a project with repos does not offer "no workspace" at all
- * (spec 14 §The composer), and a project without repos offers nothing else.
+ * back as itself: a project with repos does not offer "no workspace" at all,
+ * and a project without repos offers nothing else.
  * So a stored `none` always behaved as unset. Nothing is migrated: a row that
  * still holds `none` fails to decode and is treated as unset, which is how it
  * already behaved.
@@ -141,7 +141,7 @@ export type ProviderAccountHarnessModel = Schema.Schema.Type<typeof ProviderAcco
 
 /**
  * Which model makes text generations: small model calls such as naming a
- * Thread (spec 06 section 14).
+ * Thread.
  *
  * - `automatic`: the first Provider Account whose Provider suggests a text
  *   generation model, and that can run somewhere now, in its default harness.

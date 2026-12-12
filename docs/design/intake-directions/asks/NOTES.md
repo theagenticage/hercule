@@ -250,7 +250,7 @@ Triage runs at most hourly and acts on a batch, so by the time it runs, anything
 usually been on the list for a while. It never raises such a thing again. When its batch touches
 an open item, the item says so in one line: "Triage at 11:00 added 38 events and 3 customer
 emails to this. It did not raise it again." This builds on triage's first duty, which already
-sets aside events whose refs an open Task carries (spec 10 §2.2).
+sets aside events whose refs an open Task carries.
 
 Its findings (Proposal, Offer, Unsure) keep their answers from spec 10 and sit under the asks,
 quieter: regular weight, dimmed marks, the Triage face in the header of the open item.
@@ -261,11 +261,11 @@ quieter: regular weight, dimmed marks, the Triage face in the header of the open
 
 This design depends on them.
 
-- **The `notifications` capability** (spec 05 §5 and §11, spec 10 §7.2): how a plugin creates
+- **The `notifications` capability**: how a plugin creates
   a Notification at all.
-- **The reasons in `github.notification`** (spec 08 §5.1, `review_requested`, `mention`, `assign`):
+- **The reasons in `github.notification`**:
   the event the GitHub asks start from.
-- **The fast lane** (spec 10, Post-v1): an event trigger for mentions and assignments.
+- **The fast lane**: an event trigger for mentions and assignments.
   Asks replace it: they need no workflow, because no agent step is involved.
 - **Plugin actions as answers** (spec 16 §A, open: "No plugin action is on the list of operations
   an answer may run"). Every Act and Reply answer here is a plugin action.
@@ -281,7 +281,7 @@ This design depends on them.
 - **Plugin kinds that resolve when answered elsewhere.** Spec 10 §7.7 has only the core resolve
   its own kinds. ADR 0027 states the principle ("wherever"), so this extends it rather than
   breaks it: the plugin declares the event that answers its ask.
-- **Who you are on each system.** No Connection field holds it (spec 08 §8). Spec 12 §4.1
+- **Who you are on each system.** No Connection field holds it. Spec 12 §4.1
   already records a Platform Identity on the user, for chat platforms only. Widening it to every
   system (GitHub login, Linear user, email address) would cover this.
 - **Marks shipped by plugins.** The design language fixes the set of system marks (GitHub,
@@ -293,7 +293,7 @@ This design depends on them.
 - **Snooze.** Spec 10 §7.1 has no snooze, and §7.7 says notifications have "no expiry concept".
   Snooze is a per-user fact beside the Notification ("hidden until 14:00"), modelled like a mute
   (§7.2): the record does not change, so resolution stays the only way off the list for good.
-  §7.1 or §7.2 needs a line for it, and a core operation with its CLI row (spec 11 §6.3).
+  §7.1 or §7.2 needs a line for it, and a core operation with its CLI row.
 - **The stop list.** A new per-user record (thread ref, since, until), two core operations (stop,
   and ask again) with their CLI rows, and a rule in the core that drops an ask whose kind does
   not name you when its thread ref is stopped. Ask kinds need a "names you" flag.

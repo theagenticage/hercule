@@ -892,7 +892,7 @@ const make = Effect.gen(function* () {
             ? null
             : uuidFromString(session.githubConnectionId);
         // A session with no Agent is a Thread, and a Thread on the controller's
-        // local runner sees the user's own material (spec 06 section 9.1). A
+        // local runner sees the user's own material. A
         // new caller that writes a session for an Agent, an assistant or a
         // workflow step must set its Agent.
         const agent = session.agentId === undefined ? null : uuidFromString(session.agentId);
@@ -1489,7 +1489,7 @@ const make = Effect.gen(function* () {
      * runner does not report it.
      *
      * `mcpServers` is given when the warning is about MCP Servers: it names
-     * each server and why (spec 21 section 3.8).
+     * each server and why.
      */
     appendRuntimeWarning: (
       sessionId: string,

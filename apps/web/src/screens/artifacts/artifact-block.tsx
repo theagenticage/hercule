@@ -1,6 +1,6 @@
 /**
  * An Artifact Revision inside a message, in its own chunk, loaded the first
- * time a message shows one (spec 14 §Artifacts).
+ * time a message shows one.
  */
 import { useContext, useState, type JSX } from "react";
 import { useQuery } from "@tanstack/react-query";

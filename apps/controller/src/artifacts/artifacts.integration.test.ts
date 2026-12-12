@@ -1,6 +1,5 @@
 /**
- * Tests Artifacts over HTTP, against a real controller and one fake runner
- * (spec 11, "artifact"):
+ * Tests Artifacts over HTTP, against a real controller and one fake runner:
  *
  * - a put creates revision 1 in the caller's session, and a put with an id
  *   adds the next, copying the title and data left out, keeping input on

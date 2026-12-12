@@ -18,7 +18,7 @@ import { readNameAccount } from "../../../../../screens/settings/mcp-servers/ser
 
 /**
  * Renders the Remove section of the page of the server `view`, its last
- * section (spec 17 §Settings, MCP servers). "Remove server…" asks for a
+ * section. "Remove server…" asks for a
  * confirmation that names the projects that name the server, and says what
  * removing does. A refusal by the controller stays in the dialog.
  *

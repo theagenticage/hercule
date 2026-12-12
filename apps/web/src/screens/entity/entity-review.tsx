@@ -1,6 +1,6 @@
 /**
  * Review mode of the Entity surface: a change review, such as a pull
- * request, beside the thread (spec 14 §Change views on the thread surface).
+ * request, beside the thread.
  * The Entity surface loads this module with `import()` the first time a
  * change review opens, together with the diff's library and its
  * highlighter, so Reference mode never loads them.

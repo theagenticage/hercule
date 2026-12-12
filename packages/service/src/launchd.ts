@@ -1,6 +1,6 @@
 /**
  * The Supervisor on macOS: a launchd LaunchAgent in the user's GUI domain,
- * `gui/<uid>`, labelled `sh.hercule.service` (spec 15 section 4).
+ * `gui/<uid>`, labelled `sh.hercule.service`.
  *
  * A LaunchAgent, not a system daemon, because the controller reads the master
  * key from the user's login keychain, which a system daemon cannot reach.

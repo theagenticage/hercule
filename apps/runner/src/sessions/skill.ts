@@ -1,7 +1,7 @@
 /**
  * The texts that tell an agent inside a session about Hercule. Each text is the
  * same for every harness; each adapter delivers them to its harness in the
- * way that harness reads them (spec 06 section 9.3).
+ * way that harness reads them.
  *
  * - `SESSION_ORIENTATION` is short and always in the agent's instructions.
  * - `SKILL_DESCRIPTION` is what a harness that lists skills shows before the

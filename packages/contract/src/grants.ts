@@ -94,8 +94,7 @@ export const GrantSchema = Schema.Literals(ALL_GRANTS);
  *
  * The shipped `unrestricted` profile is the default profile of every Thread
  * and holds `permission.write`, so without this rule a Thread that read a
- * hostile README could give itself one of these grants and then use it
- * (spec 13 section 6.2).
+ * hostile README could give itself one of these grants and then use it.
  */
 export const GRANTS_ONLY_THE_USER_GIVES: ReadonlyArray<Grant> = [
   "skill.write",

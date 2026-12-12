@@ -8,8 +8,8 @@ import { ProfileRecord } from "./-profile-record";
 
 /**
  * Settings > Permission profiles, the page of one profile: its name, its
- * grants, who uses it, and Delete. Every change saves as soon as it is made
- * (spec 17 §Settings, Permission profiles). The header reads "Settings /
+ * grants, who uses it, and Delete. Every change saves as soon as it is made.
+ * The header reads "Settings /
  * Permission profiles / <name>", with the list linked.
  *
  * An id that names no profile, or a profile that has just been deleted, goes

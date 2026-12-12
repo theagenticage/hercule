@@ -5,7 +5,7 @@
  * which expands to its steps.
  *
  * The web app keeps spec 14's rows (`ThreadItem.verb`); these rows are the
- * desktop's own (spec 17 §The thread).
+ * desktop's own.
  */
 import type { TodoStep, ToolResultImage } from "@hercule/contract";
 import { readJsonObject } from "../json-shape";

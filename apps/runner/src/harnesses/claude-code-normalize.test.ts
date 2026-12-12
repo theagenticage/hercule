@@ -399,7 +399,7 @@ describe("normalizing SDK messages one at a time", () => {
     },
     {
       // No event kind streams tool arguments. The whole call arrives on the
-      // assistant message that follows (spec 06 section 6.3).
+      // assistant message that follows.
       name: "does not stream a tool block's partial arguments",
       messages: [MESSAGE_START, TOOL_START, TOOL_ARGUMENT_DELTA],
       events: [],

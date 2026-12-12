@@ -2,7 +2,7 @@
  * The virtual list that the Inbox's list, a machine's activity, the model
  * browser and the Changes surface's files draw their lines in: only the lines in view and a few past each edge are
  * drawn, each at its estimated place, with an empty spacer before each run of
- * lines that are not drawn (spec 17 §Rules, rule 1).
+ * lines that are not drawn.
  */
 import { useCallback, useMemo, type RefObject } from "react";
 import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual";

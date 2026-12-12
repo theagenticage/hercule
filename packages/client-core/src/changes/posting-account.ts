@@ -1,6 +1,6 @@
 /**
  * The GitHub account a Review Comment is posted as, named before the user
- * posts it (spec 17 §Change views, Review Comments). The app works it out
+ * posts it. The app works it out
  * from what it already holds, with no call to GitHub, by the same rule the
  * controller posts by (`choosePostingConnection`), so the account the card
  * names is the account that posts.

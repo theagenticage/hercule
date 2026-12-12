@@ -5,7 +5,7 @@
  * session's own agent from ACP. The two never share a turn or an item: an
  * event of a subagent never changes the session's own state (spec 06 section
  * 13.1). The one exception is the session's usage snapshot, which includes the
- * subagents' tokens (spec 06 section 6.6).
+ * subagents' tokens.
  *
  * The input is one step and one small mutable state per session; the output is
  * a list of events. This module does no I/O, but like `normalize.ts` it is not
@@ -154,7 +154,7 @@ const buildBase = (state: SubagentsState, agent: Subagent) => ({
 
 /**
  * Returns `subagent.started` for `agent`. The event belongs to the agent that
- * started it, so it has no `subagentId` field of its own (spec 06 section 13.2).
+ * started it, so it has no `subagentId` field of its own.
  */
 const buildSubagentStarted = (
   state: SubagentsState,
@@ -501,7 +501,7 @@ const normalizeErrorStep = (state: SubagentsState, agent: Subagent, step: AgySte
  * `findLaunchItem` knows it. Returns nothing when the subagent was already
  * introduced in this process. A subagent known from an earlier process is
  * introduced the same way, because the controller fills what its record lacks
- * and never overwrites (spec 06 section 13.2).
+ * and never overwrites.
  */
 export const introduceSubagent = (
   state: SubagentsState,

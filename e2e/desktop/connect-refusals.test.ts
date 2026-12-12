@@ -1,6 +1,6 @@
 /**
  * Tests the connect check of the desktop app on addresses that are not a usable
- * controller (spec 17, §Reaching the controller): nothing answers, the server
+ * controller: nothing answers, the server
  * is not a controller, the controller does not accept the desktop app yet, the
  * address redirects, never answers, or answers with a header in UTF-8 or a
  * status no browser knows. The check says so, saves nothing, and main raises no

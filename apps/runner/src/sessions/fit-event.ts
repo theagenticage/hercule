@@ -7,7 +7,7 @@
  * ids in `harnessRefs`, an item's `detail`, a `content.delta` and a turn's
  * structured result are not: a Claude `Read` of a large image puts its bytes
  * in `detail` and again in `raw`. So the supervisor passes every event through
- * `fitEventToFrame` before it numbers it (spec 06 section 6).
+ * `fitEventToFrame` before it numbers it.
  */
 import { MAX_FRAME_BYTES, type HarnessEvent } from "@hercule/protocol";
 import { describeExcessSize, measureFrameBytes } from "../frame-size";

@@ -1,6 +1,6 @@
 /**
  * Stages the repository skills of a workspace for the harnesses, inside a
- * start's session skills folder (spec 06 section 9.3).
+ * start's session skills folder.
  */
 import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";

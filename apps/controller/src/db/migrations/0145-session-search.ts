@@ -1,6 +1,6 @@
 /**
  * Adds `sessions_fts`, the full-text index over each session's `title` and
- * `role`, which `session.query`'s `text` searches (spec 11, `session.query`).
+ * `role`, which `session.query`'s `text` searches.
  *
  * It is a regular FTS5 table that keeps its own copy of the text and names
  * each row by the session's id, not by `sessions.rowid`: a session's id is a

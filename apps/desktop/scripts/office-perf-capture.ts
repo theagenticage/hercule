@@ -9,7 +9,7 @@
  * - the time the page took to build the first office;
  * - the CPU of the page's renderer and of the GPU process, as a share of one
  *   core: the growth of `cumulativeCPUUsage` from `app.getAppMetrics()` over
- *   `SAMPLE_MS`, divided by the seconds sampled (spec 17 §Measuring);
+ *   `SAMPLE_MS`, divided by the seconds sampled;
  * - the WebGL draw calls a second over the same sample;
  * - the working set of the renderer and of the GPU process, in MB, at the
  *   end of the sample. The working set counts the framework's shared pages

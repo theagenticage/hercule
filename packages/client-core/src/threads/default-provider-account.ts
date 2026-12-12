@@ -7,7 +7,7 @@
  * - otherwise `null`, when no account exists.
  *
  * A ready account comes first because the controller never places a session
- * on a runner where the account is not ready (spec 06 §15.5). Readiness is the
+ * on a runner where the account is not ready. Readiness is the
  * controller's own answer, on each account's `readiness` rows.
  */
 import type { ProviderAccount } from "@hercule/contract";

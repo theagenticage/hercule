@@ -141,7 +141,7 @@ export {
  *   older controller could not decode it and would close the socket on it,
  *   again after every reconnect, so the two refuse each other at hello.
  * - Version 6 added controller promotion: the `ForwardingPointer` frame that
- *   tells a runner where its controller moved (spec 03 section 8.3).
+ *   tells a runner where its controller moved.
  * - Version 7 added the `file_read` and `file_search` item kinds. An older
  *   controller could not decode an item of either kind, for the same reason
  *   as version 5.
@@ -244,7 +244,7 @@ export const GOING_AWAY_CLOSE_CODE = 1001;
  * The largest WebSocket message either end accepts, in bytes of its UTF-8
  * text. The controller closes the socket on a larger one, which ends the
  * stream of every session on that runner, so the runner shrinks any event
- * that would not fit before it sends it (spec 06 section 6).
+ * that would not fit before it sends it.
  */
 export const MAX_FRAME_BYTES = 2 * 1024 * 1024;
 

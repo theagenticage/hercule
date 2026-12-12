@@ -63,7 +63,7 @@ export const declaresIntakeKind = (plugin: Pick<PluginDetail, "intake">): boolea
  * - then, sorted, the plugin of each rule whose plugin is not in `plugins`.
  *
  * An Ignore Rule outlives its kind: a plugin update that removes the kind,
- * or removing the plugin, keeps the rule (spec 10 §9.9). Its section stays,
+ * or removing the plugin, keeps the rule. Its section stays,
  * so the user can still see the rule and delete it.
  */
 export const listIntakeSettingsPluginIds = (

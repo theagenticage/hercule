@@ -1,6 +1,6 @@
 /**
  * The rule that ties a changed file to the session that changed it, for the
- * edits that shell commands make (spec 19 section 4.1).
+ * edits that shell commands make.
  *
  * A command has a window: the time from just before it ran to just after it
  * finished, on the kernel's file clock. A file's ctime is the kernel's stamp

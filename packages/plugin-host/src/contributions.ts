@@ -28,7 +28,7 @@ export const DeclaredCapabilities = Schema.Struct({
   disallowedTools: Support,
   structuredOutput: Schema.Literals(["supported", "unsupported"]),
   /**
-   * `unsupported` means the harness makes no text generations (spec 06 section 14), so the
+   * `unsupported` means the harness makes no text generations, so the
    * controller never offers or picks a model in it for `textGeneration.model`.
    */
   textGeneration: Schema.Literals(["supported", "unsupported"]),
@@ -148,7 +148,7 @@ export type HarnessKindSupport = Schema.Schema.Type<typeof HarnessKindSupport>;
 /**
  * How a harness runs the models of one provider: the account kinds it can run
  * for that provider, each with how it names a model, and which of the
- * account's models it can run (spec 06 section 2).
+ * account's models it can run.
  */
 export const HarnessProviderSupport = Schema.Struct({
   /** The qualified id of the provider, such as `anthropic/anthropic`. The provider's plugin need not be loaded. */

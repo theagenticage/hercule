@@ -1,6 +1,6 @@
 /**
- * The Discussion operations: `discussion.query`, `read`, `create` and `post`
- * (spec 19 section 3), and the methods an Edit Overlap writes through (spec 19
+ * The Discussion operations: `discussion.query`, `read`, `create` and `post`,
+ * and the methods an Edit Overlap writes through (spec 19
  * sections 4.3 and 5.5).
  *
  * The checks of an operation run in the order spec 11 section 1.5 fixes:
@@ -12,7 +12,7 @@
  *
  * Writing a Post tells no one. Each participant row records what its session
  * has been told, and the controller daemon drafts a Discussion Input from
- * that record when it is time to tell the session (spec 19 section 5):
+ * that record when it is time to tell the session:
  * `draftDiscussionInput` builds it, and `markTold` records it once the
  * runner has taken it.
  */
@@ -240,7 +240,7 @@ const make = Effect.gen(function* () {
 
   /**
    * Returns why the session cannot receive a Discussion Input now, or
-   * `undefined` when it can (spec 19 section 5.1). The checks run in this
+   * `undefined` when it can. The checks run in this
    * order, and the first that fails is returned:
    *
    * - `not_running`: its status is not `queued`, `starting`, `idle` or `busy`;
@@ -567,7 +567,7 @@ const make = Effect.gen(function* () {
 
     /**
      * Drafts the Discussion Input that tells the session what it has not
-     * been told yet (spec 19 section 5.4), and returns it, or none when there
+     * been told yet, and returns it, or none when there
      * is nothing to tell. The draft holds:
      *
      * - the session's pending entries, in the order it joined their

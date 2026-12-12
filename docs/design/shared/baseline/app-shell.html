@@ -1071,7 +1071,7 @@ function composer(t, placeholder = "Reply…", dock = "") {
   const ta = `<textarea id="compose" placeholder="${placeholder}" rows="2">${esc(DRAFTS[t ? t.id : "new"] || "")}</textarea>`;
   const modelSel = sel("", modelLabel(c), false, "model");
   const rs = reasoningSel(c); const rsSep = rs ? `${SEPV}${rs}` : "";
-  const accessSel = sel("", c.access, !!t, "access");  // access mode locks at start: the adapter has no mode switch (spec 06)
+  const accessSel = sel("", c.access, !!t, "access");  // access mode locks at start: the adapter has no mode switch
   const sendc = `<button class="sendc" data-send="${send}" aria-label="${sendLabel}">↑</button>`;
   let body;
   if (kind === "t3") {

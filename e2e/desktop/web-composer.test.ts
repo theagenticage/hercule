@@ -1,6 +1,5 @@
 /**
- * Tests the web app's composer menu in a browser, against a real controller
- * (spec 14, "The composer is the thread's configuration"; spec 06 §17):
+ * Tests the web app's composer menu in a browser, against a real controller:
  *
  * - the model menu of a new thread shows the Model Profile's entries, one
  *   lane per Provider Account;

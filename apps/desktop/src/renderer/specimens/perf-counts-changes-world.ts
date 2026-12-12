@@ -2,7 +2,7 @@
  * The Changes world of the counts page (perf-counts.tsx, `?screen=changes`):
  * the handlers of a stubbed controller whose working thread, "Fix flaky
  * webhook tests", is writing its answer while its workspace holds a 40-file
- * diff (spec 17 §What change views cost). Each file is a TypeScript module
+ * diff. Each file is a TypeScript module
  * with two changed hunks, so opening the Changes tab draws and tokenizes
  * every file near the screen while the turn streams. The thread holds a
  * Review Comment on each of the first ten files, a finding on every other

@@ -54,7 +54,7 @@ const MARK_GLYPHS: { readonly [State in MarkState]: JSX.Element } = {
  * Nothing in a mark moves. The book fades the working mark's dots in turn;
  * the app draws them still. The app allows one continuous animation, the face
  * beside the open thread's running turn, so a list full of working rows draws
- * no frames (spec 17 §Performance, rule 2).
+ * no frames.
  */
 export function Mark({
   state,

@@ -2226,7 +2226,7 @@ From `apps/desktop/src/renderer/app/live.ts`:
 
 - **Always, while signed in** (`SHELL_TOPICS`, `live.ts:43-53`): `session`, `runner`, `workspace`, `provider`, `task`, `connection`, `assistant`, `signal`, `plugin`.
   - Each push invalidates the query keys from `buildQueryKeys` (`packages/client-core/src/live/keys.ts:~289-400`).
-  - The topics stay subscribed while the window is hidden (spec 17 l.1179). Closing the window hides it, and notifications keep working (spec 17 l.458).
+  - The topics stay subscribed while the window is hidden. Closing the window hides it, and notifications keep working.
 - **Only while a thread is open**: `subagent` (`live.ts:122-133`).
 - **Only on the workflows pages, while the window is visible**: `workflow`, `run` (`live.ts:150-163`).
 - **Only while an assistant screen is open**: `conversation` (`apps/desktop/src/renderer/screens/assistant/use-conversation-live.ts:56`, used at `assistant-screen.tsx:85`).
@@ -2257,7 +2257,7 @@ Assistant rows: for each assistant, `useAssistantRows` reads `currentConversatio
   - every assistant whose current conversation session has `openRequests.length > 0`.
 - The list is sorted by `lastActivityAt` descending, then by session id.
 - `useWaiting()` wires it up (`apps/desktop/src/renderer/app/waiting.ts:22-26`).
-- Run sessions are excluded. "From runs" is a separate list (`useWaitingRunSessions`, `waiting.ts:38-44`; `listWaitingRunSessions`, client-core `waiting.ts:169-191`) and feeds neither the badge nor notifications (spec 17 l.488, post-v1 at l.3094).
+- Run sessions are excluded. "From runs" is a separate list (`useWaitingRunSessions`, `waiting.ts:38-44`; `listWaitingRunSessions`, client-core `waiting.ts:169-191`) and feeds neither the badge nor notifications.
 - `buildRequestFields` (`waiting.ts:98-111`):
   - `oldest = openRequests[0]`;
   - `newest = openRequests.at(-1)`;
@@ -2286,7 +2286,7 @@ Assistant rows: for each assistant, `useAssistantRows` reads `currentConversatio
 - **What counts as new**: a destination whose newest `requestId` is not in that destination's previous `openRequestIds`.
   - A second Request on the same thread counts as new: the old notification is closed and replaced by one with "+1 more waiting".
   - A Request that closes while older ones stay open is not new.
-- **Clearing**: a shown notification is closed when its `requestId` is no longer open for its key. The Request may have been answered anywhere (ADR 0027, spec 17 l.505-507).
+- **Clearing**: a shown notification is closed when its `requestId` is no longer open for its key. The Request may have been answered anywhere (ADR 0027).
 - **Focus**: when the window is focused, the old notification is still closed, but no new one is shown.
 - **Sign-out** (`setSignedIn`, l.161-171):
   - the last list resets to null;
@@ -2368,7 +2368,7 @@ Examples:
   - macOS notification permission;
   - being signed in;
   - the window not being focused.
-- A setting `notifications.muted` exists in the contract (`packages/contract/src/groups/settings.ts:166`). It belongs to the server-side Notification router (spec 10 l.246), not to the desktop OS notifications.
+- A setting `notifications.muted` exists in the contract (`packages/contract/src/groups/settings.ts:166`). It belongs to the server-side Notification router, not to the desktop OS notifications.
 - The web app shows no OS notifications. It only counts unseen Notifications since `lastChecked.notifications` through the `notification` topic (`apps/web/src/shell/sidebar.tsx:95-118`).
 
 ---
@@ -2387,20 +2387,20 @@ Live framing (`packages/contract/src/groups/live.ts`):
 | Approval Request in a thread | `Session.openRequests[]`, `detail.kind` = `*_approval` | `session` | invalidate. `ids` holds session ids; announced when the open Requests change (`apps/controller/src/sessions/service.ts:681-690`, `~:2766`) | `session.query {thread:true}`, or `session.read {id}` for one | **Yes** |
 | Question in a thread | `Session.openRequests[]`, `detail.kind` = `question` | `session` | invalidate | same | **Yes** |
 | Approval or question in an assistant's conversation | the current conversation session's `openRequests` | `session`, with `conversationIds` in the push | invalidate | `session.query {conversationId, sort:[{field:"createdAt",direction:"desc"}], limit:1}` for each `assistant.mainConversationId` | **Yes** (title = assistant name) |
-| Request in a run session ("From runs") | `Session.openRequests`, where the session has `runId` | `session` | invalidate | `session.query {thread:false, ...}`; filter by `runId` | No (post-v1, spec 17 l.3094) |
+| Request in a run session ("From runs") | `Session.openRequests`, where the session has `runId` | `session` | invalidate | `session.query {thread:false, ...}`; filter by `runId` | No (post-v1) |
 | Permission request | `Session.openPermissionRequests[]` (`PermissionRequest {id, grant, reason, operation?, createdAt}`, `packages/contract/src/groups/permission.ts:74-80`) | `session` (`apps/controller/src/daemon/permissions/permission-requests.ts:232`, `:333`) | invalidate | the same session reads; also mirrored as a `core.permission-request` Notification | No. The desktop shows it only in the thread's permission-request dock |
 | Decision Notification (has `actions`, `status:"open"`) | `notification` table. Kinds include `core.approval`, `core.permission-request`, `core.run-failed`, ... (`packages/contract/src/groups/notification.ts:133-143`) | `notification` (`apps/controller/src/notifications/notifier.ts:293`, `:331`, `:560`; `service.ts:352`) | invalidate | `notification.query {status:"open"}` (`GET /api/v1/notifications`); also `since`, `kind` | No. The desktop never reads it |
 | Informational Notification (no actions, e.g. `core.run-failed`, `core.runner-unreachable`) | same | `notification` | invalidate | same | No |
 | Urgent ("Now") Signal | `Signal` with `priority:"urgent"`, `view:"to-do"` | `signal` (`apps/controller/src/signals/raises.ts:371`, `:389`; `signals/service.ts` several sites) | invalidate | `signal.query {view:"to-do"}` plus `plugin.query` for the source name | **Yes** |
-| Non-urgent Signal | `Signal` | `signal` | invalidate | same | No (spec 17 l.972-973: "a new Now signal notifies, nothing else") |
+| Non-urgent Signal | `Signal` | `signal` | invalidate | same | No |
 | Assistant message (assistant replied in the DM) | `ConversationMessage` with `senderRole:"assistant"` (`packages/contract/src/groups/conversation.ts:47`, `:52+`) | `conversation` (`apps/controller/src/conversations/conversation-messages.ts:63-89`). `ids` holds the **conversation id**, `kind:"updated"`, sent for **every** message: owner, assistant and notice | invalidate | `conversation.queryMessages {params:{id}, query:{sort:[{field:"position",direction:"desc"}], limit:N}}` (`queries.ts:815-827`) | No. The desktop subscribes only while the screen is open |
 
 Notes:
 
 - **Approvals are double-represented.** Each opened approval Request also creates a `core.approval` Notification with a `request` subject `{sessionId, requestId}`, and the Notification is withdrawn when the Request closes (`apps/controller/src/sessions/service.ts:887-909`).
-  - A **question raises no Notification** (`apps/controller/src/sessions/approval-notification.ts:1-15`; spec 10 l.375-381, #317).
+  - A **question raises no Notification** (`apps/controller/src/sessions/approval-notification.ts:1-15`).
   - So `Session.openRequests` is the complete source. Notifications are a partial mirror, and a phone that alerted on both would alert twice.
-- **Permission requests** are likewise mirrored as `core.permission-request` Notifications with subject `permissionRequest {id}` (spec 10 l.386-392).
+- **Permission requests** are likewise mirrored as `core.permission-request` Notifications with subject `permissionRequest {id}`.
 - **Answering**:
   - `session.respondToApprovalRequest`, `session.respondToQuestion`;
   - `permission.decide`;
@@ -2579,8 +2579,8 @@ Legend:
 Caveat for background use:
 
 - Everything above needs a live WebSocket. The controller has no push sinks to phones in v1:
-  - Web Push and presence-aware routing ("desktop idle, send to phone") are post-v1 (spec 01 l.130, l.145; spec 10 l.264-288; spec 14 l.735).
-  - Signals never go to sinks (spec 10).
+  - Web Push and presence-aware routing ("desktop idle, send to phone") are post-v1.
+  - Signals never go to sinks.
 - So the phone must keep the socket open itself, for example from a foreground service.
 - **Flag for the ticket:** an Android app that alerts while backgrounded either needs that foreground service, or a new controller-side push sink, which would be a spec change.
 
@@ -2654,7 +2654,7 @@ Summary: a face is a pure function of `(look, pose, size)`. `look` is a pure fun
 
 #### 1.2 The seed: which field
 
-For every real colleague the seed is an **id**, never a name or title (only decorative first-run and office faces hash literal strings, see the table) (spec 17 §Design system: "A thread's face is seeded by its session id, not by its title", `docs/spec/17-desktop-app.md:540`). Call sites:
+For every real colleague the seed is an **id**, never a name or title (only decorative first-run and office faces hash literal strings, see the table). Call sites:
 
 | Colleague | Look function | Seed | Where |
 |---|---|---|---|
@@ -2793,7 +2793,7 @@ Thread / assistant pose (`decideThreadPose`, pose.ts:95-101). First match wins:
 
 `decideThreadPose` never returns `failed`, `paused`, `done` (pose.ts:91-93). Assistant: `idle` when it has no session yet, else `decideThreadPose` (`packages/client-core/src/assistants/rows.ts:29-32`). Subagent (`packages/client-core/src/subagents/describe.ts:105-126`): running -> `waiting` if it waits on the user else `working`; completed -> `done`; failed -> `failed`; stopped -> `idle`.
 
-Accessible text: faces are `aria-hidden` (face.tsx:28-31, 88). The host element writes the label plus the pose words (`POSE_WORDS`, pose.ts:31-40): working "working", waiting "waiting on you", idle "idle", asleep "asleep", failed "failed", paused "paused", done "done", away "can't be reached". Use these for Android `contentDescription`, e.g. "Fix 3-D Secure checkout for EU cards, waiting on you" (spec 17 line 555).
+Accessible text: faces are `aria-hidden` (face.tsx:28-31, 88). The host element writes the label plus the pose words (`POSE_WORDS`, pose.ts:31-40): working "working", waiting "waiting on you", idle "idle", asleep "asleep", failed "failed", paused "paused", done "done", away "can't be reached". Use these for Android `contentDescription`, e.g. "Fix 3-D Secure checkout for EU cards, waiting on you".
 
 #### 1.7 Geometry: viewBox, sizes, draw order
 
@@ -2878,7 +2878,7 @@ Only one: the working pose's paws tap, and only when the caller passes `animated
 - Off when `prefers-reduced-motion` is not `no-preference` (live). The Android equivalent is the system animator scale / "Remove animations".
 - Animated only for the face of the message the open thread's agent is writing while its turn runs (`screens/session/messages.tsx:55`, `screens/assistant/assistant-screen.tsx:213`). Spec 17 §Rules rule 2 (`docs/spec/17-desktop-app.md:1865-1869`) says faces are otherwise still everywhere.
 
-The book also animates blink (7.2 s), the waving arm (3.6 s) and the z's (3.4 s) (`docs/design/crew-bureau-2/system.css:128-190`). **The app leaves all three out on purpose** (spec 17 rule 2; face.tsx:32-35; face.test.tsx:189-192). The port should leave them out as well.
+The book also animates blink (7.2 s), the waving arm (3.6 s) and the z's (3.4 s) (`docs/design/crew-bureau-2/system.css:128-190`). **The app leaves all three out on purpose**. The port should leave them out as well.
 
 ---
 
@@ -2941,7 +2941,7 @@ Desktop-only: a `"Password bullet"` face from `local("Geneva")`, U+2022 (`styles
 
 Not Bureau: `packages/ui/src/fonts/` holds Onest and IBM Plex Mono with OFL texts. That is the **web app's** set. Do not port it for the Bureau look.
 
-`e2e/desktop/fonts.test.ts` rules (spec 17 §Performance rule 6):
+`e2e/desktop/fonts.test.ts` rules:
 - Only the Bricolage Latin file is preloaded (`apps/desktop/src/renderer/index.html:15-21`, `crossorigin` required).
 - At the welcome screen the loaded set must be exactly: Bricolage latin loaded, Bricolage latin-ext unloaded, Limelight loaded, Recursive unloaded, Password bullet unloaded (lines 45-53).
 - The font requests must be exactly `[bricolage latin (from the preload), limelight]` with no double fetch, and there must be no preload console warnings (lines 66-77).
@@ -2951,7 +2951,7 @@ Not Bureau: `packages/ui/src/fonts/` holds Onest and IBM Plex Mono with OFL text
 
 ### 4. tokens.css and themes
 
-Copies: `docs/design/crew-bureau-2/tokens.css` and `apps/desktop/src/renderer/styles/tokens.css` are byte-identical (513 lines; `cmp` passes, and compare:bureau enforces it). The older `docs/design/crew-bureau/tokens.css` (first edition) and `docs/design/c0-crew/tokens.css` (the original Crew) are history; the app follows the second edition (spec 17 §Design system, ~line 523).
+Copies: `docs/design/crew-bureau-2/tokens.css` and `apps/desktop/src/renderer/styles/tokens.css` are byte-identical (513 lines; `cmp` passes, and compare:bureau enforces it). The older `docs/design/crew-bureau/tokens.css` (first edition) and `docs/design/c0-crew/tokens.css` (the original Crew) are history; the app follows the second edition.
 
 **How colours are written:**
 - Plain `oklch(L C H)`, sometimes with `/ alpha`.

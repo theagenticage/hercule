@@ -1,6 +1,6 @@
 /**
  * The forecast of when a machine's free disk space reaches its disk limit,
- * worded on the Fleet page (spec 17 §Graphs and the forecast).
+ * worded on the Fleet page.
  */
 import type { Runner, RunnerMetricsPoint } from "@hercule/contract";
 import { FORECAST_HISTORY_MS } from "./metrics-history";

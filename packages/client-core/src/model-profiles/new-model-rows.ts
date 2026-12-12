@@ -1,6 +1,6 @@
 /**
  * The "New" rows of an account's section: the models the controller announces
- * as new (spec 06 §17.5). The composer's menu and the Providers page's Models
+ * as new. The composer's menu and the Providers page's Models
  * page draw the same rows, so both build them here, with the same words.
  */
 import type { ResolvedModelProfileAccount } from "@hercule/contract";

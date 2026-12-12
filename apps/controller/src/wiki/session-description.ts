@@ -1,7 +1,7 @@
 /**
  * What a session is told about the Wiki when it starts: the Wiki's part of
  * the coordination paragraph, and what each repository's line says about its
- * Wiki (spec 19 section 7.1). The controller daemon puts these together with
+ * Wiki. The controller daemon puts these together with
  * the other parts; everything the Wiki says about itself is written here.
  */
 import * as Effect from "effect/Effect";

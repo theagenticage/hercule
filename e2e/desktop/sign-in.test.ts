@@ -1,5 +1,5 @@
 /**
- * Tests signing in to the desktop app (spec 17, §Auth and the token): a wrong
+ * Tests signing in to the desktop app: a wrong
  * password, the token saved encrypted in the settings file, a relaunch that
  * stays signed in, and a new controller that drops the token.
  *

@@ -1,5 +1,5 @@
 /**
- * The Thread Card (spec 17 §Change views): the rows `buildThreadCard` builds,
+ * The Thread Card: the rows `buildThreadCard` builds,
  * drawn beside the transcript or floating over it. Each row is one line; its
  * tooltip and accessible description are `describeCardRow`'s sentence.
  */

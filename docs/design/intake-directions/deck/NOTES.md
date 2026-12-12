@@ -115,7 +115,7 @@ Where `intake.css` names a system class, it only places it or sets its color in 
   with its own core describe line. Before a build, two things need deciding: who writes the
   summary line, and how a batch shows that some members failed.
 - **Departs from spec 10 §7.4's bindable list for Merge, Reply and Close.** Plugin actions are
-  not bindable yet (spec 16, open item A). Merge all 4 and Close all 9 are the brief's own
+  not bindable yet. Merge all 4 and Close all 9 are the brief's own
   fixtures; Reply to all 6 in the swarm is mine.
 - **Departs from spec 17 ("One window", "No hidden windows") for the ⌥Space panel.** The panel is
   a second window, created on the hotkey and destroyed on Esc, never kept hidden and warm. It
@@ -187,7 +187,7 @@ none.
 
 ## Brief issues and guesses
 
-- **"Both" on the Unsure card** was wrong (a Task has at most one project, spec 09). Removed; the
+- **"Both" on the Unsure card** was wrong (a Task has at most one project). Removed; the
   card offers webshop, payments-api and Not work.
 - **"Nothing waits on you."** is untrue while the sidebar shows 3 threads waiting on Rogier. The
   clear state says "No decisions wait on you."

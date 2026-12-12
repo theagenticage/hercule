@@ -1,6 +1,6 @@
 /**
  * Runs a signal kind's `build` on one event: the one piece of plugin code in
- * raising a signal (spec 10 §9.2). The caller runs it outside any
+ * raising a signal. The caller runs it outside any
  * transaction, because `build` may call the source.
  *
  * The result is the plugin's draft, checked only for its shape. The caller

@@ -1,6 +1,5 @@
 /**
- * What the Models section's Duplicate needs to know about the Model Profiles
- * (spec 17, Settings > Providers, Models).
+ * What the Models section's Duplicate needs to know about the Model Profiles.
  */
 import { MAX_MODEL_PROFILE_NAME_LENGTH, type ModelProfile } from "@hercule/contract";
 

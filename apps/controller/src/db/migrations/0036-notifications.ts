@@ -1,6 +1,6 @@
 /**
  * Adds `notifications`: the core's one record of what the user should know or
- * decide (spec 10 §7.1).
+ * decide.
  *
  * The producer, the subject, the actions and the resolution are JSON columns.
  * A notification is read and written whole, and nothing but the resolution
@@ -32,7 +32,7 @@ export default Effect.gen(function* () {
       CHECK (status = 'resolved' OR resolution IS NULL),
       -- An informational notification is born resolved and is never resolved
       -- again. Its only resolution is "handled": an assistant covered what it
-      -- reports, so it was recorded without being pushed (spec 10 §7.5).
+      -- reports, so it was recorded without being pushed.
       CHECK (actions <> '[]' OR (status = 'resolved' AND
                                  (resolution IS NULL OR resolution ->> 'kind' = 'handled')))
     )

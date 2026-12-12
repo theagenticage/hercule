@@ -1,5 +1,5 @@
 /**
- * An Artifact Revision drawn in its frame (spec 13 §13, spec 14 §Artifacts):
+ * An Artifact Revision drawn in its frame:
  * the sandboxed page at `/artifact-frame/`, which the app posts the theme and
  * the revision into, and the error under it. Inline blocks, the Artifacts
  * surface and full screen all draw a revision with `ArtifactFrame`.

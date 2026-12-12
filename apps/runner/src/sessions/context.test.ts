@@ -183,7 +183,7 @@ describe("what a workspace-less session runs in", () => {
     expect(outcome._tag).toBe("Success");
     const resolved = outcome._tag === "Success" ? outcome.success : undefined;
     // Its own, so no two sessions read each other's files, and empty, because
-    // every harness reads instruction files out of its cwd (spec 06 section 9.1).
+    // every harness reads instruction files out of its cwd.
     expect(resolved?.ctx.cwd).toBe(join(machine.scratchDir, SESSION));
     expect(readdirSync(resolved!.ctx.cwd!)).toEqual([]);
     expect(resolved?.scratch).toBe(resolved?.ctx.cwd);
@@ -718,7 +718,7 @@ describe("where the session's token is written", () => {
     expect(outcome._tag).toBe("Success");
     expect(outcome._tag === "Success" ? outcome.success.ctx.env["HERCULE_TOKEN"] : "").toBe(token);
     // A token on disk outlives the session that held it; the whole point of
-    // one is that it dies with the process (spec 06 section 9.3).
+    // one is that it dies with the process.
     const leaked = listFiles(under).filter((path) => readFileSync(path, "utf8").includes(token));
     expect(leaked).toEqual([]);
   });

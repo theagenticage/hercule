@@ -1,7 +1,7 @@
 /**
  * The Shared files of an open Discussion: each file that two or more
- * sessions edited, with the sessions that edited it and when it was shared
- * (spec 19 section 8.2). The list is drawn whole, because a Discussion holds
+ * sessions edited, with the sessions that edited it and when it was shared.
+ * The list is drawn whole, because a Discussion holds
  * at most 500 files.
  */
 import { memo, type JSX } from "react";

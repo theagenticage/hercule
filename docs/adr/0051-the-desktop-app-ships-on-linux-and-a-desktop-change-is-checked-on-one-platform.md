@@ -27,7 +27,7 @@ Linux itself needs no new technology. Electron, the compiled `hercule` binary, t
 - **One platform per pull request.** Rogier's rule, in his words: "In the future, no instructions should require testing on both platforms as a blocker for successfully shipping a PR. Of course CI still runs tests on mac too."
   - `pnpm test:desktop` runs on either platform. A headless Linux machine is enough: `pnpm test:desktop:container` runs the suite on a virtual screen in a container.
   - CI covers the other platform. A Mac runner builds the app, runs `pnpm compare:bureau` and a subset of the end-to-end suite. Linux runners run the whole suite, install the `.deb` on a real Ubuntu 24.04 host, and compare the goldens.
-- **Budgets work across platforms by what they measure** (spec 17 §Performance):
+- **Budgets work across platforms by what they measure**:
   - Budgets measured on a Mac stay as they are and are judged only on a Mac. A Linux reading is never compared with them.
   - Budgets that are counts are judged on both platforms: processes, bundle bytes, work per streamed token, and no idle timers.
   - Memory and time on Linux are judged before against after, on the same machine and setup, back to back. Spec 17 records a Linux reference table for that.

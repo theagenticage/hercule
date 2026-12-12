@@ -3,8 +3,8 @@
    but is never the only cue: each state also has its own glyph.
 
    Nothing animates: the book fades the working mark's dots in turn, and the
-   app draws them still, so a list full of working rows draws no frames
-   (spec 17 §Performance, rule 2). */
+   app draws them still, so a list full of working rows draws no frames.
+  */
 .mark {
   display: inline-grid;
   place-items: center;

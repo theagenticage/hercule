@@ -1,6 +1,6 @@
 /**
  * Adds `signals`: what Intake puts in front of the user because a move is
- * asked of them (spec 10 §9), and `signal_events`, the events each signal is
+ * asked of them, and `signal_events`, the events each signal is
  * about.
  *
  * The origin, the blocks, the actions, the match values, the task, the Ignore

@@ -1,6 +1,6 @@
 /**
  * What a client draws of a change's outside review threads, such as a pull
- * request's on GitHub (spec 17 §Change views, Review Comments): the lines a
+ * request's on GitHub: the lines a
  * thread quotes, where it sits on a diff, how many each file holds, the
  * Review Comment that already quotes it, and the comment "Add to message"
  * creates.
@@ -32,7 +32,7 @@ import { placeFileQuotes, type PatchQuote, type PlacedQuotes } from "./review-pl
  * Returns the body of a Review Comment that quotes the outside review thread
  * `thread`: its comments in the order they were written, each as
  * `<name>: <text>`, with a blank line between two, cut in the middle when
- * longer than a comment's body may be (spec 02, Review Comment). The
+ * longer than a comment's body may be. The
  * comment's `origin.author` is the thread's first comment's author.
  */
 export const formatReviewThreadBody = (thread: Pick<ReviewThread, "comments">): string =>

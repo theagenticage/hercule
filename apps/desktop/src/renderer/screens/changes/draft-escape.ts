@@ -1,6 +1,6 @@
 /**
  * Esc closes an open comment form first, wherever the focus is in the
- * thread (spec 17 §Change views, Keys): before the floating Thread Card and
+ * thread: before the floating Thread Card and
  * before leaving the maximized side pane. A form can be open while the focus
  * is on a file's header or the toolbar, outside it, so the form's own
  * handler would not hear the key.

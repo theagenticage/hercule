@@ -1,17 +1,16 @@
 /**
  * One running `agy` session: starts the process, opens or resumes its
  * conversation, sets the model, thinking level and mode, and then runs one Turn
- * per input (spec 06 sections 4.2, 6.2, 8.1 and 10.5). The adapter keeps one of
+ * per input. The adapter keeps one of
  * these per Hercule session and does nothing but route calls to it.
  *
  * The session owns what must never overlap:
  *
  * - at most one input is prepared at a time, and an input that arrives while a
- *   Turn runs steers it through the Turn, which is the one writer of prompts
- *   (spec 06 section 5);
+ *   Turn runs steers it through the Turn, which is the one writer of prompts;
  * - the exit happens exactly once, with the first reason that asks for it;
  * - `agy-files-watch.ts` reads `agy`'s own session files, which show the
- *   subagents' work and tokens that ACP does not carry (spec 06 section 13.6).
+ *   subagents' work and tokens that ACP does not carry.
  *   The session only tells it when work opens and when a Turn replied.
  *
  * Time is measured on Effect's clock, so tests run the deadlines on a `TestClock`.
@@ -96,7 +95,7 @@ import type { InterruptResult, Turn } from "./turn";
 /** How long `session/cancel` may take to be acknowledged when the session asks `agy` to stop output that has no input. */
 const CANCEL_DEADLINE = Duration.seconds(3);
 
-/** How long a start waits for `agy` to report that it is in the mode that was set (spec 06 section 8.1). */
+/** How long a start waits for `agy` to report that it is in the mode that was set. */
 const MODE_CONFIRMATION_DEADLINE = Duration.seconds(5);
 
 /**

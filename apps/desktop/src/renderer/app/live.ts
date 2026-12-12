@@ -260,7 +260,7 @@ export const useLiveConnection = (live: Live, queryClient: QueryClient): void =>
  * null.
  *
  * The topic is held only while a thread is open, because only a thread shows
- * subagents (spec 17 §What subagents cost). Pushes sent while the topic was
+ * subagents. Pushes sent while the topic was
  * not held were lost, so a list cached by an earlier visit may be out of
  * date. The controller's first push on the subscription names no session,
  * which invalidates every subagent list, so the open thread's list is read
@@ -420,7 +420,7 @@ export const useAwaitingFirstPush = (live: Live, topic: MutableLiveTopic): boole
  * `useLiveConnection` holds this way too): the `workflow` topic is pushed at
  * every cron fire, and the Discussions, Wiki and Skills pages are read only
  * by their own screens. While the window is hidden nobody reads the screen,
- * so its topics are dropped (spec 17 §Rules, rule 3). When the window shows
+ * so its topics are dropped. When the window shows
  * again, they are subscribed again, and the controller's first push on each
  * reads every query it covers again. Until that push, `useAwaitingFirstPush`
  * says so.

@@ -175,7 +175,7 @@ export function SkillFilesSection({
 
 /**
  * Renders the line under a History row, "applied by Ada, session 7c82ebeb,
- * 14:02" (spec 17 §Settings, Skills, History). A revision applied by a
+ * 14:02". A revision applied by a
  * session names the session's agent once it is read. Any other row
  * ("applied by you, 14:02") needs no read, so it subscribes to nothing.
  */

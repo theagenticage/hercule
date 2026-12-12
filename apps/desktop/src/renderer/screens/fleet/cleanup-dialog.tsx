@@ -1,5 +1,5 @@
 /**
- * The cleanup dialog of the Fleet screen (spec 17 §The cleanup dialog),
+ * The cleanup dialog of the Fleet screen,
  * drawn from what `describeCleanupDialog` and the progress of the cleanup
  * hold. These components draw and read nothing: the route-local
  * `-clean-up-button.tsx` owns the ticks and the progress.

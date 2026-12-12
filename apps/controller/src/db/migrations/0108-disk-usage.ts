@@ -1,5 +1,5 @@
 /**
- * Adds the disk usage a runner measures and reports (spec 03, section 6.9).
+ * Adds the disk usage a runner measures and reports.
  *
  * On `workspaces`:
  *

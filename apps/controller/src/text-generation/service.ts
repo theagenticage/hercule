@@ -1,6 +1,6 @@
 /**
  * Text generation: one small model call, made on a runner, for code inside the
- * controller (spec 06 section 14, ADR 0041). Instructions, an input and an
+ * controller. Instructions, an input and an
  * output schema go in; a value that matches the schema comes out. There are
  * no tools, no workspace, no transcript and no turn, and nothing is stored but
  * the audit entry, so a call lost to a restart leaves nothing to clean up.

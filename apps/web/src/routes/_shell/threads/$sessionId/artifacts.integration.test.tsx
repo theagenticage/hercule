@@ -1,5 +1,5 @@
 /**
- * Tests the artifacts a thread shows (spec 14 §Artifacts) against a stubbed
+ * Tests the artifacts a thread shows against a stubbed
  * controller: the block inside an answer and its frame, the gate on what a
  * frame sends and opens, the "From" mark on a message a page sent, and the
  * Artifacts surface with its browser.

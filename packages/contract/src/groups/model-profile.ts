@@ -150,8 +150,8 @@ export const ResolvedModelProfileEntry = Schema.Struct({
   problem: Schema.NullOr(EntryProblem),
   /**
    * Whether this entry can be chosen as `textGeneration.model`: its account
-   * can run in `resolvedHarnessId` and that harness makes text generations
-   * (spec 06 section 14). It does not depend on runners: an entry whose
+   * can run in `resolvedHarnessId` and that harness makes text generations.
+   * It does not depend on runners: an entry whose
    * machines are offline or signed out is still true, and `problem` says what
    * stops it now.
    */

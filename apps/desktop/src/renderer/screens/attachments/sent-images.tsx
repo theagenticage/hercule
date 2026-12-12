@@ -5,7 +5,7 @@ import { BubbleImageGrid } from "./bubble-image";
 import { IMAGE_TILE_HEIGHT, IMAGE_TILE_WIDTH } from "./image-tile";
 
 // The lightbox is a chunk of its own, loaded the first time an image is
-// previewed (spec 17 §Performance, rule 6).
+// previewed.
 const ImageLightbox = lazy(() =>
   import("./image-lightbox").then((module) => ({ default: module.ImageLightbox })),
 );

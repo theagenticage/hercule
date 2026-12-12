@@ -64,7 +64,7 @@ export const Route = createFileRoute("/_connected/_shell")({
     } catch (error) {
       // The entry guard only checks that a token is saved. When the
       // controller rejects it, such as a token revoked from another device,
-      // the client removes it (spec 17, Auth and the token), and the user
+      // the client removes it, and the user
       // signs in again rather than seeing the failed read. Once the sign-in
       // screen shows, the router empties the caches (see `createAppRouter`).
       // oxlint-disable-next-line typescript/only-throw-error

@@ -1,6 +1,6 @@
 /**
  * Permission Requests: a session asks for a grant its profile lacks, and the
- * user decides (spec 13 §6.4, spec 10 §7.6).
+ * user decides.
  *
  * `permission.request` is open to every caller: asking is never forbidden.
  * Only a session can ask, because a request is for one session's grants.

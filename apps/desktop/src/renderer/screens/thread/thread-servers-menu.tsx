@@ -1,8 +1,8 @@
 /**
  * The submenu of the composer's `+` menu: the servers of the thread, one
  * switch each. This file and its stylesheet load the first time the menu's
- * "MCP servers" row opens, so the first screen holds only the menu's two rows
- * (spec 17 §What MCP servers cost). Nothing outside the lazy file may import it.
+ * "MCP servers" row opens, so the first screen holds only the menu's two rows.
+ * Nothing outside the lazy file may import it.
  */
 import { useState, type JSX } from "react";
 import { useNavigate } from "@tanstack/react-router";

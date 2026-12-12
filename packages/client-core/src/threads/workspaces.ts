@@ -1,7 +1,7 @@
 /**
  * Functions about the workspace a thread works in: the display names of repos
  * and workspaces, the workspace a draft opens in by default, and the lead
- * sentence shown above a draft (spec 14 §The composer).
+ * sentence shown above a draft.
  *
  * A workspace has no name of its own:
  *
@@ -283,7 +283,7 @@ export interface DraftSubject {
 /**
  * Returns what the draft's heading names: the workspace it joins, if any, else
  * its project. Returns `null` when there is neither, and the heading is then
- * just "What should the agent do?" (spec 14 §The composer).
+ * just "What should the agent do?".
  */
 export const findDraftSubject = (
   pick: WorkspacePick,

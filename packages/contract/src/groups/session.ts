@@ -307,7 +307,7 @@ export const Session = Schema.Struct({
    * stored since that resume, and it could otherwise be resumed (`resumable`).
    * Such a session is not resumed automatically, because it would most likely
    * die the same way again: its input waits, and the next input anyone sends
-   * resumes it with all of it (the crash-loop guard, spec 12 section 5.1). An
+   * resumes it with all of it (the crash-loop guard). An
    * assistant's owner is told with a "can't be reached" notice when the hold
    * starts.
    */

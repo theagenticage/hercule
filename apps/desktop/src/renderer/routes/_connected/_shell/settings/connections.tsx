@@ -62,7 +62,7 @@ type ConnectionsDialog =
  * is doing, with a button that leads to it in Settings > MCP servers, or
  * "agent tools: not available" when the servers could not be read. The
  * header's Add a Connection button lists the Connection types the plugins
- * declare and opens the chosen type's setup (spec 17 §Settings, Connections).
+ * declare and opens the chosen type's setup.
  *
  * The Connections and the plugins are the shell's reads, which the live
  * connection keeps current on the `connection` and `plugin` topics, so a

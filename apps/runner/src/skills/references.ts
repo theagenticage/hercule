@@ -1,7 +1,6 @@
 /**
  * Resolves the Skill References in a message against the skills a session
- * process actually has loaded, so every adapter translates the same references
- * (spec 06 section 9.4, "Composer rules").
+ * process actually has loaded, so every adapter translates the same references.
  *
  * The grammar of a reference lives in `@hercule/protocol`
  * (`findSkillReferences`). This file only decides which tokens name a skill of

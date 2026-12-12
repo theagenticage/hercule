@@ -1,7 +1,7 @@
 /**
  * The ingest loops: one open ingest handle per Connection, and one timer per
  * feed of that handle. The host owns the clock and the plugin owns the
- * numbers (spec 05 §4.3): the plugin declares each feed's interval and does
+ * numbers: the plugin declares each feed's interval and does
  * the fetching; this module decides when to poll, retries failures with
  * backoff, and sets the Connection's status.
  *

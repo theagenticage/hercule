@@ -1,6 +1,6 @@
 /**
  * The words for the two ways a thing from a source can be out of the user's
- * reach (spec 20 section 1.3), so every screen, and the context block of a
+ * reach, so every screen, and the context block of a
  * prompt, says them the same way.
  */
 import { lowerFirst } from "./strings";

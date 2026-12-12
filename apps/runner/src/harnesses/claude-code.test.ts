@@ -1386,7 +1386,7 @@ describe("a Claude Code session", () => {
 
     await Effect.runPromise(run.adapter.interrupt(SESSION));
 
-    // The harness's own interrupt stops every subagent (spec 06 section 13.4).
+    // The harness's own interrupt stops every subagent.
     expect(run.interrupted()).toBe(1);
     expect(run.stoppedTasks).toEqual([]);
   });
@@ -1397,7 +1397,7 @@ describe("a Claude Code session", () => {
 
     expect(run.options[0]?.forwardSubagentText).toBe(true);
     // Unset, an interrupt also stops every background subagent, which Stop
-    // relies on (spec 06 section 13.4).
+    // relies on.
     expect(run.options[0]?.perTaskStopAffordance).toBeUndefined();
   });
 
@@ -2213,7 +2213,7 @@ describe("a tool call that needs approval", () => {
 
   /**
    * The CLI withdraws a pending request after the turn is interrupted, by
-   * aborting the signal it passed to the callback (spec 06 section 8.2).
+   * aborting the signal it passed to the callback.
    */
   it("answers a withdrawn request with a deny, and reports it as cancelled", async () => {
     const run = await startApprovalSession();

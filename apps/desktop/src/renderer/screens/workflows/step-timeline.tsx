@@ -1,5 +1,5 @@
 /**
- * The Timeline view of a run's steps (spec 17 §Workflows, "A run's page"):
+ * The Timeline view of a run's steps:
  * one row per step record, then one per plan step the run has not reached,
  * on a time axis shared by every row, with how long each step took.
  *

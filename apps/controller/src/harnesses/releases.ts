@@ -1,7 +1,7 @@
 /**
  * Reads the newest release of each registered harness from the place that
  * publishes it, and stores what it found, so `harness.query` can tell the
- * user that a newer release exists (spec 06 section 2).
+ * user that a newer release exists.
  *
  * A harness is published on the public npm registry or as GitHub releases.
  * The read is one HTTPS GET per harness to that publisher. The answer

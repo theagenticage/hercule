@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # All three targets cross-compile from one Linux host (spec 15 section 11).
+  # All three targets cross-compile from one Linux host.
   compile:
     runs-on: ubuntu-latest
     steps:
@@ -77,7 +77,7 @@ jobs:
           path: dist-binary/hercule-darwin-arm64
           if-no-files-found: error
 
-  # codesign must run on a macOS runner (spec 15 section 11).
+  # codesign must run on a macOS runner.
   sign-macos:
     needs: compile
     runs-on: macos-latest

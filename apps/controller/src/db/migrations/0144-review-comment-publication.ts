@@ -1,6 +1,6 @@
 /**
  * Adds what posting a Review Comment at its entity's source needs and leaves
- * behind (spec 11, `reviewComment.publish`; ADR 0060).
+ * behind.
  *
  * `review_comments` gains three nullable columns:
  *

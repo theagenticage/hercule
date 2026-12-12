@@ -99,7 +99,7 @@ function ThreadPending(): JSX.Element {
  * when it opens; leaving the thread marks them all (`useSourceStaleness`).
  *
  * The `subagent` topic is subscribed here, while a thread is open, because
- * only a thread's pages show subagents (spec 17 §What subagents cost); the
+ * only a thread's pages show subagents; the
  * Office's drawer subscribes it the same way while it shows a thread. So is
  * the `reviewComment` topic, while the window can be seen too
  * (`REVIEW_COMMENT_TOPICS`), and so is the `artifact` topic

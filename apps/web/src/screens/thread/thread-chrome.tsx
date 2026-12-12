@@ -328,7 +328,7 @@ const DOCK_TOGGLE = cn(
 
 /**
  * Renders the dock pill, in the shape of the header's other actions: two
- * toggles in one pill (spec 14 §Change views on the thread surface).
+ * toggles in one pill.
  *
  * - **Thread Card** shows or hides the card where it sits inline, and opens
  *   and closes it where it floats, as the browser's popover it invokes. The

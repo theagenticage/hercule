@@ -1,6 +1,6 @@
 /**
  * The Runs tab's timeline: one day of a workflow's runs, drawn as bars
- * across the day's hours (spec 17 §Workflows, "The open workflow"). Its
+ * across the day's hours. Its
  * parts:
  *
  * - the switch between the list and the timeline, and the day stepper, at

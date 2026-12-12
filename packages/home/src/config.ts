@@ -1,6 +1,6 @@
 /**
  * The bootstrap config in `config.toml`: the five keys every role may need
- * before anything else starts (spec 15 section 6). The controller reads all
+ * before anything else starts. The controller reads all
  * five, and the runner reads `log.level`. `hercule service` reads `data.dir`
  * to find the controller database, and `bind.host` and `bind.port` to report
  * the address the controller is opened at.
@@ -21,7 +21,7 @@ export class ConfigFileError extends Schema.TaggedError<ConfigFileError>()("Conf
   message: Schema.String,
 }) {}
 
-/** A bootstrap key holds a value Hercule cannot use (spec 15 section 6). */
+/** A bootstrap key holds a value Hercule cannot use. */
 export class ConfigValueError extends Schema.TaggedError<ConfigValueError>()("ConfigValueError", {
   message: Schema.String,
 }) {}
@@ -32,12 +32,12 @@ const LOG_LEVELS = ["fatal", "error", "warn", "info", "debug", "trace"] as const
 export type LogLevel = (typeof LOG_LEVELS)[number];
 
 /**
- * The bootstrap config: the only keys Hercule needs before the database can open
- * (spec 15 section 6). Everything else is controller state.
+ * The bootstrap config: the only keys Hercule needs before the database can open.
+ * Everything else is controller state.
  *
  * `dataDir` is the value as configured, which may be relative: it is resolved
  * against the Hercule Home by `buildHomePaths`, so a home that moves takes its Data
- * Root with it (spec 04, Relocatable Data Root).
+ * Root with it.
  */
 export class BootstrapConfig extends Context.Service<
   BootstrapConfig,
@@ -57,7 +57,7 @@ export class BootstrapConfig extends Context.Service<
 
 /**
  * The five bootstrap keys, in dotted TOML form. Nothing may be added unless a
- * role needs it before the database opens (spec 15 section 6).
+ * role needs it before the database opens.
  * `telemetry.otlp_endpoint` meets that test: tracing has to start before the
  * database opens, so that the boot and the migrations are traced too.
  */
@@ -256,7 +256,7 @@ const readConfigFile = Effect.fn("readConfigFile")(function* (configFile: string
  * Chooses the value of every bootstrap key, then validates it, and returns the
  * `BootstrapConfig`. A `-c` flag beats an environment variable, which beats the
  * file, which beats the OpenTelemetry standard's variable for the key, if it
- * has one, which beats the default (spec 15 section 6). A key with no value
+ * has one, which beats the default. A key with no value
  * from any source and no default, `telemetry.otlp_endpoint`, is undefined.
  *
  * Fails with `ConfigValueError` when:

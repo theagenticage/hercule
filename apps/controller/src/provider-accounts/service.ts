@@ -109,7 +109,7 @@ const computeTokenExpiry = (at: string): string => {
 
 /**
  * How long before a credential stops working the account warns about it:
- * 14 days (spec 06 section 18.3).
+ * 14 days.
  */
 const EXPIRY_WARNING_DAYS = 14;
 
@@ -482,7 +482,7 @@ const make = Effect.gen(function* () {
 
   /**
    * Checks that the account can run in the harness and that the harness is
-   * installed on at least one runner (spec 06 section 15.4). Fails with
+   * installed on at least one runner. Fails with
    * `Validation` on `defaultHarnessId`, with the reason, when it cannot.
    */
   const requireRunnableHarness = (
@@ -819,7 +819,7 @@ const make = Effect.gen(function* () {
      *   nothing, not even the label in the same request. The values are
      *   stored as Secrets owned by the account and never returned. A new key
      *   clears the account's identity and plan label, because it may belong
-     *   to someone else (spec 06 section 11).
+     *   to someone else.
      *
      * The caller probes the account again on every connected runner after a
      * new credential, because the stored snapshots were taken with the old
@@ -1137,7 +1137,7 @@ const make = Effect.gen(function* () {
 
     /**
      * Raises one `core.account-expiring` notification for each account whose
-     * credential stops working within 14 days (spec 06 section 18.3) and that
+     * credential stops working within 14 days and that
      * has not been warned about that credential. A credential that has expired
      * already is warned about once too, so an account whose controller was off
      * at the 14-day mark still hears of it. A new credential makes the account
@@ -1182,7 +1182,7 @@ const make = Effect.gen(function* () {
 
     /**
      * Reads the account's usage from its provider's endpoint with the
-     * account's key, and stores the outcome (spec 06 section 18.2). It is for
+     * account's key, and stores the outcome. It is for
      * a kind whose `usage` is `readBy: "endpoint"`. The controller daemon calls
      * it after `claimRead` and checks no grant. Nothing is returned, and the
      * key is never logged.
@@ -1262,7 +1262,7 @@ const make = Effect.gen(function* () {
 
     /**
      * Reads the account's Model Catalog from its provider's API with the
-     * account's key, and stores the outcome (spec 06 section 16). It is for a
+     * account's key, and stores the outcome. It is for a
      * provider whose `catalogSource` is `provider-api`. The controller daemon
      * calls it for each API read and checks no grant. Nothing is returned, and
      * the key is never logged.

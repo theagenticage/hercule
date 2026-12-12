@@ -1,6 +1,6 @@
 /**
  * Adds `projects.model_profile_id`: the Model Profile a new thread in the
- * project starts on (spec 06 section 17.9). It is NULL for a project that
+ * project starts on. It is NULL for a project that
  * names no profile, and then a new thread starts on the user's thread default.
  *
  * Deleting a profile clears the column in the application code, which also

@@ -67,7 +67,7 @@ export function isLiveSessionTestEnabled(): boolean {
  * ## The login a live session runs on
  *
  * A session runs against the Provider Account's own Harness Home under the
- * runner's storage (spec 06 section 9.1), which in a throwaway Hercule Home is
+ * runner's storage, which in a throwaway Hercule Home is
  * empty, so nothing could start. There are two ways to give it a
  * login, and a case that has neither is skipped with a message:
  *
@@ -104,7 +104,7 @@ export function readRunnerStorageDir(home: string): string {
 /**
  * Returns `<home>/runner/<storage>/providers/homes/<accountId>/<harnessId>`:
  * the Harness Home of an account that was created on this build, inside the
- * storage directory of this runner (spec 06 section 9.1). The qualified
+ * storage directory of this runner. The qualified
  * harness id supplies the last two folder levels. An account carried over from
  * an older Hercule keeps `providers/<id>` instead, but no account in these
  * tests is one. The runner writes `runner.json` as it enrols, so nothing may
@@ -804,7 +804,7 @@ export const LIVE_HARNESSES: ReadonlyArray<LiveHarness> = [
     harnessId: "antigravity/antigravity",
     label: "Antigravity",
     // An input that starts with a slash is sent to `agy` as it is, and `agy`
-    // runs the command (spec 06 section 8, `available_commands_update`).
+    // runs the command.
     invokeSkill: (name) => `/${name}`,
     invokeRepositorySkill: (_checkout, name) => `/${name}`,
     isCheapModel: (slug) => slug.includes("flash"),

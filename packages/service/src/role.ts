@@ -1,7 +1,6 @@
 /**
  * Chooses what a bare `hercule service install` runs: `hercule serve` on the
- * controller machine, `hercule runner` on a machine that only runs a runner
- * (spec 15 section 4).
+ * controller machine, `hercule runner` on a machine that only runs a runner.
  *
  * `hercule runner join` does not ask: it installs the runner role itself.
  */

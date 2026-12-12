@@ -1,6 +1,6 @@
 /**
  * Lets an MCP Server come from an address the user gave, besides a plugin's
- * contribution (spec 21 section 2), and lets a secret belong to an MCP Server.
+ * contribution, and lets a secret belong to an MCP Server.
  *
  * `mcp_servers` gets a source, one of two kinds:
  *

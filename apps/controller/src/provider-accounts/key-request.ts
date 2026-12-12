@@ -1,7 +1,7 @@
 /**
  * The one kind of request the controller sends to a provider with an account's
  * key: a GET with headers that may hold the placeholder `{apiKey}`. The key
- * check (spec 06 section 15.2) and the usage read (section 18) both send it.
+ * check and the usage read (section 18) both send it.
  *
  * The key travels in a header of that request, so:
  *

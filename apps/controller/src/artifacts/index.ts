@@ -1,6 +1,6 @@
 /**
  * Artifacts: HTML pages a session shows the user in its replies, each with
- * every revision kept (spec 02, Artifact).
+ * every revision kept.
  */
 export {
   buildArtifactFilePath,

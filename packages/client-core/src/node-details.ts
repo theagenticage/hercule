@@ -5,7 +5,7 @@
  *
  * On a run's page the card shows the run instead: where the run is at the
  * node, what its latest visit did and used, each time the run came to it, and
- * the session it opens (spec 17 §Workflows, "A node's card on a run").
+ * the session it opens.
  *
  * This module is the subpath `@hercule/client-core/node-details`, not part of
  * the index, so that it stays off the desktop app's first screen.
@@ -450,7 +450,7 @@ const STATUS_TEXTS: Readonly<Record<NodeRunState, string>> = {
 
 /**
  * Describes where a run is at a node of `nodeKind` in `state`, as the status
- * line of its card reads (spec 17 §Workflows, "A node's card on a run"):
+ * line of its card reads:
  *
  * - a step: "Not reached in this run", "Working", "Waiting on you", "Done",
  *   "Skipped: its condition was false", and so on;

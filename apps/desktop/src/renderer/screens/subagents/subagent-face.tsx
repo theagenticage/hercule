@@ -1,7 +1,7 @@
 /**
  * A subagent's face. A subagent has a face of its own, seeded by its session
  * id and its subagent id together, so its hue and shape never change and
- * never match another subagent's by accident (spec 17 §Thread, Subagents).
+ * never match another subagent's by accident.
  */
 import type { JSX } from "react";
 import { decideSubagentPose } from "@hercule/client-core";

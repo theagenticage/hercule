@@ -567,7 +567,7 @@ const make = Effect.gen(function* () {
        * refresh token. The write is against the revision the call started
        * with, so a sign-in that landed meanwhile keeps its status. Any other
        * failure, such as a provider that cannot be reached, is for this call
-       * only (spec 21 section 5.1).
+       * only.
        */
       const refuseUnavailable = (error: ServerCredentialsUnavailable) =>
         Effect.andThen(

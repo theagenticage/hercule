@@ -1,6 +1,6 @@
 /**
  * Tests Settings > Providers in the packaged app, signed in to a real
- * controller (spec 17 §Settings, Providers):
+ * controller:
  *
  * - the Accounts section draws one card for each Provider Account, with the
  *   account's name, under it a line for who is signed in and a line for the

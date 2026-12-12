@@ -1,6 +1,6 @@
 /**
  * Adds `sessions.mcp_gateway`: whether the session's last start gave its
- * harness the MCP Gateway's entry, and if not, why not (spec 21 section 3.8).
+ * harness the MCP Gateway's entry, and if not, why not.
  *
  * The value is `given`, `runner-too-old` or `harness-unsupported`. It is
  * kept because a session keeps running across a controller upgrade, which can

@@ -2,7 +2,7 @@
  * The crumbs of a step session's header. Only the thread's header imports
  * this module, and it does so lazily, for a session that a run's agent step
  * started, so the run's code stays out of the chunk of a thread that has no
- * run (spec 17 §Performance).
+ * run.
  */
 import type { JSX } from "react";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";

@@ -1,6 +1,6 @@
 /**
  * Account Usage: what a Provider Account has used of its limits or credit, as
- * last reported (spec 06 section 18).
+ * last reported.
  *
  * The methods here are internal. The controller daemon calls them when a
  * running session or an active read reports usage, and the Provider Account
@@ -22,7 +22,7 @@ import { accountUsageRepository, formatReadingKey, identifyReading } from "./rep
 
 /**
  * How long an account is left alone after an active read started or a session
- * reported usage (spec 06 section 18.2). A running session reports for free,
+ * reported usage. A running session reports for free,
  * and a subscription read starts a harness process on a runner, so reads are
  * kept rare.
  */

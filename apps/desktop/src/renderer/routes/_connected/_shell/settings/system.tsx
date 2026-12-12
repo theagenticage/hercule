@@ -26,7 +26,7 @@ import { useSavedSetting } from "./-saved-setting";
 /**
  * Settings > System: the controller's record, the model that makes text
  * generations, the context cap of new sessions, and the access-mode fallback
- * policy, which is read-only (spec 17 §Settings, System). The text generation
+ * policy, which is read-only. The text generation
  * model and the context cap save as soon as they are picked.
  *
  * The loader reads the controller's record and the settings each time the

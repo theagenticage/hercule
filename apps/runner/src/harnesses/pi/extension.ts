@@ -45,7 +45,7 @@ export const SUBMIT_RESULT_TOOL = "submit_result";
 /**
  * The name of the tool an agent calls to hand a task to a subagent. pi has no
  * subagents of its own, so the extension adds this tool, and the runner starts
- * each subagent as a pi process of its own (spec 06 section 13.6).
+ * each subagent as a pi process of its own.
  */
 export const SUBAGENT_TOOL = "subagent";
 
@@ -60,7 +60,7 @@ export const SUBAGENTS_VARIABLE = "HERCULE_SUBAGENTS";
 /**
  * The environment variable that turns off pi's automatic compaction. The
  * adapter sets it to "1" for an assistant's session, which the controller
- * rotates to a fresh session instead (spec 06 section 9.2), and leaves it out
+ * rotates to a fresh session instead, and leaves it out
  * otherwise.
  *
  * The extension cancels the compaction instead of the adapter sending pi's
@@ -107,7 +107,7 @@ export const AGENT_FILE_VARIABLE = "HERCULE_AGENT_FILE";
 /**
  * pi's tools that can write files: its shells and its file edits. Before each
  * call to one of them, the extension writes a mark file into the directory in
- * `SESSION_MARKS_DIR_VARIABLE` (spec 19 section 4.1). A test checks that the
+ * `SESSION_MARKS_DIR_VARIABLE`. A test checks that the
  * list matches the tools the normalizer reports as commands and file changes.
  */
 export const FILE_WRITING_TOOLS: ReadonlyArray<string> = ["bash", "powershell", "edit", "write"];

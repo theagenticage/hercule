@@ -5,7 +5,7 @@ CI runs the same check on every desktop PR and posts its report as a PR comment;
 
 ## Renderer layout
 
-The renderer (`src/renderer`) follows the root `AGENTS.md` §Web app layout, with its own components in place of `@hercule/ui` and `screens/`: it never imports `@hercule/ui` (spec 17). Every read `ensureShellData` loads uses `SHELL_READ_OPTIONS`, and a test fails when one does not.
+The renderer (`src/renderer`) follows the root `AGENTS.md` §Web app layout, with its own components in place of `@hercule/ui` and `screens/`: it never imports `@hercule/ui`. Every read `ensureShellData` loads uses `SHELL_READ_OPTIONS`, and a test fails when one does not.
 
 ## The React Compiler
 

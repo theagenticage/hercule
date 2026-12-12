@@ -47,7 +47,7 @@ export const BODY_SILENCE_MS = 5000;
  * the controller to start its answer: the controller's own longest wait, plus
  * 5 seconds for the answer to travel. The controller waits up to 10 seconds
  * for the runner to confirm a message, and up to 2 minutes more while the
- * runner downloads the message's images (spec 17 §Reaching the controller).
+ * runner downloads the message's images.
  * It sends the headers only after that wait. A limit shorter than that would
  * report a failure for a message that still arrives, and a user who sent it
  * again would send it twice.

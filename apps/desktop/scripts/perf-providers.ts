@@ -1,6 +1,6 @@
 /**
  * The desktop perf script's Providers scenario: what one usage update costs
- * while Settings › Providers is open (spec 17 §The Providers page's budgets).
+ * while Settings › Providers is open.
  *
  * A running thread's harness reports the Claude account's 5-hour usage (the
  * fixture's `reportClaudeFiveHourUsage`, which sends the runner protocol's

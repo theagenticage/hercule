@@ -155,7 +155,7 @@ export const chooseProjectLaneId = (
 /**
  * Returns the id of the lane a card stands in: its Project's id when
  * `projectIds` holds it, else the "No project" lane. A Project that is
- * deleted keeps its Tasks' `projectId` (spec 08), so a card can name a
+ * deleted keeps its Tasks' `projectId`, so a card can name a
  * Project that no longer exists; it is shown under "No project".
  */
 export const chooseLaneId = (card: WorkCard, projectIds: ReadonlySet<string>): string =>

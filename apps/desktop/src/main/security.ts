@@ -42,7 +42,7 @@ export const openInBrowser = (url: string): Effect.Effect<LinkOpenOutcome> =>
 
 /**
  * Opens a URL `window.open` asked for: a `mailto:` address in the mail app,
- * because an artifact's page may open one (spec 13 §13) and opens its links
+ * because an artifact's page may open one and opens its links
  * through `window.open`; any other as `openInBrowser` does. The log line
  * names no address.
  */

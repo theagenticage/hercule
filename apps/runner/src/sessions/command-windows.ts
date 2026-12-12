@@ -1,6 +1,6 @@
 /**
- * The windows of the commands and edits that sessions run in one workspace
- * (spec 19 section 4.1). The edit watch records here what it learns, and reads
+ * The windows of the commands and edits that sessions run in one workspace.
+ * The edit watch records here what it learns, and reads
  * the windows when it attributes a listing (`edit-attribution.ts`).
  *
  * Every rule here follows from one fact: a window may start early and end

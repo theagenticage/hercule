@@ -1,6 +1,6 @@
 /**
  * Finds out how a server added by URL signs a user in, and registers Hercule
- * with the server's authorization server (spec 21 sections 5.2 and 5.6). It
+ * with the server's authorization server. It
  * only talks to the network and keeps no state: `discoverAuthorization` reads
  * the server's OAuth metadata (RFC 9728 and RFC 8414), and `registerClient`
  * registers a client with Dynamic Client Registration (RFC 7591).

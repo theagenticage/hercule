@@ -29,7 +29,7 @@ export const offersKindChoice = (provider: Provider): boolean => provider.kinds.
 /**
  * Checks whether adding an account at `provider` asks for a label: when the
  * user has an account there already. The first account is named by its
- * provider alone (spec 06 section 15.3).
+ * provider alone.
  */
 export const asksForAccountLabel = (
   accounts: ReadonlyArray<Pick<ProviderAccount, "providerId">>,

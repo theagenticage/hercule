@@ -1,7 +1,7 @@
 /* The model menu's list. The composer's menu is a flex column of the filter,
    this list, and for a thread that has started, its foot; the list scrolls
    inside it, so the filter stays in view, and the whole menu is at most 60%
-   of the window's height (spec 17 §The composer). In the composer, the
+   of the window's height. In the composer, the
    popover around it is a flex column too, which never scrolls itself
    (menus.css), so the menu also shrinks to the space above the composer and
    the list is the one place that scrolls.

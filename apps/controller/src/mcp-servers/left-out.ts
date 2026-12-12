@@ -1,6 +1,6 @@
 /**
  * Why an MCP Server in a session's list could not be called at the session's
- * last start (spec 21 section 3.8), and the words the Thread says it in.
+ * last start, and the words the Thread says it in.
  */
 import { MAX_FACT_ITEMS, type McpServerLeftOutReason } from "@hercule/protocol";
 import {

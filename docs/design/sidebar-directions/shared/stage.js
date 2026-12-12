@@ -126,7 +126,7 @@
   }
 
   /**
-   * Returns where a thread works, in the row's two parts (spec 17): the branch a person named,
+   * Returns where a thread works, in the row's two parts: the branch a person named,
    * else "<repo> · <machine>" for a main workspace, else the machine.
    */
   function describePlace(t) {
@@ -166,7 +166,7 @@
   }
 
   /**
-   * Returns today's thread row (spec 17, #626): 52px, the title and its status word, then the
+   * Returns today's thread row: 52px, the title and its status word, then the
    * provider's mark and where the thread works. A direction draws a thread that is alone with
    * it, so a lone thread looks exactly as it does today. Options:
    *   selected   draws the row as the open thread's

@@ -1640,7 +1640,7 @@ describe("each session's own app-server", () => {
     // and inherits that process's environment. If two sessions shared one
     // process, the second would act as the first, with its credential, grants
     // and actor stamp, and both would get a 401 as soon as the first session's
-    // token is revoked (spec 06 section 9.3).
+    // token is revoked.
     expect(run.spawns).toHaveLength(2);
     expect(run.spawns[0]?.env["HERCULE_TOKEN"]).toBe(TOKENS[SESSION]);
     expect(run.spawns[1]?.env["HERCULE_TOKEN"]).toBe(TOKENS[OTHER_SESSION]);
@@ -1791,7 +1791,7 @@ describe("the model a turn runs with", () => {
   });
 });
 
-/** The error code for an overloaded server (spec 06 section 10.2). */
+/** The error code for an overloaded server. */
 const OVERLOADED = -32001;
 
 const TURN_ANSWER = { turn: { id: TURN, items: [], itemsView: "full", status: "inProgress" } };
@@ -2049,7 +2049,7 @@ const TOOL = {
 
 /**
  * What an Agent adds to a Codex session: its own instructions, and a schema
- * every turn must answer with (spec 06 section 7). The spec can also carry
+ * every turn must answer with. The spec can also carry
  * `disallowedTools`, which Codex does not enforce.
  */
 const OUTPUT_SCHEMA: OutputSchema = {

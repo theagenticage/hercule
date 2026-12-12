@@ -332,7 +332,7 @@ export type ScriptedQuestions = Extract<
  *   whole session's when the session's own agent plays it, the subagent's own
  *   when a subagent does.
  * - `subagent` starts the subagent `subagentId` with the brief `brief`, the
- *   way a real harness reports it (spec 06 section 13.2): the parent's
+ *   way a real harness reports it: the parent's
  *   `subagent` item, `subagent.started`, and then the subagent's own turn,
  *   which reports the brief as its user message, plays `steps`, and completes.
  *   Every event of that turn carries `subagentId`. The parent waits for the
@@ -510,7 +510,7 @@ export interface ScriptedRunner {
    * Ends the session for the given reason, first withdrawing every open
    * Request. The runner no longer holds the session. A subagent turn still
    * open is left as it is: the controller reads it as cut off, and no event
-   * is made up for it (spec 06 section 13.2).
+   * is made up for it.
    */
   readonly endSession: (sessionId: string, reason: ExitReason) => void;
   /**
@@ -1098,7 +1098,7 @@ export async function enlistScriptedRunner(
 
   /**
    * Starts a subagent from the parent's running turn and plays its turn, in
-   * the order a real harness reports it (spec 06 section 13.2). Waits for the
+   * the order a real harness reports it. Waits for the
    * subagent's turn to end, unless the step runs it in the background: then
    * the subagent's play is added to `background`, for `playScript` to wait
    * on. Fails if the subagent's play fails, or if the parent's script is
@@ -1491,7 +1491,7 @@ export async function enlistScriptedRunner(
       }
       // Without a subagent id, an interrupt stops all work in the session, even
       // while its own agent is idle and only subagents run. With one, it stops
-      // that subagent and every subagent below it (spec 06 section 13.4).
+      // that subagent and every subagent below it.
       case "sessionInterrupt": {
         const session = sessions.get(frame.sessionId);
         if (session === undefined) return;

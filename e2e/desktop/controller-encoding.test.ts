@@ -1,6 +1,6 @@
 /**
  * Tests that the app asks the saved controller for brotli, and only that
- * controller (spec 17, §Reaching the controller).
+ * controller.
  *
  * Chromium offers brotli to a localhost address on its own, so a stand-in on
  * 127.0.0.1 would see brotli asked for with or without main's hook. The

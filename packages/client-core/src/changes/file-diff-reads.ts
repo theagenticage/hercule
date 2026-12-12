@@ -1,7 +1,7 @@
 /**
  * How a client reads the File Diffs of a checkout's Changed Files: many to a
  * request, and again when the list says a file changed since its diff was
- * asked for (spec 17 §Change views; spec 14 builds the same). The desktop app
+ * asked for. The desktop app
  * and the web app read through the same batcher and the same check.
  */
 import { MAX_FILE_DIFFS_PER_READ, type DiffScope, type FileDiff } from "@hercule/contract";

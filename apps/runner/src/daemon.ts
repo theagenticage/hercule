@@ -92,7 +92,7 @@ export class ToolingUnavailable extends Schema.TaggedError<ToolingUnavailable>()
 
 /**
  * The runner could not open its file clock, the file whose ctime times every
- * command and edit it observes (spec 19 section 4.1). Reconnecting will not fix it.
+ * command and edit it observes. Reconnecting will not fix it.
  */
 export class FileClockUnavailable extends Schema.TaggedError<FileClockUnavailable>()(
   "FileClockUnavailable",
@@ -304,8 +304,7 @@ export const runDaemon = (
       folderProblems.reused(fileClockPath);
       // Install, once per start, the link and skill every session on this
       // machine uses to call Hercule. Doing it at every start means an upgraded
-      // binary replaces the previous build's symlink and skill text
-      // (spec 15 section 2, spec 06 section 9.3).
+      // binary replaces the previous build's symlink and skill text.
       const { binDir, herculeTool } = yield* prepareRunnerTooling(
         home,
         joinPath(locateRunnerDir(home), pin.storageDirectory),

@@ -414,7 +414,7 @@ type GatewayDelivery = Pick<StartDelivery, "runnerReachesMcpServers" | "harnessP
 /**
  * The one entry a start gives the harness: the MCP Gateway, which the runner
  * resolves against the controller's address and the session's token
- * (`SessionSpec.mcpServers`, spec 06 section 4).
+ * (`SessionSpec.mcpServers`).
  */
 const MCP_GATEWAY_ENTRY: HarnessMcpServer = {
   name: MCP_GATEWAY_ENTRY_NAME,
@@ -481,7 +481,7 @@ export interface StartNeeds {
     harnessId: string,
   ) => Effect.Effect<ReadonlyArray<ModelDeclaration> | undefined, SqlError>;
   /**
-   * Builds the session's coordination paragraph (spec 19 section 7.1), or
+   * Builds the session's coordination paragraph, or
    * returns `undefined` when the session gets none.
    */
   readonly buildCoordination: (sessionId: string) => Effect.Effect<string | undefined, SqlError>;
@@ -571,7 +571,7 @@ export interface AppliedReport {
   /**
    * `true` when the session's turn ended and no input was claimed for it, so
    * it stays idle. The caller may then tell the session about Discussions
-   * after the commit (spec 19 section 5.3).
+   * after the commit.
    */
   readonly turnEndedIdle?: true;
 }
@@ -2724,8 +2724,8 @@ const make = Effect.gen(function* () {
       }),
 
     /**
-     * Archives Threads for good, stamped with the caller, all at one time
-     * (spec 11 section 2, `session.archive`). Joins the caller's transaction.
+     * Archives Threads for good, stamped with the caller, all at one time.
+     * Joins the caller's transaction.
      * It checks no grant: the caller, `Live.archive`, has checked that only
      * the user archives.
      *
@@ -2874,8 +2874,8 @@ const make = Effect.gen(function* () {
       }),
 
     /**
-     * Returns a page of one agent's normalized stream, in position order
-     * (spec 11 section 2). Without `subagentId` it is the session's own
+     * Returns a page of one agent's normalized stream, in position order.
+     * Without `subagentId` it is the session's own
      * agent's, and with it that subagent's. Reads the session, and the
      * subagent when one is named, first: so a new session with no rows yet
      * returns an empty page, and a missing session or subagent fails with
@@ -2917,7 +2917,7 @@ const make = Effect.gen(function* () {
     /**
      * Returns a page of the messages that match a full-text search over every
      * session's transcript, best match first by default and in time order
-     * with a `sort` (spec 11 section 1.6). Every word of the text also matches
+     * with a `sort`. Every word of the text also matches
      * the start of a word. Each filter narrows the search; `agentId: "me"` and
      * `actor: "me"` are resolved from the calling session and fail with
      * `Validation` for any other caller. `bestPerSession` keeps the best
@@ -3164,7 +3164,7 @@ const make = Effect.gen(function* () {
           yield* sessions.replaceMcpServers(open.id, open.mcpServerIds);
         }
         // A session a tainted session starts, or a fork of a tainted one,
-        // starts tainted (spec 13 section 10).
+        // starts tainted.
         yield* taint.passOn(open.id, open.parentSessionId);
         if (open.spec.workspaceId !== null)
           yield* workspaces.retainForThread(open.id, open.spec.workspaceId);
@@ -3237,7 +3237,7 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const at = yield* nowIso;
         // A runner without the capability still gets the start, only without
-        // the session's skills (spec 03 section 2.2).
+        // the session's skills.
         const runnerLoadsSkills = (needs.runner.negotiatedCapabilities ?? []).includes(
           SKILLS_CAPABILITY,
         );
@@ -3386,7 +3386,7 @@ const make = Effect.gen(function* () {
             decidedSkills.set(row.agentId, skills);
             if (!runnerLoadsSkills && skills.length > 0) {
               // The Thread starts without the skills it should have, so its
-              // conversation says why (spec 06 section 9.4, Failures). A
+              // conversation says why. A
               // start that goes back to the queue because the runner
               // disconnected before the frame left writes the warning again
               // at its next claim, so the conversation can show it twice. When
@@ -3436,7 +3436,7 @@ const make = Effect.gen(function* () {
                 // to the frame only, never to the stored spec. The entry goes
                 // to every session whose runner and harness can take it, also
                 // one with an empty list, so a server added later works
-                // without a restart (spec 21 section 4.4).
+                // without a restart.
                 spec: {
                   ...spec.value,
                   ...(coordination === undefined ? {} : { coordination }),
@@ -3629,7 +3629,7 @@ const make = Effect.gen(function* () {
      *   interrupting the session's own agent stops all its work, its
      *   subagents' too.
      * - With `subagentId`, only the Requests of that subagent and of every
-     *   subagent below it are withdrawn (spec 10 section 7.6).
+     *   subagent below it are withdrawn.
      *
      * Reads the session in the caller's transaction, so it sees the Requests
      * open when the transaction runs. Does nothing for a Request whose
@@ -4051,7 +4051,7 @@ const make = Effect.gen(function* () {
           ...(claimed ? { sentAt: taking.at } : {}),
           ...(taking.stepIteration === undefined ? {} : { stepIteration: taking.stepIteration }),
         });
-        // Text from a tainted session taints its reader (spec 13 section 10).
+        // Text from a tainted session taints its reader.
         yield* taint.passOn(taking.sessionId);
         yield* provideSql(claimAttachments(created.id, references));
         // New work for a Thread the user marked Done means it is not done
@@ -4209,7 +4209,7 @@ const make = Effect.gen(function* () {
      * caller sends the row once this commits. Unlike every other input
      * write, it never reopens a Thread, never resumes a session and never
      * disarms the crash-loop guard: telling a session about Discussions is no
-     * reason to run it (spec 19 section 5.2).
+     * reason to run it.
      */
     storeClaimedDiscussionInput: (
       sessionId: string,
@@ -4487,7 +4487,7 @@ const make = Effect.gen(function* () {
 
     /**
      * Records the usage a running session's harness reported for the
-     * session's Provider Account (spec 06 section 18). Drops the report, and
+     * session's Provider Account. Drops the report, and
      * logs why, when the session is unknown, is held by another runner (a
      * runner may report only on sessions placed on it), has exited, or its
      * account's kind declares no `usage`, because then there is no gauge to
@@ -4643,7 +4643,7 @@ const make = Effect.gen(function* () {
 
     /**
      * Writes one folded report: its stream rows and the status change they
-     * cause commit together (spec 04, Truth model). Joins the caller's
+     * cause commit together. Joins the caller's
      * transaction, so the caller's other writes for the report commit with it.
      * Returns what is left to do after the commit, because that affects more
      * than this session's rows: an input claimed because a turn ended, which
@@ -4672,7 +4672,7 @@ const make = Effect.gen(function* () {
         //
         // A record-only `turn.completed` is the same: the end of a past turn
         // must not end the agent's current turn, so it closes no Request and
-        // ends no subagent (spec 06 section 6.2).
+        // ends no subagent.
         const eventChangesSession = before !== "exited" && !folded.recordOnly;
         // An archived session may still run until its stop arrives. A Request
         // it opens in that time would wait for an answer that is refused, so
@@ -4854,7 +4854,7 @@ const make = Effect.gen(function* () {
         }
         // Updated only after the commit: a failed transaction leaves the held
         // text and the sequence as they were. Nothing resends the frame,
-        // because there is no outbox yet (spec 03 section 2.3).
+        // because there is no outbox yet.
         //
         // The entry is removed when the session exits and on any event after
         // that. Otherwise an event for an exited session would put the entry

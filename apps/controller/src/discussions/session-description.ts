@@ -1,6 +1,6 @@
 /**
  * What a session is told about Discussions when it starts: the Discussions'
- * part of the coordination paragraph (spec 19 section 7.1). The controller
+ * part of the coordination paragraph. The controller
  * daemon puts it together with the other parts.
  */
 import type { Grant } from "@hercule/contract";

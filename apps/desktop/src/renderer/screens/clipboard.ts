@@ -2,7 +2,7 @@
  * Puts text on the system clipboard, from a click.
  *
  * Why not `navigator.clipboard.writeText`: main grants the renderer no
- * permission at all (spec 17, Security), and Chromium refuses that call
+ * permission at all, and Chromium refuses that call
  * without the `clipboard-sanitized-write` permission. The browser's copy
  * command needs no permission, only the click that runs it, and a `copy`
  * listener decides what it puts on the clipboard.

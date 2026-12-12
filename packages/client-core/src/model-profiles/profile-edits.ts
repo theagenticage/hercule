@@ -129,8 +129,8 @@ export const makeDefaultModelProfileEntry = (
 
 /**
  * Returns the profile without `entry`. The model is added to
- * `dismissedNewModels`, so the profile does not announce it as new again
- * (spec 06 §17.5). When the entry was the default, the default becomes the
+ * `dismissedNewModels`, so the profile does not announce it as new again.
+ * When the entry was the default, the default becomes the
  * first entry left in the profile, or `null` when none is left.
  */
 export const takeOutModelProfileEntry = (

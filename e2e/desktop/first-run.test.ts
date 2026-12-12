@@ -1,5 +1,5 @@
 /**
- * Tests the app's first run with no saved controller (spec 17, §First run),
+ * Tests the app's first run with no saved controller,
  * driven the way a user drives it: by the text on screen. `first-run-mac.test.ts`
  * tests the run on a Mac that starts Hercule itself.
  *

@@ -1,5 +1,5 @@
 /**
- * Where this controller stands in a promotion (spec 03 section 8), and the
+ * Where this controller stands in a promotion, and the
  * gate every writer passes through.
  *
  * The controller is in one of three phases:

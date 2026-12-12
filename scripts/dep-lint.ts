@@ -2,7 +2,7 @@
 /**
  * Enforces what each entrypoint may link: the runner's mode isolation (spec
  * 15 section 3, ADR 0018), the import rules of the desktop app's three
- * layers (spec 17, Package), and the ACP client, which the runner is to link and so
+ * layers, and the ACP client, which the runner is to link and so
  * must follow the runner's rule. `ENTRYPOINT_RULES` below lists every rule.
  *
  * The runner entrypoint's module graph MUST NOT include any controller
@@ -58,8 +58,7 @@
  * resolves a session from its start frame, imports `user-material/`. That
  * module finds the user's own skills and instructions in each harness's
  * default locations, and links Claude Code's into the instance home, for a
- * Thread on the local runner. Every other session stays isolated from them
- * (spec 06 section 9.1, ADR 0032).
+ * Thread on the local runner. Every other session stays isolated from them.
  *
  * One rule is about the workspace, not an import graph: the Agent SDK's eight
  * per-platform CLI packages (one is 196 MB) are excluded at install, and the
@@ -145,11 +144,11 @@ interface EntrypointRule {
 /** Why no layer of the desktop app links first-party code but what its rule allows. */
 const DESKTOP_PACKAGES_REASON =
   "The desktop app links no first-party code but each layer's own files and, where the layer\n" +
-  "allows them, @hercule/contract and @hercule/client-core (spec 17, Package). What\n" +
+  "allows them, @hercule/contract and @hercule/client-core. What\n" +
   "@hercule/protocol and @hercule/plugin-host define is imported through @hercule/contract,\n" +
   "which re-exports what a client needs; neither one belongs in apps/desktop/package.json.";
 
-/** The workspace packages a client of the public API may import (spec 17, Package). */
+/** The workspace packages a client of the public API may import. */
 const CLIENT_PACKAGES = ["contract", "client-core"];
 
 /**
@@ -284,7 +283,7 @@ const ENTRYPOINT_RULES: ReadonlyArray<EntrypointRule> = [
     reason:
       "The desktop renderer is a sandboxed web page, so it never imports electron or a Node built-in.\n" +
       DESKTOP_PACKAGES_REASON,
-    // All three layers import the IPC contract's folder (spec 17, Package). The
+    // All three layers import the IPC contract's folder. The
     // renderer needs the destination key that main uses too.
     firstParty: { own: [".", "../ipc"], packages: CLIENT_PACKAGES },
     forbidden: [
@@ -831,7 +830,7 @@ if (userMaterialImports.length > 0) {
     "user-material/ finds the user's own skills and instructions in each harness's default " +
       "locations, and links Claude Code's into the instance home. Only a Thread on the local " +
       "runner may see them; every other session stays isolated from the user's own material " +
-      "(spec 06 section 9.1, ADR 0032). So the one file that may import the folder is " +
+      ". So the one file that may import the folder is " +
       "sessions/context.ts, which resolves a session from its start frame and calls the " +
       "folder only when the frame's userMaterial flag is set. Make the call there, and pass " +
       "what the other file needs through the session's context.",

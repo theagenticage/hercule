@@ -1,8 +1,7 @@
 /**
  * The facts each event `event.query` lists carries: the signals that name the
  * event, and the live Subscriptions that received it. Triage reads them to set
- * aside what is already known or in flight, and to never raise a signal twice
- * (spec 10 section 2.2).
+ * aside what is already known or in flight, and to never raise a signal twice.
  *
  * This domain cannot import the signals, subscriptions, sessions or runs
  * domains, because they import this one. So it reads their tables directly.

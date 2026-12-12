@@ -14,7 +14,7 @@ A handoff is often the start of a chain, not one run. A Linear issue goes to Imp
 
 Four designs were prototyped. The one chosen, Round Trip, brought each result back to To do as a new signal. Working that into the model showed where the follow-up must not live:
 
-- **Not on the Signal.** A signal is a snapshot that resolves once (spec 10 §9.1). Giving it a lifecycle (working, landed, attempt 2) breaks that.
+- **Not on the Signal.** A signal is a snapshot that resolves once. Giving it a lifecycle (working, landed, attempt 2) breaks that.
 - **Not on the run.** One run cannot carry a chain whose steps go to different workflows, so a run that waits for the user's answer solves the wrong problem.
 - **Not in the workflows.** A workflow that creates Tasks or raises "come and look" signals has to know how Intake works. A workflow should stay generic: the user can run it by hand, and then nothing about it should show up in Intake.
 - **Not in a new record.** A Handoff or Case record would copy what a Task already is.

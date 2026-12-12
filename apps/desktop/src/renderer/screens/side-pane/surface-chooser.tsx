@@ -1,6 +1,6 @@
 /**
  * "Open a surface": what the side pane shows while it holds no tab, in its
- * middle (spec 17 §Change views). It lists the surfaces the "+" menu lists,
+ * middle. It lists the surfaces the "+" menu lists,
  * with the same keys.
  */
 import { useEffect, useId, type JSX } from "react";

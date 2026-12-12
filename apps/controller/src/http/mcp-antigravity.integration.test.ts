@@ -28,7 +28,7 @@
  *   in front of the gateway. `agy` holds no MCP session on the era it takes,
  *   so there is none to drop at the gateway.
  * - **The token in files.** `agy` keeps the token it was given in the
- *   conversation database of the Harness Home (spec 06 section 10.5). This
+ *   conversation database of the Harness Home. This
  *   file checks only what the adapter reports.
  *
  * Skipped when there is no `agy` binary (`HERCULE_AGY_TEST_BINARY`, or `agy`
@@ -226,7 +226,7 @@ describe.skipIf(skipReason !== undefined)(
           ).toEqual([`${SERVER_NAME}__whoami`]);
           expect(readUpstreamTools(upstream), why).toEqual(["whoami"]);
 
-          // The item names the server and the tool apart (spec 06 section 6.3).
+          // The item names the server and the tool apart.
           const [call, ...others] = readCompletedMcpCalls(turn.events);
           expect(others, why).toEqual([]);
           expect(call, why).toMatchObject({

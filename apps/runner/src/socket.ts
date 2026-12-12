@@ -220,8 +220,7 @@ export interface ConnectOptions {
   readonly storageDir: string;
   /**
    * The directory that holds the empty working directory of each session
-   * without a workspace. Each one is removed when its session exits
-   * (spec 06 section 9.1).
+   * without a workspace. Each one is removed when its session exits.
    */
   readonly scratchDir: string;
   /**
@@ -271,7 +270,7 @@ export interface ConnectOptions {
   readonly sessionLanes: SessionLanes;
   /** `<home>/runner/bin`, holding the `hercule` symlink every session gets on `PATH`. */
   readonly binDir: string;
-  /** How sessions call Hercule as a tool, resolved once at runner start (spec 06 section 9.3). */
+  /** How sessions call Hercule as a tool, resolved once at runner start. */
   readonly herculeTool: HarnessRunnerContext["herculeTool"];
   /** The record of the folders harness adapters make for their processes. */
   readonly recordedFolders: RecordedFolders;
@@ -507,8 +506,7 @@ export const connect = (
     ): HarnessRunnerContext => {
       const home = createHarnessHome(options.storageDir, harnessAccount.harnessHome);
       // Probes, logins and installs have no working directory. Only sessions
-      // have one, and the session supervisor builds its own context
-      // (spec 06 section 4.2).
+      // have one, and the session supervisor builds its own context.
       return {
         cwd: null,
         home,
@@ -1072,8 +1070,8 @@ export const connect = (
           case "sessionStop":
             // A stop does not wait behind its session's frames, and nothing
             // waits behind it: it must reach a start that is still starting,
-            // so the start refuses its input instead of handing it over
-            // (spec 06 section 4.2). An input still waiting in the lane is
+            // so the start refuses its input instead of handing it over.
+            // An input still waiting in the lane is
             // then refused too. `stop` records the stop now, and the effect
             // it returns asks the adapter to stop the harness.
             return yield* Effect.asVoid(Effect.forkIn(supervisor.stop(message), connection));
@@ -1331,7 +1329,7 @@ export const connect = (
       // receive any of them. The supervisor watched every event while no
       // connection was attached, but the ones produced then are lost on the
       // way to the controller: the runner has no outbox yet that keeps events
-      // for replay (spec 03 section 2.3).
+      // for replay.
       yield* supervisor
         .attach({ controllerReadsFilesEdited: proved.controllerReadsFilesEdited })
         .pipe(Scope.provide(connection));

@@ -1,5 +1,5 @@
 /**
- * The Posts of an open Discussion, oldest first (spec 19 section 8.2). A
+ * The Posts of an open Discussion, oldest first. A
  * Post from a session's agent shows its face, its name as a link to its
  * thread, its time, and its text as Markdown. A system Post is one quiet
  * line. The list is drawn whole, because a Discussion holds at most 200 Posts

@@ -47,8 +47,8 @@ npmRebuild: false
 
 # The `edge-build` job in CI signs the release package with one self-signed
 # certificate, which it names in `CSC_NAME`, so every edge build has the same
-# designated requirement and the Keychain keeps trusting it after an update
-# (spec 17). Elsewhere electron-builder signs with the first code-signing
+# designated requirement and the Keychain keeps trusting it after an update.
+# Elsewhere electron-builder signs with the first code-signing
 # identity it finds in the keychain, which on a developer's Mac may be their
 # own, and a build that finds none is signed ad hoc. The test package is always
 # signed ad hoc (see `package` in package.json).

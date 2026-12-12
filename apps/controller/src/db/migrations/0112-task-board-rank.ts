@@ -1,6 +1,6 @@
 /**
  * Gives a Task its place on the Work board and the failure it shows, and
- * gives a session the time its last turn ended (spec 09).
+ * gives a session the time its last turn ended.
  *
  * - `tasks.board_rank` orders the cards of one cell, a cell being the Tasks
  *   with the same `(project_id, stage)`. It is a string of digits from the 62

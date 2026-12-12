@@ -28,7 +28,7 @@ export const CANCELLED_APPROVAL: ApprovalOutcome = { outcome: "cancelled" };
 /**
  * The reply to a question Request that nobody can answer. It is `decline`, not
  * `cancel`: `agy` was recorded taking `decline` (the model reads "User Skipped"
- * and the turn goes on), while `cancel` was never recorded (spec 06 section 6.5).
+ * and the turn goes on), while `cancel` was never recorded.
  */
 export const CANCELLED_QUESTION: ElicitationReply = { action: "decline" };
 
@@ -132,8 +132,8 @@ const MAX_FORM_CHARACTERS = Math.floor(MAX_FRAME_BYTES / 8);
  *
  * - one with an empty title, because it could not be shown;
  * - one whose title repeats an earlier option's, because the answer is sent
- *   back as the label and two options with one label could not be told apart
- *   (spec 06 section 6.5, as for Claude Code and Codex). The user can still
+ *   back as the label and two options with one label could not be told apart.
+ * The user can still
  *   type that option's text when the form has a `qN_other` field.
  */
 const readChoices = (

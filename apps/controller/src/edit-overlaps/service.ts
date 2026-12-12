@@ -1,5 +1,5 @@
 /**
- * The Edit Overlap operations (spec 19 section 4): recording the files a
+ * The Edit Overlap operations: recording the files a
  * session edited, and putting the sessions that edited the same file into one
  * overlap Discussion.
  *
@@ -150,8 +150,8 @@ const make = Effect.gen(function* () {
   return {
     /**
      * Records the files a session edited, then puts it into overlap
-     * Discussions with the unfinished sessions that edited the same files
-     * (spec 19 section 4.3). Returns the sessions that joined a Discussion,
+     * Discussions with the unfinished sessions that edited the same files.
+     * Returns the sessions that joined a Discussion,
      * which now have a pending entry to be told, each once.
      *
      * A file whose repository is not checked out in the session's workspace
@@ -174,7 +174,7 @@ const make = Effect.gen(function* () {
         const recorded: Array<OverlapFile> = [];
         for (const { resourceId, path } of files) {
           // The controller records only a repository that is checked out in
-          // the session's workspace (spec 19 section 4.1). A late report for
+          // the session's workspace. A late report for
           // a workspace whose checkout is gone drops its edits.
           const repository = repositories.find((candidate) => candidate.resourceId === resourceId);
           if (repository === undefined) continue;
@@ -192,7 +192,7 @@ const make = Effect.gen(function* () {
 
     /**
      * Handles the files an unfinished session edited that another unfinished
-     * session edited too (spec 19 section 4.3), for a Thread that was
+     * session edited too, for a Thread that was
      * reopened or a session resumed: it meets the sessions that edited the
      * same files while it was finished. Returns the
      * sessions that joined a Discussion, each once. A file of a repository

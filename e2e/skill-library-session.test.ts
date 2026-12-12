@@ -1,6 +1,6 @@
 /**
  * Tests that Claude Code, Codex and pi Threads get the Skill Library on every
- * runner, through the release binary (spec 06 section 9.4).
+ * runner, through the release binary.
  *
  * The controller runs in one temporary home, and a second runner joins it from
  * a home of its own, as a machine elsewhere on the fleet would. Each harness

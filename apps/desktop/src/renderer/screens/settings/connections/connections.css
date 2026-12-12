@@ -183,7 +183,7 @@
   margin: calc((1lh - 7px) / 2) 8px 0 0;
 }
 
-/* A narrow window (spec 17 §Settings, The frame). While the body is narrower
+/* A narrow window. While the body is narrower
    than 640px, where the name's column would be squeezed to nothing, each row
    stacks: the mark, then the name with the account under it, the bars with
    the event count beside them, and the health, then ⋯. The column headings

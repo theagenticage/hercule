@@ -50,7 +50,7 @@
  *   startup file, `apps/desktop/out/main/index.js`.
  * - `--guide`, with either form, warns about a build over its budget and
  *   passes it. The desktop app's budgets are guides during its first
- *   milestone (spec 17 §Budgets), so its build uses this; the web app's
+ *   milestone, so its build uses this; the web app's
  *   budget still fails the build.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -63,7 +63,7 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 /** The largest the first screen's JavaScript may be, gzipped. */
 const FIRST_SCREEN_BUDGET_BYTES = 250 * 1024;
 
-/** The largest main's startup file may be, minified (spec 17 §Performance, Budgets). */
+/** The largest main's startup file may be, minified. */
 const MAIN_STARTUP_BUDGET_BYTES = 170 * 1024;
 
 /** Returns the size of `content` gzipped, the way the first-screen budget counts it. */

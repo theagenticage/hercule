@@ -1,5 +1,5 @@
 /**
- * Tests a machine's Activity page (spec 17 §Fleet, Activity): its header, the
+ * Tests a machine's Activity page: its header, the
  * days and entries, the filters, an entry that unfolds, and reading older
  * pages as the user scrolls or filters.
  */

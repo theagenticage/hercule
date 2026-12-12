@@ -8,7 +8,7 @@ import { NoControllerFirstRun } from "./-welcome";
 
 /**
  * The first run: the welcome, then the four steps that set Hercule up, then
- * All set (spec 17, The first run).
+ * All set.
  *
  * The route is split into a chunk of its own, with the room and every step,
  * and only a first run loads it. Its guard and its loader stay in the main

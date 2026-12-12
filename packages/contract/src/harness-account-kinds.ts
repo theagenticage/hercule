@@ -6,7 +6,7 @@ type HarnessKindSupport = Harness["runs"][number]["kinds"][number];
 
 /**
  * Checks the declarations on both sides for whether an account kind can run in
- * a harness (spec 06 §15.4). Returns `disallowed-by-provider` when the kind's
+ * a harness. Returns `disallowed-by-provider` when the kind's
  * `harnesses` does not list the harness, else `unsupported-by-harness` when
  * the harness's `runs` does not list the provider and the kind, else `runs`
  * with the harness's entry for the kind. The provider's terms are checked

@@ -1,6 +1,6 @@
 /**
  * A list grouped by project, at one of its two widths: the Discussions list
- * and the Wiki list (spec 19 §8.2).
+ * and the Wiki list.
  *
  * - The table, while nothing is open: the column heads in a sticky band as
  *   tall as the floating header, then each project's heading, its

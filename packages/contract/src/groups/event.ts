@@ -12,8 +12,7 @@
  *
  * Each event `query` returns carries the signals that name it and the live
  * Subscriptions that received it, read for the whole page at once, so triage
- * can tell what is already known or in flight with no request per event
- * (spec 10 section 2.2).
+ * can tell what is already known or in flight with no request per event.
  *
  * The `runId` filter from spec 11 is missing here: events are not linked to
  * runs yet, and a filter that always returns an empty page would mislead the

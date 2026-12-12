@@ -53,7 +53,7 @@ export interface HarnessRunnerContext {
    * runner made for a session with no workspace. For a text generation, the
    * scratch directory the runner made for that one call. `null` only for
    * operations that run no session and no text generation: a probe, an
-   * install or a login (spec 06 section 4).
+   * install or a login.
    */
   readonly cwd: string | null;
   /**
@@ -64,7 +64,7 @@ export interface HarnessRunnerContext {
   readonly binary: string | undefined;
   /**
    * The complete environment the harness is spawned with. The runner builds it
-   * once, in layers: its own environment, then Hercule's own keys (spec 06 section 4). It
+   * once, in layers: its own environment, then Hercule's own keys. It
    * never overrides `HOME`, and it holds no credential: the adapter adds that.
    */
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -93,7 +93,7 @@ export interface HarnessRunnerContext {
   readonly credential?: HarnessCredential;
   /**
    * Hercule as a tool for the agent, resolved once by the runner. Each adapter
-   * installs it in its harness's own way (spec 06 section 9.3). It holds the
+   * installs it in its harness's own way. It holds the
    * orientation every session's instructions start with, the skill text, and
    * the Claude plugin directory the runner wrote the skill into.
    */
@@ -112,7 +112,7 @@ export interface HarnessRunnerContext {
    * The user's own material this session's harness is given.
    * The field being present is what marks the session as one that sees User
    * Material: a Thread on the controller's local runner, whose start frame
-   * has the `userMaterial` flag set (spec 06 section 9.1). The field is
+   * has the `userMaterial` flag set. The field is
    * absent for every other session, and for a probe, an install or a login,
    * so their adapters keep the harness isolated.
    */
@@ -225,7 +225,7 @@ export interface EditMarks {
 /**
  * The context of a session start: the runner's context plus the MCP servers
  * the harness is given, with the controller's address and the session's token
- * already filled in (spec 06 section 4). Today the one entry is the MCP
+ * already filled in. Today the one entry is the MCP
  * Gateway. The runner builds the list from the start frame's
  * `SessionSpec.mcpServers`, so the adapter never reads the token from
  * anywhere else. Empty when the frame has none. A probe, an install, a login
@@ -413,7 +413,7 @@ export interface HarnessAdapter {
 
   /**
    * The adapter's single output: the normalized events of every session it
-   * hosts, on one stream keyed by `sessionId` (spec 06 section 4). The stream
+   * hosts, on one stream keyed by `sessionId`. The stream
    * is unbounded and does not replay, so a subscriber that starts after a
    * session started misses that session's earlier events. The runner
    * subscribes once, at startup.
@@ -434,7 +434,7 @@ export interface HarnessAdapter {
   /**
    * Starts one session and returns its binding. The caller passes the Hercule
    * session id because the controller assigns it, not the harness. The binding
-   * links it to the harness's native session id (spec 06 section 4.1).
+   * links it to the harness's native session id.
    *
    * Each adapter decides where the native id comes from. The Claude CLI sends
    * no init message until the first turn, so waiting for the id there would
@@ -483,8 +483,7 @@ export interface HarnessAdapter {
    *
    * - Without `subagentId`, it stops all work: the turn of the session's own
    *   agent and every running subagent.
-   * - With `subagentId`, it stops that subagent and every subagent below it
-   *   (spec 06 section 13.4).
+   * - With `subagentId`, it stops that subagent and every subagent below it.
    */
   readonly interrupt: (sessionId: string, subagentId?: SubagentId) => Effect.Effect<void>;
 
@@ -544,7 +543,7 @@ export interface HarnessAdapter {
    * Succeeds when the session has no files left. Fails with an `AdapterError`
    * whose message is the reason a file could not be deleted, such as
    * "permission denied". The runner calls it only for an archived session,
-   * after it removed that session's workspace (spec 06 section 4).
+   * after it removed that session's workspace.
    */
   readonly deleteSessionFiles: (
     home: string,

@@ -198,7 +198,7 @@ const describeSecurityExit = (result: SecurityResult, item: string): string => {
  *
  * There is no way to hand it a password on stdin, so the key is on the command
  * line for the lifetime of the process, visible to `ps` for the same OS user.
- * Hercule's perimeter is one user's own machine (spec 13 section 1), and this
+ * Hercule's perimeter is one user's own machine, and this
  * happens once, at first run.
  */
 export const spawnSecurity: SecurityRunner = async (argv) => {
@@ -288,7 +288,7 @@ export const createKeychainStore = (
   };
 };
 
-/** Which store this platform uses when the caller does not say (spec 13 section 2.2). */
+/** Which store this platform uses when the caller does not say. */
 export type MasterKeyBackend = "keychain" | "file";
 
 /** macOS keeps the key in the login keychain; every other platform in the file. */
@@ -377,7 +377,7 @@ const buildLostKeyError = (
  * database holds encrypted secrets.
  *
  * The boot calls it on the writer-only client, before the migrations, because
- * a migration may encrypt secrets again (spec 04, boot order). So a controller
+ * a migration may encrypt secrets again. So a controller
  * that cannot open its key stops before it changes the database.
  */
 export const openExistingMasterKey = (

@@ -1,6 +1,6 @@
 <!--
   PROTOTYPE - throwaway. Ticket: https://github.com/rogierpennink/hercule/issues/160
-  Question: what makes the codexlip composer (spec 14 §The composer; prototype/app-shell.html at 96b3c40)
+  Question: what makes the codexlip composer
   much friendlier for a human, on a draft thread and on an active one, inside docs/design-language.md?
 
   Round 1 (61d5a8d) put three shapes side by side and the lip won. Round 2 (5ee4b5a) made the model menu
@@ -308,7 +308,7 @@ const catalogs = () => stateKey() === "fresh"
 let RECENT = [["cc-personal", "claude-opus-5"], ["codex", "gpt-5.6"]];
 
 /* ============ the thread: draft or active ============ */
-/* a workspace (spec 02): primary = a repo's shared checkout on one machine; ephemeral = a worktree per repo on a new branch, named after it */
+/* a workspace: primary = a repo's shared checkout on one machine; ephemeral = a worktree per repo on a new branch, named after it */
 let WS;
 const wsOf = (id) => WS.find((w) => w.id === id) || null;
 const DEFAULT_CONFIG = { instanceId: "cc-personal", model: "claude-sonnet-5", options: { effort: "medium", fast: false, thinking: "off", ctx: "200k" }, accessMode: "approval-required", runnerId: "laptop", workspace: "primary:webshop", branch: null };

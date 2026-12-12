@@ -707,7 +707,7 @@ const make = Effect.gen(function* () {
    * - A session may ask only for the Agent's mode or a less permissive one.
    *   Otherwise a session could give a worker more access to the machine than
    *   the Agent was configured for. This is the same escalation the grant
-   *   rule above prevents, on the other axis (spec 13 section 6.3).
+   *   rule above prevents, on the other axis.
    *
    * The order is the one `findNearestSupportedAccessMode` uses, so "more
    * permissive" means the same here as in the harness fallback.
@@ -960,7 +960,7 @@ const make = Effect.gen(function* () {
 
   /**
    * Returns the ids of the MCP Servers a Thread starts with when its spawn
-   * gives no list (spec 21 section 4.3):
+   * gives no list:
    *
    * - a Thread a session starts gets a copy of the calling session's list;
    * - a Thread the user starts gets the list of its Project, or, when it has
@@ -1120,7 +1120,7 @@ const make = Effect.gen(function* () {
    *
    * `prepare` builds the `Placing` and is the part of the call that can be
    * refused. It runs inside the transaction, so it may wait on nothing but the
-   * database and short local checks (spec 04, the transaction rule). The
+   * database and short local checks. The
    * runner is told only after the commit.
    *
    * With a `dedupKey`, the key is looked up in the same transaction, before
@@ -1463,8 +1463,7 @@ const make = Effect.gen(function* () {
      * more than the session's own profile, or the session could start a Thread
      * on `unrestricted` and drive it. An Agent has a profile of its own, so any
      * actor may spawn from an Agent, up to the grants that actor has, and at
-     * or below the Agent's access mode. The user's overrides are unrestricted
-     * (spec 13 section 6.3).
+     * or below the Agent's access mode. The user's overrides are unrestricted.
      *
      * Where the session runs depends on who spawns it:
      *
@@ -1637,7 +1636,7 @@ const make = Effect.gen(function* () {
                 ? yield* chooseDefaultMcpServerIds(actor, caller, project)
                 : [];
           // A Thread that names no model starts on its project's default entry
-          // when the project has a profile (spec 06 section 17.9). An Agent
+          // when the project has a profile. An Agent
           // keeps its own entry.
           if (
             threadDefaults !== undefined &&
@@ -1840,7 +1839,7 @@ const make = Effect.gen(function* () {
      * exited parent left behind. Returns the new session. Fails with
      * `InvalidState` when the parent is archived. It runs on the same
      * runner, account and harness as the parent, because that is where the native
-     * state is (spec 06 section 4.1). Resuming the parent itself is done by
+     * state is. Resuming the parent itself is done by
      * `session.input`.
      *
      * Only the user, or a session that holds the `thread.start` grant, may

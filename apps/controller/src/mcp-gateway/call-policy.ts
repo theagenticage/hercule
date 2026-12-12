@@ -1,5 +1,5 @@
 /**
- * What the MCP Gateway does with a `tools/call` (spec 21 sections 3.5 to 3.9):
+ * What the MCP Gateway does with a `tools/call`:
  * decides whether the call may go on, sends it through the catalogue, tells the
  * Thread about a refusal, and writes the audit entry. It answers every call
  * with a tool result. A refusal is a tool result with `isError: true`.
@@ -209,7 +209,7 @@ export const makeCallPolicy = Effect.gen(function* () {
    * Handles a call the controller is frozen or sealed for: writes one line to
    * the controller's log and answers with the gate's message. Nothing is
    * written to the database, so there is no audit entry and no Thread line.
-   * The one place that decision lives (spec 21 section 3.9).
+   * The one place that decision lives.
    */
   const refuseWhileNotServing = (
     sessionId: string,
@@ -238,7 +238,7 @@ export const makeCallPolicy = Effect.gen(function* () {
     // call that is interrupted or dies ends as `failed`.
     let outcome: CallOutcome = { _tag: "failed" };
     // The catalogue found the controller frozen or sealed after all: that
-    // refusal is logged and answered, never audited (spec 21 section 3.9).
+    // refusal is logged and answered, never audited.
     let notServing = false;
 
     const refuse = (refusal: Refusal): Effect.Effect<McpSchema.CallToolResult> => {

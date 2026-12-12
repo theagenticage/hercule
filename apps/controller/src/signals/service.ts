@@ -922,7 +922,7 @@ const make = Effect.gen(function* () {
      *
      * In the same transaction, the core offers an Ignore Rule for each group
      * of a plugin kind whose last five signals the user has now marked done
-     * without answering (spec 10 §9.9, "The core suggests rules").
+     * without answering.
      *
      * Fails with:
      *

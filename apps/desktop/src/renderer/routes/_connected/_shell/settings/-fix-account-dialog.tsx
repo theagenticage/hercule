@@ -22,7 +22,7 @@ export type CredentialFix = Extract<AccountFix, { kind: "replace-key" | "new-tok
 
 /**
  * Renders the flow that gives the Provider Account `account` a new
- * credential, over whatever is open (spec 17 §Settings, Providers). It reuses
+ * credential, over whatever is open. It reuses
  * the flows that exist, and starts no new one:
  *
  * - Replace key: the first run's entry of a credential field, in a dialog.

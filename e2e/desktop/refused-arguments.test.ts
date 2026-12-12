@@ -1,6 +1,6 @@
 /**
  * Tests that the release package refuses to start with a command-line
- * argument that is not on its short list (spec 17, §Security baseline),
+ * argument that is not on its short list,
  * because many switches would let another program read the signed-in
  * session. The cases are a sample of those, some written the ways Chromium
  * still reads as a switch, with leading whitespace or one dash. An argument

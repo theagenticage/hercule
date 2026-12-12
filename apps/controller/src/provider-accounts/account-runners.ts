@@ -1,6 +1,6 @@
 /**
- * Decides on which runners a Provider Account can run in a harness now
- * (spec 03 section 5.1, spec 06 section 15.5), and which models to show for
+ * Decides on which runners a Provider Account can run in a harness now,
+ * and which models to show for
  * it. Session placement, resuming, agent steps, the default thread account
  * and text generation all ask this one module, so they cannot disagree.
  */
@@ -83,7 +83,7 @@ export const findRunnerRefusal = (available: AccountRunners, runnerId: string): 
  * any runner, else an empty list.
  *
  * This is what the harness can run, and where a model's options and image
- * input come from (spec 06 section 16.4). Which models the account may use is
+ * input come from. Which models the account may use is
  * its Model Catalog, not this list.
  *
  * `snapshots` are the account's snapshots in that harness. A key or token

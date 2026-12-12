@@ -3,7 +3,7 @@
  * what each answer the request offers will do. It lives here rather than in a
  * component because no screen may drop or reword the line that describes an
  * answer: the user must see what a click does, in the same words on every
- * screen (spec 10 §7.4, spec 14 §Answers as a ledger).
+ * screen.
  */
 import {
   APPROVAL_ANSWER_LABELS,
@@ -36,7 +36,7 @@ export interface ApprovalRow {
 /**
  * One option of a question, kept as two parts rather than one line: the card
  * shows the label and its meaning in the same two columns as the answer rows
- * below it (spec 14 §Measurements).
+ * below it.
  */
 export interface ApprovalOption {
   /** The short label the harness put on the option. */
@@ -132,7 +132,7 @@ export interface ApprovalCard {
   readonly code: boolean;
   /**
    * The changes a `file_change_approval` proposes, one entry per file, when
-   * its harness stated them (spec 06 §6.5). Empty for every other kind, and
+   * its harness stated them. Empty for every other kind, and
    * for a request that names only paths. A path shown here is not repeated
    * in `subject`.
    */

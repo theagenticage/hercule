@@ -372,7 +372,7 @@ describe("permissions", () => {
    * though main denies it the local-network permissions. The day an Electron
    * release turns the checks on, this test fails, and main's permission
    * handler must then grant `local-network-access`, `local-network` and
-   * `loopback-network` to app://hercule alone (spec 17, §Security baseline).
+   * `loopback-network` to app://hercule alone.
    */
   it("reaches a loopback controller with every permission denied", async () => {
     const controller = await startServerForTest((_request, response) => {

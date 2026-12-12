@@ -1,6 +1,6 @@
 /**
  * The runner metrics service: the history of each runner's Runner Metrics,
- * kept one row per runner per minute (spec 03 section 4.3).
+ * kept one row per runner per minute.
  *
  * `record` and `prune` are for the controller itself, so they check no grant.
  * `query` is the public read.

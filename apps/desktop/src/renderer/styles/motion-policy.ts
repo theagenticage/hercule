@@ -27,7 +27,7 @@ const PAINT_PROPERTIES = [
 /**
  * The stylesheets of the desk (`screens/desk/`), which Work and the Inbox draw,
  * of the Work board (`screens/work/`) and of the Inbox (`screens/inbox/`) keep
- * the amended motion rule for Work and the Inbox (spec 17 §Performance, rule 2). The drawing's motion tokens run longer
+ * the amended motion rule for Work and the Inbox. The drawing's motion tokens run longer
  * than `--dur-3` and are named by who caused the motion, so these stylesheets
  * may transition for a `--m-*` duration, up to `--m-long` (560 ms), which is
  * for a one-off moment such as a landing ring. They may also transition

@@ -1,6 +1,6 @@
 /**
  * A Review Comment in the Changes surface's margin, and the form a new one is
- * written in (spec 14 §Change views on the thread surface). Both sit under
+ * written in. Both sit under
  * the lines they are about, in the diff's annotation slots, which are in the
  * page's own tree.
  */

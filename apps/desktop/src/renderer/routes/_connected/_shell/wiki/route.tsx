@@ -24,7 +24,7 @@ import {
 } from "../../../../screens/wiki/wiki-list-rows";
 
 /**
- * Wiki: the list of wiki pages and the open page (spec 19 section 8.2). It
+ * Wiki: the list of wiki pages and the open page. It
  * is the layout route of the wiki pages, so the list keeps its place while
  * pages open and close under it (`$pageId.tsx`). The list is one list at three
  * widths:

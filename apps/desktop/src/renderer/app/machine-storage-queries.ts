@@ -1,6 +1,6 @@
 /**
- * The reads of a machine's Storage section besides the shell's workspaces
- * (spec 17 §Fleet, A machine's page, point 5): what the runner negotiated, and
+ * The reads of a machine's Storage section besides the shell's workspaces:
+ * what the runner negotiated, and
  * the Threads of the workspaces that are idle. The machine page's loader reads
  * both before the page renders (`loadMachineStorage`), the Storage section
  * draws them (`useIdleWorkspaceThreads`), and the cleanup dialog's button

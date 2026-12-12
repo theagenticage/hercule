@@ -44,14 +44,14 @@ const BACKOFF_MILLIS = [
  * Returns how long a server that could not be reached waits before the next
  * check. `failedChecks` counts the failed checks in a row, this one included:
  * 1 minute after the first, then 5 minutes, 15 minutes, 1 hour, and every hour
- * after that (spec 21 section 5.3).
+ * after that.
  */
 const computeBackoffMillis = (failedChecks: number): number =>
   BACKOFF_MILLIS[Math.min(Math.max(failedChecks, 1), BACKOFF_MILLIS.length) - 1] as number;
 
 /**
  * Builds the edit that stores a failure of a server: a failed check, or a
- * failure of a call that is about the whole server (spec 21 section 5.3). A
+ * failure of a call that is about the whole server. A
  * server that cannot be reached backs off: the failures in a row are counted
  * and the next check is planned by `computeBackoffMillis`. Any other failure
  * waits a day. The tools are left as they were. `protocolVersion` is the MCP
@@ -148,8 +148,8 @@ export const parsePluginId = (contributionId: string): string =>
   contributionId.slice(0, contributionId.indexOf("/"));
 
 /**
- * Returns whether a server of this kind entering `status` raises a Notification
- * (spec 21 section 5.5). Every server does for `unreachable` and `error`. A
+ * Returns whether a server of this kind entering `status` raises a Notification.
+ * Every server does for `unreachable` and `error`. A
  * server added by URL also does for `needs-sign-in`, because only the user can
  * sign it in again. A plugin server never does: its status follows its
  * Connection, which raises a Notification of its own.

@@ -37,7 +37,7 @@ export interface AccessModeMenuItem {
   readonly unsupportedReason: string | null;
 }
 
-/** Each says what the mode is, short, and promises nothing about one harness: what a harness does under a mode is its own (spec 06 §8). */
+/** Each says what the mode is, short, and promises nothing about one harness: what a harness does under a mode is its own. */
 const MEANINGS: Readonly<Record<AccessMode, string>> = {
   "approval-required": "approval for actions",
   "auto-accept-edits": "edits allowed, approval for the rest",
@@ -117,7 +117,7 @@ export const buildAssistantAccessModeSetting = (
  * in a project whose Model Profile runs another harness. The note lists the
  * modes the default model's harness does not support, so the user still
  * knows. It leaves out what the value runs as, because that holds only on
- * that harness (spec 06 §8.4).
+ * that harness.
  */
 export const buildThreadDefaultAccessModeSetting = (
   harnesses: readonly Harness[],

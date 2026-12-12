@@ -1,6 +1,6 @@
 /**
- * What a Provider Account's own probes say about a model in a harness
- * (spec 06 §15.4). The controller uses these functions when it resolves a
+ * What a Provider Account's own probes say about a model in a harness.
+ * The controller uses these functions when it resolves a
  * Model Profile entry and when it writes a profile, and the clients use the
  * same functions to draw an entry the harness does not know. Because they
  * share one implementation, a refusal and its warning in the UI never

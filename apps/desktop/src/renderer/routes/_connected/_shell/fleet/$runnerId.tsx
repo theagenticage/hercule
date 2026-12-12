@@ -70,7 +70,7 @@ const SECTIONS = [
 ];
 
 /**
- * One machine's page (spec 17 §Fleet, A machine's page): its head, then what
+ * One machine's page: its head, then what
  * `describeMachinePage` puts before and at the top of the Capacity section
  * (the room line, or the banner of a machine that is away, and the blocks of
  * its Runner Problems), then its instruments, the

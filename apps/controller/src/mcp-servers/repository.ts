@@ -26,7 +26,7 @@ export interface StoredMcpTool {
 }
 
 /**
- * Where an MCP Server comes from, as its row stores it (spec 21 section 2):
+ * Where an MCP Server comes from, as its row stores it:
  *
  * - `plugin`: a plugin's contribution, reached with one of its Connections.
  * - `url`: an address the user gave, reached with the server's own sign-in.

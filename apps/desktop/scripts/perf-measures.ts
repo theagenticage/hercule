@@ -37,7 +37,7 @@ export const BUDGET = {
   // on its own, 0 to 2 times a second in the baseline, so that is the most a
   // renderer doing nothing for the app can show.
   rendererWakeups: 2,
-  // One frame at 60 Hz (spec 17 §Budgets). The thread list reads every
+  // One frame at 60 Hz. The thread list reads every
   // thread again on each `session` nudge; past this limit it moves to
   // updating only the threads the nudge names.
   rendererMainThreadPerNudgeMs: 16,

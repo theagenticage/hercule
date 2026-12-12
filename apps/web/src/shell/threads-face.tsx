@@ -150,7 +150,7 @@ export function ThreadsFace({
         </button>
         {/* The New project button. It shows a `+`, like the project and
             workspace headers below, because the marks family has no folder
-            glyph and its set of glyphs is closed (spec 14 §Iconography). */}
+            glyph and its set of glyphs is closed. */}
         <button
           type="button"
           aria-label="New project"
@@ -334,8 +334,8 @@ function WorkspaceLane({
           selected={row.id === current}
         />
       ))}
-      {/* The draft is the lane's last row, just as it is the last thread tab
-          (spec 14 §The thread surface). */}
+      {/* The draft is the lane's last row, just as it is the last thread tab.
+         */}
       {lane.draft ? (
         <div className="flex items-center gap-2 rounded-control px-2.5 py-[7px] text-row text-muted">
           {/* The same marker column a thread row has, so the draft's title

@@ -1,6 +1,6 @@
 /**
  * The sign-in of an MCP Server added by URL: the one place that reads, writes
- * and renews the secrets it is made of (spec 21 section 5.2).
+ * and renews the secrets it is made of.
  *
  * The secrets are owned by the server (owner kind `mcp-server`, owner id the
  * server's id), and the generic `secret.*` operations refuse that kind. A

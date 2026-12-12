@@ -51,7 +51,7 @@ const ThreadFirstMoments = lazy(() =>
   })),
 );
 
-// The sign-in dialog is loaded the first time Sign in opens it (spec 17 §Performance).
+// The sign-in dialog is loaded the first time Sign in opens it.
 const ProviderLoginDialog = lazy(() =>
   import("../../../screens/provider-login").then((module) => ({
     default: module.ProviderLoginDialog,

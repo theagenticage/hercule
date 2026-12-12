@@ -17,7 +17,7 @@ function buildMessage(property: string): string {
       : `This transition changes ${property}, which is not a paint property`;
   return (
     `${subject}. A transition of any other property costs a layout pass on every frame ` +
-    "(spec 17 §Performance, rule 2). Transition a paint property such as transform or " +
+    ". Transition a paint property such as transform or " +
     "opacity instead. A layout transition needs a measurement recorded in spec 17 and an " +
     "entry in LAYOUT_TRANSITIONS in apps/desktop/src/renderer/styles/motion-policy.ts."
   );

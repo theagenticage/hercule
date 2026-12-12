@@ -198,7 +198,7 @@ Not answering keeps the events held. Say so in one short line, not as a button.
 **Unsure "App is slow on Android"**: triage created the Task without a project. Answers bind
 `task.update`: **webshop** / **payments-api** set the project ("Sets project to
 **webshop** on Task **App is slow on Android**"); **Not work** - "Sets status to **cancelled** on
-Task **App is slow on Android**". There is no "Both": a Task has at most one project (spec 09).
+Task **App is slow on Android**". There is no "Both": a Task has at most one project.
 
 ### Additions (every direction shows each of these somewhere)
 
@@ -251,7 +251,7 @@ Infrastructure 14, Customers 17, Releases 7 (57 proposals plus 3 in no topic = 6
   most one small pulsing dot. No halos, no colored washes that drown the page.
 - **Plain words.** No em or en dashes anywhere (use "-"). Never: hydra, agentick, inbox,
   dashboard, persona, lorem ipsum, "rule" for a trigger.
-- **Desktop performance** (spec 17): nothing animates unless something is happening; only the
+- **Desktop performance**: nothing animates unless something is happening; only the
   `working` pose animates; animate `transform` and `opacity` only; a pulsing dot must justify
   itself. Budgets: renderer JS ≤ 250 kB gzipped, 220 MB memory. Say what each animation costs.
 
@@ -300,7 +300,7 @@ look at the existing pages before building.
 
 ## 6. Platforms: play to each one's strengths
 
-- **Desktop** (Electron on macOS, spec 17): always on, keyboard first, a global hotkey, the menu
+- **Desktop** (Electron on macOS): always on, keyboard first, a global hotkey, the menu
   bar, native notifications with action buttons, more than one window. Intake on desktop is
   post-v1 in spec 17, so this is the design it will be built from.
 - **Web** (1280x800 frame): the URL is the state (deep links to one decision, the `?since`

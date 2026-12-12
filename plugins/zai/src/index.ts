@@ -39,7 +39,7 @@ const definition: ProviderDefinition = {
       // without `Bearer` (a bogus key gets the same refusal either way, checked
       // on 2026-10-31), and Hercule sends it raw, as Z.ai's own usage plugin
       // does. That a valid key answers with the limits is not yet verified with
-      // a real key (spec 16 open item).
+      // a real key.
       usage: {
         readBy: "endpoint",
         url: "https://api.z.ai/api/monitor/usage/quota/limit",

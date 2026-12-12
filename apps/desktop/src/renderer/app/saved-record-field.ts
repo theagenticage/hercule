@@ -79,7 +79,7 @@ export interface SavedRecordField<Value, Change> extends SavedField<Value, Chang
 
 /**
  * Returns one field of a record in a cached list, whose control saves on
- * every change (spec 17 §Settings, The frame, Saving).
+ * every change.
  *
  * - While saves run, `value` is every change still saving applied to
  *   `stored` in order, so a change made while an earlier one saves does not

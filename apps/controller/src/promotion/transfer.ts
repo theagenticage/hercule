@@ -1,5 +1,5 @@
 /**
- * The old controller's side of a promotion transfer (spec 03 section 8.2).
+ * The old controller's side of a promotion transfer.
  *
  * A machine holding a promotion token previews what it would take over, then
  * pulls a copy of the data, and can cancel the pull before it switches:

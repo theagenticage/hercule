@@ -1,7 +1,7 @@
 /**
  * Tests the sidebar's thread list in the packaged app, signed in to a real
- * controller whose threads a fleet of scripted runners puts in known states
- * (spec 17, §Design system, **The sidebar**). The files `sidebar-faces.test.ts`
+ * controller whose threads a fleet of scripted runners puts in known states.
+ * The files `sidebar-faces.test.ts`
  * and `sidebar-large-project.test.ts` test the rest of it:
  *
  * - the live socket connects from `app://hercule` under the release policy;

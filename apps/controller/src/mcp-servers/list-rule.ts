@@ -1,6 +1,6 @@
 /**
  * The rule every list of MCP Servers follows, and the grant every write of
- * one needs (spec 21 section 4.1 and 4.2).
+ * one needs.
  *
  * A Project, a session and the thread default each hold a list of servers.
  * Each of them is written by its own service, so the rule lives here, once,

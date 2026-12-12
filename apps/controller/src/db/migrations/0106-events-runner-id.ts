@@ -1,6 +1,6 @@
 /**
  * Adds `events.runner_id`, the runner an audit entry is about, so that a
- * machine's activity is one index range read (spec 04, Events by runner):
+ * machine's activity is one index range read:
  *
  * - the column is nullable and has no foreign key, because the event log
  *   outlives the runners, workspaces and sessions it describes;

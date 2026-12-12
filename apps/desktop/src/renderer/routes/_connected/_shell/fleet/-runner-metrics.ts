@@ -26,7 +26,7 @@ import { LIVE_KEPT_READ_OPTIONS } from "../../../../app/queries";
 import { useWindowVisible } from "../../../../app/window-visibility";
 
 /**
- * Reads one history of Runner Metrics (spec 03 §4.3): the first read covers
+ * Reads one history of Runner Metrics: the first read covers
  * the whole range, and each later one starts at the newest point the cache
  * holds (`readRunnerMetricsHistory`), so a read after a nudge brings one or two
  * points, not the range again.

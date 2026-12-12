@@ -1,6 +1,6 @@
 /**
  * How a Claude Code session lets the edit watch know when its commands and
- * edits run (spec 19 section 4.1). Two parts:
+ * edits run. Two parts:
  *
  * - The gate: a `PreToolUse` hook that takes the start mark of each tool
  *   that can write files. The hook runs inside the runner's own process, in

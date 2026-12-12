@@ -18,7 +18,7 @@ import { ChevronRightIcon } from "../../icons/chevron-right";
  *   rather than as the current choice.
  * - `inert` draws the row faded and not as a button, for a row that cannot
  *   be picked. Its reason is in `note` or `sub`, because a row is "dimmed
- *   with the reason, never hidden" (spec 14 §The composer).
+ *   with the reason, never hidden".
  * - `entry` names the model entry the row stands for. Its account and model
  *   are in `data-account-id` and `data-model` attributes, each on its own
  *   because a model slug may contain "/", so that code that moves the focus

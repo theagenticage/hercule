@@ -1,5 +1,5 @@
 /**
- * The Artifacts surface of the side pane (spec 14 §Artifacts): one artifact
+ * The Artifacts surface of the side pane: one artifact
  * of the thread's workspace at a time, its newest revision unless the
  * revision picker names another, with full screen and Download HTML. Its
  * title opens the browser of every artifact in the workspace, this thread's

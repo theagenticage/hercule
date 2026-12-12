@@ -2,7 +2,7 @@
  * Measures the packaged desktop app, signed in to a controller, and prints
  * spec 17's budget table (§Performance). A reading over its budget is marked
  * "over" and does not fail the run, because the budgets are guides during
- * the first milestone (spec 17 §Budgets). Run it after `pnpm build:desktop`
+ * the first milestone. Run it after `pnpm build:desktop`
  * and `pnpm build:binary`:
  *
  *     pnpm --filter @hercule/desktop perf

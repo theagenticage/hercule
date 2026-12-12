@@ -1,6 +1,6 @@
 /**
  * Tests the native notification of an urgent signal in the packaged app,
- * signed in to a real controller (spec 17 §Native behaviour): a signal about
+ * signed in to a real controller: a signal about
  * an External Entity that turns urgent while the window is not focused shows
  * a notification, and a click on it shows the window with the Inbox open on
  * the signal's thing.

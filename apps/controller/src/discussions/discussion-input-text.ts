@@ -1,6 +1,6 @@
 /**
  * The text of a Discussion Input: what the controller tells a session about
- * Discussions (spec 19 section 5.4). This module builds the text from what
+ * Discussions. This module builds the text from what
  * the service read, and bounds it. It reads nothing and writes nothing.
  */
 import { countCharacters } from "@hercule/contract";
@@ -63,7 +63,7 @@ export interface DiscussionInputText {
   readonly namedNewPosts: ReadonlyArray<NewPostsMention>;
 }
 
-/** The most characters a Discussion Input's text holds (spec 19 section 5.4). */
+/** The most characters a Discussion Input's text holds. */
 export const MAX_DISCUSSION_INPUT_LENGTH = 8_000;
 
 /** The most characters of a path a Discussion Input shows. */
@@ -179,7 +179,7 @@ export const buildDiscussionInputText = (
 };
 
 /**
- * Why a session cannot receive a Discussion Input (spec 19 section 5.1):
+ * Why a session cannot receive a Discussion Input:
  *
  * - `not_running`: its status is not `queued`, `starting`, `idle` or `busy`;
  * - `done`: it is a Thread marked Done;
@@ -189,8 +189,8 @@ export const buildDiscussionInputText = (
 export type DiscussionInputRefusal = "not_running" | "done" | "conversation" | "lacks_grants";
 
 /**
- * Returns the reason a system Post gives for a session that was not told
- * (spec 19 section 5.5), such as "it is not running".
+ * Returns the reason a system Post gives for a session that was not told,
+ * such as "it is not running".
  */
 export const describeDiscussionInputRefusal = (refusal: DiscussionInputRefusal): string => {
   switch (refusal) {

@@ -1,5 +1,5 @@
 /**
- * The Thread Card (spec 17 §Change views): what sits beside a thread's
+ * The Thread Card: what sits beside a thread's
  * transcript and answers where the work is, what is active, what else is
  * linked and who works on it. `buildThreadCard` builds it from reads an app
  * already holds and `externalEntity.listForTask`, and holds the whole

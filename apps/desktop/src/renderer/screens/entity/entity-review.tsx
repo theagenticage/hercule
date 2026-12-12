@@ -1,6 +1,6 @@
 /**
  * Review mode of the Entity surface: a change review, such as a pull
- * request, beside the thread (spec 17 §Change views, The Entity surface).
+ * request, beside the thread.
  */
 import { useEffect, useEffectEvent, useRef, useState, type JSX, type ReactNode } from "react";
 import { flushSync } from "react-dom";

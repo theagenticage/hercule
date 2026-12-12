@@ -1,6 +1,6 @@
 /**
  * Runs the real Codex against the real MCP Gateway, to check what the spec
- * could only assume (spec 21 section 3.11): that Codex works on the older wire
+ * could only assume: that Codex works on the older wire
  * era, sees `notifications/tools/list_changed` and lists again, opens a new MCP
  * session when the gateway answers 404 for the one it holds, and that a name
  * Codex showed the model never reaches the other tool when a twin with `-` or
@@ -584,7 +584,7 @@ describe.skipIf(codex === undefined)("the real Codex on the MCP Gateway", () => 
       }
 
       // The gateway offered no name to the new MCP session, so the call sent before the list is refused
-      // once (the accepted cost of offering names per MCP session, spec 21 section 3.4), and the one the
+      // once (the accepted cost of offering names per MCP session), and the one the
       // gateway answered with 404 never reached the server either.
       expect(readUpstreamCalls(rig.upstream).map((one) => one.tool)).toEqual(["whoami"]);
       expect(running.readFinishedCalls().map((one) => one.status)).toEqual(["completed", "failed"]);
@@ -822,7 +822,7 @@ const buildShown = (listed: ReadonlyArray<string>): ShownTwins =>
  * model used therefore means the same tool in every state of the list: it
  * runs its own tool while that tool is listed, and Codex refuses it once the
  * tool is gone. It never runs the sibling tool, with no restart, as the
- * hyphen-keeping names did (spec 21 section 3.4).
+ * hyphen-keeping names did.
  */
 describe.skipIf(codex === undefined)(
   "a name the model already used never runs the other tool in Codex, when a twin with - or _ comes or goes",

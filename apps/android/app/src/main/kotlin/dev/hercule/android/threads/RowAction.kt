@@ -9,7 +9,7 @@ import kotlin.time.Instant
  */
 sealed interface RowChange
 
-/** An action on a row of sessions, named as the row's sheet lists it (spec 18 §Threads, "Row actions"). */
+/** An action on a row of sessions, named as the row's sheet lists it. */
 sealed class RowAction(val label: String) {
     /** Marks the row's Threads not yet Done ([GroupRow.doneIds]) Done. */
     data object MarkDone : RowAction("Mark done"), RowChange

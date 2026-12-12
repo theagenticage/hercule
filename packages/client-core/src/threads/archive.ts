@@ -1,5 +1,5 @@
 /**
- * What the desktop decides about archiving rows (spec 17 §Archiving a row):
+ * What the desktop decides about archiving rows:
  * which rows can be archived, which rows "Archive all" takes, the words of
  * the confirmation, and the archive itself. Archiving acts on a row, as Done
  * does: every Thread of the row goes in one `session.archive` call.

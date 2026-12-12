@@ -21,7 +21,7 @@ html:not([data-state="make"]) .make-only {
   text-transform: lowercase;
 }
 
-/* A working mark drawn still. Desktop Intake animates nothing (spec 17), and .mark--working
+/* A working mark drawn still. Desktop Intake animates nothing, and .mark--working
    animates its dots, so a working run here uses the same glyph in the same color, at rest. */
 .mark-still {
   color: var(--muted);

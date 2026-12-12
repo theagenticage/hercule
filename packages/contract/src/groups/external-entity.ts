@@ -1310,7 +1310,7 @@ export type EntityProjectMatchInput = Schema.Schema.Type<typeof EntityProjectMat
 /**
  * A thing named as evidence: its id, the identifier its Inbox row shows, and
  * its title. The title is left out when no Connection can read the record, as
- * the title of another record always is (spec 20 section 1.3).
+ * the title of another record always is.
  */
 export const EvidenceEntity = Schema.Struct({
   id: Id,

@@ -1,4 +1,4 @@
-/** Tests how often the Thread is told about a refused call (spec 21 section 3.6). */
+/** Tests how often the Thread is told about a refused call. */
 import { describe, expect, it } from "vitest";
 import {
   buildMissingGrantRefusal,

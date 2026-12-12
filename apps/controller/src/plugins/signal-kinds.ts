@@ -1,7 +1,7 @@
 /**
  * Checks the signal kinds an event source declares, and returns them
  * qualified with the plugin's id, ready for the core to raise and end
- * signals from the source's events (spec 10 §9.2).
+ * signals from the source's events.
  *
  * Everything in a declaration except `build` is data the core evaluates, so
  * the host checks all of it when the plugin loads. A mistake then refuses the

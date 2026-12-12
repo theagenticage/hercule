@@ -20,7 +20,7 @@
  * - Each Connection received the book's count of events in the last 24
  *   hours, spread over the hours unevenly, with Sentry's and GitHub's rising
  *   in the later hours, as the book draws them.
- * - Seven of the Connections' plugins offer an MCP server (spec 21), so those
+ * - Seven of the Connections' plugins offer an MCP server, so those
  *   rows carry an "agent tools" note: GitHub, Grafana, Linear, PostHog,
  *   Sentry (two accounts, `webshop-prod` and `hobby`) and Stripe. Linear's
  *   Connection and the hobby Sentry account are not in the book, which has

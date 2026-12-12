@@ -1,6 +1,6 @@
 /**
  * The items of the Discussions list: a Discussion's row at each of the list's
- * two widths, with the table's column heads (spec 19 section 8.2). The
+ * two widths, with the table's column heads. The
  * project and repository headings are the grouped list's
  * (`ProjectGroupedList`).
  *

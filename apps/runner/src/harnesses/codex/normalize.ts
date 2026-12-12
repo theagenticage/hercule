@@ -526,7 +526,7 @@ const buildMissingMessageText = (
  * being streamed. Raw reasoning is preferred: once an item has sent raw
  * reasoning, its summary deltas are dropped. The summary repeats the same
  * reasoning, so streaming both would double the item's text, and there is no
- * separate stream kind for summaries (spec 06 section 6.4).
+ * separate stream kind for summaries.
  *
  * A channel arrives in parts, numbered by `summaryIndex` or `contentIndex`
  * (`part`), and each summary part usually opens with a bold header. The first
@@ -694,7 +694,7 @@ export const readTotalUsage = (usage: ThreadTokenUsage): Usage | undefined => {
  * starts.
  *
  * Counting the growth of the total, rather than the total itself, covers
- * every report Codex sends (spec 06 section 13.5):
+ * every report Codex sends:
  *
  * - With no earlier report, counting starts from `total - last`, the thread's
  *   usage before the model call reported. That is zero on a fresh thread and
@@ -887,7 +887,7 @@ type RuntimeMessageTag = "runtime.warning" | "runtime.notice";
  * (something went wrong, but the session goes on) from a notification.
  * `payload` is what goes into `raw`. With a `turnId` the event names that turn.
  * Without one it names no turn, and so opens none: a notice or a warning
- * between turns is drawn without a turn around it (spec 06 section 6.2).
+ * between turns is drawn without a turn around it.
  */
 const buildRuntimeMessage = (
   state: Normalizing,
@@ -1374,7 +1374,7 @@ const NOTIFICATION_DECISIONS = {
     "thread/environment/disconnected",
   ]),
   ...dropAll("Hercule does not use Codex projects", ["project/changed", "thread/project/updated"]),
-  ...dropAll("hooks are not shown (spec 06 section 6.7)", ["hook/started", "hook/completed"]),
+  ...dropAll("hooks are not shown", ["hook/started", "hook/completed"]),
   ...dropAll(
     "Codex marks the auto-review payload unstable; the reviewed item ends with its own status",
     [
@@ -1462,7 +1462,7 @@ const buildFrameLabel = (frame: NotificationFrame): string => {
  *   names another one.
  * - With no running turn, and none asked for whose `turn/started` has not
  *   arrived, the item opens a turn that holds only this item and ends
- *   `completed` right after it (spec 06 section 6.2).
+ *   `completed` right after it.
  * - With a turn asked for but not started, the item is not drawn: a turn
  *   opened now would end while the real one is about to start, and the
  *   controller would take the session for idle. The runner's log has the label.

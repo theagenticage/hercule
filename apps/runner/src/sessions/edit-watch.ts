@@ -1,6 +1,6 @@
 /**
- * The observation of the edits that shell commands make in one workspace
- * (spec 19 section 4.1). A shell command names no files, and git cannot tell
+ * The observation of the edits that shell commands make in one workspace.
+ * A shell command names no files, and git cannot tell
  * which session changed a file. So the watch looks at the workspace, not at a
  * session, and decides who made a change by the time it happened:
  *

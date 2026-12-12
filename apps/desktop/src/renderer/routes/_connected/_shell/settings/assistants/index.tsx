@@ -23,7 +23,7 @@ import "../../../../../screens/settings/assistants/assistants.css";
 
 /**
  * Settings > Assistants: one tab per assistant, and the settings of the one
- * picked, which save as soon as they change (spec 17 §Settings, Assistants).
+ * picked, which save as soon as they change.
  * The header's New assistant button creates one and picks it.
  *
  * The picked assistant is the `assistant` search parameter, so a link can

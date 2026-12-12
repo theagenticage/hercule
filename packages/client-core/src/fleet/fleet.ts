@@ -174,7 +174,7 @@ export interface MachineSummary {
   readonly hasProblem: boolean;
   /**
    * The disk as a gauge: the percentage full, or the free space while the
-   * runner does not report its total disk size (spec 17 §Graphs). Its `level`
+   * runner does not report its total disk size. Its `level`
    * is `fail` while the free space is below the machine's disk limit, else
    * `you` from 85% full, else `normal`.
    */

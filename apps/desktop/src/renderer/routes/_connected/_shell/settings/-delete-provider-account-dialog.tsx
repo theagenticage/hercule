@@ -7,7 +7,7 @@ import { ConfirmDialog } from "../../../../screens/confirm-dialog";
 
 /**
  * Renders the dialog that asks before the Provider Account
- * `providerAccountId`, called `name`, is deleted (spec 17 §Settings, Providers).
+ * `providerAccountId`, called `name`, is deleted.
  *
  * Delete calls `providerAccount.delete`. A `not_found` reply counts as
  * success, because the account is gone either way. On success `onDeleted` is

@@ -7,7 +7,7 @@
  * A session can have several parks open at once, one per `canUseTool` call:
  * the session's own agent and each subagent can ask at the same time. The user
  * answers them in any order, so each park is found by its request id and ends
- * on its own (spec 06 sections 8.1 and 13.3).
+ * on its own.
  */
 import type { PermissionResult, PermissionUpdate } from "@anthropic-ai/claude-agent-sdk";
 import type {

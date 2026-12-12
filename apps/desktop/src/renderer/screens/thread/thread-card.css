@@ -338,8 +338,8 @@
    muted until the row is hovered, with the agent's state as a 6px pip on its
    corner, cut out of the mark so it reads over it; the name,
    which has the room first, up to two lines; its role label, which is cut before the name is; and
-   at the end what is not normal, or else the age. The pip never pulses
-   (spec 17 rule 2). */
+   at the end what is not normal, or else the age. The pip never pulses.
+  */
 .agent-line-glyph {
   position: relative;
   display: grid;

@@ -1,5 +1,5 @@
 /**
- * Adds Model Catalogs and Model Profiles (spec 06 sections 16 and 17, spec 04).
+ * Adds Model Catalogs and Model Profiles.
  *
  * `model_catalogs` holds one row per Provider Account, made when the account's
  * first catalog read ends. A row is deleted with its account, by the foreign

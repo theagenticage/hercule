@@ -1,7 +1,6 @@
 /**
  * The Artifact operations of the API (`artifact.put`, `query` and `read`),
- * and the check `session.input` makes of a message an artifact's page sent
- * (spec 11, "artifact"; spec 02, Artifact).
+ * and the check `session.input` makes of a message an artifact's page sent.
  *
  * Each operation checks its `artifact` grant. A put without an id creates an
  * artifact in the caller's session, so only a session creates one; a put

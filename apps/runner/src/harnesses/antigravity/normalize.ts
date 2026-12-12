@@ -933,7 +933,7 @@ const mustBuffer = (state: NormalizerState, update?: SessionUpdate): boolean => 
 
 /**
  * Returns the events for one `session/update` notification. Every update
- * value has a decision (spec 06 section 6.7):
+ * value has a decision:
  *
  * - message and thought chunks are `assistant_message` and `reasoning` items
  *   with `content.delta`;

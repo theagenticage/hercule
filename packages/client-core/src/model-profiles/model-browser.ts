@@ -20,8 +20,7 @@ import type { ModelCatalogItem } from "@hercule/contract";
 
 // The search below has its own helpers, apart from `catalog-search.ts`, which the
 // composer's menu loads with the first screen: sharing them would make the first
-// screen's chunk export them to this lazy one, and the first screen is held to its size
-// (spec 17 §Measured).
+// screen's chunk export them to this lazy one, and the first screen is held to its size.
 
 /** Returns the words of a search text, lowercased. A blank text has none. */
 const splitSearchWords = (search: string): string[] =>

@@ -25,7 +25,7 @@ const SCOPES = ["repo", "read:org", "notifications", "workflow"];
 
 /**
  * How many days back the checks feed looks for open pull requests when a
- * Connection does not set its own window (spec 08 section 5.1).
+ * Connection does not set its own window.
  */
 export const DEFAULT_CHECKS_WINDOW_DAYS = 7;
 

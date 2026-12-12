@@ -15,8 +15,8 @@ import { SettingsHeaderActions } from "../../../../../screens/settings/settings-
 import { importPickedSkill } from "./-import-picked-skill";
 
 /**
- * Renders Upload new version, the header's button on the page of `skill`
- * (spec 17 §Settings, Skills), and the line under the header that tells how
+ * Renders Upload new version, the header's button on the page of `skill`,
+ * and the line under the header that tells how
  * the last upload went.
  *
  * The button asks main for a folder, which must hold this one skill. Main

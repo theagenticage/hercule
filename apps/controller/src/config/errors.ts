@@ -3,7 +3,7 @@ import type { ConfigFileError, ConfigValueError, InvalidOptionError } from "@her
 
 /**
  * A file or directory in the Hercule Home could not be created, secured,
- * written or removed (spec 15 section 5). `action` is the verb the error
+ * written or removed. `action` is the verb the error
  * message uses. The home layout is created, but the setup-url file is also
  * written and removed, and a message that says "cannot create" about a failed
  * removal would send the reader to the wrong place.

@@ -1,7 +1,7 @@
 /**
  * Sessions on the wire: what the controller sends, what the runner reports
  * back, and the normalized vocabulary every harness's traffic is converted to
- * before it leaves the machine it ran on (spec 06 sections 4 and 6).
+ * before it leaves the machine it ran on.
  *
  * The runner normalizes, so this file is the whole contract for anything that
  * reads a session. An `unknown` item kind and a `raw` passthrough keep a vendor
@@ -30,7 +30,7 @@ import {
 } from "./primitives";
 
 /**
- * How much a session may do without asking first (spec 06 section 8). It is
+ * How much a session may do without asking first. It is
  * part of `SessionSpec`, so the protocol owns it and the plugin host
  * re-exports it rather than declaring a second one.
  */
@@ -59,7 +59,7 @@ export type HarnessReport = Schema.Schema.Type<typeof HarnessReport>;
 /**
  * The harness's own id for a subagent, unique within its session: the Claude
  * agent id, the Codex child thread id, or the child id from Hercule's pi
- * extension (spec 06 section 13). It may not contain `:`, because it is the
+ * extension. It may not contain `:`, because it is the
  * last part of a subagent's live topic, `session:<id>:subagent:<subagentId>:stream`,
  * and a colon in it would let that topic parse two ways.
  */
@@ -92,7 +92,7 @@ export const ContinuedSubagent = Schema.Struct({
 
 export type ContinuedSubagent = Schema.Schema.Type<typeof ContinuedSubagent>;
 
-/** The model and the per-model choices a turn runs with (spec 06 section 4). */
+/** The model and the per-model choices a turn runs with. */
 export const ModelSelection = Schema.Struct({
   model: Fact,
   options: Schema.Record(Fact, Schema.Union([Schema.String, Schema.Boolean])),
@@ -165,7 +165,7 @@ export const MCP_GATEWAY_ANTIGRAVITY_PREFIX = `mcp_${MCP_GATEWAY_ENTRY_NAME}_`;
 
 /**
  * The separator in a gateway tool name, `<server name>__<tool name>`. An MCP
- * Server's name holds no double underscore (spec 21 section 2.2), so the first
+ * Server's name holds no double underscore, so the first
  * one ends the server's name.
  */
 export const MCP_GATEWAY_TOOL_SEPARATOR = "__";
@@ -191,7 +191,7 @@ export const splitGatewayToolName = (
 };
 
 /**
- * The gateway's entry in `SessionSpec.mcpServers` (spec 06 section 4): the one
+ * The gateway's entry in `SessionSpec.mcpServers`: the one
  * MCP server the harness is given, the MCP Gateway in the controller. It holds
  * a path and a word, never an address or a token: the runner binds `url`
  * against the controller it is connected to, and `bearer` to the session's own
@@ -234,14 +234,14 @@ export const SessionSpec = Schema.Struct({
    * An assistant's memory as the session starts with it: the `## Memory
    * (core)` section and the `## Memory topics` index, already rendered. The
    * adapter appends it after everything else in the system prompt, the
-   * Hercule skill included, because it is the part that changes most often
-   * (spec 12 section 6.3). Only an assistant's conversation session has one.
+   * Hercule skill included, because it is the part that changes most often.
+   * Only an assistant's conversation session has one.
    */
   memory: Schema.optionalKey(Schema.String),
   /**
    * The text that tells the agent how to work beside other agent sessions
    * on the same repositories: Discussions, the Wiki, and the repositories
-   * checked out in its workspace (spec 19 section 7.1). The thread that
+   * checked out in its workspace. The thread that
    * leads an open Task also gets a paragraph first, on how to report the
    * Task's stage, with or without a checkout. The
    * controller builds it again at every start, a resume or a fork included,
@@ -265,7 +265,7 @@ export const SessionSpec = Schema.Struct({
    * `false` turns off the harness's own automatic compaction. An assistant's
    * session sets it, because the controller rotates that session to a fresh
    * one instead, so the context is never summarized behind the assistant's
-   * back (spec 06 section 9.2). `{ tokenLimit }` makes the harness compact
+   * back. `{ tokenLimit }` makes the harness compact
    * once the context reaches that many tokens, which caps the context. Absent
    * leaves the harness's default.
    */
@@ -285,13 +285,13 @@ export const SessionSpec = Schema.Struct({
   outputSchema: Schema.optionalKey(OutputSchema),
   /**
    * The harness-native session this one continues from, on the same runner
-   * and the same Provider Account (spec 06 section 4.1). A resume continues that
+   * and the same Provider Account. A resume continues that
    * native session; a fork branches off it, leaving the original untouched.
    *
    * `subagents` lists the subagents the controller already has records of,
    * sent on a resume only. The adapter seeds its own map from it, so a
    * subagent the harness continues in the new process lands on the record it
-   * already has (spec 06 section 13.2). `lastUsageReport` is the original
+   * already has. `lastUsageReport` is the original
    * report behind its latest accepted usage snapshot. An adapter can restore
    * its native counter baseline without counting that history again. The
    * controller keeps the report unchanged. A fork sends none: a forked
@@ -391,7 +391,7 @@ export const SendResult = Schema.Struct({ turnId: Fact, delivery: Delivery });
 export type SendResult = Schema.Schema.Type<typeof SendResult>;
 
 /**
- * Why a session ended (spec 06 section 4.1). The session view reads it: only
+ * Why a session ended. The session view reads it: only
  * `idle_unload` and `runner_restart` leave native state behind.
  */
 export const ExitReason = Schema.Literals([
@@ -420,7 +420,7 @@ export const ItemKind = Schema.Literals([
   "reasoning",
   "command_execution",
   "file_change",
-  /** A tool read one file. `detail.path` holds the path (spec 06 section 6.3). */
+  /** A tool read one file. `detail.path` holds the path. */
   "file_read",
   /**
    * A tool searched or listed files. `detail.pattern` and `detail.path` hold
@@ -528,8 +528,8 @@ export const ProposedChange = Schema.Struct({
 export type ProposedChange = Schema.Schema.Type<typeof ProposedChange>;
 
 /**
- * `changes` is set only by a harness whose request already states the change
- * (spec 06 section 6.5), so a card can show it before the user answers. It is
+ * `changes` is set only by a harness whose request already states the change,
+ * so a card can show it before the user answers. It is
  * optional, so an older runner that sends paths only, and an older controller
  * that drops the key, both still draw the paths-only card: adding it needed no
  * new `PROTOCOL_VERSION`. `changesTruncated` says the runner left changes out
@@ -654,7 +654,7 @@ export type QuestionAnswers = Schema.Schema.Type<typeof QuestionAnswers>;
 /**
  * A Request one agent of a session is parked on, as the database row and the
  * API hold it. `request.opened` carries the same five shapes. A session can
- * have several open at once, one or more per agent (spec 06 section 13.3).
+ * have several open at once, one or more per agent.
  */
 export const OpenRequest = Schema.Union([
   CommandApproval,
@@ -683,7 +683,7 @@ export type Question = Schema.Schema.Type<typeof Question>;
 /**
  * The three append-only text streams. When a vendor sends raw and summarized
  * reasoning separately, the adapter picks one, preferring raw, and keeps the
- * other only in `raw` (spec 06 section 6.4).
+ * other only in `raw`.
  */
 export const StreamKind = Schema.Literals(["assistant_text", "reasoning_text", "command_output"]);
 
@@ -699,8 +699,7 @@ const Money = Schema.Number.check(Schema.isGreaterThanOrEqualTo(0));
  * a snapshot works for all of them. The controller adds each process's count
  * to the session's running total, so a resumed session is not counted twice.
  * The four token counts never overlap: `inputTokens` is the input not read
- * from cache. The optional fields are the ones only some harnesses report
- * (spec 06 section 6.6).
+ * from cache. The optional fields are the ones only some harnesses report.
  */
 export const Usage = Schema.Struct({
   inputTokens: Tokens,
@@ -748,7 +747,7 @@ const defineEvent = <const Tag extends string, Fields extends Schema.Struct.Fiel
 
 /**
  * The field that names the agent an event belongs to: the subagent its id
- * names, or the session's own agent when it is absent (spec 06 section 13).
+ * names, or the session's own agent when it is absent.
  * It is spread into each event an agent can cause, rather than put in `base`,
  * because `session.started` and `session.exited` belong to the session's
  * process and never to one agent.
@@ -767,7 +766,7 @@ const SessionExited = defineEvent("session.exited", {
 });
 
 /**
- * What a turn returned under the session's output schema (spec 06 section 7).
+ * What a turn returned under the session's output schema.
  * It has one shape for every harness. The runner validates whatever its
  * harness produced against the declared schema, so `ok` means the same thing
  * on every harness, and a failure gives its reason in the same words.
@@ -940,7 +939,7 @@ const ItemStarted = defineEvent("item.started", itemFields);
  */
 const ItemUpdated = defineEvent("item.updated", itemFields);
 
-/** The most files one `item.completed` reports as edited (spec 19 section 4.1). */
+/** The most files one `item.completed` reports as edited. */
 export const MAX_EDITED_FILES = 256;
 
 /** The longest path an edited file may have, inside its checkout. */
@@ -1000,7 +999,7 @@ const ContentDelta = defineEvent("content.delta", {
 
 /**
  * Without `subagentId` the snapshot covers the session's own agent and every
- * subagent; with one, it covers that subagent alone (spec 06 section 6.6).
+ * subagent; with one, it covers that subagent alone.
  */
 const SessionUsageUpdated = Schema.Union([
   defineEvent("session.usage.updated", {
@@ -1017,7 +1016,7 @@ const SessionUsageUpdated = Schema.Union([
 
 /**
  * Why an MCP Server in a session's list could not be called at the session's
- * last start (spec 21 section 3.8). The order is the order of precedence: when
+ * last start. The order is the order of precedence: when
  * several reasons apply to one server, the first is the one recorded. The
  * public API's `Session.mcpServers` uses this type for `leftOut`.
  */
@@ -1068,7 +1067,7 @@ const McpServerWarning = Schema.Struct({
  * turn id is optional.
  *
  * `mcpServers` is set by the controller, never by a runner, when the warning is
- * about MCP Servers (spec 21 sections 3.6 and 3.8). Each entry names one
+ * about MCP Servers. Each entry names one
  * server and why, so a client can offer the button that fixes it. A warning
  * that is not about MCP Servers has no `mcpServers`. The field is optional, so
  * a runner that never sets it needs no protocol version change.
@@ -1143,7 +1142,7 @@ const RequestResolvedWithAnswers = defineEvent("request.resolved", {
 
 /**
  * A subagent's introduction, sent once per process before any event of that
- * subagent (spec 06 section 13.2). The event belongs to the agent that started
+ * subagent. The event belongs to the agent that started
  * the subagent, so it has no `subagentId` of its own: it is stored in the
  * transcript `parentSubagentId` names, or the session's own when that is
  * absent.
@@ -1340,7 +1339,7 @@ export type GitIdentity = Schema.Schema.Type<typeof GitIdentity>;
  * path: a start that fails before the harness took the input answers it as
  * refused. Carrying the input here, rather than in a second frame after
  * `session.started`, means a session never sits idle waiting for its first
- * turn (spec 06 section 4.2).
+ * turn.
  */
 export const SessionStart = Schema.Struct({
   _tag: Schema.Literal("sessionStart"),
@@ -1396,7 +1395,7 @@ export const SessionStart = Schema.Struct({
   /**
    * Present when the session sees the user's own material: instructions,
    * agents, commands and rules from the default locations of the user's own
-   * harness installation on the runner's machine (spec 06 section 9.1).
+   * harness installation on the runner's machine.
    * Skills are not among them: every Thread gets its skills from `skills`,
    * whatever its harness. The controller sets it only for a Thread placed on
    * its local runner. It carries no path,
@@ -1406,7 +1405,7 @@ export const SessionStart = Schema.Struct({
   userMaterial: Schema.optionalKey(Schema.Literal(true)),
   /**
    * The skills this session gets from the Skill Library, decided for this
-   * session at every start, fork and resume (spec 06 section 9.4). It is the
+   * session at every start, fork and resume. It is the
    * session's own list, never "the library", and never holds the built-in
    * `hercule` skill, which the runner adds itself. Absent or empty means no
    * library skills. The controller sends it only to a runner that listed
@@ -1462,7 +1461,7 @@ export type FrameCarryingInput = SessionInput | SessionStart;
  * - Without `subagentId`, it stops all work in the session: the turn of the
  *   session's own agent and every running subagent.
  * - With `subagentId`, it stops that subagent and every subagent below it,
- *   and leaves the rest of the session running (spec 06 section 13.4).
+ *   and leaves the rest of the session running.
  *
  * There is no reply frame: the outcome arrives in the session's own stream as
  * `turn.completed`, so a reply would add nothing.
@@ -1589,7 +1588,7 @@ export const FILES_EDITED_CAPABILITY = "filesEdited";
 /**
  * Sent by the runner, unasked, with files a session changed that no
  * `file_change` item named: the runner found them by asking git after one of
- * the session's commands finished (spec 19 section 4.1). It travels outside
+ * the session's commands finished. It travels outside
  * the session's numbered events, because finding the files takes a git
  * process, and the events of every session must not wait for it. The
  * controller needs only to learn of the edit soon, not in order with the
@@ -1650,7 +1649,7 @@ const MCP_SERVERS_CAPABILITY_PREFIX = `${MCP_SERVERS_CAPABILITY}:`;
 /**
  * Returns the hello capability that stands for MCP Servers in the start frame
  * of one harness, such as `mcpServers:claude-code/claude-code` for the
- * qualified harness id `claude-code/claude-code` (spec 21 section 4.4).
+ * qualified harness id `claude-code/claude-code`.
  *
  * A runner lists one for each harness whose adapter hands the entry that
  * points at the MCP Gateway (`SessionSpec.mcpServers`) to its harness. The
@@ -1769,8 +1768,8 @@ export type GithubTokenAnswer = Schema.Schema.Type<typeof GithubTokenAnswer>;
 
 /**
  * The most sessions one runner will ever report. A runner's own session cap,
- * `maxConcurrentSessions`, is about one session per 2 GiB of RAM by default
- * (spec 03 section 5.3). That is well under this limit, so the limit only
+ * `maxConcurrentSessions`, is about one session per 2 GiB of RAM by default.
+ * That is well under this limit, so the limit only
  * rejects a nonsense report.
  */
 export const MAX_SESSIONS_PER_RUNNER = 256;

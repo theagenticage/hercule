@@ -1,6 +1,6 @@
 /**
  * "Open a surface": what the side pane shows while it holds no tab, in its
- * middle (spec 14 §Change views on the thread surface). It lists the
+ * middle. It lists the
  * surfaces the "+" menu lists (`listSidePaneSurfaces`), with the same keys.
  */
 import { useEffect, useId, type JSX } from "react";

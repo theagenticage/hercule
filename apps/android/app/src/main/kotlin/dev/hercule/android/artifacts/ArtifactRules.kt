@@ -14,7 +14,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
 
 /*
- * The rules the Android app follows to show an Artifact (spec 18, Artifacts), each ported from
+ * The rules the Android app follows to show an Artifact, each ported from
  * the client code the desktop and web apps share, and the tap gate, which only the phone has.
  */
 
@@ -167,7 +167,7 @@ const val TAP_WINDOW_MILLIS = 5_000L
  * Whether a frame's send or open counts now: only within [TAP_WINDOW_MILLIS] of the last single
  * tap on the page, the phone's stand-in for the browser's user activation, which the desktop and
  * web hosts check. A scroll or a long press is no tap. Within the window, a page can send more
- * than once (spec 13, the artifact frame). [now] is the time in milliseconds, on a clock that
+ * than once. [now] is the time in milliseconds, on a clock that
  * never jumps.
  */
 class TapGate(private val now: () -> Long) {

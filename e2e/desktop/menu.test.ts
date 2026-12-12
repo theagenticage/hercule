@@ -1,5 +1,5 @@
 /**
- * Tests the menu bar in the packaged app (spec 17, §Native behaviour):
+ * Tests the menu bar in the packaged app:
  *
  * - the menus stand in the order macOS users expect; while signed out, View
  *   holds a dimmed Threads and Hercule, and Go a dimmed Office, Inbox,

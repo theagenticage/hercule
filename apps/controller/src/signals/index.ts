@@ -1,6 +1,6 @@
 /**
  * Signals: what the core puts in front of the user because a move is asked
- * of them, with the actions the user may take on each (spec 10 §9).
+ * of them, with the actions the user may take on each.
  */
 export { truncateOutcome } from "./outcome";
 export { SignalClaims, SignalClaimsLayer } from "./claims";

@@ -39,7 +39,7 @@ import "../../../../../../../screens/settings/assistants/assistants.css";
 
 /**
  * Settings > Assistants, the page of one memory document of an assistant:
- * its core note or one of its topics (spec 17 §Settings, Assistants). It
+ * its core note or one of its topics. It
  * shows the document's size against its cap, and edits its text and, for a
  * topic, its gist. Each saves when it is committed. A topic also has Delete.
  * The header reads "Settings / Assistants / <document>", with Assistants

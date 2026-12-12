@@ -1,6 +1,6 @@
 /**
  * Runs the real Claude Code against the real MCP Gateway, to check what the
- * spec could only assume (spec 21 section 3.11): that the CLI works on both
+ * spec could only assume: that the CLI works on both
  * wire eras, that it sees `notifications/tools/list_changed` on each, and that
  * it opens a new MCP session when the gateway answers 404 for the one it
  * holds, as after a controller restart.
@@ -553,7 +553,7 @@ describe.skipIf(claude === undefined)("the real Claude Code on the MCP Gateway",
 
         // When it sends the call before it lists, the gateway has offered no name to the new MCP
         // session, so the model sees one refusal that asks it to list again. This is the accepted
-        // cost of keeping the names offered per MCP session (spec 21 section 3.4). The CLI does
+        // cost of keeping the names offered per MCP session. The CLI does
         // not always keep that order: on a busy machine it has listed first, and then the call
         // runs at once.
         const sinceRestart = rig.proxy.seen.slice(afterRestart);

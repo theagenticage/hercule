@@ -1,6 +1,6 @@
 /**
  * Adds `skills.upstream_commit`: the GitHub commit whose tree the last update
- * check downloaded and checked, or null (spec 04 "Skill rows").
+ * check downloaded and checked, or null.
  *
  * A check that finds the branch still at this commit downloads nothing. That
  * shortcut holds only while the current revision is the one the commit was

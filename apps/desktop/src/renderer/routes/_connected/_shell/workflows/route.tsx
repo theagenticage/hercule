@@ -34,7 +34,7 @@ import {
 } from "../../../../screens/list-pane/list-with-open-pane";
 
 /**
- * Workflows: the workflow list and the open workflow (spec 17 §Workflows).
+ * Workflows: the workflow list and the open workflow.
  * It is the layout route of the workflow pages, so the list keeps its filter
  * and search while workflows open and close under it (`$workflowId.tsx`).
  * The list is one list at three widths:

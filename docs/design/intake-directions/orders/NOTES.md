@@ -83,8 +83,8 @@ phone; `.editor-cols`, `.editor-tools` on the web.
   hold a select of the decision's answers. Not drawn. That is how the swarm's "Add to backlog"
   (from Accept) and its Dismiss order (from Dismiss) were made.
 - Not on:
-  - approvals: "always allow" would be a permission grant, which belongs in a permission profile
-    (spec 13), not in a start trigger;
+  - approvals: "always allow" would be a permission grant, which belongs in a permission profile,
+   not in a start trigger;
   - breaker answers: they act on a trigger that already exists;
   - Unsure: there is no answer to repeat. "Not work, every time" is a triage note, which is later;
   - an answer that cannot be taken.
@@ -152,7 +152,7 @@ phone; `.editor-cols`, `.editor-tools` on the web.
   ledger takes it as a fourth line. On the phone, `.m-strip` would become two by two, like
   `.m-choices`. Park is not drawn.
 
-## Proposed spec change: short describe lines (spec 10 §7.4)
+## Proposed spec change: short describe lines
 
 Spec 10 §7.4 gives each answer one describe line, shown in full wherever the answer can be taken.
 A row in Intake has 84 to 156px under each button. Rather than short copy written by hand, the
@@ -269,7 +269,7 @@ same editor the web page shows, with its URL), or the sheet in the phone app. It
 answer:
 
 - Making an order is two operations (a workflow and its start trigger), not the one operation an
-  answer binds, and neither is on the list of operations an answer may run (spec 10 §7.4).
+  answer binds, and neither is on the list of operations an answer may run.
 - The informed part of the click is the match preview and the bound, and a chat button has room
   for neither.
 

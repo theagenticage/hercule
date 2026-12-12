@@ -1,6 +1,6 @@
 /**
  * Stores a session's subagents: the agents its harness delegates work to
- * while it runs (spec 02, Subagent; spec 04, Truth model).
+ * while it runs.
  *
  * - `session_stream.subagent_id` names the agent an event belongs to: NULL for
  *   the session's own agent, else the harness's id for the subagent. Every

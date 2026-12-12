@@ -48,7 +48,7 @@ import "../session/composer.css";
 import "./new-thread.css";
 
 // The sign-in dialog is loaded the first time Sign in opens it, so its code is
-// not part of the first screen's scripts (spec 17 §Performance).
+// not part of the first screen's scripts.
 const ProviderLoginDialog = lazy(() =>
   import("../provider-login").then((module) => ({ default: module.ProviderLoginDialog })),
 );
