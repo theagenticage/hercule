@@ -455,6 +455,38 @@ class ControllerStoreTest {
         assertEquals(emptyMap(), latest.tails)
     }
 
+    @Test
+    fun `a thread keeps streaming a reply when a row arrives before the last taps it holds`() = runTest {
+        val store = buildStore()
+        val transcripts = mutableListOf<ThreadTranscript?>()
+        backgroundScope.launch { store.observeTranscript("s1").collect { transcripts += it } }
+        store.start()
+        val socket = acceptHello(controller)
+        val requestIds = awaitSubscriptions(socket, count = 5)
+        val stream = requestIds.getValue("session:s1:stream")
+        val tap = requestIds.getValue("session:s1:tap")
+        fun buildTapItem(itemId: String, delta: String) =
+            """{"_tag":"delta","items":[{"turnId":"t1","itemId":"$itemId","streamKind":"assistant_text","delta":"$delta"}]}"""
+
+        socket.send(buildChunk(tap, buildTapItem("a1", "Hello")))
+        awaitValue { transcripts.lastOrNull()?.takeIf { it.tails["a1"] == "Hello" } }
+        // The controller held " world" and " and" until the tap's chunk was acknowledged, and
+        // sent the row on the stream meanwhile.
+        socket.send(
+            buildChunk(
+                stream,
+                """{"_tag":"delta","cursor":"2","items":[{"position":2,"at":"$AT","event":
+                    {"_tag":"content.delta","turnId":"t1","itemId":"a1","streamKind":"assistant_text","delta":"Hello world"}}]}""",
+            ),
+        )
+        awaitValue { transcripts.lastOrNull()?.takeIf { it.rows.size == 2 } }
+        socket.send(buildChunk(tap, buildTapItem("a1", " world") + "," + buildTapItem("a1", " and")))
+        socket.send(buildChunk(tap, buildTapItem("a1", " more")))
+
+        val latest = awaitValue { transcripts.lastOrNull()?.takeIf { it.tails["a1"] == " and more" } }
+        assertEquals(listOf(1L, 2L), latest.rows.map { it.position })
+    }
+
     private fun buildMessage(position: Long, text: String = "m$position") = ConversationMessage(
         id = "id$position",
         conversationId = "c1",
