@@ -8,7 +8,9 @@
  * - `?state=floating`: the side pane is open, so the card floats over the
  *   chat from the dock pill's Thread Card toggle;
  * - `?state=no-entities`: the Task links nothing yet, as before a pull
- *   request is opened.
+ *   request is opened;
+ * - `?state=agent-card`: the card inline with the keyboard on the review
+ *   thread's row, so its hover card shows what it asks.
  *
  * The page takes its theme from `?theme=whitehaven` or `?theme=orient-express`.
  */
@@ -50,6 +52,11 @@ if (state === "floating") {
   if (state === null) {
     (await waitForElement('.thread-card button[aria-expanded="false"]')).click();
     await waitForElement('.thread-card button[aria-expanded="true"]');
+  }
+  if (state === "agent-card") {
+    // Focus from a script, with no press before it, counts as the keyboard's, which opens the card at once.
+    (await waitForElement('.thread-card a[href="/threads/s-review"]')).focus();
+    await waitForElement(".agent-card:popover-open .agent-card-summary");
   }
 }
 await markSheetReady();

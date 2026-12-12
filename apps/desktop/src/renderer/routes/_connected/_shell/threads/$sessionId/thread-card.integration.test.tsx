@@ -342,6 +342,8 @@ describe("the Thread Card", () => {
       expect(busyRow.querySelector(".agent-line-mark")?.textContent).toBe("review");
       expect(busyRow.querySelector(".agent-line-pip")?.getAttribute("data-tone")).toBe("live");
       expect(busyRow.querySelector(".agent-line-end")).toBeNull();
+      // Both threads run the same model, so neither row names it.
+      expect(within(card).queryByText("Sonnet")).toBeNull();
 
       const subagentRow = await within(card).findByRole("link", {
         name: new RegExp(nameSubagent(FIXTURE_SUBAGENT)),
@@ -349,6 +351,80 @@ describe("the Thread Card", () => {
       expect(subagentRow.getAttribute("href")).toBe(
         `/threads/${SESSION_ID}/subagents/${FIXTURE_SUBAGENT.id}`,
       );
+    });
+
+    const onModel = (session: Session, model: string): Session => ({
+      ...session,
+      modelSelection: { model, options: {} },
+    });
+
+    it("names the model beside the mark where two threads behind one mark run different models", async () => {
+      await openApp(`/threads/${SESSION_ID}`, 1400, {
+        threads: withSiblings(
+          onModel(WAITING, "claude-sonnet-5"),
+          onModel(SECOND, "claude-opus-5"),
+        ),
+      });
+      const card = await screen.findByRole("complementary", { name: "Thread card" });
+      const rowOf = (name: RegExp): HTMLElement => within(card).getByRole("link", { name });
+      expect(within(rowOf(/Write the retry runbook/)).getByText("Sonnet")).toBeTruthy();
+      expect(within(rowOf(/Audit the retry policy/)).getByText("Opus")).toBeTruthy();
+    });
+
+    it("compares the rows by the mark they draw, so pi on Anthropic is told apart from Claude Code", async () => {
+      // pi has no mark of its own, so on the Anthropic account it draws Claude's, as Claude Code does.
+      await openApp(`/threads/${SESSION_ID}`, 1400, {
+        threads: withSiblings(onModel(WAITING, "claude-sonnet-5"), {
+          ...onModel(SECOND, "claude-opus-5"),
+          harnessId: "pi/pi",
+        }),
+      });
+      const card = await screen.findByRole("complementary", { name: "Thread card" });
+      const rowOf = (name: RegExp): HTMLElement => within(card).getByRole("link", { name });
+      expect(within(rowOf(/Write the retry runbook/)).getByText("Sonnet")).toBeTruthy();
+      expect(within(rowOf(/Audit the retry policy/)).getByText("Opus")).toBeTruthy();
+    });
+
+    it("opens an agent's card after the pointer rests on its row, and a press, Esc or leaving closes it", async () => {
+      await openApp(`/threads/${SESSION_ID}`, 1400, { threads: withSiblings(WAITING, SECOND) });
+      const card = await screen.findByRole("complementary", { name: "Thread card" });
+      const row = within(card).getByRole("link", { name: /Write the retry runbook/ });
+      // The card is hidden from assistive technology, so it is found by its text.
+      const findCard = (): HTMLElement | null =>
+        screen.queryByText("Asks for approval")?.closest<HTMLElement>("[popover]") ?? null;
+      // The row keeps its whole story as its description, so the card is not read out twice.
+      expect(row.getAttribute("aria-description")).toContain(
+        "waits on you (approval): Run git push?",
+      );
+
+      await userEvent.hover(row);
+      expect(findCard()).toBeNull();
+      await waitFor(() => {
+        expect(findCard()).not.toBeNull();
+      });
+      const hover = findCard()!;
+      expect(hover.getAttribute("aria-hidden")).toBe("true");
+      expect(within(hover).getByText("Write the retry runbook")).toBeTruthy();
+      expect(within(hover).getByText(/Claude Sonnet 5/)).toBeTruthy();
+      expect(within(hover).getByText("Run git push?")).toBeTruthy();
+
+      // Esc closes a card the pointer opened while the focus is elsewhere, as in the composer,
+      // and takes the key, so nothing around the card closes with it.
+      const composer = screen.getByRole("textbox");
+      composer.focus();
+      expect(fireEvent.keyDown(composer, { key: "Escape" })).toBe(false);
+      expect(findCard()).toBeNull();
+
+      await userEvent.unhover(row);
+      await userEvent.hover(row);
+      await waitFor(() => {
+        expect(findCard()).not.toBeNull();
+      });
+      fireEvent.pointerDown(row);
+      expect(findCard()).toBeNull();
+
+      await userEvent.unhover(row);
+      expect(findCard()).toBeNull();
     });
 
     it("holds row order while hovered, focused, or pressed, and reorders on release or window blur", async () => {

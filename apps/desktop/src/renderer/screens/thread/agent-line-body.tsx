@@ -24,8 +24,10 @@ function AgentAge({ restedAt }: { readonly restedAt: string }): JSX.Element {
 
 /**
  * Renders `line`, which runs on the provider `providerId` (undefined when its
- * account is gone), inside the press that the caller gives. `before` is drawn
- * ahead of the end, such as a thread's findings and its subagents.
+ * account is gone), inside the press that the caller gives. `modelLabel`
+ * names its model where its mark alone cannot tell it from another agent's
+ * (`labelModels`), first after the name. `before` is drawn ahead of the end,
+ * such as a thread's findings and its subagents.
  *
  * The end says what is not normal (a question, an approval, failed,
  * stopped), and otherwise the age since the agent came to rest. A working
@@ -34,10 +36,12 @@ function AgentAge({ restedAt }: { readonly restedAt: string }): JSX.Element {
 export function AgentLineBody({
   line,
   providerId,
+  modelLabel,
   before,
 }: {
   readonly line: AgentLine;
   readonly providerId: string | undefined;
+  readonly modelLabel?: string | undefined;
   readonly before?: ReactNode;
 }): JSX.Element {
   const { signal } = line;
@@ -61,6 +65,7 @@ export function AgentLineBody({
         )}
       </span>
       <span className="agent-line-tail">
+        {modelLabel === undefined ? null : <span className="agent-line-model">{modelLabel}</span>}
         {before}
         {signal?.tone === "live" ? null : signal !== undefined ? (
           <span className="agent-line-end" data-tone={signal.tone}>

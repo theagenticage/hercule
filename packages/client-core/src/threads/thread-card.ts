@@ -38,8 +38,11 @@ import {
   type SubagentNode,
 } from "../subagents/tree";
 import { nameTaskStage } from "../work/stage-names";
+import { formatRequestQuestion } from "./request-question";
 import { labelWorkspaceSessions } from "./siblings";
 import { formatRepoName } from "./workspaces";
+
+export { labelModels, labelSiblingModels, shortenModelName } from "./agent-model-label";
 
 /** What a subagent asks of the user: its id and what the open Request is. */
 export interface SubagentAsk {
@@ -72,6 +75,8 @@ export interface CardSession {
   readonly restedAt: string | undefined;
   /** What the session asks of the user, oldest first: a question, an approval, or nothing. */
   readonly asks: "question" | "approval" | null;
+  /** The oldest open Request in one line (`formatRequestQuestion`), such as "Run git push?"; null with none, or when only a Permission Request is open. */
+  readonly question: string | null;
   /** What its subagents ask of the user, in the order of the Requests; an agent with two Requests appears once, with its first. */
   readonly subagentAsks: readonly SubagentAsk[];
   readonly subagentCounts: Session["subagentCounts"];
@@ -115,6 +120,7 @@ export const pickCardSession = (session: Session): CardSession => {
         ? session.lastActivityAt
         : undefined,
     asks,
+    question: request === undefined ? null : formatRequestQuestion(request),
     subagentAsks: session.openRequests.flatMap((open, index, all): SubagentAsk[] =>
       open.subagentId === undefined ||
       all.findIndex((each) => each.subagentId === open.subagentId) !== index
@@ -283,6 +289,7 @@ export interface SiblingCardRow {
   readonly restedAt: string | undefined;
   readonly state: "waiting" | "working" | "resting";
   readonly asks: CardSession["asks"];
+  readonly question: CardSession["question"];
   readonly subagentAsks: CardSession["subagentAsks"];
   readonly subagentCounts: Session["subagentCounts"];
   /** How many of the thread's Review Comments it wrote that wait on the user: its findings. */
@@ -575,6 +582,7 @@ const buildAgents = (
         restedAt: each.restedAt,
         state: decideSiblingState(each),
         asks: each.asks,
+        question: each.question,
         subagentAsks: each.subagentAsks,
         subagentCounts: each.subagentCounts,
         findings: waitingComments.filter((comment) => comment.createdBy === `session:${each.id}`)
@@ -833,7 +841,7 @@ export interface AgentLine {
     readonly harnessId: string;
     readonly model: string | undefined;
   };
-  /** A running subagent's activity, or an ended one's result; undefined for a Thread. */
+  /** A running subagent's activity, an ended one's result, or what a waiting Thread asks; undefined for a Thread that asks nothing. */
   readonly summary: string | undefined;
   /** Whether the row draws the mark of its model's maker: a Thread always, a subagent only when its model differs from its thread's (an unknown model counts as the same). */
   readonly drawsMark: boolean;
@@ -847,7 +855,7 @@ export const buildSiblingLine = (row: SiblingCardRow): AgentLine => ({
   signal: signalCardRow(row),
   restedAt: row.restedAt,
   runsOn: { providerAccountId: row.providerAccountId, harnessId: row.harnessId, model: row.model },
-  summary: undefined,
+  summary: row.state === "waiting" ? (row.question ?? undefined) : undefined,
   drawsMark: true,
 });
 
@@ -893,17 +901,18 @@ const describeAgentState = (line: AgentLine): string => {
   const summary = line.summary === undefined ? "" : `: ${line.summary}`;
   const doing =
     line.signal?.tone === "need"
-      ? `waits on you (${line.signal.text.toLowerCase()}).`
+      ? `waits on you (${line.signal.text.toLowerCase()})${summary}`
       : line.signal?.tone === "live"
-        ? `is working${summary}.`
+        ? `is working${summary}`
         : line.signal?.tone === "fail"
-          ? `failed${summary}.`
+          ? `failed${summary}`
           : line.signal?.tone === "quiet"
-            ? `was stopped${summary}.`
+            ? `was stopped${summary}`
             : line.kind === "thread"
-              ? "is at rest."
-              : `finished${summary}.`;
-  return `${line.name}${role} ${doing}`;
+              ? "is at rest"
+              : `finished${summary}`;
+  // A summary that ends a sentence of its own, such as a question, takes no full stop.
+  return `${line.name}${role} ${doing}${/[.?!]$/.test(doing) ? "" : "."}`;
 };
 
 /**
@@ -917,6 +926,55 @@ export const describeAgentLine = (line: AgentLine, modelName: string | undefined
   return `${describeAgentState(line)}${model === undefined ? "" : ` Runs ${model}.`}`;
 };
 
+/** What an agent's hover card says of where it stands (#1458). */
+export interface AgentCardState {
+  /** Its state in words: "Working", "Asks a question", "Asks for approval", "Failed", "Stopped", "Finished" or "At rest". */
+  readonly words: string;
+  /** The colour of its pip: the row's signal tone, or "rest" at rest. */
+  readonly tone: CardSignal["tone"] | "rest";
+  /** What a subagent's `summary` is: what it is doing now, or its result. Undefined without one, and for a Thread, whose summary is the question its words already announce. */
+  readonly summaryLabel: "Now" | "Result" | undefined;
+}
+
+/**
+ * Returns what the hover card of `line` says of its state: the state in
+ * words, the tone of its pip, and what its summary is. The card draws the
+ * age since it came to rest beside the words, and the summary under them.
+ */
+export const describeAgentCardState = (line: AgentLine): AgentCardState => {
+  const tone = line.signal?.tone ?? "rest";
+  const words =
+    tone === "need"
+      ? line.signal?.text === "Question"
+        ? "Asks a question"
+        : "Asks for approval"
+      : tone === "live"
+        ? "Working"
+        : tone === "fail"
+          ? "Failed"
+          : tone === "quiet"
+            ? "Stopped"
+            : line.kind === "thread"
+              ? "At rest"
+              : "Finished";
+  const summaryLabel =
+    line.summary === undefined || line.kind === "thread"
+      ? undefined
+      : line.signal?.tone === "live" || line.signal?.tone === "need"
+        ? "Now"
+        : "Result";
+  return { words, tone, summaryLabel };
+};
+
+/**
+ * Returns what else the hover card of another thread's row says, one fact a
+ * line: its subagents, and the Review Comments of its that wait on the user.
+ */
+export const listSiblingFacts = (row: SiblingCardRow): readonly string[] => [
+  ...(row.subagentCounts.total === 0 ? [] : [describeSubagents(row.subagentCounts)]),
+  ...(row.findings === 0 ? [] : [countWaiting(row.findings)]),
+];
+
 /** Returns `subagentCounts` in words, such as "4 subagents, 2 working". */
 const describeSubagents = ({ total, running }: Session["subagentCounts"]): string =>
   `${countSubagents(total)}, ${running === 0 ? "none working" : `${String(running)} working`}`;
@@ -929,11 +987,12 @@ const describeAccess = (access: TaskLinkedEntity["access"]): string =>
       ? " Hercule cannot read it now: this is how it last looked."
       : "";
 
+/** Returns how many Review Comments wait on the user, such as "2 review comments wait on you". */
+const countWaiting = (count: number): string =>
+  `${String(count)} review ${count === 1 ? "comment waits" : "comments wait"} on you`;
+
 /** Returns how many Review Comments wait on the user, as the end of a row's story; nothing for none. */
-const describeWaiting = (count: number): string =>
-  count === 0
-    ? ""
-    : ` ${String(count)} review ${count === 1 ? "comment waits" : "comments wait"} on you.`;
+const describeWaiting = (count: number): string => (count === 0 ? "" : ` ${countWaiting(count)}.`);
 
 /**
  * Returns the tooltip of another thread's row: what it is doing, its
