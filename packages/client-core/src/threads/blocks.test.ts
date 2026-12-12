@@ -1073,6 +1073,35 @@ describe("buildThreadBlocks", () => {
     expect(findBlock(lateStretch, "work", "work:late").endedAt).toBe(buildInstant(8));
   });
 
+  it("draws the latest turns as the whole transcript draws them when an earlier turn's end arrives late", () => {
+    // Codex can report the end of t1 after t2 started. Read from its end, the
+    // transcript's latest turns start at t2, and t1's start is not among them.
+    for (const state of ["completed", "failed", "interrupted"] as const) {
+      const earlier = [
+        buildTurnStarted("t1", 0),
+        ...buildUserMessage("t1", "u1", 0, "First"),
+        buildItemStarted("t1", "c1", "command_execution", 1),
+      ];
+      const latest = [
+        buildTurnStarted("t2", 5),
+        ...buildUserMessage("t2", "u2", 5, "Second"),
+        ...buildCommand("t2", "c2", 6, 7),
+        buildTurnCompleted("t1", 8, state),
+      ];
+      const ended = [...latest, buildTurnCompleted("t2", 9, "interrupted")];
+      const cases = [
+        { name: "running", rows: latest, agent: buildSessionAgentState(BUSY) },
+        { name: "ended", rows: ended, agent: buildSessionAgentState(IDLE) },
+      ];
+      for (const { name, rows, agent } of cases) {
+        const whole = buildThreadBlocks([...earlier, ...rows], agent, "whole");
+        const fromU2 = whole.slice(whole.findIndex((block) => block.key === "user:u2"));
+
+        expect(buildThreadBlocks(rows, agent, "latestTurns"), `${state}, ${name}`).toEqual(fromU2);
+      }
+    }
+  });
+
   it("places runtime warnings, notices, unknown events, and errors in-order without splitting work stretches", () => {
     // Warnings + MCP server entries + no pending after running work
     const warningsBlocks = buildThreadBlocks(

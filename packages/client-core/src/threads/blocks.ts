@@ -569,6 +569,10 @@ export const buildThreadBlocks = (
         // ending. Any other completion ends the running turn, so a lost
         // `turn.started` cannot leave a turn running for good.
         const named = turns.get(event.turnId);
+        // From the latest turns, every turn in the rows begins with its own
+        // rows, so a completion of a turn no earlier row names is the late
+        // end of a turn before them, and ends nothing.
+        if (named === undefined && extent === "latestTurns") break;
         if (named !== undefined && startedTurnIds.has(event.turnId)) {
           if (named.finished) reviseCutShortEnding(named, event.at, event.state);
           else finishTurn(named, event.at, event.state);
