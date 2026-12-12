@@ -8,7 +8,7 @@
  * no text reaches the terminal with characters the terminal would act on.
  */
 import { describe, expect, it } from "vitest";
-import type { Skill } from "@hercule/contract";
+import type { McpServerTool, Skill } from "@hercule/contract";
 import { formatActor, renderHuman } from "./render";
 import { findCommandByWords, type Command } from "./tree";
 
@@ -1923,6 +1923,80 @@ describe("hercule runner list", () => {
     );
 
     expect(lines).toEqual(["name     problems", "beelink  1", "nuc      0"]);
+  });
+});
+
+describe("hercule mcp-server list", () => {
+  it("shows how many tools a server offers, not the tools themselves", () => {
+    const at = "2026-12-12T09:00:00.000Z";
+    const server = (id: string, name: string, tools: ReadonlyArray<McpServerTool>) => ({
+      id,
+      name,
+      source: {
+        kind: "url",
+        url: `https://mcp.${name}.example/mcp`,
+        signIn: "none",
+        signInOffered: null,
+      },
+      enabled: true,
+      status: "ready",
+      statusDetail: null,
+      tools,
+      checkedAt: at,
+      createdAt: at,
+      updatedAt: at,
+    });
+    const lines = renderHuman(
+      {
+        kind: "items",
+        items: [
+          server("0199e0e7-1111-7000-8000-0000000000a1", "docs", [
+            { name: "search", title: "Search", description: "Finds pages.\nLong text follows." },
+            { name: "fetch", description: "Reads one page." },
+          ]),
+          server("0199e0e7-1111-7000-8000-0000000000a2", "tickets", []),
+        ],
+      },
+      lookUpCommand("mcp-server", "list"),
+      CONTROLLER_URL,
+    );
+
+    expect(lines.map((line) => line.split(/ {2,}/))).toEqual([
+      [
+        "id",
+        "name",
+        "source",
+        "enabled",
+        "status",
+        "statusDetail",
+        "tools",
+        "checkedAt",
+        "createdAt",
+        "updatedAt",
+      ],
+      [
+        "000000a1",
+        "docs",
+        '{"kind":"url","url":"https://mcp.docs.example/mcp","signIn":"none","signInOffered":null}',
+        "true",
+        "ready",
+        "2",
+        at,
+        at,
+        at,
+      ],
+      [
+        "000000a2",
+        "tickets",
+        '{"kind":"url","url":"https://mcp.tickets.example/mcp","signIn":"none","signInOffered":null}',
+        "true",
+        "ready",
+        "0",
+        at,
+        at,
+        at,
+      ],
+    ]);
   });
 });
 
