@@ -1087,6 +1087,101 @@ class ThreadBlocksTest {
         assertEquals("/tmp/late.png" to ItemStatus.Completed, late.target to late.status)
     }
 
+    // From "projects compaction, unknown steps, image generation, todo lists, and page fetches into
+    // work rows" in packages/client-core/src/threads/blocks.test.ts, without the output of a
+    // compaction, which the phone does not draw.
+    @Test
+    fun `projects compaction, unknown steps, image generation, todo lists, and page fetches into work rows`() {
+        fun buildRowsOf(vararg itemRows: TranscriptRow): List<WorkRow> {
+            val blocks = buildThreadBlocks(listOf(buildTurnStarted("t1", 0)) + buildUserMessage("t1", "u1", 0, "Hi") + itemRows, emptyList())
+            return buildWorkRows(blocks.filterIsInstance<WorkBlock>().flatMap { it.items })
+        }
+        fun todo(vararg statuses: String) =
+            """{"steps": [${statuses.mapIndexed { index, status -> """{"text": "step ${index + 1}", "status": "$status"}""" }.joinToString()}]}"""
+
+        assertEquals(
+            "182k → 31k tokens (auto)",
+            buildRowsOf(
+                buildItemStarted("t1", "k1", ItemKind.ContextCompaction, 1, """{"trigger": "auto", "tokensBefore": 182000, "summary": "the summary"}"""),
+                buildItemCompleted("t1", "k1", ItemKind.ContextCompaction, 5, detail = """{"tokensAfter": 31000}"""),
+            ).single().target,
+        )
+
+        assertEquals(
+            listOf("claude: system/second"),
+            buildRowsOf(
+                buildItemStarted("t1", "x1", ItemKind.Unknown, 1, """{"label": "claude: system/first"}"""),
+                buildItemUpdated("t1", "x1", ItemKind.Unknown, 2, """{"label": "claude: system/second"}"""),
+                buildItemCompleted("t1", "x1", ItemKind.Unknown, 3),
+            ).map { it.label },
+        )
+
+        val imageStart = buildItemStarted("t1", "g1", ItemKind.ImageGeneration, 1, """{"path": "/tmp/a.png"}""")
+        assertEquals("Generating an image" to "/tmp/a.png", buildRowsOf(imageStart).single().let { it.label to it.target })
+        assertEquals(
+            "Could not generate an image" to "/tmp/a.png",
+            buildRowsOf(imageStart, buildItemCompleted("t1", "g1", ItemKind.ImageGeneration, 5, ItemStatus.Failed)).single().let { it.label to it.target },
+        )
+
+        val todoRows = listOf(
+            buildItemStarted("t1", "todo", ItemKind.TodoList, 1, todo("in_progress", "pending", "pending")),
+            buildItemUpdated("t1", "todo", ItemKind.TodoList, 2, todo("completed", "in_progress", "pending")),
+            buildItemUpdated("t1", "todo", ItemKind.TodoList, 3, todo("completed", "completed", "completed")),
+        )
+        val drawnTodos = todoRows.indices.map { buildRowsOf(*todoRows.take(it + 1).toTypedArray()) }
+        assertEquals(
+            listOf(
+                listOf(Triple(WorkRowIcon.Tasks, "Tasks 0/3", "step 1")),
+                listOf(Triple(WorkRowIcon.Tasks, "Tasks 1/3", "step 2")),
+                listOf(Triple(WorkRowIcon.Tasks, "Tasks 3/3", "")),
+            ),
+            drawnTodos.map { rows -> rows.map { Triple(it.icon, it.label, it.target) } },
+        )
+        val middle = drawnTodos[1].single()
+        assertEquals(
+            listOf("row:todo", false, WorkRowResult.Completed, true, emptyList<WorkRow>()),
+            listOf(middle.key, middle.targetIsCode, middle.result, middle.canOpen, middle.steps),
+        )
+        assertEquals(
+            listOf(TodoStep("step 1", TodoStepStatus.Completed), TodoStep("step 2", TodoStepStatus.InProgress), TodoStep("step 3", TodoStepStatus.Pending)),
+            middle.todoSteps,
+        )
+
+        assertEquals(
+            WorkRowResult.Failed,
+            buildRowsOf(
+                buildItemStarted("t1", "todo", ItemKind.TodoList, 1, todo("pending")),
+                buildItemCompleted("t1", "todo", ItemKind.TodoList, 2, ItemStatus.Failed, todo("pending")),
+            ).single().result,
+        )
+
+        assertEquals(
+            listOf("row:todo1", "row:todo2"),
+            buildRowsOf(
+                buildItemStarted("t1", "todo1", ItemKind.TodoList, 1, todo("pending")),
+                buildItemStarted("t1", "todo2", ItemKind.TodoList, 2, todo("pending")),
+            ).map { it.key },
+        )
+
+        assertEquals(
+            listOf(
+                listOf(WorkRowIcon.Globe, "Fetched", "https://example.com/a", true, 0),
+                listOf(WorkRowIcon.Globe, "Searched the web", "effect schema", false, 0),
+            ),
+            buildRowsOf(
+                buildItemStarted("t1", "fetch", ItemKind.WebSearch, 1, """{"name": "WebFetch", "input": {"url": "https://example.com/a", "prompt": "Summarise"}, "url": "https://example.com/a"}"""),
+                buildItemStarted("t1", "search", ItemKind.WebSearch, 2, """{"name": "WebSearch", "input": {"query": "effect schema"}, "query": "effect schema"}"""),
+            ).map { listOf(it.icon, it.label, it.target, it.targetIsCode, it.steps.size) },
+        )
+
+        fun fetch(id: String, seconds: Int) = buildItemStarted("t1", id, ItemKind.WebSearch, seconds, """{"name": "WebFetch", "url": "https://x/$id"}""")
+        fun search(id: String, seconds: Int) = buildItemStarted("t1", id, ItemKind.WebSearch, seconds, """{"name": "WebSearch", "query": "$id"}""")
+        assertEquals(
+            listOf("Fetched 3 pages" to 3, "Searched the web 2 times" to 2, "Fetched" to 0),
+            buildRowsOf(fetch("f1", 1), fetch("f2", 2), fetch("f3", 3), search("s1", 4), search("s2", 5), fetch("f4", 6)).map { it.label to it.steps.size },
+        )
+    }
+
     // From the todo list cases of "summarizes item targets" in turns.test.ts: an update or a
     // completion whose list does not decode keeps the list the item had.
     @Test
