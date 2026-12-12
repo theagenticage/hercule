@@ -411,6 +411,49 @@ class ControllerStoreTest {
         assertEquals("2026-10-13T09:00:07Z", s1.lastActivityAt.toString())
     }
 
+    @Test
+    fun `a counts-only push that arrives while an assistant's current session is read is laid over that read`() = runTest {
+        val store = buildStore()
+        val (socket, requestIds) = startPresentation(store)
+        socket.send(buildChunk(requestIds.getValue("session"), NOTHING_CHANGED))
+        awaitValue { store.sessions.value }
+        fun s9Activity() = store.currentAssistantSessions.value["a1"]?.lastActivityAt?.toString()
+        // Holds a read of c1's current session, answered with s9 as it was at 09:00:00.
+        fun holdNextRead(): CountDownLatch {
+            val release = CountDownLatch(1)
+            c1SessionReplies += {
+                release.await(5, TimeUnit.SECONDS)
+                buildSessionPage("s9")
+            }
+            return release
+        }
+
+        // The assistants are read after the first session push, so a1 has no session held while its first read runs.
+        val first = holdNextRead()
+        socket.send(buildChunk(requestIds.getValue("assistant"), NOTHING_CHANGED))
+        awaitValue { controller.httpTargets.firstOrNull { "conversationId=c1" in it } }
+        pushCountsOnly(socket, requestIds, "s9" to "09:00:06")
+        // The session pushes are handled in order, so once s1's time shows, s9's push was handled.
+        pushCountsOnly(socket, requestIds, "s1" to "09:00:05")
+        awaitValue { store.sessions.value!!.single().lastActivityAt.takeIf { it.toString() == "2026-10-13T09:00:05Z" } }
+        first.countDown()
+        assertEquals("2026-10-13T09:00:06Z", awaitValue { s9Activity() })
+
+        // A read of the session a1 already holds, answered with an older time, does not take its time back.
+        val second = holdNextRead()
+        socket.send(buildChunk(requestIds.getValue("session"), S9_IN_C1_CHANGED))
+        awaitValue { controller.httpTargets.count { "conversationId=c1" in it }.takeIf { it == 2 } }
+        second.countDown()
+        pushCountsOnly(socket, requestIds, "s1" to "09:00:08")
+        awaitValue { store.sessions.value!!.single().lastActivityAt.takeIf { it.toString() == "2026-10-13T09:00:08Z" } }
+        assertEquals("2026-10-13T09:00:06Z", s9Activity())
+        // And a later read that answers with another session replaces s9, time and all.
+        c1SessionReplies += { buildSessionPage("s-next") }
+        socket.send(buildChunk(requestIds.getValue("session"), S9_IN_C1_CHANGED))
+        val next = awaitValue { store.currentAssistantSessions.value["a1"]?.takeIf { it.id == "s-next" } }
+        assertEquals("2026-10-13T09:00:00Z", next.lastActivityAt.toString())
+    }
+
     /** Sends a counts-only `session` push for threads in no conversation, or s9 in c1, with each one's new last activity on 13 October. */
     private fun pushCountsOnly(socket: MockController.ServerSocket, requestIds: Map<String, String>, vararg activity: Pair<String, String>) {
         val conversations = activity.joinToString(",") { (id) -> "\"$id\":${if (id == "s9") "\"c1\"" else "null"}" }

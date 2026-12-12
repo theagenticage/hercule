@@ -240,6 +240,12 @@ class ControllerStore(
     // For each assistant, the number of the newest read of its current session that started.
     private val newestSessionReads = HashMap<String, Long>()
 
+    // For each read of an assistant's current session in flight, by its number: the last
+    // activity counts-only pushes wrote while it ran, by session id. The read may have been
+    // answered before those times, so they are laid over its result. Each map lives only as
+    // long as its read.
+    private val activityDuringSessionReads = HashMap<Long, MutableMap<String, Instant>>()
+
     /**
      * Subscribes to the topics above and starts the live connection. Call it once. The first
      * push of every subscription names nothing, so it triggers the first read of every list.
@@ -680,9 +686,10 @@ class ControllerStore(
 
     /**
      * Writes [activity], each session's new last activity by id, into the sessions [sessions]
-     * and [currentAssistantSessions] hold. A held last activity only moves forward, because the
-     * read that stored it can be newer than the push. The list keeps the number of its read, so
-     * the pending changes it retires are the same.
+     * and [currentAssistantSessions] hold, and into each read of a current session in flight,
+     * since an assistant may have none held yet. A held last activity only moves forward,
+     * because the read that stored it can be newer than the push. The list keeps the number of
+     * its read, so the pending changes it retires are the same.
      */
     private fun writeSessionActivity(activity: Map<String, Instant>) {
         if (activity.isEmpty()) return
@@ -693,6 +700,7 @@ class ControllerStore(
         }
         synchronized(currentSessionLock) {
             mutableCurrentAssistantSessions.update { sessions -> sessions.mapValues { (_, session) -> session?.let { moveActivity(it, activity) } } }
+            for (written in activityDuringSessionReads.values) activity.forEach { (id, at) -> written.merge(id, at, ::maxOf) }
         }
     }
 
@@ -713,26 +721,36 @@ class ControllerStore(
     }
 
     /**
-     * Reads the current session of each of [assistants] and stores it. A read's result is
-     * dropped when a newer read of the same assistant started meanwhile, because the newer
-     * one saw a later state, or when the assistant was deleted meanwhile.
+     * Reads the current session of each of [assistants] and stores it, with the last activity
+     * counts-only pushes wrote while it ran laid over it; when it is the session already held,
+     * its last activity does not move back either. A read's result is dropped when a
+     * newer read of the same assistant started meanwhile, because the newer one saw a later
+     * state, or when the assistant was deleted meanwhile.
      */
     private suspend fun readCurrentSessions(assistants: List<Assistant>) {
         for (assistant in assistants) {
             val read = synchronized(currentSessionLock) {
-                (++lastSessionRead).also { newestSessionReads[assistant.id] = it }
+                (++lastSessionRead).also {
+                    newestSessionReads[assistant.id] = it
+                    activityDuringSessionReads[it] = HashMap()
+                }
             }
             val session = try {
                 api.readCurrentConversationSession(assistant.mainConversationId)
             } catch (e: Exception) {
+                synchronized(currentSessionLock) { activityDuringSessionReads -= read }
                 if (!isCallFailure(e)) throw e
                 logReadFailure("the current session of assistant ${assistant.id}", e)
                 continue
             }
             synchronized(currentSessionLock) {
+                val written = activityDuringSessionReads.remove(read).orEmpty()
                 val stillListed = mutableAssistants.value.orEmpty().any { it.id == assistant.id }
                 if (newestSessionReads[assistant.id] == read && stillListed) {
-                    mutableCurrentAssistantSessions.update { it + (assistant.id to session) }
+                    mutableCurrentAssistantSessions.update { sessions ->
+                        val held = sessions[assistant.id]?.let { mapOf(it.id to it.lastActivityAt) }.orEmpty()
+                        sessions + (assistant.id to session?.let { moveActivity(moveActivity(it, written), held) })
+                    }
                 }
             }
         }
