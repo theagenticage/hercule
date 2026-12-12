@@ -130,6 +130,47 @@ describe("buildQueryKeys", () => {
     ]);
   });
 
+  it("reads the Tasks' own reads, and nothing of the Inbox or the entities, for a Task that links nothing", () => {
+    const keys = buildQueryKeys("task", ["t1"], { kind: "created", linksNothing: true });
+    const reads = (read: LiveQueryKey) => keys.some((key) => isPrefixOf(key, read));
+    for (const read of [
+      queryKeys.workBoard(),
+      queryKeys.taskAttention(),
+      queryKeys.tasks({ status: ["open"] }),
+      queryKeys.taskDetail("t1"),
+      queryKeys.mergeCheck("t1", "t2"),
+    ]) {
+      assert.isTrue(reads(read), JSON.stringify(read));
+    }
+    for (const read of [
+      queryKeys.inbox({ list: { savedQuery: "waits" } }),
+      queryKeys.inboxCount(),
+      queryKeys.inboxOutline(),
+      queryKeys.externalEntity("e1"),
+      queryKeys.taskLinkedEntities("t1"),
+      queryKeys.entitySuggestions(),
+      queryKeys.taskDetail("t2"),
+    ]) {
+      assert.isFalse(reads(read), JSON.stringify(read));
+    }
+  });
+
+  it("lets derived decide a Task push that is marked both, and reads linksNothing on no other topic", () => {
+    assert.deepStrictEqual(
+      buildQueryKeys("task", ["t1"], { kind: "updated", derived: true, linksNothing: true }),
+      buildQueryKeys("task", ["t1"], { kind: "updated", derived: true }),
+    );
+    const countsOnly = {
+      kind: "updated",
+      conversationIds: { s1: null },
+      countsOnly: true,
+    } as const;
+    assert.deepStrictEqual(
+      buildQueryKeys("session", ["s1"], { ...countsOnly, linksNothing: true }),
+      buildQueryKeys("session", ["s1"], countsOnly),
+    );
+  });
+
   it("maps exact Inbox, entity pane, signal, connection, and plugin invalidation sets", () => {
     const inboxKeys = [queryKeys.inbox(), queryKeys.inboxCount()];
     const rows: ReadonlyArray<{

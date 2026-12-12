@@ -261,6 +261,15 @@ export type InvalidateKind = Schema.Schema.Type<typeof InvalidateKind>;
  * question opened, a run ended), and no field of the Task record changed. A
  * client reads only what draws such a card, which is the Work board.
  *
+ * A `task` push that is not `derived` may carry `linksNothing: true`. It then
+ * names Tasks that link no outside thing: a Task made from a new Thread, or
+ * one a person made or edited by hand without naming one. Only a Task's links
+ * put it in front of an outside thing, so such a change shows on no Inbox
+ * card, in no entity pane and in no suggestion list, and a client reads none
+ * of them again for it. A change that takes a link away names the thing on
+ * the `externalEntity` topic as well, so the Task it leaves without links
+ * still reaches what showed the link.
+ *
  * A `workflow` push may carry `derived: true` too. It then names workflows
  * whose triggers changed only in what the controller computes (the runs a
  * trigger used, the events it holds, its next fire time, its health), and no
@@ -287,6 +296,7 @@ export const Invalidate = Schema.Struct({
   derived: Schema.optionalKey(Schema.Literal(true)),
   countsOnly: Schema.optionalKey(Schema.Literal(true)),
   lastActivityAt: Schema.optionalKey(Schema.Record(Schema.String, Timestamp)),
+  linksNothing: Schema.optionalKey(Schema.Literal(true)),
 });
 
 export type Invalidate = Schema.Schema.Type<typeof Invalidate>;
