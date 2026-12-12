@@ -281,7 +281,10 @@ export const liveAgentSessionsQuery = (client: HerculeClient) => {
  * this read (`useRunnerSessionCounts`). The read follows the cursor to the
  * last page, and its key sits under the `sessions` prefix, so a push on the
  * `session` topic, which the shell holds, reads it again while a Fleet screen
- * is open.
+ * is open. A push about one session the list holds, such as a turn that
+ * started or ended, reads that session alone and writes it into the list
+ * (`invalidateForSessionPush`), so a working agent costs one small read per
+ * change, not every open session.
  *
  * While no Fleet screen is open, a push only marks the read out of date and
  * sends no request (`invalidateWithoutCancelling` reads only active queries).

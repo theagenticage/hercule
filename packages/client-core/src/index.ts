@@ -403,6 +403,7 @@ export {
 } from "./live/first-push";
 export { writeSessionActivity } from "./live/session-activity";
 export { invalidateForWorkspacePush } from "./live/workspace-push";
+export { invalidateForSessionPush } from "./live/session-list-push";
 export { readEveryPage } from "./read-every-page";
 export { isAnswerSendRunning, isMutationRunning } from "./mutation-running";
 export { queryKeys, buildQueryKeys, type LiveQueryKey } from "./live/keys";

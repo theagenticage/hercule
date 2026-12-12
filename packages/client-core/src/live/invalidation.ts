@@ -30,10 +30,17 @@ const watchedReads = new WeakMap<Query, { pushedAfterStart: boolean }>();
  *
  * However many pushes arrive, a query has at most one read running and one
  * more waiting. Returns at once; never fails.
+ *
+ * `except` is a query under `queryKey` that the caller keeps current another
+ * way, and that is left alone (see `invalidateForSessionPush`).
  */
-export const invalidateWithoutCancelling = (queryClient: QueryClient, queryKey: QueryKey): void => {
+export const invalidateWithoutCancelling = (
+  queryClient: QueryClient,
+  queryKey: QueryKey,
+  except?: Query,
+): void => {
   for (const query of queryClient.getQueryCache().findAll({ queryKey })) {
-    readAfterPush(queryClient, query);
+    if (query !== except) readAfterPush(queryClient, query);
   }
 };
 

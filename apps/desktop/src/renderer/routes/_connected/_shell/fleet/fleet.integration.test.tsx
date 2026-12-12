@@ -435,11 +435,14 @@ describe("the Fleet page", () => {
             !call.search.includes("kind"),
         ).length;
 
-    /** Opens Fleet with a session list the test can change, once the live connection holds the `session` topic. */
-    const openFleetWithLiveSessions = async () => {
+    /**
+     * Opens Fleet with a session list the test can change, once the live
+     * connection holds the `session` topic. `handlers` answer other requests.
+     */
+    const openFleetWithLiveSessions = async (handlers: Readonly<Record<string, Handler>> = {}) => {
       let served: readonly Session[] = SESSIONS;
       const app = await openFleet({
-        handlers: { "GET /api/v1/sessions": () => ({ body: { items: served } }) },
+        handlers: { ...handlers, "GET /api/v1/sessions": () => ({ body: { items: served } }) },
       });
       await waitFor(() => expect(app.live.readTopics()).toContain("session"));
       await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
@@ -461,6 +464,21 @@ describe("the Fleet page", () => {
 
       await waitFor(() => expect(getValue(getCard("forge"), "4 of 16")).toBeTruthy());
       expect(countFleetReads(calls, before)).toBe(1);
+    });
+
+    it("reads only the session a push names when the list holds it, and shows the new counts", async () => {
+      const ending = SESSIONS.at(-1)!;
+      const sessionPath = `/api/v1/sessions/${ending.id}`;
+      const { calls, live } = await openFleetWithLiveSessions({
+        [`GET ${sessionPath}`]: { body: { ...ending, status: "exited" } },
+      });
+      const before = calls.length;
+
+      act(() => live.pushInvalidation("session", [ending.id]));
+
+      await waitFor(() => expect(getValue(getCard("forge"), "1 of 16")).toBeTruthy());
+      expect(countFleetReads(calls, before)).toBe(0);
+      expect(calls.slice(before).filter((call) => call.path === sessionPath)).toHaveLength(1);
     });
 
     it("reads nothing on a push while the window is hidden, and reads the sessions once when it shows", async () => {

@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { onlineManager, type QueryClient } from "@tanstack/react-query";
-import { invalidateWithoutCancelling } from "@hercule/client-core";
+import { invalidateForSessionPush } from "@hercule/client-core";
 import type { OpenRequest, Session, SessionRequest } from "@hercule/contract";
 import { ageClock } from "../../app/age-clock";
 import { readThreadOpens } from "../../app/recent-threads";
@@ -35,12 +35,12 @@ import {
   type LiveStub,
 } from "../../app/testing";
 
-// The shell runs `invalidateWithoutCancelling` once for each query key a push
-// lists, so its calls count the pushes the app has handled. The function
-// itself is the real one.
+// The shell hands every `session` push to `invalidateForSessionPush` once, so
+// its calls count the session pushes the app has handled. The function itself
+// is the real one.
 vi.mock("@hercule/client-core", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@hercule/client-core")>();
-  return { ...actual, invalidateWithoutCancelling: vi.fn(actual.invalidateWithoutCancelling) };
+  return { ...actual, invalidateForSessionPush: vi.fn(actual.invalidateForSessionPush) };
 });
 
 // The Office draws a 3D scene, which jsdom cannot, so a stub stands in for it.
@@ -297,13 +297,10 @@ describe("the shell's live connection", () => {
     holdReads = true;
     const before = countThreadReads(calls);
 
-    // Counts the pushes the app has handled: each invalidates the `sessions`
-    // prefix once.
-    const invalidate = vi.mocked(invalidateWithoutCancelling);
-    invalidate.mockClear();
-    const countHandledPushes = () =>
-      invalidate.mock.calls.filter(([, queryKey]) => JSON.stringify(queryKey) === '["sessions"]')
-        .length;
+    // Counts the session pushes the app has handled.
+    const handle = vi.mocked(invalidateForSessionPush);
+    handle.mockClear();
+    const countHandledPushes = () => handle.mock.calls.length;
 
     const PUSHES = 10;
     for (let push = 1; push <= PUSHES; push += 1) {
