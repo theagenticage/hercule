@@ -2383,6 +2383,39 @@ describe("a session parked on an open request", () => {
       ],
       false,
     ],
+    // The late end of an earlier turn of an agent changes nothing: the
+    // agent's newer turn stays open and its Request stays open (#1328).
+    [
+      [
+        ["turn.started", "t-1"],
+        ["turn.started", "t-2"],
+        ["request.opened", "r-1"],
+        ["turn.completed", "t-1"],
+      ],
+      false,
+    ],
+    [
+      [
+        ["turn.started", "t-1"],
+        ["turn.started", "t-2", SUBAGENT],
+        ["turn.started", "t-3", SUBAGENT],
+        ["request.opened", "r-1", SUBAGENT],
+        ["turn.completed", "t-2", SUBAGENT],
+      ],
+      false,
+    ],
+    // The newer turn's own end still closes its Request.
+    [
+      [
+        ["turn.started", "t-1"],
+        ["turn.started", "t-2"],
+        ["request.opened", "r-1"],
+        ["turn.completed", "t-1"],
+        ["turn.completed", "t-2"],
+        ["turn.started", "t-3"],
+      ],
+      true,
+    ],
     // An async question does not make its agent wait, so the supervisor
     // ignores it and the clock keeps running.
     [
@@ -3767,6 +3800,199 @@ describe("an agent step's turn", () => {
       status: "completed",
       output: { text: "Asked a helper.", exitStatus: "completed" },
     });
+  });
+
+  it("is not settled by the end of another turn that comes while the harness still takes the step's input", async () => {
+    const fake = createFake();
+    const { supervisor, sent } = buildConnection(fake);
+    const gate = Deferred.makeUnsafe<void>();
+
+    await runConnected(
+      fake,
+      supervisor,
+      Effect.gen(function* () {
+        yield* supervisor.start(START);
+        yield* waitUntil("sent the start", () => listSessionEvents(sent).length === 1);
+        fake.inputGate = gate;
+        const handling = yield* Effect.forkChild(supervisor.input(STEP_INPUT));
+        // The start's own input was the first.
+        yield* waitUntil("passed the input to the harness", () => fake.inputsBegun() === 2);
+        // Antigravity closes the turn it opened for output nobody asked for
+        // when it opens the input's turn, before the input is answered.
+        yield* Effect.sync(() => emitTurnCompleted(fake, "t-synthetic"));
+        yield* waitUntil(
+          "sent the other turn's end",
+          () => findEventIndex(sent, "turn.completed") >= 0,
+        );
+        expect(listStepResults(sent)).toEqual([]);
+
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.join(handling);
+        yield* Effect.sync(() => {
+          emitText(fake, "i-1", "All tests pass.");
+          emitStepTurnEnd(fake, { state: "completed" });
+        });
+        yield* waitUntil("sent the step result", () => listStepResults(sent).length === 1);
+      }),
+    );
+
+    expect(listStepResults(sent)[0]?.outcome).toEqual({
+      status: "completed",
+      output: { text: "All tests pass.", exitStatus: "completed" },
+    });
+  });
+
+  it("is settled once the harness answers the step's input, when the step's turn ended before that answer", async () => {
+    const fake = createFake();
+    const { supervisor, sent } = buildConnection(fake);
+    const gate = Deferred.makeUnsafe<void>();
+
+    await runConnected(
+      fake,
+      supervisor,
+      Effect.gen(function* () {
+        yield* supervisor.start(START);
+        yield* waitUntil("sent the start", () => listSessionEvents(sent).length === 1);
+        fake.inputGate = gate;
+        const handling = yield* Effect.forkChild(supervisor.input(STEP_INPUT));
+        yield* waitUntil("passed the input to the harness", () => fake.inputsBegun() === 2);
+        yield* Effect.sync(() => {
+          emitText(fake, "i-1", "All tests pass.");
+          emitStepTurnEnd(fake, { state: "completed" });
+        });
+        yield* waitUntil("sent the turn's end", () => findEventIndex(sent, "turn.completed") >= 0);
+        // Which turn is the step's is not known until the harness answers.
+        expect(listStepResults(sent)).toEqual([]);
+
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.join(handling);
+        yield* waitUntil("sent the step result", () => listStepResults(sent).length === 1);
+      }),
+    );
+
+    expect(listStepResults(sent)[0]?.outcome).toEqual({
+      status: "completed",
+      output: { text: "All tests pass.", exitStatus: "completed" },
+    });
+  });
+
+  it("is settled once from its own turn's end when the session exits before the harness answers the step's input", async () => {
+    const fake = createFake();
+    const { supervisor, sent } = buildConnection(fake);
+    const gate = Deferred.makeUnsafe<void>();
+    let begun = false;
+
+    await runConnected(
+      fake,
+      supervisor,
+      Effect.gen(function* () {
+        yield* supervisor.start(START);
+        yield* waitUntil("answered the start's input", () => listInputResults(sent).length === 1);
+        // A harness that still answers the input after its process ended.
+        Object.assign(fake.adapter, {
+          sendInput: () =>
+            Effect.suspend(() => {
+              begun = true;
+              return Deferred.await(gate);
+            }).pipe(Effect.as({ turnId: TURN, delivery: "opened" } as const)),
+        });
+        const handling = yield* Effect.forkChild(supervisor.input(STEP_INPUT));
+        yield* waitUntil("passed the input to the harness", () => begun);
+        yield* Effect.sync(() => {
+          emitText(fake, "i-1", "All tests pass.");
+          emitStepTurnEnd(fake, { state: "completed" });
+        });
+        yield* waitUntil("sent the turn's end", () => findEventIndex(sent, "turn.completed") >= 0);
+        // The idle unload that the turn's end armed, say.
+        yield* fake.adapter.stopSession(SESSION, "idle_unload");
+        yield* waitUntil("sent the exit", () => listExitReasons(sent).length === 1);
+        expect(listStepResults(sent)).toEqual([]);
+
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.join(handling);
+        yield* waitUntil("sent the step result", () => listStepResults(sent).length === 1);
+        // Read past the answer, so a second result would already be sent.
+        yield* awaitMarker(fake);
+      }),
+    );
+
+    expect(listStepResults(sent).map((frame) => frame.outcome)).toEqual([
+      { status: "completed", output: { text: "All tests pass.", exitStatus: "completed" } },
+    ]);
+  });
+
+  it("fails the step at once when the session exits before any turn ended, while the harness still takes the step's input", async () => {
+    const fake = createFake();
+    const { supervisor, sent } = buildConnection(fake);
+    const gate = Deferred.makeUnsafe<void>();
+
+    await runConnected(
+      fake,
+      supervisor,
+      Effect.gen(function* () {
+        yield* supervisor.start(START);
+        yield* waitUntil("sent the start", () => listSessionEvents(sent).length === 1);
+        fake.inputGate = gate;
+        const handling = yield* Effect.forkChild(supervisor.input(STEP_INPUT));
+        yield* waitUntil("passed the input to the harness", () => fake.inputsBegun() === 2);
+        yield* fake.adapter.stopSession(SESSION, "stopped");
+        yield* waitUntil("sent the exit", () => listExitReasons(sent).length === 1);
+        expect(listStepResults(sent).map((frame) => frame.outcome)).toEqual([
+          {
+            status: "failed",
+            code: "session_failed",
+            message: "The session ended before the step's turn finished, because it was stopped.",
+          },
+        ]);
+
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.join(handling);
+        yield* awaitMarker(fake);
+      }),
+    );
+
+    expect(listStepResults(sent)).toHaveLength(1);
+  });
+
+  it("fails the step with the session's exit when a turn ended, the session exited, and then the harness refused the step's input", async () => {
+    const fake = createFake();
+    const { supervisor, sent } = buildConnection(fake);
+    const gate = Deferred.makeUnsafe<void>();
+
+    await runConnected(
+      fake,
+      supervisor,
+      Effect.gen(function* () {
+        yield* supervisor.start(START);
+        yield* waitUntil("sent the start", () => listSessionEvents(sent).length === 1);
+        fake.inputGate = gate;
+        const handling = yield* Effect.forkChild(supervisor.input(STEP_INPUT));
+        yield* waitUntil("passed the input to the harness", () => fake.inputsBegun() === 2);
+        yield* Effect.sync(() => emitTurnCompleted(fake, "t-synthetic"));
+        yield* waitUntil(
+          "sent the other turn's end",
+          () => findEventIndex(sent, "turn.completed") >= 0,
+        );
+        yield* fake.adapter.stopSession(SESSION, "stopped");
+        yield* waitUntil("sent the exit", () => listExitReasons(sent).length === 1);
+        expect(listStepResults(sent)).toEqual([]);
+
+        // The fake refuses input for a session it no longer holds.
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.join(handling);
+        yield* waitUntil("sent the step result", () => listStepResults(sent).length === 1);
+        yield* awaitMarker(fake);
+      }),
+    );
+
+    expect(readRefusalTag(listInputResults(sent)[1])).toBe("SessionNotRunning");
+    expect(listStepResults(sent).map((frame) => frame.outcome)).toEqual([
+      {
+        status: "failed",
+        code: "session_failed",
+        message: "The session ended before the step's turn finished, because it was stopped.",
+      },
+    ]);
   });
 
   it("fails the step with schema_failure when the result does not match the schema", async () => {

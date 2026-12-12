@@ -97,11 +97,24 @@ interface RunningStep {
   readonly workspaceSteps: Pick<WorkspaceSteps, "finishAgentStep">;
   /**
    * The id of the step's turn, set once the adapter has said which turn the
-   * input went to. Until then, the next turn to end is taken as the step's.
-   * The controller delivers a step's input only to a session with no open
-   * turn, so no other turn can end in between.
+   * input went to. Only the end of that turn settles the step.
    */
   turnId: string | undefined;
+  /**
+   * The ends of the session's own agent's turns that came before the adapter
+   * said which turn is the step's, by turn id. A turn can end that early, and
+   * another can too: Antigravity ends the turn it opened for unasked output
+   * when it opens the input's turn. The adapter's answer picks the step's
+   * turn from these, if it has already ended.
+   */
+  readonly earlyTurnEnds: Map<string, Extract<HarnessEvent, { _tag: "turn.completed" }>>;
+  /**
+   * The session's exit, when it came while `earlyTurnEnds` held a turn's end
+   * and the adapter had not yet answered. That end may be the step's own, so
+   * the answer decides: the step's own end settles the step, and anything
+   * else (another turn, or a refused input) settles it with this exit.
+   */
+  exit: Extract<HarnessEvent, { _tag: "session.exited" }> | undefined;
   /**
    * The assistant text written since the step's input, by item, in the order
    * each item's first text arrived. The last item of the step's turn is the
@@ -128,10 +141,6 @@ const USAGE_REPORT_REFRESH_MS = 5 * 60 * 1000;
 /** Builds the error for a start that the runner refuses because it is shutting down. */
 const buildShuttingDown = (): AdapterFailed =>
   buildAdapterFailed("The runner is shutting down, so the session was not started.");
-
-/** Checks whether a turn that ended is the step's turn. */
-const isStepTurn = (step: RunningStep, turnId: string): boolean =>
-  step.turnId === undefined || step.turnId === turnId;
 
 /** Returns the final assistant message of one turn, or an empty string when it wrote none. */
 const readFinalText = (step: RunningStep, turnId: string): string =>
@@ -205,13 +214,16 @@ interface Live {
    */
   inactivity: Fiber.Fiber<void> | undefined;
   /**
-   * The ids of the turns that are open, of the session's own agent and of its
-   * subagents alike. Between turns the harness is idle, so it cannot be stuck.
-   * This is a set of turn ids, not a flag, because a subagent can run after
-   * the session's own turn has ended, and one agent's `turn.completed` must
-   * not close another agent's turn (spec 03 section 6.2).
+   * The id of each agent's open turn, by the subagent it belongs to, or
+   * `undefined` for the session's own agent. Between turns the harness is
+   * idle, so it cannot be stuck. It is kept per agent, not as a flag, because
+   * a subagent can run after the session's own turn has ended, and one
+   * agent's `turn.completed` must not close another agent's turn. One agent
+   * never has two turns at once, so a `turn.started` replaces the agent's
+   * earlier turn, and a later `turn.completed` of that earlier turn is a late
+   * end that closes nothing, as at the controller.
    */
-  readonly openTurns: Set<string>;
+  readonly openTurns: Map<SubagentId | undefined, string>;
   /**
    * The open Requests the agents of the session wait on, by request id, each
    * with the subagent that asked it, or `undefined` when the session's own
@@ -221,7 +233,8 @@ interface Live {
    * map: its agent does not wait on it.
    *
    * A Request leaves this map on exactly the events that close it at the
-   * controller: its `request.resolved`, the end of its own agent's turn, and
+   * controller: its `request.resolved`, the end of its own agent's turn (not
+   * the late end of an earlier one), and
    * the session's exit, which removes this whole entry. The runner must never
    * drop one earlier. If the controller still showed that Request as open,
    * the inactivity watch would be running, and a session whose user has not
@@ -871,6 +884,8 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
    * its turn: saves the outcome, then sends it. The caller sends that event
    * afterwards, so the controller has the step's result before it sees the
    * session exit, and so never has to guess the step's end from the exit.
+   * A turn that ended before the adapter said it was the step's is the
+   * exception: its end is already sent, and the session is still running.
    */
   const finishStepTurn = (held: Live, step: RunningStep, ending: StepTurnEnding) =>
     Effect.suspend(() => {
@@ -894,13 +909,18 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
       if (held !== undefined) {
         switch (event._tag) {
           case "turn.started":
-            held.openTurns.add(event.turnId);
+            held.openTurns.set(event.subagentId, event.turnId);
             // A turn the harness opened on its own, or a subagent's turn,
             // also ends the idle wait, not only an input frame.
             yield* cancelIdleUnload(held);
             break;
-          case "turn.completed":
-            held.openTurns.delete(event.turnId);
+          case "turn.completed": {
+            // The late end of an earlier turn of an agent whose newer turn
+            // is open closes nothing: not the newer turn, not its Requests,
+            // not its step.
+            const open = held.openTurns.get(event.subagentId);
+            if (open !== undefined && open !== event.turnId) break;
+            held.openTurns.delete(event.subagentId);
             // A Request cannot outlive its agent's turn. The controller
             // also closes them on this event, and a Request left here
             // would stop every later turn from being watched. Only this
@@ -913,14 +933,15 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
             // A step's turn is a turn of the session's own agent. A
             // subagent's turn ending, even inside the step's turn, does
             // not end the step.
-            if (
-              event.subagentId === undefined &&
-              held.step !== undefined &&
-              isStepTurn(held.step, event.turnId)
-            ) {
-              yield* finishStepTurn(held, held.step, event);
+            const step = held.step;
+            if (event.subagentId !== undefined || step === undefined) break;
+            if (step.turnId === event.turnId) {
+              yield* finishStepTurn(held, step, event);
+            } else if (step.turnId === undefined) {
+              step.earlyTurnEnds.set(event.turnId, event);
             }
             break;
+          }
           case "content.delta": {
             // A step's result is the final message of the session's own
             // agent, so a subagent's text is never collected for it.
@@ -950,6 +971,10 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
             // the step of the run that replaced it. Only the adapter can
             // tell the two apart, as in `releaseSession`.
             if (yield* isHeldBy(held.adapter, event.sessionId)) break;
+            if (step.turnId === undefined && step.earlyTurnEnds.size > 0) {
+              step.exit = event;
+              break;
+            }
             yield* finishStepTurn(held, step, event);
             break;
           }
@@ -1242,6 +1267,8 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
               key: stepKey,
               workspaceSteps: connection.workspaceSteps,
               turnId: undefined,
+              earlyTurnEnds: new Map(),
+              exit: undefined,
               texts: new Map(),
             };
       // Recorded before the input reaches the harness, so the turn cannot end
@@ -1275,10 +1302,14 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
         Effect.andThen(
           refuseInput(frame, error),
           Effect.suspend(() => {
-            if (step !== undefined && held.step === step) {
-              held.step = undefined;
-              connection.workspaceSteps.forgetAgentStep(step.key);
+            if (step === undefined || held.step !== step) {
+              return isIdle(held) ? armIdleUnload(held, frame.sessionId) : Effect.void;
             }
+            // The session exited while this answer was awaited. No turn of
+            // the step ran, so the step fails with that exit.
+            if (step.exit !== undefined) return finishStepTurn(held, step, step.exit);
+            held.step = undefined;
+            connection.workspaceSteps.forgetAgentStep(step.key);
             return isIdle(held) ? armIdleUnload(held, frame.sessionId) : Effect.void;
           }),
         );
@@ -1299,9 +1330,12 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
           return held.adapter.sendInput(frame.sessionId, input);
         }),
         Effect.tap((sent) =>
-          Effect.sync(() => {
-            // Unless the turn has already ended and finished the step.
-            if (step !== undefined && held.step === step) step.turnId = sent.turnId;
+          Effect.suspend(() => {
+            // Unless the session has already exited and finished the step.
+            if (step === undefined || held.step !== step) return Effect.void;
+            step.turnId = sent.turnId;
+            const ending = step.earlyTurnEnds.get(sent.turnId) ?? step.exit;
+            return ending === undefined ? Effect.void : finishStepTurn(held, step, ending);
           }),
         ),
         Effect.flatMap((sent) =>
@@ -1674,7 +1708,7 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
           lastEventAt: 0,
           lastUsageReport: undefined,
           inactivity: undefined,
-          openTurns: new Set(),
+          openTurns: new Map(),
           parkedRequests: new Map(),
           absolute: undefined,
           idleMs: frame.spec.timeouts.idleMs,
