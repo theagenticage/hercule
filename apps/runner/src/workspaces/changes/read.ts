@@ -440,6 +440,12 @@ export const readChanges = (
     }),
   );
 
+/** Checks whether any of `files` has its path or previous path below the folder `path`. */
+const hasChangedFileBelow = (path: string, files: ReadonlyArray<ChangedFile>): boolean =>
+  files.some(
+    (file) => file.path.startsWith(`${path}/`) || file.previousPath?.startsWith(`${path}/`),
+  );
+
 /**
  * Builds the pathspecs that name exactly `path`, and `previousPath` for a
  * rename, and never a file below either: git's pathspec `dir` also matches
@@ -454,11 +460,7 @@ const buildExactPathspecs = (
     `:(literal)${one}`,
     // Only where a changed file sits below the path: the exclusion would also
     // hide a submodule, which git treats as a folder.
-    ...(files.some(
-      (file) => file.path.startsWith(`${one}/`) || file.previousPath?.startsWith(`${one}/`),
-    )
-      ? [`:(exclude,literal)${one}/`]
-      : []),
+    ...(hasChangedFileBelow(one, files) ? [`:(exclude,literal)${one}/`] : []),
   ]);
 
 /** The options of every patch git reads: no external diff or textconv, renames found, `a/` and `b/` before the paths. */
@@ -643,6 +645,19 @@ const splitJointPatch = (
 };
 
 /**
+ * Checks whether the patch of `file` can come from a joint run
+ * (`readJointPatch`): git must read its patch, and its own read needs no
+ * exclusion (`buildExactPathspecs`). An exclusion can change what git pairs
+ * and shows for the file itself, as where a file became a folder that holds
+ * its content, so such a file is read on its own.
+ */
+const canShareJointPatch = (diff: TreeDiff, file: ChangedFile): boolean =>
+  answerWithoutPatch(diff, file) === undefined &&
+  ![file.path, ...(file.previousPath === null ? [] : [file.previousPath])].some((path) =>
+    hasChangedFileBelow(path, diff.files),
+  );
+
+/**
  * Reads the patches of `files`, files the comparison lists that need a patch
  * from git, in one git run, and returns the File Diff of each file whose
  * patch it can tell apart (`splitJointPatch`). Returns nothing for fewer than
@@ -650,9 +665,8 @@ const splitJointPatch = (
  * each file on its own, so a failure stays the failure of the one file that
  * causes it. Never fails.
  *
- * The run names each path and previous path, without the exclusions of
- * `buildExactPathspecs`: a changed file below a requested path then has a
- * part of its own, which no requested file's header matches.
+ * The run names each path and previous path, with no exclusion, so `files`
+ * must pass `canShareJointPatch`.
  */
 const readJointPatch = (
   repository: OpenRepository,
@@ -708,7 +722,7 @@ export const readFileDiffs = (
         diff,
         paths.flatMap((path) => {
           const file = filesByPath.get(path);
-          return file !== undefined && answerWithoutPatch(diff, file) === undefined ? [file] : [];
+          return file !== undefined && canShareJointPatch(diff, file) ? [file] : [];
         }),
       );
       const results: Array<FileDiffResult> = [];
