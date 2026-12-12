@@ -430,7 +430,11 @@ describe("transcriptQuery", () => {
       calls
         .filter((call) => call.path === `/api/v1/sessions/${sessionId}/transcript`)
         .map((call) => Object.fromEntries(new URLSearchParams(call.search)));
-    /** Records the rows of every write to the transcript, and the extent the cache gave them then. */
+    /**
+     * Records the rows of every write to the transcript, and the extent the
+     * cache gave them then. A write of the rows already held, as when the
+     * read commits the rows it stored, is not recorded again.
+     */
     const recordWrites = (queryClient: QueryClient) => {
       const writes: { rows: readonly TranscriptRow[]; extent: string }[] = [];
       queryClient.getQueryCache().subscribe((event) => {
@@ -438,6 +442,7 @@ describe("transcriptQuery", () => {
         if (event.type !== "updated" || event.action.type !== "success" || rows === undefined) {
           return;
         }
+        if (writes.at(-1)?.rows === rows) return;
         writes.push({ rows, extent: readTranscriptExtent(queryClient, sessionId) });
       });
       return writes;
@@ -491,6 +496,49 @@ describe("transcriptQuery", () => {
       expect(queryClient.getQueryData(transcriptKey)).toEqual(longThread.transcript);
       expect(readTranscriptExtent(queryClient, sessionId)).toBe("whole");
     });
+
+    it.each([
+      ["the first page from the end", false],
+      ["the older rows", true],
+    ])(
+      "writes nothing once the cache drops the query while it reads %s, as sign-out does",
+      async (_read, holdsOlderRows) => {
+        const queryClient = new QueryClient();
+        const answer = answerTranscriptRead(longThread);
+        let reachRead!: () => void;
+        const readReached = new Promise<void>((resolve) => (reachRead = resolve));
+        let answerRead!: () => void;
+        const readAnswered = new Promise<void>((resolve) => (answerRead = resolve));
+        const { fetch } = createApiStub({
+          [`GET /api/v1/sessions/${sessionId}/transcript`]: async (call) => {
+            if (new URLSearchParams(call.search).has("cursor") === holdsOlderRows) {
+              reachRead();
+              await readAnswered;
+            }
+            return answer(call);
+          },
+        });
+        const options = transcriptQuery(
+          createClient({ baseUrl: CONTROLLER_URL, fetch }),
+          sessionId,
+        );
+        const queryFn = options.queryFn!;
+        let read: Promise<readonly TranscriptRow[]> | undefined;
+        void queryClient
+          .fetchQuery({
+            ...options,
+            retry: false,
+            queryFn: (context) => (read = Promise.resolve(queryFn(context))),
+          })
+          .catch(() => undefined);
+        await readReached;
+        queryClient.clear();
+        answerRead();
+        await read;
+
+        expect(queryClient.getQueryCache().getAll()).toEqual([]);
+      },
+    );
   });
 
   describe("when the controller's log was replaced since the copy was saved", () => {

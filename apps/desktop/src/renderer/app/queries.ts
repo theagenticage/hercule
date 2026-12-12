@@ -15,6 +15,7 @@ import {
   type EnsureInfiniteQueryDataOptions,
   type InfiniteData,
   type EnsureQueryDataOptions,
+  type Query,
   type QueryClient,
   type QueryKey,
 } from "@tanstack/react-query";
@@ -2159,41 +2160,34 @@ export const senderSessionQuery = (client: HerculeClient, id: string) =>
 const LATEST_TURNS_PAGE_LIMIT = 200;
 
 /**
- * The query hashes of the transcripts whose cached rows are only their
- * latest turns (`TranscriptExtent`), per query client. A hash is added when
- * `transcriptQuery` stores the latest turns and removed just before it stores
- * the whole transcript, so every change here comes with a change of the
- * cached rows, and a component that reads it while rendering those rows is
- * never out of date.
+ * The transcript queries whose cached rows are only their latest turns
+ * (`TranscriptExtent`). `transcriptQuery` adds a query when it stores the
+ * latest turns, and takes it out in the same step as it stores the whole
+ * transcript, so a reader of the cache never sees the one without the other.
+ * Rows a stream or a send adds to the latest turns leave the query in the
+ * set. A query the cache dropped, such as at sign-out, leaves the set with it.
  */
-const latestTurnsOnly = new WeakMap<QueryClient, Set<string>>();
-
-/** Returns the set of `latestTurnsOnly` for `queryClient`, creating it on first use. */
-const readLatestTurnsOnly = (queryClient: QueryClient): Set<string> => {
-  let hashes = latestTurnsOnly.get(queryClient);
-  if (hashes === undefined) {
-    hashes = new Set();
-    latestTurnsOnly.set(queryClient, hashes);
-  }
-  return hashes;
-};
+const latestTurnsOnly = new WeakSet<Query>();
 
 /**
  * Returns how much of the transcript of `sessionId`'s own agent, or of its
  * subagent `subagentId`, the cache holds: `latestTurns` from the moment a
- * first open has shown the latest turns until the whole transcript is read,
- * else `whole`. A saved thread copy must never be built from the latest turns
- * alone, and the page tells the reader that the earlier turns are still
- * being read, or could not be.
+ * first open has shown the latest turns until the whole transcript is
+ * committed, else `whole`. A saved thread copy must never be built from the
+ * latest turns alone, and the page tells the reader that the earlier turns
+ * are still being read, or could not be. It changes only with a write to
+ * the query, so a component follows it by subscribing to the query cache.
  */
 export const readTranscriptExtent = (
   queryClient: QueryClient,
   sessionId: string,
   subagentId?: string,
-): TranscriptExtent =>
-  readLatestTurnsOnly(queryClient).has(hashKey(queryKeys.transcript(sessionId, subagentId)))
-    ? "latestTurns"
-    : "whole";
+): TranscriptExtent => {
+  const query = queryClient
+    .getQueryCache()
+    .get(hashKey(queryKeys.transcript(sessionId, subagentId)));
+  return query !== undefined && latestTurnsOnly.has(query) ? "latestTurns" : "whole";
+};
 
 /**
  * Reads one agent's transcript, oldest first, into a list of rows that holds
@@ -2202,19 +2196,21 @@ export const readTranscriptExtent = (
  * transcript. The read has three shapes:
  *
  * - When the cache holds no rows for the session's own agent, it reads from
- *   the end of the transcript, newest first. Once the rows read hold a
- *   `turn.started`, it stores the rows from the oldest one on, the latest
- *   whole turns (`collectLatestTurns`), so the page shows them at once, and
- *   marks them (`readTranscriptExtent`). Then it reads on, newest first,
- *   to the start of the transcript, and the query's result is the whole
- *   transcript. The query is fetching until then, so the page does not
+ *   the end of the transcript, newest first. Once the rows read hold the
+ *   latest whole turns, and nothing in them names an earlier turn
+ *   (`collectLatestTurns`), it stores them, so the page shows them at once,
+ *   and marks them (`readTranscriptExtent`), unless the query was cancelled
+ *   or dropped meanwhile. Then it reads on, newest first, to the start of
+ *   the transcript, and stores the whole transcript, unmarked, in the same
+ *   step, under the same condition. The query is fetching until then, so the page does not
  *   follow the stream meanwhile and shows "Syncing…", as it does for a
  *   saved copy. A transcript that fits in the first page is the result at
  *   once and is never marked. A subagent's transcript, which is short, is
  *   read whole, page by page, oldest first.
  * - When the cache holds the latest turns only, because that read failed
  *   after storing them, it reads the whole transcript again, oldest first,
- *   and merges what the cache holds into it.
+ *   merges what the cache holds into it, and stores it unmarked in the same
+ *   way.
  * - When the cache holds rows, such as the ones a thread's saved copy put
  *   there, it reads only the rows written since. The read starts at the last
  *   row held, not after it, and the first row it returns must be that row
@@ -2271,25 +2267,39 @@ export const transcriptQuery = (client: HerculeClient, sessionId: string, subage
           }),
         );
       const key = queryKeys.transcript(sessionId, subagentId);
-      const marked = readLatestTurnsOnly(queryClient);
-      const keyHash = hashKey(key);
       const readCached = (): readonly TranscriptRow[] =>
         queryClient.getQueryData<readonly TranscriptRow[]>(key) ?? [];
       const heldRows = readCached();
-      if (marked.has(keyHash)) {
-        const whole = await readRows(undefined);
-        marked.delete(keyHash);
-        return mergeTranscript(readCached(), whole);
+      // The query this read runs for. The cache may drop it, or another
+      // query may take its key, while the read runs.
+      const query = queryClient.getQueryCache().get(hashKey(key));
+      // A read that no longer runs for its query, cancelled or dropped with
+      // the cache, writes nothing: the write would bring the query back.
+      const isRunning = (running: Query): boolean =>
+        queryClient.getQueryCache().get(running.queryHash) === running &&
+        running.state.fetchStatus === "fetching";
+      /** Stores `whole`, the whole transcript, in place of the latest turns, and unmarks them. */
+      const replaceLatestTurns = (whole: readonly TranscriptRow[]): readonly TranscriptRow[] => {
+        const rows = mergeTranscript(readCached(), whole);
+        if (query !== undefined && isRunning(query)) {
+          latestTurnsOnly.delete(query);
+          queryClient.setQueryData<readonly TranscriptRow[]>(key, rows);
+        }
+        return rows;
+      };
+      if (heldRows.length > 0 && query !== undefined && latestTurnsOnly.has(query)) {
+        return replaceLatestTurns(await readRows(undefined));
       }
       if (heldRows.length === 0) {
-        if (subagentId !== undefined) return readRows(undefined);
-        return readLatestTurnsFirst(client, sessionId, (latestTurns) => {
-          marked.add(keyHash);
+        if (subagentId !== undefined || query === undefined) return readRows(undefined);
+        let shown = false;
+        const whole = await readLatestTurnsFirst(client, sessionId, (latestTurns) => {
+          if (!isRunning(query)) return;
+          shown = true;
+          latestTurnsOnly.add(query);
           queryClient.setQueryData<readonly TranscriptRow[]>(key, latestTurns);
-        }).then((whole) => {
-          if (!marked.delete(keyHash)) return whole;
-          return mergeTranscript(readCached(), whole);
         });
+        return shown ? replaceLatestTurns(whole) : whole;
       }
       let page: readonly TranscriptRow[];
       try {
@@ -2316,10 +2326,10 @@ export const transcriptQuery = (client: HerculeClient, sessionId: string, subage
 
 /**
  * Reads the whole transcript of `sessionId`'s own agent from its end, newest
- * first, and returns it oldest first. As soon as the rows read hold a
- * `turn.started`, and older rows remain, it calls `showLatestTurns` with the
- * rows from the oldest `turn.started` read on (`collectLatestTurns`), once,
- * before it reads the older rows. The first page is small
+ * first, and returns it oldest first. As soon as the rows read hold the
+ * latest whole turns and nothing in them names an earlier turn, and older
+ * rows remain, it calls `showLatestTurns` with them (`collectLatestTurns`),
+ * once, before it reads the older rows. The first page is small
  * (`LATEST_TURNS_PAGE_LIMIT`), so the latest turns arrive quickly; the older
  * rows are read in pages of the largest size. Fails when a page fails.
  */
@@ -2344,9 +2354,9 @@ const readLatestTurnsFirst = async (
     cursor = page.nextCursor;
     if (!shown && cursor !== undefined) {
       const latest = collectLatestTurns(rowsNewestFirst);
-      if (latest.rows.length > 0) {
+      if (latest.length > 0) {
         shown = true;
-        showLatestTurns(latest.rows);
+        showLatestTurns(latest);
       }
     }
   } while (cursor !== undefined);
