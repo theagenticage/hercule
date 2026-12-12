@@ -142,35 +142,46 @@ describe("InboxLinkTo", () => {
     tryAgain.focus();
     await userEvent.keyboard(" ");
     expect(onRetry).toHaveBeenCalledTimes(2);
+    expect(document.activeElement).toBe(field);
     tryAgain.focus();
     await userEvent.keyboard("{Enter}");
     expect(onRetry).toHaveBeenCalledTimes(3);
+    expect(document.activeElement).toBe(field);
     await userEvent.click(tryAgain);
     expect(onRetry).toHaveBeenCalledTimes(4);
     expect(document.activeElement).toBe(field);
 
-    view.rerender(
-      <InboxLinkTo
-        anchor={row}
-        fromLabel="#6213"
-        query=""
-        results={[]}
-        highlighted={0}
-        plugins={[]}
-        searching={false}
-        failure={{ ...failure, retrying: true }}
-        onQueryChange={vi.fn()}
-        onHighlightChange={vi.fn()}
-        onPick={onPick}
-        onRetry={onRetry}
-        onClose={onClose}
-      />,
-    );
+    const rerender = (next: InboxLinkToFailure | null): void => {
+      view.rerender(
+        <InboxLinkTo
+          anchor={row}
+          fromLabel="#6213"
+          query=""
+          results={[]}
+          highlighted={0}
+          plugins={[]}
+          searching={false}
+          failure={next}
+          onQueryChange={vi.fn()}
+          onHighlightChange={vi.fn()}
+          onPick={onPick}
+          onRetry={onRetry}
+          onClose={onClose}
+        />,
+      );
+    };
+    rerender({ ...failure, retrying: true });
     const retrying = screen.getByRole("button", { name: "Trying again…", hidden: true });
     expect(retrying.getAttribute("aria-disabled")).toBe("true");
     await userEvent.keyboard("{Enter}");
     await userEvent.click(retrying);
     expect(onRetry).toHaveBeenCalledTimes(4);
+    expect(document.activeElement).toBe(field);
+
+    // The read that was tried again answered: the button goes, the focus stays in the field.
+    rerender(null);
+    expect(screen.queryByRole("button", { hidden: true })).toBeNull();
+    expect(document.activeElement).toBe(field);
 
     await userEvent.keyboard("{Escape}");
     expect(onClose).toHaveBeenCalledOnce();

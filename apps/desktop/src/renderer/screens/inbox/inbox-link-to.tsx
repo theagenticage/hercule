@@ -118,7 +118,9 @@ export function InboxLinkTo({
   const optionId = (index: number): string => `${ids}-${String(index)}`;
   const hasHighlight = highlighted >= 0 && highlighted < results.length;
 
+  // The field keeps the focus, so it stays in the popover when the button goes away.
   const retry = (): void => {
+    inputRef.current?.focus({ preventScroll: true });
     if (failure !== null && !failure.retrying) onRetry();
   };
 
@@ -206,10 +208,7 @@ export function InboxLinkTo({
             type="button"
             className="btn btn--sm btn--quiet"
             aria-disabled={failure.retrying}
-            onClick={() => {
-              inputRef.current?.focus({ preventScroll: true });
-              retry();
-            }}
+            onClick={retry}
           >
             {failure.retrying ? "Trying again…" : "Try again"}
           </button>
