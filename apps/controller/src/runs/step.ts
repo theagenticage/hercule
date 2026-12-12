@@ -72,8 +72,9 @@ import type { RunStartError } from "./start";
  * - `not_found`: the step's action is not in the catalog, or has nothing to
  *   call.
  * - `expression_error`: the step's condition, a template in its params, or
- *   an agent step's prompt could not be evaluated, or the condition gave
- *   something other than true or false.
+ *   an agent step's prompt could not be evaluated, the condition gave
+ *   something other than true or false, or the prompt rendered to empty
+ *   text.
  * - `validation`: the rendered params do not match the action's input schema,
  *   or the step names a Connection of another type than its action acts
  *   through.
@@ -95,7 +96,8 @@ import type { RunStartError } from "./start";
  * - `text_generation_off`: a text generation step cannot run, because text
  *   generation is off in Settings.
  * - `input_too_large`: a text generation step's instructions or input
- *   render to more text than one text generation carries.
+ *   render to more text than one text generation carries, or an agent
+ *   step's prompt to more than `MAX_PROMPT_LENGTH` characters.
  * - `schema_failure`: the model's answer to a text generation step did not
  *   match the step's output schema.
  * - `timeout`: the model did not answer a text generation step in time.

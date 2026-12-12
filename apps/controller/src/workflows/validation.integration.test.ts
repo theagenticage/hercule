@@ -1283,6 +1283,18 @@ steps:
   paths: [["steps", "0", "agent"]],
 };
 
+const EMPTY_PROMPT: InvalidFixture = {
+  description: "an agent step whose prompt is empty",
+  build: ({ agentId }) => `name: A step with nothing to do
+steps:
+  - id: review
+    kind: agent
+    agent: ${agentId}
+    prompt: ""
+`,
+  paths: [["steps", "0", "prompt"]],
+};
+
 /**
  * An output schema with two lint errors: `verdict` uses `format`, a keyword
  * outside the strict subset, and `notes` is an object without
@@ -1411,6 +1423,26 @@ const createStructuredOutputAgent = async (
   expect(moved.status, await moved.clone().text()).toBe(200);
   return agentId;
 };
+
+describe("an agent step's prompt", () => {
+  it("refuses an empty prompt on create, validate and update, with a message that names the step", async () => {
+    await withSharedController(async (controller) => {
+      const { base, token } = controller;
+      const [issue] = await expectErrorsAt(controller, EMPTY_PROMPT);
+      expect(issue!.message).toBe(
+        "The agent step review has an empty prompt. Write what the Agent should do: the prompt is the input of the step's turn.",
+      );
+
+      const saved = await createWorkflow(base, token, { source: FILE_TASK_SOURCE });
+      expect([200, 201], await saved.clone().text()).toContain(saved.status);
+      const { workflow } = (await saved.json()) as WorkflowSaveResult;
+      const updated = await readIssues(
+        await updateWorkflow(base, token, workflow.id, { source: EMPTY_PROMPT.build(controller) }),
+      );
+      expect(updated).toEqual([issue]);
+    });
+  });
+});
 
 describe("an agent step on a harness that cannot give a structured result", () => {
   it("refuses outputSchema on a default harness without structured output, allows omitting it, and allows an explicit capable harness", async () => {

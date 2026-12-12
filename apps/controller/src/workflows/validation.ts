@@ -1150,7 +1150,10 @@ const listOutputSchemaIssues = (
   }));
 
 /**
- * Validates an agent step's Agent and output schema. The Agent must exist and
+ * Validates an agent step's prompt, Agent and output schema. The prompt must
+ * not be empty: it is the input of the step's turn, and a session needs a
+ * prompt with text. A prompt that renders to empty text, or to more than a
+ * prompt may hold, fails its step when it runs. The Agent must exist and
  * must not be an assistant. The output schema is optional. When present, it is
  * linted by `listOutputSchemaIssues`, and it is refused when the Agent's
  * harness cannot give a structured result. The check is against the Agent as
@@ -1163,7 +1166,19 @@ const listAgentIssues = (
   references: ResolvedReferences,
 ): ReadonlyArray<Issue> => {
   const path = ["steps", String(index)];
-  const agentIssues = listAgentReferenceIssues(step.agent, [...path, "agent"], references);
+  const promptIssues: ReadonlyArray<Issue> =
+    step.prompt.length === 0
+      ? [
+          {
+            path: [...path, "prompt"],
+            message: `The agent step ${step.id} has an empty prompt. Write what the Agent should do: the prompt is the input of the step's turn.`,
+          },
+        ]
+      : [];
+  const agentIssues = [
+    ...promptIssues,
+    ...listAgentReferenceIssues(step.agent, [...path, "agent"], references),
+  ];
   if (step.outputSchema === undefined) return agentIssues;
   const outputSchemaPath = [...path, "outputSchema"];
   const agent = references.agentById.get(step.agent);
