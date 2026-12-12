@@ -192,6 +192,7 @@ export const answerGroupedWith =
           },
         };
       case "find":
+      case "arrivals":
         return { body: reply };
       default:
         return { body: { ...reply, groups } };

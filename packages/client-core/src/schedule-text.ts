@@ -25,6 +25,14 @@ const formatOrdinal = (day: number): string => {
   return `${String(day)}${suffix}`;
 };
 
+/** The words after a schedule that steps over a range of hours, by its day-of-week field. */
+const STEPPED_HOUR_DAYS: Readonly<Record<string, string | undefined>> = {
+  "*": "",
+  "1-5": ", weekdays",
+  "0,6": ", weekends",
+  "6,0": ", weekends",
+};
+
 /** Checks that a cron field is one whole number, such as `5`, and not a list, range or step. */
 const isNumber = (field: string): boolean => /^\d+$/.test(field);
 
@@ -35,6 +43,8 @@ const isNumber = (field: string): boolean => /^\d+$/.test(field);
  * - every n minutes (`*\/15 * * * *`), for a step that divides 60, and hourly
  *   (`5 * * * *`);
  * - daily, on weekdays, on weekends, and on one day of the week;
+ * - every n hours over a range of hours (`0 8-18/2 * * 1-5`), daily, on
+ *   weekdays or on weekends;
  * - monthly on one day of the month.
  *
  * Returns `undefined` for any other shape, so nothing is ever described
@@ -64,6 +74,16 @@ export const describeCronInWords = (cron: string): string | undefined => {
     return dayOfMonth === "*" && dayOfWeek === "*"
       ? `Hourly at :${minute.padStart(2, "0")}`
       : undefined;
+  }
+  const hourSteps = /^(\d+)-(\d+)\/(\d+)$/.exec(hour);
+  if (hourSteps !== null && dayOfMonth === "*") {
+    const [first, last, step] = hourSteps.slice(1).map(Number) as [number, number, number];
+    const days = STEPPED_HOUR_DAYS[dayOfWeek];
+    if (step === 0 || last <= first || days === undefined) return undefined;
+    // The last run is the last step that fits, which is not `last` when the step does not reach it.
+    const lastRun = first + Math.floor((last - first) / step) * step;
+    const clock = (h: number) => `${String(h).padStart(2, "0")}:${minute.padStart(2, "0")}`;
+    return `Every ${step === 1 ? "hour" : `${String(step)} hours`} from ${clock(first)} to ${clock(lastRun)}${days}`;
   }
   if (!isNumber(hour)) return undefined;
   const at = `at ${hour.padStart(2, "0")}:${minute.padStart(2, "0")}`;

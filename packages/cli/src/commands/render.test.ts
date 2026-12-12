@@ -68,6 +68,29 @@ describe("hercule entity link", () => {
       expect(lines, JSON.stringify(created)).toEqual([line]);
     }
   });
+
+  it("tells a target the user called Not related apart from one linked already", () => {
+    const render = (value: unknown) =>
+      renderHuman({ kind: "value", value }, lookUpCommand("entity", "link"), CONTROLLER_URL);
+
+    // A session's link of one pair the user called Not related.
+    expect(render({ created: [], refused: ["github:issue:acme/web#78"] })).toEqual([
+      "Nothing was linked.",
+      "Refused 1, which the user called Not related: github:issue:acme/web#78. Never link them again.",
+    ]);
+    // One target linked, one refused.
+    expect(
+      render({
+        created: ["github:pull-request:acme/web#1412"],
+        refused: ["github:issue:acme/web#78"],
+      }),
+    ).toEqual([
+      "Linked 1: github:pull-request:acme/web#1412.",
+      "Refused 1, which the user called Not related: github:issue:acme/web#78. Never link them again.",
+    ]);
+    // Nothing written and nothing refused: every target was linked already.
+    expect(render({ created: [] })).toEqual(["Already linked. Nothing changed."]);
+  });
 });
 
 describe("hercule entity group", () => {
@@ -363,6 +386,52 @@ describe("hercule session list", () => {
       `${SESSION.slice(-8)}  busy      2             14         2900`,
       `${SESSION.slice(-8)}  starting  0             0`,
     ]);
+  });
+});
+
+describe("hercule entity list --mode arrivals", () => {
+  const thing = (arrival: number, ref: string, noun: string, title: string) => ({
+    ref,
+    noun,
+    title,
+    arrival,
+  });
+
+  it("prints each thing by the position --after takes, and says when more arrived", () => {
+    const lines = renderHuman(
+      {
+        kind: "value",
+        value: {
+          mode: "arrivals",
+          things: [
+            thing(5, "github:pull-request:acme/web#1412", "Pull request", "Fix slot lookup"),
+            thing(100, "github:issue:acme/web#78", "Issue", "Slot cache shows stale slots"),
+          ],
+          offerSets: {},
+          more: true,
+        },
+      },
+      lookUpCommand("entity", "list"),
+      CONTROLLER_URL,
+    );
+
+    expect(lines).toEqual([
+      "position                             noun          title",
+      "5:github:pull-request:acme/web#1412  Pull request  Fix slot lookup",
+      "100:github:issue:acme/web#78         Issue         Slot cache shows stale slots",
+      "",
+      "more arrived after these: --after the last position",
+    ]);
+  });
+
+  it("says when nothing arrived after the position", () => {
+    expect(
+      renderHuman(
+        { kind: "value", value: { mode: "arrivals", things: [], offerSets: {}, more: false } },
+        lookUpCommand("entity", "list"),
+        CONTROLLER_URL,
+      ),
+    ).toEqual(["nothing arrived after this position"]);
   });
 });
 

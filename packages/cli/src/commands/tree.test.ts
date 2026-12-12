@@ -310,6 +310,7 @@ describe("a command's fields against the schema", () => {
       "refresh",
       "rows",
       "find",
+      "arrivals",
     ]);
     // Only the modes that read it have `after`, so it is optional.
     expect(list.payload.find((field) => field.name === "after")!.optional).toBe(true);

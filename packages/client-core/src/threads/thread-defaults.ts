@@ -165,6 +165,30 @@ const chooseStartingEntry = (
   };
 };
 
+/**
+ * Returns the account, harness and model a new thread outside a project
+ * starts on, by the rule of `computeThreadDefaults`: what an Agent made "as
+ * new Threads start", such as triage's, runs on.
+ */
+export const computeThreadStart = ({
+  settingsUser,
+  accounts,
+  modelProfiles,
+}: {
+  readonly settingsUser: SettingsState["user"];
+  readonly accounts: readonly ProviderAccount[];
+  /** The user's Model Profiles; the first is the open one. */
+  readonly modelProfiles: readonly ModelProfile[];
+}): Pick<ThreadDefaults, "providerAccountId" | "harnessId" | "model"> => {
+  const { account, harnessId, model } = chooseStartingEntry(
+    settingsUser,
+    accounts,
+    modelProfiles[0],
+    undefined,
+  );
+  return { providerAccountId: account?.id ?? null, harnessId, model };
+};
+
 /** What `computeThreadDefaults` reads. */
 interface ThreadDefaultsInput {
   readonly settingsUser: SettingsState["user"];
