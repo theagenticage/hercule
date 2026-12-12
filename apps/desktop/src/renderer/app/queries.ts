@@ -2282,18 +2282,28 @@ export const subagentsQuery = (client: HerculeClient, sessionId: string) =>
  * `session` topic that names the thread reads them again, unless it says
  * only the thread's counts changed.
  *
- * It asks for the queued inputs alone. The whole history would be read again
- * on every turn of a long thread, every message text included, to find what
- * is usually nothing. The read follows the cursor, so a queue longer than a
- * page is read whole.
+ * It asks for the queued inputs alone, in one page of the newest. The whole
+ * history would be read again on every turn of a long thread, every message
+ * text included, to find what is usually nothing. A controller older than the
+ * `status` filter ignores it and answers with the newest inputs of any status,
+ * so the read keeps the queued ones itself: against such a controller it costs
+ * what it cost before the filter, one page, and never the whole history. A
+ * queue drains oldest first, so the queued inputs are always among the newest.
  */
 export const queuedInputsQuery = (client: HerculeClient, sessionId: string) =>
   queryOptions({
     queryKey: queryKeys.inputs(sessionId),
-    queryFn: (): Promise<readonly Input[]> =>
-      readEveryPage((page) =>
-        client.input.query({ params: { id: sessionId }, query: { status: "queued", ...page } }),
-      ),
+    queryFn: async (): Promise<readonly Input[]> => {
+      const page = await client.input.query({
+        params: { id: sessionId },
+        query: {
+          status: "queued",
+          limit: MAX_PAGE_LIMIT,
+          sort: [{ field: "createdAt", direction: "desc" }],
+        },
+      });
+      return page.items.filter((input) => input.status === "queued").reverse();
+    },
     retry: isWorthRetrying,
     ...LIVE_KEPT_READ_OPTIONS,
   });

@@ -93,6 +93,31 @@ describe("the queued inputs", () => {
     expect(screen.queryAllByRole("button")).toEqual([]);
   });
 
+  it("asks for the queued inputs alone in one page, and keeps the queued ones when an older controller ignores the filter", async () => {
+    const searches: string[] = [];
+    const delivered: Input = {
+      ...OLDER,
+      id: "01a06d02-7700-7000-8000-000000000098",
+      text: "Delivered long ago",
+      status: "delivered",
+      deliveredAt: "2026-09-10T09:00:00.000Z",
+    };
+    // A controller older than the `status` filter answers with the newest
+    // inputs of any status, as this handler does.
+    await renderQueue({
+      [`GET ${INPUTS}`]: (call) => {
+        searches.push(call.search);
+        return { body: { items: [NEWER, OLDER, delivered] } };
+      },
+    });
+
+    expect(readRows()).toEqual([OLDER.text, NEWER.text]);
+    expect(searches).toHaveLength(1);
+    const query = new URLSearchParams(searches[0]);
+    expect(query.get("status")).toBe("queued");
+    expect(query.get("limit")).toBe("500");
+  });
+
   it("draws an input's images as tiles read from the controller", async () => {
     const image = {
       id: "01a06d02-7700-7000-8000-0000000000a1",
