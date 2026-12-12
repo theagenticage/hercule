@@ -10,6 +10,10 @@
  * a reader at the bottom stays at the bottom. Who keeps the view in each
  * state is explained in ../session/message-list.
  *
+ * When that read fails, the list starts with a line that says why, with a
+ * Retry, and keeps every message it holds and the reader's place. Only that
+ * Retry reads the page again: scrolling near the top does not.
+ *
  * Like the transcript, the Conversation is not a live region: the
  * assistant's streaming text would flood a screen reader.
  */
@@ -32,6 +36,7 @@ import { formatBlockTime, UserMessage } from "../session/messages";
 import { useStartOfToday } from "../session/start-of-today";
 import type { AttachOpenParagraph } from "../session/use-session-live";
 import { UNREADABLE_STREAM_MESSAGE } from "../session/unreadable-stream";
+import { canReadNextPage, NextPageFailure, type NextPageRead } from "../next-page-read";
 import { DayStamp, Notice, OpenReply, StoredReply } from "./conversation-messages";
 
 /**
@@ -68,6 +73,8 @@ const NOTICE_HEIGHT = 44;
 const PAST_NOTICE_HEIGHT = 17.4;
 /** The height of the reply being written before any text: its name line and the caret's line. */
 const OPEN_REPLY_HEIGHT = 43.9;
+/** The height of the line that says earlier messages could not be read: the 26px Retry inside 14px of padding above and below. */
+const EARLIER_FAILURE_HEIGHT = 54;
 
 /**
  * Estimates the height of the block at `index` in `blocks`, without the gap
@@ -94,6 +101,8 @@ const estimateBlockHeight = (blocks: readonly ListBlock[], index: number): numbe
       return hasMessageAfter(blocks, index) ? PAST_NOTICE_HEIGHT : NOTICE_HEIGHT;
     case "open-reply":
       return OPEN_REPLY_HEIGHT;
+    case "earlier-failure":
+      return EARLIER_FAILURE_HEIGHT;
   }
 };
 
@@ -109,8 +118,24 @@ interface UnreadableStreamBlock {
   readonly at: string;
 }
 
-/** A block of the list: what `buildConversationBlocks` returns, then the unreadable-stream note when it applies. */
-type ListBlock = ConversationBlock | UnreadableStreamBlock;
+/**
+ * What opens the list while the last read of earlier messages failed: the
+ * line with the error and its Retry. Like the unreadable-stream note, it is
+ * no stored message. It is a block of the list, not a line above it, so the
+ * virtualizer places the messages below it and the reader keeps their place
+ * when it comes and goes.
+ */
+interface EarlierFailureBlock {
+  readonly kind: "earlier-failure";
+  readonly key: string;
+}
+
+/**
+ * A block of the list: the earlier-failure line when it applies, then what
+ * `buildConversationBlocks` returns, then the unreadable-stream note when it
+ * applies.
+ */
+type ListBlock = EarlierFailureBlock | ConversationBlock | UnreadableStreamBlock;
 
 /** What the assistant screen can ask of the Conversation. */
 export interface ConversationHandle {
@@ -177,13 +202,15 @@ export function Conversation({
     timezone,
     now: startOfToday,
   });
-  const blocks: readonly ListBlock[] =
-    streamUnreadableAt === undefined
-      ? storedBlocks
-      : [
-          ...storedBlocks,
-          { kind: "unreadable-stream", key: "stream-unreadable", at: streamUnreadableAt },
-        ];
+  const blocks: readonly ListBlock[] = [
+    ...(messages.isFetchNextPageError
+      ? [{ kind: "earlier-failure", key: "earlier-failure" } as const]
+      : []),
+    ...storedBlocks,
+    ...(streamUnreadableAt === undefined
+      ? []
+      : [{ kind: "unreadable-stream", key: "stream-unreadable", at: streamUnreadableAt } as const]),
+  ];
 
   if (blocks.length === 0) {
     return (
@@ -200,7 +227,6 @@ export function Conversation({
     );
   }
 
-  const { hasNextPage, isFetchingNextPage, fetchNextPage } = messages;
   return (
     <ConversationList
       name={assistant.name}
@@ -209,9 +235,7 @@ export function Conversation({
       timezone={timezone}
       today={today}
       attachOpenParagraph={attachOpenParagraph}
-      readEarlierMessages={() => {
-        if (hasNextPage && !isFetchingNextPage) void fetchNextPage();
-      }}
+      earlierMessages={messages}
       composerStack={composerStack}
       onBottomChange={onBottomChange}
       ref={ref}
@@ -220,10 +244,11 @@ export function Conversation({
 }
 
 /**
- * Renders the virtualized list of `blocks`. `readEarlierMessages` is called
- * whenever the reader is within one screen of the top; it reads the page of
- * messages before the ones held, unless every page is read or one is on its
- * way. The other props are `Conversation`'s.
+ * Renders the virtualized list of `blocks`. `earlierMessages` is the read of
+ * the messages: whenever the reader is within one screen of the top, the page
+ * before the ones held is read when `canReadNextPage` allows it, and the
+ * earlier-failure block draws its error and Retry. The other props are
+ * `Conversation`'s.
  */
 function ConversationList({
   name,
@@ -232,7 +257,7 @@ function ConversationList({
   timezone,
   today,
   attachOpenParagraph,
-  readEarlierMessages,
+  earlierMessages,
   composerStack,
   onBottomChange,
   ref,
@@ -243,7 +268,7 @@ function ConversationList({
   readonly timezone: string;
   readonly today: number;
   readonly attachOpenParagraph: AttachOpenParagraph;
-  readonly readEarlierMessages: () => void;
+  readonly earlierMessages: NextPageRead;
   readonly composerStack: HTMLElement | null;
   readonly onBottomChange: (atBottom: boolean) => void;
   readonly ref?: Ref<ConversationHandle> | undefined;
@@ -283,11 +308,18 @@ function ConversationList({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Decided while rendering, not in the scroll handler: the query re-renders
+  // only for the fields read during a render, so a field first read in the
+  // handler could be stale there.
+  const canReadEarlier = canReadNextPage(earlierMessages);
+
   /** Notes where the reader is, and reads earlier messages within one screen of the top. */
   const noteScrollAndReadEarlier = (): void => {
     noteScroll();
     const scroller = scrollRef.current!;
-    if (scroller.scrollTop < scroller.clientHeight) readEarlierMessages();
+    if (canReadEarlier && scroller.scrollTop < scroller.clientHeight) {
+      void earlierMessages.fetchNextPage();
+    }
   };
 
   useImperativeHandle(ref, () => ({ scrollToBottom }));
@@ -296,6 +328,8 @@ function ConversationList({
   const renderBlock = (index: number): JSX.Element => {
     const block = blocks[index]!;
     switch (block.kind) {
+      case "earlier-failure":
+        return <NextPageFailure read={earlierMessages} pageName="earlier messages" />;
       case "stamp":
         return <DayStamp label={block.label} />;
       case "owner":

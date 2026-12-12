@@ -1,8 +1,8 @@
 /**
  * Tests a project's context menu in the sidebar: it opens on a right-click
- * of the project's heading, checks the project's Model Profile (None for a
- * profile that was deleted), and writes `project.update` when a choice is
- * taken.
+ * of the project's heading and stays open once the button is released,
+ * checks the project's Model Profile (None for a profile that was deleted),
+ * and writes `project.update` when a choice is taken.
  */
 import { beforeEach, describe, expect, it } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
@@ -19,6 +19,7 @@ import {
   SIDEBAR_FIXTURE,
   stubApi,
   stubElementSize,
+  stubLightDismiss,
   type Call,
   type Handler,
 } from "../app/testing";
@@ -138,6 +139,29 @@ describe("a project's context menu", () => {
     });
     expect(notCancelled).toBe(true);
     expect(findMenu()).toBeNull();
+  });
+
+  it("stays open after a right press and release, which light-dismisses a menu that opened in the press", async () => {
+    const { nav } = await startApp();
+    const heading = getHeading(nav, "webshop");
+    const lightDismiss = stubLightDismiss(".project-menu");
+    // The menu's code loads on first use; open and close it once, so the press below finds it warm.
+    fireEvent.contextMenu(heading, { clientX: 40, clientY: 90 });
+    await waitFor(() => {
+      expect(findMenu()).not.toBeNull();
+    });
+    lightDismiss();
+    await waitFor(() => {
+      expect(findMenu()).toBeNull();
+    });
+
+    // One user, so the release belongs to the press.
+    const user = userEvent.setup();
+    await user.pointer({ keys: "[MouseRight>]", target: heading });
+    await user.pointer({ keys: "[/MouseRight]", target: heading });
+    await waitFor(() => {
+      expect(findMenu()).not.toBeNull();
+    });
   });
 
   it("writes the chosen profile, closes the menu, and refetches projects", async () => {

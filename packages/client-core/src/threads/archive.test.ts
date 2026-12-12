@@ -13,6 +13,7 @@ import { createClient } from "../client";
 import {
   archiveRows,
   buildArchiveTitle,
+  findArchiveAllBlockReason,
   findArchiveBlockReason,
   planArchiveAll,
   type ArchivePlan,
@@ -142,6 +143,46 @@ describe("archive planning and titles", () => {
     );
     expect(buildArchiveTitle(describeRows([doneThread("t-1", 5), doneThread("t-2", 6)]))).toBe(
       "Archive 2 rows?",
+    );
+  });
+});
+
+describe("findArchiveAllBlockReason", () => {
+  /** Returns the 501 Threads of one workspace, marked Done at minute `doneMinute`: one row that no call can take. */
+  const oversizedRow = (doneMinute: number): readonly Session[] =>
+    Array.from({ length: 501 }, (_, index) =>
+      doneThread(`big-${String(index)}`, doneMinute, {
+        workspaceId: "w-big",
+        createdAt: at(index),
+      }),
+    );
+
+  it("has no reason while Archive all takes a row", () => {
+    expect(
+      findArchiveAllBlockReason(planArchiveAll(describeRows([doneThread("t-1", 5)]))),
+    ).toBeNull();
+  });
+
+  it("says each row works when every row on the shelf works", () => {
+    const plan = planArchiveAll(describeRows([doneThread("t-1", 5, { status: "busy" })]));
+    expect(findArchiveAllBlockReason(plan)).toBe(
+      "No row can be archived now: each one is working.",
+    );
+  });
+
+  it("says the next row exceeds the limit when the oldest row holds more than 500 Threads, not that rows work", () => {
+    const plan = planArchiveAll(describeRows([...oversizedRow(5), doneThread("t-newer", 9)]));
+    expect(findArchiveAllBlockReason(plan)).toBe(
+      "The next row to archive exceeds the 500-thread limit.",
+    );
+  });
+
+  it("says the same when an older row works, since that row is skipped", () => {
+    const plan = planArchiveAll(
+      describeRows([doneThread("t-busy", 1, { status: "busy" }), ...oversizedRow(5)]),
+    );
+    expect(findArchiveAllBlockReason(plan)).toBe(
+      "The next row to archive exceeds the 500-thread limit.",
     );
   });
 });

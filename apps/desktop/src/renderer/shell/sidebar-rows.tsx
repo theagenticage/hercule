@@ -1212,8 +1212,8 @@ export const ShelfHeader = memo(function ShelfHeader({
  * a button that opens and closes the shelf. Pressing it calls `onToggle`.
  *
  * While the shelf is open, "Archive all" ends the heading and calls
- * `onArchiveAll`. It is disabled, with the reason as its tooltip, when
- * `item.canArchiveAll` is false because every row on the shelf works.
+ * `onArchiveAll`. While `item.archiveAllBlockReason` is set it is disabled,
+ * with that reason as its tooltip.
  */
 export const DoneHeader = memo(function DoneHeader({
   item,
@@ -1241,12 +1241,10 @@ export const DoneHeader = memo(function DoneHeader({
           type="button"
           className="side-h-act"
           data-key={item.key}
-          aria-disabled={item.canArchiveAll ? undefined : true}
-          title={
-            item.canArchiveAll ? undefined : "No row can be archived now: each one is working."
-          }
+          aria-disabled={item.archiveAllBlockReason === null ? undefined : true}
+          title={item.archiveAllBlockReason ?? undefined}
           onClick={() => {
-            if (item.canArchiveAll) onArchiveAll();
+            if (item.archiveAllBlockReason === null) onArchiveAll();
           }}
         >
           Archive all

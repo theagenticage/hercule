@@ -107,15 +107,15 @@ afterEach(() => {
  * Starts the app on the delegating thread, whose workspace's runner answers
  * the changes with `answerChanges` and each file's diff from `diffs`, and
  * opens its Changes tab from the menu. Returns the reads the app made, the
- * live connection, and the pane. A file diff read answers only once
- * `holdDiffsUntil`, when given, has settled.
+ * live connection, and the pane. A file diff read answers only once the
+ * promise `holdDiffs` returns when it is sent, if any, has settled.
  */
 const openChanges = async (
   answerChanges: Handler,
   diffs: () => readonly FileDiff[],
   runners = SIDEBAR_FIXTURE.runners,
   more: Readonly<Record<string, Handler>> = {},
-  { holdDiffsUntil }: { readonly holdDiffsUntil?: Promise<void> } = {},
+  { holdDiffs }: { readonly holdDiffs?: () => Promise<void> | undefined } = {},
 ) => {
   const calls = stubApi({
     ...buildSidebarHandlers({ ...SIDEBAR_FIXTURE, runners, accounts: [FIXTURE_ACCOUNT] }),
@@ -125,12 +125,14 @@ const openChanges = async (
     [`GET ${SINGLE_FILE_DIFF_PATH}`]: (call) => {
       const answer = () =>
         buildFileDiffHandler((path) => diffs().find((each) => each.path === path))(call);
-      return holdDiffsUntil === undefined ? answer() : holdDiffsUntil.then(answer);
+      const held = holdDiffs?.();
+      return held === undefined ? answer() : held.then(answer);
     },
     [`POST ${FILE_DIFF_PATH}`]: (call) => {
       const answer = () =>
         buildFileDiffsHandler((path) => diffs().find((each) => each.path === path))(call);
-      return holdDiffsUntil === undefined ? answer() : holdDiffsUntil.then(answer);
+      const held = holdDiffs?.();
+      return held === undefined ? answer() : held.then(answer);
     },
   });
   const fake = createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" });
@@ -482,7 +484,7 @@ describe("the Changes surface's focus in a long list", () => {
       () => MANY,
       SIDEBAR_FIXTURE.runners,
       {},
-      { holdDiffsUntil: held },
+      { holdDiffs: () => held },
     );
     await waitFor(() => {
       expect(listFileDiffReads(opened.calls).length).toBeGreaterThan(0);
@@ -524,6 +526,62 @@ describe("the Changes surface's focus in a long list", () => {
     answerReads();
     await waitForNextReadToRun();
     expect(listFileDiffReads(calls)).toEqual(sentBeforeClosing);
+  });
+
+  it("reads a failed diff once however often it is drawn again, and again on Refresh, which shows it reading", async () => {
+    let failing = true;
+    let holding = false;
+    let answerReads!: () => void;
+    const held = new Promise<void>((resolve) => {
+      answerReads = resolve;
+    });
+    const { calls } = await openChanges(
+      () => ({ body: buildChanges(MANY) }),
+      () => (failing ? [] : MANY),
+      SIDEBAR_FIXTURE.runners,
+      {},
+      { holdDiffs: () => (holding ? held : undefined) },
+    );
+    const first = MANY[0]!.path;
+    const fileSection = () => document.querySelector(`[data-file-path="${first}"]`)!;
+    await waitFor(() => {
+      expect(fileSection().textContent).toContain(
+        "Could not read this diff: It did not change in this scope.",
+      );
+    });
+
+    // The first files leave the drawn files and the read-ahead, then come back: drawn again,
+    // and read ahead again on the way, none of them is read again.
+    scrollListTo(20_000);
+    await waitFor(() => {
+      expect(findFold(first)).toBeNull();
+    });
+    await waitForNextReadToRun();
+    scrollListTo(0);
+    await waitFor(() => {
+      expect(findFold(first)).not.toBeNull();
+    });
+    await waitForNextReadToRun();
+    const readsBeforeRefresh = listFileDiffReads(calls);
+    expect(readsBeforeRefresh.filter((path) => path === first)).toEqual([first]);
+    expect(new Set(readsBeforeRefresh).size).toBe(readsBeforeRefresh.length);
+    expect(fileSection().textContent).toContain("Could not read this diff");
+
+    // Refresh reads the list, and the drawn file reads its diff once more: it says it is
+    // reading while the read is out, then shows the diff.
+    failing = false;
+    holding = true;
+    await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => {
+      expect(fileSection().textContent).toContain("Reading the diff…");
+    });
+    expect(fileSection().querySelector('[role="alert"]')).toBeNull();
+    answerReads();
+    await waitFor(() => {
+      expect(fileSection().textContent).toContain(`+${MANY[0]!.revision!}`);
+    });
+    await waitForNextReadToRun();
+    expect(listFileDiffReads(calls).filter((path) => path === first)).toEqual([first, first]);
   });
 
   it("moves the focus to a far file picked from the file list, once the list draws it", async () => {

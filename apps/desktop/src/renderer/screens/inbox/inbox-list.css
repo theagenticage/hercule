@@ -184,6 +184,11 @@
 .ib-lines {
   padding: 0 var(--list-pad);
 }
+/* The line that ends the list when its next page could not be read starts where the rows'
+   content does, as the head does. */
+.ib-lines > .list-failure {
+  padding-inline: var(--row-pad-x);
+}
 .ib-fade {
   position: absolute;
   right: 0;

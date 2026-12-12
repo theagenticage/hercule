@@ -52,6 +52,14 @@ import { ensureRootBoundary } from "../workspaces";
 
 const binary = Bun.which("claude") ?? undefined;
 
+/**
+ * Keeps a session that uses no login from fetching feature flags and sending
+ * telemetry to api.anthropic.com, which it does even with a placeholder key.
+ * The flags it fetches would change how it behaves. `buildOfflineClaude` stops
+ * the one call this leaves.
+ */
+const NO_OUTSIDE_TRAFFIC = { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" } as const;
+
 /** The folders the running test made. `afterEach` removes them, so a run that dies later leaves none behind. */
 const homes: Array<string> = [];
 
@@ -82,6 +90,7 @@ afterAll(async () => {
   await new Promise((resolve) => setTimeout(resolve, 1000));
   for (const home of madeHomes.splice(0)) removeFolder(home);
   if (toolHome !== undefined) removeFolder(toolHome);
+  offline?.stop();
 });
 
 const createTemporaryHome = (): string => {
@@ -132,6 +141,33 @@ const buildClaudeThatCallsMock = (folder: string, mockUrl: string): string => {
   return path;
 };
 
+/** The CLI `buildOfflineClaude` makes, and the local server it points at. */
+let offline: { readonly binary: string; readonly stop: () => void } | undefined;
+
+/**
+ * Returns the real Claude Code pointed at a local server that answers every
+ * request with 404, for the sessions that use no login. Without it the CLI
+ * calls api.anthropic.com when a session starts, even with a placeholder key
+ * and `NO_OUTSIDE_TRAFFIC`. Made on first use, so a run that skips every test
+ * here starts no server.
+ */
+const buildOfflineClaude = (): string => {
+  if (offline === undefined) {
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () => new Response(null, { status: 404 }),
+    });
+    const folder = mkdtempSync(join(tmpdir(), "hercule-claude-probe-"));
+    madeHomes.push(folder);
+    offline = {
+      binary: buildClaudeThatCallsMock(folder, `http://127.0.0.1:${String(server.port)}`),
+      stop: () => void server.stop(true),
+    };
+  }
+  return offline.binary;
+};
+
 const readInstalledVersion = async (path: string): Promise<string> => {
   const child = Bun.spawn([path, "--version"], { stdout: "pipe", stderr: "ignore" });
   const printed = await new Response(child.stdout).text();
@@ -151,9 +187,10 @@ describe.skipIf(binary === undefined)("the real Claude adapter on this machine",
         editMarks: null,
         attachmentUploader: NO_CONTROLLER_UPLOADER,
         home: createTemporaryHome(),
-        binary: binary!,
+        binary: buildOfflineClaude(),
         env: {
           PATH: process.env["PATH"] ?? "",
+          ...NO_OUTSIDE_TRAFFIC,
           // The runner's own shell holds a sign-in the account must not use.
           ANTHROPIC_AUTH_TOKEN: "sk-ant-not-a-real-token",
         },
@@ -850,11 +887,12 @@ describe.skipIf(binary === undefined)("User Material in a real Claude Code sessi
       editMarks: null,
       attachmentUploader: NO_CONTROLLER_UPLOADER,
       home,
-      binary: binary!,
+      binary: buildOfflineClaude(),
       // `HOME` points into the temporary directory too, so nothing the CLI
       // finds under the developer's own home can reach the session.
       env: {
         PATH: process.env["PATH"] ?? "",
+        ...NO_OUTSIDE_TRAFFIC,
         HOME: join(root, "user"),
         ANTHROPIC_API_KEY: "sk-ant-placeholder",
       },
@@ -1023,11 +1061,12 @@ describe.skipIf(binary === undefined)(
           editMarks: null,
           attachmentUploader: NO_CONTROLLER_UPLOADER,
           home,
-          binary: binary!,
+          binary: buildOfflineClaude(),
           // The session's own environment, as the runner builds it: it holds the
           // token, and it turns on the CLI's debug output as well.
           env: {
             PATH: process.env["PATH"] ?? "",
+            ...NO_OUTSIDE_TRAFFIC,
             HOME: join(root, "user"),
             ANTHROPIC_API_KEY: "sk-ant-placeholder",
             HERCULE_TOKEN: SYNTHETIC_TOKEN,
@@ -1169,9 +1208,10 @@ describe.skipIf(binary === undefined)("the workspace root in a real Claude Code 
       editMarks: null,
       attachmentUploader: NO_CONTROLLER_UPLOADER,
       home,
-      binary: binary!,
+      binary: buildOfflineClaude(),
       env: {
         PATH: process.env["PATH"] ?? "",
+        ...NO_OUTSIDE_TRAFFIC,
         HOME: userHome,
         ANTHROPIC_API_KEY: "sk-ant-placeholder",
       },
@@ -1453,6 +1493,7 @@ describe.skipIf(binary === undefined)(
         binary: buildClaudeThatCallsMock(root, mock.url),
         env: {
           PATH: process.env["PATH"] ?? "",
+          ...NO_OUTSIDE_TRAFFIC,
           HOME: userHome,
           ANTHROPIC_API_KEY: "sk-ant-placeholder",
         },
@@ -1615,6 +1656,7 @@ describe.skipIf(binary === undefined)("full-access in a real Claude Code session
       binary: buildClaudeThatCallsMock(root, mock.url),
       env: {
         PATH: process.env["PATH"] ?? "",
+        ...NO_OUTSIDE_TRAFFIC,
         HOME: userHome,
         ANTHROPIC_API_KEY: "sk-ant-placeholder",
       },
@@ -2445,9 +2487,10 @@ describe.skipIf(binary === undefined)(
           editMarks: null,
           attachmentUploader: NO_CONTROLLER_UPLOADER,
           home,
-          binary: binary!,
+          binary: buildOfflineClaude(),
           env: {
             PATH: process.env["PATH"] ?? "",
+            ...NO_OUTSIDE_TRAFFIC,
             HOME: userHome,
             ANTHROPIC_API_KEY: "sk-ant-placeholder",
           },
@@ -2484,7 +2527,7 @@ describe.skipIf(binary === undefined)(
               [Symbol.asyncIterator]: () => ({ next: () => new Promise<never>(() => undefined) }),
             },
             options: {
-              pathToClaudeCodeExecutable: binary!,
+              pathToClaudeCodeExecutable: buildOfflineClaude(),
               cwd: checkout,
               settingSources: ["project"],
               env: context.env,

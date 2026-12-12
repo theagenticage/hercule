@@ -456,6 +456,33 @@ export const setVisibility = (state: DocumentVisibilityState): void => {
 };
 
 /**
+ * Does what Chromium's light dismiss does to an open `popover="auto"` menu
+ * at a pointer release outside it, which jsdom does not: at every
+ * `pointerup` until the test ends, before the page's own handlers see it,
+ * the menu `selector` finds is hidden and fires its `toggle`. Returns the
+ * dismiss, for a test that closes the menu without a release.
+ *
+ * A menu that a right press opens on macOS or Linux, where `contextmenu`
+ * fires on the press, is closed by the release that follows unless it waits
+ * for that release. Only a test with this stub in place sees that.
+ */
+export const stubLightDismiss = (selector: string): (() => void) => {
+  const dismiss = (): void => {
+    const menu = document.querySelector<HTMLElement>(selector);
+    if (menu === null) return;
+    menu.hidePopover();
+    menu.dispatchEvent(
+      Object.assign(new Event("toggle"), { oldState: "open", newState: "closed" }),
+    );
+  };
+  window.addEventListener("pointerup", dismiss, true);
+  onTestFinished(() => {
+    window.removeEventListener("pointerup", dismiss, true);
+  });
+  return dismiss;
+};
+
+/**
  * Replaces `ResizeObserver` with one whose callbacks the test calls, and
  * returns a function that calls them, as a resize would. Given an element,
  * the function calls only the observers watching it, so an observer that

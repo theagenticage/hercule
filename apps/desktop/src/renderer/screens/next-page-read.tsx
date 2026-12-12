@@ -42,20 +42,44 @@ export const canReadNextPage = (
 /**
  * Renders the line that ends a list whose next page could not be read: the
  * error, and the Retry that reads the page again. It draws nothing while the
- * last read of the next page did not fail.
+ * last read of the next page did not fail. A list that pages with its own
+ * code, such as the Inbox, gives the same fields.
+ *
+ * `pageName` names the page in the line, "the next page" unless given, such
+ * as "earlier messages" for a list that reads upwards.
+ *
+ * While the page is read again, Retry says so and does nothing. It stays
+ * enabled, so it keeps the keyboard focus, and a second failure leaves the
+ * focus on it.
  */
-export function NextPageFailure({ read }: { readonly read: NextPageRead }): JSX.Element | null {
+export function NextPageFailure({
+  read,
+  pageName,
+}: {
+  readonly read: Pick<
+    NextPageRead,
+    "isFetchNextPageError" | "isFetchingNextPage" | "fetchNextPage"
+  > & {
+    readonly error: unknown;
+  };
+  readonly pageName?: string;
+}): JSX.Element | null {
   if (!read.isFetchNextPageError) return null;
+  const retrying = read.isFetchingNextPage;
   return (
     <p className="list-failure" role="alert">
-      <span>Could not read the next page: {readErrorMessage(read.error)}</span>
+      <span>
+        Could not read {pageName ?? "the next page"}: {readErrorMessage(read.error)}
+      </span>
       <button
         type="button"
         className="btn btn--sm btn--quiet"
-        disabled={read.isFetchingNextPage}
-        onClick={() => void read.fetchNextPage()}
+        aria-disabled={retrying}
+        onClick={() => {
+          if (!retrying) void read.fetchNextPage();
+        }}
       >
-        Retry
+        {retrying ? "Retrying…" : "Retry"}
       </button>
     </p>
   );

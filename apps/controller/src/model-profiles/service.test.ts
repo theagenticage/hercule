@@ -803,6 +803,48 @@ describe("resolving entries", () => {
     expect(outcome.signedIn.problem).toBeNull();
   });
 
+  it("says to install a missing harness, and to update Hercule on a machine whose build has no adapter for it", async () => {
+    // Each runner is in `harness-missing` for the account in alpha; what its
+    // facts say decides the remedy.
+    const problemWith = (
+      runners: ReadonlyArray<{ readonly name: string } & Parameters<typeof addRunner>[1]>,
+    ) =>
+      runWithProfiles(
+        Effect.gen(function* () {
+          const accountId = yield* addReadyKeyAccount("work");
+          for (const { name, ...facts } of runners) yield* addRunner(name, facts);
+          return (yield* putEntry(accountId, "current")).problem;
+        }),
+      );
+
+    const notInstalled = await problemWith([{ name: "laptop", binaryPresent: false }]);
+    const noAdapter = await problemWith([{ name: "moss", adapters: [BETA_HARNESS_ID] }]);
+    const both = await problemWith([
+      { name: "laptop", binaryPresent: false },
+      { name: "moss", adapters: [BETA_HARNESS_ID] },
+    ]);
+    const notReported = await problemWith([{ name: "fresh", saidHello: false }]);
+
+    expect(notInstalled).toEqual({
+      reason: "harness-missing",
+      message: "Harness alpha is not installed on laptop. Install it there.",
+    });
+    expect(noAdapter).toEqual({
+      reason: "harness-missing",
+      message: "Hercule on moss cannot run Harness alpha. Update Hercule there.",
+    });
+    expect(both).toEqual({
+      reason: "harness-missing",
+      message:
+        "Harness alpha is not installed on laptop. Install it there. Hercule on moss cannot run Harness alpha. Update Hercule there.",
+    });
+    // A runner that has not said hello has listed no adapters yet, so nothing says its build lacks one.
+    expect(notReported).toEqual({
+      reason: "harness-missing",
+      message: "Harness alpha is not installed on fresh. Install it there.",
+    });
+  });
+
   it("reports catalog and probe model problems, tolerating unread catalogs and missing probes", async () => {
     const outcome = await runWithProfiles(
       Effect.gen(function* () {
