@@ -643,7 +643,11 @@ const AGENT_GROUP: GroupWorld = {
     {
       fromRef: QUIET_GROUPED_REF,
       toRef: GROUPED_REFS[0]!,
-      claim: { type: "agent", actor: "session:01a26800-0000-7000-8000-000000000001", agentName: "Triage" },
+      claim: {
+        type: "agent",
+        actor: "session:01a26800-0000-7000-8000-000000000001",
+        agentName: "Triage",
+      },
       hasPersonClaim: false,
     },
   ],
