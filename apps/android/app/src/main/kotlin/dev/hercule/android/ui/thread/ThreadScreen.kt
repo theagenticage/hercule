@@ -414,6 +414,7 @@ private fun TranscriptRow(
                 cacheKey = buildDocumentKey(sessionId, block.key, author),
                 sender = sender,
                 onOpenSender = onOpenSender,
+                context = block.context,
             )
         }
         // Until its first word arrives, an open message is the "Writing…" line, so the thread

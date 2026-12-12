@@ -3,6 +3,8 @@ package dev.hercule.android.ui.thread
 import androidx.compose.runtime.Immutable
 import dev.hercule.android.artifacts.ArtifactLine
 import dev.hercule.android.artifacts.splitArtifactLine
+import dev.hercule.android.threads.PromptContextBlock
+import dev.hercule.android.threads.splitPromptContext
 import dev.hercule.android.ui.assistant.findOpenItem
 import dev.hercule.android.wire.ItemKind
 import dev.hercule.android.wire.ItemStatus
@@ -38,7 +40,9 @@ sealed interface ThreadBlock {
  * A message sent into the thread: by the user, or by the agent of the session [senderSessionId]
  * when another session's agent sent it (`hercule session input`), which is null for the user's.
  * A message an artifact's page sent has the [artifact] that sent it, and its [text] is the
- * words without the artifact line.
+ * words without the artifact line. The session's first message, when the thread started on
+ * things, has the entity block that told the agent about them as [context], and its [text] is
+ * the words without it.
  */
 @Immutable
 data class UserBlock(
@@ -47,6 +51,7 @@ data class UserBlock(
     val at: Instant,
     val senderSessionId: String? = null,
     val artifact: ArtifactLine? = null,
+    val context: PromptContextBlock? = null,
 ) : ThreadBlock
 
 /**
@@ -153,8 +158,9 @@ data class EndingBlock(override val key: String, val state: TurnState, val durat
  * Builds the blocks of a thread's transcript from its [rows], in position order. A port of
  * `buildThreadBlocks` in packages/client-core/src/threads/blocks.ts, row by row:
  *
- * - a [UserBlock] per user message, and an [AgentBlock] per agent message that has text or is
- *   open, each where its `item.started` row sits. An agent message's text is gathered from its
+ * - a [UserBlock] per user message, its artifact line and, on the session's first message alone,
+ *   its entity block split off its words, and an [AgentBlock] per agent message that has text or
+ *   is open, each where its `item.started` row sits. An agent message's text is gathered from its
  *   delta rows, and it is open while it is the open item (`findOpenItem`) of a turn that has not
  *   ended;
  * - a [WorkBlock] per stretch of a turn's items between two messages, where its first item
@@ -191,6 +197,9 @@ fun buildThreadBlocks(
     tails: Map<String, String> = emptyMap(),
 ): List<ThreadBlock> {
     val ordered = rows.sortedBy { it.position }
+    val firstMessageItemId = ordered.firstNotNullOfOrNull { row ->
+        (row.event as? HarnessEvent.ItemStarted)?.takeIf { it.kind == ItemKind.UserMessage && it.subagentId == null }?.itemId
+    }
     // The Requests the agent waits on. An async question is not one.
     val waitedOn = openRequests.filterNot(::isAsyncQuestion).map { it.requestId }.toSet()
     val slots = mutableListOf<Slot>()
@@ -286,8 +295,14 @@ fun buildThreadBlocks(
                         closeStretch(turn, at)
                         val detail = readDetailObject(event.detail)
                         val text = readText(detail, "text").orEmpty()
-                        val sent = splitArtifactLine(text)
-                        slots += Placed(UserBlock(event.itemId, sent?.first ?: text, at, readText(detail, "senderSessionId")?.ifEmpty { null }, sent?.second))
+                        val artifact = splitArtifactLine(text)
+                        // Only the session's first message may end in an entity block, as in
+                        // `splitSentText` in packages/client-core/src/threads/first-message.ts.
+                        // A later message keeps one as words: an agent could otherwise hide
+                        // text behind the fold by typing a block into a message to itself.
+                        val context = if (artifact == null && event.itemId == firstMessageItemId) splitPromptContext(text) else null
+                        val words = artifact?.first ?: context?.first ?: text
+                        slots += Placed(UserBlock(event.itemId, words, at, readText(detail, "senderSessionId")?.ifEmpty { null }, artifact?.second, context?.second))
                         // A message steered into the turn starts the next stretch.
                         turn.boundary = at
                     }

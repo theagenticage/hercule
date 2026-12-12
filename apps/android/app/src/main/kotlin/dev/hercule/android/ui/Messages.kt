@@ -1,6 +1,7 @@
 package dev.hercule.android.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -23,19 +25,24 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
@@ -47,7 +54,9 @@ import dev.hercule.android.markdown.DocumentCache
 import dev.hercule.android.markdown.DocumentKey
 import dev.hercule.android.office.OfficeFace
 import dev.hercule.android.theme.BoldWeight
+import dev.hercule.android.theme.BureauScales
 import dev.hercule.android.threads.MessageSender
+import dev.hercule.android.threads.PromptContextBlock
 import dev.hercule.android.threads.SenderLink
 import dev.hercule.android.threads.SenderReading
 import dev.hercule.android.ui.markdown.MessageAuthor
@@ -64,6 +73,9 @@ import dev.hercule.android.ui.markdown.ParsedMessage
  * [sender] adds another agent's chip and tint, or reserves the chip's height while the sender
  * is unread. The chip opens [onOpenSender] when the sender has a link. Its width never changes
  * the bubble's width. [author] alone decides how the markdown is read.
+ *
+ * [context] is the entity block the message was sent with, when the thread started on things. It
+ * is drawn folded under the bubble ([ContextFold]), so the bubble holds only the user's words.
  */
 @Composable
 fun UserBubble(
@@ -76,6 +88,7 @@ fun UserBubble(
     cacheKey: DocumentKey? = null,
     sender: MessageSender = MessageSender.Owner,
     onOpenSender: (SenderLink) -> Unit = {},
+    context: PromptContextBlock? = null,
 ) {
     val colors = bureauColors
     val reading = (sender as? MessageSender.Agent)?.reading
@@ -112,11 +125,54 @@ fun UserBubble(
                     // bubble's width without stretching a short message's bubble to the 78%.
                     MessageMarkdown(text, author, Modifier.width(IntrinsicSize.Max), parsed = parsed, cache = cache, cacheKey = cacheKey)
                 }
+                if (context != null) ContextFold(context)
                 if (meta != null) {
                     Text(meta, Modifier.padding(top = 4.dp), style = buildUiTextStyle(11.sp), color = colors.faint)
                 }
             }
         }
+    }
+}
+
+/**
+ * Draws [context] folded, as the desktop's `.msg-ctx` does: a chevron, "Context sent with it"
+ * and the block's line count, such as "7 lines". A tap opens it to the block as it was sent, in
+ * the mono face in a sunken box as wide as the bubble may grow, with its line breaks kept and
+ * long lines wrapped. It is folded when it is first drawn.
+ */
+@Composable
+private fun ContextFold(context: PromptContextBlock) {
+    val colors = bureauColors
+    var open by rememberSaveable { mutableStateOf(false) }
+    Row(
+        Modifier
+            .padding(top = 4.dp)
+            // The pressed background reaches past the bubble's edge, so the words line up with it.
+            .offset(x = 6.dp)
+            .height(24.dp)
+            .clip(RoundedCornerShape(BureauScales.rXs))
+            .clickable(role = Role.Button, onClickLabel = if (open) "Hide the context" else "Show the context") { open = !open }
+            .padding(horizontal = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BureauIcon(if (open) BureauIcons.ChevronDown else BureauIcons.ChevronRight, colors.muted, size = 12.dp)
+        Text("Context sent with it", style = buildUiTextStyle(12.sp), color = colors.muted, maxLines = 1)
+        Text("${context.lineCount} lines", style = buildUiTextStyle(12.sp), color = colors.faint, maxLines = 1)
+    }
+    if (open) {
+        val shape = RoundedCornerShape(BureauScales.rSm)
+        Text(
+            context.text,
+            Modifier
+                .padding(top = 4.dp)
+                .fillMaxWidth()
+                .background(colors.sunken, shape)
+                .border(1.dp, colors.lineSoft, shape)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            style = buildMonoTextStyle(11.sp, lineHeight = 17f / 11f),
+            color = colors.muted,
+        )
     }
 }
 
