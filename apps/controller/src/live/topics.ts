@@ -280,11 +280,12 @@ const make = Effect.gen(function* () {
    * map is kept by id from the moment a change is collected, so batching can
    * never pair an id with another session's conversation.
    *
-   * With `marksDerived`, a `task` or `workflow` message carries
-   * `derived: true`. Only the slow window sets it, because only a `derived`
-   * change to those topics is collected there (see `isSlowPaced`).
+   * With `slowPaced`, a `task` or `workflow` message carries `derived: true`
+   * and a `session` message carries `countsOnly: true`. Only the slow window
+   * sets it, because only those changes are collected there (see
+   * `isSlowPaced`).
    */
-  const startCoalescing = (windowMs: number, marksDerived: boolean) =>
+  const startCoalescing = (windowMs: number, slowPaced: boolean) =>
     Effect.gen(function* () {
       /**
        * The records changed since the last send, by topic and by kind: each
@@ -310,8 +311,9 @@ const make = Effect.gen(function* () {
                     ids,
                     kind,
                     conversationIds: Object.fromEntries(changed),
+                    ...(slowPaced ? { countsOnly: true as const } : {}),
                   }
-                : (topic === "task" || topic === "workflow") && marksDerived
+                : (topic === "task" || topic === "workflow") && slowPaced
                   ? { _tag: "invalidate", ids, kind, derived: true }
                   : { _tag: "invalidate", ids, kind };
             yield* Effect.forEach(subscribers, (watcher) => offerTo(watcher, message, 0), {

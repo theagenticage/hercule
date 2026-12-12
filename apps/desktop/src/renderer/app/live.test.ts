@@ -292,7 +292,7 @@ describe("listenForInboxPushes", () => {
 describe("listenForInboxPushes with derived task pushes", () => {
   const derived = { ids: ["t-1", "t-2"], kind: "updated", derived: true } as const;
   const keysOf = (push: { readonly ids: readonly string[]; readonly derived: boolean }) =>
-    buildQueryKeys("task", push.ids, undefined, push.derived ? true : undefined);
+    buildQueryKeys("task", push.ids, { derived: push.derived ? true : undefined });
 
   it("names the Tasks of the derived pushes of one window, once", async () => {
     const queryClient = new QueryClient();

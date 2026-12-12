@@ -79,7 +79,7 @@ describe("the pace of record changes", () => {
     ]);
   });
 
-  it("sends a session change caused by usage alone a second later, and other changes within the short window", async () => {
+  it("sends a session change caused by usage alone a second later, marked counts-only, and other changes within the short window", async () => {
     const [afterShortWindow, afterLongWindow] = await run(
       Effect.gen(function* () {
         const topics = yield* LiveTopics;
@@ -106,7 +106,13 @@ describe("the pace of record changes", () => {
       { _tag: "invalidate", ids: ["status"], kind: "updated", conversationIds: { status: null } },
     ]);
     expect(afterLongWindow).toEqual([
-      { _tag: "invalidate", ids: ["usage"], kind: "updated", conversationIds: { usage: null } },
+      {
+        _tag: "invalidate",
+        ids: ["usage"],
+        kind: "updated",
+        conversationIds: { usage: null },
+        countsOnly: true,
+      },
     ]);
   });
 });

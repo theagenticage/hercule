@@ -265,6 +265,15 @@ export type InvalidateKind = Schema.Schema.Type<typeof InvalidateKind>;
  * trigger used, the events it holds, its next fire time, its health), and no
  * field of the definition changed. A client reads only the workflow screens,
  * not what draws the workflows' names or the offers made from them.
+ *
+ * A `session` push may carry `countsOnly: true`. It then names sessions whose
+ * only change is their counts: their Token Usage and their tool calls, which
+ * a working agent changes about once a second. Their status, title, Requests
+ * and membership in any list are as before. A client reads again only what
+ * draws those counts, which is the named sessions' own records, and not the
+ * session lists or the queued inputs. A session's last activity moves with
+ * every event and is never announced on its own, so a list that is not read
+ * again shows the last activity of its last read, as it does between pushes.
  */
 export const Invalidate = Schema.Struct({
   _tag: Schema.Literal("invalidate"),
@@ -272,6 +281,7 @@ export const Invalidate = Schema.Struct({
   kind: InvalidateKind,
   conversationIds: Schema.optionalKey(Schema.Record(Schema.String, Schema.NullOr(Schema.String))),
   derived: Schema.optionalKey(Schema.Literal(true)),
+  countsOnly: Schema.optionalKey(Schema.Literal(true)),
 });
 
 export type Invalidate = Schema.Schema.Type<typeof Invalidate>;

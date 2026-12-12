@@ -1173,7 +1173,7 @@ describe("buildQueryKeys", () => {
   });
 
   it("maps a session push to the session list, each session's page, and each session's queued-input list", () => {
-    assert.deepStrictEqual(buildQueryKeys("session", ["s1"], { s1: null }), [
+    assert.deepStrictEqual(buildQueryKeys("session", ["s1"], { conversationIds: { s1: null } }), [
       queryKeys.sessions(),
       queryKeys.session("s1"),
       queryKeys.inputs("s1"),
@@ -1187,6 +1187,18 @@ describe("buildQueryKeys", () => {
       queryKeys.inputs(),
       queryKeys.conversationSession(),
     ]);
+  });
+
+  it("maps a counts-only session push to the named sessions' pages alone", () => {
+    // The lists, the queued inputs and a conversation's current session show
+    // no count, so a push a working agent sends every second reads none of them.
+    assert.deepStrictEqual(
+      buildQueryKeys("session", ["s1", "s2"], {
+        conversationIds: { s1: null, s2: "c1" },
+        countsOnly: true,
+      }),
+      [queryKeys.session("s1"), queryKeys.session("s2")],
+    );
   });
 
   it("keys the thread list under the prefix a session push invalidates", () => {

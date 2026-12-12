@@ -346,13 +346,7 @@ export const createLive = (options: LiveOptions): Live => {
         return;
       }
       (subscription.handler as LiveInvalidateHandler)(
-        buildQueryKeys(
-          subscription.topic as MutableLiveTopic,
-          message.ids,
-          message.conversationIds,
-          message.derived,
-          message.kind,
-        ),
+        buildQueryKeys(subscription.topic as MutableLiveTopic, message.ids, message),
         { ids: message.ids, kind: message.kind, derived: message.derived === true },
       );
     });
