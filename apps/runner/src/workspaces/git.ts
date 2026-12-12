@@ -291,7 +291,20 @@ export const ensureCache = (options: {
     return { path };
   });
 
-/** Fetches remote refs and refreshes that remote's default without changing local branches. */
+/**
+ * What git says when another process updated or held a ref while this fetch
+ * was updating it: two workspaces of one repository fetching at once, or the
+ * user's own git fetching into an existing checkout. The other fetch has
+ * brought the ref, so fetching again succeeds.
+ */
+const LOST_REF_LOCK =
+  /cannot lock ref '[^']+': (?:is at [0-9a-f]+ but expected [0-9a-f]+|Unable to create '[^']+\.lock': File exists)/;
+
+/**
+ * Fetches remote refs and refreshes that remote's default without changing
+ * local branches. A fetch that lost a ref lock to another fetch is run again,
+ * at most twice; any other failure fails at once.
+ */
 export const fetchRemote = (
   directory: string,
   remoteName: string,
@@ -299,6 +312,8 @@ export const fetchRemote = (
   env: GitEnv,
 ): Effect.Effect<string | null, Error> =>
   Effect.gen(function* () {
+    const lostRefLock = (outcome: GitOutcome): boolean =>
+      !outcome.ok && LOST_REF_LOCK.test(outcome.stderr);
     const fetched = yield* runGit(
       [
         "-C",
@@ -311,7 +326,13 @@ export const fetchRemote = (
         `+refs/heads/*:refs/remotes/${remoteName}/*`,
       ],
       { env },
-    );
+    ).pipe(Effect.repeat({ while: lostRefLock, times: 2 }));
+    if (lostRefLock(fetched))
+      return yield* Effect.fail(
+        new Error(
+          `The remote fetch kept losing a ref lock to another git process using this repository. Try a fresh workspace once it has finished: ${fetched.stderr}`,
+        ),
+      );
     if (!fetched.ok)
       return yield* Effect.fail(
         new Error(
