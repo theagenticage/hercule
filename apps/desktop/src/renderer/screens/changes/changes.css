@@ -398,6 +398,11 @@ button.changes-scope:hover {
 .changes-file[data-commenting] diffs-container {
   --diff-utility-room: 6px;
 }
+/* The element around each diff that hears Enter and Space on its "+"
+   (diff-view.tsx): it draws no box, so the diff lays out without it. */
+.changes-diff-keys {
+  display: contents;
+}
 
 /* A comment under its lines, and the form one is written in. The library
    puts each in a slot under the line, in the page's own tree. */
