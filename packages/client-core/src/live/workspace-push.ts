@@ -14,6 +14,13 @@
  * workspaces, the first push of a subscription (which names none), and a
  * list that is not on a screen, which is only marked out of date.
  *
+ * A list reads one workspace at a time. A push that names the same
+ * workspace during that read has it read once more afterwards, or afresh at
+ * once when the list was written since the read started; any other push
+ * cancels the read and invalidates the list. So a read that never answers
+ * holds nothing up past the next push, such as the first one after a
+ * reconnect.
+ *
  * The list holds every page as one array in the desktop app and one page in
  * the web app; the workspace is written into either.
  */
@@ -42,11 +49,18 @@ const replaceRow = (data: unknown, workspace: Workspace): unknown => {
     : { ...(data as object), items: replace(listRows(data) ?? []) };
 };
 
-/**
- * The workspace each list is reading for a push, and whether another push
- * named it meanwhile. A list reads one workspace at a time.
- */
-const rowReads = new WeakMap<Query, { readonly id: string; namedAgain: boolean }>();
+/** A list's read of one workspace for a push. */
+interface RowRead {
+  readonly id: string;
+  /** The list's `dataUpdateCount` when the read started. */
+  readonly writes: number;
+  readonly abort: AbortController;
+  /** Whether another push named the workspace while it was read. */
+  namedAgain: boolean;
+}
+
+/** The workspace each list is reading for a push. A list reads one at a time. */
+const rowReads = new WeakMap<Query, RowRead>();
 
 /**
  * Checks whether the workspace `id` can be read into `list` alone: the list
@@ -60,9 +74,23 @@ const canReadRow = (list: Query, id: string): boolean =>
   listRows(list.state.data)?.some((row) => row.id === id) === true;
 
 /**
+ * Stops the read of one workspace that `list` is running, if any: the
+ * request is cancelled, and its answer or failure, should either still
+ * arrive, changes nothing. A read that never answers would otherwise hold
+ * the list's one read for good.
+ */
+const releaseRowRead = (list: Query): void => {
+  const reading = rowReads.get(list);
+  if (reading === undefined) return;
+  rowReads.delete(list);
+  reading.abort.abort();
+};
+
+/**
  * Reads the workspace `id` and writes it into `list`. The answer is dropped
  * when, by the time it arrives:
  *
+ * - the read was released (`releaseRowRead`);
  * - the list has left the cache or was replaced under its key, as on
  *   sign-out: writing by key would create it again;
  * - the list is being read, or is marked out of date and will be read when
@@ -80,10 +108,15 @@ const readRow = (
   list: Query,
   id: string,
 ): void => {
-  const reading = { id, namedAgain: false };
+  const reading: RowRead = {
+    id,
+    writes: list.state.dataUpdateCount,
+    abort: new AbortController(),
+    namedAgain: false,
+  };
   rowReads.set(list, reading);
-  const writes = list.state.dataUpdateCount;
   const settle = (workspace: Workspace | undefined): void => {
+    if (rowReads.get(list) !== reading) return;
     rowReads.delete(list);
     if (queryClient.getQueryCache().get(list.queryHash) !== list) return;
     if (list.state.isInvalidated || list.state.fetchStatus !== "idle") {
@@ -91,7 +124,7 @@ const readRow = (
       if (reading.namedAgain) invalidateWithoutCancelling(queryClient, list.queryKey);
       return;
     }
-    if (workspace === undefined || list.state.dataUpdateCount !== writes) {
+    if (workspace === undefined || list.state.dataUpdateCount !== reading.writes) {
       invalidateWithoutCancelling(queryClient, list.queryKey);
       return;
     }
@@ -100,14 +133,20 @@ const readRow = (
       invalidateWithoutCancelling(queryClient, list.queryKey);
     }
   };
-  client.workspace.read({ params: { id } }).then(settle, () => settle(undefined));
+  client.workspace
+    .read({ params: { id } }, { signal: reading.abort.signal })
+    .then(settle, () => settle(undefined));
 };
 
 /**
  * Reads the workspace `id` into `list` for a push, and returns false when
  * the list must be invalidated instead. While the list reads a workspace, a
- * push naming the same one is held for after that read, and a push naming
- * another invalidates the list.
+ * push that names the same workspace, while the list is still on a screen
+ * and neither being read nor marked out of date, joins that read: the
+ * workspace is read once more after it. When the list was written since the
+ * read started, as by the full read after a reconnect, that read's answer
+ * would only send the list to be read again, so it is cancelled and the
+ * workspace is read afresh. Any other push returns false.
  */
 const takePush = (
   queryClient: QueryClient,
@@ -117,9 +156,12 @@ const takePush = (
 ): boolean => {
   const reading = rowReads.get(list);
   if (reading !== undefined) {
-    if (reading.id !== id) return false;
-    reading.namedAgain = true;
-    return true;
+    if (reading.id !== id || !canReadRow(list, id)) return false;
+    if (list.state.dataUpdateCount === reading.writes) {
+      reading.namedAgain = true;
+      return true;
+    }
+    releaseRowRead(list);
   }
   if (!canReadRow(list, id)) return false;
   readRow(queryClient, client, list, id);
@@ -146,6 +188,11 @@ export const invalidateForWorkspacePush = (
     id !== undefined &&
     list !== undefined &&
     takePush(queryClient, client, list, id);
+  // The list is invalidated below: a read that starts after this push, or
+  // the next screen to show it, covers the workspace being read, if any, so
+  // that read is released. A reconnect's first push releases one that never
+  // answered.
+  if (!readsRow && list !== undefined) releaseRowRead(list);
   for (const queryKey of keys) {
     if (readsRow && queryKey[0] === queryKeys.workspaces()[0]) continue;
     invalidateWithoutCancelling(queryClient, queryKey);

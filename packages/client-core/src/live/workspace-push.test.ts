@@ -39,7 +39,8 @@ const arrangeList = ({
   const queryKey = queryKeys.workspaces();
   queryClient.setQueryData(queryKey, toData([worktree, main]));
   const listReads: Array<Held<readonly Workspace[]>> = [];
-  const rowReads: Array<Held<Workspace> & { readonly id: string }> = [];
+  const rowReads: Array<Held<Workspace> & { readonly id: string; readonly signal: AbortSignal }> =
+    [];
   const observer = new QueryObserver(queryClient, {
     queryKey,
     staleTime: Infinity,
@@ -54,10 +55,14 @@ const arrangeList = ({
   const stop = shown ? observer.subscribe(() => {}) : () => {};
   const client = {
     workspace: {
-      read: ({ params }: { readonly params: { readonly id: string } }) =>
+      read: (
+        { params }: { readonly params: { readonly id: string } },
+        { signal }: { readonly signal: AbortSignal },
+      ) =>
         new Promise<Workspace>((resolve, reject) => {
           rowReads.push({
             id: params.id,
+            signal,
             answer: resolve,
             fail: () => reject(new Error("the controller failed the read")),
           });
@@ -156,6 +161,7 @@ describe("invalidateForWorkspacePush", () => {
     list.push(["worktree"]);
     await settle();
     expect(list.listReads).toHaveLength(1);
+    expect(list.rowReads[0]?.signal.aborted).toBe(true);
 
     list.rowReads.shift()!.answer({ ...main, observedAt: TURN_OBSERVED });
     await settle();
@@ -167,11 +173,11 @@ describe("invalidateForWorkspacePush", () => {
     list.stop();
   });
 
-  it("reads the list again when a list read that started later answered first, since either may be newer", async () => {
+  it("reads the list again when the list was read while the workspace was, since either may be newer", async () => {
     const list = arrangeList();
     list.push(["main"]);
-    list.push(["worktree"]);
-    await settle();
+    // As when the window takes focus again.
+    void list.queryClient.refetchQueries({ queryKey: queryKeys.workspaces() });
     list.listReads.shift()!.answer([worktree, { ...main, observedAt: LATER_OBSERVED }]);
     await settle();
 
@@ -187,7 +193,7 @@ describe("invalidateForWorkspacePush", () => {
     const list = arrangeList();
     list.push(["main"]);
     list.stop();
-    list.push([]);
+    void list.queryClient.invalidateQueries({ queryKey: queryKeys.workspaces() });
 
     list.rowReads.shift()!.answer({ ...main, observedAt: TURN_OBSERVED });
     await settle();
@@ -195,6 +201,70 @@ describe("invalidateForWorkspacePush", () => {
     const query = list.queryClient.getQueryCache().find({ queryKey: queryKeys.workspaces() });
     expect(query?.state.isInvalidated).toBe(true);
     expect(list.readRows()).toEqual([worktree, main]);
+  });
+
+  it.each(["answers", "fails"] as const)(
+    "reads a workspace afresh after a reconnect, while the read the reconnect cancelled hangs and then %s",
+    async (late) => {
+      const list = arrangeList();
+      list.push(["main"]);
+      const cancelled = list.rowReads.shift()!;
+      list.push([]);
+      await settle();
+      list.listReads.shift()!.answer([worktree, main]);
+      await settle();
+      expect(cancelled.signal.aborted).toBe(true);
+
+      list.push(["main"]);
+      expect(list.rowReads.map((read) => read.id)).toEqual(["main"]);
+      if (late === "answers") cancelled.answer({ ...main, observedAt: LATER_OBSERVED });
+      else cancelled.fail();
+      await settle();
+      expect(list.readRows()).toEqual([worktree, main]);
+      list.rowReads.shift()!.answer({ ...main, observedAt: TURN_OBSERVED });
+      await settle();
+
+      expect(list.readRows()).toEqual([worktree, { ...main, observedAt: TURN_OBSERVED }]);
+      expect(list.listReads).toHaveLength(0);
+      list.stop();
+    },
+  );
+
+  it("reads a workspace afresh when the list was read during its read and a push names it again", async () => {
+    const list = arrangeList();
+    list.push(["main"]);
+    const cancelled = list.rowReads.shift()!;
+    // As when the window takes focus again.
+    void list.queryClient.refetchQueries({ queryKey: queryKeys.workspaces() });
+    list.listReads.shift()!.answer([worktree, main]);
+    await settle();
+
+    list.push(["main"]);
+    expect(cancelled.signal.aborted).toBe(true);
+    list.rowReads.shift()!.answer({ ...main, observedAt: TURN_OBSERVED });
+    await settle();
+
+    expect(list.readRows()).toEqual([worktree, { ...main, observedAt: TURN_OBSERVED }]);
+    expect(list.listReads).toHaveLength(0);
+    list.stop();
+  });
+
+  it("cancels the read when the list leaves the screen and a push names the workspace again", async () => {
+    const list = arrangeList();
+    list.push(["main"]);
+    const cancelled = list.rowReads.shift()!;
+    list.stop();
+
+    list.push(["main"]);
+    cancelled.answer({ ...main, observedAt: TURN_OBSERVED });
+    await settle();
+
+    const query = list.queryClient.getQueryCache().find({ queryKey: queryKeys.workspaces() });
+    expect(cancelled.signal.aborted).toBe(true);
+    expect(query?.state.isInvalidated).toBe(true);
+    expect(list.readRows()).toEqual([worktree, main]);
+    expect(list.rowReads).toHaveLength(0);
+    expect(list.listReads).toHaveLength(0);
   });
 
   it("writes nothing when the cache was emptied during the read, as on sign-out", async () => {
