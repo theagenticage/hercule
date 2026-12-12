@@ -7,7 +7,9 @@
  * - A block that gets shorter while the list follows the bottom makes the
  *   browser clamp the view. When a second block grows before that clamp's
  *   scroll event arrives, the event reads as a scroll up away from the
- *   bottom. The list must keep following.
+ *   bottom. The list must keep following, also when the reader focused a
+ *   control or turned the wheel a while before without that scrolling the
+ *   list.
  * - A reader who scrolls up, with the wheel or Page Up, while the content
  *   grows leaves the bottom and stays where they scrolled to.
  *
@@ -83,42 +85,104 @@ async function growOnEveryScroll(page: Page): Promise<void> {
   });
 }
 
+/**
+ * Makes block 38 shorter by 132px and then block 39 taller by 19px in one
+ * task, with a read of the layout between them, such as the artifact frame's
+ * read of its width when a page reports its height: the browser clamps the
+ * view to the shorter content at the read, outside any resize observer, and
+ * the clamp's scroll event arrives after the growth. Returns what that event
+ * shows, read in the capture phase before the list's own listener can move
+ * the view: how far the view moved, and how far above the bottom it is.
+ */
+const clampThenGrow = (page: Page): Promise<{ moved: number; gap: number }> =>
+  page.evaluate(async (selector) => {
+    const list = document.querySelector<HTMLElement>(selector)!;
+    const seen = new Promise<{ moved: number; gap: number }>((resolve) => {
+      const top = list.scrollTop;
+      document.addEventListener(
+        "scroll",
+        () => {
+          resolve({
+            moved: list.scrollTop - top,
+            gap: list.scrollHeight - list.clientHeight - list.scrollTop,
+          });
+        },
+        { capture: true, once: true },
+      );
+    });
+    const shrinking = document.querySelector<HTMLElement>('[data-block="38"]')!;
+    shrinking.style.height = `${parseFloat(shrinking.style.height) - 132}px`;
+    void list.scrollHeight;
+    const growing = document.querySelector<HTMLElement>('[data-block="39"]')!;
+    growing.style.height = `${parseFloat(growing.style.height) + 19}px`;
+    return seen;
+  }, LIST);
+
+/**
+ * Makes the last block grow by 22px twenty times, a frame apart, and waits
+ * until the list has followed each growth to the bottom: twenty scroll
+ * events at the bottom, as a reply that streams for a while brings.
+ */
+async function followTwentyGrowths(page: Page): Promise<void> {
+  for (let growth = 0; growth < 20; growth++) {
+    await page.evaluate(() => {
+      const block = document.querySelector<HTMLElement>('[data-block="39"]')!;
+      block.style.height = `${parseFloat(block.style.height) + 22}px`;
+    });
+    await waitForFrames(page, 2);
+    expect(await readGapAboveBottom(page)).toBeLessThan(1);
+  }
+}
+
 describe("the message list", () => {
   it("keeps following the bottom when a clamp's scroll event arrives after the next block grew", async () => {
     const page = await openList();
     expect(await readFollowing(page)).toBe("true");
 
-    const firstEvent = await page.evaluate(async (selector) => {
-      const list = document.querySelector<HTMLElement>(selector)!;
-      // Read in the capture phase, before the list's own listener can move the view.
-      const seen = new Promise<{ moved: number; gap: number }>((resolve) => {
-        const top = list.scrollTop;
-        document.addEventListener(
-          "scroll",
-          () => {
-            resolve({
-              moved: list.scrollTop - top,
-              gap: list.scrollHeight - list.clientHeight - list.scrollTop,
-            });
-          },
-          { capture: true, once: true },
-        );
-      });
-      const shrinking = document.querySelector<HTMLElement>('[data-block="38"]')!;
-      shrinking.style.height = `${parseFloat(shrinking.style.height) - 132}px`;
-      // A read of the layout between the two changes, such as the artifact
-      // frame's read of its width when a page reports its height: the
-      // browser clamps the view to the shorter content here, outside any
-      // resize observer.
-      void list.scrollHeight;
-      const growing = document.querySelector<HTMLElement>('[data-block="39"]')!;
-      growing.style.height = `${parseFloat(growing.style.height) + 19}px`;
-      return seen;
-    }, LIST);
+    const firstEvent = await clampThenGrow(page);
     // What makes the case: the event shows the view moved up, 19px above the bottom.
     expect(firstEvent.moved).toBeCloseTo(-132, 0);
     expect(firstEvent.gap).toBeCloseTo(19, 0);
 
+    await waitForFrames(page, 3);
+    expect(await readFollowing(page)).toBe("true");
+    expect(await readGapAboveBottom(page)).toBeLessThan(1);
+  });
+
+  it("keeps following through a later clamp after the focus moved to a control already in view", async () => {
+    const page = await openList();
+    await page.evaluate(() => {
+      document.querySelector('[data-block="39"]')!.append(document.createElement("button"));
+    });
+    await page.locator('[data-block="39"] button').focus();
+    await followTwentyGrowths(page);
+
+    await clampThenGrow(page);
+    await waitForFrames(page, 3);
+    expect(await readFollowing(page)).toBe("true");
+    expect(await readGapAboveBottom(page)).toBeLessThan(1);
+  });
+
+  it("keeps following through a later clamp after a wheel turn up scrolled only an output inside a block", async () => {
+    const page = await openList();
+    await page.evaluate(() => {
+      const output = document.createElement("div");
+      output.dataset.output = "";
+      output.style.cssText = "height: 100px; overflow-y: auto";
+      output.append(Object.assign(document.createElement("div"), { style: "height: 400px" }));
+      document.querySelector('[data-block="39"]')!.append(output);
+      output.scrollTop = output.scrollHeight;
+    });
+    const box = (await page.locator("[data-output]").boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.wheel(0, -100);
+    await expect
+      .poll(() => page.locator("[data-output]").evaluate((output) => output.scrollTop))
+      .toBeLessThan(300);
+    expect(await readGapAboveBottom(page)).toBeLessThan(1);
+    await followTwentyGrowths(page);
+
+    await clampThenGrow(page);
     await waitForFrames(page, 3);
     expect(await readFollowing(page)).toBe("true");
     expect(await readGapAboveBottom(page)).toBeLessThan(1);
