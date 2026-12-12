@@ -3,7 +3,8 @@
  * the rest split at the "last checked" marker, which each visit reads fresh
  * and then moves, answering a decision once, an approval sent to its thread,
  * where a row leads, a long body's "Show all" at any width, the empty and the
- * failed screen, and that nothing is read while the screen is closed.
+ * failed screen, that nothing is read while the screen is closed, and the
+ * count beside the sidebar's row, which a hidden window does not read.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, screen, waitFor, within } from "@testing-library/react";
@@ -27,7 +28,19 @@ beforeEach(() => {
 });
 afterEach(() => {
   localStorage.clear();
+  Reflect.deleteProperty(document, "visibilityState");
 });
+
+/** Hides or shows the window, as Electron does when it is hidden, minimized or shown again. */
+const setWindowVisible = (visible: boolean): void => {
+  act(() => {
+    Object.defineProperty(document, "visibilityState", {
+      value: visible ? "visible" : "hidden",
+      configurable: true,
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+};
 
 const SESSION_ID = SIDEBAR_FIXTURE.threads[0]!.id;
 const RUN_ID = "01a06d02-9000-7000-8000-000000000001";
@@ -104,7 +117,8 @@ const OLD_REPORT = buildNotification({
  * and a way to play another app: `moveMarker` moves the stored marker
  * without this window knowing, and `holdSettings` holds the next reads of the
  * settings until the function it returns is called. `holdWrite` does the same
- * for the next writes of the settings, which then fail when `fails`.
+ * for the next writes of the settings, which then fail when `fails`. The
+ * count of new notifications fails when `countFailing`.
  */
 const openApp = async ({
   path,
@@ -112,12 +126,14 @@ const openApp = async ({
   listed,
   openPages,
   failing = false,
+  countFailing = false,
 }: {
   readonly path: string;
   readonly open: readonly Notification[];
   readonly listed: readonly Notification[];
   readonly openPages?: Readonly<Record<string, { items: Notification[]; nextCursor?: string }>>;
   readonly failing?: boolean;
+  readonly countFailing?: boolean;
 }) => {
   let settings = { controller: {}, user: { "lastChecked.notifications": LAST_CHECKED } };
   let held: Promise<void> | null = null;
@@ -147,17 +163,26 @@ const openApp = async ({
       const page = openPages?.[search.get("cursor") ?? "first"];
       return { body: page ?? { items: open } };
     },
+    "GET /api/v1/notifications/count": (call) => {
+      if (countFailing) {
+        return { status: 500, body: buildErrorBody("internal", "The database is locked.") };
+      }
+      const since = new URLSearchParams(call.search).get("since");
+      const count = listed.filter((item) => since === null || item.createdAt >= since).length;
+      return { body: { count } };
+    },
     [`POST /api/v1/notifications/${BREAKER.id}/act`]: {
       body: { ...BREAKER, status: "resolved", actions: [] },
     },
   };
   const calls = stubApi(handlers);
-  await renderApp(createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }), {
-    path,
-    retryFailedReads: !failing,
-  });
+  const { live } = await renderApp(
+    createFakeBridge({ controllerUrl: CONTROLLER_URL, token: "bearer" }),
+    { path, retryFailedReads: !failing },
+  );
   return {
     calls,
+    live,
     moveMarker: (marker: string) => {
       settings = { ...settings, user: { ...settings.user, "lastChecked.notifications": marker } };
     },
@@ -270,7 +295,7 @@ describe("the Notifications screen", () => {
   it("reads no notification while the screen is closed, and opens from the sidebar", async () => {
     const { calls } = await openApp({ path: "/inbox", open: [], listed: [OLD_REPORT] });
     const row = await screen.findByRole("link", { name: "Notifications" });
-    expect(calls.some((call) => call.path.startsWith("/api/v1/notifications"))).toBe(false);
+    expect(calls.some((call) => call.path === "/api/v1/notifications")).toBe(false);
 
     await userEvent.click(row);
     expect(await screen.findByText("Three new issues triaged")).toBeTruthy();
@@ -283,7 +308,7 @@ describe("the Notifications screen", () => {
       createdAt: "2026-10-11T09:40:00.000Z",
     });
     const app = await openApp({ path: "/inbox", open: [], listed: [digest, RUN_FAILED] });
-    const row = await screen.findByRole("link", { name: "Notifications" });
+    const row = await screen.findByRole("link", { name: /^Notifications/ });
     const readsOfSettings = () =>
       app.calls.filter((call) => call.method === "GET" && call.path === "/api/v1/settings");
     const readsBefore = readsOfSettings().length;
@@ -382,7 +407,7 @@ describe("the Notifications screen", () => {
       // Visit B starts, and its fresh read waits; then A's write is answered.
       const readsBefore = readsOfSettings().length;
       const releaseRead = app.holdSettings();
-      await userEvent.click(screen.getByRole("link", { name: "Notifications" }));
+      await userEvent.click(screen.getByRole("link", { name: /^Notifications/ }));
       await waitFor(() => expect(readsOfSettings()).toHaveLength(readsBefore + 1));
       releaseWrite();
       await waitFor(() => expect(writes()).toHaveLength(1));
@@ -401,4 +426,70 @@ describe("the Notifications screen", () => {
       expect(screen.queryByText(/This visit could not be recorded/)).toBeNull();
     },
   );
+
+  it("counts what is new beside the row, and a push reads only that number while closed", async () => {
+    const app = await openApp({ path: "/inbox", open: [], listed: [RUN_FAILED, OLD_REPORT] });
+    // Only the run failed after the marker of the last visit.
+    const row = await screen.findByRole("link", { name: "Notifications, 1 new" });
+    expect(within(row).getByText("1")).toBeTruthy();
+
+    await app.live.waitForFirstPushes();
+    const before = app.calls.length;
+    app.live.pushInvalidation("notification", [RUN_FAILED.id], { kind: "created" });
+    await waitFor(() =>
+      expect(app.calls.slice(before).map((call) => call.path)).toContain(
+        "/api/v1/notifications/count",
+      ),
+    );
+    expect(app.calls.slice(before).some((call) => call.path === "/api/v1/notifications")).toBe(
+      false,
+    );
+
+    // A visit moves the marker, and the count read under the new one is 0.
+    await userEvent.click(row);
+    await waitFor(() =>
+      expect(screen.queryByRole("link", { name: /^Notifications, / })).toBeNull(),
+    );
+    expect(screen.getByRole("link", { name: "Notifications" })).toBeTruthy();
+  });
+
+  it("reads neither the count nor the open screen's lists while the window is hidden, and reads both when it shows", async () => {
+    const app = await openApp({
+      path: "/notifications",
+      open: [BREAKER],
+      listed: [BREAKER, RUN_FAILED, OLD_REPORT],
+    });
+    await screen.findByRole("region", { name: "Earlier" });
+    await app.live.waitForFirstPushes();
+    const reads = (from: number) =>
+      app.calls
+        .slice(from)
+        .filter((call) => call.path.startsWith("/api/v1/notifications"))
+        .map((call) => `${call.path}?${call.search}`);
+
+    setWindowVisible(false);
+    const hiddenFrom = app.calls.length;
+    // The window holds no subscription to the topic, so the controller has
+    // nowhere to push a notification created now.
+    await waitFor(() => expect(app.live.readTopics()).not.toContain("notification"));
+    expect(() => app.live.pushInvalidation("notification", [RUN_FAILED.id])).toThrow();
+    expect(reads(hiddenFrom)).toEqual([]);
+
+    // Shown again, it subscribes, and the controller's first push reads the
+    // count and both lists again.
+    setWindowVisible(true);
+    await waitFor(() => {
+      const shown = reads(hiddenFrom);
+      expect(shown.some((read) => read.startsWith("/api/v1/notifications/count?"))).toBe(true);
+      expect(shown.some((read) => read.includes("status=open"))).toBe(true);
+      expect(shown.some((read) => read === "/api/v1/notifications?")).toBe(true);
+    });
+    expect(app.live.readTopics()).toContain("notification");
+  });
+
+  it("draws the shell with no count when the count cannot be read", async () => {
+    await openApp({ path: "/inbox", open: [], listed: [RUN_FAILED], countFailing: true });
+    await screen.findByRole("link", { name: /^Inbox/ });
+    expect(screen.getByRole("link", { name: "Notifications" })).toBeTruthy();
+  });
 });

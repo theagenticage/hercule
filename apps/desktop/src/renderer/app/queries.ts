@@ -33,6 +33,7 @@ import {
   queryKeys,
   readEveryPage,
   readSenderSession,
+  readUnseenNotificationCount,
   type BranchSearch,
   type HerculeClient,
   type MessagePage,
@@ -1033,6 +1034,27 @@ export const inboxCountQuery = (client: HerculeClient) =>
     queryKey: queryKeys.inboxCount(),
     queryFn: () => client.externalEntity.countInbox(),
     ...SHELL_READ_OPTIONS,
+  });
+
+/**
+ * Counts the notifications created since `since`, the marker of the user's
+ * last visit to the Notifications screen, or all of them without it, up to
+ * the cap above which the sidebar reads "99+". The controller counts them
+ * without sending them. A push on `notification` reads it again, and a visit,
+ * which moves the marker, reads it under a new key.
+ *
+ * It is not shell data, though the sidebar draws it on every screen. The
+ * Notifications row reads it without suspending and draws no count until it
+ * answers, so the shell's first paint never waits on it and a failed read
+ * never fails the shell. It keeps Query's usual lifetime, so the count under
+ * a marker a visit has moved past leaves the cache five minutes later,
+ * instead of one entry piling up per visit in a window left open for days.
+ */
+export const unseenNotificationCountQuery = (client: HerculeClient, since: string | undefined) =>
+  queryOptions({
+    queryKey: queryKeys.unseenNotificationCount(since),
+    queryFn: () => readUnseenNotificationCount(client, since),
+    ...LIVE_KEPT_READ_OPTIONS,
   });
 
 /**
