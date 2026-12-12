@@ -16,6 +16,13 @@ export interface InboxLinkToResult {
   readonly source: string;
 }
 
+/** Why the search of "Link to..." failed, and whether a Try again is reading it now. */
+export interface InboxLinkToFailure {
+  /** The reason, as the client reads it from the error, such as the controller's message. */
+  readonly reason: string;
+  readonly retrying: boolean;
+}
+
 /** The gap between the anchor row and the popover under it, in pixels. */
 const GAP = 4;
 
@@ -68,6 +75,13 @@ const describeResults = (count: number): string =>
  * - Its popover behaviour (Esc, a click outside, the focus) is
  *   `useInboxPopover`'s.
  * - `plugins` draws the mark of each result's source.
+ * - `searching` is true while the search has not answered yet: nothing is
+ *   listed, and neither "Nothing matches." nor a count is shown or spoken.
+ * - `failure` is set when the search failed. The popover then lists nothing
+ *   and says neither "Nothing matches." nor a count: it shows the reason in
+ *   an alert, with a Try again button. Return, the button and Space on it
+ *   call `onRetry`, and the button gives the focus back to the field. While
+ *   `retrying`, the button says so, stays focusable and calls nothing.
 
  */
 export function InboxLinkTo({
@@ -77,9 +91,12 @@ export function InboxLinkTo({
   results,
   highlighted,
   plugins,
+  searching,
+  failure,
   onQueryChange,
   onHighlightChange,
   onPick,
+  onRetry,
   onClose,
 }: {
   readonly anchor: HTMLElement;
@@ -88,15 +105,24 @@ export function InboxLinkTo({
   readonly results: readonly InboxLinkToResult[];
   readonly highlighted: number;
   readonly plugins: ReadonlyArray<PluginIdentity>;
+  readonly searching: boolean;
+  readonly failure: InboxLinkToFailure | null;
   readonly onQueryChange: (query: string) => void;
   readonly onHighlightChange: (index: number) => void;
   readonly onPick: (ref: string) => void;
+  readonly onRetry: () => void;
   readonly onClose: () => void;
 }): JSX.Element {
   const inputRef = useRef<HTMLInputElement>(null);
   const ids = useId();
   const optionId = (index: number): string => `${ids}-${String(index)}`;
   const hasHighlight = highlighted >= 0 && highlighted < results.length;
+
+  // The field keeps the focus, so it stays in the popover when the button goes away.
+  const retry = (): void => {
+    inputRef.current?.focus({ preventScroll: true });
+    if (failure !== null && !failure.retrying) onRetry();
+  };
 
   const handleKey = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -105,6 +131,10 @@ export function InboxLinkTo({
       onHighlightChange((highlighted + step) % Math.max(results.length, 1));
     } else if (event.key === "Enter") {
       event.preventDefault();
+      if (failure !== null) {
+        retry();
+        return;
+      }
       const picked = results[highlighted];
       if (picked !== undefined) onPick(picked.ref);
     }
@@ -167,11 +197,26 @@ export function InboxLinkTo({
             <span className="link-to-id">{result.identifier}</span>
           </div>
         ))}
-        {results.length === 0 && <p className="link-to-none">Nothing matches.</p>}
+        {results.length === 0 && !searching && failure === null && (
+          <p className="link-to-none">Nothing matches.</p>
+        )}
       </div>
+      {failure !== null && (
+        <p className="link-to-failure" role="alert">
+          <span>Could not search the Inbox: {failure.reason}</span>
+          <button
+            type="button"
+            className="btn btn--sm btn--quiet"
+            aria-disabled={failure.retrying}
+            onClick={retry}
+          >
+            {failure.retrying ? "Trying again…" : "Try again"}
+          </button>
+        </p>
+      )}
       <p className="link-to-foot">Linking makes them one group here. The sources are not told.</p>
       <span className="visually-hidden" role="status">
-        {describeResults(results.length)}
+        {searching || failure !== null ? "" : describeResults(results.length)}
       </span>
     </div>
   );
