@@ -39,12 +39,16 @@ data class LiveSubscribe(
  * - On the `subagent` topic, [ids] are session ids.
  * - [conversationIds] is set only on the `session` topic: for each id in [ids], the
  *   conversation that session answers, or null for a session in no conversation.
+ * - [countsOnly] is true on a `session` push whose sessions changed only their counts (Token
+ *   Usage, tool calls) and last activity, which a working agent does about once a second. Their
+ *   status is as before. An older controller never sends it, so it decodes to false.
  */
 @Serializable
 data class Invalidate(
     val ids: List<String>,
     val kind: InvalidateKind,
     val conversationIds: Map<String, String?>? = null,
+    val countsOnly: Boolean = false,
 )
 
 /** How the records of an [Invalidate] changed. */

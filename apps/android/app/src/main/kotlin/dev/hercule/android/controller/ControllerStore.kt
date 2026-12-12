@@ -83,8 +83,8 @@ data class ThreadTranscript(
  * - `session`: [sessions], when the push names a session in no conversation (or names
  *   nothing, which means everything); an assistant's current session, when the push names a
  *   session of the assistant's main conversation. A push that names a session without saying
- *   its conversation re-reads both, for every assistant. Every push re-reads [liveSessions]
- *   while a screen collects it.
+ *   its conversation re-reads both, for every assistant. Every push but a counts-only one
+ *   ([Invalidate.countsOnly]) re-reads [liveSessions] while a screen collects it.
  * - `assistant`: the assistants.
  * - `runner`: the runners.
  * - Projects have no topic, so they are read each time the connection comes up: changes made
@@ -652,9 +652,12 @@ class ControllerStore(
      *   does not say, because that session could be any assistant's.
      */
     private suspend fun rereadSessions(invalidate: Invalidate): Unit = coroutineScope {
-        // Any session that changed may have taken or freed a runner's slot.
-        liveSessionsStale.set(true)
-        if (mutableLiveSessions.subscriptionCount.value > 0) launch { readLiveSessions() }
+        // Any session that changed may have taken or freed a runner's slot, unless only its
+        // counts changed: a slot follows the status alone.
+        if (!invalidate.countsOnly) {
+            liveSessionsStale.set(true)
+            if (mutableLiveSessions.subscriptionCount.value > 0) launch { readLiveSessions() }
+        }
         val conversationIds = invalidate.conversationIds.orEmpty()
         val everything = invalidate.ids.isEmpty() || invalidate.ids.any { it !in conversationIds }
         if (everything || invalidate.ids.any { conversationIds[it] == null }) {
@@ -914,7 +917,8 @@ private fun applyPendingChanges(sessions: List<Session>, changes: List<PendingCh
 
 /**
  * Merges two invalidates of one topic into one that covers both: one that names nothing
- * covers everything, otherwise the ids and the conversations of the sessions are combined.
+ * covers everything, otherwise the ids and the conversations of the sessions are combined. The
+ * merged one is counts-only only when both are.
  */
 internal fun mergeInvalidates(first: Invalidate, second: Invalidate): Invalidate {
     val conversationIds = if (first.conversationIds == null && second.conversationIds == null) {
@@ -923,7 +927,7 @@ internal fun mergeInvalidates(first: Invalidate, second: Invalidate): Invalidate
         first.conversationIds.orEmpty() + second.conversationIds.orEmpty()
     }
     val ids = if (first.ids.isEmpty() || second.ids.isEmpty()) emptyList() else (first.ids + second.ids).distinct()
-    return Invalidate(ids, InvalidateKind.Updated, conversationIds)
+    return Invalidate(ids, InvalidateKind.Updated, conversationIds, countsOnly = first.countsOnly && second.countsOnly)
 }
 
 /**

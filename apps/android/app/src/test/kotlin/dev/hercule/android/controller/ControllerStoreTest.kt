@@ -324,6 +324,29 @@ class ControllerStoreTest {
     }
 
     @Test
+    fun `a counts-only session push reads no live sessions, and the same push from an older controller reads them`() = runTest {
+        val store = buildStore()
+        val (socket, requestIds) = startPresentation(store)
+        backgroundScope.launch { store.liveSessions.collect {} }
+        testScheduler.runCurrent()
+        fun liveReads() = controller.httpTargets.count { "status=" in it }
+        // A push decides whether it reads the live sessions before it reads the list.
+        fun pushSession(value: String, listReads: Int) {
+            socket.send(buildChunk(requestIds.getValue("session"), value))
+            awaitValue { controller.httpTargets.count { "kind=thread" in it }.takeIf { it == listReads } }
+        }
+        pushSession(NOTHING_CHANGED, listReads = 1)
+        awaitValue { liveReads().takeIf { it == 1 } }
+
+        pushSession(S1_COUNTS_CHANGED, listReads = 2)
+        assertEquals(1, liveReads())
+
+        // An older controller sends the same change without the mark: a slot may have changed.
+        pushSession(S1_CHANGED, listReads = 3)
+        assertEquals(2, awaitValue { liveReads().takeIf { it == 2 } })
+    }
+
+    @Test
     fun `a failed read of the live sessions says why, and Retry reads them again`() = runTest {
         liveSessionsRefusal = MockResponse.Builder().code(503).body("""{"error":{"code":"internal","message":"The controller is busy."}}""").build()
         val store = buildStore()
@@ -623,6 +646,16 @@ class ControllerStoreTest {
     }
 
     @Test
+    fun `a merged invalidate is counts-only only when both are`() {
+        val counts = Invalidate(listOf("s1"), InvalidateKind.Updated, mapOf("s1" to null), countsOnly = true)
+        val status = Invalidate(listOf("s2"), InvalidateKind.Updated, mapOf("s2" to null))
+
+        assertEquals(true, mergeInvalidates(counts, counts.copy(ids = listOf("s2"))).countsOnly)
+        assertEquals(false, mergeInvalidates(counts, status).countsOnly)
+        assertEquals(false, mergeInvalidates(status, counts).countsOnly)
+    }
+
+    @Test
     fun `merges the newest page into the held messages, oldest first, replacing a message by position`() {
         val held = listOf(buildMessage(1), buildMessage(2), buildMessage(3, "old"))
 
@@ -648,6 +681,11 @@ class ControllerStoreTest {
             "mainConversationId":"c1"}"""
 
         const val NOTHING_CHANGED = """{"_tag":"invalidate","ids":[],"kind":"updated","conversationIds":{}}"""
+        // A counts-only push, as the controller sends it about once a second while s1 works, and
+        // the same change as an older controller sends it, unmarked.
+        const val S1_CHANGED = """{"_tag":"invalidate","ids":["s1"],"kind":"updated","conversationIds":{"s1":null}}"""
+        const val S1_COUNTS_CHANGED =
+            """{"_tag":"invalidate","ids":["s1"],"kind":"updated","conversationIds":{"s1":null},"countsOnly":true,"lastActivityAt":{"s1":"2026-10-01T09:00:01.000Z"}}"""
         const val S9_IN_C1_CHANGED = """{"_tag":"invalidate","ids":["s9"],"kind":"updated","conversationIds":{"s9":"c1"}}"""
 
         fun buildChunk(requestId: String, value: String) = """{"_tag":"Chunk","requestId":"$requestId","values":[$value]}"""
