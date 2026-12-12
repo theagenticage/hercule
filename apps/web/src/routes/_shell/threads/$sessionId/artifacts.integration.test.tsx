@@ -281,6 +281,22 @@ describe("Artifacts: the block in an answer", () => {
     });
   });
 
+  it("draws the block in a loose task item's first line, between its text, beside the item's box", async () => {
+    const artifact = buildArtifact({});
+    await openThread({
+      answer: `- [ ] Choose one: ${referTo(artifact)} then reply\n\n- [x] Ship it`,
+      artifacts: [artifact],
+    });
+
+    const [frame] = await findFrames(1);
+    const block = screen.getByRole("button", { name: "Open in the side pane" }).closest("figure")!;
+    expect(block.contains(frame!)).toBe(true);
+    expect(screen.getByText("Choose one:")).toBeDefined();
+    expect(screen.getByText("then reply")).toBeDefined();
+    const box = screen.getByRole("checkbox", { name: "Choose one: Pick a layout then reply" });
+    expect([box.matches(":disabled"), box.matches(":checked")]).toEqual([true, false]);
+  });
+
   it("takes the height its page reports, and only from its own frame", async () => {
     const artifact = buildArtifact({});
     await openThread({ answer: referTo(artifact), artifacts: [artifact] });
