@@ -65,8 +65,9 @@ function PairEnd({
  * - A member is a button that calls `onWalkTo` with its reference, so the pane
  *   walks to that thing.
  * - A pair names its two ends on one line and, on the line under it, who says
- *   they are linked. A pair the user claims has Unlink there, which calls
- *   `onUnlink` with the pair's two ends. It shows under the pointer or the
+ *   they are linked. A pair the user claims has Unlink there, and a pair only
+ *   an agent claims has Not related, which call `onUnlink` with the pair's
+ *   two ends. It shows under the pointer or the
  *   focus and takes its room all the time, so nothing moves when it shows.
  * - `view.isCut` adds a line that says the group has more than it lists.
  * - The footer has Thread ("Start a thread on all"), Take on, Link and Dismiss. It has no hand-off: a group is
@@ -154,11 +155,15 @@ export function InboxGroupPane({
                 </span>
                 <span className="ib-group-pair-claim">
                   {pair.claim}
-                  {pair.canUnlink && (
+                  {pair.unlink !== undefined && (
                     <button
                       type="button"
                       className="ib-group-unlink"
-                      aria-label={`Unlink ${pair.from.name} and ${pair.to.name}`}
+                      aria-label={
+                        pair.unlink === "Unlink"
+                          ? `Unlink ${pair.from.name} and ${pair.to.name}`
+                          : `${pair.from.name} and ${pair.to.name} are not related`
+                      }
                       onClick={() => {
                         onUnlink(
                           readInboxLinkEnd(pair.fromRef, pair.from),
@@ -166,7 +171,7 @@ export function InboxGroupPane({
                         );
                       }}
                     >
-                      Unlink
+                      {pair.unlink}
                     </button>
                   )}
                 </span>

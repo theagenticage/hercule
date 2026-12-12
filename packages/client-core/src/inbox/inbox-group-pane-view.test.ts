@@ -153,12 +153,12 @@ describe("describeInboxGroupPane pairs", () => {
       from: { pluginId: "linear", name: "SHOP-142", isIdentifier: true },
       to: { pluginId: "github", name: "#6244", isIdentifier: true },
       claim: "Linear reports this",
-      canUnlink: false,
+      unlink: undefined,
     });
     expect(view.pairs[1]).toMatchObject({
       to: { name: "Issue", isIdentifier: false },
       claim: "You linked these",
-      canUnlink: true,
+      unlink: "Unlink",
     });
   });
 
@@ -167,7 +167,25 @@ describe("describeInboxGroupPane pairs", () => {
       detail({ links: [link(issue.ref, pull.ref, { type: "source", plugin: "linear" }, true)] }),
       context(),
     );
-    expect(view.pairs[0]).toMatchObject({ claim: "Linear reports this", canUnlink: true });
+    expect(view.pairs[0]).toMatchObject({ claim: "Linear reports this", unlink: "Unlink" });
+  });
+
+  it("names the Agent of an agent's pair and offers Not related on it, or Unlink when the user also claims it", () => {
+    const view = describeInboxGroupPane(
+      detail({
+        links: [
+          link(issue.ref, pull.ref, { type: "agent", actor: "session:a", agentName: "Triage" }),
+          link(pull.ref, bare.ref, { type: "agent", actor: "session:a" }),
+          link(issue.ref, bare.ref, { type: "person" }, true),
+        ],
+      }),
+      context(),
+    );
+    expect(view.pairs.map(({ claim, unlink }) => ({ claim, unlink }))).toEqual([
+      { claim: "Triage linked these", unlink: "Not related" },
+      { claim: "An agent linked these", unlink: "Not related" },
+      { claim: "You linked these", unlink: "Unlink" },
+    ]);
   });
 
   it("marks the view cut when the read was", () => {

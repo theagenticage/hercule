@@ -12,7 +12,9 @@ import { namePlugin, type PluginName } from "../plugin-names";
  *
  * - a `source` claim reads "Linear reports this", with the plugin's display
  *   name (its id when the plugin is not listed);
- * - a `person` claim reads "You linked this", because Hercule has one user.
+ * - a `person` claim reads "You linked this", because Hercule has one user;
+ * - an `agent` claim reads "Triage linked this", with the name of the Agent
+ *   that made it, or "An agent linked this" when it ran as none that exists.
  *
  * A `source` claim with no plugin reads "The source reports this".
  */
@@ -23,6 +25,8 @@ export const describeClaim = (
   switch (claim.type) {
     case "person":
       return "You linked this";
+    case "agent":
+      return `${claim.agentName ?? "An agent"} linked this`;
     case "source":
       return `${claim.plugin === undefined ? "The source" : namePlugin(claim.plugin, plugins)} reports this`;
   }

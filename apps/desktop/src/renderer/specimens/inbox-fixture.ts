@@ -635,6 +635,20 @@ const groupFirstPage = (page: InboxFirstPage, world: GroupWorld): InboxFirstPage
   };
 };
 
+/** The small group with its pull request #6213 linked by the Triage agent rather than by the user. */
+const AGENT_GROUP: GroupWorld = {
+  ...SMALL_GROUP,
+  links: [
+    ...SMALL_GROUP.links.slice(0, 2),
+    {
+      fromRef: QUIET_GROUPED_REF,
+      toRef: GROUPED_REFS[0]!,
+      claim: { type: "agent", actor: "session:01a26800-0000-7000-8000-000000000001", agentName: "Triage" },
+      hasPersonClaim: false,
+    },
+  ],
+};
+
 /** Plays `queryInbox` over the fixture's things, with the things of `world` grouped. */
 const answerInboxQueryWithWorld =
   (world: GroupWorld) =>
@@ -1064,6 +1078,13 @@ const GROUP_RECORDS: InboxRecords = {
   answerGroup: answerInboxGroupOf(SMALL_GROUP),
 };
 
+/** The records of the group scene with a pair the Triage agent linked. */
+const AGENT_GROUP_RECORDS: InboxRecords = {
+  ...BASE,
+  answer: answerInboxQueryWithGroup,
+  answerGroup: answerInboxGroupOf(AGENT_GROUP),
+};
+
 /** The records of the scenes with a group of more than seven things. */
 const LARGE_GROUP_RECORDS: InboxRecords = {
   ...BASE,
@@ -1201,6 +1222,14 @@ export const INBOX_SCENES: ReadonlyArray<InboxScene> = [
   {
     name: "group-pane",
     records: GROUP_RECORDS,
+    play: async (page) => {
+      await unfoldGroup(page);
+      await openGroupPane(page);
+    },
+  },
+  {
+    name: "group-pane-agent",
+    records: AGENT_GROUP_RECORDS,
     play: async (page) => {
       await unfoldGroup(page);
       await openGroupPane(page);

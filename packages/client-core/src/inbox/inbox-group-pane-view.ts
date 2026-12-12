@@ -55,10 +55,14 @@ export interface InboxGroupPanePair {
   readonly toRef: string;
   readonly from: InboxGroupPaneEnd;
   readonly to: InboxGroupPaneEnd;
-  /** Who links them, such as "Linear reports this" or "You linked these". */
+  /** Who links them, such as "Linear reports this", "You linked these" or "Triage linked these". */
   readonly claim: string;
-  /** True when the user claims the pair, so the pane offers Unlink on it. */
-  readonly canUnlink: boolean;
+  /**
+   * What the pane offers to take the link back, or `undefined` when the user
+   * cannot: "Unlink" for the user's own claim, "Not related" for an agent's
+   * alone. Either way `onUnlink` takes back every claim the user may.
+   */
+  readonly unlink: "Unlink" | "Not related" | undefined;
 }
 
 /** Everything the pane of a group draws below its head. */
@@ -150,6 +154,21 @@ const buildEnd = (ref: string, peers: ReadonlyMap<string, EntityPeer>): InboxGro
   return { pluginId, name: peer?.title ?? peer?.noun ?? ref, isIdentifier: false };
 };
 
+/** Returns who links a pair, worded for two ends. */
+const describePairClaim = (
+  claim: InboxGroupDetail["links"][number]["claim"],
+  plugins: InboxGroupPaneContext["plugins"],
+): string => {
+  switch (claim.type) {
+    case "person":
+      return "You linked these";
+    case "agent":
+      return `${claim.agentName ?? "An agent"} linked these`;
+    case "source":
+      return describeClaim(claim, plugins);
+  }
+};
+
 /**
  * Returns what the pane draws for `detail`.
  *
@@ -158,8 +177,10 @@ const buildEnd = (ref: string, peers: ReadonlyMap<string, EntityPeer>): InboxGro
  * - A member's second line is its ask when the Inbox holds a row for it, else
  *   its status, else its noun.
  * - A pair names each end by identifier, else title. Its claim is the
- *   firmest one, worded as for a link elsewhere, except that a person's claim
- *   reads "You linked these" because a pair has two ends.
+ *   firmest one, worded as for a link elsewhere, except that a person's or an
+ *   agent's claim reads "You linked these" or "Triage linked these" because a
+ *   pair has two ends. The user takes back their own link with Unlink, and an
+ *   agent's that no person also claims with Not related.
  */
 export const describeInboxGroupPane = (
   detail: InboxGroupDetail,
@@ -186,11 +207,12 @@ export const describeInboxGroupPane = (
       toRef: link.toRef,
       from: buildEnd(link.fromRef, peers),
       to: buildEnd(link.toRef, peers),
-      claim:
-        link.claim.type === "person"
-          ? "You linked these"
-          : describeClaim(link.claim, context.plugins),
-      canUnlink: link.hasPersonClaim,
+      claim: describePairClaim(link.claim, context.plugins),
+      unlink: link.hasPersonClaim
+        ? "Unlink"
+        : link.claim.type === "agent"
+          ? "Not related"
+          : undefined,
     })),
     isCut: !detail.complete,
   };
