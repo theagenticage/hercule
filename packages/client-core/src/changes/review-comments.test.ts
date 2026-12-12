@@ -8,6 +8,7 @@
 import { MAX_REVIEW_COMMENT_EXCERPT_LENGTH, type ReviewComment } from "@hercule/contract";
 import { describe, expect, it, vi } from "vitest";
 import type { HerculeClient } from "../client";
+import { ApiError } from "../errors";
 import { cutExcerpt } from "./patch-lines";
 import {
   buildReviewContext,
@@ -362,16 +363,63 @@ describe("review comment list, formatting, and mutation helpers", () => {
     ).toEqual({ kept: 2, add: [a, b] });
   });
 
-  it("includeKeptComments includes each comment and counts failures without stopping", async () => {
+  it("includeKeptComments includes them in one call and says which were refused and why", async () => {
+    const include = vi.fn(() =>
+      Promise.resolve({
+        results: [
+          { _tag: "included", comment: { id: "a", state: "included" } },
+          { _tag: "refused", commentId: "b", message: "It was sent." },
+          { _tag: "refused", commentId: "c", message: "It was sent." },
+          { _tag: "included", comment: { id: "d", state: "included" } },
+        ],
+      }),
+    );
+    const update = vi.fn();
+    const client = { reviewComment: { include, update } } as unknown as HerculeClient;
+    const result = await includeKeptComments(client, "s", [
+      comment("a"),
+      comment("b"),
+      comment("c"),
+      comment("d"),
+    ]);
+    expect(include).toHaveBeenCalledWith({
+      params: { id: "s" },
+      payload: { commentIds: ["a", "b", "c", "d"] },
+    });
+    expect(update).not.toHaveBeenCalled();
+    expect(result.included.map((each) => each.id)).toEqual(["a", "d"]);
+    expect(result.failure).toBe("2 of 4 comments could not be added: It was sent.");
+  });
+
+  it("includeKeptComments writes one comment after another on a controller without include", async () => {
+    const include = vi.fn(() => Promise.reject(new ApiError("not_found", "no such route")));
     const update = vi.fn(({ params }: { params: { id: string } }) =>
       params.id === "b"
         ? Promise.reject(new Error("down"))
         : Promise.resolve({ id: params.id, state: "included" } as ReviewComment),
     );
-    const client = { reviewComment: { update } } as unknown as HerculeClient;
-    const result = await includeKeptComments(client, [comment("a"), comment("b"), comment("c")]);
+    const client = { reviewComment: { include, update } } as unknown as HerculeClient;
+    const result = await includeKeptComments(client, "s", [
+      comment("a"),
+      comment("b"),
+      comment("c"),
+    ]);
     expect(result.included.map((each) => each.id)).toEqual(["a", "c"]);
-    expect(result.failed).toBe(1);
+    expect(result.failure).toBe("1 of 3 comments could not be added: down");
     expect(update).toHaveBeenCalledTimes(3);
+  });
+
+  it("includeKeptComments rejects with any other failure of the call, and sends nothing for no comments", async () => {
+    const down = new ApiError("internal", "The disk is full.");
+    const include = vi.fn(() => Promise.reject(down));
+    const update = vi.fn();
+    const client = { reviewComment: { include, update } } as unknown as HerculeClient;
+    await expect(includeKeptComments(client, "s", [comment("a"), comment("b")])).rejects.toBe(down);
+    expect(update).not.toHaveBeenCalled();
+    expect(await includeKeptComments(client, "s", [])).toEqual({
+      included: [],
+      failure: undefined,
+    });
+    expect(include).toHaveBeenCalledTimes(1);
   });
 });
