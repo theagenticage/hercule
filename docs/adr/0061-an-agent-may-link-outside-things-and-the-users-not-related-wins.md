@@ -1,0 +1,48 @@
+# 61. An agent may link outside things, and the user's "Not related" wins
+
+Date: 2026-12-12
+
+## Status
+
+Accepted by [Triage, slice 1 (#1184)](https://github.com/theagenticage/hercule/issues/1184), part of the Triage map [#1176](https://github.com/theagenticage/hercule/issues/1176). Rogier delegated the calls of this slice to its coordinating session on 2026-12-12, and retired `docs/spec` the same day. So this ADR takes the place of the spec rewrite that [#1183](https://github.com/theagenticage/hercule/issues/1183) asked for, for what this slice ships. The acceptance criteria are on its pull request, and the permission rules are executable tests. Amends [ADR 0054](./0054-external-entities-are-durable-records-kept-true-by-polls.md), which carries a dated note: a claim from an agent now joins too. Keeps [ADR 0022](./0022-proposing-is-not-doing.md) and [ADR 0040](./0040-intake-holds-signals-notifications-are-hercules-own-messages.md) whole: a link is not work, and this slice creates no Task.
+
+## Context
+
+The Inbox draws things that a source or the user linked as one group ([ADR 0058](./0058-the-inbox-is-a-list-queried-on-the-controller-over-fields-plugins-declare.md)). A pull request, the Sentry issue it fixes and the ticket that asked for it arrive from three systems, and often no system links them. The user links them by hand today, one pair at a time. Triage ([#1176](https://github.com/theagenticage/hercule/issues/1176)) wants an agent to do that before the user looks.
+
+Until now a link was the user's alone: `externalEntity.link` and `externalEntity.unlink` refused every session and run. The facts that shaped the change:
+
+- **A wrong link hides work.** A grouped thing stands under its group's label. An agent that links two unrelated things moves one of them out of sight, so the user must see who linked a pair and be able to take it back in one act.
+- **An agent's judgment is weaker than the user's.** When the user says two things are not related, an agent that reads the same text next run would link them again. The user would fight the agent.
+- **An agent reads outside text.** Titles, descriptions and comments are written by anyone who can open an issue. A session that may link reads text that may try to steer it. The grant is the hard limit. What the session is told to do is a softer one.
+- **A Thread runs as the user's general helper.** The seeded `unrestricted` profile is what most Threads run under. A Thread that regroups the Inbox as a side effect of other work would surprise the user.
+
+## Decision
+
+1. **An agent's link is a claim of its own type, `agent`.** It sits between `person` and `text` in firmness, and it joins and groups like a `person` claim. It is stamped with the session that made it (`session:<id>`) and keeps the id of the Agent the session ran as (null for a Thread), so the Inbox names who linked the pair ("Triage linked these") after the session is pruned. It has no foreign key: a deleted Agent leaves its links, which then read as an agent's. One agent claim per pair and direction is kept, whichever session made it.
+2. **Linking is the grant `entity.link`, and only the user gives it.** A session may link and unlink when its profile holds `entity.link`. The grant is in `GRANTS_ONLY_THE_USER_GIVES`, so the seeded `unrestricted` profile does not hold it, and no session can give it to another. A run is refused: a step acts as its session, and a run actor has no profile to hold the grant.
+3. **A session takes back only an agent's link.** An unlink by a session deletes the current agent claims of the pair and nothing else. A link the user made, or one a source reports, stays.
+4. **The user's "Not related" wins.** When the user unlinks a pair that an agent linked, the agent claim is kept with the state `refused`. A refused claim joins nothing and is never read as a link. An agent that links the pair again writes nothing, and the answer names the pair in `refused`, so the agent learns the user decided. The user can still link the pair: that writes a `person` claim.
+5. **The Inbox shows the difference.** A pair linked by an agent reads "<Agent> linked these", and its button reads "Not related". A pair the user linked keeps "You linked these" and "Unlink". The CLI's `entity group` prints `agent <name>` beside such a pair.
+
+## Considered options
+
+- **Agent links as `person` claims stamped with the session.** Rejected: the user's own link and an agent's would read alike, and "Not related" could not stick without a second table.
+- **Delete the agent's claim on "Not related".** Rejected: the next run links the pair again. Keeping it refused is the record that the user decided.
+- **Let `unrestricted` hold `entity.link`.** Rejected: every Thread could regroup the Inbox. The user gives the grant to the one profile that should link.
+- **Let a run actor link.** Rejected: a run has no profile, so nothing the user chose would limit it.
+- **Undo after "Not related" restores the agent's claim.** Not done in this slice: undo re-links the pair as the user's own link, as it did before. The pair is linked again, but now reads "You linked these".
+
+## Consequences
+
+- Migration 0153 rebuilds `external_entity_relation_claims` with the `agent` type, the `refused` state and the `agent_id` column. It keeps every id and the counter, and rewrites no row, so the upgrade test needs no fixture.
+- `entity.link` appears in the permission profile editor under "Inbox things". An existing profile does not hold it until the user adds it.
+- `externalEntity.link` returns `refused` beside `created`. `EntityLink.claim.type` may be `agent`, with `agentName`.
+
+### What #1183 and #1176 asked, and what this slice settles
+
+Superseded, by the retirement of `docs/spec` on 2026-12-12: the rewrite of specs 01, 02, 10, 11, 13, 17 and 20 and the review gate before any build. The rules this slice ships are recorded here, and its operations carry their CLI rows in `packages/contract/src/cli.ts`.
+
+Settled here: who may link and unlink (#1183's spec 20 §8 item, in part), the agent claim type and that it joins a group, and the grant that is the hard side of the linking switch (#1183's spec 13 item, for linking only).
+
+Outstanding, for later slices of #1176: whether a session may dismiss, restore or hand off; "nothing an agent prepares exists as work until the user says yes" (ADR 0022, ADR 0040), which this slice leaves whole; a core signal that attaches to things; the Inbox's Triage entry, "wants you" and who started a Task on Work; Playbook offers; the cap on work in flight; how a triage's accounts limit what it reads; and the glossary's Triage, Playbook, Proposal, Offer, Intake and Topic.
