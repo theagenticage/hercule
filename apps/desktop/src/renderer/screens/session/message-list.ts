@@ -126,11 +126,12 @@ const FOLLOW_THRESHOLD = 12;
 /**
  * For how many frames the reader's input to scroll up explains a scroll up
  * of the list. Chromium dispatches the scroll event of a wheel turn in the
- * frame of the turn and the focus's at once, but starts the smooth scroll of
- * a key in the third frame after it, so three frames cover them all, and one
- * more is a margin. That first scroll event already takes the view past
- * `FOLLOW_THRESHOLD`, so it leaves the bottom, and the rest of the scroll
- * needs no input.
+ * frame of the turn and the focus's at once, so one frame covers both and
+ * three more are a margin. A turn whose scroll takes the view past
+ * `FOLLOW_THRESHOLD` leaves the bottom there, and the rest of the scroll
+ * needs no input; a smaller one keeps the view close enough to follow. A key
+ * that scrolls up needs none: it leaves the bottom at once
+ * (`leaveOnScrollKey`).
  */
 const READER_INPUT_FRAMES = 4;
 
@@ -289,16 +290,20 @@ export interface MessageList {
  * reports a height, so the clamp happened outside the observer. The view then
  * looks moved up and above the bottom. So a scroll up while following, to a
  * bottom that has moved since the view was last noted, counts as the reader's
- * only right after their own input (a wheel turn up, a key that scrolls up,
- * the focus moving into the list) or while a pointer or finger is held down
- * in it. Input counts for the first scroll it brings, a few frames, and not
- * after: a focus that reveals nothing or a wheel turn that scrolls an output
- * inside a block leaves no input behind for a later clamp. Otherwise it is a
- * clamp: the list puts the view back at the bottom and keeps following. A
+ * only right after their own input (a wheel turn up, the focus moving into
+ * the list) or while a pointer or finger is held down in it. Input counts
+ * for the first scroll it brings, a few frames, and not after: a focus that
+ * reveals nothing or a wheel turn that scrolls an output inside a block
+ * leaves no input behind for a later clamp. Otherwise it is a clamp: the
+ * list puts the view back at the bottom and keeps following. A
  * scroll up to a bottom that has not moved still leaves it whoever made it,
  * as a script that sets the position does. A clamp whose shrink the next
  * change undid exactly leaves the bottom unmoved and so still reads as
  * leaving.
+ *
+ * A key that scrolls the list up (Page Up, Arrow Up, Home, Shift+Space)
+ * leaves the bottom at once, before the list scrolls, so new content that
+ * grows meanwhile does not pull the view back down.
  *
  * The reader comes back to the bottom by a scroll that ends within
  * `FOLLOW_THRESHOLD` of it, or by a wheel turn that would reach it. The
@@ -339,12 +344,11 @@ export const useMessageList = ({
   const lastBottomRef = useRef(0);
   // The reader's own input, which `noteScroll` reads to tell their scroll up
   // from the browser's clamp (see the listeners that set them below):
-  // `readerMovedRef` counts the frames left in which a wheel turn up, a key
-  // that scrolls up or the focus moving into the list explains a scroll up
-  // (`READER_INPUT_FRAMES`), so input that scrolls nothing, such as the focus
-  // moving to a control already in view, does not make a later clamp read as
-  // the reader; `readerHoldsRef` is true while a pointer or a finger is down
-  // in the list.
+  // `readerMovedRef` counts the frames left in which a wheel turn up or the
+  // focus moving into the list explains a scroll up (`READER_INPUT_FRAMES`),
+  // so input that scrolls nothing, such as the focus moving to a control
+  // already in view, does not make a later clamp read as the reader;
+  // `readerHoldsRef` is true while a pointer or a finger is down in the list.
   const readerMovedRef = useRef(0);
   const readerHoldsRef = useRef(false);
   const jumpPosition = jump?.position;
@@ -495,9 +499,9 @@ export const useMessageList = ({
   }, []);
 
   // The reader's own input that scrolls the list up, which `noteScroll` needs
-  // to tell the reader's scroll up from the browser's clamp:
-  // - a wheel turn up, or a key that scrolls up, pressed in the list or with
-  //   nothing focused;
+  // to tell the reader's scroll up from the browser's clamp (a key that
+  // scrolls up leaves the bottom at once instead, see `leaveOnScrollKey`):
+  // - a wheel turn up;
   // - the focus moving into the list, which the browser scrolls to reveal;
   // - a pointer or a finger held down in the list: on the scroll bar,
   //   dragging a selection past the edge, or a touch.
@@ -515,17 +519,6 @@ export const useMessageList = ({
     const noteWheel = (event: WheelEvent): void => {
       if (event.deltaY < 0) noteMove();
     };
-    const noteKey = (event: KeyboardEvent): void => {
-      const up =
-        event.key === "PageUp" ||
-        event.key === "ArrowUp" ||
-        event.key === "Home" ||
-        (event.key === " " && event.shiftKey);
-      const inList =
-        event.target === document.body ||
-        (event.target instanceof Node && scroller.contains(event.target));
-      if (up && inList) noteMove();
-    };
     const hold = (): void => {
       readerHoldsRef.current = true;
     };
@@ -536,7 +529,6 @@ export const useMessageList = ({
     scroller.addEventListener("focusin", noteMove);
     scroller.addEventListener("pointerdown", hold);
     scroller.addEventListener("touchstart", hold, { passive: true });
-    window.addEventListener("keydown", noteKey);
     window.addEventListener("pointerup", release);
     window.addEventListener("touchend", release);
     window.addEventListener("touchcancel", release);
@@ -546,10 +538,50 @@ export const useMessageList = ({
       scroller.removeEventListener("focusin", noteMove);
       scroller.removeEventListener("pointerdown", hold);
       scroller.removeEventListener("touchstart", hold);
-      window.removeEventListener("keydown", noteKey);
       window.removeEventListener("pointerup", release);
       window.removeEventListener("touchend", release);
       window.removeEventListener("touchcancel", release);
+    };
+  }, []);
+
+  // Where the last press in the window landed. With nothing focused, the
+  // keyboard scrolls the scrolling element pressed last, and nothing before
+  // the first press.
+  const lastPressRef = useRef<Element | null>(null);
+
+  // A key that scrolls the list up leaves the bottom before the list scrolls,
+  // as a click on a control that holds the place does. Otherwise the observer,
+  // which puts the view at the bottom after each layout while the list
+  // follows, cancels the browser's smooth scroll as soon as streamed content
+  // grows. Only a key that scrolls this list counts: the focus is in the list,
+  // or nothing is focused and the last press was in the list. A key in the
+  // composer or another field, in a box that scrolls inside the list, or one a
+  // control handled, does not scroll the list.
+  const leaveOnScrollKey = useEffectEvent((event: KeyboardEvent): void => {
+    const scrollsUp =
+      event.key === "PageUp" ||
+      event.key === "ArrowUp" ||
+      event.key === "Home" ||
+      (event.key === " " && event.shiftKey);
+    if (!scrollsUp || event.defaultPrevented || !followingRef.current) return;
+    const scroller = scrollRef.current!;
+    if (scroller.scrollTop <= 0) return;
+    const start = event.target === document.body ? lastPressRef.current : event.target;
+    if (!(start instanceof HTMLElement) || !scroller.contains(start)) return;
+    if (start.isContentEditable || start.closest("input, textarea, select") !== null) return;
+    if (isInsideVerticalScroller(start, scroller)) return;
+    setFollowing(false);
+  });
+
+  useEffect(() => {
+    const notePress = (event: PointerEvent): void => {
+      lastPressRef.current = event.target instanceof Element ? event.target : null;
+    };
+    window.addEventListener("pointerdown", notePress, { capture: true });
+    window.addEventListener("keydown", leaveOnScrollKey);
+    return () => {
+      window.removeEventListener("pointerdown", notePress, { capture: true });
+      window.removeEventListener("keydown", leaveOnScrollKey);
     };
   }, []);
 
@@ -620,6 +652,14 @@ export const useMessageList = ({
       // The browser clamped the view when the content got shorter, and the
       // content grew again before this event: not the reader leaving.
       scroller.scrollTop = scroller.scrollHeight;
+      noteView(scroller);
+      return;
+    }
+    // An event that finds the view where it was last noted, such as the late
+    // event of the observer's own write, says nothing new: a list that let go
+    // of the bottom, on a key that scrolls up, stays let go until the key's
+    // scroll starts.
+    if (scroller.scrollTop === lastScrollTopRef.current) {
       noteView(scroller);
       return;
     }

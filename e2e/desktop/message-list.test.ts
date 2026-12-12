@@ -11,7 +11,10 @@
  *   control or turned the wheel a while before without that scrolling the
  *   list.
  * - A reader who scrolls up, with the wheel or Page Up, while the content
- *   grows leaves the bottom and stays where they scrolled to.
+ *   grows leaves the bottom and stays where they scrolled to, also while a
+ *   reply streams and the list puts the view back at the bottom on every
+ *   frame. Page Up in the composer, in a field or in an output that scrolls
+ *   inside a block leaves the list following.
  *
  * It sits beside the desktop tests because it needs what they have: Playwright
  * on Node and its headless Chromium (run `pnpm exec playwright install
@@ -134,6 +137,32 @@ async function followTwentyGrowths(page: Page): Promise<void> {
   }
 }
 
+/**
+ * Makes the last block grow by 22px, a wrapped line, on every frame, as a
+ * streaming reply does. The list, while it follows, puts the view back at the
+ * bottom after each of those layouts.
+ */
+async function growOnEveryFrame(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const block = document.querySelector<HTMLElement>('[data-block="39"]')!;
+    const grow = (): void => {
+      block.style.height = `${parseFloat(block.style.height) + 22}px`;
+      requestAnimationFrame(grow);
+    };
+    grow();
+  });
+}
+
+/** Returns how far the view moves over the next three frames, in pixels. */
+const readMoveOverThreeFrames = (page: Page): Promise<number> =>
+  page.locator(LIST).evaluate(async (list) => {
+    const top = list.scrollTop;
+    for (let frame = 0; frame < 3; frame++) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
+    return Math.abs(list.scrollTop - top);
+  });
+
 describe("the message list", () => {
   it("keeps following the bottom when a clamp's scroll event arrives after the next block grew", async () => {
     const page = await openList();
@@ -205,8 +234,70 @@ describe("the message list", () => {
     await page.locator('[data-block="39"]').click();
     await growOnEveryScroll(page);
     await page.keyboard.press("PageUp");
-    await expect.poll(() => readFollowing(page)).toBe("false");
-    await waitForFrames(page, 3);
+    // Until the key's smooth scroll is over.
+    await expect.poll(() => readMoveOverThreeFrames(page)).toBe(0);
+    expect(await readFollowing(page)).toBe("false");
     expect(await readGapAboveBottom(page)).toBeGreaterThan(300);
+  });
+
+  it("lets go of a streaming reply on Page Up and keeps the reader where the key took them", async () => {
+    const page = await openList();
+    // A click in the list makes it the one the keyboard scrolls, with nothing focused.
+    await page.locator('[data-block="39"]').click();
+    await growOnEveryFrame(page);
+    await waitForFrames(page, 3);
+    expect(await readFollowing(page)).toBe("true");
+    expect(await readGapAboveBottom(page)).toBeLessThan(1);
+
+    await page.keyboard.press("PageUp");
+    // Until the key's smooth scroll is over.
+    await expect.poll(() => readMoveOverThreeFrames(page)).toBe(0);
+    expect(await readFollowing(page)).toBe("false");
+    expect(await readGapAboveBottom(page)).toBeGreaterThan(300);
+    // The reply keeps growing below, and the view stays where the key took the reader.
+    expect(await readMoveOverThreeFrames(page)).toBe(0);
+  });
+
+  it("keeps following a streaming reply when Page Up and Arrow Up are pressed in the composer", async () => {
+    const page = await openList();
+    await page.locator('[data-block="39"]').click();
+    await page.getByLabel("Reply").click();
+    await growOnEveryFrame(page);
+    await page.keyboard.press("PageUp");
+    await page.keyboard.press("ArrowUp");
+    await waitForFrames(page, 5);
+    expect(await readFollowing(page)).toBe("true");
+    expect(await readGapAboveBottom(page)).toBeLessThan(1);
+  });
+
+  it("keeps following a streaming reply when Page Up goes to a field or an output inside a block", async () => {
+    const page = await openList();
+    await page.evaluate(() => {
+      const block = document.querySelector('[data-block="39"]')!;
+      block.append(Object.assign(document.createElement("input"), { ariaLabel: "Answer" }));
+      const output = document.createElement("div");
+      output.dataset.output = "";
+      output.style.cssText = "height: 60px; overflow-y: auto";
+      output.append(Object.assign(document.createElement("div"), { style: "height: 400px" }));
+      block.append(output);
+      output.scrollTop = output.scrollHeight;
+    });
+    // A click in the output makes it the box the keyboard scrolls, with nothing focused.
+    await page.locator("[data-output]").click();
+    await growOnEveryFrame(page);
+
+    await page.keyboard.press("PageUp");
+    await expect
+      .poll(() => page.locator("[data-output]").evaluate((output) => output.scrollTop))
+      .toBeLessThan(300);
+    expect(await readFollowing(page)).toBe("true");
+    expect(await readGapAboveBottom(page)).toBeLessThan(1);
+
+    await page.getByLabel("Answer").focus();
+    await page.keyboard.press("PageUp");
+    await page.keyboard.press("ArrowUp");
+    await waitForFrames(page, 5);
+    expect(await readFollowing(page)).toBe("true");
+    expect(await readGapAboveBottom(page)).toBeLessThan(1);
   });
 });
