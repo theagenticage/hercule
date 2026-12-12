@@ -103,6 +103,10 @@ const FADE = 12;
  * list's spare width when the list is barely wider than the tab, and the
  * fades are narrowed to what is left of that room. A tab already in its room
  * does not move, so revealing it again changes nothing.
+ *
+ * A tab too wide for the list with its ring, one with a long Review Comment
+ * count in the narrowest bar, is centred, and then moved the least that
+ * brings the ring of whichever of its buttons shows the focus into view.
  */
 const revealTab = (list: HTMLElement, tab: Element): void => {
   const listBox = list.getBoundingClientRect();
@@ -110,9 +114,23 @@ const revealTab = (list: HTMLElement, tab: Element): void => {
   const room = Math.min(FOCUS_RING + FADE, (listBox.width - tabBox.width) / 2);
   const before = listBox.left + room - tabBox.left;
   const after = tabBox.right + room - listBox.right;
-  // Less than a pixel is rounding, which would otherwise move the tab back and forth.
-  if (before >= 1) list.scrollLeft -= before;
-  else if (after >= 1) list.scrollLeft += after;
+  // Less than a pixel is rounding, which would otherwise move the tab back and forth. The
+  // browser scrolls by whole pixels, so a shift is rounded past the edge it brings into view.
+  let shift = before >= 1 ? -Math.ceil(before) : after >= 1 ? Math.ceil(after) : 0;
+  const focused = document.activeElement;
+  if (
+    room < FOCUS_RING &&
+    focused !== null &&
+    tab.contains(focused) &&
+    focused.matches(":focus-visible")
+  ) {
+    const focusedBox = focused.getBoundingClientRect();
+    const ringBefore = listBox.left + FOCUS_RING - (focusedBox.left - shift);
+    const ringAfter = focusedBox.right - shift + FOCUS_RING - listBox.right;
+    if (ringBefore > 0) shift -= Math.ceil(ringBefore);
+    else if (ringAfter > 0) shift += Math.ceil(ringAfter);
+  }
+  if (shift !== 0) list.scrollLeft += shift;
   list.style.setProperty("--side-pane-tabs-fade", `${String(Math.max(0, room - FOCUS_RING))}px`);
 };
 
@@ -323,9 +341,13 @@ export function SidePane({
             role="tablist"
             aria-label="Surfaces"
             className="side-pane-tablist"
-            // A tab or close button that takes the focus is brought whole into view.
+            // A tab or close button that takes the keyboard's focus is brought whole into view.
+            // Not one a press of the pointer focuses: the list would scroll it from under the
+            // pointer before the release, and the click would land on no tab.
             onFocus={(event) => {
-              revealTab(event.currentTarget, event.target.parentElement!);
+              if (event.target.matches(":focus-visible")) {
+                revealTab(event.currentTarget, event.target.parentElement!);
+              }
             }}
             onScroll={(event) => {
               markHiddenEnds(event.currentTarget);

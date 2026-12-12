@@ -268,7 +268,9 @@ describe("the thread's side pane", () => {
     // jsdom lays nothing out, and measures every element as an empty box at 0, 0. Here the tab
     // list is 68px wide from x 100, 60px inside its padding, as in a 1040px window. Its tabs sit
     // 2px apart from 4px in, where its scroll puts them: the open one is 51px wide, its icon and
-    // its close button, and the others 32px, their icon.
+    // its close button, and the others 32px, their icon. A close button is the last 24px of its
+    // tab, 20px wide with 4px after it, and the tab's own button the rest.
+    let openWidth = 51;
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
       this: Element,
     ) {
@@ -276,11 +278,28 @@ describe("the thread's side pane", () => {
       if (list === null) return new DOMRect();
       if (this === list) return new DOMRect(100, 0, 68, 28);
       const width = (tab: Element): number =>
-        tab.querySelector('[aria-selected="true"]') === null ? 32 : 51;
+        tab.querySelector('[aria-selected="true"]') === null ? 32 : openWidth;
       const tabs = [...list.children];
-      const before = tabs.slice(0, tabs.indexOf(this));
-      const left = 104 + before.reduce((sum, tab) => sum + width(tab) + 2, 0);
-      return new DOMRect(left - list.scrollLeft, 0, width(this), 28);
+      const tab = tabs.find((child) => child.contains(this))!;
+      const before = tabs.slice(0, tabs.indexOf(tab));
+      const left = 104 + before.reduce((sum, other) => sum + width(other) + 2, 0) - list.scrollLeft;
+      if (this === tab) return new DOMRect(left, 0, width(tab), 28);
+      if (this.getAttribute("role") === "tab") return new DOMRect(left, 0, width(tab) - 24, 28);
+      if (this.getAttribute("aria-label")?.startsWith("Close ") === true) {
+        return new DOMRect(left + width(tab) - 24, 0, 20, 28);
+      }
+      return new DOMRect();
+    });
+    // jsdom tells the keyboard's focus from a pointer's only by guesswork; here every focus is
+    // the keyboard's, and shows its ring. Any other selector matches as before: `closest` starts
+    // at the element itself.
+    vi.spyOn(Element.prototype, "matches").mockImplementation(function (
+      this: Element,
+      selector: string,
+    ) {
+      return selector === ":focus-visible"
+        ? this === document.activeElement
+        : this.closest(selector) === this;
     });
     let resizeList: (() => void) | undefined;
     vi.stubGlobal(
@@ -320,6 +339,22 @@ describe("the thread's side pane", () => {
       const tabBox = within(list).getByRole("tab", { name }).parentElement!.getBoundingClientRect();
       return tabBox.left - 4 >= listBox.left && tabBox.right + 4 <= listBox.right;
     };
+    /**
+     * Presses Tab, or Shift+Tab, until `target` has the focus. jsdom applies no container
+     * query, so the tab order here also has the close buttons a narrow bar hides.
+     */
+    const tabTo = async (target: HTMLElement, shift: boolean): Promise<void> => {
+      for (let press = 0; press < 8 && document.activeElement !== target; press++) {
+        await userEvent.tab({ shift });
+      }
+      expect(document.activeElement).toBe(target);
+    };
+    /** Whether the focus ring of the focused element, 4px all round it, is in the list's view. */
+    const isRingWhole = (): boolean => {
+      const listBox = list.getBoundingClientRect();
+      const box = document.activeElement!.getBoundingClientRect();
+      return box.left - 4 >= listBox.left && box.right + 4 <= listBox.right;
+    };
     const menu = pane.querySelector<HTMLElement>('[role="menu"][aria-label="Open a surface"]')!;
 
     // Tabs opened from the "+" land past the list's end, so the list scrolls each into view.
@@ -340,22 +375,29 @@ describe("the thread's side pane", () => {
     act(() => {
       resizeList!();
     });
-    act(() => {
-      within(list).getByRole("button", { name: "Close Changes" }).focus();
-    });
+    await tabTo(within(list).getByRole("button", { name: "Close Changes" }), false);
     expect(list.scrollLeft).toBe(revealed);
     expect(isWhole("Changes")).toBe(true);
 
     // A tab that takes the keyboard's focus is brought whole into view, and a resize brings the
     // open tab back.
-    act(() => {
-      within(list).getByRole("tab", { name: "Subagents" }).focus();
-    });
+    await tabTo(within(list).getByRole("tab", { name: "Subagents" }), true);
     expect(isWhole("Subagents")).toBe(true);
     act(() => {
       resizeList!();
     });
     expect(isWhole("Changes")).toBe(true);
+
+    // An open tab too wide for the list with its ring, as one with a long count in the narrowest
+    // bar, keeps the ring of whichever of its buttons has the keyboard's focus in view.
+    openWidth = 70;
+    act(() => {
+      resizeList!();
+    });
+    await tabTo(within(list).getByRole("tab", { name: "Changes" }), false);
+    expect(isRingWhole()).toBe(true);
+    await tabTo(within(list).getByRole("button", { name: "Close Changes" }), false);
+    expect(isRingWhole()).toBe(true);
   });
   it("stays mounted, as it was, when the user moves to a sibling thread of the same work", async () => {
     const { router } = await openApp(`/threads/${SESSION_ID}`);

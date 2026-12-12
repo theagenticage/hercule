@@ -83,14 +83,16 @@
    sideways with no scrollbar. The pane keeps the open tab and a focused tab
    in view (`revealTab`), and the "+" lists every surface. A list that scrolls
    clips what is outside it, so it has room for a tab's focus ring all round
-   (base.css: 2px wide, 2px out), which its margin takes back. */
+   (base.css: 2px wide, 2px out), which its margin takes back. Its end has a
+   pixel more, for the browser rounds the width it scrolls over to whole
+   pixels, and could stop the last tab's ring short of it. */
 .side-pane-tablist {
   min-width: 0;
   display: flex;
   align-items: center;
   gap: 2px;
-  margin: -4px;
-  padding: 4px;
+  margin: -4px -5px -4px -4px;
+  padding: 4px 5px 4px 4px;
   overflow-x: auto;
   scrollbar-width: none;
 }
