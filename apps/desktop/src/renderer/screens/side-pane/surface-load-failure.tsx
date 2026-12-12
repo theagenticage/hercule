@@ -47,8 +47,8 @@ export function SurfaceLoadFailure({
       <div className="surface-load-failure-text" role="alert">
         <h2 className="surface-load-failure-title">{title}</h2>
         <p className="surface-load-failure-lead">
-          Its code failed to load, and only a reload loads it again. You can keep working in the
-          thread. Reloading Hercule clears unsent messages in this window.
+          You can keep working in the thread. To try again, reload Hercule. This clears unsent
+          messages in this window.
         </p>
       </div>
       <div className="surface-load-failure-actions">

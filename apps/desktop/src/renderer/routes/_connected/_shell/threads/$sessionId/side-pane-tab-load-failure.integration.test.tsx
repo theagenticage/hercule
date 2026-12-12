@@ -74,6 +74,10 @@ it("shows a surface that failed to load in its tab, keeps the thread, and closes
 
   const alert = await within(pane).findByRole("alert");
   expect(within(alert).getByRole("heading", { name: "This tab did not load" })).toBeTruthy();
+  // What a reload costs is said before the buttons offer it.
+  expect(alert.textContent).toContain(
+    "To try again, reload Hercule. This clears unsent messages in this window.",
+  );
   // The error's own message is there to copy, after the actions.
   expect(within(pane).getByText(CHUNK_ERROR)).toBeTruthy();
   // The thread is still on screen: the route did not fail.
