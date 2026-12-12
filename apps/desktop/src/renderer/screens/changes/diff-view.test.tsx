@@ -364,8 +364,10 @@ const drawLongDiff = (look: DiffLook, scrollTop = 0, header = 0) => {
     y:
       header + LONG_ROWS.findIndex((row) => row[side] === line) * ROW_HEIGHT - top + ROW_HEIGHT / 2,
   });
+  /** The new line drawn at the pointer's height `y`, as the pane is now. */
+  const lineUnder = (y: number) => LONG_ROWS[Math.floor((y + top - header) / ROW_HEIGHT)]?.new;
   const picked = () => drawn.props!.selectedLines;
-  return { comments, pane, root, at, picked, unmount: view.unmount };
+  return { comments, pane, root, at, lineUnder, picked, unmount: view.unmount };
 };
 
 /** Starts a press on the line `line` of `side`, as the library reports one, with the pointer on it. */
@@ -379,6 +381,31 @@ const press = (diff: ReturnType<typeof drawLongDiff>, side: "old" | "new", line:
   });
   const { x, y } = diff.at(side, line);
   movePointer(x, y);
+};
+
+/**
+ * Releases the button as the library answers it on the document
+ * (`handleDocumentPointerUp`): the release of a press on the "+" reports the
+ * line under the pointer, `under`, as a change, then the click on the "+",
+ * then the end; a drag over numbers ends with no change. The release is a real
+ * `pointerup`, so the adapter hears it before the library's listener, as in
+ * the browser.
+ */
+const releaseAsTheLibrary = (from: "plus" | "number", anchor: number, under: number): void => {
+  const range = { start: anchor, end: under, side: "additions" } as const;
+  const onUp = (): void => {
+    const options = drawn.props!.options;
+    if (from === "plus") {
+      options.onLineSelectionChange!(range);
+      options.onGutterUtilityClick!(range);
+    }
+    options.onLineSelectionEnd!(range);
+  };
+  document.addEventListener("pointerup", onUp);
+  act(() => {
+    document.body.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
+  });
+  document.removeEventListener("pointerup", onUp);
 };
 
 /** The pointer's height near the pane's bottom edge, and near its top. */
@@ -477,38 +504,82 @@ describe("a drag held at the pane's edge", () => {
     expect(Math.abs(at120.pane.scrollTop - far60)).toBeLessThanOrEqual(1);
   });
 
-  it('saves what is drawn picked on a release straight after the pane scrolled, from a number or the "+"', () => {
-    const numbers = drawLongDiff({ layout: "stacked", wrap: false });
-    press(numbers, "new", 2);
-    movePointer(numbers.at("new", 2).x, NEAR_BOTTOM);
-    runFrames(10);
-    const drawnPick = numbers.picked()!;
-    // The pane has stepped since the last read, so the library's own range runs past the pick.
-    act(() => {
-      drawn.props!.options.onLineSelectionEnd!({
-        start: 2,
-        end: drawnPick.end + 1,
-        side: "additions",
-      });
-    });
-    expect(numbers.comments).toEqual([{ side: "new", startLine: 2, endLine: drawnPick.end }]);
-    numbers.unmount();
-
-    const plus = drawLongDiff({ layout: "stacked", wrap: false });
-    press(plus, "new", 2);
-    movePointer(plus.at("new", 2).x, NEAR_BOTTOM);
-    runFrames(10);
-    const plusPick = plus.picked()!;
-    act(() => {
-      drawn.props!.options.onGutterUtilityClick!({
-        start: 2,
-        end: plusPick.end + 1,
-        side: "additions",
-      });
-      drawn.props!.options.onLineSelectionEnd!(null);
-    });
-    expect(plus.comments).toEqual([{ side: "new", startLine: 2, endLine: plusPick.end }]);
+  it('saves what is drawn picked when the button goes up after a step put a further line under the pointer, from the "+" or a number', () => {
+    for (const from of ["plus", "number"] as const) {
+      const diff = drawLongDiff({ layout: "stacked", wrap: false });
+      press(diff, "new", 2);
+      movePointer(diff.at("new", 2).x, NEAR_BOTTOM);
+      runFrames(1);
+      // Frames until the pane's last step put a line past the pick under the pointer.
+      for (
+        let frame = 0;
+        frame < 60 && diff.lineUnder(NEAR_BOTTOM)! <= diff.picked()!.end;
+        frame++
+      ) {
+        runFrames(1);
+      }
+      const drawnEnd = diff.picked()!.end;
+      const under = diff.lineUnder(NEAR_BOTTOM)!;
+      // Inside the hunk, so no clamp hides what the library reports.
+      expect(under).toBeGreaterThan(drawnEnd);
+      expect(under).toBeLessThan(20);
+      releaseAsTheLibrary(from, 2, under);
+      expect(diff.comments).toEqual([{ side: "new", startLine: 2, endLine: drawnEnd }]);
+      expect(frames.pending.size).toBe(0);
+      diff.unmount();
+    }
   });
+
+  it('saves the line of a press on the "+" with no drag, and the lines a move of the pointer added', () => {
+    const clicked = drawLongDiff({ layout: "stacked", wrap: false });
+    press(clicked, "new", 5);
+    releaseAsTheLibrary("plus", 5, 5);
+    expect(clicked.comments).toEqual([{ side: "new", startLine: 5, endLine: 5 }]);
+    clicked.unmount();
+
+    const dragged = drawLongDiff({ layout: "stacked", wrap: false });
+    press(dragged, "new", 3);
+    act(() => {
+      drawn.props!.options.onLineSelectionChange!({ start: 3, end: 4, side: "additions" });
+    });
+    releaseAsTheLibrary("plus", 3, 4);
+    expect(dragged.comments).toEqual([{ side: "new", startLine: 3, endLine: 4 }]);
+  });
+
+  for (const layout of ["stacked", "split"] as const) {
+    it(`shrinks the pick back up to its start, scrolling up, once its start is off the top (${layout})`, () => {
+      const diff = drawLongDiff({ layout, wrap: false });
+      const x = diff.at("new", 1).x;
+      press(diff, "new", 1);
+      movePointer(x, NEAR_BOTTOM);
+      for (let frame = 0; frame < 120 && diff.picked()!.end < 10; frame++) runFrames(1);
+      movePointer(x, PANE_HEIGHT / 2);
+      runFrames(2);
+      // Line 1, where the press started, is above the pane.
+      expect(diff.pane.scrollTop).toBeGreaterThan(ROW_HEIGHT);
+      movePointer(x, NEAR_TOP);
+      runFrames(120);
+      expect(diff.picked()).toEqual({ start: 1, end: 1, side: "additions" });
+      expect(diff.pane.scrollTop).toBeLessThan(ROW_HEIGHT);
+    });
+
+    it(`shrinks the pick back down to its start, scrolling down, once its start is off the bottom (${layout})`, () => {
+      const diff = drawLongDiff({ layout, wrap: false }, 320);
+      const x = diff.at("new", 20).x;
+      press(diff, "new", 20);
+      movePointer(x, NEAR_TOP);
+      for (let frame = 0; frame < 120 && diff.picked()!.start > 11; frame++) runFrames(1);
+      movePointer(x, PANE_HEIGHT / 2);
+      runFrames(2);
+      // Line 20, where the press started, is below the pane.
+      expect(diff.at("new", 20).y).toBeGreaterThan(PANE_HEIGHT);
+      movePointer(x, NEAR_BOTTOM);
+      runFrames(120);
+      expect(diff.picked()).toEqual({ start: 20, end: 20, side: "additions" });
+      // The pane stops once line 20 is under the pointer: the next hunk is not scrolled to.
+      expect(diff.lineUnder(NEAR_BOTTOM)).toBe(20);
+    });
+  }
 
   it("stops on Esc, and on the pointer's cancel", () => {
     const escaped = drawLongDiff({ layout: "stacked", wrap: false });
@@ -516,6 +587,8 @@ describe("a drag held at the pane's edge", () => {
     movePointer(escaped.at("new", 2).x, NEAR_BOTTOM);
     runFrames(5);
     fireEvent.keyDown(document, { key: "Escape" });
+    // Esc stops the frames at once, though the library ends the press only on release.
+    expect(frames.pending.size).toBe(0);
     const atEscape = escaped.pane.scrollTop;
     runFrames(30);
     expect(escaped.pane.scrollTop).toBe(atEscape);
