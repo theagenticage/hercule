@@ -45,6 +45,7 @@ import { ConversationSessionNotice } from "./conversation-session-notice";
 import { useHasMcpLine } from "./use-has-mcp-line";
 import { QueuedInputs } from "./queued-inputs";
 import { SendingMessages } from "./sending-messages";
+import { UnsentMessages } from "./unsent-messages";
 import { RequestDock } from "./request-dock";
 import { NoteLine } from "./note-line";
 import { RuntimeNoteLine } from "./runtime-note-line";
@@ -214,7 +215,10 @@ export function AgentPage({
               <RuntimeNoteLine note={buildUnreadableStreamNote(streamUnreadableAt)} />
             ) : null}
             {subagent === undefined ? (
-              <SendingMessages client={client} sessionId={sessionId} />
+              <>
+                <SendingMessages client={client} sessionId={sessionId} />
+                <UnsentMessages client={client} sessionId={sessionId} />
+              </>
             ) : null}
           </div>
           {/* The foot has the page's background, so the transcript scrolling

@@ -2054,6 +2054,114 @@ describe("Thread: an exited thread that cannot be resumed", () => {
   });
 });
 
+describe("Thread: a thread whose workspace could not be made", () => {
+  const FAILURE = "git clone failed: Connection refused";
+  const WORKSPACE_ID = "01a06d02-7200-7000-8000-000000000002";
+  const INPUTS_PATH = `/api/v1/sessions/${SESSION_ID}/inputs`;
+  const FAILED = buildSession({
+    status: "exited",
+    resumable: false,
+    nativeSessionId: null,
+    workspaceId: WORKSPACE_ID,
+    exitedAt: "2026-09-08T10:00:05.000Z",
+  });
+  const EXITED = buildTranscriptRow(1, {
+    _tag: "session.exited",
+    eventId: "e1",
+    sessionId: SESSION_ID,
+    at: "2026-09-08T10:00:05.000Z",
+    reason: "workspace_failed",
+    message: FAILURE,
+  });
+  const INPUTS: readonly Input[] = [
+    buildQueuedInput({ text: "Bump bun to 1.3.2", status: "cancelled", reason: FAILURE }),
+    buildQueuedInput({
+      id: "01a06d02-5000-7000-8000-000000000002",
+      text: "Never mind, cancelled by hand",
+      status: "cancelled",
+    }),
+  ];
+  const REASON = `Error: The thread's workspace could not be made: ${FAILURE}`;
+  /** The thread's inputs read for its unsent messages, the one that asks for them oldest first. */
+  const isUnsentRead = (call: Call): boolean =>
+    call.method === "GET" && call.path === INPUTS_PATH && call.search.includes("asc");
+
+  it("shows the prompt it never sent, copyable, and why, leaving out an input cancelled by hand", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    try {
+      const { api } = await openApp(FAILED, [EXITED], {
+        [`GET ${INPUTS_PATH}`]: { body: { items: INPUTS } },
+        "GET /api/v1/workspaces": {
+          body: { items: [{ ...buildEphemeralWorkspace([SESSION_ID]), status: "failed" }] },
+        },
+      });
+
+      expect(await screen.findByText("Bump bun to 1.3.2")).toBeDefined();
+      expect(screen.getByText(/could not be made: git clone/).closest("p")!.textContent).toBe(
+        REASON,
+      );
+      expect(screen.queryByText(/Never mind/)).toBeNull();
+      expect(screen.getByRole<HTMLTextAreaElement>("textbox").placeholder).toBe(
+        "This thread can't be resumed: its workspace could not be made.",
+      );
+
+      await user.click(screen.getByRole("button", { name: "Copy" }));
+      expect(writeText).toHaveBeenCalledWith("Bump bun to 1.3.2");
+      expect(await screen.findByRole("button", { name: "Copied" })).toBeDefined();
+      expect(api.calls.filter(isUnsentRead)).toHaveLength(1);
+    } finally {
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
+  it("shows why alone while its inputs are read, and when that read fails", async () => {
+    let answer: ((reply: { status: number; body: unknown }) => void) | undefined;
+    await openApp(FAILED, [EXITED], {
+      [`GET ${INPUTS_PATH}`]: (call) =>
+        isUnsentRead(call)
+          ? new Promise((resolve) => {
+              answer = resolve;
+            })
+          : { body: { items: [] } },
+    });
+
+    const line = await screen.findByText(/could not be made: git clone/);
+    expect(line.closest("p")!.textContent).toBe(REASON);
+    expect(screen.queryByText(/not sent/)).toBeNull();
+
+    await waitFor(() => {
+      expect(answer).toBeDefined();
+    });
+    act(() => {
+      answer!({ status: 500, body: buildErrorBody("internal", "boom") });
+    });
+    await settle();
+    expect(screen.getByText(/could not be made: git clone/)).toBeDefined();
+    expect(screen.queryByText("Bump bun to 1.3.2")).toBeNull();
+  });
+
+  it("reads no inputs for it, and shows nothing unsent, once a message reached the agent", async () => {
+    const { api } = await openApp(
+      FAILED,
+      [
+        ...buildTranscript(
+          buildTurnStart("t1", "2026-09-08T10:00:00.000Z"),
+          buildUserMessage("t1", "2026-09-08T10:00:00.100Z", "u1", "Bump bun to 1.3.2"),
+        ),
+        { ...EXITED, position: 3 },
+      ],
+      { [`GET ${INPUTS_PATH}`]: { body: { items: INPUTS } } },
+    );
+
+    expect(await screen.findByText("Bump bun to 1.3.2")).toBeDefined();
+    expect(screen.queryByText(/not sent/)).toBeNull();
+    expect(screen.queryByText(/could not be made: git clone/)).toBeNull();
+    expect(api.calls.filter(isUnsentRead)).toHaveLength(0);
+  });
+});
+
 /**
  * Tests for the composer on an active thread: the note shown under a model
  * pick until it is sent, and the fields that locked when the thread started.

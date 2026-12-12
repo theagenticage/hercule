@@ -903,3 +903,28 @@ export const currentConversationSessionQuery = (client: HerculeClient, conversat
         })
       ).items[0] ?? null,
   });
+
+/**
+ * Reads the inputs of a thread whose workspace could not be made, oldest
+ * first, so its page can show what was never sent (`pickUnsentInputs`).
+ * Only that page reads it: such a thread reached no runner, so it had few
+ * inputs, and its first is on the first page. `inputsQuery` is no use here,
+ * because it keeps only the queued ones. The inputs never change after the
+ * failure, so the read is never stale.
+ */
+export const unsentInputsQuery = (client: HerculeClient, sessionId: string) =>
+  queryOptions({
+    queryKey: ["unsent-inputs", sessionId],
+    queryFn: async ({ signal }) =>
+      (
+        await client.input.query(
+          {
+            params: { id: sessionId },
+            query: { limit: MAX_PAGE_LIMIT, sort: [{ field: "createdAt", direction: "asc" }] },
+          },
+          { signal },
+        )
+      ).items,
+    retry: false,
+    staleTime: Infinity,
+  });
