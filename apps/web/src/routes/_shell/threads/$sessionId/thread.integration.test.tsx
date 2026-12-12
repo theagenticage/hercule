@@ -1138,6 +1138,54 @@ describe("Thread: token tap", () => {
     expect(screen.getByText("Done", { selector: "p" })).toBeDefined();
   });
 
+  it("follows a reader at the bottom when a tap finishes a whole paragraph, though the paragraph being written stays empty", async () => {
+    // "New paragraph.\n\n" settles at once: the finished paragraphs grow, and
+    // the paragraph being written is empty before and after. The column grew
+    // through a React render of the turn alone, so the follow must come from
+    // the paint after that render, not from a change in the open text.
+    const geometry = fakeMainScrollGeometry();
+    try {
+      const { runFrame } = stubFrames();
+      const { live } = await openApp(buildSession({ status: "busy" }), buildOpenTurnRows());
+      await startAssistantMessage(live);
+      geometry.set({ scrollTop: 900, scrollHeight: 1000, clientHeight: 100 });
+      geometry.scroll();
+      await settle();
+
+      geometry.set({ scrollTop: 900, scrollHeight: 1200, clientHeight: 100 });
+      pushAssistantTap(live, "New paragraph.\n\n");
+      await settle();
+      runFrame();
+
+      await screen.findByText("New paragraph.", { selector: "p" });
+      expect(geometry.readScrollTop()).toBe(1200 - 100);
+    } finally {
+      geometry.restore();
+    }
+  });
+
+  it("leaves a reader who scrolled up where they are when a tap finishes a whole paragraph", async () => {
+    const geometry = fakeMainScrollGeometry();
+    try {
+      const { runFrame } = stubFrames();
+      const { live } = await openApp(buildSession({ status: "busy" }), buildOpenTurnRows());
+      await startAssistantMessage(live);
+      geometry.set({ scrollTop: 0, scrollHeight: 1000, clientHeight: 100 });
+      geometry.scroll();
+      await settle();
+
+      geometry.set({ scrollTop: 0, scrollHeight: 1200, clientHeight: 100 });
+      pushAssistantTap(live, "New paragraph.\n\n");
+      await settle();
+      runFrame();
+
+      await screen.findByText("New paragraph.", { selector: "p" });
+      expect(geometry.readScrollTop()).toBe(0);
+    } finally {
+      geometry.restore();
+    }
+  });
+
   it("paints no tail for an item already open at mount, and shows its text when its rows land", async () => {
     // a4 started before the page subscribed to the tap, so the taps sent
     // before then are lost and its tail could not be lined up with its rows.

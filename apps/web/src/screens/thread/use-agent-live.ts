@@ -111,7 +111,11 @@ export const useAgentLive = (
   sessionId: string,
   subagentId: string | undefined,
   rows: readonly TranscriptRow[],
-  /** Called after a paint changes the paragraph being written: the one way the column grows without a React render. */
+  /**
+   * Called after a paint changes the paragraph being written, or after the
+   * turn draws paragraphs that just finished: the two ways the column grows
+   * without a new row.
+   */
   onTapFlush: () => void,
 ): {
   readonly attachLiveProse: AttachLiveProse;
@@ -143,6 +147,14 @@ export const useAgentLive = (
    * cache tells React in a zero-delay timer, so a frame can run in between.
    */
   const rowsLandingRef = useRef(false);
+  /**
+   * True from the moment the hook hands the turn new finished paragraphs
+   * until the paint after the turn draws them. That render grows the column
+   * without a new row, and the paragraph being written can be the same before
+   * and after it, empty when a delta finished a whole paragraph, so the paint
+   * after it follows whether or not it changed that paragraph.
+   */
+  const settlingRef = useRef(false);
 
   /**
    * Paints the live turn's paragraph being written. When the finished
@@ -156,11 +168,15 @@ export const useAgentLive = (
     const { storedText, endsOpen, settledText, onSettle } = target.prose;
     const tailText = tail.read(openItemIdRef.current);
     const text = splitTurnProse(storedText, endsOpen, tailText, settledText);
-    if (text.settled !== settledText) onSettle(text.settled);
-    else if (target.element.textContent !== text.open) {
-      target.element.textContent = text.open;
-      onTapFlush();
+    if (text.settled !== settledText) {
+      settlingRef.current = true;
+      onSettle(text.settled);
+      return;
     }
+    const opened = target.element.textContent !== text.open;
+    if (opened) target.element.textContent = text.open;
+    if (opened || settlingRef.current) onTapFlush();
+    settlingRef.current = false;
   }, [tail, onTapFlush]);
 
   /** Skips the items open in the cached transcript, whose earlier taps may be lost. */
