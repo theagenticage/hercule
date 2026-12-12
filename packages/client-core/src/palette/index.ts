@@ -4,6 +4,11 @@
  * on purpose: only the palette's lazily loaded chunk uses it, and the app's
  * first paint has no room for it.
  */
+export {
+  buildPaletteThreadAndProjectItems,
+  type PaletteProjectItem,
+  type PaletteThreadItem,
+} from "./entries";
 export { buildExcerptMarks, type ExcerptMarks } from "./excerpt-marks";
 export {
   rankPaletteItems,

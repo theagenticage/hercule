@@ -7,6 +7,7 @@ import {
   type ProjectPickerRow,
 } from "@hercule/client-core";
 import { cn } from "@hercule/ui";
+import { Keycap } from "./keycap";
 import { ProjectDot } from "./project-dot";
 import {
   projectsQuery,
@@ -82,6 +83,8 @@ export function ProjectPicker({
       }
       if (event.key === "Enter") {
         event.preventDefault();
+        // A held ⏎ that opened the picker, from the command palette, must not pick a project too.
+        if (event.repeat) return;
         const row = rows[active];
         if (row === undefined) onNewProject();
         else openProject(row.projectId);
@@ -160,15 +163,6 @@ export function ProjectPicker({
         </div>
       </div>
     </div>
-  );
-}
-
-/** One key in the keyboard legend below the rows. */
-function Keycap({ children }: { readonly children: string }): JSX.Element {
-  return (
-    <kbd className="mr-1 rounded-[4px] border border-line px-[5px] font-mono text-[10.5px] text-muted">
-      {children}
-    </kbd>
   );
 }
 
