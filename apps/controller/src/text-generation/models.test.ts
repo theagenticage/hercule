@@ -29,6 +29,7 @@ import { AccountUsageLayer } from "../usage";
 import { TextGenerationModels, TextGenerationModelsLayer } from "./models";
 import {
   addCatalog,
+  addFailedCatalogRead,
   addFixtureAccount,
   addSnapshot,
   addTextGenerationRunner,
@@ -344,31 +345,85 @@ describe("automatic", () => {
   });
 
   describe("the message when nothing matches", () => {
-    // No runner is connected, so Automatic finds no match whatever the plugins.
-    const readNoMatchMessage = (plugins?: ReadonlyArray<Plugin>) =>
-      run(() => resolve.pipe(Effect.orDie), plugins);
+    describe("with no account that could qualify", () => {
+      const readNoMatchMessage = (plugins: ReadonlyArray<Plugin>) =>
+        Effect.runPromise(
+          Effect.flatMap(PluginHost, (host) => host.boot(plugins)).pipe(
+            Effect.andThen(resolve),
+            Effect.orDie,
+            Effect.provide(layer),
+          ),
+        );
 
-    it("names the small model of every provider that suggests one, in registration order", async () => {
-      expect(await readNoMatchMessage()).toMatchObject({
-        _tag: "unresolved",
-        message:
-          "Automatic finds no model; add an account that offers Anthropic's, OpenAI's or Z.ai's small model and can run on an up-to-date runner",
+      it("names the small model of every provider that suggests one, in registration order", async () => {
+        expect(await readNoMatchMessage(buildTextGenerationPlugins())).toMatchObject({
+          _tag: "unresolved",
+          message:
+            "Automatic finds no model; add an account that offers Anthropic's, OpenAI's or Z.ai's small model and can run on an up-to-date runner",
+        });
+      });
+
+      it("names the one provider that suggests a model", async () => {
+        expect(await readNoMatchMessage([anthropic, claudeCode])).toMatchObject({
+          _tag: "unresolved",
+          message:
+            "Automatic finds no model; add an account that offers Anthropic's small model and can run on an up-to-date runner",
+        });
+      });
+
+      it("says to pick a model when no provider suggests one", async () => {
+        expect(await readNoMatchMessage([google, antigravity])).toMatchObject({
+          _tag: "unresolved",
+          message:
+            "Automatic finds no model, because no provider names a small model for it; pick a model in Settings › System",
+        });
       });
     });
 
-    it("names the one provider that suggests a model", async () => {
-      expect(await readNoMatchMessage([anthropic, claudeCode])).toMatchObject({
+    // #1475: a fresh home with one logged-in Claude account said only "add an
+    // account", which hid which part was missing.
+    it("names, for each account in the order added, the first part it lacks", async () => {
+      const target = await run(({ openai, zai, anthropic, addRunner, snapshot }) =>
+        Effect.gen(function* () {
+          const runner = yield* addRunner({ capable: false });
+          // Never read: the read of an account added before its sign-in failed.
+          yield* Effect.orDie(
+            addFailedCatalogRead(
+              openai.id,
+              "OpenAI is not signed in on any connected machine; sign in from Settings › Providers.",
+            ),
+          );
+          // Read, but the Claude Code login lists Haiku under its full id only.
+          yield* snapshot(zai, runner, probed("ok", "glm-5.3-flash"));
+          yield* snapshot(anthropic, runner, probed("ok", "claude-haiku-4-5"));
+          return yield* resolve.pipe(Effect.orDie);
+        }),
+      );
+
+      expect(target).toMatchObject({
         _tag: "unresolved",
         message:
-          "Automatic finds no model; add an account that offers Anthropic's small model and can run on an up-to-date runner",
+          "Automatic finds no model: OpenAI has no model list yet (OpenAI is not signed in on any connected machine; sign in from Settings › Providers); no up-to-date runner can run Z.ai with the model glm-5.3-flash; the model list of Anthropic holds no haiku",
       });
     });
 
-    it("says to pick a model when no provider suggests one", async () => {
-      expect(await readNoMatchMessage([google, antigravity])).toMatchObject({
+    it("says why no runner at all can run an account whose model list holds the model", async () => {
+      const target = await run(
+        ({ anthropic, addRunner, snapshot }) =>
+          Effect.gen(function* () {
+            const runner = yield* addRunner();
+            yield* snapshot(anthropic, runner, probed("ok", "haiku"));
+            yield* snapshot(anthropic, runner, probed("unauthenticated", "haiku"));
+            return yield* resolve.pipe(Effect.orDie);
+          }),
+        [anthropic, claudeCode],
+      );
+
+      expect(target).toMatchObject({
         _tag: "unresolved",
-        message:
-          "Automatic finds no model, because no provider names a small model for it; pick a model in Settings › System",
+        message: expect.stringMatching(
+          /^Automatic finds no model: Anthropic is not signed in on any connected machine/,
+        ) as unknown,
       });
     });
   });
@@ -466,9 +521,11 @@ describe("a harness that makes no text generations", () => {
       buildPluginsWithCodexUnableToGenerate(),
     );
 
+    // OpenAI's account is not named: its harness, not the account, is what fails.
     expect(target).toMatchObject({
       _tag: "unresolved",
-      message: expect.stringContaining("add an account that offers") as unknown,
+      message:
+        "Automatic finds no model: Z.ai has no model list yet; Anthropic has no model list yet",
     });
   });
 
@@ -503,7 +560,7 @@ describe("a harness that makes no text generations", () => {
 
     expect(target).toMatchObject({
       _tag: "unresolved",
-      message: expect.stringContaining("add an account that offers") as unknown,
+      message: expect.not.stringContaining("Google") as unknown,
     });
   });
 

@@ -214,3 +214,14 @@ export const addCatalog = (
     const at = yield* nowIso;
     yield* withTransaction(sql, catalogs.recordSuccess(providerAccountId, result.models, at, at));
   });
+
+/** Stores a failed Model Catalog read with `error`, as a read with no runner to serve it does. */
+export const addFailedCatalogRead = (
+  providerAccountId: string,
+  error: string,
+): Effect.Effect<void, unknown, SqlClient.SqlClient> =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const catalogs = yield* modelCatalogRepository;
+    yield* withTransaction(sql, catalogs.recordFailure(providerAccountId, error, yield* nowIso));
+  });
