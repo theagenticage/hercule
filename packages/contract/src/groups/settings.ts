@@ -293,11 +293,17 @@ export const SETTING_VALUES = {
      */
     "inbox.browseFolded": atMost(Schema.Struct(InboxRailSource), MAX_INBOX_RAIL_ENTRIES),
     /**
-     * The workflow of the user's triage, which `triage.setUp` writes. Its
-     * Agent and profile are read from the workflow. A deleted workflow reads
-     * as no triage.
+     * The workflow of the user's triage, which `triage.setUp` writes. A
+     * deleted workflow reads as no triage.
      */
     "triage.workflowId": Id,
+    /**
+     * The Agent and the permission profile `triage.setUp` made, so setting up
+     * again keeps them, and the user's Playbook and linking choice with them,
+     * whatever became of the workflow.
+     */
+    "triage.agentId": Id,
+    "triage.profileId": Id,
   },
 } as const;
 

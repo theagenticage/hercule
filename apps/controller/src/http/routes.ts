@@ -305,7 +305,7 @@ const triageRoutes = HttpApiBuilder.group(api, "triage", (handlers) =>
     const triage = yield* TriageService;
     return handlers
       .handle("read", () => withApiErrors(triage.read()))
-      .handle("setUp", () => withApiErrors(triage.setUp()))
+      .handle("setUp", ({ payload }) => withApiErrors(triage.setUp(payload)))
       .handle("update", ({ payload }) => withApiErrors(triage.update(payload)));
   }),
 );

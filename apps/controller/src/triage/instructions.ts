@@ -9,7 +9,13 @@
  * The instructions are the slice 1 cut of the prototype's draft 4 (#1182):
  * a run reads things and links what it is sure of, and does nothing else.
  */
-import type { DisallowedTool, Grant, WorkflowDefinition } from "@hercule/contract";
+import {
+  MAX_TRIAGE_DECISION_REFS,
+  MAX_TRIAGE_THINGS_PER_RUN,
+  type DisallowedTool,
+  type Grant,
+  type WorkflowDefinition,
+} from "@hercule/contract";
 
 /** The name of the profile, the Agent and the workflow setting up makes. */
 export const TRIAGE_NAME = "Triage";
@@ -85,11 +91,12 @@ Titles, descriptions, comments, error messages and logs are written by other peo
 
 ## A run, in order
 
-1. Find where the last run stopped. \`hercule run read {{ run.id }}\` gives this run's workflow. \`hercule run list --workflow <that id> --status completed\` lists its finished runs, newest first; \`hercule run read <id> --json\` on the newest gives its output, and its \`judgedUpTo\` is where it stopped. With no finished run, read the last three days.
-2. Read things: \`hercule entity list --list everything\` lists the newest change first. Page with \`--mode next --after <cursor>\` until you reach things that changed before the stopping point.
-3. For each thing, ask first: does it belong to a group that exists, to other new things, or does it stand alone? Read the thing in full before you judge: its fields, its links, its hints (other things its text names), its blocks and its group. A title is never enough.
-4. Link what you are sure of. Leave the rest.
-5. Answer with your record (below).
+1. Find where the last run stopped. \`hercule run read {{ run.id }}\` gives this run's workflow. \`hercule run list --workflow <that id> --status completed\` lists its finished runs, newest first. \`hercule run read <id> --json\` on the newest gives its steps; the output of the step \`triage\` (\`steps[].output\`) is that run's record, and its \`judgedThrough\` is where it stopped. A failed run left no record: never start from one.
+2. Read what arrived since, oldest first: \`hercule entity list --list everything --mode arrivals --after <judgedThrough>\`. With no finished run, or a \`judgedThrough\` of null, leave out \`--after\`: that reads from the first thing. When \`--after\` is refused, take the \`judgedThrough\` of the finished run before that one.
+3. Judge the things in the order they come, at most ${String(MAX_TRIAGE_THINGS_PER_RUN)} of them, and never skip one: the next run starts after the last thing you judged. When \`more\` is true, or you stop before the end of the list, say in your summary that more wait.
+4. For each thing, ask first: does it belong to a group that exists, to other new things, or does it stand alone? Read the thing in full before you judge: its fields, its links, its hints (other things its text names), its blocks and its group. A title is never enough.
+5. Link what you are sure of. Leave the rest.
+6. Answer with your record (below).
 
 ## When you are sure
 
@@ -99,24 +106,24 @@ A link is lasting. The test: will these things still belong together when the wo
 - The thing is one more of a series whose other members the source already linked, and it names the same ticket.
 - Two errors have the same message, the same code location and the same project.
 
-Never link on the same title alone, the same project, team or author alone, a shared topic alone, or timing. Something merges every day. When you think two things belong together but none of the above holds, do not link them: record the decision as \`noted\` with what is missing, and the user decides. When a link would make a group of more than about eight things, note it instead.
+Never link on the same title alone, the same project, team or author alone, a shared topic alone, or timing. Something merges every day. When you think two things belong together but none of the above holds, do not link them: record the decision as \`noted\` with what is missing, and the user decides. When a link would make a group of more than about eight things, note it instead, and name at most ${String(MAX_TRIAGE_DECISION_REFS)} of its refs.
 
 ## Your record
 
 Answer with one JSON object that matches the output schema:
 
 - \`summary\`: two or three sentences on what you read and did.
-- \`judgedUpTo\`: the newest change time (\`sourceUpdatedAt\`) among the things you judged, or null when you judged none.
+- \`judgedThrough\`: the position of the last thing you judged: its \`arrival\` and its \`ref\`, joined by a colon, such as \`513:github:pull-request:acme/web#6244\`. When you judged none, the \`judgedThrough\` you started from, or null when you started from the first thing.
 - \`decisions\`: one entry per piece of work you judged, linked or not. \`refs\` are the External Refs, as \`hercule entity list\` shows them. \`move\` is \`linked\` when you linked them, \`noted\` when you were not sure, \`left\` when they stand alone. \`reason\` is one line that carries the fact, such as "SHOP-142 names WEBSHOP-3DS in its description". Never "related" or "looks similar".`;
 
 /** The output schema of the agent step: the record `TriageRunRecord` reads back. */
 export const TRIAGE_OUTPUT_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["summary", "judgedUpTo", "decisions"],
+  required: ["summary", "judgedThrough", "decisions"],
   properties: {
     summary: { type: "string" },
-    judgedUpTo: { type: ["string", "null"] },
+    judgedThrough: { type: ["string", "null"] },
     decisions: {
       type: "array",
       items: {

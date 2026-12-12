@@ -1,8 +1,11 @@
 /**
  * Triage: the user's scheduled agent run that links what belongs together in
  * the Inbox (ADR 0061). It owns no table. It is read from the records that
- * setting it up makes: a workflow (the user setting `triage.workflowId`), the
- * Agent its one agent step runs, and that Agent's permission profile.
+ * setting it up makes, each named by a user setting: the workflow
+ * (`triage.workflowId`), the Agent its one agent step runs
+ * (`triage.agentId`), and that Agent's permission profile
+ * (`triage.profileId`). Because each is found by its own id, setting up again
+ * keeps whichever survived an edit or a deletion of another.
  *
  * Every operation is the user's. Setting up makes a profile that holds
  * `entity.link`, a grant only the user gives, and the Playbook is the user's
@@ -14,17 +17,21 @@ import {
   createValidationError,
   NotFound,
   parseWorkflowSource,
+  listDecodeIssues,
   TriageRunRecord,
+  TriageSetUpInput,
   TriageUpdateInput,
   type Agent,
   type Grant,
   type Triage,
   type TriageLastRun,
+  type TriagePart,
   type WorkflowDefinition,
 } from "@hercule/contract";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -51,42 +58,53 @@ import {
 
 const decodeUpdate = Schema.decodeUnknownEffect(TriageUpdateInput);
 
-const decodeRunRecord = Schema.decodeUnknownOption(TriageRunRecord);
+const decodeSetUp = Schema.decodeUnknownEffect(TriageSetUpInput);
+
+const decodeRunRecord = Schema.decodeUnknownExit(TriageRunRecord);
 
 /** How many names setting up tries for its profile before it gives up. */
 const MAX_NAME_TRIES = 9;
 
-const NO_THREAD_ACCOUNT =
-  "Triage runs on the account new Threads use, and none is chosen. Choose one in Settings > Providers, then set triage up again.";
+const NO_ACCOUNT =
+  "Setting up makes an Agent, which needs an account to run on: name one with providerAccountId (`--account`).";
 
 const NOT_SET_UP =
   "Triage is not set up, or its workflow, Agent or profile changed. Set it up first: `hercule triage set-up` or Settings > Triage.";
 
-/** What a stored triage workflow holds, when it holds the shape setting up wrote. */
+/**
+ * What a stored triage workflow still holds of what setting up wrote: its
+ * schedule trigger and its agent step, each absent when it is gone or no
+ * longer the kind setting up wrote.
+ */
 interface TriageShape {
   readonly definition: WorkflowDefinition;
-  readonly agentId: string;
-  readonly schedule: string;
-  readonly prompt: string;
+  readonly schedule: string | undefined;
+  readonly step: { readonly agentId: string; readonly prompt: string } | undefined;
 }
 
 /** Reads the schedule trigger and the agent step out of a triage workflow's source. */
-const readTriageShape = (source: string): Option.Option<TriageShape> => {
+const readTriageShape = (source: string): TriageShape | undefined => {
   const parsed = parseWorkflowSource(source);
-  if (Result.isFailure(parsed)) return Option.none();
+  if (Result.isFailure(parsed)) return undefined;
   const definition = parsed.success;
   const step = definition.steps.find((each) => each.id === TRIAGE_STEP_ID);
   const trigger = definition.triggers?.find((each) => each.id === TRIAGE_TRIGGER_ID);
-  if (step?.kind !== "agent" || trigger?.kind !== "start" || !("schedule" in trigger.on)) {
-    return Option.none();
-  }
-  return Option.some({
+  return {
     definition,
-    agentId: step.agent,
-    schedule: trigger.on.schedule,
-    prompt: step.prompt,
-  });
+    schedule:
+      trigger?.kind === "start" && "schedule" in trigger.on ? trigger.on.schedule : undefined,
+    step: step?.kind === "agent" ? { agentId: step.agent, prompt: step.prompt } : undefined,
+  };
 };
+
+/** Says what is wrong with an output that is not a run record, in one line. */
+const describeRejectedRecord = (error: Schema.SchemaError): string =>
+  listDecodeIssues(error)
+    .slice(0, 3)
+    .map((issue) =>
+      issue.path.length === 0 ? issue.message : `${issue.path.join(".")}: ${issue.message}`,
+    )
+    .join("; ");
 
 /** Returns the grants of the triage profile with linking on or off. */
 const buildTriageGrants = (
@@ -121,130 +139,200 @@ const make = Effect.gen(function* () {
 
   /**
    * The triage and the records it was read from, as far as they exist, so a
-   * write can change them.
+   * write can change them. `firstSetUp` is true when no Agent or profile was
+   * ever made, so nothing of the user's can be lost.
    */
   interface FoundTriage {
     readonly triage: Triage;
+    readonly firstSetUp: boolean;
     readonly workflow?: Workflow;
     readonly shape?: TriageShape;
     readonly agent?: Agent;
     readonly profile?: Profile;
   }
 
-  /** Reads the newest run of the triage workflow, with its record once it has completed. */
+  /**
+   * Reads the newest run of the triage workflow: with its record once it has
+   * completed with one, why its output is not a record when it is not, and
+   * why it failed when it failed.
+   */
   const readLastRun = (workflowId: string) =>
     Effect.gen(function* () {
       const listed = yield* runs.query({ workflowId, limit: 1 });
       const newest = listed.items[0];
       if (newest === undefined) return Option.none<TriageLastRun>();
       const run = yield* runs.read(newest.id);
-      // The record is the agent step's output: the step is the run's only one, and not terminal.
+      const base = { runId: newest.id, status: newest.status, createdAt: newest.createdAt };
+      if (run.status === "failed") {
+        const failed = run.steps.findLast((each) => each.status === "failed");
+        const message = failed?.status === "failed" ? failed.error.message : undefined;
+        return Option.some<TriageLastRun>({
+          ...base,
+          failure: {
+            reason: run.failureReason,
+            ...(message === undefined ? {} : { message }),
+          },
+        });
+      }
+      if (run.status !== "completed") return Option.some<TriageLastRun>(base);
+      // The record is the agent step's output: the step is the run's only one.
       const step = run.steps.findLast(
         (each) => each.stepId === TRIAGE_STEP_ID && each.status === "completed",
       );
-      const record =
-        run.status === "completed" && step?.status === "completed"
-          ? decodeRunRecord(step.output)
-          : Option.none();
-      return Option.some<TriageLastRun>({
-        runId: newest.id,
-        status: newest.status,
-        createdAt: newest.createdAt,
-        ...(Option.isSome(record) ? { record: record.value } : {}),
-      });
+      const decoded = decodeRunRecord(step?.status === "completed" ? step.output : undefined);
+      return Option.some<TriageLastRun>(
+        Exit.isSuccess(decoded)
+          ? { ...base, record: decoded.value }
+          : {
+              ...base,
+              rejected: Exit.findErrorOption(decoded).pipe(
+                Option.map(describeRejectedRecord),
+                Option.getOrElse(() => "its output could not be read"),
+              ),
+            },
+      );
     });
 
   /**
    * Reads the triage of `userId` from its records, with the records it was
-   * read from, so a write can change them.
+   * read from, so a write can change them. Each record is found by the id
+   * setting up stored, so one that is gone or changed leaves the others
+   * found.
    */
   const readTriageOf = (userId: string) =>
     Effect.gen(function* () {
       const stored = yield* settings.allForUser(userId);
+      const agentId = stored["triage.agentId"];
+      const profileId = stored["triage.profileId"];
+      const agent =
+        agentId === undefined
+          ? undefined
+          : Option.getOrUndefined(yield* findOrNone(agents.read(agentId)));
+      const profile =
+        profileId === undefined
+          ? undefined
+          : Option.getOrUndefined(yield* findOrNone(profiles.read({ id: profileId })));
+      const kept = {
+        firstSetUp: agentId === undefined && profileId === undefined,
+        ...(agent === undefined ? {} : { agent }),
+        ...(profile === undefined ? {} : { profile }),
+      };
       const workflowId = stored["triage.workflowId"];
-      const notSetUp: FoundTriage = { triage: { state: "not-set-up" } };
-      if (workflowId === undefined) return notSetUp;
-      const workflow = yield* findOrNone(workflows.read(workflowId));
-      if (Option.isNone(workflow)) return notSetUp;
-      const changed: FoundTriage = {
-        triage: { state: "changed", workflowId },
-        workflow: workflow.value,
-      };
-      const shape = readTriageShape(workflow.value.source);
-      if (Option.isNone(shape)) return changed;
-      const agent = yield* findOrNone(agents.read(shape.value.agentId));
-      if (Option.isNone(agent)) return { ...changed, shape: shape.value };
-      const profile = yield* findOrNone(profiles.read({ id: agent.value.permissionProfileId }));
-      if (Option.isNone(profile)) return { ...changed, shape: shape.value, agent: agent.value };
-      const lastRun = yield* readLastRun(workflowId);
-      const triage: Triage = {
-        state: "set-up",
-        workflowId,
-        agentId: agent.value.id,
-        profileId: profile.value.id,
-        providerAccountId: agent.value.providerAccountId,
-        harnessId: agent.value.harnessId,
-        model: agent.value.model?.model ?? null,
-        enabled: workflow.value.enabled,
-        schedule: shape.value.schedule,
-        playbook: agent.value.systemPrompt,
-        linking: profile.value.grants.includes(TRIAGE_LINK_GRANT),
-        instructionsCurrent: shape.value.prompt === TRIAGE_INSTRUCTIONS,
-        ...(Option.isSome(lastRun) ? { lastRun: lastRun.value } : {}),
-      };
+      const workflow =
+        workflowId === undefined
+          ? undefined
+          : Option.getOrUndefined(yield* findOrNone(workflows.read(workflowId)));
+      if (workflow === undefined && agent === undefined && profile === undefined) {
+        const found: FoundTriage = { triage: { state: "not-set-up" }, firstSetUp: kept.firstSetUp };
+        return found;
+      }
+      const shape = workflow === undefined ? undefined : readTriageShape(workflow.source);
+      const rebuilds: TriagePart[] = [
+        ...(shape?.schedule === undefined ? (["schedule"] as const) : []),
+        ...(shape?.step === undefined ? (["step"] as const) : []),
+        ...(agent === undefined ? (["agent"] as const) : []),
+        ...(profile === undefined ? (["profile"] as const) : []),
+      ];
+      if (
+        workflow === undefined ||
+        shape?.schedule === undefined ||
+        shape.step === undefined ||
+        agent === undefined ||
+        profile === undefined ||
+        shape.step.agentId !== agent.id ||
+        agent.permissionProfileId !== profile.id
+      ) {
+        const found: FoundTriage = {
+          triage: {
+            state: "changed",
+            ...(workflow === undefined ? {} : { workflowId: workflow.id }),
+            rebuilds,
+            ...(agent === undefined
+              ? {}
+              : {
+                  agent: {
+                    providerAccountId: agent.providerAccountId,
+                    harnessId: agent.harnessId,
+                    model: agent.model?.model ?? null,
+                  },
+                }),
+          },
+          ...(workflow === undefined ? {} : { workflow }),
+          ...(shape === undefined ? {} : { shape }),
+          ...kept,
+        };
+        return found;
+      }
+      const lastRun = yield* readLastRun(workflow.id);
       const found: FoundTriage = {
-        triage,
-        workflow: workflow.value,
-        shape: shape.value,
-        agent: agent.value,
-        profile: profile.value,
+        triage: {
+          state: "set-up",
+          workflowId: workflow.id,
+          agentId: agent.id,
+          profileId: profile.id,
+          providerAccountId: agent.providerAccountId,
+          harnessId: agent.harnessId,
+          model: agent.model?.model ?? null,
+          enabled: workflow.enabled,
+          schedule: shape.schedule,
+          playbook: agent.systemPrompt,
+          linking: profile.grants.includes(TRIAGE_LINK_GRANT),
+          instructionsCurrent: shape.step.prompt === TRIAGE_INSTRUCTIONS,
+          ...(Option.isSome(lastRun) ? { lastRun: lastRun.value } : {}),
+        },
+        workflow,
+        shape,
+        agent,
+        profile,
+        firstSetUp: false,
       };
       return found;
     });
 
   /** Creates the triage profile under the first free name: Triage, then Triage 2 and on. */
   const createProfile = (
+    linking: boolean,
     attempt = 1,
   ): Effect.Effect<
     Effect.Success<ReturnType<typeof profiles.create>>,
     Effect.Error<ReturnType<typeof profiles.create>>
   > => {
     const name = attempt === 1 ? TRIAGE_NAME : `${TRIAGE_NAME} ${String(attempt)}`;
-    return profiles.create({ name, grants: buildTriageGrants(TRIAGE_READ_GRANTS, true) }).pipe(
+    return profiles.create({ name, grants: buildTriageGrants(TRIAGE_READ_GRANTS, linking) }).pipe(
       Effect.catchIf(
         (error): error is Conflict => error instanceof Conflict && attempt < MAX_NAME_TRIES,
-        () => createProfile(attempt + 1),
+        () => createProfile(linking, attempt + 1),
       ),
     );
   };
 
-  /** Creates the triage Agent on the account, harness and model new Threads use. */
-  const createAgent = (userId: string) =>
+  /**
+   * Creates the triage Agent with the starting Playbook, on the account,
+   * harness and model `choice` names, which the Agent's own checks validate.
+   */
+  const createAgent = (choice: TriageSetUpInput, permissionProfileId: string) =>
     Effect.gen(function* () {
-      const stored = yield* settings.allForUser(userId);
-      const providerAccountId = stored["thread.providerAccountId"];
-      if (providerAccountId === undefined) {
+      if (choice.providerAccountId === undefined) {
         return yield* Effect.fail(
-          createValidationError([{ path: [], message: NO_THREAD_ACCOUNT }]),
+          createValidationError([{ path: ["providerAccountId"], message: NO_ACCOUNT }]),
         );
       }
-      const profile = yield* createProfile();
-      const harnessId = stored["thread.harnessId"];
-      const model = stored["thread.model"];
       return yield* agents.create({
         name: TRIAGE_NAME,
         systemPrompt: STARTING_PLAYBOOK,
-        providerAccountId,
-        ...(harnessId === undefined || harnessId === null ? {} : { harnessId }),
-        permissionProfileId: profile.id,
+        providerAccountId: choice.providerAccountId,
+        ...(choice.harnessId === undefined || choice.harnessId === null
+          ? {}
+          : { harnessId: choice.harnessId }),
+        permissionProfileId,
         // A scheduled run has nobody to approve a tool call. The profile, not
         // the access mode, bounds what it may do in Hercule.
         accessMode: "auto",
         // A run reads and links through the `hercule` CLI, so it needs the
-        // shell and nothing else. Without the web, a text that tries to steer
-        // it cannot have it fetch or send anything.
+        // shell and nothing else. A harness that does not enforce this list
+        // says so in the Agent's `unenforced`, which Settings shows.
         disallowedTools: TRIAGE_DISALLOWED_TOOLS,
-        ...(model === undefined ? {} : { model }),
+        ...(choice.model === undefined || choice.model === null ? {} : { model: choice.model }),
       });
     });
 
@@ -257,28 +345,49 @@ const make = Effect.gen(function* () {
       }),
 
     /**
-     * Sets triage up, or repairs it. In one transaction: makes the profile
-     * and the Agent unless the workflow's Agent still exists, and writes the
-     * workflow with this release's instructions, keeping its schedule and
-     * whether it is enabled. A new workflow starts disabled, so nothing runs
-     * until the user turns the schedule on or starts a run.
+     * Sets triage up, or repairs it, in one transaction. It keeps every
+     * record that survived: the Agent with its Playbook, the profile with
+     * the user's linking choice, and the workflow's schedule. What is gone
+     * is made anew: an Agent with the starting Playbook on `choice` (which
+     * is needed only then), a profile with linking off, the schedule
+     * trigger with the default schedule, the agent step. The first set-up
+     * makes a profile with linking on, since nothing of the user's exists
+     * yet.
+     *
+     * Nothing runs until the user says so: a new workflow starts off, and
+     * repairing a changed triage turns its schedule off, since what it would
+     * run is not what the user last saw. Bringing the instructions of a
+     * whole triage to this release keeps the schedule as it is.
      */
-    setUp: () =>
+    setUp: (choice: TriageSetUpInput) =>
       Effect.gen(function* () {
         const actor = yield* requireUserActor("triage.setUp");
+        const decoded = yield* Effect.mapError(decodeSetUp(choice), createDecodeValidationError);
         yield* withTransaction(
           sql,
           Effect.gen(function* () {
             const found = yield* readTriageOf(actor.userId);
-            const agentId = found.agent?.id ?? (yield* createAgent(actor.userId)).id;
-            const schedule = found.shape?.schedule ?? DEFAULT_TRIAGE_SCHEDULE;
-            const definition = buildTriageDefinition(agentId, schedule);
-            if (found.workflow !== undefined) {
-              yield* workflows.update({ id: found.workflow.id, definition });
-              return;
+            const profile = found.profile ?? (yield* createProfile(found.firstSetUp));
+            const agent = found.agent ?? (yield* createAgent(decoded, profile.id));
+            if (agent.permissionProfileId !== profile.id) {
+              yield* agents.update({ id: agent.id, permissionProfileId: profile.id });
             }
-            const created = yield* workflows.create({ definition });
-            yield* settings.setForUser(actor.userId, "triage.workflowId", created.workflow.id);
+            const definition = buildTriageDefinition(
+              agent.id,
+              found.shape?.schedule ?? DEFAULT_TRIAGE_SCHEDULE,
+            );
+            if (found.workflow === undefined) {
+              const created = yield* workflows.create({ definition });
+              yield* settings.setForUser(actor.userId, "triage.workflowId", created.workflow.id);
+            } else {
+              yield* workflows.update({
+                id: found.workflow.id,
+                definition,
+                ...(found.triage.state === "changed" ? { enabled: false } : {}),
+              });
+            }
+            yield* settings.setForUser(actor.userId, "triage.agentId", agent.id);
+            yield* settings.setForUser(actor.userId, "triage.profileId", profile.id);
           }),
         );
         return (yield* readTriageOf(actor.userId)).triage;

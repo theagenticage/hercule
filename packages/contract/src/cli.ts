@@ -1509,6 +1509,7 @@ export const CLI = {
       { args: ["--list", "github/review-requests", "--clause", "team=Checkout"] },
       { args: ["--list", "everything", "--clause", "waiting>2d", "--text", "login flaky"] },
       { args: ["--list", "waits", "--mode", "next", "--after", "eyJoIjoi"] },
+      { args: ["--mode", "arrivals", "--after", "513:github:pull-request:acme/web#6244"] },
     ],
     fields: {
       list: {
@@ -1527,11 +1528,11 @@ export const CLI = {
       mode: {
         flag: "mode",
         default: "first",
-        help: "What to read. `first` (the default) reads the first page; `next` reads the page after --after. `find` reads only the things that answer, flat (no groups, total, facets or cursor), at most 200; it is for an app's search box. `refresh` and `rows` are for an app that keeps a list on screen: they need the refs it holds, which the command line cannot send, so they fail here.",
+        help: "What to read. `first` (the default) reads the first page; `next` reads the page after --after. `find` reads only the things that answer, flat (no groups, total, facets or cursor), at most 200; it is for an app's search box. `arrivals` reads the things that answer in the order they arrived on the Inbox, oldest first, flat, at most 200, after the position --after names (or from the first); `more` says whether more arrived after the last one. A thing's position is its `arrival` and its `ref` joined by a colon. `refresh` and `rows` are for an app that keeps a list on screen: they need the refs it holds, which the command line cannot send, so they fail here.",
       },
       after: {
         flag: "after",
-        help: "With --mode next: the nextCursor of the previous page of this same list and search. A cursor of another query is refused, and so is --after with any other mode.",
+        help: "With --mode next: the nextCursor of the previous page of this same list and search; a cursor of another query is refused. With --mode arrivals: a position, such as 513:github:pull-request:acme/web#6244, to read what arrived after it. Refused with any other mode.",
       },
       // A smaller first page for the search box of the desktop app's Link to...
       // dialog. A command line pages with --mode next, and `--limit` is a
@@ -1542,7 +1543,7 @@ export const CLI = {
     },
     errors: {
       validation:
-        "the list is not a saved query that exists, a clause is not valid for its key, the cursor belongs to another list or search, or a flag does not fit the mode (--after needs --mode next); read the message, and start again from the first page",
+        "the list is not a saved query that exists, a clause is not valid for its key, the cursor belongs to another list or search, the position is not an arrival and a ref joined by a colon, or a flag does not fit the mode (--after needs --mode next or arrivals); read the message, and start again from the first page",
     },
   },
   // Exists only for the sidebar: it reads the one number on every screen. A
@@ -2960,16 +2961,34 @@ export const CLI = {
 
   "triage.read": {
     command: "triage read",
-    help: "Shows the user's triage, with its newest run and one line per decision. It says whether it is set up; its workflow, Agent and profile; whether its schedule is on, and the schedule; the Playbook; whether it may link things; and whether its instructions are this release's. `changed` means the workflow exists but its Agent, profile, schedule or agent step is gone; `hercule triage set-up` repairs it. Only the user reads it.",
+    help: "Shows the user's triage, with its newest run and one line per decision. It says whether it is set up; its workflow, Agent and profile; whether its schedule is on, and the schedule; the Playbook; whether it may link things; and whether its instructions are this release's. `changed` means some of it is gone or changed (its workflow, schedule, agent step, Agent or profile), and `rebuilds` lists what `hercule triage set-up` would make anew; the rest it keeps. A failed run says why it failed, and a run whose output is no record says what is wrong with it (`rejected`). Only the user reads it.",
     examples: [{ args: [] }, { args: ["--json"] }],
     fields: {},
     errors: { forbidden: USER_ONLY_FORBIDDEN },
   },
   "triage.setUp": {
     command: "triage set-up",
-    help: "Sets triage up: its own profile, an Agent and a workflow, each named Triage. The profile reads the Inbox and holds `entity.link`. The Agent runs on the account, harness and model new Threads use, edits no file and has no web tools. The workflow has a schedule (every two hours from 8:00 to 18:00 on weekdays, in your time zone) and one agent step. The schedule starts off; turn it on with `hercule triage update --enabled true`, or start one run now with `hercule run start --workflow <id>`. Run again, it repairs what is missing and brings the instructions to this release's text, and keeps your Playbook, schedule and switches. Only the user sets it up. Fails with validation when no account for new Threads is chosen.",
-    examples: [{ args: [] }],
-    fields: {},
+    help: "Sets triage up: its own profile, an Agent and a workflow, each named Triage. The profile reads the Inbox and holds `entity.link`. The Agent runs on the account, harness and model you name, edits no file and has no web tools (a harness that ignores that list says so in `hercule agent read`). The workflow has a schedule (every two hours from 8:00 to 18:00 on weekdays, in your time zone) and one agent step. The schedule starts off; turn it on with `hercule triage update --enabled true`, or start one run now with `hercule run start --workflow <id>`. Run again, it keeps whatever survived: the Agent with your Playbook, the profile with your linking choice, and the schedule. It makes anew what is gone (an Agent with the starting Playbook, a profile with linking off) and brings the instructions to this release's text. Repairing a changed triage turns its schedule off. Only the user sets it up. Fails with validation when an Agent must be made and --account is left off, or the account or harness cannot run it.",
+    examples: [
+      { args: ["--account", "4f2c9a1e"] },
+      { args: ["--account", "4f2c9a1e", "--model", "claude-sonnet-5-5"] },
+      { args: [] },
+    ],
+    fields: {
+      providerAccountId: {
+        flag: "account",
+        help: "The Provider Account a new Agent runs on, by its id or a tail of eight or more characters; find it with `hercule provider-account list`. Needed only when an Agent must be made: the first time, or when the Agent was deleted. Ignored when the Agent is kept.",
+        resolves: "providerAccount.query",
+      },
+      harnessId: {
+        flag: "harness",
+        help: "The harness a new Agent runs in, by its qualified harness id; leave it off, or `null`, for the account's default harness.",
+      },
+      model: {
+        flag: "model",
+        help: "The model a new Agent runs on, by its slug; leave it off, or `null`, for the account's default model.",
+      },
+    },
     errors: { forbidden: USER_ONLY_FORBIDDEN },
   },
   "triage.update": {

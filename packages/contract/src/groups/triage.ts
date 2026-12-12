@@ -29,13 +29,19 @@ import { Id, Timestamp } from "../ids";
 import { Authenticated } from "../security";
 import { atMost, bounded } from "../strings";
 import { MAX_SYSTEM_PROMPT_LENGTH } from "./agent";
+import { ModelSlug } from "./settings";
+import { InboxArrivalPosition } from "./external-entity";
+import { FailureReason } from "./run";
 import { RunStatus } from "./run-status";
 
 /** The most things one decision names. A group of more than about eight is one the run asks about. */
 export const MAX_TRIAGE_DECISION_REFS = 8;
 
-/** The most decisions one run records. */
+/** The most decisions one run records. A run judges at most `MAX_TRIAGE_THINGS_PER_RUN` things, so it never needs more. */
 export const MAX_TRIAGE_DECISIONS = 200;
+
+/** The most things one run judges. The rest wait, in arrival order, for the next run. */
+export const MAX_TRIAGE_THINGS_PER_RUN = 40;
 
 /** The longest reason of a decision. The run is asked for one line; the bound only refuses a record that is not one. */
 export const MAX_TRIAGE_REASON_LENGTH = 2000;
@@ -74,12 +80,16 @@ export type TriageDecision = Schema.Schema.Type<typeof TriageDecision>;
 
 /**
  * The record a run leaves as its output: a summary, one line per decision,
- * and how far it read, so the next run starts there.
+ * and how far it read in the Inbox's arrival order, so the next run starts
+ * there.
  */
 export const TriageRunRecord = Schema.Struct({
   summary: bounded(1, MAX_TRIAGE_SUMMARY_LENGTH),
-  /** The newest change the run judged, or null when it judged none. The next run reads what changed after it. */
-  judgedUpTo: Schema.NullOr(Timestamp),
+  /**
+   * The arrival position of the last thing the run judged, or null when it
+   * judged none. The next run reads what arrived after it.
+   */
+  judgedThrough: Schema.NullOr(InboxArrivalPosition),
   decisions: atMost(TriageDecision, MAX_TRIAGE_DECISIONS),
 });
 
@@ -90,11 +100,29 @@ export const TriageLastRun = Schema.Struct({
   runId: Id,
   status: RunStatus,
   createdAt: Timestamp,
-  /** The run's record. Absent while it runs, when it failed, or when its output is not a record. */
+  /** The run's record, once it completed with one. */
   record: Schema.optionalKey(TriageRunRecord),
+  /**
+   * Why a run that completed has no record: what in its output is not a
+   * record. The next run starts where the last record it can read stopped.
+   */
+  rejected: Schema.optionalKey(Schema.String),
+  /** Why a failed run failed, such as `schema-failure` for an output its step refused. */
+  failure: Schema.optionalKey(
+    Schema.Struct({ reason: FailureReason, message: Schema.optionalKey(Schema.String) }),
+  ),
 });
 
 export type TriageLastRun = Schema.Schema.Type<typeof TriageLastRun>;
+
+/**
+ * What setting up again may make anew: the workflow's `schedule` trigger,
+ * its agent `step`, the `agent` (with the starting Playbook) and its
+ * `profile` (with linking off).
+ */
+export const TriagePart = Schema.Literals(["schedule", "step", "agent", "profile"]);
+
+export type TriagePart = Schema.Schema.Type<typeof TriagePart>;
 
 /** A cron schedule, such as `0 8-18/2 * * 1-5`, read in the user's time zone. */
 export const TriageSchedule = bounded(1, MAX_TRIAGE_SCHEDULE_LENGTH);
@@ -105,14 +133,28 @@ export const TriagePlaybook = bounded(1, MAX_SYSTEM_PROMPT_LENGTH);
 /**
  * The triage, read from its records:
  *
- * - `not-set-up`: there is none, or its workflow was deleted.
+ * - `not-set-up`: there is none, or nothing setting up made is left.
  * - `set-up`: the workflow, the Agent and the profile are as setting up made them.
- * - `changed`: the workflow exists but its Agent, its profile, its schedule or
- *   its agent step is gone. Setting up again repairs it.
+ * - `changed`: some of what setting up made is gone or changed: the workflow,
+ *   its schedule, its agent step, the Agent or its profile. `rebuilds` names
+ *   what setting up again makes anew; everything else is kept. `workflowId`
+ *   is absent when the workflow is gone, and `agent` says what the kept
+ *   Agent runs on.
  */
 export const Triage = Schema.Union([
   Schema.Struct({ state: Schema.Literal("not-set-up") }),
-  Schema.Struct({ state: Schema.Literal("changed"), workflowId: Id }),
+  Schema.Struct({
+    state: Schema.Literal("changed"),
+    workflowId: Schema.optionalKey(Id),
+    rebuilds: atMost(TriagePart, 4),
+    agent: Schema.optionalKey(
+      Schema.Struct({
+        providerAccountId: Id,
+        harnessId: Schema.NullOr(Schema.String),
+        model: Schema.NullOr(Schema.String),
+      }),
+    ),
+  }),
   Schema.Struct({
     state: Schema.Literal("set-up"),
     workflowId: Id,
@@ -151,6 +193,19 @@ export const TriageUpdateInput = closedStruct({
 
 export type TriageUpdateInput = Schema.Schema.Type<typeof TriageUpdateInput>;
 
+/**
+ * What `triage.setUp` makes a new Agent on: the account, the harness (null
+ * for the account's default) and the model (null for the account's default),
+ * as new Threads would start. Needed only when there is no Agent to keep.
+ */
+export const TriageSetUpInput = closedStruct({
+  providerAccountId: Schema.optionalKey(Id),
+  harnessId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  model: Schema.optionalKey(Schema.NullOr(ModelSlug)),
+});
+
+export type TriageSetUpInput = Schema.Schema.Type<typeof TriageSetUpInput>;
+
 export const triage = HttpApiGroup.make("triage")
   .add(
     HttpApiEndpoint.get("read", "/triage", {
@@ -162,6 +217,7 @@ export const triage = HttpApiGroup.make("triage")
      * release's text. Returns the triage.
      */
     HttpApiEndpoint.post("setUp", "/triage/set-up", {
+      payload: TriageSetUpInput,
       success: Triage,
       error: [Unauthenticated, Forbidden, Validation, NotFound, Conflict, InvalidState, Internal],
     }),

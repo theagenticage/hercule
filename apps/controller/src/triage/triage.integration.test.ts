@@ -5,22 +5,26 @@
  * API with the step session's own token as the agent would through the CLI,
  * and sends the step's result the way a runner does.
  *
- * - Setting up makes a disabled workflow on the account new Threads use; a
- *   run started by hand places one agent step whose system prompt is the
+ * - Setting up makes a disabled workflow on the account it is sent; a run
+ *   started by hand places one agent step whose system prompt is the
  *   Playbook and whose prompt names the run.
  * - The run links through its session, is refused a pair the user called Not
  *   related, posts nothing at any source, and leaves its record for Settings.
  * - With linking off, the profile no longer holds `entity.link`, so the run's
  *   session is refused the link, and it cannot read or change triage.
- * - Setting up needs the account new Threads use, and setting up again keeps
- *   the Agent, the schedule, the switch and the Playbook.
- * - A run whose step fails leaves no record, and a rerun completes.
+ * - A run reads what arrived since the last record, in arrival order, so a
+ *   thing that arrives late with an old change time is read, never skipped.
+ * - A failed run and a record Hercule cannot read are shown for what they
+ *   are, and the next run starts from the last record it can read.
+ * - Setting up again keeps whatever survived a change to the workflow, the
+ *   Agent or the profile, and leaves the schedule off.
  */
 import { describe, expect, it } from "vitest";
-import type { EntityLinkResult, Run, Session, Triage } from "@hercule/contract";
+import type { EntityLinkResult, InboxArrivals, Run, Session, Triage } from "@hercule/contract";
 import * as Effect from "effect/Effect";
 import type { HarnessEvent, SessionStart, WorkspaceStepOutcome } from "@hercule/protocol";
-import { get, post, send } from "../http/testing";
+import { withTransaction } from "../db";
+import { del, get, post, send } from "../http/testing";
 import { buildHarnessDefinition, buildPluginWithProviderPerHarness } from "../plugins/testing";
 import { findStepRecords, readRun, startRun, waitForRunTo } from "../runs/testing";
 import {
@@ -36,15 +40,23 @@ import {
   type Arranged,
 } from "../sessions/testing";
 import {
+  arrangeSignal,
   arrangeThing,
   buildNorthwind,
   createAccount,
   CHANGE_KIND,
+  MENTIONED,
   TICKET_KIND,
   type Thing,
 } from "../external-entities/testing";
 import { FACTS, MODELS } from "../workspaces/testing";
-import { STARTING_PLAYBOOK, TRIAGE_DISALLOWED_TOOLS, TRIAGE_STEP_ID } from "./instructions";
+import {
+  buildTriageDefinition,
+  DEFAULT_TRIAGE_SCHEDULE,
+  STARTING_PLAYBOOK,
+  TRIAGE_DISALLOWED_TOOLS,
+  TRIAGE_STEP_ID,
+} from "./instructions";
 
 const LINK = "/api/v1/external-entities/links";
 
@@ -75,17 +87,15 @@ const readTriage = async (arranged: Arranged): Promise<Triage> => {
   return (await response.json()) as Triage;
 };
 
-/** Chooses the account new Threads use, then sets triage up, and returns it set up. */
+/** Sets triage up on the fleet's account, and returns it set up. */
 const setUpTriage = async (arranged: Arranged) => {
   const account = arranged.accounts[0]!;
-  const chosen = await patch(
+  const response = await post(
     arranged.harness.base,
-    "/api/v1/settings",
-    { user: { "thread.providerAccountId": account.id } },
+    "/api/v1/triage/set-up",
+    { providerAccountId: account.id, harnessId: null, model: null },
     arranged.token,
   );
-  expect(chosen.status, await chosen.clone().text()).toBe(200);
-  const response = await post(arranged.harness.base, "/api/v1/triage/set-up", {}, arranged.token);
   expect(response.status, await response.clone().text()).toBe(200);
   const triage = (await response.json()) as Triage;
   if (triage.state !== "set-up") throw new Error(`triage is ${triage.state} after setting up`);
@@ -108,6 +118,58 @@ const arrangeThings = async (arranged: Arranged) => {
     other: await thing(TICKET_KIND, "WEB-2", "Webhooks are slow"),
     third: await thing(TICKET_KIND, "WEB-3", "Webhooks retry too often"),
   };
+};
+
+/**
+ * Puts `thing` on the Inbox with an open signal, as the arrival numbered
+ * `arrival`, with `sourceUpdatedAt` as its change at the source, and the
+ * link and patience a row of the Inbox draws. The arrival counter is written
+ * directly: what takes a number is the population's to test, and here only
+ * the order matters.
+ */
+const arrive = async (
+  arranged: Arranged,
+  thing: Thing,
+  arrival: number,
+  sourceUpdatedAt: string,
+): Promise<string> => {
+  const controller = {
+    harness: arranged.harness,
+    base: arranged.harness.base,
+    token: arranged.token,
+  };
+  const connectionId = await createAccount(controller, `source-${String(arrival)}`);
+  await arrangeSignal(controller, { thing, kind: MENTIONED, connectionId });
+  await Effect.runPromise(
+    withTransaction(
+      arranged.harness.sql,
+      arranged.harness.sql`
+        UPDATE external_entities
+        SET arrival_sequence = ${arrival}, source_updated_at = ${sourceUpdatedAt},
+            url = ${`https://northwind.example/${thing.ref}`}, patience = 24
+        WHERE ref = ${thing.ref}`,
+    ),
+  );
+  return `${String(arrival)}:${thing.ref}`;
+};
+
+/** Reads the Inbox in arrival order with `token`, as a run's `hercule entity list --mode arrivals` does. */
+const readArrivals = async (
+  arranged: Arranged,
+  token: string,
+  fields: { readonly after?: string; readonly limit?: number },
+) => {
+  const response = await post(
+    arranged.harness.base,
+    "/api/v1/external-entities/inbox/query",
+    { mode: "arrivals", list: { savedQuery: "everything" }, ...fields },
+    token,
+  );
+  if (response.status !== 200) {
+    return { status: response.status, refs: [], more: false };
+  }
+  const reply = (await response.json()) as InboxArrivals;
+  return { status: 200, refs: reply.things.map((thing) => thing.ref), more: reply.more };
 };
 
 /** What the fake runner holds of a run's agent step once its turn has started. */
@@ -229,7 +291,7 @@ describe("a triage run", () => {
         );
         const firstRecord = {
           summary: "Read four things and linked two pairs.",
-          judgedUpTo: "2026-12-12T08:00:00.000Z",
+          judgedThrough: null,
           decisions: [
             {
               refs: [things.change.ref, things.ticket.ref],
@@ -273,7 +335,7 @@ describe("a triage run", () => {
           status: "completed",
           output: {
             summary: "Nothing new to link.",
-            judgedUpTo: null,
+            judgedThrough: null,
             decisions: [
               {
                 refs: [things.third.ref, things.other.ref],
@@ -341,6 +403,109 @@ describe("a triage run", () => {
   );
 
   it(
+    "reads what arrived since the last record in arrival order, so a late thing with an old change time is read",
+    async () => {
+      await withTriageFleet(async (arranged) => {
+        const { triage } = await setUpTriage(arranged);
+        const things = await arrangeThings(arranged);
+        await arrive(arranged, things.change, 1, "2026-12-12T08:00:00.000Z");
+        const second = await arrive(arranged, things.ticket, 2, "2026-12-12T09:00:00.000Z");
+
+        const firstId = await startRun(arranged.harness.base, arranged.token, triage.workflowId);
+        const first = await startStepTurn(arranged, firstId);
+        // The run's own profile may read the Inbox; with no record yet it reads from the first.
+        expect(await readArrivals(arranged, first.sessionToken, {})).toEqual({
+          status: 200,
+          refs: [things.change.ref, things.ticket.ref],
+          more: false,
+        });
+        // A read is bounded and says when more wait, so a run that judges a few omits nothing.
+        expect(await readArrivals(arranged, first.sessionToken, { limit: 1 })).toEqual({
+          status: 200,
+          refs: [things.change.ref],
+          more: true,
+        });
+        await endStepTurn(arranged, first, {
+          status: "completed",
+          output: { summary: "Judged two things.", judgedThrough: second, decisions: [] },
+        });
+        await waitForRunEnded(arranged, firstId, "completed");
+
+        // WEB-2 reaches the Inbox only now, though it last changed at its source days ago.
+        await arrive(arranged, things.other, 3, "2026-12-01T08:00:00.000Z");
+        const nextId = await startRun(arranged.harness.base, arranged.token, triage.workflowId);
+        const next = await startStepTurn(arranged, nextId);
+        expect(await readArrivals(arranged, next.sessionToken, { after: second })).toEqual({
+          status: 200,
+          refs: [things.other.ref],
+          more: false,
+        });
+      });
+    },
+    WAIT_DEADLINE_MS * 2,
+  );
+
+  it(
+    "shows a failed run and a record it cannot read for what they are, and the next run starts from the last record it can read",
+    async () => {
+      await withTriageFleet(async (arranged) => {
+        const { triage } = await setUpTriage(arranged);
+        const things = await arrangeThings(arranged);
+        const position = await arrive(arranged, things.change, 1, "2026-12-12T08:00:00.000Z");
+        await arrive(arranged, things.ticket, 2, "2026-12-12T09:00:00.000Z");
+        const finish = async (outcome: WorkspaceStepOutcome, status: Run["status"]) => {
+          const runId = await startRun(arranged.harness.base, arranged.token, triage.workflowId);
+          await endStepTurn(arranged, await startStepTurn(arranged, runId), outcome);
+          await waitForRunEnded(arranged, runId, status);
+          const read = await readTriage(arranged);
+          return read.state === "set-up" ? read.lastRun : undefined;
+        };
+
+        const good = { summary: "Judged one thing.", judgedThrough: position, decisions: [] };
+        expect(await finish({ status: "completed", output: good }, "completed")).toMatchObject({
+          record: good,
+        });
+
+        // An output its step's schema refuses fails the run, and says why.
+        const refusedMessage = "judgedThrough: Expected string or null, got 7";
+        const failed = await finish(
+          { status: "failed", code: "schema_failure", message: refusedMessage },
+          "failed",
+        );
+        expect(failed).toMatchObject({
+          status: "failed",
+          failure: { reason: "schema-failure", message: refusedMessage },
+        });
+        expect(failed).not.toHaveProperty("record");
+
+        // An output the schema lets through, but that is no record, is shown as rejected.
+        const rejected = await finish(
+          {
+            status: "completed",
+            output: { summary: "Judged one thing.", judgedThrough: "yesterday", decisions: [] },
+          },
+          "completed",
+        );
+        expect(rejected).not.toHaveProperty("record");
+        expect(rejected?.rejected).toContain("judgedThrough");
+
+        // The next run cannot start from that position, and starts from the last record it can read.
+        const nextId = await startRun(arranged.harness.base, arranged.token, triage.workflowId);
+        const next = await startStepTurn(arranged, nextId);
+        expect(
+          (await readArrivals(arranged, next.sessionToken, { after: "yesterday" })).status,
+        ).toBe(400);
+        expect(await readArrivals(arranged, next.sessionToken, { after: position })).toEqual({
+          status: 200,
+          refs: [things.ticket.ref],
+          more: false,
+        });
+      });
+    },
+    WAIT_DEADLINE_MS * 3,
+  );
+
+  it(
     "leaves no record when its step fails, and a rerun completes",
     async () => {
       await withTriageFleet(async (arranged) => {
@@ -358,6 +523,10 @@ describe("a triage run", () => {
           runId: failedId,
           status: "failed",
           createdAt: expect.any(String) as string,
+          failure: {
+            reason: "session-failed",
+            message: "The step's turn failed: the harness crashed.",
+          },
         });
 
         const rerun = await post(
@@ -369,7 +538,7 @@ describe("a triage run", () => {
         expect(rerun.status, await rerun.clone().text()).toBe(200);
         const rerunId = ((await rerun.json()) as { runId: string }).runId;
         const turn = await startStepTurn(arranged, rerunId);
-        const record = { summary: "Nothing to link.", judgedUpTo: null, decisions: [] };
+        const record = { summary: "Nothing to link.", judgedThrough: null, decisions: [] };
         await endStepTurn(arranged, turn, { status: "completed", output: record });
         await waitForRunEnded(arranged, rerunId, "completed");
         const afterRerun = await readTriage(arranged);
@@ -384,35 +553,103 @@ describe("a triage run", () => {
   );
 
   it(
-    "needs the Threads account to set up, and setting up again keeps the Agent, the schedule, the switch and the Playbook",
+    "needs an account to make its Agent, and setting up again keeps what survived and leaves the schedule off",
     async () => {
       await withTriageFleet(async (arranged) => {
         const base = arranged.harness.base;
+        const token = arranged.token;
         expect(await readTriage(arranged)).toEqual({ state: "not-set-up" });
-        const noAccount = await post(base, "/api/v1/triage/set-up", {}, arranged.token);
+        const noAccount = await post(base, "/api/v1/triage/set-up", {}, token);
         expect(noAccount.status).toBe(400);
-        expect(await noAccount.text()).toContain("Settings > Providers");
+        expect(await noAccount.text()).toContain("providerAccountId");
         expect(await readTriage(arranged)).toEqual({ state: "not-set-up" });
 
-        const { triage } = await setUpTriage(arranged);
-        const changes = { enabled: true, schedule: "0 9 * * 1-5", playbook: "Link by ids only." };
-        const changed = await patch(base, "/api/v1/triage", changes, arranged.token);
+        const { triage, account } = await setUpTriage(arranged);
+        const choices = { schedule: "0 9 * * 1-5", playbook: "Link by ids only.", linking: false };
+        const changed = await patch(base, "/api/v1/triage", { ...choices, enabled: true }, token);
         expect(changed.status, await changed.clone().text()).toBe(200);
-        expect(await changed.json()).toMatchObject(changes);
-
-        const again = await post(base, "/api/v1/triage/set-up", {}, arranged.token);
-        expect(again.status, await again.clone().text()).toBe(200);
-        expect(await again.json()).toMatchObject({
-          ...changes,
+        const kept = {
           state: "set-up",
-          workflowId: triage.workflowId,
           agentId: triage.agentId,
           profileId: triage.profileId,
-          linking: true,
+          playbook: choices.playbook,
+          linking: false,
+          enabled: false,
           instructionsCurrent: true,
+        };
+        const setUpAgain = async (payload: object = {}) => {
+          const response = await post(base, "/api/v1/triage/set-up", payload, token);
+          expect(response.status, await response.clone().text()).toBe(200);
+          return (await response.json()) as Triage;
+        };
+        const editWorkflow = async (definition: object) => {
+          const response = await patch(
+            base,
+            `/api/v1/workflows/${triage.workflowId}`,
+            { definition, enabled: true },
+            token,
+          );
+          expect(response.status, await response.clone().text()).toBe(200);
+        };
+        const whole = buildTriageDefinition(triage.agentId, choices.schedule);
+        const keptAgent = { providerAccountId: account.id, harnessId: null, model: null };
+
+        // A schedule trigger removed while the step stays: the Agent, its Playbook and linking off survive.
+        await editWorkflow({ ...whole, triggers: [] });
+        expect(await readTriage(arranged)).toEqual({
+          state: "changed",
+          workflowId: triage.workflowId,
+          rebuilds: ["schedule"],
+          agent: keptAgent,
+        });
+        expect(await setUpAgain()).toMatchObject({
+          ...kept,
+          workflowId: triage.workflowId,
+          schedule: DEFAULT_TRIAGE_SCHEDULE,
         });
 
-        const nothing = await patch(base, "/api/v1/triage", {}, arranged.token);
+        // A renamed step, on a workflow switched back on: the same.
+        await editWorkflow({
+          ...whole,
+          steps: whole.steps.map((step) => ({ ...step, id: "judge" })),
+        });
+        expect(await readTriage(arranged)).toMatchObject({ state: "changed", rebuilds: ["step"] });
+        expect(await setUpAgain()).toMatchObject({ ...kept, schedule: choices.schedule });
+
+        // A deleted workflow: a new one, on the same Agent and profile.
+        expect((await del(base, `/api/v1/workflows/${triage.workflowId}`, token)).status).toBe(200);
+        expect(await readTriage(arranged)).toEqual({
+          state: "changed",
+          rebuilds: ["schedule", "step"],
+          agent: keptAgent,
+        });
+        const rebuilt = await setUpAgain();
+        expect(rebuilt).toMatchObject(kept);
+        if (rebuilt.state !== "set-up") throw new Error("not set up");
+        expect(rebuilt.workflowId).not.toBe(triage.workflowId);
+
+        // A deleted Agent too: a new one needs an account and starts with the
+        // starting Playbook, and the profile keeps linking off.
+        expect((await del(base, `/api/v1/workflows/${rebuilt.workflowId}`, token)).status).toBe(
+          200,
+        );
+        expect((await del(base, `/api/v1/agents/${triage.agentId}`, token)).status).toBe(200);
+        expect(await readTriage(arranged)).toEqual({
+          state: "changed",
+          rebuilds: ["schedule", "step", "agent"],
+        });
+        expect((await post(base, "/api/v1/triage/set-up", {}, token)).status).toBe(400);
+        const fresh = await setUpAgain({ providerAccountId: account.id });
+        expect(fresh).toMatchObject({
+          state: "set-up",
+          profileId: triage.profileId,
+          playbook: STARTING_PLAYBOOK,
+          linking: false,
+          enabled: false,
+        });
+        expect(fresh.state === "set-up" && fresh.agentId).not.toBe(triage.agentId);
+
+        const nothing = await patch(base, "/api/v1/triage", {}, token);
         expect(nothing.status).toBe(400);
       });
     },
