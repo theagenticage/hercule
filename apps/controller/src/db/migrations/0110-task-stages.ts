@@ -1,5 +1,5 @@
 /**
- * Adds the stage of a Task: where the Task stands, in seven fixed
+ * Adds the stage of a Task (spec 09): where the Task stands, in seven fixed
  * values. `status` stays as a coarse reading of the stage, so this migration
  * adds columns and fills them from the status each row already has.
  *

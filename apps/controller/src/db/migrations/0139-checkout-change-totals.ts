@@ -1,5 +1,5 @@
 /**
- * Adds a checkout's Change Totals: how many files changed, the lines
+ * Adds a checkout's Change Totals (spec 04): how many files changed, the lines
  * added and removed, and the commits its upstream does not have, as the runner
  * last reported them with the workspace's observation.
  *

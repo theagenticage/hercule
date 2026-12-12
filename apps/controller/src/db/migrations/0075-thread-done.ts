@@ -1,5 +1,5 @@
 /**
- * Adds the columns that record a Thread marked Done:
+ * Adds the columns that record a Thread marked Done (spec 02, Done):
  *
  * - `done_at` and `done_by`: when the Thread was marked Done and the actor
  *   who marked it. Both are set together and cleared together, so a check

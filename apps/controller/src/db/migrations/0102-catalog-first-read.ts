@@ -1,6 +1,6 @@
 /**
  * Adds `model_catalogs.first_read_at`: when the account's first successful
- * catalog read ended. It is NULL until a read succeeds,
+ * catalog read ended (spec 06 section 17.5). It is NULL until a read succeeds,
  * is set by that read, and never changes after.
  *
  * The first read is the line between the models a Model Profile was filled

@@ -12,7 +12,7 @@
  * runner received, and encoding it again does not always give the same bytes.
  *
  * The stream is keyed by `(session_id, position)`, the per-session position
- * that only increases. It also stores the runner's own sequence
+ * that only increases (spec 04). It also stores the runner's own sequence
  * number under a unique index, so inserting the same frame twice is a no-op: a
  * replayed frame hits the index rather than adding a second copy. A merged
  * `content.delta` row stores the sequence number of the last delta merged into

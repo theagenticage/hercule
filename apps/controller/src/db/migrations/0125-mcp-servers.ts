@@ -1,6 +1,6 @@
 /**
  * Adds `mcp_servers`: the MCP Servers that sessions reach through the MCP
- * Gateway. One row is one server the user switched on, made from a
+ * Gateway (spec 21). One row is one server the user switched on, made from a
  * plugin's contribution and one of its Connections.
  *
  * Identity and source:

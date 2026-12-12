@@ -1,5 +1,5 @@
 /**
- * Adds the Skill Library: `skills`, one row per Skill,
+ * Adds the Skill Library (spec 04 "Skill rows"): `skills`, one row per Skill,
  * and `skill_revisions`, one row per Skill Revision.
  *
  * A revision's files are not rows. They live in the Data Root as one tar

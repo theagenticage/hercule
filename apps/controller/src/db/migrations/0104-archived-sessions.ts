@@ -1,5 +1,5 @@
 /**
- * Adds what archiving a Thread needs:
+ * Adds what archiving a Thread needs (spec 02, Archived; spec 03 §6.7):
  *
  * - `sessions.archived_at` and `sessions.archived_by`: when the Thread was
  *   archived and the actor who archived it. Both are set together, so a check

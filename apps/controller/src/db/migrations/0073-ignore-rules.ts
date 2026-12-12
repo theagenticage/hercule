@@ -1,5 +1,5 @@
 /**
- * Adds Ignore Rules: `ignore_rules`, the user's rules, and
+ * Adds Ignore Rules (spec 10 §9.9): `ignore_rules`, the user's rules, and
  * `ignore_rule_catches`, one row for each event and kind a rule stopped from
  * raising a signal.
  *

@@ -1,5 +1,5 @@
 /**
- * Adds Review Comments (ADR 0060) and the review
+ * Adds Review Comments (spec 04, "Review Comments"; ADR 0060) and the review
  * context of a queued input.
  *
  * `review_comments` holds one row per comment, keyed by its UUIDv7 `id`.

@@ -1,6 +1,6 @@
 /**
  * Adds the two tables that hold a list of MCP Servers: a Project's default
- * list and a Session's own list.
+ * list and a Session's own list (spec 21 section 4.1).
  *
  * - `project_mcp_servers` holds the servers a new Thread in the Project
  *   starts with. One row is one entry, and `position` keeps the order the

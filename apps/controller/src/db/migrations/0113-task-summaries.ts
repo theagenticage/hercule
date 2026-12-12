@@ -1,5 +1,5 @@
 /**
- * Gives a Task a summary and a way to be merged into another Task.
+ * Gives a Task a summary and a way to be merged into another Task (spec 09).
  *
  * - `task_summaries` holds what a cheap model wrote to describe a Task, with
  *   the bookkeeping that keeps it current. It is a table of its own, not

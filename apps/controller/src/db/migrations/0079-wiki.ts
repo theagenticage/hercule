@@ -1,5 +1,5 @@
 /**
- * Adds the Wiki: `wiki_pages`, one row per Wiki Page, and
+ * Adds the Wiki (spec 19 §2.3): `wiki_pages`, one row per Wiki Page, and
  * `wiki_revisions`, every revision of every page.
  *
  * A Wiki is the set of pages of one repository Resource, so it has no table of
@@ -8,7 +8,7 @@
  * `resource_id` is not a foreign key. Deleting a Resource deletes no page:
  * the page keeps its `resource_id` and the `repository` copied at creation,
  * and stays readable, as every historical reference keeps the id of a deleted
- * row.
+ * row (spec 19 §3.2).
  *
  * Every write stores the whole page as a new revision, and a revision is never
  * changed or deleted. The page row repeats the current revision's title,

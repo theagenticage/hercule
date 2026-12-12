@@ -1,5 +1,5 @@
 /**
- * Adds Discussions:
+ * Adds Discussions (spec 19 sections 2.1, 2.2 and 5):
  *
  * - `discussions`, one row per Discussion, keyed by the repository it is
  *   about. `resource_id` has no foreign key on purpose: a Discussion outlives

@@ -1,5 +1,5 @@
 /**
- * Promotion tokens and the seal.
+ * Promotion tokens and the seal (spec 03 section 8).
  *
  * A promotion token lets one machine pull this controller's data once. Like a
  * join token, only its hash is stored, and spending it is an update rather

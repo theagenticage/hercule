@@ -1,6 +1,6 @@
 /**
- * Adds `sessions.tainted`: whether the session has read third-party messages.
- * It is 1 from the moment the core delivers the session
+ * Adds `sessions.tainted`: whether the session has read third-party messages
+ * (spec 13 section 10). It is 1 from the moment the core delivers the session
  * a line wrapped as data, and nothing clears it.
  *
  * Every existing session gets 0: no channel has delivered a wrapped line yet,

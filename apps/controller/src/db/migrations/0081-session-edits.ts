@@ -1,7 +1,7 @@
 /**
- * Adds `session_edits`: one row per session, repository
+ * Adds `session_edits` (spec 19 section 2.4): one row per session, repository
  * and file path, with the time of the session's first edit of it. Edit
- * Overlaps are found from these rows.
+ * Overlaps are found from these rows (spec 19 section 4.3).
  *
  * `resource_id` has no foreign key on purpose, as in `discussions`: the rows
  * outlive their Resource and keep its id. `session_id` references `sessions`,

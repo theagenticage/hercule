@@ -1,8 +1,9 @@
 /**
- * Adds the three columns that mark an archived Wiki Page: when it was
- * archived, by whom and why. All three are NULL on a page that is not
- * archived, and `wikiPage.restore` sets them back to NULL. The check on the
- * last column refuses a row that has some of the three and not the others.
+ * Adds the three columns that mark an archived Wiki Page (spec 19 section
+ * 2.3): when it was archived, by whom and why. All three are NULL on a page
+ * that is not archived, and `wikiPage.restore` sets them back to NULL. The
+ * check on the last column refuses a row that has some of the three and not
+ * the others.
  *
  * Every existing page gets NULL: no page could be archived before this.
  *

@@ -1,6 +1,7 @@
 /**
  * Adds `sessions.seen_through_at`: how far the user has seen the session, as
- * the end of the latest turn they saw, or the session's creation.
+ * the end of the latest turn they saw, or the session's creation (spec 02,
+ * Unread).
  *
  * Every existing session gets `NULL`, which means the user has never seen it,
  * so a session is never unread because of this migration. The migration only

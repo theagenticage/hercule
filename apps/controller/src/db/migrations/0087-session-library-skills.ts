@@ -1,7 +1,7 @@
 /**
  * Adds `sessions.library_skills`: the library skills the session got when its
  * start was last claimed, as a JSON array of `{ name, revisionHash,
- * description }`, or null.
+ * description }`, or null (spec 06 section 9.4).
  *
  * The description is stored beside the name and hash because deleting a Skill
  * deletes its revisions, while a running session still has the skill on its

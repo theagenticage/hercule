@@ -1,5 +1,5 @@
 /**
- * Adds the two tables of Account Usage:
+ * Adds the two tables of Account Usage (spec 06 section 18):
  *
  * - `account_usage_readings` holds the latest reading of each usage window of
  *   a Provider Account, and its credit reading. `reading` is the reading's

@@ -1,5 +1,6 @@
 /**
- * Gives a session a Task, and gives the Threads that are open now their Tasks.
+ * Gives a session a Task, and gives the Threads that are open now their Tasks
+ * (spec 09).
  *
  * - `sessions.task_id` is the Task a session belongs to. It is not a foreign
  *   key, like `runs.task_id`: the tasks domain owns the table, and a session

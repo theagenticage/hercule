@@ -1,5 +1,5 @@
 /**
- * Adds what raising a plugin's signals from its events needs:
+ * Adds what raising a plugin's signals from its events needs (spec 10 §9.2):
  *
  * - `events.title` and `events.author`: the one-line title every emitted
  *   event carries, and who caused it. An event written before this
