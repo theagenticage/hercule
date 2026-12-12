@@ -292,7 +292,7 @@ describe("listenForInboxPushes", () => {
 describe("listenForInboxPushes with derived task pushes", () => {
   const derived = { ids: ["t-1", "t-2"], kind: "updated", derived: true } as const;
   const keysOf = (push: { readonly ids: readonly string[]; readonly derived: boolean }) =>
-    buildQueryKeys("task", push.ids, undefined, push.derived ? true : undefined);
+    buildQueryKeys("task", push.ids, { derived: push.derived ? true : undefined });
 
   it("names the Tasks of the derived pushes of one window, once", async () => {
     const queryClient = new QueryClient();
@@ -324,5 +324,48 @@ describe("listenForInboxPushes with derived task pushes", () => {
     stop();
 
     expect(changes).toEqual([{ kind: "inbox" }]);
+  });
+});
+
+describe("invalidateForPush for a counts-only session push", () => {
+  it("moves the named threads' last activity in the sidebar's list without reading the list again", async () => {
+    const queryClient = new QueryClient();
+    const queryKey = queryKeys.sessions({ kind: ["thread", "agent"] });
+    const before = "2026-12-12T09:00:00.000Z";
+    const after = "2026-12-12T09:00:01.000Z";
+    queryClient.setQueryData(queryKey, [
+      { id: "working", lastActivityAt: before },
+      { id: "idle", lastActivityAt: before },
+    ]);
+    const reads = { count: 0 };
+    const observer = new QueryObserver(queryClient, {
+      queryKey,
+      queryFn: () => {
+        reads.count += 1;
+        return Promise.resolve([]);
+      },
+      staleTime: Infinity,
+    });
+    observers.push(observer.subscribe(() => {}));
+
+    const push = {
+      ids: ["working"],
+      kind: "updated",
+      derived: false,
+      lastActivityAt: { working: after },
+    } as const;
+    invalidateForPush(
+      queryClient,
+      "session",
+      buildQueryKeys("session", push.ids, { countsOnly: true }),
+      push,
+    );
+    await waitPastPushWindow();
+
+    expect(queryClient.getQueryData(queryKey)).toEqual([
+      { id: "working", lastActivityAt: after },
+      { id: "idle", lastActivityAt: before },
+    ]);
+    expect(reads.count).toBe(0);
   });
 });

@@ -44,6 +44,7 @@ import {
   Unauthenticated,
   Validation,
 } from "../errors";
+import { Timestamp } from "../ids";
 import { Event } from "./event-record";
 import { TranscriptRow } from "./transcript";
 
@@ -265,6 +266,18 @@ export type InvalidateKind = Schema.Schema.Type<typeof InvalidateKind>;
  * trigger used, the events it holds, its next fire time, its health), and no
  * field of the definition changed. A client reads only the workflow screens,
  * not what draws the workflows' names or the offers made from them.
+ *
+ * A `session` push may carry `countsOnly: true`. It then names sessions whose
+ * only change is their counts, their Token Usage and their tool calls, and
+ * their last activity, which a working agent changes about once a second.
+ * Their status, title, Requests and membership in any list are as before.
+ * The push then also carries `lastActivityAt`: for each session in `ids`, its
+ * last activity once the change was written. A client reads again only what
+ * draws the counts, which is the named sessions' own records, and writes the
+ * last activity into the copies of those sessions it already holds, such as
+ * its session lists and a conversation's current session, rather than
+ * reading them again. It never moves a held last activity back, because a
+ * read can be newer than a push that arrives after it.
  */
 export const Invalidate = Schema.Struct({
   _tag: Schema.Literal("invalidate"),
@@ -272,6 +285,8 @@ export const Invalidate = Schema.Struct({
   kind: InvalidateKind,
   conversationIds: Schema.optionalKey(Schema.Record(Schema.String, Schema.NullOr(Schema.String))),
   derived: Schema.optionalKey(Schema.Literal(true)),
+  countsOnly: Schema.optionalKey(Schema.Literal(true)),
+  lastActivityAt: Schema.optionalKey(Schema.Record(Schema.String, Timestamp)),
 });
 
 export type Invalidate = Schema.Schema.Type<typeof Invalidate>;

@@ -27,7 +27,7 @@ import {
   type Live,
   type LiveQueryKey,
 } from "../index";
-import type { LiveDelta } from "./live";
+import type { LiveDelta, LiveInvalidatePush } from "./live";
 import {
   STUB_SERVER_VERSION as SERVER_VERSION,
   StubSocket,
@@ -524,6 +524,42 @@ describe("createLive", () => {
       queryKeys.inputs("thread-1"),
       queryKeys.conversationSession("c1"),
     ]);
+  });
+
+  it("hands a counts-only session push's last activity to the handler with the named sessions' pages", async () => {
+    const { fetch } = stubTicketServer();
+    const started = createSupervisor(fetch);
+
+    const pushes: Array<{ keys: ReadonlyArray<LiveQueryKey>; push: LiveInvalidatePush }> = [];
+    started.subscribe("session", (keys, push) => pushes.push({ keys, push }));
+    started.start();
+    await settleTimers();
+
+    const socket = readLastSocket();
+    const call = socket.calls("subscribe")[0];
+    assert.isDefined(call);
+    socket.chunk(call?.id, [
+      {
+        _tag: "invalidate",
+        ids: ["s1"],
+        kind: "updated",
+        conversationIds: { s1: null },
+        countsOnly: true,
+        lastActivityAt: { s1: "2026-12-12T09:00:00.000Z" },
+      },
+    ]);
+    await settleTimers();
+    assert.deepStrictEqual(pushes[1], {
+      keys: [queryKeys.session("s1")],
+      push: {
+        ids: ["s1"],
+        kind: "updated",
+        derived: false,
+        lastActivityAt: { s1: "2026-12-12T09:00:00.000Z" },
+      },
+    });
+    // The controller's first push carries none.
+    assert.notProperty(pushes[0]?.push, "lastActivityAt");
   });
 
   it("invalidates everything for a subscriber that subscribed while the connection was down", async () => {
@@ -1173,7 +1209,7 @@ describe("buildQueryKeys", () => {
   });
 
   it("maps a session push to the session list, each session's page, and each session's queued-input list", () => {
-    assert.deepStrictEqual(buildQueryKeys("session", ["s1"], { s1: null }), [
+    assert.deepStrictEqual(buildQueryKeys("session", ["s1"], { conversationIds: { s1: null } }), [
       queryKeys.sessions(),
       queryKeys.session("s1"),
       queryKeys.inputs("s1"),
@@ -1187,6 +1223,18 @@ describe("buildQueryKeys", () => {
       queryKeys.inputs(),
       queryKeys.conversationSession(),
     ]);
+  });
+
+  it("maps a counts-only session push to the named sessions' pages alone", () => {
+    // The lists, the queued inputs and a conversation's current session show
+    // no count, so a push a working agent sends every second reads none of them.
+    assert.deepStrictEqual(
+      buildQueryKeys("session", ["s1", "s2"], {
+        conversationIds: { s1: null, s2: "c1" },
+        countsOnly: true,
+      }),
+      [queryKeys.session("s1"), queryKeys.session("s2")],
+    );
   });
 
   it("keys the thread list under the prefix a session push invalidates", () => {

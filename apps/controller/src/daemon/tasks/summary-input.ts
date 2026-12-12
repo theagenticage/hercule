@@ -306,7 +306,13 @@ export const buildTaskSummaryCall = (
     const sessionInputs: Array<SessionInput> = [];
     for (const session of newest.items) {
       const first = yield* dropCursorError(
-        inputs.list({ sessionId: session.id, limit: 1, cursor: undefined, direction: "asc" }),
+        inputs.list({
+          sessionId: session.id,
+          status: undefined,
+          limit: 1,
+          cursor: undefined,
+          direction: "asc",
+        }),
       );
       const latestAssistantText = yield* readRecentAssistantText(sql, {
         sessionId: session.id,

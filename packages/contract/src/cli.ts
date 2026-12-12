@@ -5883,13 +5883,17 @@ export const CLI = {
   "input.query": {
     command: "input list",
     help: "Lists every input a session was given, oldest first, and what became of each. A status is `queued`, `delivered`, `cancelled`, or `sent, not confirmed`: a workflow step's prompt that left the controller and that the runner never confirmed. Such a prompt is never sent again, and the runner's report of the step settles the step. The rows still queued are the ones `hercule input update`, `hercule input cancel` and `hercule input steer` can act on.",
-    examples: [{ args: ["1f3a9c2e"] }],
+    examples: [{ args: ["1f3a9c2e"] }, { args: ["1f3a9c2e", "--status", "queued"] }],
     fields: {
       id: {
         positional: true,
         placeholder: "session-id",
         help: "The session's id, or a tail of eight or more characters.",
         resolves: "session.query",
+      },
+      status: {
+        flag: "status",
+        help: "Only the inputs in this status: queued, sent, delivered or cancelled. `--status queued` lists the queue alone.",
       },
     },
   },

@@ -405,6 +405,11 @@ export const connect = (
           () =>
             new WebSocket(url, {
               headers: { authorization: `Bearer ${pin.credential}` },
+              // The controller compresses the frames of every socket that
+              // offers it, at a compressor's memory on each end. Bun's client
+              // sends its own frames uncompressed all the same, and the
+              // controller sends a runner few, so a runner offers nothing.
+              perMessageDeflate: false,
             } as unknown as string[]),
         ),
         // A socket still open when this scope closes means the runner is

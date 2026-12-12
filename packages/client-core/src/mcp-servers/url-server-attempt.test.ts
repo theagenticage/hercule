@@ -839,13 +839,7 @@ describe("the proof that a stale reply never shows", () => {
       tools: SENTRY_WORK.tools,
       checkedAt: "2026-11-20T09:00:00.000Z",
     });
-    for (const queryKey of buildQueryKeys(
-      "mcpServer",
-      [DOCS_ID],
-      undefined,
-      undefined,
-      "created",
-    )) {
+    for (const queryKey of buildQueryKeys("mcpServer", [DOCS_ID], { kind: "created" })) {
       invalidateWithoutCancelling(queryClient, queryKey);
     }
     await vi.waitFor(() => {

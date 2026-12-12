@@ -2279,13 +2279,16 @@ export const subagentsQuery = (client: HerculeClient, sessionId: string) =>
 /**
  * Reads a thread's queued inputs, oldest first: the inputs the controller
  * still holds for delivery when the running turn ends. A push on the
- * `session` topic that names the thread reads them again.
+ * `session` topic that names the thread reads them again, unless it says
+ * only the thread's counts changed.
  *
- * `input.query` lists the session's whole input history and cannot filter by
- * status, so this reads one page of the newest inputs and keeps the queued
- * ones. A queue drains oldest first, so the queued inputs are always among
- * the newest; reading from the oldest end, as the web app does, would lose
- * them once a thread has had more inputs than fit on a page.
+ * It asks for the queued inputs alone, in one page of the newest. The whole
+ * history would be read again on every turn of a long thread, every message
+ * text included, to find what is usually nothing. A controller older than the
+ * `status` filter ignores it and answers with the newest inputs of any status,
+ * so the read keeps the queued ones itself: against such a controller it costs
+ * what it cost before the filter, one page, and never the whole history. A
+ * queue drains oldest first, so the queued inputs are always among the newest.
  */
 export const queuedInputsQuery = (client: HerculeClient, sessionId: string) =>
   queryOptions({
@@ -2293,7 +2296,11 @@ export const queuedInputsQuery = (client: HerculeClient, sessionId: string) =>
     queryFn: async (): Promise<readonly Input[]> => {
       const page = await client.input.query({
         params: { id: sessionId },
-        query: { limit: MAX_PAGE_LIMIT, sort: [{ field: "createdAt", direction: "desc" }] },
+        query: {
+          status: "queued",
+          limit: MAX_PAGE_LIMIT,
+          sort: [{ field: "createdAt", direction: "desc" }],
+        },
       });
       return page.items.filter((input) => input.status === "queued").reverse();
     },

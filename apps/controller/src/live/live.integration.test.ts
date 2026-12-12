@@ -212,6 +212,23 @@ describe("opening a live connection", () => {
     });
   });
 
+  it("agrees to compress its frames when the client offers to", async () => {
+    await withServer(async ({ base }) => {
+      await completeSetup(base);
+      // Bun's client offers permessage-deflate, as Chromium does; the
+      // extension the socket opens with is the one the controller accepted.
+      const extensions = await new Promise<string>((resolve, reject) => {
+        const socket = new WebSocket(buildSocketUrl(base));
+        socket.onopen = () => {
+          resolve(socket.extensions);
+          socket.close();
+        };
+        socket.onerror = () => reject(new Error("the upgrade was refused"));
+      });
+      expect(extensions).toBe("permessage-deflate");
+    });
+  });
+
   it("accepts hello with a ticket, and returns the same version as the API", async () => {
     await withServer(async ({ base }) => {
       const token = await completeSetup(base);

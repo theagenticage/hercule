@@ -79,20 +79,24 @@ describe("the pace of record changes", () => {
     ]);
   });
 
-  it("sends a session change caused by usage alone a second later, and other changes within the short window", async () => {
+  it("sends a session change caused by usage alone a second later, marked counts-only with its latest last activity, and other changes within the short window", async () => {
     const [afterShortWindow, afterLongWindow] = await run(
       Effect.gen(function* () {
         const topics = yield* LiveTopics;
         const queue = yield* subscribeSkippingFirstPush("session");
-        yield* topics.publish([
-          {
+        const countsChange = (lastActivityAt: string) =>
+          ({
             _tag: "record",
             topic: "session",
             id: "usage",
             conversationId: null,
             kind: "updated",
             countsOnly: true,
-          },
+            lastActivityAt,
+          }) as const;
+        yield* topics.publish([
+          countsChange("2026-12-12T09:00:00.000Z"),
+          countsChange("2026-12-12T09:00:00.400Z"),
           { _tag: "record", topic: "session", id: "status", conversationId: null, kind: "updated" },
         ]);
         yield* advance(COALESCE_WINDOW_MS);
@@ -106,7 +110,14 @@ describe("the pace of record changes", () => {
       { _tag: "invalidate", ids: ["status"], kind: "updated", conversationIds: { status: null } },
     ]);
     expect(afterLongWindow).toEqual([
-      { _tag: "invalidate", ids: ["usage"], kind: "updated", conversationIds: { usage: null } },
+      {
+        _tag: "invalidate",
+        ids: ["usage"],
+        kind: "updated",
+        conversationIds: { usage: null },
+        countsOnly: true,
+        lastActivityAt: { usage: "2026-12-12T09:00:00.400Z" },
+      },
     ]);
   });
 });

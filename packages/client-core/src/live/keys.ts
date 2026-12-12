@@ -595,12 +595,20 @@ const WORKFLOW_ENTITY_KEYS: ReadonlyArray<LiveQueryKey> = [
  * Returns the query keys to invalidate for a push on a mutable topic. A push
  * with no ids means every record of the topic may have changed (the
  * controller sends one first on every subscription), so it returns the list
- * and record prefixes rather than one key per record. `conversationIds` is
- * the push's map from each session to its conversation, which only a
- * `session` push carries.
+ * and record prefixes rather than one key per record. `push` holds the
+ * push's other fields: `conversationIds`, the map from each session to its
+ * conversation, and `countsOnly`, which only a `session` push carries;
+ * `derived`, which a `task` or a `workflow` push can carry; and `kind`.
  *
- * `derived` is the push's flag of the same name, which a `task` or a
- * `workflow` push can carry.
+ * On a `session` push, `countsOnly` means the named sessions changed only
+ * their Token Usage, tool calls and last activity, about once a second while
+ * an agent works. Only a session's own record draws those counts (the
+ * subagents pane's total), so the push reads the named records alone. The
+ * lists the sidebar, the Office and Fleet read, and a conversation's current
+ * session, show neither count; the last activity they show comes with the
+ * push, and the handler writes it into them (`writeSessionActivity`), so
+ * reading every page of them again would fetch the same rows. The queued
+ * inputs do not change with them either.
  *
  * On a `task` push it means a Task's card changed because of its sessions,
  * runs or summary, and no field of the Task record changed. Only the Work
@@ -629,10 +637,13 @@ const WORKFLOW_ENTITY_KEYS: ReadonlyArray<LiveQueryKey> = [
 export const buildQueryKeys = (
   topic: MutableLiveTopic,
   ids: ReadonlyArray<string>,
-  conversationIds?: Invalidate["conversationIds"],
-  derived?: Invalidate["derived"],
-  kind?: Invalidate["kind"],
+  push: {
+    readonly [Field in "conversationIds" | "derived" | "kind" | "countsOnly"]?:
+      | Invalidate[Field]
+      | undefined;
+  } = {},
 ): ReadonlyArray<LiveQueryKey> => {
+  const { conversationIds, derived, kind, countsOnly } = push;
   // A topic that no screen reads has no key to invalidate. Add a case here
   // when a screen starts reading a new topic.
   if (topic === "task") {
@@ -702,6 +713,7 @@ export const buildQueryKeys = (
   // A conversation's current session is refetched only for the conversations
   // the push names, see `buildConversationSessionKeys`.
   if (topic === "session") {
+    if (countsOnly === true) return ids.map((id) => queryKeys.session(id));
     return ids.length === 0
       ? [
           queryKeys.sessions(),
