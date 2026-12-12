@@ -25,8 +25,8 @@
  * reaches git, so a `GIT_DIR`, `GIT_CONFIG_PARAMETERS` or `GIT_EXTERNAL_DIFF`
  * in the runner's own environment changes nothing.
  *
- * Messages for the user never name a path on the runner (spec 03 section
- * 1.3): the details go to the runner's log.
+ * Messages for the user never name a path on the runner: the details go
+ * to the runner's log.
  */
 import {
   closeSync,

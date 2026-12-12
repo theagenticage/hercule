@@ -1,8 +1,8 @@
 /**
- * What the add-account sheet decides (spec 17, Settings > Providers; spec 06
- * section 15.3): whether it asks for a kind and for a label, the steps a kind
- * needs, in order, and what each step's button does, the payload `providerAccount.create` takes, and the
- * machines a sign-in can run on. The sheet draws these and decides nothing.
+ * What the add-account sheet decides: whether it asks for a kind and for a
+ * label, the steps a kind needs, in order, and what each step's button does,
+ * the payload `providerAccount.create` takes, and the machines a sign-in can
+ * run on. The sheet draws these and decides nothing.
  */
 import type {
   AccountKind,

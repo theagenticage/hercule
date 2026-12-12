@@ -6,8 +6,7 @@
    is scoped under the section, `.connection-list`. The values are the book's.
 
    The book's table has seven columns. The app draws six: it leaves out the
-   Default Topic, because Connections no longer carry a topic (spec 17
-   §Settings, Connections). */
+   Default Topic, because Connections no longer carry a topic. */
 
 /* The book widens this page's column from Settings' 760px to 900px, to fit
    the table's columns, and spaces its parts 30px apart. */

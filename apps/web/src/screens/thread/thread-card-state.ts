@@ -1,10 +1,10 @@
 /**
- * What the Thread Card remembers apart from the controller (spec 14 §Change
- * views on the thread surface): whether it shows where it fits inline, a
- * per-browser choice kept in `localStorage`, and whether its Linked fold is
- * open, kept per work key in memory and closed at first. The card and the
- * header's toggle read the same values from different parts of the tree, so
- * they live in this module and every reader subscribes to it.
+ * What the Thread Card remembers apart from the controller: whether it
+ * shows where it fits inline, a per-browser choice kept in `localStorage`,
+ * and whether its Linked fold is open, kept per work key in memory and
+ * closed at first. The card and the header's toggle read the same values
+ * from different parts of the tree, so they live in this module and every
+ * reader subscribes to it.
  */
 import { createContext, useSyncExternalStore } from "react";
 

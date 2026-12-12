@@ -1,8 +1,7 @@
 /**
- * Tests handing a signal to a workflow through the shipped program (spec 11,
- * `signal.handOff`; ADR 0046): `hercule signal hand-off` as the user, against
- * a real controller, with every check going through the CLI's argv and
- * `--json` output.
+ * Tests handing a signal to a workflow through the shipped program (ADR
+ * 0046): `hercule signal hand-off` as the user, against a real controller,
+ * with every check going through the CLI's argv and `--json` output.
  *
  * - The handoff creates a Task in progress with a handoff entry, starts the
  *   run on that Task, and resolves the signal with the run's id.

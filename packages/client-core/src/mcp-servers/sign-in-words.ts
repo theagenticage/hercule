@@ -1,6 +1,5 @@
 /**
- * The words of the browser sign-in of a server added by URL (spec 17
- * §Settings, MCP servers, Adding and replacing; spec 14 for the paste). The
+ * The words of the browser sign-in of a server added by URL. The
  * web app and the desktop app draw these and add none of their own.
  */
 import type { McpServer } from "@hercule/contract";

@@ -1,7 +1,6 @@
 /**
  * The status card: what takes the composer's place on a subagent's page,
- * because a subagent takes no messages (spec 14 §Subagents on the thread
- * surface, spec 17 §Thread, Subagents).
+ * because a subagent takes no messages.
  */
 import type { JSX } from "react";
 import { useSuspenseQuery } from "@tanstack/react-query";

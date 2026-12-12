@@ -136,8 +136,8 @@ const warnOnUnnamedPlan = ({ account }: GetAccountResponse): Effect.Effect<void>
 /**
  * Returns the auth of the probe. An account with an API key is `ok` with no
  * identity: the app-server reports no account for a key given through a model
- * provider, and the key works wherever Codex is installed (spec 06 section
- * 3.2). Any other account is `ok` when Codex is signed in.
+ * provider, and the key works wherever Codex is installed. Any other account
+ * is `ok` when Codex is signed in.
  */
 const buildAuth = ({ account }: GetAccountResponse, hasApiKey: boolean): ProbeResult["auth"] => {
   if (hasApiKey) return { status: "ok", backend: "apiKey" };

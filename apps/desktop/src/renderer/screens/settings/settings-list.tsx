@@ -36,8 +36,8 @@ interface SettingsListRow {
 }
 
 /**
- * The Settings list, in the book's groups and order (spec 17 §Settings, The
- * frame). Building a section means giving its row a `to`.
+ * The Settings list, in the book's groups and order. Building a section
+ * means giving its row a `to`.
  */
 const SETTINGS_GROUPS: ReadonlyArray<{
   readonly heading: string;

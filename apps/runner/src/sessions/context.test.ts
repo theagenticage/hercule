@@ -345,8 +345,8 @@ describe("the environment a session runs with", () => {
 
   it("preserves base env and HOME, strips/overrides runner HERCULE_* variables, and prepends binDir to PATH", () => {
     // Moving HOME makes the Claude CLI report another account's login, or
-    // none: on macOS the Keychain item is keyed by the real home (spec 06
-    // section 9.1). Isolation is the Harness Home's job, not HOME's.
+    // none: on macOS the Keychain item is keyed by the real home.
+    // Isolation is the Harness Home's job, not HOME's.
     const machine = buildMachine({
       baseEnv: {
         PATH: "/opt",

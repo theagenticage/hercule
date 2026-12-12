@@ -1024,8 +1024,7 @@ describe("Thread: token tap", () => {
     // Coalescing flushes a row when an item completes, so the row and the
     // item's completion arrive together. The row holds the text the tail
     // held, so the text shows once, as prose. The completion ends the item as
-    // the open one, so a later tap for it has no effect. Spec 04 §Streaming
-    // deltas are coalesced owns the rule.
+    // the open one, so a later tap for it has no effect.
     pushRows(live, [buildAssistantTextRow(4, "Hello world"), buildAssistantCompletionRow(5)]);
 
     const answer = findAnswerArea(await screen.findByText("Hello world", { selector: "p" }));
@@ -1046,7 +1045,7 @@ describe("Thread: token tap", () => {
     // their text, so when the row lands the tail holds the row's text and
     // some text after it. The row's text leaves the tail and shows as prose;
     // the rest stays in the tail. Any answer longer than 4KB goes through
-    // this path. Spec 04 §Streaming deltas are coalesced owns the rule.
+    // this path.
     const { runFrame } = stubFrames();
     const busy = buildSession({ status: "busy" });
     const { live } = await openApp(busy, buildOpenTurnRows());
@@ -2105,10 +2104,10 @@ describe("Composer: a model pick is pending until it is sent", () => {
 });
 
 /**
- * Tests for the permission card docked above the composer (spec 14 §The
- * thread surface). All the card's text comes from
- * `buildApprovalCard` in `client-core`, so these tests read the labels from
- * there instead of repeating text that `apps/web` does not own.
+ * Tests for the permission card docked above the composer. All the card's
+ * text comes from `buildApprovalCard` in `client-core`, so these tests read
+ * the labels from there instead of repeating text that `apps/web` does not
+ * own.
  */
 describe("Thread: the permission card", () => {
   const REQUEST: SessionRequest = {

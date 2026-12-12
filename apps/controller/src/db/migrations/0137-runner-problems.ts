@@ -1,7 +1,6 @@
 /**
- * Adds the Runner Problems a runner's row holds (spec 03, section "Runner
- * Problems"), in two columns because two writers own them and neither rewrites
- * the other's:
+ * Adds the Runner Problems a runner's row holds, in two columns because two
+ * writers own them and neither rewrites the other's:
  *
  * - `exit_problem` is a JSON document `{ since, error }` the controller writes
  *   when its own local runner stops without being asked, and clears when the

@@ -32,8 +32,6 @@
  *   `skipped`;
  * - writes one audit entry naming the signals it changed, and none when it
  *   changed nothing.
- *
- * Spec 10 §9 owns the rules.
  */
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

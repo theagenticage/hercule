@@ -1,7 +1,6 @@
 /**
  * Adds the `artifact` grants to the shipped `assistant`, `worker` and
- * `unrestricted` profiles in a database that already has them (spec 11,
- * "artifact").
+ * `unrestricted` profiles in a database that already has them.
  *
  * Seeding inserts a profile only if it is absent, so a profile seeded by an
  * earlier build never gains a grant added later. All three profiles get

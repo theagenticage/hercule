@@ -1,7 +1,6 @@
 /**
  * One Artifact Revision's page, in the sandboxed artifact frame the controller
- * serves at `/artifact-frame/` (spec 13 §The artifact frame, spec 17
- * §Artifacts).
+ * serves at `/artifact-frame/`.
  *
  * The app reads the revision with its own token and posts it into the frame,
  * so no token is ever in a frame's URL. A frame costs memory in a renderer

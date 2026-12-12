@@ -175,10 +175,10 @@ export interface AgySession {
 
 /**
  * Returns the text the session's `agy` appends to its system prompt, or
- * undefined when there is none. The parts come in this order (spec 06 section
- * 9.3): the orientation, the session's system prompt, the user's own
- * instructions (undefined when there are none), the skill of the Hercule tool,
- * the coordination text and the memory.
+ * undefined when there is none. The parts come in this order: the orientation,
+ * the session's system prompt, the user's own instructions (undefined when
+ * there are none), the skill of the Hercule tool, the coordination text and
+ * the memory.
  */
 const buildInstructions = (
   ctx: SessionStartContext,

@@ -135,8 +135,7 @@ export interface WorkflowListRow {
 }
 
 /**
- * What the list reads, and the workflow rows are built from (spec 17
- * §Workflows, "What the pages read").
+ * What the list reads, and the workflow rows are built from.
  */
 export interface WorkflowListReads {
   /** Every workflow, from `workflow.query`. */

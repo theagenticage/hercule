@@ -1,8 +1,8 @@
 /**
- * Turns the rate limits Codex reports into Account Usage readings (spec 06
- * section 18). Codex reports them two ways: the reply to
- * `account/rateLimits/read`, and the `account/rateLimits/updated`
- * notification during a turn. Both carry a `RateLimitSnapshot`.
+ * Turns the rate limits Codex reports into Account Usage readings. Codex
+ * reports them two ways: the reply to `account/rateLimits/read`, and the
+ * `account/rateLimits/updated` notification during a turn. Both carry a
+ * `RateLimitSnapshot`.
  */
 import type { Timestamp, UsageReading, UsageWindow } from "@hercule/protocol";
 import type {

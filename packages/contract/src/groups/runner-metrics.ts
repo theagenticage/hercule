@@ -3,7 +3,7 @@
  *
  * The controller keeps one row of Runner Metrics per runner per minute. This
  * group reads them as points, each computed from the rows inside a span of
- * five minutes or one hour, never as single minutes. See spec 03 section 4.3.
+ * five minutes or one hour, never as single minutes.
  */
 import { Schema } from "effect";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";

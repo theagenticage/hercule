@@ -1,7 +1,7 @@
 /**
- * A thread's Review Comments as the app reads and changes them (spec 17
- * §Change views, Review Comments): the Changes margin, the composer's chips,
- * the queued inputs and the Thread Card all read the same live list.
+ * A thread's Review Comments as the app reads and changes them: the Changes
+ * margin, the composer's chips, the queued inputs and the Thread Card all
+ * read the same live list.
  */
 import {
   useIsMutating,

@@ -1,9 +1,9 @@
 /**
- * Tests the desktop app's security baseline from outside (spec 17, §Security
- * baseline and §Content-Security-Policy): the page's policy, the window's web
- * preferences, navigation, new windows, permissions, the IPC checks, and the
- * stored token's tie to its controller. The refused command-line arguments
- * need the release package, so `refused-arguments.test.ts` tests them.
+ * Tests the desktop app's security baseline from outside: the page's policy,
+ * the window's web preferences, navigation, new windows, permissions, the IPC
+ * checks, and the stored token's tie to its controller. The refused
+ * command-line arguments need the release package, so
+ * `refused-arguments.test.ts` tests them.
  *
  * Every test starts the packaged test package with a fresh user data directory.
  * Nothing here opens the developer's browser: a test that could reach

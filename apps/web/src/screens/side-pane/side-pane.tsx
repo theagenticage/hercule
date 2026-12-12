@@ -53,8 +53,7 @@ import { useSidePaneLayout, useSidePaneWidth } from "./use-side-pane";
 /**
  * The Changes surface, loaded the first time a Changes tab opens, together
  * with the diff's library and its highlighter, so a diff is coloured in its
- * first paint and none of it is on the first paint of the app (spec 14
- * §Change views on the thread surface, Budget).
+ * first paint and none of it is on the first paint of the app.
  */
 const ChangesSurface = lazy(() =>
   import("../changes/changes-surface").then(async (module) => {
@@ -120,8 +119,7 @@ const focusPaneToggle = (): void => {
 
 /**
  * The side pane of the work `workKey`, to the right of the main pane: a
- * container of surfaces shown as tabs (spec 14 §Subagents on the thread
- * surface and §Change views on the thread surface). The thread's layout
+ * container of surfaces shown as tabs. The thread's layout
  * route puts it in the shell's side-pane slot, so it stays as it was while
  * the main pane moves between the thread's pages and between the sibling
  * threads of its work.

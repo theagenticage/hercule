@@ -31,8 +31,8 @@
  *   process, so the gateway keeps the names it has offered. The 404 test drops
  *   pi's MCP session at the gateway, which is what a restart does to the
  *   session, but the gateway still holds every name it offered. After a
- *   restart the gateway would refuse a call before the list once (spec 21
- *   section 3.4). `http/mcp.integration.test.ts` checks that with a token the
+ *   restart the gateway would refuse a call before the list once.
+ * `http/mcp.integration.test.ts` checks that with a token the
  *   gateway has not served.
  * - **A real model.** The stand-in calls the tool the search returned. What a
  *   real model chooses to search for is not checked.

@@ -1,9 +1,8 @@
 /**
  * Writes what client-core's sidebar makes of each scenario of
  * `scripts/sidebar-parity-scenarios.ts`, as the fixture that the Android
- * app's sidebar port is tested against (spec 18, "Logic ported from
- * client-core"). A supplement to the test cases the port copied, not a
- * replacement.
+ * app's sidebar port is tested against. A supplement to the test cases
+ * the port copied, not a replacement.
  *
  * Run it with `pnpm gen:sidebar-parity` after a change to client-core's
  * sidebar or to the scenarios. The fixture is checked in because Gradle does

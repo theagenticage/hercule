@@ -1,7 +1,6 @@
 /**
- * Tests the ⌘K command palette in the packaged app (spec 17, §The command
- * palette), signed in to a real controller whose threads run on a scripted
- * runner:
+ * Tests the ⌘K command palette in the packaged app, signed in to a real
+ * controller whose threads run on a scripted runner:
  *
  * - Go › Search… (the item ⌘K is the accelerator of) and the sidebar's
  *   Search button open it with the focus in its field, and Esc closes it and

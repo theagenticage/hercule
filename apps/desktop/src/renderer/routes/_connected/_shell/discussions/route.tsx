@@ -24,10 +24,10 @@ import {
 import { useGroupItemsByProject } from "../../../../screens/project-groups/use-group-items-by-project";
 
 /**
- * Discussions: the list of Discussions and the open Discussion (spec 19
- * section 8.2). It is the layout route of the Discussion pages, so the list
- * keeps its place while Discussions open and close under it
- * (`$discussionId.tsx`). The list is one list at three widths:
+ * Discussions: the list of Discussions and the open Discussion. It is the
+ * layout route of the Discussion pages, so the list keeps its place while
+ * Discussions open and close under it (`$discussionId.tsx`). The list is
+ * one list at three widths:
  *
  * - the table, while no Discussion is open;
  * - a column beside the open Discussion;

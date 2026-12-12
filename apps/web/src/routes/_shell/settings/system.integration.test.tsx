@@ -3,8 +3,7 @@
  * configurable: a thread only ever falls back to a less permissive mode, so
  * there is nothing for a setting to choose. The screen therefore describes the
  * policy as read-only text. The retention, backup and HTTPS settings the screen
- * will hold are still an empty state. Spec 06 §8.4 and spec 13 §7 own the
- * policy.
+ * will hold are still an empty state.
  *
  * The settings the screen does hold are the text generation model and the
  * auto-compaction token cap of new sessions.

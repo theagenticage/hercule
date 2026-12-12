@@ -40,7 +40,7 @@ import { ThreadRowView } from "../screens/thread-row";
 /**
  * Renders the threads face of the sidebar: the threads grouped by project
  * and, inside a project, by workspace. `buildThreadGroups` does the grouping;
- * this component only draws it. Spec 14 §App shell owns the layout.
+ * this component only draws it.
  *
  * The `ui.threadRows` setting (`rows`) decides how much each row shows.
  *

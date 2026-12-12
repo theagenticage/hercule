@@ -599,7 +599,7 @@ export const describeTextGenerationWait = (
  * A run has no status of its own for this wait: it stays `running` until it
  * ends, because each signal trigger can fire again while the run lives. A
  * signal that just fired has a pending record until the run takes it up, so
- * for that moment the run does not wait. See spec 07 §7.2.
+ * for that moment the run does not wait.
  */
 export const listAwaitedSignals = (
   run: Pick<Run, "status" | "plan" | "steps">,

@@ -1,6 +1,5 @@
 /**
- * Adds what routing events to start triggers needs (spec 07 section 2,
- * spec 08 section 3):
+ * Adds what routing events to start triggers needs:
  *
  * - `trigger_effects`: one row per start trigger that matched an event. The
  *   event router writes it as `pending` in the transaction that matched the

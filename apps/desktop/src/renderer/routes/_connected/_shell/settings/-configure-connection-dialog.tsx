@@ -31,10 +31,10 @@ import { ConfigFieldRow, ConfigureConnection } from "../../../../screens/setting
 const NAME_REQUIRED = "Name the Connection.";
 
 /**
- * Renders Configure for `connection` in a glass dialog (spec 17 §Settings,
- * Connections): its name, its topic, the settings its type declares, and how
- * often each of its feeds is polled. The account and the credential are
- * fixed at setup, so the dialog does not edit them.
+ * Renders Configure for `connection` in a glass dialog: its name, its topic,
+ * the settings its type declares, and how often each of its feeds is polled.
+ * The account and the credential are fixed at setup, so the dialog does not
+ * edit them.
  *
  * Save sends every field at once with `connection.update` and closes the
  * dialog when the controller accepts it. A dialog of several fields saves on

@@ -3,9 +3,8 @@
  * normalized harness events attributed to each subagent. It is the second
  * normalizer of the adapter, beside `normalize.ts`, which handles the
  * session's own agent from ACP. The two never share a turn or an item: an
- * event of a subagent never changes the session's own state (spec 06 section
- * 13.1). The one exception is the session's usage snapshot, which includes the
- * subagents' tokens.
+ * event of a subagent never changes the session's own state. The one exception
+ * is the session's usage snapshot, which includes the subagents' tokens.
  *
  * The input is one step and one small mutable state per session; the output is
  * a list of events. This module does no I/O, but like `normalize.ts` it is not

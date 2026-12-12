@@ -1,7 +1,6 @@
 /**
  * Gives each start of a session on this runner the skills its start frame
- * names, fetched from the Skill Library on the controller (spec 06 section
- * 9.4, spec 15 section 5).
+ * names, fetched from the Skill Library on the controller.
  *
  * Every start gets a folder of its own, `session-skills/<sessionId>-<uuid>/`:
  * a Claude plugin named `skills`, with each of the start's skills in

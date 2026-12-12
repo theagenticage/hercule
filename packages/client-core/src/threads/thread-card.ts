@@ -673,7 +673,7 @@ export const splitSiblings = (
 
 /**
  * Builds the card of the thread `inputs.session` (see the module's comment
- * for its rules and spec 17 §Change views for its groups):
+ * for its rules):
  *
  * - Where: the runner, then one row per checkout; left out without a workspace.
  * - Active work: the Changes per checkout, then the promoted entities

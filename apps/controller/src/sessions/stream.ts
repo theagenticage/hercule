@@ -18,8 +18,7 @@
  *   when the newest delta alone reaches the size, or when that text has no
  *   whitespace in its last `DELTA_FLUSH_BYTES / 2` characters.
  *
- * Every other event becomes its own row. Spec 04 (Streaming) owns the rule
- * that deltas are not stored per token.
+ * Every other event becomes its own row.
  *
  * A session's events come from its own agent and from its subagents. Only the
  * session's own agent moves the session's status and closes its own Requests

@@ -1,6 +1,5 @@
 /**
- * The workflow list at one of its two widths (spec 17 §Workflows, "The
- * list"):
+ * The workflow list at one of its two widths:
  *
  * - the table, while no workflow is open: the column heads in a sticky band
  *   as tall as the floating header, then each group's heading and its

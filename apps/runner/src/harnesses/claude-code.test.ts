@@ -2908,8 +2908,7 @@ describe("a park that is still open when the turn or the session ends", () => {
 
 /**
  * The fields an Agent adds to a session spec: its own instructions, disallowed
- * tool families, and a schema every turn's output must match. Spec 06 section 7
- * owns structured output.
+ * tool families, and a schema every turn's output must match.
  */
 const OUTPUT_SCHEMA: OutputSchema = {
   type: "object",

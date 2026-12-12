@@ -1,8 +1,7 @@
 /**
- * Tests that Reduce motion stops every transition (spec 17, §Performance,
- * rule 2). Every transition lasts one of the three duration tokens, and
- * base.css sets the tokens to 0s under Reduce motion, so Chromium starts no
- * transition at all.
+ * Tests that Reduce motion stops every transition. Every transition lasts
+ * one of the three duration tokens, and base.css sets the tokens to 0s
+ * under Reduce motion, so Chromium starts no transition at all.
  *
  * The test starts the packaged test package on the first run's welcome, whose
  * Open the office button fades its background on hover. Run

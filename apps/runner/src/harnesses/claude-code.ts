@@ -790,8 +790,8 @@ const readQueryResult = async (
 /**
  * Returns the plugins for a session:
  *
- * - Hercule's own plugin, which gives the agent Hercule as a tool (spec 06
- *   section 9.3). The runner writes it into a directory at startup.
+ * - Hercule's own plugin, which gives the agent Hercule as a tool. The
+ * runner writes it into a directory at startup.
  * - the library skills folder, when its start named skills from the Skill
  *   Library. The runner builds it as a plugin named
  *   `skills` for each start.

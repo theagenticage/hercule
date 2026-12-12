@@ -166,9 +166,8 @@ const checkMainStartup = (file: string, guide: boolean): void => {
     reportOverBudget(
       `check-bundle-budget: ${shown}${withImports} is ${formatKilobytes(bytes)} minified, over main's startup ` +
         `budget of ${formatKilobytes(MAIN_STARTUP_BUDGET_BYTES)} by ` +
-        `${formatKilobytes(bytes - MAIN_STARTUP_BUDGET_BYTES)}. Spec 17 §Performance owns the ` +
-        `number, in the "Main's startup" row of its budgets. Import what the first window does ` +
-        "not need with a dynamic `import()` where it is first used, or raise the budget " +
+        `${formatKilobytes(bytes - MAIN_STARTUP_BUDGET_BYTES)}. Import what the first window does
+        ` + "not need with a dynamic `import()` where it is first used, or raise the budget " +
         "deliberately in spec 17 and say why.",
       guide,
     );

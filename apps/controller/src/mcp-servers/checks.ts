@@ -1,7 +1,6 @@
 /**
  * The check of an MCP Server: it lists the server's tools from the outside
- * server and writes the outcome as the server's status (spec 21 sections 5.1,
- * 5.3 and 5.4).
+ * server and writes the outcome as the server's status.
  *
  * What is due is written in the database, in the server's `next_check_at`.
  * Whatever wants a check writes that and then wakes the loop. The loop reads

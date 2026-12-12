@@ -23,9 +23,8 @@ import { useFleetToday } from "../../../../screens/fleet/use-fleet-today";
 import { useOpenEntries } from "../../../../screens/fleet/use-open-entries";
 
 /**
- * Renders the Recent section of the machine `runner`'s page (spec 17 §Fleet,
- * A machine's page): its five newest activity entries, then "All activity",
- * which opens the Activity page.
+ * Renders the Recent section of the machine `runner`'s page: its five newest
+ * activity entries, then "All activity", which opens the Activity page.
  *
  * It reads the first page of the machine's audit log only, and describes it
  * with the filter "all". An entry that is not from today starts with its day,

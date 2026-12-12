@@ -25,8 +25,6 @@ import { TimeSeparator } from "../time-separator";
  *   without reading class names;
  * - `data-message-id`, so the screen can find a message's row again to keep
  *   the reader's place when earlier messages load above it.
- *
- * Spec 14 §The thread surface owns the thread's shape.
  */
 export function ConversationMessageView({
   message,

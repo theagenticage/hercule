@@ -44,8 +44,7 @@ export type FleetHeaderPlace =
     };
 
 /**
- * Renders the floating header of every Fleet route (spec 17 §Fleet, "The
- * routes and the way in").
+ * Renders the floating header of every Fleet route.
  *
  * - On the Fleet page, it holds the title "Fleet", then a jump link for each
  *   of the page's `sections`.

@@ -1,9 +1,9 @@
 /**
- * Tests how Ignore Rules stop a raise from becoming a signal (spec 10 §9.2
- * step 2.2, §9.9), on a migrated test database. `SignalRaises.raise`
- * runs on raises written straight into the outbox, with a stub plugin host
- * that knows two signal kinds of the plugin Acme. Both kinds come from the
- * same event kind and take their match values from the event's payload.
+ * Tests how Ignore Rules stop a raise from becoming a signal, on a
+ * migrated test database. `SignalRaises.raise` runs on raises written
+ * straight into the outbox, with a stub plugin host that knows two signal
+ * kinds of the plugin Acme. Both kinds come from the same event kind and
+ * take their match values from the event's payload.
  *
  * The rest of the raise path, through the whole event pipeline, is tested in
  * `daemon/events/routing/intake.integration.test.ts`.

@@ -1,8 +1,7 @@
 /**
  * The Review Comment operations of the API (`reviewComment.create`, `query`,
  * `read`, `update`, `publish` and `delete`), and the two steps `session.input` takes
- * with the comments a message carries (spec 11, `reviewComment` and
- * "Review Comments in a message"; spec 02, Review Comment).
+ * with the comments a message carries.
  *
  * Each operation checks its `review` grant, and a session caller also needs
  * `session.read`, because the comments are part of the session they are

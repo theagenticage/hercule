@@ -115,8 +115,7 @@ export const describeFailedBuildCount = (
 
 /**
  * One answer of a decision as the answer ledger shows it: the label, what
- * taking the answer does, and the producer's description of it. Spec 14
- * §Answers as a ledger owns the layout.
+ * taking the answer does, and the producer's description of it.
  */
 export interface BoundActionRow {
   /** The answer's id, which `notification.act` takes. */

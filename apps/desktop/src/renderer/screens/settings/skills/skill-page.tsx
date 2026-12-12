@@ -1,7 +1,7 @@
 /**
- * The sections of a skill's page in Settings > Skills (spec 17 §Settings,
- * Skills): the lead, `SKILL.md`, Files and History. The route places them,
- * with the Delete section it owns, inside a `.skill-record`.
+ * The sections of a skill's page in Settings > Skills: the lead,
+ * `SKILL.md`, Files and History. The route places them, with the Delete
+ * section it owns, inside a `.skill-record`.
  *
  * Files and History are drawn whole: a skill holds at most 1000 files, and a
  * History grows by one row per import or applied update.

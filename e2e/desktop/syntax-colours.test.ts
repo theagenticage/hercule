@@ -1,10 +1,10 @@
 /**
  * Tests that a code block in a message is drawn in syntax colours in the
- * packaged app, under the release Content-Security-Policy (spec 17, **Syntax
- * colours** and §Content-Security-Policy). The highlighter compiles its
- * WebAssembly from bytes, which the policy allows through `'wasm-unsafe-eval'`
- * alone, so this is the test that proves the policy and the highlighter fit:
- * no other suite runs the release policy over a coloured block.
+ * packaged app, under the release Content-Security-Policy. The highlighter
+ * compiles its WebAssembly from bytes, which the policy allows through
+ * `'wasm-unsafe-eval'` alone, so this is the test that proves the policy and
+ * the highlighter fit: no other suite runs the release policy over a coloured
+ * block.
  *
  * Run `pnpm build:desktop` and `pnpm build:binary` first.
  */

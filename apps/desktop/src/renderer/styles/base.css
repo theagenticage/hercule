@@ -1,6 +1,6 @@
 /* The page under the app: rules for the whole document, not for one
-   component. The window is a Mac app, not a web page (spec 17 §Native
-   behaviour), so the page never shows the signs of one. */
+   component. The window is a Mac app, not a web page, so the page
+   never shows the signs of one. */
 
 *,
 *::before,
@@ -290,8 +290,7 @@ html[data-theme-changing] *::after {
    none, so no backdrop filter is drawn. The rim and the shadow stay.
    - The Office screen sets data-office while it is mounted. A backdrop filter
      anywhere in the window makes the GPU process composite the whole window
-     again for every frame the Office draws (spec 17, Performance, Rules,
-     rule 5).
+     again for every frame the Office draws.
    - theme-init.js sets data-solid-glass while the app's own Reduce
      transparency is on, or the Glass slider is at 0. A level of 0 alone
      would still draw a filter that changes no pixel. */

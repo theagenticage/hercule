@@ -1,7 +1,6 @@
 /**
  * Lists the repository skills of a workspace: the skill folders in the
- * `.agents/skills` and `.claude/skills` folders of each checkout (spec 06
- * section 9.4).
+ * `.agents/skills` and `.claude/skills` folders of each checkout.
  *
  * The runner reads the folders live from the checkouts. It copies nothing and
  * keeps no state, so a skill the user adds to a checkout shows up in the next

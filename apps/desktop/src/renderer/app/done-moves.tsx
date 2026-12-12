@@ -1,7 +1,7 @@
 /**
- * Marking threads done, reopening them, and archiving them (spec 17 §Sidebar,
- * the Done shelf, the thread header). The sidebar and the thread screen share
- * one move queue and one toast, offered by `DoneMovesProvider`.
+ * Marking threads done, reopening them, and archiving them. The sidebar and
+ * the thread screen share one move queue and one toast, offered by
+ * `DoneMovesProvider`.
  */
 import {
   createContext,

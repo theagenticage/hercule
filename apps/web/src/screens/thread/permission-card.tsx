@@ -55,8 +55,7 @@ const DOCK_CLASS =
  * two corners away from the card, and 8px hidden under the card. The card
  * keeps its own radius, border and shadow. A second raised card would look
  * like a separate surface; a lip looks like part of the composer, which is
- * what the dock is. Spec 14 §The thread surface and §Measurements own the
- * layout.
+ * what the dock is.
  *
  * An edit's approval shows the change it proposes under its title, when its
  * harness stated one (`ProposedChanges`); otherwise it lists the paths.

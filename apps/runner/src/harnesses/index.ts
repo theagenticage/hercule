@@ -119,14 +119,13 @@ export interface HarnessRunnerContext {
   readonly userMaterial?: UserMaterial;
   /**
    * The folder that holds this session's library skills: the skills its
-   * start frame names, from the Skill Library on the controller (spec 06
-   * section 9.4). It is the session skills folder (`sessionSkillsFolder`),
-   * set only when the start names library skills. It holds one folder per
-   * skill in `skills/`, which Codex and pi load by path, and a manifest that
-   * makes the whole folder a Claude plugin named `skills`. The runner
-   * rebuilds it at every start and resume, and removes it when the session
-   * exits. Absent when the start names no library skills, and for a probe,
-   * an install or a login.
+   * start frame names, from the Skill Library on the controller. It is the
+   * session skills folder (`sessionSkillsFolder`), set only when the start
+   * names library skills. It holds one folder per skill in `skills/`, which
+   * Codex and pi load by path, and a manifest that makes the whole folder a
+   * Claude plugin named `skills`. The runner rebuilds it at every start and
+   * resume, and removes it when the session exits. Absent when the start
+   * names no library skills, and for a probe, an install or a login.
    */
   readonly librarySkillsFolder?: string;
   /**
@@ -175,10 +174,10 @@ export interface HarnessRunnerContext {
   readonly attachmentsDir: string | null;
   /**
    * Where this session's harness records when its commands and edits run, so
-   * the runner can work out which session changed a file (spec 19 section
-   * 4.1). `null` for a session whose edits are not observed (it has no
-   * workspace, or works in the main one) and for operations that run no
-   * session: a probe, an install or a login.
+   * the runner can work out which session changed a file. `null` for a
+   * session whose edits are not observed (it has no workspace, or works in
+   * the main one) and for operations that run no session: a probe, an
+   * install or a login.
    */
   readonly editMarks: EditMarks | null;
   /**
@@ -390,9 +389,9 @@ export interface HarnessAdapter {
   /**
    * Makes one text generation: a single model call with the spec's
    * instructions as the system prompt and its input as the one user message,
-   * answered with a value that matches the spec's output schema (spec 06
-   * section 14). The harness runs with no tools, no workspace and nothing
-   * persisted, in its own process, which has exited before this returns.
+   * answered with a value that matches the spec's output schema. The harness
+   * runs with no tools, no workspace and nothing persisted, in its own
+   * process, which has exited before this returns.
    *
    * Returns an `ok`, `invalid-output` or `failed` outcome for every way the
    * harness can end. Fails with a message when the call cannot run at all,

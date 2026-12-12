@@ -1,7 +1,7 @@
 /**
  * The answers of a signal, in the order and the style the Inbox's pane draws
  * them: the plugin's or the raiser's actions, then each Hand to an agent,
- * then Done. Spec 10 §9 owns the Signal record and its actions.
+ * then Done.
  */
 import {
   DONE_ACTION_ID,

@@ -1,7 +1,6 @@
 /**
  * The refusal every operation gives an archived session. An archived Thread is
- * final: it takes no input and is never resumed or forked (spec 11, section
- * 2, `session.archive`).
+ * final: it takes no input and is never resumed or forked.
  */
 import * as Effect from "effect/Effect";
 import { createInvalidStateError, type InvalidState } from "@hercule/contract";

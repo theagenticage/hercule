@@ -1696,9 +1696,8 @@ export const makeCodexAdapter = (seam: CodexSeam): HarnessAdapter => {
    * Builds the params shared by starting, resuming and forking a thread: the
    * session's directory, model and access mode, and its instructions. The
    * system prompt, the user's own instructions and the skill are sent as
-   * developer instructions, which all three methods accept (spec 06 section
-   * 9.3). No `AGENTS.md` is written, so the scratch directory a session runs
-   * in stays empty.
+   * developer instructions, which all three methods accept. No `AGENTS.md`
+   * is written, so the scratch directory a session runs in stays empty.
    *
    * The user's instructions go in the developer instructions rather than into
    * the Harness Home's Codex directory. Codex reads an `AGENTS.md` there for every

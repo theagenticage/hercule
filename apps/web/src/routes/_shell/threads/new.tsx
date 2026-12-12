@@ -31,7 +31,7 @@ interface DraftSearch {
 /**
  * The draft thread screen. The user picks the project first, because the
  * project bounds the repos and workspaces a thread can use; creating the
- * thread is then this one screen. Spec 14 §The composer owns the flow.
+ * thread is then this one screen.
  *
  * This is a static route, so `/threads/new` must match it and not the param
  * route beside it (`$sessionId.tsx`), which would read "new" as a session id.

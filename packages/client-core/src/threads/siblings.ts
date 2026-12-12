@@ -2,8 +2,8 @@
  * Describes the sessions the desktop and web apps draw side by side, and
  * names them.
  *
- * - `buildSiblingTabs` builds the web app's tab strip above a thread (spec 14
- *   §The thread surface): when the thread's workspace has more than one
+ * - `buildSiblingTabs` builds the web app's tab strip above a thread: when
+ * the thread's workspace has more than one
  *   thread, the thread's title is the active tab and the other threads sit
  *   beside it, in the workspace's thread order. A draft that joins the
  *   workspace is the last tab. It returns no tabs for a single thread with no

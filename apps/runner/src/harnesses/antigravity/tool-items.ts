@@ -1,8 +1,7 @@
 /**
  * Maps one Antigravity tool call, as ACP reports it, to the item Hercule shows
  * for it: the item kind and its `detail`. Pure: it reads the call and nothing
- * else. Spec 06 section 6.3 owns the mapping, and section 6.5 the approval
- * Request that follows from the item's kind.
+ * else.
  *
  * Only `normalize.ts` imports this module.
  *

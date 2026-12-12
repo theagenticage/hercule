@@ -6,8 +6,7 @@
  * `mcpServerState` captures what the writes need once, and both writers go
  * through it, so the rules that matter live in one place: a check's result is
  * dropped when anything newer happened, and a Notification is raised once per
- * episode of trouble, in the same transaction as the write (spec 21 sections
- * 5.3 and 5.5).
+ * episode of trouble, in the same transaction as the write.
  */
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -346,8 +345,8 @@ const make = Effect.gen(function* () {
      *   failed checks and the backoff end, and the next check is marked due in
      *   the same write, so the check still happens when the caller's wake is
      *   lost to a stop. The status and its detail stay until that check writes
-     *   its result: a later check never goes back to `checking` (spec 21
-     *   section 5.3). Returns `true`.
+     *   its result: a later check never goes back to `checking`. Returns
+     * `true`.
      * - A status the server earned itself (no cause) is left alone.
      */
     followDependencies: (id: string): Effect.Effect<boolean, SqlError> =>

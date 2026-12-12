@@ -111,8 +111,7 @@ export interface AccountHarnessPair {
 }
 
 /**
- * An active read of one account's usage that is due to be tried (spec 06
- * section 18.2):
+ * An active read of one account's usage that is due to be tried:
  *
  * - `endpoint`: the controller reads it from the provider with the account's key.
  * - `harness`: the controller probes the account in `harnessId` on `runnerId`

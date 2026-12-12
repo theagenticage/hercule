@@ -1,8 +1,8 @@
 /**
  * Tests what `pnpm build:desktop` packaged: the release package's signature,
- * what its `app.asar` holds, its Electron fuses (spec 17, §Security
- * baseline), that it starts and quits, and that the test package the other
- * suites run differs from it in one fuse only.
+ * what its `app.asar` holds, its Electron fuses, that it starts and quits,
+ * and that the test package the other suites run differs from it in one fuse
+ * only.
  *
  * Fuses are switches compiled into the Electron binary, which electron-builder
  * flips when it packages the app. Nothing at run time can turn them back.

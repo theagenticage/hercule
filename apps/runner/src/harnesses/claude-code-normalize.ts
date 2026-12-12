@@ -1,8 +1,7 @@
 /**
  * Converts the Claude Agent SDK's message stream into the normalized event
  * taxonomy. `normalize` takes one message and a small mutable state, and
- * returns events. It does not call the SDK or read the clock itself. Spec 06
- * section 6 owns the taxonomy.
+ * returns events. It does not call the SDK or read the clock itself.
  *
  * The state is needed because the taxonomy groups what the SDK reports as a
  * flat sequence of messages:
@@ -383,8 +382,8 @@ const TOOL_KINDS: Readonly<Record<string, ItemKind>> = {
 
 /**
  * The tools that can write files: those whose items are commands or file
- * changes, the two kinds the edit watch keeps windows for (spec 19 section
- * 4.1). Each waits for the gate that marks its start.
+ * changes, the two kinds the edit watch keeps windows for. Each waits for
+ * the gate that marks its start.
  */
 export const FILE_WRITING_TOOLS: ReadonlyArray<string> = Object.entries(TOOL_KINDS)
   .filter(([, kind]) => kind === "command_execution" || kind === "file_change")
@@ -1449,8 +1448,7 @@ const readTurnState = (sdk: Extract<SDKMessage, { type: "result" }>): TurnState 
  * `modelUsage`, not `usage`: the SDK documents `usage` as covering only the
  * main agent loop, and only the current turn in a streaming-input session,
  * which every Hercule session is. `modelUsage` and `total_cost_usd` add up
- * across turns, which is what the usage snapshot must hold (spec 06 section
- * 6.6).
+ * across turns, which is what the usage snapshot must hold.
  */
 const readUsage = (sdk: Extract<SDKMessage, { type: "result" }>): Usage => {
   const models = Object.values(sdk.modelUsage);
@@ -1624,8 +1622,7 @@ const convertTaskStatusToTurnState = (status: "completed" | "failed" | "stopped"
  * turn then waits for the subagent's first frame, so the turn's model is
  * known when it opens. A subagent whose turn is pending or open is left alone:
  * a later `task_started` is never read as a `SendMessage`, because a subagent
- * also wakes by itself when its background shell finishes (spec 06 section
- * 13.6).
+ * also wakes by itself when its background shell finishes.
  */
 const onTaskStarted = (
   state: Normalizing,
@@ -2342,12 +2339,12 @@ type BlockDecision<Type extends AssistantBlockType> =
   | string;
 
 /**
- * The decision for every content block of an assistant message (spec 06
- * section 6.7). Like `CLAUDE_MESSAGE_DECISIONS`, it is checked when the code is
- * compiled: a block type the pinned SDK lists and this table lacks is an error,
- * so an SDK upgrade that adds a block type fails typecheck until someone
- * decides it. A block type this build does not know is not here, and
- * `handleBlock` turns it into a labelled `unknown` item.
+ * The decision for every content block of an assistant message. Like
+ * `CLAUDE_MESSAGE_DECISIONS`, it is checked when the code is compiled: a block
+ * type the pinned SDK lists and this table lacks is an error, so an SDK upgrade
+ * that adds a block type fails typecheck until someone decides it. A block type
+ * this build does not know is not here, and `handleBlock` turns it into a
+ * labelled `unknown` item.
  */
 const CLAUDE_BLOCK_DECISIONS = {
   text: emitAssistantText,

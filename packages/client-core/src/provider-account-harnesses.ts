@@ -1,8 +1,8 @@
 /**
- * What a client says about the harnesses a Provider Account can run in (spec 06
- * section 15.4): which ones it can, and for the others the first reason it
- * cannot. The account sheet's Default harness section reads this, so a
- * harness is struck through for the same reason wherever it is drawn.
+ * What a client says about the harnesses a Provider Account can run in: which
+ * ones it can, and for the others the first reason it cannot. The account
+ * sheet's Default harness section reads this, so a harness is struck through
+ * for the same reason wherever it is drawn.
  */
 import {
   decideAccountKindHarnessSupport,

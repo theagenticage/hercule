@@ -253,12 +253,11 @@ export const SessionSpec = Schema.Struct({
    */
   coordination: Schema.optionalKey(Schema.String),
   /**
-   * The one entry that points the harness at the MCP Gateway (spec 21 section
-   * 4.4). The controller adds it to the frame at each start, a resume
-   * included, and only for a runner that negotiated `buildMcpServersCapability`
-   * for the session's harness, and a harness that declares `mcpPassthrough: "native"`. It is never
-   * stored, so the stored spec has none. A runner that does not know this
-   * field ignores it.
+   * The one entry that points the harness at the MCP Gateway. The controller adds it to the frame
+   * at each start, a resume included, and only for a runner that negotiated
+   * `buildMcpServersCapability` for the session's harness, and a harness that declares
+   * `mcpPassthrough: "native"`. It is never stored, so the stored spec has none. A runner that
+   * does not know this field ignores it.
    */
   mcpServers: Schema.optionalKey(Schema.Array(HarnessMcpServer)),
   /**
@@ -305,9 +304,9 @@ export const SessionSpec = Schema.Struct({
     }),
   ),
   /**
-   * The time limits the runner supervisor enforces on this session (spec 03
-   * section 6.2). The two limits are required: a spec without them is a
-   * controller bug, and the runner has no default of its own to fall back on.
+   * The time limits the runner supervisor enforces on this session. The two
+   * limits are required: a spec without them is a controller bug, and the
+   * runner has no default of its own to fall back on.
    *
    * `idleMs` is optional. With it, the supervisor stops a session that has
    * sat between turns that long, with the exit reason `idle_unload`, which
@@ -1035,8 +1034,7 @@ export type McpServerLeftOutReason = Schema.Schema.Type<typeof McpServerLeftOutR
 
 /**
  * Why a `runtime.warning` names an MCP Server: a reason a start leaves a
- * server out, or one of the two reasons only a refused call has (spec 21
- * section 3.6):
+ * server out, or one of the two reasons only a refused call has:
  *
  * - `not-in-list`: the call named a server that is not in the session's list;
  * - `timed-out`: the call ran past its deadline.

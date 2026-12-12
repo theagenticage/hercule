@@ -1,10 +1,9 @@
 /**
- * The messages between an artifact's frame and the app that hosts it (spec 13,
- * "The artifact frame"). The frame is a sandboxed page served at
- * `/artifact-frame/`, with an opaque origin, so its messages prove nothing
- * about who wrote them: a host takes a message only from its own frame's
- * window (`event.source`), decodes it here, and treats every value as the
- * page's own, which an agent wrote.
+ * The messages between an artifact's frame and the app that hosts it. The
+ * frame is a sandboxed page served at `/artifact-frame/`, with an opaque
+ * origin, so its messages prove nothing about who wrote them: a host takes a
+ * message only from its own frame's window (`event.source`), decodes it here,
+ * and treats every value as the page's own, which an agent wrote.
  *
  * Host to frame: `theme` (CSS variables, posted again on every theme change)
  * and `render` (once per frame). Frame to host: `ready`, `height`, `error`,

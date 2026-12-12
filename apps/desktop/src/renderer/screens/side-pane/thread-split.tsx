@@ -1,7 +1,6 @@
 /**
  * The thread's split: the main pane, which holds the open agent's page, and
- * the side pane of the thread's work beside it while that is open (spec 17
- * §Change views).
+ * the side pane of the thread's work beside it while that is open.
  */
 import {
   Suspense,
@@ -46,8 +45,7 @@ import "./thread-split.css";
 
 /**
  * The side pane, loaded the first time a thread's pane opens, so its code
- * and its surfaces' code stay out of the first screen's chunk (spec 17
- * §What subagents cost).
+ * and its surfaces' code stay out of the first screen's chunk.
  */
 const SidePane = lazy(() => import("./side-pane").then((module) => ({ default: module.SidePane })));
 

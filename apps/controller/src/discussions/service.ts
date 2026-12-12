@@ -1,7 +1,6 @@
 /**
  * The Discussion operations: `discussion.query`, `read`, `create` and `post`,
- * and the methods an Edit Overlap writes through (spec 19
- * sections 4.3 and 5.5).
+ * and the methods an Edit Overlap writes through.
  *
  * The checks of an operation run in the order spec 11 section 1.5 fixes:
  * `forbidden`, then `validation`, then `not_found`, then `cap_exceeded`.
@@ -100,8 +99,8 @@ export interface OverlapFile extends RepositoryRef {
 }
 
 /**
- * An overlap Discussion of a repository that is not full (spec 19 section
- * 2.1), with the sessions asked about that take part in it.
+ * An overlap Discussion of a repository that is not full, with the
+ * sessions asked about that take part in it.
  */
 interface OpenOverlapDiscussion {
   readonly id: string;

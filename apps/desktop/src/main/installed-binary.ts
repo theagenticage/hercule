@@ -1,7 +1,6 @@
 /**
  * The Hercule binary installed on this Mac, `~/.local/bin/hercule`, which main
- * runs to find and start Hercule, and to read its setup URL. Spec 15 §4 owns
- * the commands and their `--json` output.
+ * runs to find and start Hercule, and to read its setup URL.
  *
  * Main asks the binary rather than reading the Hercule Home itself: it never
  * names a Home or a file in one. Every command runs with every `HERCULE_*`

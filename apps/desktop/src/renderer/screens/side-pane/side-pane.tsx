@@ -1,7 +1,6 @@
 /**
  * The thread's side pane, to the right of the open page: a container of
- * surfaces shown as tabs, kept per work (spec 14 §Subagents on the thread
- * surface, spec 17 §The thread and §Change views). The thread's split loads
+ * surfaces shown as tabs, kept per work. The thread's split loads
  * this module lazily, the first time a pane opens, so its code stays out of
  * the first screen's chunk.
  */

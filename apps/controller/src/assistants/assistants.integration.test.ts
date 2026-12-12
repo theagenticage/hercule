@@ -39,7 +39,7 @@ const SYSTEM_PROMPT =
 
 /**
  * The standing heartbeat prompt every new assistant gets. The scheduler queues
- * it on the assistant's conversation at each heartbeat. Spec 12 §8.2 owns it.
+ * it on the assistant's conversation at each heartbeat.
  */
 const HEARTBEAT_PROMPT =
   "This is a scheduled heartbeat, not a message from the user. Check what you are waiting on: runs you started, subscriptions you hold, tasks you own, reminders that are due. Do not invent work and do not repeat old tasks from earlier in this conversation. If nothing needs the user's attention, reply exactly `NO_REPLY`. Otherwise write only the message the user should read: what changed, what you propose, plus any small updates worth mentioning alongside it. If a decision is needed, create a notification so it reaches the user wherever they are.";

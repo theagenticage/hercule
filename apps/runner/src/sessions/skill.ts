@@ -11,8 +11,7 @@
  * The texts are kept minimal on purpose. The CLI's own help is generated from
  * the contract, so it is always current, while anything written out here is a
  * second copy that can go stale. So the texts name only the three help forms,
- * and `skill.test.ts` checks that against the contract's CLI table. Spec 11
- * section 6.3 owns the rule.
+ * and `skill.test.ts` checks that against the contract's CLI table.
  *
  * The orientation also names `hercule github-token`. It is a command that runs
  * on the runner, like `hercule git-credential`, so it is not in the contract's
@@ -20,11 +19,10 @@
  *
  * One section of the skill is the exception: "Discussions and the wiki" names
  * the commands an agent needs the moment another session reaches it, with an
- * example each, so it can act without first reading the help (spec 19 section
- * 7.2). The test checks that every command the section names exists. What
- * belongs in a Wiki is not written out here: the section quotes the
- * contract's `WIKI_WRITING_RULES`, which the session's start-up paragraph and
- * the CLI's help quote too.
+ * example each, so it can act without first reading the help. The test checks
+ * that every command the section names exists. What belongs in a Wiki is not
+ * written out here: the section quotes the contract's `WIKI_WRITING_RULES`,
+ * which the session's start-up paragraph and the CLI's help quote too.
  */
 import { WIKI_WRITING_RULES } from "@hercule/contract";
 

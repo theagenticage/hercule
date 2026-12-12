@@ -1,6 +1,4 @@
-/* The heights of the rows that follow their text (spec 17 §Settings,
-   Appearance: "Rows grow with their text; none has a fixed height that clips
-   it").
+/* The heights of the rows that follow their text.
 
    A row holds one or two lines of text, so its height is the height it has at
    the default Text size plus the step once for each line: `--text-size-step`

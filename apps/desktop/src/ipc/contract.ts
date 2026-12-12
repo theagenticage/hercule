@@ -528,7 +528,7 @@ export const RENDERER_TO_MAIN_IPC_CHANNELS = {
    * Returns the id of the runner that answers on 127.0.0.1 at the port, or
    * null when nothing answers there, or something that is not a runner does.
    * Main sends only `GET http://127.0.0.1:<port>/identity`: the request names
-   * the port and nothing else. See spec 17 (§The "local" runner).
+   * the port and nothing else.
    *
    * Only the ten ports a runner's identity endpoint can listen on are
    * accepted. Any other port would let the page make main probe every

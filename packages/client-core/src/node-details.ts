@@ -1,7 +1,6 @@
 /**
  * The card a node of the workflow graph opens: what the step or trigger does,
- * one label and value row per field its definition sets (spec 17
- * §Workflows, "The open workflow", "A step's card").
+ * one label and value row per field its definition sets.
  *
  * On a run's page the card shows the run instead: where the run is at the
  * node, what its latest visit did and used, each time the run came to it, and

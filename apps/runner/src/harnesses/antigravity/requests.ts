@@ -1,8 +1,7 @@
 /**
  * Converts what Antigravity's `agy` asks the user (an approval or a form of
  * questions) into the decisions and questions Hercule shows, and converts the
- * user's decision or answers back into the ACP reply `agy` expects. Spec 06
- * section 6.5 ("Antigravity's Requests") owns the rules.
+ * user's decision or answers back into the ACP reply `agy` expects.
  */
 import type { NonEmptyReadonlyArray } from "effect/Array";
 import type {

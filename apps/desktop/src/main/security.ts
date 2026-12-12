@@ -1,6 +1,6 @@
 /**
  * The security hooks main installs on every web contents and every session
- * the app creates. Spec 17 (§Security baseline) owns the rules. Every rule
+ * the app creates. Every rule
  * refuses outright except one: which links open in the browser. `isHttpUrl`
  * makes that decision and is tested without Electron.
  */

@@ -223,8 +223,7 @@ const CRUMB_TEXT = "max-w-[120px] truncate";
  *
  * The thread's page and the draft thread screen draw this row instead of the
  * shell's top bar, because the shell's title would repeat the same
- * information one row higher. Spec 14
- * §The thread surface owns the row.
+ * information one row higher.
  */
 export function ThreadChrome({
   crumb,

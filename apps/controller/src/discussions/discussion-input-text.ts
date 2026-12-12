@@ -146,10 +146,9 @@ const buildTextWithEntries = (
 };
 
 /**
- * Builds the text of the Discussion Input of session `sessionId` (spec 19
- * section 5.4): each entry as its own paragraphs, then the new-Posts line.
- * Returns the text with the entries and new-Posts mentions it names. The
- * text is bounded:
+ * Builds the text of the Discussion Input of session `sessionId`: each
+ * entry as its own paragraphs, then the new-Posts line. Returns the text
+ * with the entries and new-Posts mentions it names. The text is bounded:
  *
  * - at most 5 entries, 5 files per entry and 5 sessions per file;
  * - at most 10 Discussions on the new-Posts line;

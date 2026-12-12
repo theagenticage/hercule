@@ -1,7 +1,7 @@
 /**
  * The Master Key: one 32-byte key per controller machine, created at first run
- * and used to encrypt every secret value in the controller database (spec 13
- * section 2.2, ADR 0015).
+ * and used to encrypt every secret value in the controller database (ADR
+ * 0015).
  *
  * Where it lives, by platform:
  *

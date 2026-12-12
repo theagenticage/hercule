@@ -3,8 +3,7 @@
  * There is one row per option: each repo's main workspace, a new worktree,
  * and every live worktree of the project. Each row explains itself on its
  * second line. A row the user cannot pick is dimmed with the reason, never
- * hidden, so the user learns why it is not available. Spec 14 §The composer
- * owns the Workspace selector.
+ * hidden, so the user learns why it is not available.
  *
  * "No workspace" is usually not offered: a project with a repo always works
  * in one of its workspaces. "No workspace" is the only row when there is no

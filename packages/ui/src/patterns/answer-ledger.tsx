@@ -37,7 +37,7 @@ export interface AnswerLedgerRow<Id extends string> {
  *
  * Each row extends 8px past its column on both sides, so the hover background
  * has room around the label while the label stays on the left edge of the
- * text above the ledger. Spec 14 §Answers as a ledger owns the layout.
+ * text above the ledger.
  */
 export function AnswerLedger<Id extends string>({
   rows,

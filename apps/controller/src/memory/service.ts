@@ -1,7 +1,6 @@
 /**
  * The memory operations: `memory.list`, `search`, `read`, `write`, `append`
- * and `delete`, over an assistant's `core` and its topics (spec 11 section
- * 6.4, spec 12 section 6).
+ * and `delete`, over an assistant's `core` and its topics.
  *
  * Every operation names the assistant by id or as `me`. The checks run in the
  * order the API promises, and the first that fails is the answer:

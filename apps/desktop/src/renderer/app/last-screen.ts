@@ -1,6 +1,5 @@
 /**
- * The last screen, which the app opens again at launch (spec 17 §Native
- * behaviour).
+ * The last screen, which the app opens again at launch.
  *
  * Every screen in the shell counts: the new-thread screen, a thread, a
  * subagent's page, an assistant's Conversation, the Office, and each screen

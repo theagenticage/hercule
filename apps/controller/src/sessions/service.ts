@@ -4197,8 +4197,8 @@ const make = Effect.gen(function* () {
      * - another input of the session is sent and not yet answered: the
      *   runner takes one input per turn boundary (`holdsInputOnTheWire`);
      * - for `idle`, another input of the session waits to be sent. Every
-     *   other waiting input goes before a Discussion Input (spec 19 section
-     *   5.3), and the session is told when that input's turn ends. A busy
+     *   other waiting input goes before a Discussion Input, and the session
+     * is told when that input's turn ends. A busy
      *   session's waiting inputs wait for its turn's end, so they do not stop
      *   a Discussion Input steered into the running turn.
      *
@@ -4768,7 +4768,7 @@ const make = Effect.gen(function* () {
           yield* workspaces.touched(session.workspaceId, at);
         }
         // `exited` is final, so a stray event after it is still recorded but
-        // never brings the session back to life. Spec 06 §4.1 owns the rule.
+        // never brings the session back to life.
         //
         // `session.started` moves only a `starting` session to `idle`. The
         // answer to the input the start carried is read as soon as it

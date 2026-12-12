@@ -204,8 +204,7 @@ function EdgeLabel({
  *   listens, quieter ink on a card the run did not reach or passed by,
  *   "×2" after the id of a step the run came to twice, and the tone of
  *   each edge and of each stub to the end. When a node's state changes while
- *   the graph is open, its ring and mark come in (spec 17 §Workflows,
- *   "Workflows' motion", items 4 and 5). A card's Open thread calls
+ *   the graph is open, its ring and mark come in. A card's Open thread calls
  *   `onOpenSession`.
  * - A click on a node opens its card under it, and moves the focus to the
  *   card, which is a dialog. A click on the same node, Escape, or a click

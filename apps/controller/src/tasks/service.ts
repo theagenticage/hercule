@@ -403,8 +403,8 @@ const INITIATIVE_IS_CLOSED =
   "ask the user to reopen it, or name another initiative";
 
 /**
- * The stage of every Task a Thread makes or starts on (spec 09, "Which Task a
- * session gets"). A Task made from things for a Thread starts here too.
+ * The stage of every Task a Thread makes or starts on. A Task made from
+ * things for a Thread starts here too.
  */
 export const NEW_THREAD_TASK_STAGE: TaskStage = "exploring";
 

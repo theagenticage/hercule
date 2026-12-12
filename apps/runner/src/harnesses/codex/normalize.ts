@@ -2,7 +2,7 @@
  * Converts the app-server's notifications into normalized harness events.
  * It takes one decoded frame and mutable state for one Codex thread, and
  * returns events. It uses no process, no socket, and no clock other than the
- * wall clock. Spec 06 section 6 owns the event taxonomy.
+ * wall clock.
  *
  * The state is mutable because it tracks progress through the session:
  *
@@ -19,8 +19,7 @@
  * Typecheck fails when a Codex upgrade adds a method nobody decided yet. A
  * method or an item type the pinned release does not list, which a newer Codex
  * can send, becomes an `unknown` item with a label and the frame in `raw`, so
- * nothing is lost and a live session survives it (spec 06 sections 6.7 and
- * 10.2).
+ * nothing is lost and a live session survives it.
  */
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
@@ -233,8 +232,7 @@ const buildNotificationRaw = (payload: unknown): ReturnType<typeof buildRaw> =>
  * - The root's `userMessage` echoes input the adapter already reported, so it
  *   is `null`. `classifyItem` reports a subagent's `userMessage` instead: it
  *   holds the task input its parent gave the subagent.
- * - `hookPrompt` is `null` because hooks are trimmed on purpose (spec 06
- *   section 6.7).
+ * - `hookPrompt` is `null` because hooks are trimmed on purpose.
  * - `enteredReviewMode` and `exitedReviewMode` are `null` because they are
  *   shown as a notice, not as an item (`buildReviewNotice`).
  */
@@ -649,8 +647,7 @@ const subtractTokenCounts = (total: TokenCounts, earlier: TokenCounts): TokenCou
 /**
  * Returns `counted` plus how much each count grew from `previous` to `total`.
  * A count that went down adds nothing: Codex resets its total when the
- * context window overflows, and a usage snapshot never goes down (spec 06
- * section 6.6).
+ * context window overflows, and a usage snapshot never goes down.
  */
 const addTotalGrowth = (
   counted: TokenCounts,
@@ -665,8 +662,8 @@ const addTotalGrowth = (
 
 /**
  * Builds a usage snapshot from Codex's counts. Codex counts cached reads
- * inside its input, while the four parts of a snapshot never overlap (spec 06
- * section 6.6), so the cached reads are subtracted from the input.
+ * inside its input, while the four parts of a snapshot never overlap, so the
+ * cached reads are subtracted from the input.
  */
 const buildUsage = (counts: TokenCounts): Usage => ({
   inputTokens: clampCount(counts.inputTokens - counts.cachedInputTokens),

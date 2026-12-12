@@ -1,7 +1,7 @@
 /**
- * Snoozing a row (`session.snooze`, `session.unsnooze`, spec 17 section
- * Sidebar, "The Snoozed shelf"), from the sidebar row's context menu and from
- * the thread's More menu, and the clock that wakes a snoozed row.
+ * Snoozing a row (`session.snooze`, `session.unsnooze`), from the sidebar
+ * row's context menu and from the thread's More menu, and the clock that
+ * wakes a snoozed row.
  */
 import { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";

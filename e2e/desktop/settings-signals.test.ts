@@ -1,7 +1,6 @@
 /**
  * Tests Settings > Signals in the packaged app, signed in to a real
- * controller with two GitHub Connections, "work" and "personal" (spec 17
- * §Settings, Signals, and §Testing):
+ * controller with two GitHub Connections, "work" and "personal":
  *
  * - the Settings list's Signals row opens the section, which draws GitHub
  *   with a segment for all its Connections and one for each Connection;

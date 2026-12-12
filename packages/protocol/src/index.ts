@@ -134,8 +134,7 @@ export {
  *   `SessionInterrupt`. A capability with a fallback would not be safe here.
  *   A controller that ignored `subagentId` would book a subagent's turns to
  *   the session's own agent, and a runner that ignored it would stop the
- *   whole session where the user asked to stop one subagent (spec 03
- *   section 2.2).
+ *   whole session where the user asked to stop one subagent.
  * - Version 4 prevents older peers from displaying incomplete usage as exact.
  * - Version 5 added the `output_too_large` failure of a workspace step. An
  *   older controller could not decode it and would close the socket on it,

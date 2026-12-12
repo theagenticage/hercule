@@ -22,11 +22,11 @@ import {
 } from "../../../../../screens/settings/mcp-servers/server-projects";
 
 /**
- * Renders the Projects section of the page of the server `view` (spec 17
- * §Settings, MCP servers): one box for each project and one for the threads
- * without a project. It reads the projects, the default list and the other
- * servers, because whether a box can be ticked depends on the other server of
- * the same name that its list may already name.
+ * Renders the Projects section of the page of the server `view`: one box for
+ * each project and one for the threads without a project. It reads the
+ * projects, the default list and the other servers, because whether a box can
+ * be ticked depends on the other server of the same name that its list may
+ * already name.
  */
 export function ProjectBoxes({ view }: { readonly view: McpServerView }): JSX.Element {
   const { client } = useRouteContext({ from: "/_connected" }).controller;

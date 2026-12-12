@@ -1,7 +1,7 @@
 /**
  * Loads the code of a side pane surface once, on demand, and remembers it, so
- * the surface is out of the first screen's chunk (spec 17 §What change views
- * cost) and opening a tab never goes through React's Suspense.
+ * the surface is out of the first screen's chunk and opening a tab never goes
+ * through React's Suspense.
  *
  * `React.lazy` suspends on its first render even when its chunk is already
  * loaded. React then commits the fallback and holds the reveal for its

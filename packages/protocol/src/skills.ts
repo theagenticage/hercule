@@ -34,8 +34,7 @@ export type SkillRevisionHash = Schema.Schema.Type<typeof SkillRevisionHash>;
  * hello when it fetches the Skill Revisions a `SessionStart` names and gives
  * them to the harness; the controller lists it when it sends
  * `SessionStart.skills`. A runner without it still gets the start, only
- * without the field, so its session runs with no library skills (spec 03
- * section 2.2).
+ * without the field, so its session runs with no library skills.
  */
 export const SKILLS_CAPABILITY = "skills";
 

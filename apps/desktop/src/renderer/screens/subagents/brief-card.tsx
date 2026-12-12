@@ -1,7 +1,6 @@
 /**
  * The brief card: the first block of a subagent's page, holding the work its
- * parent handed it (spec 14 §Subagents on the thread surface, spec 17
- * §Thread, Subagents).
+ * parent handed it.
  */
 import { useState, type JSX } from "react";
 import { describeBriefSource } from "@hercule/client-core";

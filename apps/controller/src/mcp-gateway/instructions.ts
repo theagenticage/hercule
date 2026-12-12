@@ -1,7 +1,6 @@
 /**
- * The `instructions` the MCP Gateway sends with its first answer (spec 21
- * section 3.2). It is one line, because Codex shows the model that line and
- * no tool names.
+ * The `instructions` the MCP Gateway sends with its first answer. It is one
+ * line, because Codex shows the model that line and no tool names.
  */
 
 /** The longest instructions line, in characters. */

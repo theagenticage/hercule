@@ -8,11 +8,10 @@
  * It checks a stricter rule: the only commands in the text are help commands.
  * A worked example command would be a second copy of the contract, and because
  * the skill text is written by hand, nothing else would catch it going stale.
- * Spec 11 section 6.3 owns the rule.
  *
- * The section "Discussions and the wiki" is the one exception (spec 19 section
- * 7.2): it gives worked examples, so the test checks instead that every
- * command it names is a noun and verb this build has.
+ * The section "Discussions and the wiki" is the one exception: it gives worked
+ * examples, so the test checks instead that every command it names is a noun
+ * and verb this build has.
  */
 import { describe, expect, it } from "vitest";
 import { CLI } from "@hercule/contract";

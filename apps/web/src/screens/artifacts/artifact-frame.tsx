@@ -101,11 +101,11 @@ const useFrameTheme = (): ThemeMessage => {
 const NAVIGATED = "This artifact tried to open another page";
 
 /**
- * Checks that the user just clicked or pressed a key in `frame` (spec 13
- * section 13). The page may post without `hercule.send`, which checks its own
- * activation, so the app checks again. Activation alone is not enough: opening
- * the thread was a click too. A click or key press in the frame also gives
- * it the focus, which a page cannot take on its own.
+ * Checks that the user just clicked or pressed a key in `frame`. The page may
+ * post without `hercule.send`, which checks its own activation, so the app
+ * checks again. Activation alone is not enough: opening the thread was a click
+ * too. A click or key press in the frame also gives it the focus, which a page
+ * cannot take on its own.
  */
 const isActedOn = (frame: HTMLIFrameElement): boolean =>
   navigator.userActivation.isActive && document.activeElement === frame;

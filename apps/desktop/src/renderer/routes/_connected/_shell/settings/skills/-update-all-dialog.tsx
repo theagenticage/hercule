@@ -15,11 +15,10 @@ import { ConfirmDialog } from "../../../../../screens/confirm-dialog";
 import { InlineCode } from "../../../../../screens/inline-code";
 
 /**
- * Renders the confirmation Update all asks for (spec 17 §Settings, Skills,
- * Updates): "Update 3 skills?", the skills that take their update, and each
- * skill whose update may change approvals, by the badge's rule, with that
- * update's warning lines. The user never applies such an update without
- * seeing it.
+ * Renders the confirmation Update all asks for: "Update 3 skills?", the
+ * skills that take their update, and each skill whose update may change
+ * approvals, by the badge's rule, with that update's warning lines. The
+ * user never applies such an update without seeing it.
  *
  * The confirmation shows the updates of the list as it is read now, and
  * Update all sends exactly those with `skill.applyUpdates`. A `conflict`

@@ -26,8 +26,8 @@ import { useMinuteClock } from "@hercule/ui";
  *   instead. The bar is on every screen in the shell, so it must never be the
  *   reason a screen fails to render.
  * - A screen that draws its own header sets `staticData.ownsTopBar`, and the
- *   bar then hides so the title does not show twice (spec 14 §The thread
- *   surface). The zone warning still shows: no other place renders it, and
+ *   bar then hides so the title does not show twice. The zone warning still
+ * shows: no other place renders it, and
  *   without it that screen would show times in the wrong zone with no
  *   explanation.
  */

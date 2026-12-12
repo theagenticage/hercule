@@ -885,7 +885,7 @@ const make = Effect.gen(function* () {
                   secrets.set(buildProviderAccountOwner(id), name, Redacted.make(value)),
                 { discard: true },
               );
-              // The new key may belong to someone else. See spec 06 section 11.
+              // The new key may belong to someone else.
               yield* accounts.clearIdentity(id, at);
               // An answer to a probe sent with the old key must not be stored.
               // It also clears the account's failure and expiry warning.
@@ -1059,8 +1059,8 @@ const make = Effect.gen(function* () {
      * - A `create-token` kind must return one, else `InvalidState`. It is
      *   stored as the account's credential Secret, the account's expiry
      *   becomes one year from now, and its identity and plan label are
-     *   cleared, because the new token may belong to someone else (spec 06
-     *   section 11). All of it is one transaction.
+     *   cleared, because the new token may belong to someone else. All of it
+     * is one transaction.
      *
      * Every accepted sign-in advances the account's credential generation in
      * the same transaction, so a probe sent before the sign-in is ignored when
@@ -1115,7 +1115,7 @@ const make = Effect.gen(function* () {
               }
               yield* secrets.set(buildProviderAccountOwner(id), secretName, Redacted.make(token));
               yield* storeCredentialExpiry(id, computeTokenExpiry(at), at);
-              // The new token may belong to someone else. See spec 06 section 11.
+              // The new token may belong to someone else.
               yield* accounts.clearIdentity(id, at);
               // The new token may be someone else's, so its readings no longer apply.
               yield* accountUsage.clear(id);

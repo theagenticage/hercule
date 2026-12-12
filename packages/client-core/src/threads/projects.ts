@@ -3,7 +3,7 @@
  * project, because the project bounds everything the composer offers below
  * it: its repos and its workspaces. Each row shows how many repos, threads and
  * workspaces the project has, so the user can choose by what is in a project
- * rather than by its name alone. Spec 14 §The composer owns the picker.
+ * rather than by its name alone.
  */
 import type { Project, Resource, Session, Workspace } from "@hercule/contract";
 import { pickProjectTone, type ProjectTone } from "./tone";

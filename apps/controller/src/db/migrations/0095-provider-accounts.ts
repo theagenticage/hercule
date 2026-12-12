@@ -1,6 +1,5 @@
 /**
- * Turns every Provider Instance into a Provider Account (spec 06 section 19,
- * spec 04 "Provider account rows", ADR 0048).
+ * Turns every Provider Instance into a Provider Account (ADR 0048).
  *
  * Every instance becomes one account with the same id, and nothing is dropped
  * or split per runner. The instance's harness decides the provider and the
@@ -137,8 +136,8 @@ const addNumber = (name: string, isTaken: (label: string) => boolean): string =>
 };
 
 /**
- * Works out each account's label from its instances, oldest first (spec 06
- * section 19). Returns the label by instance id, `null` for no label.
+ * Works out each account's label from its instances, oldest first. Returns
+ * the label by instance id, `null` for no label.
  */
 const assignLabels = (instances: ReadonlyArray<InstanceRow>): Map<string, string | null> => {
   const labels = new Map<string, string | null>();

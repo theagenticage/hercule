@@ -1,7 +1,6 @@
 /**
  * Adds the `review` grants to the shipped `assistant` and `unrestricted`
- * profiles in a database that already has them (spec 13, "The `review`
- * grants in the shipped profiles").
+ * profiles in a database that already has them.
  *
  * Seeding inserts a profile only if it is absent, so a profile seeded by an
  * earlier build never gains a grant added later. Both profiles get

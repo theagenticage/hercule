@@ -1,6 +1,5 @@
 /**
- * Adds what spawn bounds and invalid workflows need (spec 10 section 5,
- * spec 07 section 2.5):
+ * Adds what spawn bounds and invalid workflows need:
  *
  * - `trigger_effects` gains the state `held`: an event the trigger matched
  *   and keeps, instead of starting a run, until the trigger is resumed and

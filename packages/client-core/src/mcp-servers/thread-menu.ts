@@ -1,8 +1,7 @@
 /**
  * What the composer shows of a Thread's MCP Servers: the submenu under the
- * `+` button and the picker that opens from it (spec 17, the composer's `+`
- * menu). The Thread's list is `mcpServerIds`: the draft's own list, or the
- * ids of `Session.mcpServers`.
+ * `+` button and the picker that opens from it. The Thread's list is
+ * `mcpServerIds`: the draft's own list, or the ids of `Session.mcpServers`.
  *
  * A menu holds two things between renders, both small: the order of the names
  * (`orderMenuNames`, taken when the menu opens, so no row jumps while the

@@ -1,6 +1,5 @@
 /**
- * The update check of Skills with a GitHub source (spec 11 §2 `skill.check`,
- * spec 04 "Skill rows").
+ * The update check of Skills with a GitHub source.
  *
  * A check pass groups its Skills by repository and branch. Each group reads
  * the branch's commit once. A Skill whose stored upstream commit is that

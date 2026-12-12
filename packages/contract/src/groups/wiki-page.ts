@@ -58,8 +58,7 @@ export const MAX_WIKI_REVISIONS_LISTED = 50;
  * What belongs in a Wiki and what does not, as every agent that may write
  * pages is told it. The start-up paragraph of a session, the `hercule` skill
  * and the help of `wiki-page create` and `wiki-page update` all quote this
- * one text, so the rule cannot read differently in two places (spec 19
- * section 7.1).
+ * one text, so the rule cannot read differently in two places.
  *
  * It exists because a session sees only its own task and a few page titles.
  * Told only to write down what it learned, each session wrote a page about

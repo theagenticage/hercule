@@ -19,7 +19,7 @@
  * The messages and the agent's prose are rendered as markdown. While a
  * running turn's last message is still being written, the code of the
  * prose's last block stays plain, so a code block is never coloured before
- * it is finished. Spec 14 §The thread surface owns the turn's layout.
+ * it is finished.
  */
 import type { JSX, ReactNode, RefObject } from "react";
 import { showsTurnDivider, type ThreadTurn, type ThreadUserMessage } from "@hercule/client-core";

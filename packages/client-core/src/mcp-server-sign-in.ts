@@ -9,9 +9,8 @@ const LAST_PORT = 65535;
  *
  * A browser cannot listen on a port, so nothing listens there. After the
  * user approves the sign-in, the browser shows an error page for this
- * address, and the user pastes that address back (spec 14, Settings > MCP
- * servers). The address carries the `code` and `state` the controller needs
- * for `mcpServer.finishSignIn`.
+ * address, and the user pastes that address back. The address carries the
+ * `code` and `state` the controller needs for `mcpServer.finishSignIn`.
  */
 export const buildPastedRedirectUri = (): string => {
   const port =

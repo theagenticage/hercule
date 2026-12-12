@@ -11,7 +11,7 @@
  * spawn --access-mode`, an Agent's mode). The controller then runs the
  * session in the nearest less permissive mode,
  * `findNearestSupportedAccessMode`, and writes a Runtime Notice. When the current value is such a mode, its row's reason names the
- * mode it runs as. Spec 06 §8.4 owns the rule.
+ * mode it runs as.
  */
 import {
   ACCESS_MODE_CHAIN,

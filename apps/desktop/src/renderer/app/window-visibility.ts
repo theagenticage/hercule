@@ -1,7 +1,6 @@
 /**
  * Whether the window can be seen, for the hooks that hold a live topic, or
- * draw what it delivers, only while someone can see the window (spec 17
- * §Rules, rule 3).
+ * draw what it delivers, only while someone can see the window.
  */
 import { useSyncExternalStore } from "react";
 

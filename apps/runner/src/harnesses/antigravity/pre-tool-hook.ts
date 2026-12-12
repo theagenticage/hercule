@@ -389,10 +389,9 @@ const decodeCall = (input: RawInput): DecodedCall | undefined => {
  * is best effort.
  *
  * It runs for every call, before the decision, including a call the hook then
- * denies. A failed item can still have an attribution window (spec 19 section
- * 4.1 forgets only the windows of declined items), and a mark taken early
- * bounds that window. Without a mark the observer would not know where the
- * window starts.
+ * denies. A failed item can still have an attribution window, and a mark
+ * taken early bounds that window. Without a mark the observer would not know
+ * where the window starts.
  */
 const takeMark = (
   call: DecodedCall,
@@ -868,9 +867,9 @@ const decide = (
  * edit-watch mark as a side effect. `input` is undefined when stdin could not
  * be read, and `INPUT_TOO_LARGE` when it held more than the hook reads.
  *
- * `agy` lets the tool run when the hook fails (since 1.5.25, spec 06 section
- * 8.1), so any unexpected error still ends in a valid answer: a denial that
- * says the check failed, unless the rules say Full access.
+ * `agy` lets the tool run when the hook fails (since 1.5.25), so any
+ * unexpected error still ends in a valid answer: a denial that says the
+ * check failed, unless the rules say Full access.
  */
 export const answerPreToolCall = (
   input: RawInput,

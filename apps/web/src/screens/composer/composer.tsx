@@ -66,8 +66,7 @@ const isFileDrag = (event: DragEvent): boolean => event.dataTransfer.types.inclu
  * agent's question. It edits the thread's list, not the answer, so it does.
  * Set it to `false` to draw the row off, as the attach row is while
  * answering, with `SERVERS_OFF_WHILE_ANSWERING` as the reason. This is the
- * one place that decides it. Decided by Rogier, 2026-11-22 (spec 17, the `+`
- * menu, answer mode).
+ * one place that decides it. Decided by Rogier, 2026-11-22.
  */
 const SERVERS_WORK_WHILE_ANSWERING = true;
 const SERVERS_OFF_WHILE_ANSWERING = "Not while answering a question";

@@ -4,7 +4,7 @@ import { cn } from "@hercule/ui";
 /**
  * Renders the content column below a screen's header row: up to 800px wide
  * and centred. The thread screen, the new thread screen and an assistant's
- * conversation screen all use it. Spec 14 §The thread surface sets the width.
+ * conversation screen all use it.
  *
  * Beside a Thread Card that sits inline (`data-inline-card`, set by
  * `ThreadCardHost`), the column stays centred while that leaves it 32px clear

@@ -1,7 +1,6 @@
 /**
- * The one mark of Review Comments that wait on the user (spec 17 §Change
- * views, Review Comments): an amber bubble with their count, on a Changes
- * tab, a card row and an Agents row.
+ * The one mark of Review Comments that wait on the user: an amber bubble
+ * with their count, on a Changes tab, a card row and an Agents row.
  */
 import type { JSX } from "react";
 import { ChatIcon } from "../../icons/chat";

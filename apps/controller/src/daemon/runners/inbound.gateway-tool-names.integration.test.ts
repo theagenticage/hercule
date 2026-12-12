@@ -1,8 +1,8 @@
 /**
  * Tests what the controller stores when a runner reports a call of a gateway
- * tool, over the runner socket against a real controller (spec 21 section
- * 3.4): a tool the gateway offers under a changed name is stored under its own
- * name, and everything else is stored as the runner sent it.
+ * tool, over the runner socket against a real controller: a tool the gateway
+ * offers under a changed name is stored under its own name, and everything
+ * else is stored as the runner sent it.
  *
  * The runner only knows the name the harness used, so the controller maps it
  * back from the tools the server stores. The same holds for the tool an

@@ -153,8 +153,7 @@ export const ProviderAccount = Schema.Struct({
   /**
    * Set when the provider refused the account's credential, with the
    * provider's own words and when it refused. `null` when it did not, and
-   * again once a read succeeds or a new credential is stored (spec 06
-   * section 15.6).
+   * again once a read succeeds or a new credential is stored.
    */
   failure: Schema.NullOr(Schema.Struct({ message: Schema.String, failedAt: Timestamp })),
   snapshots: Schema.Array(CapabilitySnapshot),

@@ -19,8 +19,8 @@ const namesNoServer = (error: unknown): boolean =>
   isNotFound(error) || error instanceof RequestError;
 
 /**
- * Settings > MCP servers, the page of one server (spec 17 §Settings, MCP
- * servers): its heading with the source (the plugin, or "Added by URL") and the address, the status band
+ * Settings > MCP servers, the page of one server: its heading with the
+ * source (the plugin, or "Added by URL") and the address, the status band
  * with its one button, the Server section, Tools, Projects and Remove. The
  * header reads "Settings / MCP servers / <name>", with the list linked, and
  * has nothing on the right.

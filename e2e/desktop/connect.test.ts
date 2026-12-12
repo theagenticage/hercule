@@ -1,11 +1,10 @@
 /**
- * Tests connecting the desktop app to a controller (spec 17, §Reaching the
- * controller): main's connect check and what it does with a controller, and the
- * connect screen the app opens on when the saved controller is down.
- * `connect-refusals.test.ts` tests the addresses that are not a usable
- * controller. An app with no saved controller opens on the first run's welcome,
- * so the tests connect through the first run's remote screen, which runs the
- * same check.
+ * Tests connecting the desktop app to a controller: main's connect check and
+ * what it does with a controller, and the connect screen the app opens on when
+ * the saved controller is down. `connect-refusals.test.ts` tests the addresses
+ * that are not a usable controller. An app with no saved controller opens on
+ * the first run's welcome, so the tests connect through the first run's remote
+ * screen, which runs the same check.
  *
  * Each test starts the packaged test package with a fresh user data
  * directory. A controller is the compiled binary in a scratch Hercule Home;

@@ -1,6 +1,5 @@
 /**
- * Adds Artifacts (spec 04, "Artifacts live in the database"; spec 02,
- * Artifact).
+ * Adds Artifacts.
  *
  * `artifacts` holds one row per artifact, keyed by its UUIDv7 `id`: the
  * session that put it, its kind (only `html`), and when and by whom it was

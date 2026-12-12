@@ -1,9 +1,8 @@
 /**
- * The periodic read of the latest release of every harness (spec 06 section
- * 2): every installed harness, enabled or not, at controller start and then
- * every hour. Installed means compiled into the binary, so the list is fixed
- * when the controller starts and enabling a plugin never adds a harness to
- * read.
+ * The periodic read of the latest release of every harness: every installed
+ * harness, enabled or not, at controller start and then every hour.
+ * Installed means compiled into the binary, so the list is fixed when the
+ * controller starts and enabling a plugin never adds a harness to read.
  *
  * What is read and what is stored is decided by
  * `HarnessReleases.refreshLatestReleases`. This module only repeats it.

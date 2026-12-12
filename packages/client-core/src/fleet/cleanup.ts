@@ -2,9 +2,8 @@
  * The pure logic behind cleaning up a machine's disk on the desktop Fleet
  * screen: which workspaces are idle candidates, the rows both the machine
  * page's "Largest idle workspaces" and the cleanup dialog draw, the dialog
- * itself, and the archive-then-remove call (spec 17 §A machine's page point 5
- * and §The cleanup dialog). What happens to a cleanup after the press is in
- * `cleanup-progress.ts`.
+ * itself, and the archive-then-remove call. What happens to a cleanup after
+ * the press is in `cleanup-progress.ts`.
  *
  * The flow, as the desktop runs it:
  *

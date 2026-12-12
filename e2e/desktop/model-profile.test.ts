@@ -1,8 +1,8 @@
 /**
- * Tests a project's Model Profile through the release binary (spec 06 sections
- * 17.8 and 17.9): a second profile is created and filled, a project names it,
- * a Thread started in that project without a model starts on the profile's
- * default entry, and deleting the profile clears the project's choice.
+ * Tests a project's Model Profile through the release binary: a second profile
+ * is created and filled, a project names it, a Thread started in that project
+ * without a model starts on the profile's default entry, and deleting the
+ * profile clears the project's choice.
  *
  * Everything the test arranges and checks goes through the CLI, the surface
  * agents use. Only the arrangement of a runner needs more: a scripted runner

@@ -1,7 +1,7 @@
 /**
- * What the Providers page draws for a Provider Account's Account Usage (spec 06
- * section 18, spec 17 §Settings, Providers): the card's gauge and the account
- * sheet's Usage section both read this, so they cannot disagree.
+ * What the Providers page draws for a Provider Account's Account Usage: the
+ * card's gauge and the account sheet's Usage section both read this, so they
+ * cannot disagree.
  */
 import type { AccountUsageReading, ProviderAccount } from "@hercule/contract";
 import { formatShortMoment } from "./time-context";

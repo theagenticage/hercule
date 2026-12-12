@@ -321,8 +321,8 @@
   pointer-events: none;
 }
 
-/* The run moving on the graph (spec 17, "Workflows' motion", items 4 and
-   5). Only a change made while the page is open plays: the graph adds these
+/* The run moving on the graph. Only a change made while the page is open
+plays: the graph adds these
    classes only to a node whose state changed. Each plays once, on opacity
    and transform, so the compositor alone draws it. Edges are SVG, which
    Chromium animates on the main thread, so they change in one frame. */

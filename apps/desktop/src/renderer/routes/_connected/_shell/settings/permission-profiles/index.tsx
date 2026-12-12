@@ -17,8 +17,7 @@ import { useAgentsByProfile } from "./-agents-by-profile";
 /**
  * Settings > Permission profiles, the list: one row per profile, shipped
  * profiles first, each leading to the profile's page. The header's New
- * profile button creates a profile with no grants and opens its page (spec 17
- * §Settings, Permission profiles).
+ * profile button creates a profile with no grants and opens its page.
  *
  * The profiles and the agents have no live topic, so the loader reads them
  * each time the section opens. A failed create reads the profiles again. The assistants are the shell's read, which the

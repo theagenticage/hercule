@@ -72,8 +72,7 @@ export const isSubagentId = Schema.is(SubagentId);
  * harness opened it, and the subagent that asked. The agent is parked on it,
  * except on an async question, which the agent does not wait on.
  *
- * - `subagentId` is absent when the session's own agent asked (spec 06
- *   section 13.3).
+ * - `subagentId` is absent when the session's own agent asked.
  * - `subagentName` is the asking subagent's name: its `description`, else its
  *   `agentType`, read from its Subagent record every time the session is
  *   read, so it is never older than the record. It is absent when the

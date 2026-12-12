@@ -242,9 +242,8 @@ export const registerProviderContribution = (
       }
       kindIds.add(kind.id);
       // A key account stores one Secret, named `apiKey`, and the controller
-      // reads only that one when it sends a harness the key (spec 06 section
-      // 15.2). A kind with other fields would accept values that are never
-      // used.
+      // reads only that one when it sends a harness the key. A kind with
+      // other fields would accept values that are never used.
       for (const step of kind.setup) {
         if (step.kind !== "credentials") continue;
         if (step.fields.length !== 1 || step.fields[0]?.name !== API_KEY_SECRET_NAME) {
