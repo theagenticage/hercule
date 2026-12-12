@@ -643,6 +643,10 @@ const REFUSING_BRIDGE: Bridge = {
     read: readSheetAppearance,
     save: () => Promise.reject(buildBridgeCallError("appearance.save")),
   },
+  turnResultNotifications: {
+    read: () => Promise.reject(buildBridgeCallError("turnResultNotifications.read")),
+    save: () => Promise.reject(buildBridgeCallError("turnResultNotifications.save")),
+  },
   link: {
     open: () => Promise.reject(buildBridgeCallError("link.open")),
   },

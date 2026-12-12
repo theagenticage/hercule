@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { DEFAULT_APPEARANCE } from "../../../../../ipc/appearance";
-import type { Appearance, AppearanceSaveOutcome } from "../../../../../ipc/contract";
+import type { Appearance, SettingSaveOutcome } from "../../../../../ipc/contract";
 import { forgetLastSettingsSection } from "../../../../app/last-settings-section";
 import {
   buildSidebarHandlers,
@@ -43,7 +43,7 @@ const matchMediaQueries = (matching: readonly string[]): void => {
  */
 const openAppearance = async (
   appearance: Appearance = DEFAULT_APPEARANCE,
-  saveAppearance: (next: Appearance) => Promise<AppearanceSaveOutcome> = () =>
+  saveAppearance: (next: Appearance) => Promise<SettingSaveOutcome> = () =>
     Promise.resolve({ _tag: "Saved" }),
 ) => {
   stubApi(buildSidebarHandlers(SIDEBAR_FIXTURE));
@@ -59,10 +59,10 @@ const openAppearance = async (
 };
 
 /** Answers the next save as main does when the settings file could not be written. */
-const failNextSave = (): ((next: Appearance) => Promise<AppearanceSaveOutcome>) => {
+const failNextSave = (): ((next: Appearance) => Promise<SettingSaveOutcome>) => {
   let failed = false;
   return () => {
-    const outcome: AppearanceSaveOutcome = failed
+    const outcome: SettingSaveOutcome = failed
       ? { _tag: "Saved" }
       : { _tag: "NotSaved", reason: "the settings file could not be written" };
     failed = true;

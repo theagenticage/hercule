@@ -19,7 +19,9 @@
  * - its notification is keyed by the Thread, and replaced by the Thread's
  *   next turn end;
  * - it does not ask macOS whether the app may notify: WaitingNotifications
- *   asks when the user signs in.
+ *   asks when the user signs in;
+ * - the user can turn it off on this device, in Settings > System, without
+ *   losing the notifications of a waiting Request or an urgent Signal.
  *
  * These are not the Notifications of Hercule's domain, the messages the
  * controller records for its user.
@@ -32,6 +34,7 @@ import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
 import type { TurnResult } from "../ipc/contract";
+import { AppSettings } from "./app-settings";
 import { MainWindow } from "./main-window";
 import type { NativeNotification, WaitingNotificationPlatform } from "./waiting-notifications";
 
@@ -66,7 +69,8 @@ export class TurnResultNotifications extends Context.Service<
      *   has just ended a turn. Its notification is removed, and a new one is
      *   shown while the window is not focused, when that turn completed or
      *   failed, the user has not seen it yet, and the Thread was not snoozed
-     *   when the turn ended. A user who has the window in front sees it in the
+     *   when the turn ended, and the user has not turned these notifications
+     *   off. A user who has the window in front sees it in the
      *   sidebar; a turn someone stopped is not news; a snoozed Thread was put
      *   away by the user;
      * - a Thread that was not in the last list is only recorded: its turns
@@ -124,10 +128,11 @@ const isNotifiedTurnEnd = (
  */
 export const makeTurnResultNotificationsLayer = (
   platform: TurnResultNotificationPlatform,
-): Layer.Layer<TurnResultNotifications, never, MainWindow> =>
+): Layer.Layer<TurnResultNotifications, never, MainWindow | AppSettings> =>
   Layer.effect(TurnResultNotifications)(
     Effect.gen(function* () {
       const window = yield* MainWindow;
+      const settings = yield* AppSettings;
       const runFork = yield* FiberSet.makeRuntime();
       // Each notification shown, and the turn end it shows, keyed by its
       // Thread's session id.
@@ -191,7 +196,15 @@ export const makeTurnResultNotificationsLayer = (
             const ended = results.filter((result) =>
               isNotifiedTurnEnd(result, previous.get(result.sessionId)),
             );
-            if (ended.length === 0 || (yield* window.isFocused)) return;
+            // Turned off, the lists are still recorded, so turning it on
+            // again shows nothing for the turns that ended meanwhile.
+            if (
+              ended.length === 0 ||
+              !(yield* settings.readTurnResultNotifications) ||
+              (yield* window.isFocused)
+            ) {
+              return;
+            }
             for (const result of ended) showNotification(result);
           }),
       };

@@ -115,6 +115,22 @@ const IPC_HANDLERS: {
         } as const),
       ),
     ),
+  "turnResultNotifications.read": () =>
+    AppSettings.use((settings) => settings.readTurnResultNotifications),
+  // As for the Appearance, a write that fails is shown under the switch.
+  "turnResultNotifications.save": (on) =>
+    AppSettings.use((settings) => settings.saveTurnResultNotifications(on)).pipe(
+      Effect.as({ _tag: "Saved" } as const),
+      Effect.catchTag("PlatformError", (error) =>
+        Effect.as(
+          Effect.logError("Main could not write the turn end notifications switch.", error),
+          {
+            _tag: "NotSaved",
+            reason: "the settings file could not be written",
+          } as const,
+        ),
+      ),
+    ),
   "link.open": ({ url }) => openInBrowser(url),
   "signInReturn.listen": () => SignInReturn.use((signInReturn) => signInReturn.listen),
   "signInReturn.wait": ({ listenerId, authorizationUrl }) =>

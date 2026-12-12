@@ -1,12 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type { TurnResult } from "../ipc/contract";
+import { AppSettings } from "./app-settings";
 import {
   type FakeMainWindow,
   type FakeNotification,
   makeFakeMainWindow,
   makeFakeNotificationClass,
+  makeTemporarySettingsFile,
+  type TemporarySettingsFile,
 } from "./testing";
 import {
   makeTurnResultNotificationsLayer,
@@ -21,12 +24,23 @@ interface Seen {
   readonly window: FakeMainWindow;
 }
 
+let settingsFile: TemporarySettingsFile;
+
+beforeEach(() => {
+  settingsFile = makeTemporarySettingsFile();
+  return settingsFile.remove;
+});
+
 /**
- * Runs `use` against the service built on a fake `Notification` class and a
- * fake window without the focus. Returns what the fakes saw.
+ * Runs `use` against the service built on a fake `Notification` class, a
+ * fake window without the focus, and a settings file of its own, which `use`
+ * can change. Returns what the fakes saw.
  */
 const runWithNotifications = async (
-  use: (notifications: TurnResultNotifications["Service"], seen: Seen) => Effect.Effect<unknown>,
+  use: (
+    notifications: TurnResultNotifications["Service"],
+    seen: Seen,
+  ) => Effect.Effect<unknown, unknown, AppSettings>,
 ): Promise<Seen> => {
   const window = makeFakeMainWindow();
   window.focused = false;
@@ -34,6 +48,7 @@ const runWithNotifications = async (
   const seen: Seen = { notifications, window };
   const layer = makeTurnResultNotificationsLayer({ Notification }).pipe(
     Layer.provide(window.layer),
+    Layer.provideMerge(settingsFile.layer),
   );
   await Effect.runPromise(
     Effect.provide(
@@ -251,6 +266,27 @@ describe("TurnResultNotifications", () => {
     expect(seen.window.calls).toEqual([
       `showAndSend destination.open ${JSON.stringify({ kind: "thread", sessionId: "s-upload" })}`,
     ]);
+  });
+
+  it("shows nothing while the user has turned these notifications off, and nothing for the turns that ended meanwhile once they turn them on again", async () => {
+    const third = "2026-12-12T09:40:00.000Z";
+    const seen = await runWithNotifications((notifications) =>
+      Effect.gen(function* () {
+        const setOn = (on: boolean) =>
+          AppSettings.use((settings) => settings.saveTurnResultNotifications(on));
+        yield* notifications.setSignedIn(true);
+        yield* notifications.setTurnResults([UPLOAD, EFFECT]);
+        yield* setOn(false);
+        yield* notifications.setTurnResults([endTurn(UPLOAD, "completed"), EFFECT]);
+        yield* setOn(true);
+        yield* notifications.setTurnResults([endTurn(UPLOAD, "completed"), EFFECT]);
+        yield* notifications.setTurnResults([
+          endTurn(UPLOAD, "completed"),
+          { ...EFFECT, lastTurn: { endedAt: third, state: "failed" }, seen: false },
+        ]);
+      }),
+    );
+    expect(describeNotifications(seen)).toEqual([["Upgrade Effect", "Failed", "shown"]]);
   });
 
   it("removes every notification when the user signs out, ignores lists until they sign in again, and then shows nothing for the first list", async () => {
