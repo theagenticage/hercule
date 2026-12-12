@@ -24,7 +24,10 @@
  *   it proves nothing about the feeds;
  * - sets it to `needs-reauth`, which raises its Notification, and stops at
  *   the first `AuthError`, because retrying with rejected credentials cannot
- *   help.
+ *   help;
+ * - stores the `sourceWarning` a successful poll returns on the Connection,
+ *   shortened like a failure's detail, and announces it only when it changed.
+ *   A poll that leaves it out keeps the stored one.
  *
  * Closing a Connection interrupts its feed timers, waits for them to finish,
  * then calls the handle's `close` once, giving it 10 seconds. The controller
@@ -475,6 +478,17 @@ const make = Effect.gen(function* () {
             return yield* handleFailure(name, intervalSeconds, credentialsVersion, polled.cause);
           }
           yield* recordFeedSuccess(name);
+          const warning = polled.value.sourceWarning;
+          if (warning !== undefined) {
+            yield* writeStatus((at) =>
+              Effect.gen(function* () {
+                const stored = warning === null ? null : truncateMessage(warning);
+                if (yield* connections.changeSourceWarning(connection.id, stored, at)) {
+                  yield* announceConnection;
+                }
+              }),
+            );
+          }
           // `nextAfterSeconds` comes from the plugin and may be NaN or Infinity, so a value that is not finite is ignored.
           const asked = polled.value.nextAfterSeconds;
           // A plugin may ask for a longer wait than the interval, but not

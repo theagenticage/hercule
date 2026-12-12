@@ -839,7 +839,9 @@ input.field[type="password"]:not(:placeholder-shown) {
   white-space: nowrap;
 }
 /* A small round dot. `.dot--fail` is the book's tomato dot: something
-   failed or needs a look, such as a Connection that is reconnecting. */
+   failed or needs a look, such as a Connection that is reconnecting.
+   `.dot--attention` is amber: something works but the user should check
+   on it, such as a Connection that may have missed events. */
 .dot {
   width: 7px;
   height: 7px;
@@ -849,6 +851,9 @@ input.field[type="password"]:not(:placeholder-shown) {
 }
 .dot--fail {
   background: var(--fail);
+}
+.dot--attention {
+  background: var(--you);
 }
 .nav-row .dot {
   margin-right: 7px;

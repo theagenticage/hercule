@@ -352,6 +352,42 @@ describe("IngestLoops failures", () => {
     expect(connectionChanges).toHaveLength(2);
   });
 
+  it("keeps the source warning a poll returns until a later poll replaces or clears it, announcing only a change", async () => {
+    const fixture = createEventSourceFixture();
+    const gap = "Hercule was not connected from 09:12 to 10:05 UTC, so some events may be missing.";
+    // Set, left out, set again unchanged, replaced, cleared.
+    const answers = [
+      { sourceWarning: gap },
+      {},
+      { sourceWarning: gap },
+      { sourceWarning: `${gap} And more.` },
+      { sourceWarning: null },
+    ];
+    fixture.poll = () => Effect.succeed(answers.shift() ?? {});
+
+    const { value, announced } = await runRecording(
+      Effect.gen(function* () {
+        const { connection } = yield* openConnection(fixture);
+        const read = Effect.map(
+          Effect.flatMap(connectionRepository, (connections) => connections.one(connection.id)),
+          (stored) => Option.getOrThrow(stored).sourceWarning,
+        );
+        const seen = [yield* read];
+        for (let poll = 1; poll < 5; poll++) {
+          yield* advance(60);
+          seen.push(yield* read);
+        }
+        return seen;
+      }),
+    );
+
+    expect(value).toEqual([gap, gap, gap, `${gap} And more.`, undefined]);
+    const connectionChanges = announced.filter(
+      (change) => change._tag === "record" && change.topic === "connection",
+    );
+    expect(connectionChanges).toHaveLength(3);
+  });
+
   it("names the failing feed in the detail when an error Connection is opened again", async () => {
     const fixture = createEventSourceFixture({
       feeds: {

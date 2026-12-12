@@ -158,6 +158,7 @@ import artifacts from "./0150-artifacts";
 import artifactGrants from "./0151-artifact-grants";
 import artifactFiles from "./0152-artifact-files";
 import agentClaims from "./0153-agent-claims";
+import connectionSourceWarning from "./0154-connection-source-warning";
 
 export const migrations: ReadonlyArray<ResolvedMigration> = [
   [1, "initial", Effect.succeed(initial)],
@@ -310,6 +311,7 @@ export const migrations: ReadonlyArray<ResolvedMigration> = [
   [151, "artifact-grants", Effect.succeed(artifactGrants)],
   [152, "artifact-files", Effect.succeed(artifactFiles)],
   [153, "agent-claims", Effect.succeed(agentClaims)],
+  [154, "connection-source-warning", Effect.succeed(connectionSourceWarning)],
 ];
 
 /** The schema version of this binary: the highest embedded migration id. */
