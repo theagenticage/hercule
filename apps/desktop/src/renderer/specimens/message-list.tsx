@@ -5,7 +5,8 @@
  * with the blocks in normal flow between two spacers and the browser's scroll
  * anchoring off. Nothing else of the app is drawn, so a test changes a block's
  * height directly (`[data-block]`) and nothing else moves the view. A field
- * outside the list, "Reply", stands in for the composer.
+ * outside the list, "Reply", stands in for the composer, and its "Send"
+ * button calls `scrollToBottom`, as sending a message does.
  *
  * The page marks `<html>` with `data-ready` once the list has opened at the
  * bottom, and with `data-following`, `"true"` or `"false"`, each time the list
@@ -36,7 +37,7 @@ const noteFollowing = (following: boolean): void => {
 
 function MessageListSpecimen(): JSX.Element {
   "use no memo";
-  const { virtualizer, scrollRef, columnRef, noteScroll } = useMessageList({
+  const { virtualizer, scrollRef, columnRef, noteScroll, scrollToBottom } = useMessageList({
     count: BLOCK_COUNT,
     estimateSize: readBlockHeight,
     getItemKey,
@@ -83,6 +84,13 @@ function MessageListSpecimen(): JSX.Element {
         aria-label="Reply"
         style={{ position: "fixed", left: 16, bottom: 16, width: 320 }}
       />
+      <button
+        type="button"
+        onClick={scrollToBottom}
+        style={{ position: "fixed", left: 352, bottom: 16 }}
+      >
+        Send
+      </button>
     </>
   );
 }

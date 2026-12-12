@@ -556,7 +556,8 @@ export const useMessageList = ({
   // grows. Only a key that scrolls this list counts: the focus is in the list,
   // or nothing is focused and the last press was in the list. A key in the
   // composer or another field, in a box that scrolls inside the list, or one a
-  // control handled, does not scroll the list.
+  // control handled, does not scroll the list, and nor does Shift+Space on a
+  // focused button or summary, which presses it.
   const leaveOnScrollKey = useEffectEvent((event: KeyboardEvent): void => {
     const scrollsUp =
       event.key === "PageUp" ||
@@ -569,6 +570,9 @@ export const useMessageList = ({
     const start = event.target === document.body ? lastPressRef.current : event.target;
     if (!(start instanceof HTMLElement) || !scroller.contains(start)) return;
     if (start.isContentEditable || start.closest("input, textarea, select") !== null) return;
+    if (event.key === " " && start === event.target && start.closest("button, summary") !== null) {
+      return;
+    }
     if (isInsideVerticalScroller(start, scroller)) return;
     setFollowing(false);
   });
@@ -672,8 +676,10 @@ export const useMessageList = ({
     const scroller = scrollRef.current!;
     scroller.scrollTop = scroller.scrollHeight;
     // Noted at once rather than on the scroll event, so the composer
-    // expands in the same frame.
-    noteScroll();
+    // expands in the same frame, and followed even when the view was at the
+    // bottom already, which `noteScroll` reads as nothing new.
+    noteView(scroller);
+    if (runRef.current === undefined) setFollowing(true);
   };
 
   const keepReadingPlace = (shift: number): void => {

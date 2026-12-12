@@ -14,7 +14,8 @@
  *   grows leaves the bottom and stays where they scrolled to, also while a
  *   reply streams and the list puts the view back at the bottom on every
  *   frame. Page Up in the composer, in a field or in an output that scrolls
- *   inside a block leaves the list following.
+ *   inside a block, and Shift+Space on a button, which presses it, leave the
+ *   list following. Sending a message follows the bottom again.
  *
  * It sits beside the desktop tests because it needs what they have: Playwright
  * on Node and its headless Chromium (run `pnpm exec playwright install
@@ -298,6 +299,49 @@ describe("the message list", () => {
     await page.keyboard.press("ArrowUp");
     await waitForFrames(page, 5);
     expect(await readFollowing(page)).toBe("true");
+    expect(await readGapAboveBottom(page)).toBeLessThan(1);
+  });
+
+  it("keeps following when Shift+Space presses a button in a block, and lets go on Page Up from it", async () => {
+    const page = await openList();
+    await page.evaluate(() => {
+      const button = Object.assign(document.createElement("button"), { textContent: "Copy code" });
+      button.addEventListener("click", () => {
+        button.dataset.pressed = "";
+      });
+      document.querySelector('[data-block="39"]')!.append(button);
+    });
+    await growOnEveryFrame(page);
+
+    // Chromium presses a focused button on Shift+Space and scrolls nothing.
+    await page.getByRole("button", { name: "Copy code" }).focus();
+    await page.keyboard.press("Shift+Space");
+    await expect.poll(() => page.locator("[data-pressed]").count()).toBe(1);
+    await waitForFrames(page, 5);
+    expect(await readFollowing(page)).toBe("true");
+    expect(await readGapAboveBottom(page)).toBeLessThan(1);
+
+    // Page Up from the same button scrolls the list.
+    await page.keyboard.press("PageUp");
+    await expect.poll(() => readMoveOverThreeFrames(page)).toBe(0);
+    expect(await readFollowing(page)).toBe("false");
+    expect(await readGapAboveBottom(page)).toBeGreaterThan(300);
+  });
+
+  it("follows again on Send when the list let go of the bottom without the view moving", async () => {
+    const page = await openList();
+    await page.locator('[data-block="39"]').click();
+    // A Page Up the browser does not act on, as a script's is: the list lets
+    // go of the bottom at the key, and the view stays where it is.
+    await page.evaluate(() => {
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }));
+    });
+    expect(await readFollowing(page)).toBe("false");
+
+    await page.getByRole("button", { name: "Send" }).click();
+    expect(await readFollowing(page)).toBe("true");
+    await growOnEveryFrame(page);
+    await waitForFrames(page, 3);
     expect(await readGapAboveBottom(page)).toBeLessThan(1);
   });
 });
