@@ -15,30 +15,19 @@
  *   request, which a subscriber hears as one push.
  */
 import { describe, expect, it, vi } from "vitest";
-import { Effect, Fiber } from "effect";
+import { Effect } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SessionInput } from "@hercule/protocol";
 import {
   MAX_REVIEW_COMMENTS_PER_INPUT,
   splitPromptContext,
   type Grant,
-  type LiveMessage,
   type ReviewCommentIncludeResults,
   type ReviewComment,
   type Session,
 } from "@hercule/contract";
 import { mintUuid, uuidToString, withTransaction } from "../../db";
-import {
-  collectPushes,
-  del,
-  expectHeld,
-  fetchTicket,
-  get,
-  onSocket,
-  post,
-  send,
-  waitForLiveToSettle,
-} from "../../http/testing";
+import { collectPushesDuring, del, get, post, send } from "../../http/testing";
 import {
   WAIT_DEADLINE_MS,
   listInputs,
@@ -362,27 +351,20 @@ describe("reviewComment.include over HTTP", () => {
           await createComment(arranged, session.id, entityId, `Note ${String(index)}.`),
         );
       }
-      await waitForLiveToSettle();
-      const ticket = await fetchTicket(arranged.harness.base, arranged.token);
-      const pushes: LiveMessage[] = [];
       let answer: Response | undefined;
-      await onSocket(arranged.harness.base, (live) =>
-        Effect.gen(function* () {
-          yield* live.hello({ v: 1, ticket });
-          const collected = yield* collectPushes(live, "reviewComment");
-          yield* Effect.promise(() => expectHeld(arranged.harness.live, 1, "reviewComment"));
-          yield* Effect.promise(async () => {
-            answer = await post(
-              arranged.harness.base,
-              `/api/v1/sessions/${session.id}/review-comments/include`,
-              { commentIds: comments.map((comment) => comment.id) },
-              arranged.token,
-            );
-            await waitForLiveToSettle();
-          });
-          yield* Fiber.interrupt(collected.fiber);
-          pushes.push(...collected.received);
-        }),
+      // The creates' pushes come before the first barrier and are left out.
+      const pushes = await collectPushesDuring(
+        arranged.harness,
+        arranged.token,
+        "reviewComment",
+        async () => {
+          answer = await post(
+            arranged.harness.base,
+            `/api/v1/sessions/${session.id}/review-comments/include`,
+            { commentIds: comments.map((comment) => comment.id) },
+            arranged.token,
+          );
+        },
       );
 
       expect(answer?.status).toBe(200);
@@ -390,8 +372,7 @@ describe("reviewComment.include over HTTP", () => {
       expect(results.map((result) => result._tag === "included" && result.comment.state)).toEqual(
         comments.map(() => "included"),
       );
-      expect(pushes).toHaveLength(1);
-      expect(JSON.stringify(pushes[0])).toContain(session.id);
+      expect(pushes).toEqual([{ _tag: "invalidate", ids: [session.id], kind: "updated" }]);
       const sent = await sendWithCommentsOrFail(
         arranged,
         session.id,
