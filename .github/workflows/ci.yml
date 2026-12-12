@@ -384,6 +384,21 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+      # `install --with-deps` runs `apt-get update` over every apt source, and
+      # one failing source fails the install. The image's Microsoft repository,
+      # which the `packages-microsoft-prod` package configures, holds nothing
+      # Chromium needs, and its CDN sometimes answers 403 (#1623). This runner
+      # is thrown away after the job, so the step removes the source entries
+      # that package owns. Its keys, apt's signature checks and every other
+      # source stay as they are.
+      - name: Leave the Microsoft apt repository out of the install
+        if: steps.changes.outputs.run == 'true'
+        run: |
+          if dpkg-query -W packages-microsoft-prod > /dev/null 2>&1; then
+            dpkg-query -L packages-microsoft-prod | grep '^/etc/apt/sources\.list\.d/' | xargs -r sudo rm -fv --
+          else
+            echo "The image has no packages-microsoft-prod, so there is nothing to leave out."
+          fi
       - if: steps.changes.outputs.run == 'true'
         run: pnpm exec playwright install --with-deps chromium
 
@@ -461,6 +476,15 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+      # Why: the same step in `ui-metrics` (#1623).
+      - name: Leave the Microsoft apt repository out of the install
+        if: steps.changes.outputs.run == 'true'
+        run: |
+          if dpkg-query -W packages-microsoft-prod > /dev/null 2>&1; then
+            dpkg-query -L packages-microsoft-prod | grep '^/etc/apt/sources\.list\.d/' | xargs -r sudo rm -fv --
+          else
+            echo "The image has no packages-microsoft-prod, so there is nothing to leave out."
+          fi
       - if: steps.changes.outputs.run == 'true'
         run: pnpm exec playwright install --with-deps chromium
 
