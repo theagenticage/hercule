@@ -212,10 +212,13 @@ export interface MessageList {
   /** Scrolls to the bottom at once, and follows new content from there. */
   readonly scrollToBottom: () => void;
   /**
-   * Moves the view by `shift` pixels while the reader is above the bottom,
-   * so the content they look at stays in place when content is inserted
-   * above it. Does nothing while the list follows the bottom, because the
-   * observer keeps the bottom instead.
+   * Puts the view `shift` pixels below where the reader last left it while
+   * they are above the bottom, so the content they look at stays in place
+   * when content `shift` pixels tall is inserted above it. It counts from
+   * the reader's place rather than the view's, because the virtualizer may
+   * already have moved the view in the same commit, for the inserted blocks
+   * it measured above it. Does nothing while the list follows the bottom,
+   * because the observer keeps the bottom instead.
    */
   readonly keepReadingPlace: (shift: number) => void;
   /** The key of the block a jump has landed on, for `LANDED_MS`. `undefined` when no block is marked. */
@@ -304,7 +307,7 @@ export const useMessageList = ({
   // True while the reader is at the bottom. The list opens there.
   const followingRef = useRef(true);
   // Where the view was at the last scroll event, to tell a scroll up from a
-  // scroll down.
+  // scroll down, and where the reader left it, for `keepReadingPlace`.
   const lastScrollTopRef = useRef(0);
   const jumpPosition = jump?.position;
   const jumpIndex = jump?.index;
@@ -518,7 +521,9 @@ export const useMessageList = ({
 
   const keepReadingPlace = (shift: number): void => {
     if (followingRef.current) return;
-    scrollRef.current!.scrollTop += shift;
+    const scroller = scrollRef.current!;
+    scroller.scrollTop = lastScrollTopRef.current + shift;
+    lastScrollTopRef.current = scroller.scrollTop;
   };
 
   const [landed, setLanded] = useState<string>();

@@ -1,6 +1,7 @@
 /**
  * Tests `useMessageList`: wheel re-follow check, in-place content expansion
- * (`HOLDS_PLACE_PROPS`), and message jump measurement, cancellation, and
+ * (`HOLDS_PLACE_PROPS`), the reading place kept when content is added above,
+ * and message jump measurement, cancellation, and
  * bottom-following behavior.
  */
 import { StrictMode, type JSX } from "react";
@@ -17,10 +18,13 @@ const getItemKey = (index: number): string => String(index);
 
 function List({
   onBottomChange,
+  insertedAbove,
 }: {
   readonly onBottomChange: (atBottom: boolean) => void;
+  /** The height of the content the button "Insert above" reports added above the view. */
+  readonly insertedAbove?: number | undefined;
 }): JSX.Element {
-  const { scrollRef, columnRef, noteScroll } = useMessageList({
+  const { scrollRef, columnRef, noteScroll, keepReadingPlace } = useMessageList({
     count: 0,
     estimateSize,
     getItemKey,
@@ -32,14 +36,19 @@ function List({
     <section ref={scrollRef} aria-label="List" onScroll={noteScroll}>
       <div ref={columnRef}>
         <div data-testid="nested" />
+        {insertedAbove === undefined ? null : (
+          <button type="button" onClick={() => keepReadingPlace(insertedAbove)}>
+            Insert above
+          </button>
+        )}
       </div>
     </section>
   );
 }
 
-const renderReadingList = (scrollTop: number) => {
+const renderReadingList = (scrollTop: number, insertedAbove?: number) => {
   const onBottomChange = vi.fn();
-  const view = render(<List onBottomChange={onBottomChange} />);
+  const view = render(<List onBottomChange={onBottomChange} insertedAbove={insertedAbove} />);
   const list = screen.getByLabelText("List");
   let position = 0;
   Object.defineProperties(list, {
@@ -302,6 +311,17 @@ describe("useMessageList", () => {
     await waitForSettle();
     expect(other.onBottomChange).not.toHaveBeenCalled();
     other.unmount();
+  });
+
+  it("keeps the reading place from where the reader left the view, however the view moved since", () => {
+    const { list } = renderReadingList(1000, 300);
+    // The virtualizer's own move, for blocks it measured above the view,
+    // made in the same commit as the insert, before any scroll event.
+    list.scrollTop = 1040;
+
+    fireEvent.click(screen.getByRole("button", { name: "Insert above" }));
+
+    expect(list.scrollTop).toBe(1300);
   });
 
   describe("jump", () => {

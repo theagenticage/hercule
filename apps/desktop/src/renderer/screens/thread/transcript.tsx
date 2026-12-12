@@ -302,6 +302,12 @@ export function Transcript({
   // measured, the virtualizer moves a reading view by the difference itself,
   // because they sit above it.
   useLayoutEffect(() => {
+    // The blocks this commit mounted are measured by now, but the cached
+    // starts hold their estimated heights until the virtualizer works them
+    // out again, which reading its total size does. With the estimates, the
+    // view would land short by however much taller the blocks drawn at the
+    // old place came out.
+    virtualizer.getTotalSize();
     const measurements = virtualizer.measurementsCache;
     const previous = firstBlockRef.current;
     const first = blocks[0];

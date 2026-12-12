@@ -321,6 +321,9 @@ function ConversationList({
   // because they sit above it. The anchor is updated in both states.
   useLayoutEffect(() => {
     const key = findFirstMessageKey(blocks);
+    // Brings the cached starts up to date with the blocks this commit
+    // measured, which otherwise still hold their estimated heights.
+    virtualizer.getTotalSize();
     const measurements = virtualizer.measurementsCache;
     const previous = anchorRef.current;
     if (previous !== null && previous.key !== key) {
