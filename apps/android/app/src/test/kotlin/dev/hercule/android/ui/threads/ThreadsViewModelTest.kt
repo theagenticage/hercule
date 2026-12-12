@@ -57,9 +57,10 @@ import org.junit.Test
 
 /**
  * Tests [ThreadsViewModel] against a mock controller: the user settings decide the grouping, a
- * list that cannot be read says why until a retry reads it, a failed settings read shows the
- * defaults and says so, a grouping or shelf choice is drawn before it is written and
- * put back to what the controller confirmed when its latest write is refused, a timed snooze
+ * list that cannot be read, or a first connection that fails, says why until a retry reads it,
+ * a failed settings read shows the defaults and says so, a grouping or shelf choice is drawn
+ * before it is written and put back to what the controller confirmed when its latest write is
+ * refused, a timed snooze
  * wakes its row at its time, and the rows the user unfolds, the quiet lines they show and the
  * session they last opened from a row are in the next view, and the badge counts every session
  * Waiting on you lists.
@@ -96,7 +97,8 @@ class ThreadsViewModelTest {
     /** The bodies of the settings writes, in order. */
     private val updates = CopyOnWriteArrayList<String>()
 
-    private val client = ControllerClient(StoredCredentials(controller.origin.toString(), "user", "k1", "key-1"), OkHttpClient(), recommendSnackbarTimeout = { base, _ -> base }, log = {})
+    // Made on first use, so a test can make the controller fail before the client connects.
+    private val client by lazy { ControllerClient(StoredCredentials(controller.origin.toString(), "user", "k1", "key-1"), OkHttpClient(), recommendSnackbarTimeout = { base, _ -> base }, log = {}) }
     private lateinit var viewModel: ThreadsViewModel
 
     @After
@@ -127,10 +129,23 @@ class ThreadsViewModelTest {
      * Main, which signals the wait.
      */
     private fun TestScope.startViewModel(untilDrawn: Boolean = true): List<ThreadsUiState?> {
+        val states = launchViewModel()
+        answerFirstPushes()
+        if (untilDrawn) awaitValue { states.lastOrNull() }
+        return states
+    }
+
+    /** Starts the ViewModel and returns the states it draws, oldest first. */
+    private fun TestScope.launchViewModel(): List<ThreadsUiState?> {
         Dispatchers.setMain(buildSignallingDispatcher())
         viewModel = ThreadsViewModel(MutableStateFlow(client), clock)
         val states = CopyOnWriteArrayList<ThreadsUiState?>()
         backgroundScope.launch { viewModel.state.collect { states += it } }
+        return states
+    }
+
+    /** Accepts the live connection and answers the first push of each list's topic. */
+    private fun TestScope.answerFirstPushes() {
         val socket = acceptHello(controller)
         // The first push of each list's topic triggers the first read of that list.
         val topics = mutableSetOf<String>()
@@ -140,8 +155,6 @@ class ThreadsViewModelTest {
             topics += topic
             socket.send("""{"_tag":"Chunk","requestId":"${frame.readText("id")}","values":[$NOTHING_CHANGED]}""")
         }
-        if (untilDrawn) awaitValue { states.lastOrNull() }
-        return states
     }
 
     /** Collects the failures the ViewModel reports, in order. */
@@ -179,6 +192,26 @@ class ThreadsViewModelTest {
         assertEquals(listOf("session:s-1"), body.threads.map { it.row.key })
         // The page said it was retrying until the list could be drawn, and never went blank.
         assertEquals(listOf(null, refused, refused.copy(retrying = true)), failures.distinct())
+    }
+
+    @Test
+    fun `says why the first connection failed, and draws the list once a retry connects`() = runTest(dispatcher) {
+        sessions = listOf(buildSession("s-1", projectId = WEBSHOP.id))
+        controller.failTickets.set(true)
+        val states = launchViewModel()
+        val failures = CopyOnWriteArrayList<ReadFailure?>()
+        backgroundScope.launch { viewModel.readFailure.collect { failures += it } }
+        val unreachable = ReadFailure("The controller is starting.", retrying = false)
+        awaitValue { failures.lastOrNull()?.takeIf { it == unreachable } }
+        assertEquals(null, states.lastOrNull())
+
+        controller.failTickets.set(false)
+        viewModel.retry()
+        answerFirstPushes()
+
+        val body = assertIs<SidebarBody.State>(awaitValue { states.lastOrNull() }.view.body)
+        assertEquals(listOf("session:s-1"), body.threads.map { it.row.key })
+        assertEquals(listOf(null, unreachable, unreachable.copy(retrying = true)), failures.distinct())
     }
 
     @Test

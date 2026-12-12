@@ -373,10 +373,37 @@ class LiveConnectionTest {
         advanceTime(10.seconds)
         awaitValue { first.closed.takeIf { it.get() } }
         assertEquals(LiveConnectionState.Connecting, connection.state.value)
+        assertEquals("The controller could not be reached.", awaitValue { connection.failure.value })
 
         advanceTime(1.seconds)
         val second = awaitSocket(controller)
         assertEquals("ticket-2", awaitFrame(second)["payload"]!!.jsonObject.readText("ticket"))
+        second.send("""{"_tag":"Exit","requestId":"0","exit":{"_tag":"Success","value":{"v":1,"serverVersion":"test"}}}""")
+        awaitValue { connection.state.value as? LiveConnectionState.Connected }
+        assertEquals(null, connection.failure.value)
+    }
+
+    @Test
+    fun `says why the first connection failed, keeps its backoff, and tries again at once when asked`() = runTest {
+        controller.failTickets.set(true)
+        val connection = buildConnection()
+        connection.start()
+
+        assertEquals("The controller is starting.", awaitValue { connection.failure.value })
+        assertEquals(LiveConnectionState.Connecting, connection.state.value)
+        // The next attempt waits out the first second of the backoff.
+        advanceTime(999.milliseconds)
+        assertEquals(1, controller.ticketRequests.get())
+
+        controller.failTickets.set(false)
+        connection.retryNow()
+        assertEquals(null, connection.failure.value)
+
+        // No time passes: the retry ended the wait.
+        acceptHello(controller)
+        awaitValue { connection.state.value as? LiveConnectionState.Connected }
+        assertEquals(2, controller.ticketRequests.get())
+        assertEquals(null, connection.failure.value)
     }
 
     @Test
