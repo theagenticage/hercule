@@ -199,6 +199,23 @@ describe("a mention in a thread", () => {
       }),
     ));
 
+  it("delivered late, after a newer mention in its thread reached the Inbox, is not put there", () =>
+    withOpenHandle(({ slack, harness, post, poll }) =>
+      Effect.gen(function* () {
+        slack.messages.push(ROOT);
+        const newer: FakeMessage = { ...mention, ts: tsAt(20), text: `<@${ADA.id}> and now?` };
+        yield* post(newer);
+        yield* poll();
+        // Slack delays the older mention past the newer one, into a later poll.
+        yield* post(mention);
+        yield* poll();
+        expect(harness.events.map(({ dedupKey }) => dedupKey)).toEqual([
+          `slack.mentioned:${TEAM}/${LAUNCH.id}/${newer.ts}`,
+        ]);
+        expect(listKept(harness)).toEqual([]);
+      }),
+    ));
+
   it("keeps only the thread's first message and the last 8 before the mention", () =>
     withOpenHandle(({ slack, harness, post, poll }) =>
       Effect.gen(function* () {
@@ -278,23 +295,29 @@ describe("what is not a mention of the user", () => {
       }),
     ));
 
-  it("from another workspace or for another person is dropped, and the poll says so once", () =>
+  it("from another workspace or for another person is dropped, and the Connection warns until it is connected again", () =>
     withOpenHandle(({ harness, post, poll }) =>
       Effect.gen(function* () {
+        expect(yield* poll()).toEqual(Result.succeed({ sourceWarning: null }));
         const text = `<@${ADA.id}> hello`;
         yield* post({ channel: LAUNCH.id, ts: tsAt(1), user: JUN.id, text }, { team: "T0OTHER" });
+        expect(listKept(harness)).toEqual([]);
+        expect(yield* poll()).toEqual(
+          Result.succeed({
+            sourceWarning:
+              "Since 00:00 UTC on 1 Jan, Slack has sent events for another workspace or person, which Hercule dropped unread, so your mentions may not arrive. Connect again with both tokens from the Hercule mentions app you installed.",
+          }),
+        );
+
+        // Such events may come once a day: the warning stays in between.
+        yield* TestClock.adjust("25 hours");
+        expect(yield* poll()).toEqual(Result.succeed({}));
         yield* post(
           { channel: LAUNCH.id, ts: tsAt(2), user: JUN.id, text },
           { authorizedUser: MARTA.id },
         );
-        expect(listKept(harness)).toEqual([]);
-
-        const polled = yield* poll();
-        expect(Result.isFailure(polled) && polled.failure.message).toContain(
-          "Slack sent 2 events for another workspace or person",
-        );
+        expect(yield* poll()).toEqual(Result.succeed({}));
         expect(harness.events).toEqual([]);
-        expect(Result.isSuccess(yield* poll())).toBe(true);
       }),
     ));
 });
@@ -362,6 +385,27 @@ describe("the user's reply", () => {
         expect(listReplied(harness)).toEqual([]);
       }),
     ));
+
+  it("is kept even when too many mentions are waiting, and still ends its mention", () => {
+    const harness = buildIngestHarness();
+    return withOpenHandle(
+      ({ post, poll }) =>
+        Effect.gen(function* () {
+          yield* post(mention);
+          yield* poll();
+          for (let index = 0; index < MAX_PENDING; index += 1) {
+            harness.state.set(`pending/waiting-${String(index)}`, "not a message");
+          }
+          yield* post(replyAt(12));
+          expect(yield* poll()).toEqual(Result.succeed({}));
+          expect(listReplied(harness).map(({ dedupKey }) => dedupKey)).toEqual([
+            `slack.replied:${TEAM}/${LAUNCH.id}/${tsAt(12)}`,
+          ]);
+        }),
+      harness,
+      START * 1000,
+    );
+  });
 
   it("where no mention is open emits nothing, and is forgotten two hours later", () =>
     withOpenHandle(({ harness, post, poll }) =>
@@ -578,6 +622,21 @@ describe("the Socket Mode connection", () => {
           );
         }
         hold.release();
+      }),
+    ));
+
+  it("closes the socket even when the host refuses the last checkpoint, as once the Connection is disabled", () =>
+    withOpenHandle(({ slack, harness, handle }) =>
+      Effect.gen(function* () {
+        // An event acknowledged orders what follows after the hello, so the
+        // handle knows it is connected and close writes a checkpoint.
+        yield* Effect.promise(() => {
+          const id = slack.socket.push({ not: "an event this source reads" });
+          return slack.socket.until(() => slack.socket.acknowledged.includes(id));
+        });
+        harness.stopIngesting();
+        yield* handle.close;
+        yield* until(slack, () => !slack.socket.isOpen());
       }),
     ));
 

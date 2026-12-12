@@ -79,7 +79,7 @@ const SETUP_INSTRUCTIONS = [
   "",
   "**What Hercule receives:** every message in the public and private channels you are in. It keeps only those that mention you, and drops the rest at once, without storing or logging them. No direct messages, no files, and it never posts.",
   "",
-  "**What it keeps:** per mention, the message, its thread's first message and up to 8 messages before it, as long as other Inbox items. Of your own replies, only where and when you wrote them, never the text, so a reply can close the mention above it.",
+  "**What it keeps:** per mention, the message, its thread's first message and up to 8 messages before it, yours included, as long as other Inbox items. Of a reply you write after a mention, only where and when, never the text, so the reply can close the mention.",
   "",
   "**From when:** only new mentions. Mentions sent while Hercule is not connected to Slack, or not running, are missed. When that lasts over 30 seconds, the Connection shows when for 24 hours.",
 ].join("\n");

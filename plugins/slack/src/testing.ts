@@ -339,6 +339,11 @@ export interface IngestHarness {
   readonly observed: Array<EntityObservation>;
   readonly state: Map<string, Schema.Json>;
   readonly openSignals: Array<OpenSignal>;
+  /**
+   * Makes every later write to the state die, as the host's does once the
+   * Connection is disabled, deleted or signed out.
+   */
+  readonly stopIngesting: () => void;
 }
 
 /** Builds the host's side of an ingest handle, which checks each event as the host does. */
@@ -352,10 +357,15 @@ export const buildIngestHarness = (
   const observed: Array<EntityObservation> = [];
   const state = new Map<string, Schema.Json>();
   const openSignals: Array<OpenSignal> = [];
+  let ingesting = true;
+  const write = (change: () => void) =>
+    Effect.suspend(() =>
+      ingesting ? Effect.sync(change) : Effect.die(new Error("the Connection is not ingesting")),
+    );
   const store: KeyValueStore = {
     get: (key) => Effect.sync(() => Option.fromUndefinedOr(state.get(key))),
-    set: (key, value) => Effect.sync(() => void state.set(key, value)),
-    delete: (key) => Effect.sync(() => void state.delete(key)),
+    set: (key, value) => write(() => void state.set(key, value)),
+    delete: (key) => write(() => void state.delete(key)),
     list: () => Effect.sync(() => [...state.keys()]),
   };
   const seen = new Set<string>();
@@ -385,5 +395,8 @@ export const buildIngestHarness = (
     observed,
     state,
     openSignals,
+    stopIngesting: () => {
+      ingesting = false;
+    },
   };
 };

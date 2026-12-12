@@ -28,10 +28,12 @@
  *   failed poll could not carry: the times the socket was down for more than
  *   30 seconds, including while Hercule was not running, which a checkpoint
  *   in the state tells, and mentions dropped because the queue was full. The
- *   warning stays a day after the latest of them;
+ *   warning stays a day after the latest of them. Events that are not this
+ *   Connection's go there too, for as long as the handle is open, because
+ *   only connecting again with matching tokens fixes them;
  * - what is still wrong fails the poll, so the host sets the Connection to
  *   `error` once it lasts: a refused token, a socket down for over a minute,
- *   events that are not this Connection's, a mention Slack must send again.
+ *   a mention Slack must send again.
  */
 import { Clock, Duration, Effect, Fiber, type Layer, Option, Ref, Schema } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -230,10 +232,14 @@ export const sortEvent = (me: Me, payload: unknown): Pending | "foreign" | undef
   };
 };
 
-/** What the handle counts in memory between two polls. */
+/** What the handle counts in memory. */
 interface Dropped {
-  /** Events from another workspace or for another user. */
-  readonly foreign: number;
+  /**
+   * When the first event from another workspace or for another user came, or
+   * null when none did. It stays for the life of the handle: such events mean
+   * the two tokens do not match, which only connecting again fixes.
+   */
+  readonly foreignSince: number | null;
   /** Mentions acknowledged but not kept, because `MAX_PENDING` were waiting. */
   readonly overflow: number;
   /** When the first and the last of those arrived, in milliseconds since the epoch, or null when none did. */
@@ -242,7 +248,7 @@ interface Dropped {
 }
 
 const NOTHING_DROPPED: Dropped = {
-  foreign: 0,
+  foreignSince: null,
   overflow: 0,
   overflowFrom: null,
   overflowUntil: null,
@@ -452,6 +458,10 @@ export const describeMissed = ({ from, until, offline, dropped }: Missed): strin
   return `Some mentions sent ${span} may be missing: Hercule was not connected to Slack ${times} in that time${alsoDropped}. ${check}`;
 };
 
+/** Returns the Connection's warning about events from another workspace or for another user. */
+export const describeForeign = (since: number): string =>
+  `Since ${formatTime(since)} on ${formatDay(since)}, Slack has sent events for another workspace or person, which Hercule dropped unread, so your mentions may not arrive. Connect again with both tokens from the Hercule mentions app you installed.`;
+
 /** Adds one more time to `missed`. */
 const addMissed = (missed: Missed | undefined, more: Missed): Missed =>
   missed === undefined
@@ -523,7 +533,8 @@ const readPending = (context: IngestContext) =>
  * A thread's entry orders a mention and the user's replies across polls,
  * whatever the core has done with the mention yet: a reply ends a mention
  * only when it came after it, and a mention that arrives after the user
- * already replied below it is not put on the Inbox.
+ * already replied below it, or after a newer mention there, is not put on
+ * the Inbox.
  */
 export const pollMentions = (
   handle: Handle,
@@ -542,7 +553,13 @@ export const pollMentions = (
           entry?.replied !== null &&
           entry?.replied !== undefined &&
           Number(entry.replied) > Number(item.ts);
-        if (!answered) {
+        // The core replaces a thread's signal by the newest event it got, not the
+        // newest mention, so an older mention Slack delivers late is not emitted.
+        const superseded =
+          entry?.question !== null &&
+          entry?.question !== undefined &&
+          Number(entry.question) > Number(item.ts);
+        if (!answered && !superseded) {
           const payload = yield* buildMentionPayload(me, token, item, names, handle.channelNames);
           const url = payload.message.permalink ?? buildChannelUrl(me.team, item.channel);
           yield* entities.refresh([buildObservation(payload, ref, url)]);
@@ -599,7 +616,12 @@ export const pollMentions = (
       yield* context.state.delete(key);
     }
     yield* pruneThreads(handle);
-    const warning = yield* recordMissed(handle);
+    const { foreignSince } = yield* Ref.get(handle.dropped);
+    const warnings = [
+      ...(foreignSince === null ? [] : [describeForeign(foreignSince)]),
+      ...[yield* recordMissed(handle)].filter((line) => line !== null),
+    ];
+    const warning = warnings.length === 0 ? null : warnings.join(" ");
     yield* failForTrouble(handle);
     const last = yield* Ref.getAndSet(handle.lastWarning, warning);
     return last === warning ? {} : { sourceWarning: warning };
@@ -695,9 +717,10 @@ const recordMissed = (handle: Handle): Effect.Effect<string | null> =>
 
 /**
  * Fails the poll for what is wrong now, so the host shows it once it lasts:
- * a refused app token, events that do not belong to this Connection, a
- * mention Slack must send again, and a socket that has been down for a
- * while. What is over is the warning's, not a failure's.
+ * a refused app token, a mention Slack must send again, and a socket that
+ * has been down for a while. What is over is the warning's, not a
+ * failure's, and so are events that do not belong to this Connection: they
+ * may come once a day, so a failure among successful polls would never show.
  */
 const failForTrouble = (handle: Handle): Effect.Effect<void, AuthError | PluginError> =>
   Effect.gen(function* () {
@@ -707,14 +730,7 @@ const failForTrouble = (handle: Handle): Effect.Effect<void, AuthError | PluginE
       acceptFailure: null,
     }));
     if (watch.refused !== null) return yield* watch.refused;
-    const foreign = (yield* Ref.getAndUpdate(handle.dropped, (state) => ({ ...state, foreign: 0 })))
-      .foreign;
     const lines = [
-      ...(foreign > 0
-        ? [
-            `Slack sent ${String(foreign)} events for another workspace or person, and Hercule dropped them unread. The two tokens must come from the same app, installed by you: reconnect with both from the Hercule mentions app.`,
-          ]
-        : []),
       ...(watch.acceptFailure === null
         ? []
         : [
@@ -743,14 +759,17 @@ const acceptEvent = (
     const sorted = sortEvent(me, payload);
     if (sorted === undefined) return;
     if (sorted === "foreign") {
-      yield* Ref.update(dropped, (now) => ({ ...now, foreign: now.foreign + 1 }));
+      const at = yield* Clock.currentTimeMillis;
+      yield* Ref.update(dropped, (now) => ({ ...now, foreignSince: now.foreignSince ?? at }));
       return;
     }
-    const waiting = (yield* context.state.list()).filter((key) =>
-      key.startsWith(PENDING_PREFIX),
-    ).length;
-    if (waiting >= MAX_PENDING) {
-      if (sorted.kind === "mention") {
+    // A reply is always kept: it may end a mention on the Inbox, and the user
+    // writes replies by hand, so they cannot fill the queue.
+    if (sorted.kind === "mention") {
+      const waiting = (yield* context.state.list()).filter((key) =>
+        key.startsWith(PENDING_PREFIX),
+      ).length;
+      if (waiting >= MAX_PENDING) {
         const at = yield* Clock.currentTimeMillis;
         yield* Ref.update(dropped, (now) => ({
           ...now,
@@ -758,8 +777,8 @@ const acceptEvent = (
           overflowFrom: now.overflowFrom ?? at,
           overflowUntil: at,
         }));
+        return;
       }
-      return;
     }
     yield* context.state.set(`${PENDING_PREFIX}${sorted.channel}/${sorted.ts}`, sorted);
   });
@@ -830,9 +849,11 @@ export const openWithClient = (
               new PluginError({ message: `The Slack mentions source has no feed "${feed}".` }),
             ),
       // The last checkpoint is written before the socket closes, so the next
-      // open counts the time Hercule was stopped from now.
-      close: noteLive.pipe(
-        Effect.andThen(Fiber.interruptAll([socket, checkpoints])),
+      // open counts the time Hercule was stopped from now. The host refuses
+      // that write once the Connection is disabled, deleted or signed out, and
+      // the socket must close then above all, so it closes whatever the write did.
+      close: Effect.exit(noteLive).pipe(
+        Effect.ensuring(Fiber.interruptAll([socket, checkpoints])),
         Effect.asVoid,
       ),
     };

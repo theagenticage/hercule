@@ -5,9 +5,10 @@
  * The source keeps a narrow set, never every message (ADR 0023): a message
  * that mentions the user in a channel, and the user's own messages, which only
  * end what a mention raised. A payload carries what the Inbox shows of a
- * mention (who wrote it, its text and the earlier messages of its thread) and
- * nothing else: no email, no files, no reactions, no neighbouring messages
- * outside the thread, and no text of the user's own replies.
+ * mention (who wrote it, its text and the earlier messages of its thread,
+ * the user's own among them) and nothing else: no email, no files, no
+ * reactions, no neighbouring messages outside the thread, and no text of a
+ * reply the user writes after it.
  */
 import { Schema } from "effect";
 import type { EventKindDeclaration } from "@hercule/plugin-host";
