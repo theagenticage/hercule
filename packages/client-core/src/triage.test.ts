@@ -1,21 +1,85 @@
-/** Tests the words of Settings > Triage: what a triage uses and reads, its schedule and its last run. */
+/**
+ * Tests the words of Settings > Triage: what a triage runs on and reads,
+ * what holds it back, what setting it up again makes, its schedule and its
+ * last run.
+ */
 import { describe, expect, it } from "vitest";
-import type { TriageLastRun } from "@hercule/contract";
+import type { Triage, TriageLastRun } from "@hercule/contract";
 import { buildConnection, buildPlugin } from "./mcp-servers/testing";
-import { ANTHROPIC_IDENTITY, buildProviderAccount, PROVIDERS } from "./providers.testing";
-import { describeTriageRun, describeTriageSchedule, describeTriageUses } from "./triage";
+import {
+  ANTHROPIC_IDENTITY,
+  buildModelProfile,
+  buildProfileEntry,
+  buildProfileSection,
+  buildProviderAccount,
+  HARNESSES,
+  OPENAI_IDENTITY,
+  PROVIDERS,
+} from "./providers.testing";
+import {
+  chooseTriageAgent,
+  describeTriageRef,
+  describeTriageRepair,
+  describeTriageRun,
+  describeTriageSchedule,
+  describeTriageTools,
+  describeTriageUses,
+} from "./triage";
 
-const ACCOUNT = buildProviderAccount({ ...ANTHROPIC_IDENTITY, label: "work" });
-const PLUGINS = [buildPlugin("github", "GitHub"), buildPlugin("sentry", "Sentry")];
+const CLAUDE = buildProviderAccount({ ...ANTHROPIC_IDENTITY, label: "work" });
+const CODEX = buildProviderAccount(OPENAI_IDENTITY);
+const PLUGINS = [
+  buildPlugin("github", "GitHub"),
+  buildPlugin("sentry", "Sentry"),
+  buildPlugin("linear", "Linear"),
+];
 const connection = (id: string, label: string) => buildConnection(label, `${id}/${id}`, label);
 
+/** Codex as a harness that does not enforce the tools an Agent goes without. */
+const HARNESSES_CODEX_IGNORES = HARNESSES.map((harness) =>
+  harness.id === "codex/codex"
+    ? { ...harness, declared: { ...harness.declared, disallowedTools: "unsupported" as const } }
+    : harness,
+);
+
+describe("chooseTriageAgent", () => {
+  const MAIN = buildModelProfile(
+    [buildProfileSection(ANTHROPIC_IDENTITY, [buildProfileEntry(ANTHROPIC_IDENTITY, "sonnet")])],
+    { defaultEntry: { providerAccountId: CLAUDE.id, model: "sonnet", harnessId: null } },
+  );
+
+  it("takes what a new Thread starts on, on a fresh install that stored no thread setting", () => {
+    expect(
+      chooseTriageAgent(
+        { state: "not-set-up" },
+        { settingsUser: {}, accounts: [CODEX, CLAUDE], modelProfiles: [MAIN] },
+      ),
+    ).toEqual({
+      providerAccountId: CLAUDE.id,
+      harnessId: ANTHROPIC_IDENTITY.harnessId,
+      model: "sonnet",
+    });
+  });
+
+  it("takes the Agent's own once one exists, whatever new Threads start on", () => {
+    const kept = { providerAccountId: CODEX.id, harnessId: null, model: "gpt-6" };
+    const changed: Triage = { state: "changed", rebuilds: ["schedule", "step"], agent: kept };
+    const records = { settingsUser: {}, accounts: [CLAUDE, CODEX], modelProfiles: [MAIN] };
+
+    expect(chooseTriageAgent(changed, records)).toEqual(kept);
+    expect(
+      chooseTriageAgent({ state: "changed", rebuilds: ["agent"] }, records).providerAccountId,
+    ).toBe(CLAUDE.id);
+  });
+});
+
 describe("describeTriageUses", () => {
-  it("names the account and model, and every account it reads and may link across", () => {
+  it("names the account and model, every account it reads, and that later ones are read too", () => {
     expect(
       describeTriageUses(
-        { providerAccountId: ACCOUNT.id, model: "claude-opus-5-5" },
+        { providerAccountId: CLAUDE.id, harnessId: null, model: "claude-opus-5-5" },
         {
-          accounts: [ACCOUNT],
+          accounts: [CLAUDE],
           providers: PROVIDERS,
           connections: [
             connection("github", "northwind"),
@@ -30,32 +94,83 @@ describe("describeTriageUses", () => {
       model: "claude-opus-5-5",
       reads:
         // A Connection whose plugin is gone is named by its raw type.
-        "Everything in your Inbox from GitHub · northwind, Sentry · webshop and tidewatch/tidewatch · support. It may link things across them.",
+        "Everything in your Inbox from GitHub · northwind, Sentry · webshop and tidewatch/tidewatch · support, and from any account you connect later. It may link things across them.",
     });
   });
 
-  it("says when no account is chosen, the model is the default, and nothing is connected", () => {
+  it("says when there is no account to run on, the model is the default, and nothing is connected", () => {
     expect(
       describeTriageUses(
-        { providerAccountId: undefined, model: null },
-        { accounts: [ACCOUNT], providers: PROVIDERS, connections: [], plugins: PLUGINS },
+        { providerAccountId: null, harnessId: null, model: null },
+        { accounts: [CLAUDE], providers: PROVIDERS, connections: [], plugins: PLUGINS },
       ),
     ).toEqual({
-      account: "No account chosen for new Threads",
+      account: "No account to run on",
       model: "The account's default model",
-      reads: "Nothing yet: no account is connected to your Inbox.",
+      reads: "Everything in your Inbox, from every account you connect. None is connected yet.",
+    });
+  });
+});
+
+describe("describeTriageTools", () => {
+  const records = { accounts: [CLAUDE, CODEX], harnesses: HARNESSES_CODEX_IGNORES };
+
+  it("reads the harness's declaration before an Agent is made", () => {
+    expect(
+      describeTriageTools(
+        undefined,
+        { providerAccountId: CLAUDE.id, harnessId: null, model: null },
+        records,
+      ),
+    ).toEqual({
+      enforced: true,
+      words: "No file edits or writes and no web tools. Claude Code enforces this.",
     });
     expect(
-      describeTriageUses(
-        { providerAccountId: ACCOUNT.id, model: null },
-        {
-          accounts: [ACCOUNT],
-          providers: PROVIDERS,
-          connections: [connection("github", "northwind")],
-          plugins: PLUGINS,
-        },
-      ).reads,
-    ).toBe("Everything in your Inbox from GitHub · northwind. It may link things across it.");
+      describeTriageTools(
+        undefined,
+        { providerAccountId: CODEX.id, harnessId: null, model: null },
+        records,
+      ),
+    ).toEqual({
+      enforced: false,
+      words:
+        "It is told to go without file edits, writes and web tools, but Codex does not enforce that: only its instructions hold it back.",
+    });
+  });
+
+  it("reads the made Agent's own unenforced fields", () => {
+    expect(
+      describeTriageTools(
+        { unenforced: ["disallowedTools"] },
+        { providerAccountId: CLAUDE.id, harnessId: null, model: null },
+        records,
+      ).enforced,
+    ).toBe(false);
+  });
+});
+
+describe("describeTriageRepair", () => {
+  it("names what setting up again makes anew, and that the schedule stays off", () => {
+    expect(describeTriageRepair(["schedule", "agent"])).toBe(
+      "Part of it was changed or removed. Setting up again makes the default schedule and a new Agent with the starting Playbook, and keeps the rest. The schedule stays off until you turn it on.",
+    );
+    expect(describeTriageRepair([])).toBe(
+      "Its workflow, Agent and profile no longer point at each other. Setting up again joins them, and keeps your Playbook and Link things. The schedule stays off until you turn it on.",
+    );
+  });
+});
+
+describe("describeTriageRef", () => {
+  it("names a ref by its source and identity, and keeps one it cannot read as written", () => {
+    expect(describeTriageRef("github:pull-request:acme/storefront-web#6244", PLUGINS)).toBe(
+      "GitHub acme/storefront-web#6244",
+    );
+    expect(describeTriageRef("linear:issue:ACME-412", PLUGINS)).toBe("Linear ACME-412");
+    expect(describeTriageRef("tidewatch:ticket:shop-142", PLUGINS)).toBe(
+      "tidewatch:ticket:shop-142",
+    );
+    expect(describeTriageRef("github", PLUGINS)).toBe("github");
   });
 });
 
@@ -77,21 +192,21 @@ describe("describeTriageRun", () => {
     ...fields,
   });
 
-  it("lists a completed run's decisions with their reasons", () => {
+  it("lists a completed run's decisions with their refs as a person reads them", () => {
     expect(
       describeTriageRun(
         run({
           record: {
             summary: "Read 12 things and linked one pair.",
-            judgedUpTo: "2026-12-12T07:55:00.000Z",
+            judgedThrough: "513:sentry:issue:storefront-1z9",
             decisions: [
               {
-                refs: ["tidewatch:ticket:shop-142", "sentry:issue:1z9"],
+                refs: ["linear:issue:ACME-412", "sentry:issue:storefront-1z9"],
                 move: "linked",
-                reason: "SHOP-142 names 1Z9.",
+                reason: "ACME-412 names STOREFRONT-1Z9.",
               },
               {
-                refs: ["github:pull-request:a#1"],
+                refs: ["github:pull-request:acme/web#1"],
                 move: "noted",
                 reason: "Same title, no shared id.",
               },
@@ -99,6 +214,7 @@ describe("describeTriageRun", () => {
           },
         }),
         NOW,
+        PLUGINS,
       ),
     ).toEqual({
       status: "Ran 2 hours ago",
@@ -106,21 +222,41 @@ describe("describeTriageRun", () => {
       decisions: [
         {
           move: "Linked",
-          refs: "tidewatch:ticket:shop-142 · sentry:issue:1z9",
-          reason: "SHOP-142 names 1Z9.",
+          refs: "Linear ACME-412 · Sentry storefront-1z9",
+          reason: "ACME-412 names STOREFRONT-1Z9.",
         },
-        { move: "Not sure", refs: "github:pull-request:a#1", reason: "Same title, no shared id." },
+        { move: "Not sure", refs: "GitHub acme/web#1", reason: "Same title, no shared id." },
       ],
     });
   });
 
-  it("says a failed run's links stay, and that a running run has no record yet", () => {
-    expect(describeTriageRun(run({ status: "failed" }), NOW)).toEqual({
-      status: "Failed, started 2 hours ago. Links it made before it failed stay.",
-      summary: undefined,
+  it("says why a run failed, that its links stay, and where the next run starts", () => {
+    expect(
+      describeTriageRun(
+        run({
+          status: "failed",
+          failure: { reason: "schema-failure", message: "judgedThrough: Expected string" },
+        }),
+        NOW,
+        PLUGINS,
+      ),
+    ).toEqual({
+      status: "Failed, started 2 hours ago",
+      summary:
+        "judgedThrough: Expected string. Links it made before it failed stay. The next run starts where the last finished run stopped.",
       decisions: [],
     });
-    expect(describeTriageRun(run({ status: "running" }), NOW).status).toBe("Running now");
-    expect(describeTriageRun(run({}), NOW).status).toBe("Ran 2 hours ago, and left no record");
+    expect(describeTriageRun(run({ status: "running" }), NOW, PLUGINS).status).toBe("Running now");
+  });
+
+  it("says when Hercule could not read a completed run's record, and why", () => {
+    expect(
+      describeTriageRun(run({ rejected: "decisions: Expected at most 200 items" }), NOW, PLUGINS),
+    ).toEqual({
+      status: "Ran 2 hours ago",
+      summary:
+        "Hercule could not read its record: decisions: Expected at most 200 items. The next run starts where it stopped, or where the run before stopped when that cannot be read.",
+      decisions: [],
+    });
   });
 });

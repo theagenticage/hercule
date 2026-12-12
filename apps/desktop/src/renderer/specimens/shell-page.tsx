@@ -822,6 +822,8 @@ const seedQueryCache = (
       user: { timezone: "UTC", "thread.providerAccountId": triageSettings.providerAccountId },
     });
     queryClient.setQueryData(triageQuery(client).queryKey, triageSettings.triage);
+    // No Agent is listed, so the section reads the harness's own declaration for its tools.
+    queryClient.setQueryData(agentsQuery(client).queryKey, []);
   }
   if (providersSettings !== undefined) {
     queryClient.setQueryData(

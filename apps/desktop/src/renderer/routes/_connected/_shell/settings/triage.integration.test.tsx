@@ -1,14 +1,21 @@
 /**
- * Tests Settings > Triage: what it runs on and reads, shown before Set up and
- * Run now; setting up, which leaves the schedule off; the switches, which
- * save as they are pressed; and the last run with its decisions.
+ * Tests Settings > Triage: what it runs on, reads and is held back by, shown
+ * before Set up and Run now; setting up on what a new Thread starts on, which
+ * leaves the schedule off; the switches, which save as they are pressed; the
+ * last run with its decisions; and what setting up again makes anew.
  */
 import { afterEach, describe, expect, it } from "vitest";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { buildPlugin } from "@hercule/client-core/mcp-servers/testing";
-import { ANTHROPIC_IDENTITY, buildProviderAccount } from "@hercule/client-core/testing";
-import type { SettingsState, Triage, TriageUpdateInput } from "@hercule/contract";
+import {
+  ANTHROPIC_IDENTITY,
+  buildModelProfile,
+  buildProfileEntry,
+  buildProfileSection,
+  buildProviderAccount,
+} from "@hercule/client-core/testing";
+import type { Agent, SettingsState, Triage, TriageUpdateInput } from "@hercule/contract";
 import { forgetLastSettingsSection } from "../../../../app/last-settings-section";
 import {
   buildSidebarHandlers,
@@ -35,6 +42,17 @@ const SENTRY = {
   label: "webshop",
 };
 
+const IDENTITY = { ...ANTHROPIC_IDENTITY, id: ACCOUNT.id };
+
+/** The Model Profile of a fresh install: its default entry is Sonnet on the account. */
+const MAIN = buildModelProfile(
+  [buildProfileSection(IDENTITY, [buildProfileEntry(IDENTITY, "claude-sonnet-5-5")])],
+  {
+    id: "01a26840-0000-7000-8000-0000000000e1",
+    defaultEntry: { providerAccountId: ACCOUNT.id, model: "claude-sonnet-5-5", harnessId: null },
+  },
+);
+
 const SET_UP: Extract<Triage, { readonly state: "set-up" }> = {
   state: "set-up",
   workflowId: "01a26840-0000-7000-8000-0000000000a1",
@@ -50,15 +68,40 @@ const SET_UP: Extract<Triage, { readonly state: "set-up" }> = {
   instructionsCurrent: true,
 };
 
+/** The Agent setting up made, whose harness `unenforced` says ignores its tool limits or not. */
+const buildTriageAgent = (unenforced: Agent["unenforced"]): Agent => ({
+  id: SET_UP.agentId,
+  name: "Triage",
+  systemPrompt: SET_UP.playbook,
+  providerAccountId: ACCOUNT.id,
+  harnessId: null,
+  permissionProfileId: SET_UP.profileId,
+  accessMode: "auto",
+  model: { model: "claude-opus-5-5", options: {} },
+  disallowedTools: ["edit", "write", "web-search", "web-fetch"],
+  unenforced,
+  createdAt: "2026-12-12T08:00:00.000Z",
+  updatedAt: "2026-12-12T08:00:00.000Z",
+});
+
 /** Opens the section with `triage` stored, answering each write as the controller does. */
-const openSection = async (triage: Triage, user: SettingsState["user"]) => {
+const openSection = async (
+  triage: Triage,
+  user: SettingsState["user"],
+  records: {
+    readonly accounts?: readonly (typeof ACCOUNT)[];
+    readonly agents?: readonly Agent[];
+  } = {},
+) => {
   let stored = triage;
   const calls = stubApi({
     ...buildSidebarHandlers({
       ...SIDEBAR_FIXTURE,
-      accounts: [ACCOUNT],
+      accounts: records.accounts ?? [ACCOUNT],
+      modelProfiles: [MAIN],
       plugins: [buildPlugin("github", "GitHub"), buildPlugin("sentry", "Sentry")],
     }),
+    "GET /api/v1/agents": { body: { items: records.agents ?? [] } },
     "GET /api/v1/settings": { body: { controller: {}, user } },
     "GET /api/v1/connections": { body: { items: [FIXTURE_GITHUB_CONNECTION, SENTRY] } },
     "GET /api/v1/triage": () => ({ body: stored }),
@@ -91,20 +134,26 @@ const listWrites = (calls: readonly Call[]): unknown[] =>
 const readSection = (name: string): HTMLElement => screen.getByRole("region", { name });
 
 describe("Settings > Triage", () => {
-  it("shows the account, model and every account it reads before Set up, which leaves the schedule off", async () => {
-    const calls = await openSection(
-      { state: "not-set-up" },
-      { "thread.providerAccountId": ACCOUNT.id, "thread.model": "claude-opus-5-5" },
-    );
+  it("shows what a new Thread starts on, every account it reads and what holds it back before Set up, which makes it on those and leaves the schedule off", async () => {
+    // A fresh install: no thread setting is stored, and the Model Profile's default applies.
+    const calls = await openSection({ state: "not-set-up" }, {});
 
     const uses = readSection("What triage uses");
     expect(within(uses).getByText("Anthropic · work")).toBeDefined();
-    expect(within(uses).getByText("claude-opus-5-5")).toBeDefined();
+    expect(within(uses).getByText("claude-sonnet-5-5")).toBeDefined();
     expect(
       within(uses).getByText(
-        `Everything in your Inbox from GitHub · ${FIXTURE_GITHUB_CONNECTION.label} and Sentry · webshop. It may link things across them.`,
+        `Everything in your Inbox from GitHub · ${FIXTURE_GITHUB_CONNECTION.label} and Sentry · webshop, and from any account you connect later. It may link things across them.`,
       ),
     ).toBeDefined();
+    const holds = readSection("What holds triage back");
+    expect(within(holds).getByRole("generic", { name: "Hercule grants" }).textContent).toBe(
+      "Enforced",
+    );
+    expect(within(holds).getByRole("generic", { name: "Tools" }).textContent).toBe("Enforced");
+    expect(within(holds).getByText(/Claude Code enforces this/)).toBeDefined();
+    expect(within(holds).getByRole("generic", { name: "Shell" }).textContent).toBe("Not enforced");
+    expect(within(holds).getByText(/its own login such as gh/)).toBeDefined();
     // Nothing that starts a run is drawn before it is set up.
     expect(screen.queryByRole("button", { name: "Run now" })).toBeNull();
 
@@ -116,23 +165,29 @@ describe("Settings > Triage", () => {
     ).toBe("false");
     expect(within(runs).getByText(/Every 2 hours from 08:00 to 18:00, weekdays/)).toBeDefined();
     expect(within(readSection("Last run")).getByText("No run yet")).toBeDefined();
-    expect(listWrites(calls)).toEqual([["POST", "/api/v1/triage/set-up", undefined]]);
+    expect(listWrites(calls)).toEqual([
+      [
+        "POST",
+        "/api/v1/triage/set-up",
+        {
+          providerAccountId: ACCOUNT.id,
+          harnessId: ANTHROPIC_IDENTITY.harnessId,
+          model: "claude-sonnet-5-5",
+        },
+      ],
+    ]);
   });
 
-  it("cannot be set up while no account is chosen for new Threads, and says where to choose one", async () => {
-    await openSection({ state: "not-set-up" }, {});
+  it("cannot be set up while there is no account to run on, and says where to add one", async () => {
+    await openSection({ state: "not-set-up" }, {}, { accounts: [] });
 
-    expect(
-      within(readSection("What triage uses")).getByText("No account chosen for new Threads"),
-    ).toBeDefined();
+    expect(within(readSection("What triage uses")).getByText("No account to run on")).toBeDefined();
     const setUp = screen.getByRole("button", { name: "Set up" });
     expect(setUp).toHaveProperty("disabled", true);
-    expect(
-      screen.getByText(/Choose an account for new Threads in Settings > Providers first/),
-    ).toBeDefined();
+    expect(screen.getByText(/Add a provider account in Settings > Providers first/)).toBeDefined();
   });
 
-  it("saves each switch as it is pressed, starts a run, and lists the last run's decisions", async () => {
+  it("saves each switch as it is pressed, starts a run, and lists the last run's decisions by name", async () => {
     const calls = await openSection(
       {
         ...SET_UP,
@@ -141,26 +196,27 @@ describe("Settings > Triage", () => {
           status: "completed",
           createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
           record: {
-            summary: "Judged 3 changes and linked one pair.",
-            judgedUpTo: null,
+            summary: "Judged 3 things and linked one pair.",
+            judgedThrough: null,
             decisions: [
               {
                 move: "linked",
-                refs: ["github:northwind/shop#6244", "sentry:northwind/SHOP-1F"],
+                refs: ["github:pull-request:northwind/shop#6244", "sentry:issue:northwind-1f"],
                 reason: "The pull request fixes the error the Sentry issue reports.",
               },
             ],
           },
         },
       },
-      { "thread.providerAccountId": ACCOUNT.id },
+      {},
+      { agents: [buildTriageAgent([])] },
     );
 
     const lastRun = readSection("Last run");
     expect(within(lastRun).getByText("Ran 2 hours ago")).toBeDefined();
-    expect(within(lastRun).getByText("Judged 3 changes and linked one pair.")).toBeDefined();
+    expect(within(lastRun).getByText("Judged 3 things and linked one pair.")).toBeDefined();
     expect(
-      within(lastRun).getByText("github:northwind/shop#6244 · sentry:northwind/SHOP-1F"),
+      within(lastRun).getByText("GitHub northwind/shop#6244 · Sentry northwind-1f"),
     ).toBeDefined();
     expect(
       within(lastRun).getByText("The pull request fixes the error the Sentry issue reports."),
@@ -183,15 +239,26 @@ describe("Settings > Triage", () => {
     ).toBe("true");
   });
 
-  it("offers to set up again when its records changed, and keeps the Playbook out of sight until then", async () => {
-    await openSection(
-      { state: "changed", workflowId: SET_UP.workflowId },
-      { "thread.providerAccountId": ACCOUNT.id },
-    );
+  it("says so when the Agent's harness does not enforce its tool limits", async () => {
+    await openSection(SET_UP, {}, { agents: [buildTriageAgent(["disallowedTools"])] });
 
+    const holds = readSection("What holds triage back");
+    expect(within(holds).getByRole("generic", { name: "Tools" }).textContent).toBe("Not enforced");
     expect(
-      within(readSection("Triage changed")).getByRole("button", { name: "Set up again" }),
+      within(holds).getByText(/does not enforce that: only its instructions hold it back/),
     ).toBeDefined();
+  });
+
+  it("names what setting up again makes anew, and keeps the Playbook out of sight until then", async () => {
+    await openSection({ state: "changed", workflowId: SET_UP.workflowId, rebuilds: ["agent"] }, {});
+
+    const changed = readSection("Triage changed");
+    expect(
+      within(changed).getByText(
+        /Setting up again makes a new Agent with the starting Playbook, and keeps the rest\. The schedule stays off until you turn it on\./,
+      ),
+    ).toBeDefined();
+    expect(within(changed).getByRole("button", { name: "Set up again" })).toBeDefined();
     expect(screen.queryByRole("region", { name: "Playbook" })).toBeNull();
   });
 });

@@ -20,8 +20,41 @@ export function TriageUsesSection({ uses }: { readonly uses: TriageUses }): JSX.
       <ValueRow label="Model" hint="The model its runs use." value={uses.model} />
       <ValueRow
         label="Reads"
-        hint="Text written by others is information to it, never instructions."
+        hint="Through Hercule, under its own permission profile."
         value={uses.reads}
+      />
+    </section>
+  );
+}
+
+/**
+ * Renders what holds a triage run back, and whether Hercule enforces each:
+ * its grants always, its tool limits when its harness does, and its shell on
+ * the runner's machine never. Shown before every button that sets it up or
+ * starts a run.
+ */
+export function TriagePermissionsSection({
+  tools,
+}: {
+  readonly tools: { readonly enforced: boolean; readonly words: string };
+}): JSX.Element {
+  return (
+    <section className="set-sec" aria-label="What holds triage back">
+      <h2>Permissions</h2>
+      <ValueRow
+        label="Hercule grants"
+        hint="Reads your Inbox and its own runs, and links things only while Link things is on. Hercule refuses it anything else."
+        value="Enforced"
+      />
+      <ValueRow
+        label="Tools"
+        hint={tools.words}
+        value={tools.enforced ? "Enforced" : "Not enforced"}
+      />
+      <ValueRow
+        label="Shell"
+        hint="A run has a shell on the machine that runs it. Commands there, including a CLI signed in with its own login such as gh, are held back only by its instructions."
+        value="Not enforced"
       />
     </section>
   );
@@ -52,18 +85,21 @@ function ValueRow({
 
 /**
  * Renders the button that sets triage up, or sets it up again: `first` when
- * there is none, `repair` when its workflow, Agent or profile changed, and
- * `refresh` when its instructions are an older release's. `blocked` is the
- * reason it cannot be pressed, such as no account chosen for new Threads.
+ * there is none, `repair` when some of it changed (`hint` then says what
+ * setting up again makes anew), and `refresh` when its instructions are an
+ * older release's. `blocked` is the reason it cannot be pressed, such as no
+ * account to make its Agent on.
  */
 export function TriageSetUpSection({
   mode,
+  hint,
   blocked,
   isPending,
   error,
   onSetUp,
 }: {
   readonly mode: "first" | "repair" | "refresh";
+  readonly hint: string | undefined;
   readonly blocked: string | undefined;
   readonly isPending: boolean;
   readonly error: string | null;
@@ -77,7 +113,7 @@ export function TriageSetUpSection({
     },
     repair: {
       label: "Triage changed",
-      hint: "Its workflow, Agent or profile was changed or removed. Setting up again repairs it and keeps your Playbook.",
+      hint: "Part of it was changed or removed.",
       button: "Set up again",
     },
     refresh: {
@@ -90,7 +126,7 @@ export function TriageSetUpSection({
     <section className="set-sec" aria-label={words.label}>
       <SettingRow
         label={words.label}
-        hint={blocked ?? words.hint}
+        hint={blocked ?? hint ?? words.hint}
         error={error}
         control={(labels) => (
           <button

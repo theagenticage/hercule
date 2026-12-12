@@ -3,14 +3,20 @@ import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-q
 import { createFileRoute, useRouteContext } from "@tanstack/react-router";
 import { readErrorMessage, type HerculeClient } from "@hercule/client-core";
 import {
+  chooseTriageAgent,
+  describeTriageRepair,
   describeTriageRun,
   describeTriageSchedule,
+  describeTriageTools,
   describeTriageUses,
 } from "@hercule/client-core/triage";
-import type { Triage, TriageUpdateInput } from "@hercule/contract";
+import type { PluginDetail, Triage, TriageSetUpInput, TriageUpdateInput } from "@hercule/contract";
 import { rememberSettingsSection } from "../../../../app/last-settings-section";
 import {
+  agentsQuery,
   connectionsQuery,
+  harnessesQuery,
+  modelProfilesQuery,
   pluginsQuery,
   providerAccountsQuery,
   providersQuery,
@@ -21,6 +27,7 @@ import {
 import { SettingTextRow } from "../../../../screens/settings/setting-text-row";
 import {
   TriageLastRunSection,
+  TriagePermissionsSection,
   TriageSetUpSection,
   TriageSwitchesSection,
   TriageUsesSection,
@@ -29,59 +36,74 @@ import {
 
 /**
  * Settings > Triage (#1184, ADR 0061): the scheduled agent that reads the
- * Inbox and links what belongs together. What it runs on and reads comes
- * first, above every button that sets it up, turns its schedule on or starts
- * a run. Setting up leaves the schedule off, so nothing runs until the user
- * turns it on or presses Run now.
+ * Inbox and links what belongs together. What it runs on, what it reads and
+ * what holds it back come first, above every button that sets it up, turns
+ * its schedule on or starts a run. Setting up leaves the schedule off, so
+ * nothing runs until the user turns it on or presses Run now.
  *
- * The triage is read each time the section opens, and again on a push on the
- * `run` topic, so the last run shows how it ended. The settings, accounts,
- * providers, Connections and plugins are the shell's reads.
+ * The triage and the Agents are read each time the section opens, and the
+ * triage again on a push on the `run` topic, so the last run shows how it
+ * ended. The rest are the shell's reads.
  */
 export const Route = createFileRoute("/_connected/_shell/settings/triage")({
   staticData: { title: "Triage" },
   loader: ({ context: { controller, queryClient } }) =>
-    readOnOpen(queryClient, triageQuery(controller.client)),
+    Promise.all([
+      readOnOpen(queryClient, triageQuery(controller.client)),
+      readOnOpen(queryClient, agentsQuery(controller.client)),
+    ]),
   onEnter: () => {
     rememberSettingsSection("/settings/triage");
   },
   component: TriageSettings,
 });
 
-const NO_ACCOUNT =
-  "Choose an account for new Threads in Settings > Providers first: triage runs on it.";
+const NO_ACCOUNT = "Add a provider account in Settings > Providers first: triage runs on it.";
 
 function TriageSettings(): JSX.Element {
   const { controller, bridge } = useRouteContext({ from: "/_connected" });
   const { client } = controller;
   const triage = useSuspenseQuery(triageQuery(client)).data;
   const { user } = useSuspenseQuery(settingsQuery(client)).data;
-  const uses = describeTriageUses(
-    triage.state === "set-up"
-      ? triage
-      : {
-          providerAccountId: user["thread.providerAccountId"],
-          model: user["thread.model"] ?? null,
-        },
-    {
-      accounts: useSuspenseQuery(providerAccountsQuery(client)).data,
-      providers: useSuspenseQuery(providersQuery(client)).data,
-      connections: useSuspenseQuery(connectionsQuery(client)).data,
-      plugins: useSuspenseQuery(pluginsQuery(client)).data,
-    },
+  const accounts = useSuspenseQuery(providerAccountsQuery(client)).data;
+  const plugins = useSuspenseQuery(pluginsQuery(client)).data;
+  const agents = useSuspenseQuery(agentsQuery(client)).data;
+  const choice = chooseTriageAgent(triage, {
+    settingsUser: user,
+    accounts,
+    modelProfiles: useSuspenseQuery(modelProfilesQuery(client)).data,
+  });
+  const uses = describeTriageUses(choice, {
+    accounts,
+    providers: useSuspenseQuery(providersQuery(client)).data,
+    connections: useSuspenseQuery(connectionsQuery(client)).data,
+    plugins,
+  });
+  const tools = describeTriageTools(
+    triage.state === "set-up" ? agents.find((agent) => agent.id === triage.agentId) : undefined,
+    choice,
+    { accounts, harnesses: useSuspenseQuery(harnessesQuery(client)).data },
   );
-  const setUp = useTriageWrite(client, () => client.triage.setUp());
+  const payload: TriageSetUpInput =
+    choice.providerAccountId === null
+      ? {}
+      : {
+          providerAccountId: choice.providerAccountId,
+          harnessId: choice.harnessId,
+          model: choice.model,
+        };
+  const setUp = useTriageWrite(client, () => client.triage.setUp({ payload }));
   const playbook = useTriageWrite(client, (text: string) =>
     client.triage.update({ payload: { playbook: text } }),
   );
+  const makesAgent =
+    triage.state === "not-set-up" ||
+    (triage.state === "changed" && triage.rebuilds.includes("agent"));
   const setUpSection = (mode: "first" | "repair" | "refresh") => (
     <TriageSetUpSection
       mode={mode}
-      blocked={
-        triage.state === "not-set-up" && user["thread.providerAccountId"] === undefined
-          ? NO_ACCOUNT
-          : undefined
-      }
+      hint={triage.state === "changed" ? describeTriageRepair(triage.rebuilds) : undefined}
+      blocked={makesAgent && choice.providerAccountId === null ? NO_ACCOUNT : undefined}
       isPending={setUp.isPending}
       error={setUp.error}
       onSetUp={() => {
@@ -92,17 +114,17 @@ function TriageSettings(): JSX.Element {
   return (
     <>
       <p className="triage-lead">
-        Triage reads what arrives in your Inbox and links the things that belong together. It never
-        acts at a source: it merges, replies to and closes nothing. A pair it links reads “Triage
-        linked these”, and you can call it Not related.
+        Triage reads what arrives in your Inbox and links the things that belong together. A pair it
+        links reads “Triage linked these”, and you can call it Not related.
       </p>
       <TriageUsesSection uses={uses} />
+      <TriagePermissionsSection tools={tools} />
       {triage.state === "not-set-up" && setUpSection("first")}
       {triage.state === "changed" && setUpSection("repair")}
       {triage.state === "set-up" && (
         <>
           {!triage.instructionsCurrent && setUpSection("refresh")}
-          <SetUpTriage triage={triage} client={client} />
+          <SetUpTriage triage={triage} client={client} plugins={plugins} />
           <section className="set-sec" aria-label="Playbook">
             <SettingTextRow
               platform={bridge.platform}
@@ -123,9 +145,11 @@ function TriageSettings(): JSX.Element {
 function SetUpTriage({
   triage,
   client,
+  plugins,
 }: {
   readonly triage: Extract<Triage, { readonly state: "set-up" }>;
   readonly client: HerculeClient;
+  readonly plugins: ReadonlyArray<PluginDetail>;
 }): JSX.Element {
   const queryClient = useQueryClient();
   const schedule = useTriageSwitch(client, triage.enabled, (enabled) => ({ enabled }));
@@ -143,7 +167,9 @@ function SetUpTriage({
       />
       <TriageLastRunSection
         run={
-          triage.lastRun === undefined ? undefined : describeTriageRun(triage.lastRun, new Date())
+          triage.lastRun === undefined
+            ? undefined
+            : describeTriageRun(triage.lastRun, new Date(), plugins)
         }
         isStarting={runNow.isPending}
         error={runNow.error === null ? null : `Could not start: ${readErrorMessage(runNow.error)}`}

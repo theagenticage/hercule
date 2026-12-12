@@ -3,23 +3,57 @@
  * reads, shown before the user sets it up, switches its schedule on or starts
  * a run, and what its last run did.
  */
-import type {
-  Connection,
-  PluginDetail,
-  Provider,
-  ProviderAccount,
-  TriageLastRun,
-  TriageMove,
+import {
+  describeFailureCause,
+  type Agent,
+  type Connection,
+  type Harness,
+  type ModelProfile,
+  type PluginDetail,
+  type Provider,
+  type ProviderAccount,
+  type SettingsState,
+  type Triage,
+  type TriageLastRun,
+  type TriageMove,
+  type TriagePart,
 } from "@hercule/contract";
 import { describeConnectionTypeName } from "./connection-settings";
 import { listConnectionTypes } from "./connection-types";
-import { buildProviderAccountName } from "./provider-accounts";
+import { buildProviderAccountName, resolveThreadHarnessId } from "./provider-accounts";
 import { describeCronInWords } from "./schedule-text";
 import { describeAge } from "./threads/age";
+import { computeThreadStart } from "./threads/thread-defaults";
+
+/** The account, harness and model a triage's Agent runs on; null for none or the default. */
+export interface TriageAgentChoice {
+  readonly providerAccountId: string | null;
+  readonly harnessId: string | null;
+  readonly model: string | null;
+}
+
+/**
+ * Returns what a triage's Agent runs on: the Agent's own when one exists,
+ * else what setting up would make it on, which is what a new Thread starts
+ * on (`computeThreadStart`). Settings shows it and sends it to `setUp`, so
+ * what the user saw is what is made.
+ */
+export const chooseTriageAgent = (
+  triage: Triage,
+  records: {
+    readonly settingsUser: SettingsState["user"];
+    readonly accounts: ReadonlyArray<ProviderAccount>;
+    readonly modelProfiles: ReadonlyArray<ModelProfile>;
+  },
+): TriageAgentChoice => {
+  if (triage.state === "set-up") return triage;
+  if (triage.state === "changed" && triage.agent !== undefined) return triage.agent;
+  return computeThreadStart(records);
+};
 
 /** What a triage runs on and what it reads, each in a line. */
 export interface TriageUses {
-  /** The provider account, or the words that say none is chosen. */
+  /** The provider account, or the words that say there is none. */
   readonly account: string;
   readonly model: string;
   /** Which accounts it reads, and that it may link across them. */
@@ -27,14 +61,13 @@ export interface TriageUses {
 }
 
 /**
- * Returns what a triage runs on and reads. Before it is set up, `agent` is
- * what setting up would take: the account and model new Threads use.
- * A triage reads every account the Inbox holds, so the words name them all,
- * as Settings > Connections names them, and say it may link things across
- * them; nothing mixes accounts unseen.
+ * Returns what a triage runs on and reads. A triage reads every account the
+ * Inbox holds, now and later, so the words name the ones there are, as
+ * Settings > Connections names them, say that one connected later is read
+ * too, and that it may link things across them.
  */
 export const describeTriageUses = (
-  agent: { readonly providerAccountId: string | undefined; readonly model: string | null },
+  agent: TriageAgentChoice,
   records: {
     readonly accounts: ReadonlyArray<ProviderAccount>;
     readonly providers: ReadonlyArray<Provider>;
@@ -55,14 +88,80 @@ export const describeTriageUses = (
   return {
     account:
       account === undefined
-        ? "No account chosen for new Threads"
+        ? "No account to run on"
         : buildProviderAccountName(records.providers, account),
     model: agent.model ?? "The account's default model",
     reads:
       names.length === 0
-        ? "Nothing yet: no account is connected to your Inbox."
-        : `Everything in your Inbox from ${formatList(names)}. It may link things across ${names.length === 1 ? "it" : "them"}.`,
+        ? "Everything in your Inbox, from every account you connect. None is connected yet."
+        : `Everything in your Inbox from ${formatList(names)}, and from any account you connect later. It may link things across them.`,
   };
+};
+
+/**
+ * Returns whether a triage's harness enforces the tools its Agent goes
+ * without (no file edits or writes, no web), in a line. A made Agent says so
+ * itself (`unenforced`); before one is made, the harness it would run in
+ * declares it.
+ */
+export const describeTriageTools = (
+  agent: Pick<Agent, "unenforced"> | undefined,
+  choice: TriageAgentChoice,
+  records: {
+    readonly accounts: ReadonlyArray<ProviderAccount>;
+    readonly harnesses: ReadonlyArray<Harness>;
+  },
+): { readonly enforced: boolean; readonly words: string } => {
+  const account = records.accounts.find((one) => one.id === choice.providerAccountId);
+  const harness =
+    account === undefined
+      ? undefined
+      : records.harnesses.find(
+          (one) => one.id === resolveThreadHarnessId(account, choice.harnessId),
+        );
+  const enforced =
+    agent === undefined
+      ? harness?.declared.disallowedTools !== "unsupported"
+      : !agent.unenforced.includes("disallowedTools");
+  const name = harness?.displayName ?? "Its harness";
+  return enforced
+    ? { enforced, words: `No file edits or writes and no web tools. ${name} enforces this.` }
+    : {
+        enforced,
+        words: `It is told to go without file edits, writes and web tools, but ${name} does not enforce that: only its instructions hold it back.`,
+      };
+};
+
+const PART_WORDS: Readonly<Record<TriagePart, string>> = {
+  agent: "a new Agent with the starting Playbook",
+  profile: "a new permission profile with Link things off",
+  schedule: "the default schedule",
+  step: "the workflow's step",
+};
+
+/**
+ * Returns what setting a changed triage up again does: what it makes anew,
+ * what it keeps, and that the schedule stays off until the user turns it on.
+ */
+export const describeTriageRepair = (rebuilds: ReadonlyArray<TriagePart>): string =>
+  `${
+    rebuilds.length === 0
+      ? "Its workflow, Agent and profile no longer point at each other. Setting up again joins them, and keeps your Playbook and Link things."
+      : `Part of it was changed or removed. Setting up again makes ${formatList(rebuilds.map((part) => PART_WORDS[part]))}, and keeps the rest.`
+  } The schedule stays off until you turn it on.`;
+
+/**
+ * Returns an External Ref as a person reads it: the source's name and the
+ * thing's identity, such as "GitHub acme/web#6244" for
+ * `github:pull-request:acme/web#6244`. A ref of no installed plugin, or not
+ * of that grammar, stays as it was written.
+ */
+export const describeTriageRef = (ref: string, plugins: ReadonlyArray<PluginDetail>): string => {
+  const [system, kind, ...identity] = ref.split(":");
+  const plugin = plugins.find((one) => one.id === system);
+  return plugin === undefined || kind === undefined || identity.length === 0
+    ? ref
+    : `${plugin.displayName} ${identity.join(":")}`;
 };
 
 /** Joins names as English does: "A", "A and B", "A, B and C". */
@@ -94,22 +193,38 @@ const MOVE_WORDS: Readonly<Record<TriageMove, string>> = {
   left: "Left",
 };
 
-/** Returns what the last run of a triage did, its age counted to `now`. */
-export const describeTriageRun = (run: TriageLastRun, now: Date): TriageRunView => {
+/**
+ * Returns what the last run of a triage did, its age counted to `now`, with
+ * its decisions' refs named by `describeTriageRef`.
+ */
+export const describeTriageRun = (
+  run: TriageLastRun,
+  now: Date,
+  plugins: ReadonlyArray<PluginDetail>,
+): TriageRunView => {
   const age = describeAge(run.createdAt, now);
   const status = {
     pending: "Starting now",
     running: "Running now",
-    completed: run.record === undefined ? `Ran ${age}, and left no record` : `Ran ${age}`,
-    failed: `Failed, started ${age}. Links it made before it failed stay.`,
+    completed:
+      run.record === undefined && run.rejected === undefined
+        ? `Ran ${age}, and left no record`
+        : `Ran ${age}`,
+    failed: `Failed, started ${age}`,
     cancelled: `Cancelled, started ${age}`,
   }[run.status];
+  const summary =
+    run.rejected !== undefined
+      ? `Hercule could not read its record: ${run.rejected}. The next run starts where it stopped, or where the run before stopped when that cannot be read.`
+      : run.failure !== undefined
+        ? `${describeFailureCause({ reason: run.failure.reason, message: run.failure.message })}. Links it made before it failed stay. The next run starts where the last finished run stopped.`
+        : run.record?.summary;
   return {
     status,
-    summary: run.record?.summary,
+    summary,
     decisions: (run.record?.decisions ?? []).map((decision) => ({
       move: MOVE_WORDS[decision.move],
-      refs: decision.refs.join(" · "),
+      refs: decision.refs.map((ref) => describeTriageRef(ref, plugins)).join(" · "),
       reason: decision.reason,
     })),
   };

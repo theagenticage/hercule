@@ -32,8 +32,9 @@ const SET_UP: Triage = {
     status: "completed",
     createdAt: new Date(SPECIMEN_NOW - 40 * 60 * 1000).toISOString(),
     record: {
-      summary: "Judged 14 changes since the last run: linked one pair, left two unsure.",
-      judgedUpTo: new Date(SPECIMEN_NOW - 42 * 60 * 1000).toISOString(),
+      summary:
+        "Judged 14 things that arrived since the last run: linked one pair, left one unsure.",
+      judgedThrough: "131:github:pull-request:acme/storefront-web#6271",
       decisions: [
         {
           move: "linked",
