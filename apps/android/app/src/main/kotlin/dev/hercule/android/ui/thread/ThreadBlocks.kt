@@ -94,6 +94,11 @@ data class WorkItem(
     val toolName: String = "",
     val fallbackLabel: String = "",
     val todoSteps: List<TodoStep> = emptyList(),
+    /**
+     * The text the item returned, read from its `item.completed` row by [readResultText] and so
+     * at most 4096 characters, or empty while it runs and when it returned none.
+     */
+    val resultText: String = "",
 )
 
 /**
@@ -588,15 +593,23 @@ private fun describeItemTarget(kind: ItemKind, rawDetail: JsonElement?): String 
  *
  * Any other kind keeps its target whatever the completion carries.
  *
- * Ported from `buildCompletedItem` in packages/client-core/src/threads/turns.ts.
+ * The item also takes its result text ([WorkItem.resultText]): a compaction's summary, from the
+ * merged detail; reasoning none, since what it thought is its `reasoningText`; any other kind
+ * the text of the row's `detail.content`, read by [readResultText]. Only that bounded text is
+ * kept, never the content itself, and it is read once here rather than each time a row opens.
+ *
+ * Ported from `buildCompletedItem` in packages/client-core/src/threads/turns.ts, with the reading
+ * of `resultContent` that `buildStepRow` in work-rows.ts does.
  */
-private fun completeWorkItem(item: WorkItem, kind: ItemKind, rawDetail: JsonElement?, latestCompaction: CompactionDetail?): WorkItem = when {
-    kind == ItemKind.TodoList && readTodoListDetail(rawDetail) != null -> readWorkItemDetail(item, kind, rawDetail)
-    item.kind == ItemKind.ContextCompaction -> {
+private fun completeWorkItem(item: WorkItem, kind: ItemKind, rawDetail: JsonElement?, latestCompaction: CompactionDetail?): WorkItem {
+    if (item.kind == ItemKind.ContextCompaction) {
         val completion = readCompactionDetail(rawDetail)
-        if (completion == null) item else item.copy(target = describeCompactionTarget(latestCompaction?.mergedWith(completion) ?: completion))
+        val merged = if (completion == null) latestCompaction else latestCompaction?.mergedWith(completion) ?: completion
+        val target = if (completion == null || merged == null) item.target else describeCompactionTarget(merged)
+        return item.copy(target = target, resultText = cutResultText(merged?.summary.orEmpty(), MAX_RESULT_TEXT_LENGTH))
     }
-    else -> item
+    val completed = if (kind == ItemKind.TodoList && readTodoListDetail(rawDetail) != null) readWorkItemDetail(item, kind, rawDetail) else item
+    return if (item.kind == ItemKind.Reasoning) completed else completed.copy(resultText = readResultText(readDetailObject(rawDetail)?.get("content")))
 }
 
 /**

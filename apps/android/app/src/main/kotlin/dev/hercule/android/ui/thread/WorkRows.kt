@@ -3,6 +3,10 @@ package dev.hercule.android.ui.thread
 import androidx.compose.runtime.Immutable
 import dev.hercule.android.wire.ItemKind
 import dev.hercule.android.wire.ItemStatus
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /*
  * The rows of an opened work stretch: one row per step, with an icon, a label and a target, such
@@ -10,8 +14,8 @@ import dev.hercule.android.wire.ItemStatus
  * files", which opens to its steps.
  *
  * Ported from packages/client-core/src/threads/work-rows.ts, without what the phone does not draw
- * yet: a step's output text and images, and the time a step started, which the desktop shows on
- * hover.
+ * yet: the images a step returned, the time a step started, which the desktop shows on hover, and
+ * the "awaiting approval" result.
  */
 
 /** The icon a row is drawn with, by name, as the desktop's `WorkRowIcon`. */
@@ -51,7 +55,15 @@ data class WorkRow(
      * a row tells a todo list from any other; a list with no steps is empty.
      */
     val todoSteps: List<TodoStep>?,
-    /** Whether the row has something to open: it is a group, a todo list with steps, or reasoning with text. */
+    /** The text the step returned, at most 4096 characters. Empty for a group, for reasoning, and when it returned none. */
+    val output: String,
+    /**
+     * Whether the output is code, drawn in the mono face and kept in whole lines, as a command's
+     * output is. False for a compaction's summary and a plan's text, which are prose, and for a
+     * group, which has no output of its own.
+     */
+    val outputIsCode: Boolean,
+    /** Whether the row has something to open: it is a group, a todo list with steps, reasoning with text, or a step with output. */
     val canOpen: Boolean,
 )
 
@@ -118,6 +130,51 @@ private fun chooseStepWords(item: WorkItem): StepWords = when {
 private val GROUP_RESULTS = listOf(WorkRowResult.Running, WorkRowResult.Failed, WorkRowResult.Declined)
 
 /**
+ * The longest result text a row shows. A result is there to glance at, and the whole of a long
+ * one would make the open row a page of its own.
+ */
+internal const val MAX_RESULT_TEXT_LENGTH = 4096
+
+/**
+ * Returns [text] cut to [length] UTF-16 units. When the text ends in the first half of a
+ * surrogate pair, that half is dropped, so the text never ends in a broken character. A cut here
+ * leaves one when it splits a character in two, and so does the adapter's cut of a string
+ * result, which reaches this function already short enough.
+ */
+internal fun cutResultText(text: String, length: Int): String {
+    val cut = text.take(length)
+    return if (cut.lastOrNull()?.isHighSurrogate() == true) cut.dropLast(1) else cut
+}
+
+/**
+ * Returns the text of a step's result, the `detail.content` of its `item.completed` row, cut to
+ * [MAX_RESULT_TEXT_LENGTH] by [cutResultText]:
+ *
+ * - a string is used as it is;
+ * - a list of content blocks (Claude Code's tool result) gives the `text` of its `{ type: "text" }`
+ *   blocks that are not empty, joined by line breaks. Any other block, such as an image, is
+ *   skipped. Each block is cut to the room left before it is joined, and no block is read once
+ *   the text is full, so a long result never builds a long string;
+ * - anything else, or no content, gives "".
+ */
+internal fun readResultText(content: JsonElement?): String {
+    if (content is JsonPrimitive) return if (content.isString) cutResultText(content.content, MAX_RESULT_TEXT_LENGTH) else ""
+    if (content !is JsonArray) return ""
+    val text = StringBuilder()
+    for (block in content) {
+        if (text.length >= MAX_RESULT_TEXT_LENGTH) break
+        val obj = block as? JsonObject ?: continue
+        val type = obj["type"] as? JsonPrimitive
+        val blockText = obj["text"] as? JsonPrimitive
+        if (type?.isString != true || type.content != "text" || blockText?.isString != true || blockText.content.isEmpty()) continue
+        val separator = if (text.isEmpty()) "" else "\n"
+        val room = MAX_RESULT_TEXT_LENGTH - text.length - separator.length
+        text.append(separator).append(blockText.content.take(room))
+    }
+    return cutResultText(text.toString(), MAX_RESULT_TEXT_LENGTH)
+}
+
+/**
  * Checks whether [next] folds into the run of steps that starts with [first]: both are of one
  * kind that folds, and two tool calls also share their tool. Only tool calls compare names: a
  * file change's tool may be `Edit` or `Write`, and both are edits. A tool call's name holds its
@@ -138,12 +195,14 @@ private fun foldsWith(first: WorkItem, next: WorkItem): Boolean =
  *   progress, and its steps are the row's `todoSteps`;
  * - an `unknown` step that has a label is drawn with the question icon, the label as its words
  *   and no target, so a message nobody mapped is named rather than shown as "Step";
- * - reasoning names no target: what it thought is its `reasoningText`, which the row opens to.
+ * - reasoning names no target and returns no output: what it thought is its `reasoningText`, which
+ *   the row opens to.
  */
 private fun buildStepRow(item: WorkItem, key: String): WorkRow {
     val words = chooseStepWords(item)
     val isReasoning = item.kind == ItemKind.Reasoning
     val isLabelled = item.kind == ItemKind.Unknown && item.fallbackLabel.isNotEmpty()
+    val output = if (isReasoning) "" else item.resultText
     return WorkRow(
         key = key,
         icon = if (isLabelled) WorkRowIcon.Question else words.icon,
@@ -159,7 +218,9 @@ private fun buildStepRow(item: WorkItem, key: String): WorkRow {
         reasoning = if (isReasoning) item else null,
         steps = emptyList(),
         todoSteps = if (item.kind == ItemKind.TodoList) item.todoSteps else null,
-        canOpen = item.todoSteps.isNotEmpty() || item.reasoningText.isNotEmpty(),
+        output = output,
+        outputIsCode = item.kind != ItemKind.ContextCompaction && item.kind != ItemKind.Plan,
+        canOpen = output.isNotEmpty() || item.todoSteps.isNotEmpty() || item.reasoningText.isNotEmpty(),
     )
 }
 
@@ -179,6 +240,8 @@ private fun buildRunRow(run: List<WorkItem>): WorkRow {
         reasoning = null,
         steps = run.map { buildStepRow(it, "step:${it.itemId}") },
         todoSteps = null,
+        output = "",
+        outputIsCode = false,
         canOpen = true,
     )
 }

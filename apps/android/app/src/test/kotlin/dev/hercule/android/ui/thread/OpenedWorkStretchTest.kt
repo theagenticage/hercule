@@ -1,6 +1,9 @@
 package dev.hercule.android.ui.thread
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -21,6 +24,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import kotlin.test.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -33,7 +37,8 @@ import kotlin.time.Instant
  * Draws an opened work stretch as the desktop draws it (`buildWorkRows`): a row per step with
  * its kind's icon and words, consecutive reads folded into "Read 3 files", a page fetch with its
  * URL, a todo list with its progress, and a step that failed. Then the same stretch with the
- * group and the todo list opened. The transcript is read as the app reads it.
+ * group and the todo list opened, and with the failed command opened to its output. The
+ * transcript is read as the app reads it, each step's output from its completion.
  */
 @RunWith(AndroidJUnit4::class)
 @Config(qualifiers = "w390dp-h844dp-xhdpi")
@@ -57,6 +62,37 @@ class OpenedWorkStretchTest {
     fun drawsOpenedGroupAndTasksInOrientExpress() = captureStretch(dark = true, openRows = true)
 
     @Test
+    fun drawsOpenedFailureInWhitehaven() = captureStretch(dark = false, openRows = false, openFailure = true)
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-night-xhdpi")
+    fun drawsOpenedFailureInOrientExpress() = captureStretch(dark = true, openRows = false, openFailure = true)
+
+    @Test
+    fun aFailedCommandOpensInPlaceToItsOutput() {
+        compose.setContent { ScreenFrame(dark = false) { DrawThread() } }
+        compose.onNodeWithText(DIVIDER, substring = true).performClick()
+        compose.onNodeWithText(FAILURE_LINE, substring = true).assertDoesNotExist()
+        val shut = compose.onNode(FAILED_ROW).getUnclippedBoundsInRoot().top
+
+        compose.onNode(FAILED_ROW).performClick()
+
+        compose.onNodeWithText(FAILURE_LINE, substring = true).assertExists()
+        // One pixel on this screen is half a dp.
+        assertEquals(shut.value, compose.onNode(FAILED_ROW).getUnclippedBoundsInRoot().top.value, 0.5f)
+    }
+
+    @Test
+    fun aCompactionOpensToItsSummary() {
+        compose.setContent { ScreenFrame(dark = false) { DrawThread() } }
+        compose.onNodeWithText(DIVIDER, substring = true).performClick()
+
+        compose.onNodeWithText("Compacted the context", substring = true).performClick()
+
+        compose.onNodeWithText("The user asked why the delivery cost", substring = true).assertExists()
+    }
+
+    @Test
     fun aGroupOpensToItsSteps() {
         compose.setContent { ScreenFrame(dark = false) { DrawThread() } }
         compose.onNodeWithText(DIVIDER, substring = true).performClick()
@@ -67,18 +103,42 @@ class OpenedWorkStretchTest {
         compose.onNodeWithText("Read src/checkout/quote.ts").assertExists()
     }
 
-    private fun captureStretch(dark: Boolean, openRows: Boolean) {
+    private fun captureStretch(dark: Boolean, openRows: Boolean, openFailure: Boolean = false) {
         compose.setContent { ScreenFrame(dark) { DrawThread() } }
         compose.onNodeWithText(DIVIDER, substring = true).performClick()
         if (openRows) {
             compose.onNodeWithText("Read 3 files").performClick()
             compose.onNodeWithText("Tasks 2/4", substring = true).performClick()
         }
+        if (openFailure) compose.onNode(FAILED_ROW).performClick()
         compose.onRoot().captureRoboImage()
     }
 }
 
 private const val DIVIDER = "Worked for 2m 14s"
+
+private val FAILED_ROW = hasText("Ran pnpm vitest run src/checkout") and hasClickAction()
+
+private const val FAILURE_LINE = "TypeError: Cannot read properties of undefined (reading 'deliveryCost')"
+
+/** What the failed test run printed, as Claude Code's Bash tool returns it. */
+private val TEST_OUTPUT = """
+    | FAIL  src/checkout/payment-step.test.tsx > PaymentStep > shows the delivery cost once the quote loads
+    |$FAILURE_LINE
+    |    at PaymentStep (src/checkout/payment-step.tsx:42:31)
+    |    at renderWithHooks (node_modules/react-dom/cjs/react-dom.development.js:15486:18)
+    |
+    |  40|   const quote = useQuote(cartId);
+    |  41|   return (
+    |  42|     <Row label="Delivery" value={quote.deliveryCost} />
+    |
+    | Test Files  1 failed | 11 passed (12)
+    |      Tests  1 failed | 63 passed (64)
+    |   Duration  4.12s
+""".trimMargin()
+
+private const val SUMMARY = "The user asked why the delivery cost is missing on the payment step. The payment step reads " +
+    "quote.deliveryCost before useQuote has resolved, so the first render throws. Next: write a failing test, then guard the read."
 
 /** Draws the thread on the Thread screen, read from a transcript as the app reads it. */
 @Composable
@@ -107,12 +167,12 @@ private fun buildTranscript(at: Instant): List<TranscriptRow> {
     var position = 0L
     var seconds = 2
     fun row(second: Int, event: HarnessEvent) = TranscriptRow(++position, (at + second.seconds).toString(), event)
-    fun step(itemId: String, kind: ItemKind, detail: JsonObject, status: ItemStatus = ItemStatus.Completed): List<TranscriptRow> {
+    fun step(itemId: String, kind: ItemKind, detail: JsonObject, status: ItemStatus = ItemStatus.Completed, completion: JsonObject? = null): List<TranscriptRow> {
         val started = seconds
         seconds += 8
         return listOf(
             row(started, HarnessEvent.ItemStarted(turnId = "t1", itemId = itemId, kind = kind, detail = detail)),
-            row(started + 6, HarnessEvent.ItemCompleted(turnId = "t1", itemId = itemId, kind = kind, status = status)),
+            row(started + 6, HarnessEvent.ItemCompleted(turnId = "t1", itemId = itemId, kind = kind, status = status, detail = completion)),
         )
     }
     fun todo(vararg steps: Pair<String, String>) = buildJsonObject {
@@ -140,10 +200,21 @@ private fun buildTranscript(at: Instant): List<TranscriptRow> {
                     "Guard the read" to "pending",
                 ),
             ) +
-            step("c1", ItemKind.CommandExecution, buildJsonObject { put("name", "Bash"); putJsonObject("input") { put("command", "pnpm vitest run src/checkout") } }, ItemStatus.Failed) +
+            step(
+                "c1",
+                ItemKind.CommandExecution,
+                buildJsonObject { put("name", "Bash"); putJsonObject("input") { put("command", "pnpm vitest run src/checkout") } },
+                ItemStatus.Failed,
+                buildJsonObject { put("content", TEST_OUTPUT) },
+            ) +
             step("m1", ItemKind.ToolCall, buildJsonObject { put("name", "get_issue"); put("server", "sentry"); putJsonObject("input") { put("description", "STOREFRONT-1Z9") } }) +
             step("u1x", ItemKind.Unknown, buildJsonObject { put("label", "claude: system/hook_response") }) +
-            step("cc1", ItemKind.ContextCompaction, buildJsonObject { put("trigger", "auto"); put("tokensBefore", 182_400); put("tokensAfter", 31_200) })
+            step(
+                "cc1",
+                ItemKind.ContextCompaction,
+                buildJsonObject { put("trigger", "auto"); put("tokensBefore", 182_400) },
+                completion = buildJsonObject { put("tokensAfter", 31_200); put("summary", SUMMARY) },
+            )
     return opening + stretch + listOf(
         row(134, HarnessEvent.ItemStarted(turnId = "t1", itemId = "a1", kind = ItemKind.AssistantMessage)),
         row(134, HarnessEvent.ContentDelta(turnId = "t1", itemId = "a1", streamKind = StreamKind.AssistantText, delta = ANSWER)),

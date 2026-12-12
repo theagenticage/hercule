@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -81,6 +82,7 @@ import dev.hercule.android.ui.NavBar
 import dev.hercule.android.ui.SnackbarAbove
 import dev.hercule.android.ui.TextRun
 import dev.hercule.android.ui.UserBubble
+import dev.hercule.android.ui.buildMonoTextStyle
 import dev.hercule.android.ui.buildUiTextStyle
 import dev.hercule.android.ui.bureauColors
 import dev.hercule.android.ui.formatClockTime
@@ -546,13 +548,45 @@ private fun ThoughtBox(items: List<WorkItem>, cache: DocumentCache?, sessionId: 
 }
 
 /**
- * Draws [rows], and below each open row its steps, its todo list or what it thought. [openKeys]
- * holds the keys of the rows the user opened, and [onToggle] opens or shuts the row with the key
- * it is passed. A group's steps, a todo list and a thought start at the row's label, 22 dp in:
+ * Draws what an open step returned, [text], in the desktop's output box: the sunken colour inside
+ * a hairline, the muted ink, scrolling down past ten lines. Text that [isCode] is drawn in the
+ * mono face at 11 sp in whole lines, and scrolls sideways; any other text, such as a compaction's
+ * summary, in the UI face at 12 sp, wrapped. Both keep the text's own line breaks.
+ *
+ * Ported from the desktop's `WorkRowOutput` (apps/desktop/src/renderer/screens/thread/work-rows.tsx),
+ * without the images a step returned, which the phone does not draw yet.
+ */
+@Composable
+private fun WorkOutputBox(text: String, isCode: Boolean) {
+    val colors = bureauColors
+    val shape = RoundedCornerShape(9.dp)
+    val style = if (isCode) buildMonoTextStyle(11.sp, lineHeight = 1.6f) else buildUiTextStyle(12.sp, lineHeight = 1.6f)
+    // Ten lines, in dp at the font scale in use, so an eleventh line never shows cut in half
+    // below the tenth.
+    val tenLines = with(LocalDensity.current) { (style.fontSize * 1.6f * 10).toDp() }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(max = tenLines + 16.dp)
+            .background(colors.sunken, shape)
+            .border(1.dp, colors.lineSoft, shape)
+            // The inset sits outside the scrolling area, which then clips at a line's edge.
+            .padding(vertical = 8.dp, horizontal = 10.dp)
+            .verticalScroll(rememberScrollState())
+            .then(if (isCode) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
+    ) {
+        Text(text, style = style, color = colors.muted, softWrap = !isCode)
+    }
+}
+
+/**
+ * Draws [rows], and below each open row its steps, its todo list, what it thought or what it
+ * returned. [openKeys] holds the keys of the rows the user opened, and [onToggle] opens or shuts
+ * the row with the key it is passed. What an open row shows starts at the row's label, 22 dp in:
  * the 14 dp icon and the 8 dp gap.
  *
  * Ported from the desktop's `WorkRowList` (apps/desktop/src/renderer/screens/thread/work-rows.tsx),
- * without a step's output and images, which the phone does not draw yet.
+ * without a step's images, which the phone does not draw yet.
  */
 @Composable
 private fun WorkRowList(rows: List<WorkRow>, openKeys: Set<String>, onToggle: (String) -> Unit, cache: DocumentCache?, sessionId: String) {
@@ -567,6 +601,7 @@ private fun WorkRowList(rows: List<WorkRow>, openKeys: Set<String>, onToggle: (S
                             row.steps.isNotEmpty() -> WorkRowList(row.steps, openKeys, onToggle, cache, sessionId)
                             row.todoSteps != null -> TodoStepList(row.todoSteps)
                             row.reasoning != null -> ThoughtBox(listOf(row.reasoning), cache, sessionId)
+                            else -> WorkOutputBox(row.output, row.outputIsCode)
                         }
                     }
                 }
@@ -589,7 +624,12 @@ private fun WorkRowList(rows: List<WorkRow>, openKeys: Set<String>, onToggle: (S
 private fun WorkRowLine(row: WorkRow, open: Boolean, onToggle: () -> Unit) {
     val colors = bureauColors
     val rowModifier = if (row.canOpen) {
-        val what = if (row.steps.isNotEmpty()) "steps" else if (row.todoSteps != null) "tasks" else "thinking"
+        val what = when {
+            row.steps.isNotEmpty() -> "steps"
+            row.todoSteps != null -> "tasks"
+            row.reasoning != null -> "thinking"
+            else -> "output"
+        }
         Modifier.keepInPlaceWhenToggled(open).clickable(role = Role.Button, onClickLabel = if (open) "Hide the $what" else "Show the $what", onClick = onToggle)
     } else {
         Modifier

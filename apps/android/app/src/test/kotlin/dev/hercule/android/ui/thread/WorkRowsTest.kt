@@ -3,13 +3,21 @@ package dev.hercule.android.ui.thread
 import dev.hercule.android.wire.ItemKind
 import dev.hercule.android.wire.ItemStatus
 import kotlin.test.assertEquals
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Test
 
 /**
  * Tests [buildWorkRows], which turns a work stretch's items into the rows an opened stretch
- * draws. The cases are copied case by case from packages/client-core/src/threads/work-rows.test.ts,
- * except those of a step's output text, its images and the time it started, which the phone does
- * not draw, and of "awaiting approval", a result the phone's items never have.
+ * draws, and [readResultText], which reads a step's output from its completion. The cases are
+ * copied case by case from packages/client-core/src/threads/work-rows.test.ts, except those of a
+ * step's images and the time it started, which the phone does not draw, and of "awaiting
+ * approval", a result the phone's items never have. The source reads the output while it builds
+ * the rows; the phone reads it once, when the step completes, so its output cases call
+ * [readResultText] directly and its row cases start from the text already read.
  */
 class WorkRowsTest {
     @Test
@@ -34,7 +42,7 @@ class WorkRowsTest {
             assertEquals(Triple(icon, label, emptyList()), Triple(row.icon, row.label, row.steps), kind.wire)
         }
 
-        val item = buildItem(ItemKind.CommandExecution, itemId = "c1", target = "pnpm test", targetIsCode = true, status = ItemStatus.Failed)
+        val item = buildItem(ItemKind.CommandExecution, itemId = "c1", target = "pnpm test", targetIsCode = true, status = ItemStatus.Failed, resultText = "1 test failed")
 
         assertEquals(
             listOf(
@@ -48,8 +56,9 @@ class WorkRowsTest {
                     reasoning = null,
                     steps = emptyList(),
                     todoSteps = null,
-                    // The desktop's row opens to its output; the phone draws no output yet.
-                    canOpen = false,
+                    output = "1 test failed",
+                    outputIsCode = true,
+                    canOpen = true,
                 ),
             ),
             buildWorkRows(listOf(item)),
@@ -57,20 +66,20 @@ class WorkRowsTest {
     }
 
     @Test
-    fun `handles reasoning rows - suppresses target, opens only when reasoning text exists`() {
+    fun `handles reasoning rows - suppresses target and output, opens only when reasoning text exists`() {
         val withTarget = buildWorkRows(listOf(buildItem(ItemKind.Reasoning, target = "Let me look at the tests"))).single()
         assertEquals("", withTarget.target)
 
-        val thought = buildItem(ItemKind.Reasoning, reasoningText = "**Plan**\n\nRead `a.ts`.")
+        val thought = buildItem(ItemKind.Reasoning, reasoningText = "**Plan**\n\nRead `a.ts`.", resultText = "x")
         val withText = buildWorkRows(listOf(thought)).single()
-        assertEquals(Triple("Thought", thought, true), Triple(withText.label, withText.reasoning, withText.canOpen))
+        assertEquals(listOf("Thought", thought, "", true), listOf(withText.label, withText.reasoning, withText.output, withText.canOpen))
 
-        val empty = buildWorkRows(listOf(buildItem(ItemKind.Reasoning))).single()
-        assertEquals("" to false, empty.reasoning?.reasoningText to empty.canOpen)
+        val empty = buildWorkRows(listOf(buildItem(ItemKind.Reasoning, resultText = "x"))).single()
+        assertEquals(listOf("", "", false), listOf(empty.reasoning?.reasoningText, empty.output, empty.canOpen))
     }
 
     @Test
-    fun `formats tool call labels, targetIsCode and todoSteps`() {
+    fun `formats tool call labels, targetIsCode, todoSteps, and prose vs code output`() {
         val toolRows = buildWorkRows(
             listOf(
                 buildItem(ItemKind.ToolCall, toolName = "WebFetch", target = "https://example.com"),
@@ -97,6 +106,54 @@ class WorkRowsTest {
         )
         assertEquals(listOf(null, listOf(TodoStep("Read", TodoStepStatus.Pending)), emptyList()), todoRows.map { it.todoSteps })
         assertEquals(listOf(true, true, false), todoRows.map { it.canOpen })
+
+        val outputKindRows = buildWorkRows(
+            listOf(
+                buildItem(ItemKind.Plan, resultText = "1. Fix the test\n2. Push"),
+                buildItem(ItemKind.CommandExecution, resultText = "ok"),
+            ),
+        )
+        assertEquals(listOf("1. Fix the test\n2. Push" to false, "ok" to true), outputKindRows.map { it.output to it.outputIsCode })
+    }
+
+    @Test
+    fun `extracts text output, and sets canOpen only when text exists`() {
+        val openRows = buildWorkRows(listOf(buildItem(ItemKind.CommandExecution, resultText = "ok"), buildItem(ItemKind.Plan)))
+        assertEquals(listOf(true, false), openRows.map { it.canOpen })
+
+        // The source's image blocks give no text.
+        val image = JsonObject(mapOf("type" to JsonPrimitive("image")))
+        assertEquals("", readResultText(JsonArray(listOf(image))))
+        assertEquals("Took a screenshot.", readResultText(JsonArray(listOf(image, buildTextBlock("Took a screenshot."), image))))
+
+        val outputCases = listOf(
+            Triple("a string as it is", JsonPrimitive("a.ts\nb.ts"), "a.ts\nb.ts"),
+            Triple("the text blocks of a list, joined by line breaks", parse("""[{"type":"text","text":"first"},{"type":"image","source":{}},{"type":"text","text":"second"}]"""), "first\nsecond"),
+            Triple("nothing from blocks that are null, have no text, or are not objects", parse("""[null,{"type":"text"},{"type":"text","text":7},"loose",{"type":"text","text":"kept"}]"""), "kept"),
+            Triple("nothing from text blocks that are empty", parse("""[{"type":"text","text":""},{"type":"text","text":""}]"""), ""),
+            Triple("nothing from any other value", JsonPrimitive(42), ""),
+            Triple("nothing when the step returned nothing", null, ""),
+        )
+        for ((name, content, output) in outputCases) {
+            assertEquals(output, readResultText(content), name)
+        }
+    }
+
+    @Test
+    fun `truncates output at 4096 characters without splitting surrogate pairs`() {
+        val acrossBlocks = JsonArray(listOf(buildTextBlock("x".repeat(3000)), buildTextBlock("y".repeat(3000)), buildTextBlock("z")))
+        assertEquals("${"x".repeat(3000)}\n${"y".repeat(1095)}", readResultText(acrossBlocks))
+
+        assertEquals("x".repeat(4095), readResultText(JsonPrimitive("${"x".repeat(4095)}😀")))
+
+        // The adapter cuts a string result to 4096 characters, which can split the last character
+        // in two: here the emoji's second half is gone.
+        val cutByAdapter = "${"x".repeat(4095)}😀".take(4096)
+        assertEquals("x".repeat(4095), readResultText(JsonPrimitive(cutByAdapter)))
+
+        // The source also checks that no block past the cut is read, with a getter that throws.
+        // A decoded JSON block has no getter; the phone checks the cut alone.
+        assertEquals("x".repeat(4096), readResultText(JsonArray(listOf(buildTextBlock("x".repeat(5000)), buildTextBlock("y")))))
     }
 
     // Phone-only: the label and target of a todo list, which the desktop's row tests leave to the
@@ -228,16 +285,16 @@ class WorkRowsTest {
         val bareUnknown = buildWorkRows(listOf(buildItem(ItemKind.Unknown))).single()
         assertEquals(Triple(WorkRowIcon.More, "Step", ""), Triple(bareUnknown.icon, bareUnknown.label, bareUnknown.target))
 
-        val compaction = buildWorkRows(listOf(buildItem(ItemKind.ContextCompaction, target = "182k → 31k tokens (auto)"))).single()
+        val compaction = buildWorkRows(listOf(buildItem(ItemKind.ContextCompaction, target = "182k → 31k tokens (auto)", resultText = "The user asked for a login fix."))).single()
         assertEquals(
-            listOf(WorkRowIcon.Compress, "Compacted the context", "182k → 31k tokens (auto)", false),
-            listOf(compaction.icon, compaction.label, compaction.target, compaction.targetIsCode),
+            listOf(WorkRowIcon.Compress, "Compacted the context", "182k → 31k tokens (auto)", false, "The user asked for a login fix.", false, true),
+            listOf(compaction.icon, compaction.label, compaction.target, compaction.targetIsCode, compaction.output, compaction.outputIsCode, compaction.canOpen),
         )
 
         val runningCompaction = buildWorkRows(listOf(buildItem(ItemKind.ContextCompaction, status = null))).single()
         assertEquals(
-            listOf("Compacted the context", "", WorkRowResult.Running, false),
-            listOf(runningCompaction.label, runningCompaction.target, runningCompaction.result, runningCompaction.canOpen),
+            listOf("Compacted the context", "", WorkRowResult.Running, "", false),
+            listOf(runningCompaction.label, runningCompaction.target, runningCompaction.result, runningCompaction.output, runningCompaction.canOpen),
         )
 
         val waitWithDuration = buildWorkRows(listOf(buildItem(ItemKind.Wait, target = "30s"))).single()
@@ -279,5 +336,10 @@ class WorkRowsTest {
         toolName: String = "",
         fallbackLabel: String = "",
         todoSteps: List<TodoStep> = emptyList(),
-    ) = WorkItem(itemId, kind, target, targetIsCode, paths, status, reasoningText, isPageFetch, toolName, fallbackLabel, todoSteps)
+        resultText: String = "",
+    ) = WorkItem(itemId, kind, target, targetIsCode, paths, status, reasoningText, isPageFetch, toolName, fallbackLabel, todoSteps, resultText)
+
+    private fun buildTextBlock(text: String) = JsonObject(mapOf("type" to JsonPrimitive("text"), "text" to JsonPrimitive(text)))
+
+    private fun parse(json: String): JsonElement = Json.parseToJsonElement(json)
 }

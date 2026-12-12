@@ -1087,9 +1087,42 @@ class ThreadBlocksTest {
         assertEquals("/tmp/late.png" to ItemStatus.Completed, late.target to late.status)
     }
 
+    // From the `resultContent` cases of "extracts file paths, tool names, targets, targetIsCode, and
+    // resultContent from tool items" and of the late item result in
+    // packages/client-core/src/threads/blocks.test.ts. The source keeps the content and reads its
+    // text when it builds the rows; the phone keeps only the text, read at the completion, so the
+    // cases check the text.
+    @Test
+    fun `reads each step's result text from its completion`() {
+        val rows = listOf(buildTurnStarted("t1", 0)) + buildUserMessage("t1", "u1", 0, "Look") + listOf(
+            buildItemStarted("t1", "text", ItemKind.CommandExecution, 1),
+            buildItemCompleted("t1", "text", ItemKind.CommandExecution, 2, detail = """{"content": "a.ts\nb.ts"}"""),
+            buildItemStarted("t1", "blocks", ItemKind.ToolCall, 2),
+            buildItemCompleted("t1", "blocks", ItemKind.ToolCall, 3, detail = """{"content": [{"type": "text", "text": "first"}, null, {"type": "image"}]}"""),
+            buildItemStarted("t1", "bare", ItemKind.ToolCall, 3),
+            buildItemCompleted("t1", "bare", ItemKind.ToolCall, 4),
+            buildItemStarted("t1", "thought", ItemKind.Reasoning, 4),
+            // Phone-only: reasoning keeps no result text, as the source's row reads none for it.
+            buildReasoningText("t1", "thought", 4, "Look first."),
+            buildItemCompleted("t1", "thought", ItemKind.Reasoning, 5, detail = """{"content": "not kept"}"""),
+            buildItemStarted("t1", "running", ItemKind.ToolCall, 5),
+        )
+        val work = buildThreadBlocks(rows, emptyList()).filterIsInstance<WorkBlock>().single()
+        assertEquals(listOf("a.ts\nb.ts", "first", "", "", ""), work.items.map { it.resultText })
+
+        val late = buildThreadBlocks(
+            listOf(buildTurnStarted("t1", 0)) + buildUserMessage("t1", "u1", 0, "Look") + listOf(
+                buildItemStarted("t1", "run", ItemKind.CommandExecution, 1),
+                buildTurnCompleted("t1", 2, TurnState.Interrupted),
+                buildItemCompleted("t1", "run", ItemKind.CommandExecution, 3, ItemStatus.Failed, """{"content": "killed"}"""),
+            ),
+            emptyList(),
+        ).filterIsInstance<WorkBlock>().single().items.single()
+        assertEquals(ItemStatus.Failed to "killed", late.status to late.resultText)
+    }
+
     // From "projects compaction, unknown steps, image generation, todo lists, and page fetches into
-    // work rows" in packages/client-core/src/threads/blocks.test.ts, without the output of a
-    // compaction, which the phone does not draw.
+    // work rows" in packages/client-core/src/threads/blocks.test.ts.
     @Test
     fun `projects compaction, unknown steps, image generation, todo lists, and page fetches into work rows`() {
         fun buildRowsOf(vararg itemRows: TranscriptRow): List<WorkRow> {
@@ -1100,11 +1133,18 @@ class ThreadBlocksTest {
             """{"steps": [${statuses.mapIndexed { index, status -> """{"text": "step ${index + 1}", "status": "$status"}""" }.joinToString()}]}"""
 
         assertEquals(
-            "182k → 31k tokens (auto)",
+            Triple("182k → 31k tokens (auto)", "the summary", true),
             buildRowsOf(
                 buildItemStarted("t1", "k1", ItemKind.ContextCompaction, 1, """{"trigger": "auto", "tokensBefore": 182000, "summary": "the summary"}"""),
                 buildItemCompleted("t1", "k1", ItemKind.ContextCompaction, 5, detail = """{"tokensAfter": 31000}"""),
-            ).single().target,
+            ).single().let { Triple(it.target, it.output, it.canOpen) },
+        )
+        assertEquals(
+            "the summary" to true,
+            buildRowsOf(
+                buildItemStarted("t1", "k1", ItemKind.ContextCompaction, 1, """{"summary": "the summary"}"""),
+                buildItemCompleted("t1", "k1", ItemKind.ContextCompaction, 5, ItemStatus.Failed),
+            ).single().let { it.output to it.canOpen },
         )
 
         assertEquals(
