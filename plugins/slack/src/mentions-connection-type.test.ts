@@ -11,6 +11,7 @@ import {
   mentionsConnectionType,
   USER_TOKEN_FIELD,
 } from "./mentions-connection-type";
+import { MAX_PENDING } from "./ingest";
 import { APP_TOKEN, buildFakeSlack, USER_TOKEN, type FakeSlack } from "./testing";
 
 let slack: FakeSlack | undefined;
@@ -92,5 +93,14 @@ describe("the app the setup link creates", () => {
     for (const scope of manifest.oauth_config.scopes.user ?? []) {
       expect(scope).toMatch(/^(channels|groups|users):(history|read)$/);
     }
+  });
+});
+
+describe("the setup text", () => {
+  it("names the queue's real limit, so it promises no more than the ingest keeps", () => {
+    const [checklist] = mentionsConnectionType.setup;
+    expect(checklist?.kind === "checklist" && checklist.markdown).toContain(
+      `the queue holds at most ${String(MAX_PENDING)} waiting for the Inbox`,
+    );
   });
 });

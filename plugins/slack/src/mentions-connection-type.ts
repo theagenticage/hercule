@@ -81,7 +81,7 @@ const SETUP_INSTRUCTIONS = [
   "",
   "**What it keeps:** per mention, the message, its thread's first message and up to 8 messages before it, yours included, as long as other Inbox items. Of a reply you write after a mention, only where and when, never the text, so the reply can close the mention.",
   "",
-  "**From when:** only new mentions. Mentions sent while Hercule is not connected to Slack, or not running, may be missed: it cannot fetch them later. Mentions it already received are kept, and reach the Inbox after a restart. When a gap lasts over 30 seconds, the Connection shows when for 24 hours.",
+  "**From when:** only new mentions. Mentions sent while Hercule is not connected to Slack, or not running, may be missed: it cannot fetch them later. Mentions saved to Hercule's queue survive a restart, but the queue holds at most 500 waiting for the Inbox, and mentions past that are dropped. After a gap over 30 seconds or a dropped mention, the Connection says when, for 24 hours.",
 ].join("\n");
 
 /**
