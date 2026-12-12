@@ -404,6 +404,20 @@ describe("buildThreadBlocks", () => {
     expect(firstCtx).toMatchObject({ text: "Look into this.", context: { text: ctxBlock } });
     expect(laterCtx).toMatchObject({ text: ctxText });
     expect(laterCtx).not.toHaveProperty("context");
+
+    // The latest turns alone do not hold the session's first message, so
+    // their first message keeps its block as words.
+    const [latestFirst] = buildThreadBlocks(
+      [
+        buildTurnStarted("t2", 3),
+        ...buildUserMessage("t2", "u2", 4, ctxText),
+        buildTurnCompleted("t2", 5),
+      ],
+      buildSessionAgentState(IDLE),
+      "latestTurns",
+    ).filter((each) => each.kind === "user");
+    expect(latestFirst).toMatchObject({ text: ctxText });
+    expect(latestFirst).not.toHaveProperty("context");
   });
 
   it("groups work stretches between messages, handles steered messages, ignores usage rows, and keeps keys stable as rows append", () => {

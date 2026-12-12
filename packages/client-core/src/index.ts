@@ -847,8 +847,11 @@ export { splitStreamingText } from "./threads/streaming-text";
 export { buildStreamCursor, decideStreamDelivery, decideTapDelivery } from "./threads/thread-live";
 export {
   classifyTranscriptPage,
+  collectLatestTurns,
   findTranscriptAfterPosition,
   mergeTranscript,
+  type LatestTurns,
+  type TranscriptExtent,
 } from "./threads/transcript";
 export { isThreadCopy, ThreadCopy } from "./threads/thread-copy";
 export {

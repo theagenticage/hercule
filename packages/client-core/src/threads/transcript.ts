@@ -77,3 +77,50 @@ export const classifyTranscriptPage = (
     ? "continuesHeldRows"
     : "replacedLog";
 };
+
+/**
+ * How much of an agent's transcript a list of rows holds:
+ *
+ * - `whole`: every row, from the first one the agent wrote;
+ * - `latestTurns`: the newest turns only, each whole, from a `turn.started`
+ *   row on. A thread that opens for the first time shows these while its
+ *   older rows are read (see `collectLatestTurns`).
+ */
+export type TranscriptExtent = "whole" | "latestTurns";
+
+/** What `collectLatestTurns` found in the rows read so far. */
+export interface LatestTurns {
+  /**
+   * The rows from the oldest `turn.started` read so far to the newest row,
+   * oldest first. Empty when no `turn.started` has been read yet.
+   */
+  readonly rows: readonly TranscriptRow[];
+  /**
+   * The rows older than `rows`, newest first, as they were read. The read
+   * of the older rows goes on from them.
+   */
+  readonly olderRowsNewestFirst: readonly TranscriptRow[];
+}
+
+/**
+ * Splits rows read from the end of a transcript, newest first, at the oldest
+ * `turn.started` among them: the rows from there on are whole turns, which
+ * `buildThreadBlocks` draws exactly as it draws them in the whole
+ * transcript. A turn's rows never come before its `turn.started`, so a cut
+ * anywhere else could leave the first turn without its start, its user
+ * message or the first items of a work stretch. Returns no rows when none of
+ * `rowsNewestFirst` is a `turn.started`: the caller reads further back.
+ */
+export const collectLatestTurns = (rowsNewestFirst: readonly TranscriptRow[]): LatestTurns => {
+  let oldestStart = -1;
+  for (let index = rowsNewestFirst.length - 1; index >= 0; index -= 1) {
+    if (rowsNewestFirst[index]!.event._tag === "turn.started") {
+      oldestStart = index;
+      break;
+    }
+  }
+  return {
+    rows: rowsNewestFirst.slice(0, oldestStart + 1).reverse(),
+    olderRowsNewestFirst: rowsNewestFirst.slice(oldestStart + 1),
+  };
+};
