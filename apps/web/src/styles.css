@@ -4,3 +4,53 @@
    declares it and the library declares its own. */
 @import "@hercule/ui/styles.css";
 @source ".";
+
+/* The rows of a Thread Card fold. They are drawn at their final layout, and
+   the fold's height glides from 0 to theirs with a light fade, so the rows
+   below and the card's bottom edge move with it; closing plays the same in
+   reverse. The height moves as a grid row from 0fr to 1fr, which every
+   browser animates, where a height to `auto` animates in Chromium only.
+   Closed, the body is hidden once the glide ends: `visibility` stays visible
+   while it transitions. Only the body of a fold the user pressed open
+   (`data-pressed`) grows when it is inserted, through `@starting-style`: a
+   fold that is open when the card is drawn shows open at once. Under reduced
+   motion it opens and closes at once. */
+.hercule-fold {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    grid-template-rows 200ms cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 200ms cubic-bezier(0.32, 0.72, 0, 1),
+    visibility 200ms;
+}
+.hercule-fold > * {
+  min-height: 0;
+  overflow: hidden;
+}
+.hercule-fold[data-open] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+}
+@starting-style {
+  .hercule-fold[data-open][data-pressed] {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hercule-fold {
+    transition: none;
+  }
+}
+
+/* An agent's mark with its state dot on the bottom right corner. The dot's
+   ring is a cutout in the mark, not a stroke in a colour, so it reads the
+   same on the card, on a hovered row and in either theme. The mark is 13px
+   in a 12px slot and the dot 6px, 2px past the slot's corner, so the dot's
+   centre sits at 11.5px of the mark. */
+.hercule-agent-mark-cut {
+  mask-image: radial-gradient(circle at 11.5px 11.5px, transparent 4.5px, #000 5px);
+}

@@ -304,9 +304,8 @@
   animation-delay: 0.7s;
 }
 
-/* The drawer slides in from the right edge once, over 160ms. It is the only
-   transition in the system, and it is there so the panel looks like it sits
-   over the page, not like it replaced the page. */
+/* The drawer slides in from the right edge once, over 160ms, so the panel
+   looks like it sits over the page, not like it replaced the page. */
 @keyframes hercule-drawer-in {
   from {
     transform: translateX(12px);
