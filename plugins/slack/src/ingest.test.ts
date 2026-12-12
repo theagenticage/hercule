@@ -5,7 +5,7 @@
  * test clock.
  */
 import { describe, expect, it } from "vitest";
-import { Effect, Result } from "effect";
+import { Duration, Effect, Result, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import type { IngestHandle, OpenSignal } from "@hercule/plugin-host";
 import {
@@ -66,7 +66,7 @@ const until = (slack: FakeSlack, condition: () => boolean) =>
  * first Socket Mode connection, runs `test`, and closes everything.
  */
 const withOpenHandle = (
-  test: (open: Open) => Effect.Effect<void, unknown>,
+  test: (open: Open) => Effect.Effect<void, unknown, Scope.Scope>,
   harness: IngestHarness = buildIngestHarness(),
   startAt = 0,
 ) =>
@@ -113,7 +113,7 @@ const dropFor = (slack: FakeSlack, minutes: number) =>
     const hold = slack.socket.holdHello();
     slack.socket.sayDisconnect();
     yield* Effect.promise(() => hold.opened);
-    yield* TestClock.adjust(`${String(minutes)} minutes`);
+    yield* TestClock.adjust(Duration.minutes(minutes));
     hold.release();
     yield* Effect.promise(() => {
       const id = slack.socket.push({ not: "an event this source reads" });
@@ -395,7 +395,12 @@ describe("the user's reply", () => {
     withOpenHandle(
       ({ harness, post, poll }) =>
         Effect.gen(function* () {
-          const other = { ...mention, channel: INCIDENT.id, threadTs: undefined, ts: tsAt(11) };
+          const other: FakeMessage = {
+            channel: INCIDENT.id,
+            ts: tsAt(11),
+            user: MARTA.id,
+            text: mention.text,
+          };
           yield* post(mention);
           yield* post(other);
           yield* poll();
