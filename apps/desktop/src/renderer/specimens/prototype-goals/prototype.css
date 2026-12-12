@@ -282,13 +282,6 @@ button.gp-goal-row:hover {
   height: 5px;
   border-radius: var(--r-pill);
   background: var(--muted);
-  animation: gp-dot 1.2s var(--ease-out) infinite;
-}
-.gp-dots i:nth-child(2) {
-  animation-delay: 0.2s;
-}
-.gp-dots i:nth-child(3) {
-  animation-delay: 0.4s;
 }
 @keyframes gp-dot {
   0%,
@@ -357,7 +350,6 @@ button.gp-goal-row:hover {
   box-shadow:
     inset 0 0 0 1px color-mix(in oklab, var(--you) 45%, transparent),
     var(--shadow-1);
-  animation: gp-rise var(--dur-3) var(--ease-out);
 }
 @keyframes gp-rise {
   from {
@@ -470,7 +462,6 @@ button.gp-goal-row:hover {
   border-radius: var(--r-lg);
   background: var(--ok-tint);
   box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ok) 30%, transparent);
-  animation: gp-rise var(--dur-3) var(--ease-out);
 }
 .gp-facts {
   display: grid;
@@ -731,7 +722,6 @@ button.gp-task-head:hover,
 /* The task's details, opened in place. */
 .gp-detail {
   padding: 2px 16px 16px 54px;
-  animation: gp-rise var(--dur-2) var(--ease-out);
 }
 .gp-detail-why {
   margin: 0 0 12px;
@@ -821,6 +811,7 @@ button.gp-task-head:hover,
   background: var(--fail-tint);
   color: var(--fail-ink);
   font-family: var(--font-mono);
+  font-variant-ligatures: none;
   font-feature-settings: normal;
   font-size: var(--t-11);
   overflow-wrap: anywhere;
@@ -1034,19 +1025,7 @@ button.gp-task-head:hover,
   height: 10px;
   box-shadow: inset 0 0 0 1px var(--line-soft);
   border-radius: var(--r-pill);
-  background: linear-gradient(
-    90deg,
-    var(--sunken),
-    color-mix(in oklab, var(--ink) 16%, var(--sunken)),
-    var(--sunken)
-  );
-  background-size: 200% 100%;
-  animation: gp-shimmer 1.6s linear infinite;
-}
-@keyframes gp-shimmer {
-  to {
-    background-position: -200% 0;
-  }
+  background: color-mix(in oklab, var(--ink) 12%, var(--sunken));
 }
 
 /* ---------- The aside ---------- */
@@ -1099,7 +1078,6 @@ button.gp-task-head:hover,
   grid-template-columns: 24px minmax(0, 1fr);
   gap: 10px;
   align-items: start;
-  animation: gp-rise var(--dur-2) var(--ease-out);
 }
 .gp-moving-row span {
   display: flex;
@@ -1140,7 +1118,6 @@ button.gp-task-head:hover,
   gap: 10px;
   align-items: start;
   padding: 10px 12px;
-  animation: gp-rise var(--dur-2) var(--ease-out);
 }
 .gp-source + .gp-source {
   border-top: 1px solid var(--divider);
@@ -1340,15 +1317,30 @@ button.gp-task-head:hover,
   box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--surface) 30%, transparent);
 }
 
-@media (prefers-reduced-motion: reduce) {
+/*
+ * Every animation of the prototype, so Reduce motion stops them all. Each one
+ * ends: the dots and the drafting bars pulse for about as long as discovery
+ * takes (under 4 s), and what appears rises in once.
+ */
+@media (prefers-reduced-motion: no-preference) {
   .gp-dots i,
-  .gp-ghost-bar,
+  .gp-ghost-bar {
+    animation: gp-dot 1.2s var(--ease-out) 3;
+  }
+  .gp-dots i:nth-child(2) {
+    animation-delay: 0.2s;
+  }
+  .gp-dots i:nth-child(3) {
+    animation-delay: 0.4s;
+  }
   .gp-decision,
-  .gp-delivered,
+  .gp-delivered {
+    animation: gp-rise var(--dur-3) var(--ease-out);
+  }
   .gp-detail,
   .gp-source,
   .gp-moving-row {
-    animation: none;
+    animation: gp-rise var(--dur-2) var(--ease-out);
   }
 }
 
