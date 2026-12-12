@@ -186,11 +186,27 @@ export const HTTP_IDLE_TIMEOUT_SECONDS = 255;
  * the documented size. A frame never carries an image, so sockets are held to
  * `MAX_FRAME_BYTES`, which the runner also reads, so it never sends an event
  * too large for one frame. Bun closes a socket whose frame is larger.
+ *
+ * Sockets compress their frames (permessage-deflate) when the client offers
+ * to, as Chromium and Bun's client both do. A live socket's frames repeat the
+ * same keys and ids message after message, so each socket keeps its own
+ * compressor (`dedicated`) for its whole life, and every frame is compressed,
+ * however small (`compressionThreshold: 0`). In the measured busy minute of
+ * `perf:wire` this cut what the live socket moved on the wire about tenfold
+ * (#1533). A compressor that resets after each frame (`shared`), with Effect's
+ * default threshold of 1 KB, saved almost nothing, because most frames are
+ * smaller than that. The cost is the compressor's memory, 256 KB per open
+ * socket by Bun's count. The frame limit still applies to the inflated frame:
+ * Bun closes a socket with 1009 when a compressed frame inflates past it.
  */
 export const listenerOptions = {
   maxRequestBodySize: MAX_UPLOAD_BODY_BYTES,
   idleTimeout: HTTP_IDLE_TIMEOUT_SECONDS,
-  websocket: { maxPayloadLength: MAX_FRAME_BYTES },
+  websocket: {
+    maxPayloadLength: MAX_FRAME_BYTES,
+    perMessageDeflate: { compress: "dedicated", decompress: "dedicated" },
+    compressionThreshold: 0,
+  },
 } as const;
 
 /**
