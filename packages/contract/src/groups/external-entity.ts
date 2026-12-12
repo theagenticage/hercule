@@ -1806,11 +1806,13 @@ export type EntityLinkInput = Schema.Schema.Type<typeof EntityLinkInput>;
  *
  * `refused` lists, for a session, the targets the user called "Not related"
  * to `fromRef` after an agent linked them. An agent never links such a pair
- * again, so nothing was written for them. Always empty for the user.
+ * again, so nothing was written for them. It is absent when there are none,
+ * so it is always absent for the user, and a client still reads the answer
+ * of a controller from before agents could link.
  */
 export const EntityLinkResult = Schema.Struct({
   created: atMost(ExternalRef, MAX_INBOX_MOVED_THINGS),
-  refused: atMost(ExternalRef, MAX_INBOX_MOVED_THINGS),
+  refused: Schema.optionalKey(atMost(ExternalRef, MAX_INBOX_MOVED_THINGS)),
 });
 
 export type EntityLinkResult = Schema.Schema.Type<typeof EntityLinkResult>;

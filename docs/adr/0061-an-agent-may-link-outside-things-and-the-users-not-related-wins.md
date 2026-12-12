@@ -37,7 +37,7 @@ Until now a link was the user's alone: `externalEntity.link` and `externalEntity
 
 - Migration 0153 rebuilds `external_entity_relation_claims` with the `agent` type, the `refused` state and the `agent_id` column. It keeps every id and the counter, and rewrites no row, so the upgrade test needs no fixture.
 - `entity.link` appears in the permission profile editor under "Inbox things". An existing profile does not hold it until the user adds it.
-- `externalEntity.link` returns `refused` beside `created`. `EntityLink.claim.type` may be `agent`, with `agentName`.
+- `externalEntity.link` may return `refused` beside `created`; it is absent when empty, so a client still reads an older controller's answer. `EntityLink.claim.type` may be `agent`, with `agentName`.
 
 ### What #1183 and #1176 asked, and what this slice settles
 

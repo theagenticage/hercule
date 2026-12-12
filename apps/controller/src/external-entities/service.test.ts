@@ -2480,7 +2480,7 @@ describe("an agent's link", () => {
         return { linked, group, claims, takenBack, left: left.map((row) => row.claim_type) };
       }),
     );
-    expect(result.linked).toEqual({ created: [ticketRef("2"), ticketRef("3")], refused: [] });
+    expect(result.linked).toEqual({ created: [ticketRef("2"), ticketRef("3")] });
     expect(result.claims).toEqual([
       {
         claim_type: "agent",

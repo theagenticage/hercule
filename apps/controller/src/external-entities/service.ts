@@ -2084,9 +2084,10 @@ const make = Effect.gen(function* () {
               );
             }
             yield* entities.applyClaimChanges(changes, now);
+            const refused = changes.pairs.filter((pair) => pair.refused).map((pair) => pair.toRef);
             return {
               created: changes.pairs.filter((pair) => pair.changed).map((pair) => pair.toRef),
-              refused: changes.pairs.filter((pair) => pair.refused).map((pair) => pair.toRef),
+              ...(refused.length === 0 ? {} : { refused }),
             };
           }),
         );
