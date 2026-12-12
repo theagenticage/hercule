@@ -67,51 +67,127 @@
   margin: 10px calc(14px + var(--header-end-room, 0px) + 8px) 6px 10px;
   -webkit-app-region: no-drag;
 }
+/* The tab bar's width, which decides when sibling tabs show their icon alone
+   (below). */
 .side-pane-tabs {
   flex: 1;
   min-width: 0;
   display: flex;
   align-items: center;
   gap: 2px;
+  container: side-pane-tabs / inline-size;
 }
 /* Not in the prototype, which puts the "+" among the tabs. The tabs have a
    list of their own, so assistive technology reads only tabs in it; the gap
-   is the prototype's. */
+   is the prototype's. When even the tabs' icons do not fit, the list scrolls
+   sideways with no scrollbar. The pane keeps the open tab and a focused tab
+   in view (`revealTab`), and the "+" lists every surface. A list that scrolls
+   clips what is outside it, so it has room for a tab's focus ring all round
+   (base.css: 2px wide, 2px out), which its margin takes back. Its end has a
+   pixel more, for the browser rounds the width it scrolls over to whole
+   pixels, and could stop the last tab's ring short of it. */
 .side-pane-tablist {
   min-width: 0;
   display: flex;
   align-items: center;
   gap: 2px;
+  margin: -4px -5px -4px -4px;
+  padding: 4px 5px 4px 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
+/* An end of the list past which tabs are out of view fades, only while they
+   are (`markHiddenEnds`), so a tab cut by the list's edge never shows as a
+   sliver of its icon. The fade is as wide as the room `revealTab` leaves
+   beside the tab it reveals, so it never covers that tab or its focus ring. */
+.side-pane-tablist[data-hidden-start] {
+  mask-image: linear-gradient(to right, transparent, #000 var(--side-pane-tabs-fade));
+}
+.side-pane-tablist[data-hidden-end] {
+  mask-image: linear-gradient(to left, transparent, #000 var(--side-pane-tabs-fade));
+}
+.side-pane-tablist[data-hidden-start][data-hidden-end] {
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 var(--side-pane-tabs-fade) calc(100% - var(--side-pane-tabs-fade)),
+    transparent
+  );
+}
+/* Sibling tabs give way before the open tab, and no tab gets narrower than
+   its icon and its close button: the button's 9px and 4px of padding around
+   the 14px icon, then the close's 20px and its 4px margin. A tab with Review
+   Comments waiting keeps their count instead, however many digits it has. */
 .side-pane-tab {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  min-width: 0;
+  flex-shrink: 100;
+  min-width: calc(9px + 14px + 4px + 20px + 4px);
   height: 28px;
   border-radius: 8px;
   color: var(--muted);
   font-weight: var(--w-medium);
 }
+.side-pane-tab:has(.comment-bubble) {
+  min-width: min-content;
+}
 .side-pane-tab:hover {
   background: var(--hover);
 }
 .side-pane-tab.is-on {
+  flex-shrink: 1;
   background: var(--selected);
   color: var(--ink);
 }
+/* Not in the prototype, whose tabs never run short of room. A tab's name is
+   cut with an ellipsis while about four letters of it fit (3.5em), so never
+   to a lone "S" or "Su…". Below that it wraps to a second line of the label,
+   under the tab, where the overflow hides it. The label then shows its icon
+   alone, in its middle, and below the icon's width nothing, while a count
+   after it keeps its own column, so the count gives way last. The name is
+   still the tab's accessible name and its tooltip. The strut, a first item as
+   tall as the tab, keeps the first line the tab's height. The space after the
+   icon and after the name goes with the last of them on that line, so a
+   label showing neither leaves none before the count; with no count after
+   it, the negative margin takes it back. */
 .side-pane-tab > button:first-child {
-  display: inline-flex;
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-template-columns: minmax(0, auto);
   align-items: center;
-  gap: 6px;
   min-width: 0;
   height: 100%;
   padding: 0 4px 0 9px;
+  overflow: hidden;
   white-space: nowrap;
 }
-/* Not in the prototype, whose tabs never run short of room: a tab's name is
-   cut with an ellipsis before the tab pushes the close button out. */
-.side-pane-tab-name {
+.side-pane-tab-label {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
   min-width: 0;
+  height: 100%;
+  overflow: hidden;
+}
+.side-pane-tab-label::before {
+  content: "";
+  height: 100%;
+}
+.side-pane-tab-label > * {
+  margin-inline-end: 6px;
+}
+.side-pane-tab-label:last-child {
+  margin-inline-end: -6px;
+}
+.side-pane-tab-label > svg {
+  flex: none;
+}
+.side-pane-tab-name {
+  flex: 1 1 3.5em;
+  min-width: 0;
+  max-width: max-content;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -130,6 +206,29 @@
 .side-pane-tab.is-on .side-pane-tab-close,
 .side-pane-tab-close:focus-visible {
   opacity: 1;
+}
+/* A bar narrower than the default pane's, with more than one tab, has no room
+   for the siblings' names: each shows its icon alone, its name still its
+   accessible name and its tooltip, and no close button, so the open tab keeps
+   its name. A sibling closes once it is open, as a narrow tab does in a
+   browser. */
+@container side-pane-tabs (width < 360px) {
+  .side-pane-tab:not(.is-on, :has(.comment-bubble)) {
+    min-width: calc(9px + 14px + 9px);
+  }
+  .side-pane-tab:not(.is-on) > button:first-child {
+    padding-inline: 9px;
+  }
+  .side-pane-tab:not(.is-on) .side-pane-tab-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .side-pane-tab:not(.is-on) .side-pane-tab-close {
+    display: none;
+  }
 }
 .side-pane-tab-close:hover {
   background: var(--hover);
