@@ -649,15 +649,22 @@ class ControllerStore(
      *   does not say;
      * - the current session of each assistant whose main conversation it names;
      * - both, for every assistant, when it names nothing or a session whose conversation it
-     *   does not say, because that session could be any assistant's.
+     *   does not say, because that session could be any assistant's;
+     * - [liveSessions], while a screen collects it.
+     *
+     * A counts-only push ([Invalidate.countsOnly]) re-reads none of them: no list draws the
+     * counts, and the push carries the one other field that changed, the last activity, which
+     * [writeSessionActivity] writes into the sessions held. A burst is counts-only only when
+     * every push in it is ([mergeInvalidates]).
      */
     private suspend fun rereadSessions(invalidate: Invalidate): Unit = coroutineScope {
-        // Any session that changed may have taken or freed a runner's slot, unless only its
-        // counts changed: a slot follows the status alone.
-        if (!invalidate.countsOnly) {
-            liveSessionsStale.set(true)
-            if (mutableLiveSessions.subscriptionCount.value > 0) launch { readLiveSessions() }
+        if (invalidate.countsOnly) {
+            writeSessionActivity(invalidate.lastActivityAt.orEmpty())
+            return@coroutineScope
         }
+        // Any session that changed may have taken or freed a runner's slot.
+        liveSessionsStale.set(true)
+        if (mutableLiveSessions.subscriptionCount.value > 0) launch { readLiveSessions() }
         val conversationIds = invalidate.conversationIds.orEmpty()
         val everything = invalidate.ids.isEmpty() || invalidate.ids.any { it !in conversationIds }
         if (everything || invalidate.ids.any { conversationIds[it] == null }) {
@@ -669,6 +676,24 @@ class ControllerStore(
         val named = conversationIds.values.filterNotNull().toSet()
         val affected = mutableAssistants.value.orEmpty().filter { everything || it.mainConversationId in named }
         readCurrentSessions(affected)
+    }
+
+    /**
+     * Writes [activity], each session's new last activity by id, into the sessions [sessions]
+     * and [currentAssistantSessions] hold. A held last activity only moves forward, because the
+     * read that stored it can be newer than the push. The list keeps the number of its read, so
+     * the pending changes it retires are the same.
+     */
+    private fun writeSessionActivity(activity: Map<String, Instant>) {
+        if (activity.isEmpty()) return
+        sessionReads.update { reads ->
+            val list = reads.list ?: return@update reads
+            val moved = list.value.map { moveActivity(it, activity) }
+            if (moved == list.value) reads else reads.copy(list = HeldRead(moved, list.read))
+        }
+        synchronized(currentSessionLock) {
+            mutableCurrentAssistantSessions.update { sessions -> sessions.mapValues { (_, session) -> session?.let { moveActivity(it, activity) } } }
+        }
     }
 
     /**
@@ -918,7 +943,8 @@ private fun applyPendingChanges(sessions: List<Session>, changes: List<PendingCh
 /**
  * Merges two invalidates of one topic into one that covers both: one that names nothing
  * covers everything, otherwise the ids and the conversations of the sessions are combined. The
- * merged one is counts-only only when both are.
+ * merged one is counts-only only when both are, and then carries the later last activity of
+ * each session either names.
  */
 internal fun mergeInvalidates(first: Invalidate, second: Invalidate): Invalidate {
     val conversationIds = if (first.conversationIds == null && second.conversationIds == null) {
@@ -927,7 +953,21 @@ internal fun mergeInvalidates(first: Invalidate, second: Invalidate): Invalidate
         first.conversationIds.orEmpty() + second.conversationIds.orEmpty()
     }
     val ids = if (first.ids.isEmpty() || second.ids.isEmpty()) emptyList() else (first.ids + second.ids).distinct()
-    return Invalidate(ids, InvalidateKind.Updated, conversationIds, countsOnly = first.countsOnly && second.countsOnly)
+    val countsOnly = first.countsOnly && second.countsOnly
+    val lastActivityAt = if (!countsOnly) {
+        null
+    } else {
+        (first.lastActivityAt.orEmpty().asSequence() + second.lastActivityAt.orEmpty().asSequence())
+            .groupingBy { it.key }
+            .fold(Instant.DISTANT_PAST) { latest, entry -> maxOf(latest, entry.value) }
+    }
+    return Invalidate(ids, InvalidateKind.Updated, conversationIds, countsOnly, lastActivityAt)
+}
+
+/** Returns [session] with its last activity from [activity], or [session] itself when that would not move it forward. */
+private fun moveActivity(session: Session, activity: Map<String, Instant>): Session {
+    val at = activity[session.id] ?: return session
+    return if (at > session.lastActivityAt) session.copy(lastActivityAt = at) else session
 }
 
 /**

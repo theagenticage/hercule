@@ -63,6 +63,10 @@ class ControllerStoreTest {
     @Volatile
     private var failingReplies: Map<String, MockResponse> = emptyMap()
 
+    // When set, the controller holds its answers to reads of the Threads and Agent sessions until it opens.
+    @Volatile
+    private var sessionListHold: CountDownLatch? = null
+
     // When set, the controller answers the read of the live sessions with it.
     @Volatile
     private var liveSessionsRefusal: MockResponse? = null
@@ -97,7 +101,10 @@ class ControllerStoreTest {
             // The live sessions: a workflow step's session, numbered by how many times they were read.
             url.encodedPath == "/api/v1/sessions" && url.queryParameter("status") != null ->
                 """{"items":[${buildSessionJson("s-step-${controller.httpTargets.count { "status=" in it }}")}]}"""
-            url.encodedPath == "/api/v1/sessions" -> """{"items":[$sessionsJson]}"""
+            url.encodedPath == "/api/v1/sessions" -> {
+                sessionListHold?.await(5, TimeUnit.SECONDS)
+                """{"items":[$sessionsJson]}"""
+            }
             url.encodedPath == "/api/v1/sessions/s1/transcript" -> {
                 s1TranscriptReads.incrementAndGet()
                 """{"items":[{"position":1,"at":"$AT","event":{"_tag":"turn.started","turnId":"t1"}}]}"""
@@ -324,26 +331,97 @@ class ControllerStoreTest {
     }
 
     @Test
-    fun `a counts-only session push reads no live sessions, and the same push from an older controller reads them`() = runTest {
+    fun `a counts-only session push reads nothing and moves the last activity of the sessions held forward`() = runTest {
         val store = buildStore()
         val (socket, requestIds) = startPresentation(store)
         backgroundScope.launch { store.liveSessions.collect {} }
-        testScheduler.runCurrent()
-        fun liveReads() = controller.httpTargets.count { "status=" in it }
-        // A push decides whether it reads the live sessions before it reads the list.
-        fun pushSession(value: String, listReads: Int) {
-            socket.send(buildChunk(requestIds.getValue("session"), value))
-            awaitValue { controller.httpTargets.count { "kind=thread" in it }.takeIf { it == listReads } }
-        }
-        pushSession(NOTHING_CHANGED, listReads = 1)
-        awaitValue { liveReads().takeIf { it == 1 } }
+        socket.send(buildChunk(requestIds.getValue("assistant"), NOTHING_CHANGED))
+        awaitValue { store.currentAssistantSessions.value["a1"] }
+        socket.send(buildChunk(requestIds.getValue("session"), NOTHING_CHANGED))
+        // The assistants push and the session push each read c1's current session.
+        awaitValue { controller.httpTargets.count { "conversationId=c1" in it }.takeIf { it == 2 } }
+        awaitValue { controller.httpTargets.count { "status=" in it }.takeIf { it == 1 } }
+        awaitValue { store.sessions.value }
+        val reads = controller.httpTargets.size
+        fun s1Activity() = store.sessions.value!!.single().lastActivityAt.toString()
+        fun s9Activity() = store.currentAssistantSessions.value["a1"]!!.lastActivityAt.toString()
 
-        pushSession(S1_COUNTS_CHANGED, listReads = 2)
-        assertEquals(1, liveReads())
+        pushCountsOnly(socket, requestIds, "s1" to "09:00:05", "s9" to "09:00:06")
+        awaitValue { s1Activity().takeIf { it == "2026-10-13T09:00:05Z" } }
+        awaitValue { s9Activity().takeIf { it == "2026-10-13T09:00:06Z" } }
+        // A push carrying an older time leaves the held one, and the push after it shows it was handled.
+        pushCountsOnly(socket, requestIds, "s1" to "09:00:01")
+        pushCountsOnly(socket, requestIds, "s9" to "09:00:07")
+        awaitValue { s9Activity().takeIf { it == "2026-10-13T09:00:07Z" } }
 
-        // An older controller sends the same change without the mark: a slot may have changed.
-        pushSession(S1_CHANGED, listReads = 3)
-        assertEquals(2, awaitValue { liveReads().takeIf { it == 2 } })
+        assertEquals("2026-10-13T09:00:05Z", s1Activity())
+        assertEquals(reads, controller.httpTargets.size)
+    }
+
+    @Test
+    fun `the same change from an older controller, unmarked, reads the list, the live sessions and every assistant's session`() = runTest {
+        val store = buildStore()
+        val (socket, requestIds) = startPresentation(store)
+        backgroundScope.launch { store.liveSessions.collect {} }
+        socket.send(buildChunk(requestIds.getValue("assistant"), NOTHING_CHANGED))
+        awaitValue { store.currentAssistantSessions.value["a1"] }
+        socket.send(buildChunk(requestIds.getValue("session"), NOTHING_CHANGED))
+        awaitValue { controller.httpTargets.count { "conversationId=c1" in it }.takeIf { it == 2 } }
+        awaitValue { controller.httpTargets.count { "status=" in it }.takeIf { it == 1 } }
+        sessionsJson = buildSessionJson("s1").replace("2026-10-13T09:00:00Z\"}", "2026-10-13T09:00:05Z\"}")
+
+        socket.send(buildChunk(requestIds.getValue("session"), S1_CHANGED))
+
+        awaitValue { store.sessions.value?.single()?.lastActivityAt?.takeIf { it.toString() == "2026-10-13T09:00:05Z" } }
+        awaitValue { controller.httpTargets.count { "status=" in it }.takeIf { it == 2 } }
+        // s1 is in no conversation, so the push names no assistant's session.
+        assertEquals(2, controller.httpTargets.count { "conversationId=c1" in it })
+    }
+
+    @Test
+    fun `counts-only pushes that queue behind a read are written once it lands, and one that comes with another change reads again`() = runTest {
+        val store = buildStore()
+        val (socket, requestIds) = startPresentation(store)
+        socket.send(buildChunk(requestIds.getValue("session"), NOTHING_CHANGED))
+        awaitValue { store.sessions.value }
+        fun listReads() = controller.httpTargets.count { "kind=thread" in it }
+        fun s1() = store.sessions.value!!.single()
+
+        // The controller holds the second read of the list while two counts-only pushes arrive.
+        val hold = CountDownLatch(1)
+        sessionListHold = hold
+        sessionsJson = buildSessionJson("s1").replace("Thread s1", "Renamed")
+        socket.send(buildChunk(requestIds.getValue("session"), NOTHING_CHANGED))
+        awaitValue { listReads().takeIf { it == 2 } }
+        pushCountsOnly(socket, requestIds, "s1" to "09:00:05")
+        pushCountsOnly(socket, requestIds, "s1" to "09:00:04")
+        sessionListHold = null
+        hold.countDown()
+        awaitValue { s1().takeIf { it.title == "Renamed" && it.lastActivityAt.toString() == "2026-10-13T09:00:05Z" } }
+        pushCountsOnly(socket, requestIds, "s1" to "09:00:06")
+        awaitValue { s1().lastActivityAt.takeIf { it.toString() == "2026-10-13T09:00:06Z" } }
+        assertEquals(2, listReads())
+
+        // A counts-only push and a title change, however they merge, read the list again.
+        sessionsJson = buildSessionJson("s1").replace("Thread s1", "Renamed again").replace("2026-10-13T09:00:00Z\"}", "2026-10-13T09:00:07Z\"}")
+        pushCountsOnly(socket, requestIds, "s1" to "09:00:07")
+        socket.send(buildChunk(requestIds.getValue("session"), S1_CHANGED))
+
+        val s1 = awaitValue { s1().takeIf { it.title == "Renamed again" } }
+        assertEquals("2026-10-13T09:00:07Z", s1.lastActivityAt.toString())
+    }
+
+    /** Sends a counts-only `session` push for threads in no conversation, or s9 in c1, with each one's new last activity on 13 October. */
+    private fun pushCountsOnly(socket: MockController.ServerSocket, requestIds: Map<String, String>, vararg activity: Pair<String, String>) {
+        val conversations = activity.joinToString(",") { (id) -> "\"$id\":${if (id == "s9") "\"c1\"" else "null"}" }
+        val times = activity.joinToString(",") { (id, time) -> "\"$id\":\"2026-10-13T$time.000Z\"" }
+        val ids = activity.joinToString(",") { (id) -> "\"$id\"" }
+        socket.send(
+            buildChunk(
+                requestIds.getValue("session"),
+                """{"_tag":"invalidate","ids":[$ids],"kind":"updated","conversationIds":{$conversations},"countsOnly":true,"lastActivityAt":{$times}}""",
+            ),
+        )
     }
 
     @Test
@@ -448,6 +526,10 @@ class ControllerStoreTest {
 
         awaitValue { observed.lastOrNull()?.takeIf { it == "Old thread 2" } }
         assertEquals(2, sOldReads.get())
+
+        // A counts-only push names a record that changed, so it reads that record too.
+        push("""{"_tag":"invalidate","ids":["s-old"],"kind":"updated","conversationIds":{"s-old":null},"countsOnly":true,"lastActivityAt":{"s-old":"2026-10-13T09:00:05.000Z"}}""")
+        assertEquals("Old thread 3", awaitValue { observed.lastOrNull()?.takeIf { it == "Old thread 3" } })
     }
 
     @Test
@@ -656,6 +738,16 @@ class ControllerStoreTest {
     }
 
     @Test
+    fun `a merged counts-only invalidate carries the later last activity of each session`() {
+        fun at(time: String) = Instant.parse("2026-10-13T$time")
+        val first = Invalidate(listOf("s1", "s2"), InvalidateKind.Updated, countsOnly = true, lastActivityAt = mapOf("s1" to at("09:00:05Z"), "s2" to at("09:00:01Z")))
+        val second = Invalidate(listOf("s1", "s3"), InvalidateKind.Updated, countsOnly = true, lastActivityAt = mapOf("s1" to at("09:00:04Z"), "s3" to at("09:00:02Z")))
+
+        assertEquals(mapOf("s1" to at("09:00:05Z"), "s2" to at("09:00:01Z"), "s3" to at("09:00:02Z")), mergeInvalidates(first, second).lastActivityAt)
+        assertEquals(null, mergeInvalidates(first, second.copy(countsOnly = false)).lastActivityAt)
+    }
+
+    @Test
     fun `merges the newest page into the held messages, oldest first, replacing a message by position`() {
         val held = listOf(buildMessage(1), buildMessage(2), buildMessage(3, "old"))
 
@@ -681,11 +773,7 @@ class ControllerStoreTest {
             "mainConversationId":"c1"}"""
 
         const val NOTHING_CHANGED = """{"_tag":"invalidate","ids":[],"kind":"updated","conversationIds":{}}"""
-        // A counts-only push, as the controller sends it about once a second while s1 works, and
-        // the same change as an older controller sends it, unmarked.
         const val S1_CHANGED = """{"_tag":"invalidate","ids":["s1"],"kind":"updated","conversationIds":{"s1":null}}"""
-        const val S1_COUNTS_CHANGED =
-            """{"_tag":"invalidate","ids":["s1"],"kind":"updated","conversationIds":{"s1":null},"countsOnly":true,"lastActivityAt":{"s1":"2026-10-01T09:00:01.000Z"}}"""
         const val S9_IN_C1_CHANGED = """{"_tag":"invalidate","ids":["s9"],"kind":"updated","conversationIds":{"s9":"c1"}}"""
 
         fun buildChunk(requestId: String, value: String) = """{"_tag":"Chunk","requestId":"$requestId","values":[$value]}"""
