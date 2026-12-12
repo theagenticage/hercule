@@ -21,7 +21,11 @@
  * - `assistant`, for the assistants the sidebar's Assistants section lists;
  * - `signal`, for the open signals, whose urgent ones notify on every
  *   screen, and the Inbox's count, which an open signal changes;
- * - `plugin`, for the plugins whose names label each signal's source.
+ * - `plugin`, for the plugins whose names label each signal's source;
+ * - `notification`, for the count of new notifications beside the
+ *   Notifications row. A push reads that one number again; the screen's
+ *   lists, while the screen is closed, are only marked stale, and read again
+ *   when it opens.
  *
  * Each push invalidates the query keys it lists. The screens never deal with
  * the socket.
@@ -198,6 +202,7 @@ const SHELL_TOPICS: readonly MutableLiveTopic[] = [
   "signal",
   "plugin",
   "externalEntity",
+  "notification",
 ];
 
 /**
@@ -314,9 +319,6 @@ export const REVIEW_COMMENT_TOPICS: readonly MutableLiveTopic[] = ["reviewCommen
  * revisions too.
  */
 export const ARTIFACT_TOPICS: readonly MutableLiveTopic[] = ["artifact"];
-
-/** The topic the Notifications screen holds. */
-export const NOTIFICATION_TOPICS: readonly MutableLiveTopic[] = ["notification"];
 
 /** The topic the Discussions pages hold. */
 export const DISCUSSION_TOPICS: readonly MutableLiveTopic[] = ["discussion"];

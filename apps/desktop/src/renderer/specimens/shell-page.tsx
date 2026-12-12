@@ -143,6 +143,7 @@ import {
   projectsQuery,
   harnessesQuery,
   inboxCountQuery,
+  unseenNotificationCountQuery,
   inboxOutlineQuery,
   providerAccountsQuery,
   providersQuery,
@@ -299,6 +300,12 @@ export interface SidebarRecords {
    * 0 when left out.
    */
   readonly inboxWaiting?: number;
+  /**
+   * How many notifications are new since the user last opened Notifications,
+   * which the sidebar's Notifications row counts. 0 when left out, so the row
+   * shows no count.
+   */
+  readonly unseenNotifications?: number;
   /**
    * The Threads the stand-in controller answers the palette's text search
    * with, the Done ones from before the sidebar's 14 days. None when left out,
@@ -1106,6 +1113,15 @@ const seedQueryCache = (
       });
     }
   }
+  // The sidebar's Notifications row counts the notifications new since the
+  // marker in the settings, read under that marker, on every screen.
+  const marker = queryClient.getQueryData(settingsQuery(client).queryKey)?.user[
+    "lastChecked.notifications"
+  ];
+  queryClient.setQueryData(
+    unseenNotificationCountQuery(client, marker).queryKey,
+    records.unseenNotifications ?? 0,
+  );
 };
 
 // Loaded the first time a dialog opens, as the app's shell loads them, so a specimen that opens

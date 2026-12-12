@@ -1,11 +1,17 @@
 import { useLayoutEffect, useRef, useSyncExternalStore, type JSX } from "react";
-import { useSuspenseQuery } from "@tanstack/react-query";
+import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { Link, useMatch, useNavigate, useRouteContext } from "@tanstack/react-router";
+import { formatUnseenCount } from "@hercule/client-core";
 import { useFailedRun } from "../app/failed-run";
 import { readAcknowledgedInboxArrival, subscribeInboxArrival } from "../app/inbox-arrival";
 import { readOverviewView, subscribeOverviewView } from "../app/overview-view";
 import { trackBody } from "../app/motion";
-import { inboxCountQuery, userQuery } from "../app/queries";
+import {
+  inboxCountQuery,
+  settingsQuery,
+  unseenNotificationCountQuery,
+  userQuery,
+} from "../app/queries";
 import { BellIcon } from "../icons/bell";
 import { DiscussionsIcon } from "../icons/discussions";
 import { InboxIcon } from "../icons/inbox";
@@ -30,9 +36,9 @@ import { SELECTED_LINK_PROPS } from "../screens/selected-link-props";
  * - The Inbox, ending in a plain grey count of the cards with a clock on them,
  *   hidden at 0, and one small marigold dot while the Inbox holds an arrival
  *   this client has not shown the user yet (see `InboxRow`).
- * - Notifications, with no count yet: the screen of what Hercule asked and
- *   reported. A count waits for a read that counts without reading the
- *   notifications themselves (#272).
+ * - Notifications, the screen of what Hercule asked and reported, ending in
+ *   the same plain grey count of the notifications created since the user
+ *   last opened it, hidden at 0 (see `NotificationsRow`).
  * - Workflows, with no count: a total of the user's workflows gives the user
  *   nothing to act on. What a run waits on the user for shows in Waiting on
  *   you instead. The row is also selected on a run's page, because a run
@@ -90,10 +96,7 @@ export function WorkSection(): JSX.Element {
         <span>The office</span>
       </Link>
       <InboxRow />
-      <Link to="/notifications" className="nav-row" activeProps={SELECTED_LINK_PROPS}>
-        <BellIcon />
-        <span>Notifications</span>
-      </Link>
+      <NotificationsRow />
       <Link
         to="/workflows"
         className={runOpen ? "nav-row is-on" : "nav-row"}
@@ -177,6 +180,39 @@ function InboxRow(): JSX.Element {
       <span>Inbox</span>
       {hasNewArrival && <i className="nav-new" />}
       {waiting > 0 && <InboxCount value={waiting} />}
+    </Link>
+  );
+}
+
+/**
+ * Renders the Notifications row: how many notifications were created since
+ * the user last opened the screen, in the plain grey `.count`, "99+" above
+ * 99 and hidden at 0. It counts what the screen shows under "New" and the
+ * new decisions under "Needs you" alike: what arrived since the last look.
+ *
+ * The count is read under the marker, so a visit, which moves the marker,
+ * reads it under a new key. That read does not suspend: the row draws no
+ * count until it answers, which after a visit is 0 anyway. The count of the
+ * marker the window opened with is read by the shell's loader.
+ *
+ * It is its own component, so a change of the count draws this row alone. A
+ * screen reader reads the count with the name: "Notifications, 3 new".
+ */
+function NotificationsRow(): JSX.Element {
+  const { client } = useRouteContext({ from: "/_connected/_shell" }).controller;
+  const since = useSuspenseQuery(settingsQuery(client)).data.user["lastChecked.notifications"];
+  const { data: count } = useQuery(unseenNotificationCountQuery(client, since));
+  const shown = count === undefined ? undefined : formatUnseenCount(count);
+  return (
+    <Link
+      to="/notifications"
+      className="nav-row"
+      activeProps={SELECTED_LINK_PROPS}
+      aria-label={shown === undefined ? undefined : `Notifications, ${shown} new`}
+    >
+      <BellIcon />
+      <span>Notifications</span>
+      {shown === undefined ? null : <b className="count">{shown}</b>}
     </Link>
   );
 }

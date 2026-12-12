@@ -243,6 +243,8 @@ export const buildSidebarHandlers = (
   "GET /api/v1/external-entities/inbox/count": {
     body: buildInboxCounts(),
   },
+  // The shell counts the notifications new since the last visit, for the Notifications row.
+  "GET /api/v1/notifications/count": { body: { count: 0 } },
   // The Inbox screen reads its outline once, for the rail.
   "GET /api/v1/external-entities/inbox/outline": {
     body: buildInboxOutline(),

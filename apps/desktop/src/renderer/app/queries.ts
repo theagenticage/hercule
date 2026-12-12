@@ -33,6 +33,7 @@ import {
   queryKeys,
   readEveryPage,
   readSenderSession,
+  readUnseenNotificationCount,
   type BranchSearch,
   type HerculeClient,
   type MessagePage,
@@ -1032,6 +1033,21 @@ export const inboxCountQuery = (client: HerculeClient) =>
   queryOptions({
     queryKey: queryKeys.inboxCount(),
     queryFn: () => client.externalEntity.countInbox(),
+    ...SHELL_READ_OPTIONS,
+  });
+
+/**
+ * Counts the notifications created since `since`, the marker of the user's
+ * last visit to the Notifications screen, or all of them without it, up to
+ * the cap above which the sidebar reads "99+". The controller counts them
+ * without sending them. It is shell data, drawn beside the Notifications row
+ * on every screen. A push on `notification` reads it again, and a visit,
+ * which moves the marker, reads it under a new key.
+ */
+export const unseenNotificationCountQuery = (client: HerculeClient, since: string | undefined) =>
+  queryOptions({
+    queryKey: queryKeys.unseenNotificationCount(since),
+    queryFn: () => readUnseenNotificationCount(client, since),
     ...SHELL_READ_OPTIONS,
   });
 
@@ -2345,14 +2361,16 @@ export const queuedInputsQuery = (client: HerculeClient, sessionId: string) =>
  * Connections, the signed-in user, the settings, whose sidebar choices decide
  * the sidebar's grouping and filter, the open signals, whose urgent ones the
  * app notifies, the Inbox's counts, which the Work segment and the Inbox's
- * row show, whether a run failed on a live Task, for the sidebar's dot, and
- * the plugins that name each signal's source.
+ * row show, whether a run failed on a live Task, for the sidebar's dot, how
+ * many notifications are new since the last visit, for the Notifications
+ * row, and the plugins that name each signal's source.
  * Resolves once every read is cached,
  * and fails with the first read that fails.
  *
  * The current sessions can only be read once the assistants are, because
  * each read names an assistant's main conversation. They start as soon as
- * the assistants arrive, without waiting for the other reads.
+ * the assistants arrive, without waiting for the other reads. The count of
+ * new notifications waits for the settings the same way, for the marker.
  *
  * The New project form and the starter threads read the Connections, to know
  * whether a GitHub Connection exists, and the sidebar's System section reads
@@ -2381,7 +2399,13 @@ export const ensureShellData = async (
     queryClient.ensureQueryData(harnessesQuery(client)),
     queryClient.ensureQueryData(connectionsQuery(client)),
     queryClient.ensureQueryData(userQuery(client)),
-    queryClient.ensureQueryData(settingsQuery(client)),
+    queryClient
+      .ensureQueryData(settingsQuery(client))
+      .then((settings) =>
+        queryClient.ensureQueryData(
+          unseenNotificationCountQuery(client, settings.user["lastChecked.notifications"]),
+        ),
+      ),
     queryClient.ensureQueryData(openSignalsQuery(client)),
     queryClient.ensureQueryData(inboxCountQuery(client)),
     queryClient.ensureQueryData(taskAttentionQuery(client)),
