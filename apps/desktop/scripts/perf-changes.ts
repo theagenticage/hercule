@@ -18,7 +18,15 @@
  * - **scroll**: the list scrolled from top to bottom at about 4,000 px/s:
  *   long tasks (over 50 ms) and dropped frames (over 25 ms between frames);
  * - **second file**: a file far down picked from the compact file list, to
- *   its diff drawn.
+ *   its diff drawn;
+ * - **huge file**: the one very large file, which starts folded (so the
+ *   scroll above passes it folded), picked from the compact file list, which
+ *   unfolds it, to its diff drawn (`hugeJump`);
+ *   then scrolled through from its top to its bottom at the same speed
+ *   (`hugeScroll`), counting the frames whose view of it showed no line
+ *   (`blankFrames`); then switched to split there (`hugeSplit`). Each part
+ *   sums the main thread's blocking time, the part of every long task past
+ *   50 ms (`blockingMs`).
  *
  * The page's stubbed runner answers after `--listMs` and `--fileMs`
  * milliseconds (both 0 by default), the stand-in for a real runner's latency.
@@ -163,10 +171,29 @@ const INSTRUMENT = `(() => {
     const file = files.find((each) => each.dataset.filePath === path);
     return file !== undefined && isDrawn(file);
   };
+  // A frame is blank when the file \`blankPath\` fills the view and none of three points down the
+  // view's middle lands on a drawn row of its diff.
+  let blankPath;
+  let blankFrames = 0;
+  const isBlank = () => {
+    const scroller = findScroller();
+    const file = document.querySelector(\`.changes-file[data-file-path="\${blankPath}"]\`);
+    const host = file?.querySelector("diffs-container");
+    if (!scroller || !host?.shadowRoot) return false;
+    const view = scroller.getBoundingClientRect();
+    const box = host.getBoundingClientRect();
+    if (box.top > view.top || box.bottom < view.bottom) return false;
+    const x = view.left + view.width / 2;
+    return [0.25, 0.5, 0.75].every((at) => {
+      const hit = host.shadowRoot.elementFromPoint(x, view.top + view.height * at);
+      return hit?.closest("[data-line], [data-separator], [data-annotation-slot], [data-line-annotation]") == null;
+    });
+  };
   const frame = (now) => {
     if (!running) return;
     if (frame.last !== undefined) gaps.push(now - frame.last);
     frame.last = now;
+    if (blankPath !== undefined && isBlank()) blankFrames += 1;
     for (const watcher of watchers) {
       if (marks[watcher.name] === undefined && holds(watcher.kind, watcher.path)) marks[watcher.name] = now - pressAt;
     }
@@ -174,12 +201,28 @@ const INSTRUMENT = `(() => {
   };
   window.benchmark = {
     begin() {
-      longTasks = []; watchers = []; marks = {}; gaps = [];
+      longTasks = []; watchers = []; marks = {}; gaps = []; blankPath = undefined; blankFrames = 0;
       frame.last = undefined; running = true;
       requestAnimationFrame(frame);
     },
     watch(name, kind, path) { watchers.push({ name, kind, path }); },
     marks: () => marks,
+    blankFrames: () => blankFrames,
+    watchBlank(path) { blankPath = path; },
+    scrollBy(distance, speed) {
+      const scroller = findScroller();
+      const from = scroller.scrollTop;
+      return new Promise((resolve) => {
+        const startedAt = performance.now();
+        const step = () => {
+          const moved = Math.min(distance, ((performance.now() - startedAt) * speed) / 1000);
+          scroller.scrollTop = from + moved;
+          if (moved >= distance) resolve();
+          else requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      });
+    },
     scroll(speed) {
       const scroller = findScroller();
       return new Promise((resolve) => {
@@ -195,7 +238,7 @@ const INSTRUMENT = `(() => {
     },
     end() {
       running = false;
-      return { marks, longTasks: longTasks.map((task) => task.duration), gaps };
+      return { marks, longTasks: longTasks.map((task) => task.duration), gaps, blankFrames };
     },
     warm: async () => {
       const surface = await import("/screens/changes/changes-surface.tsx");
@@ -209,6 +252,7 @@ interface PageReading {
   readonly marks: Record<string, number>;
   readonly longTasks: readonly number[];
   readonly gaps: readonly number[];
+  readonly blankFrames: number;
 }
 
 /** Returns the median of `values`, rounded to 0.1. NaN when there are none. */
@@ -225,6 +269,10 @@ const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(do
 
 /** Returns the longest of `values`, or 0. */
 const findLongest = (values: readonly number[]): number => Math.max(0, ...values);
+
+/** Returns the main thread's blocking time in `tasks`: the part of each past `LONG_TASK_MS`, summed. */
+const sumBlocking = (tasks: readonly number[]): number =>
+  Math.round(tasks.reduce((sum, task) => sum + Math.max(0, task - LONG_TASK_MS), 0) * 10) / 10;
 
 /** How many requests of each kind the page's app has sent so far, and how many paths its file diff requests named. */
 interface RequestCounts {
@@ -417,6 +465,7 @@ async function measureScroll(
       scroll: {
         longTasks: reading.longTasks.filter((duration) => duration > LONG_TASK_MS).length,
         longestTaskMs: findLongest(reading.longTasks),
+        blockingMs: sumBlocking(reading.longTasks),
         droppedFrames: reading.gaps.filter((gap) => gap > DROPPED_FRAME_MS).length,
         longestFrameGapMs: findLongest(reading.gaps),
         fileDiffRequests: requests.diffs,
@@ -455,6 +504,83 @@ async function measureSecondFile(
         pathsRead: requests.paths,
       },
     };
+  } finally {
+    await page.close();
+  }
+}
+
+/** The one very large file of the benchmark's change (changes-perf-world.ts). */
+const HUGE_FILE_PATH = "src/platform/generated/api-types.ts";
+
+/**
+ * Part four of a run: the huge file picked from the compact file list, to its
+ * diff drawn; scrolled through from its top to its bottom; and switched to
+ * split there.
+ */
+async function measureHugeFile(
+  context: BrowserContext,
+  url: string,
+  delays: { listMs: number; fileMs: number; pathMs: number },
+): Promise<RunReadings> {
+  const page = await openThread(context, url, delays);
+  try {
+    await timeOpening(page);
+    const file = `.changes-file[data-file-path="${HUGE_FILE_PATH}"]`;
+    await page.click(".changes-file-count");
+    const row = page.locator(`.changes-file-row[title="${HUGE_FILE_PATH}"]`);
+
+    let before = await countRequests(page);
+    await page.evaluate("window.benchmark.begin()");
+    await page.evaluate(
+      `window.benchmark.watch("drawn", "fileDrawn", ${JSON.stringify(HUGE_FILE_PATH)})`,
+    );
+    await row.click();
+    await waitForMarks(page, ["drawn"]);
+    let step = await readStep(page, before);
+    const hugeJump = {
+      drawnMs: step.page.marks.drawn!,
+      longestTaskMs: findLongest(step.page.longTasks),
+      blockingMs: sumBlocking(step.page.longTasks),
+      fileDiffRequests: step.requests.diffs,
+    };
+
+    // From the file's top at the view's top to its bottom at the view's bottom.
+    const distance = await page.evaluate<number>(`(() => {
+      const section = document.querySelector(${JSON.stringify(file)});
+      let scroller = section.parentElement;
+      while (!["auto", "scroll"].includes(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+      scroller.scrollTop += section.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      return section.offsetHeight - scroller.clientHeight;
+    })()`);
+    await sleep(300);
+    await waitForQuiet(page);
+    before = await countRequests(page);
+    await page.evaluate("window.benchmark.begin()");
+    await page.evaluate(`window.benchmark.watchBlank(${JSON.stringify(HUGE_FILE_PATH)})`);
+    await page.evaluate(`window.benchmark.scrollBy(${String(distance)}, ${String(SCROLL_SPEED)})`);
+    step = await readStep(page, before);
+    const hugeScroll = {
+      distancePx: distance,
+      longTasks: step.page.longTasks.filter((duration) => duration > LONG_TASK_MS).length,
+      longestTaskMs: findLongest(step.page.longTasks),
+      blockingMs: sumBlocking(step.page.longTasks),
+      droppedFrames: step.page.gaps.filter((gap) => gap > DROPPED_FRAME_MS).length,
+      longestFrameGapMs: findLongest(step.page.gaps),
+      blankFrames: step.page.blankFrames,
+    };
+
+    before = await countRequests(page);
+    await page.evaluate("window.benchmark.begin()");
+    await page.evaluate(`window.benchmark.watch("redrawn", "visibleSplit")`);
+    await page.click('.changes-layout button[aria-label="Split"]');
+    await waitForMarks(page, ["redrawn"]);
+    step = await readStep(page, before);
+    const hugeSplit = {
+      redrawnMs: step.page.marks.redrawn!,
+      longestTaskMs: findLongest(step.page.longTasks),
+      blockingMs: sumBlocking(step.page.longTasks),
+    };
+    return { hugeJump, hugeScroll, hugeSplit };
   } finally {
     await page.close();
   }
@@ -553,6 +679,7 @@ async function main(): Promise<void> {
           ...(await measureOpenReopenLayout(context, url, delays)),
           ...(await measureScroll(context, url, delays)),
           ...(await measureSecondFile(context, url, delays)),
+          ...(await measureHugeFile(context, url, delays)),
         };
         perRun.push(readings);
         process.stdout.write(`run ${String(run + 1)} of ${String(runs)} done\n`);

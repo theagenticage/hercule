@@ -7,7 +7,8 @@
  * The address takes `?listMs=<n>`, `?fileMs=<n>` and `?pathMs=<n>`: how long
  * the stubbed runner takes to answer the list of files, a file's diff, and
  * each further file of a read of several, in milliseconds (all 0 by default;
- * see `ChangesPerfDelays`).
+ * see `ChangesPerfDelays`), and `?comments=1` gives the thread two Review
+ * Comments deep in the very large file, one on each side.
  *
  * The clock is stopped (./fixed-clock) as on the counts page, so no age label
  * or staleness check changes while a step is timed. `performance.now()` still
@@ -58,6 +59,7 @@ const { calls, context } = await mountProductionApp({
       listMs: readDelay("listMs"),
       fileMs: readDelay("fileMs"),
       pathMs: readDelay("pathMs"),
+      comments: new URLSearchParams(location.search).has("comments"),
     }),
   },
   path: `/threads/${CHANGES_PERF_THREAD.id}`,
