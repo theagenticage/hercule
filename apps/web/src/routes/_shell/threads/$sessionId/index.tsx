@@ -75,9 +75,7 @@ export const Route = createFileRoute("/_shell/threads/$sessionId/")({
             queryClient.prefetchQuery(taskLinkedEntitiesQuery(client, session.taskId)),
           ]),
       queue.then(() => {
-        const inputs = (queryClient.getQueryData(queued.queryKey)?.items ?? []).filter(
-          (input) => input.status === "queued",
-        );
+        const inputs = queryClient.getQueryData(queued.queryKey) ?? [];
         const senderSessionIds = collectSenderSessionIds(rows, inputs);
         if (senderSessionIds.length === 0) return;
         return Promise.all([
