@@ -428,16 +428,11 @@ describe.skipIf(claude === undefined)("the real Claude Code on the MCP Gateway",
       await withClaude(rig, async (running) => {
         await waitForTools(running, ALPHA_TOOLS);
         // The CLI may open the listen stream after it lists: Claude Code 2.1.345 opens it about a
-        // second after it connects. A change is announced only on an open stream, so wait for it.
-        expect(
-          await waitWithin(
-            STEP_MS,
-            () =>
-              requestsOf(rig.proxy.seen, "subscriptions/listen")[0]?.streamed[0] ===
-              "notifications/subscriptions/acknowledged",
-          ),
-          "subscriptions/listen acknowledged",
-        ).toBe(true);
+        // second after it connects. A change is announced only on an open stream, so wait for the
+        // gateway's first message on it. The test's own timeout is the guard against a hang.
+        expect(await rig.proxy.readFirstStreamed("subscriptions/listen")).toBe(
+          "notifications/subscriptions/acknowledged",
+        );
 
         // The CLI tries the new era first, and the gateway answers it, so no MCP session is ever opened.
         const afterStart = rig.proxy.seen.map(describeRequest);
