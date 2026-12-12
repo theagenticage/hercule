@@ -16,6 +16,9 @@ const MARKS: Readonly<Record<string, string>> = {
   "antigravity/antigravity": ANTIGRAVITY_MARK,
 };
 
+/** Whether the harness `harnessId` has a mark of its own: pi, drawn as π, has none. */
+export const hasHarnessMark = (harnessId: string): boolean => MARKS[harnessId] !== undefined;
+
 export function HarnessLogo({
   harnessId,
   className,
