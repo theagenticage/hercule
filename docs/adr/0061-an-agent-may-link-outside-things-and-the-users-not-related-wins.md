@@ -4,7 +4,7 @@ Date: 2026-12-12
 
 ## Status
 
-Accepted by [Triage, slice 1 (#1184)](https://github.com/theagenticage/hercule/issues/1184), part of the Triage map [#1176](https://github.com/theagenticage/hercule/issues/1176). Rogier delegated the calls of this slice to its coordinating session on 2026-12-12, and retired `docs/spec` the same day. So this ADR takes the place of the spec rewrite that [#1183](https://github.com/theagenticage/hercule/issues/1183) asked for, for what this slice ships. The acceptance criteria are on its pull request, and the permission rules are executable tests. Amends [ADR 0054](./0054-external-entities-are-durable-records-kept-true-by-polls.md), which carries a dated note: a claim from an agent now joins too. Keeps [ADR 0022](./0022-proposing-is-not-doing.md) and [ADR 0040](./0040-intake-holds-signals-notifications-are-hercules-own-messages.md) whole: a link is not work, and this slice creates no Task.
+Accepted by [Triage, slice 1 (#1184)](https://github.com/theagenticage/hercule/issues/1184), part of the Triage map [#1176](https://github.com/theagenticage/hercule/issues/1176). Rogier delegated the calls of this slice to its coordinating session on 2026-12-12. This ADR records the rationale for what this slice ships, in place of the document rewrite that [#1183](https://github.com/theagenticage/hercule/issues/1183) asked for. The acceptance criteria are on its pull request, and the permission rules are executable tests. Amends [ADR 0054](./0054-external-entities-are-durable-records-kept-true-by-polls.md), which carries a dated note: a claim from an agent now joins too. Keeps [ADR 0022](./0022-proposing-is-not-doing.md) and [ADR 0040](./0040-intake-holds-signals-notifications-are-hercules-own-messages.md) whole: a link is not work, and this slice creates no Task.
 
 ## Context
 
@@ -41,8 +41,8 @@ Until now a link was the user's alone: `externalEntity.link` and `externalEntity
 
 ### What #1183 and #1176 asked, and what this slice settles
 
-Superseded, by the retirement of `docs/spec` on 2026-12-12: the rewrite of specs 01, 02, 10, 11, 13, 17 and 20 and the review gate before any build. The rules this slice ships are recorded here, and its operations carry their CLI rows in `packages/contract/src/cli.ts`.
+Superseded on 2026-12-12: #1183's document rewrite and its review gate before any build. The rules this slice ships are recorded here, and its operations carry their CLI rows in `packages/contract/src/cli.ts`.
 
-Settled here: who may link and unlink (#1183's spec 20 §8 item, in part), the agent claim type and that it joins a group, and the grant that is the hard side of the linking switch (#1183's spec 13 item, for linking only).
+Settled here: who may link and unlink (#1183's item on that, in part), the agent claim type and that it joins a group, and the grant that is the hard side of the linking switch (#1183's permissions item, for linking only).
 
 Outstanding, for later slices of #1176: whether a session may dismiss, restore or hand off; "nothing an agent prepares exists as work until the user says yes" (ADR 0022, ADR 0040), which this slice leaves whole; a core signal that attaches to things; the Inbox's Triage entry, "wants you" and who started a Task on Work; Playbook offers; the cap on work in flight; how a triage's accounts limit what it reads; and the glossary's Triage, Playbook, Proposal, Offer, Intake and Topic.
