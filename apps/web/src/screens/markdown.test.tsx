@@ -8,7 +8,7 @@
  * `@hercule/client-core`.
  */
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { Markdown } from "./markdown";
 
 afterEach(cleanup);
@@ -105,21 +105,34 @@ it("numbers an ordered list from its first number", () => {
   expect(container.querySelector("ol")?.getAttribute("start")).toBe("3");
 });
 
-it("draws a task item with a disabled checkbox before its text", () => {
-  const { container } = render(<Markdown text={"- [x] done\n- [ ] todo"} />);
+it("draws each task item's box disabled and named by the item's text", () => {
+  render(<Markdown text={"- [x] Bump the version\n- [ ] Tag the release"} />);
 
-  const boxes = [...container.querySelectorAll<HTMLInputElement>("li input[type=checkbox]")];
-  expect(boxes.map((box) => box.checked)).toEqual([true, false]);
-  expect(boxes.every((box) => box.disabled)).toBe(true);
-  expect(container.querySelector("li")?.textContent).toBe(" done");
+  const done = screen.getByRole("checkbox", { name: "Bump the version" });
+  const open = screen.getByRole("checkbox", { name: "Tag the release" });
+  expect([done.matches(":checked"), open.matches(":checked")]).toEqual([true, false]);
+  expect([done.matches(":disabled"), open.matches(":disabled")]).toEqual([true, true]);
 });
 
-it("draws a task item's checkbox inside its paragraph when the list is loose", () => {
-  const { container } = render(<Markdown text={"- [x] one\n\n- [ ] two"} />);
+it("names a task item's box in a loose list, and in a numbered list", () => {
+  render(
+    <Markdown
+      text={"- [x] Merge the PR\n\n  Squash it first.\n\n- [ ] Tag\n\n1. [ ] Watch the build"}
+    />,
+  );
 
-  const boxes = [...container.querySelectorAll("li p > input[type=checkbox]")];
-  expect(boxes).toHaveLength(2);
-  expect(container.querySelector("li p")?.textContent).toBe(" one");
+  expect(screen.getByRole("checkbox", { name: "Merge the PR" }).matches(":checked")).toBe(true);
+  expect(screen.getByRole("checkbox", { name: "Tag" }).matches(":disabled")).toBe(true);
+  expect(screen.getByRole("checkbox", { name: "Watch the build" }).matches(":disabled")).toBe(true);
+});
+
+it("names a task item's box by its own line, not by the list nested under it", () => {
+  render(<Markdown text={"- [ ] Fix the flaky tests\n  - [x] socket test\n  - plain note"} />);
+
+  expect(screen.getByRole("checkbox", { name: "Fix the flaky tests" })).toBeDefined();
+  expect(screen.getByRole("checkbox", { name: "socket test" })).toBeDefined();
+  const plain = screen.getAllByRole("listitem").find((item) => item.textContent === "plain note");
+  expect(within(plain!).queryByRole("checkbox")).toBeNull();
 });
 
 it("sets the title attribute of a link and an image, and omits it when there is none", () => {

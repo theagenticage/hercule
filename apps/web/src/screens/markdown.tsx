@@ -63,6 +63,16 @@ const NUMBERED_LIST = `${STACKED} list-decimal space-y-1 pl-5 marker:text-faint`
 // than two blocks of prose sit to each other.
 const LIST_ITEM = "leading-relaxed [&>ul]:mt-1 [&>ol]:mt-1";
 
+// In a bulleted list, a task item's checkbox takes the place of its bullet: it
+// hangs in the list's indent, centred on the first line, so the item's text
+// lines up with the text of the ordinary items beside it. A numbered list
+// keeps its numbers, because the order is part of what the author wrote, and
+// its boxes stay in the line.
+const BULLETED_TASK_ITEM = `${LIST_ITEM} relative list-none`;
+const TASK_BOX = "m-0 size-[13px]";
+const HANGING_BOX = `${TASK_BOX} absolute -left-5 top-[calc((1lh-13px)/2)]`;
+const INLINE_BOX = `${TASK_BOX} align-middle`;
+
 const QUOTE = `${STACKED} border-l-2 border-line-soft pl-3 text-muted`;
 
 // The disclosure marker is a chevron drawn from two borders, not the browser's
@@ -183,13 +193,9 @@ const drawInline = (inline: MarkdownInline, idPrefix: string): string | JSX.Elem
     // An artifact where it cannot stand as a block, such as in a heading or a table cell.
     case "artifact":
       return inline.title;
+    // A task item draws its own box (`drawTaskParagraph`).
     case "checkbox":
-      // Disabled: the message is a record, not a form.
-      return (
-        <>
-          <input type="checkbox" checked={inline.checked} disabled />{" "}
-        </>
-      );
+      return drawTaskBox(inline.checked, INLINE_BOX);
     case "footnoteReference":
       return (
         <sup>
@@ -217,6 +223,35 @@ const drawInline = (inline: MarkdownInline, idPrefix: string): string | JSX.Elem
         </>
       );
   }
+};
+
+/** Draws a task item's box. It is disabled: the message is a record, not a form. */
+const drawTaskBox = (checked: boolean, className: string): JSX.Element => (
+  <>
+    <input type="checkbox" checked={checked} disabled className={className} />{" "}
+  </>
+);
+
+/**
+ * Draws the first paragraph of a task item, which starts with its box, as a
+ * label of the box, so the box is named by the item's text. A loose list
+ * keeps it a paragraph. An artifact in it is drawn by its title, as in a
+ * heading.
+ */
+const drawTaskParagraph = (
+  inlines: ReadonlyArray<MarkdownInline>,
+  checked: boolean,
+  bulleted: boolean,
+  loose: boolean,
+  idPrefix: string,
+): JSX.Element => {
+  const label = (
+    <label>
+      {drawTaskBox(checked, bulleted ? HANGING_BOX : INLINE_BOX)}
+      {drawInlines(inlines.slice(1), idPrefix)}
+    </label>
+  );
+  return loose ? <p className={PARAGRAPH}>{label}</p> : label;
 };
 
 type ArtifactInline = Extract<MarkdownInline, { type: "artifact" }>;
@@ -289,21 +324,28 @@ const drawBlock = (block: MarkdownBlock, idPrefix: string, colorsCode: boolean):
       );
     }
     case "list": {
-      const items = block.items.map((item, index) => (
-        <li key={index} className={LIST_ITEM}>
-          {item.children.map((child, childIndex) => (
-            <Fragment key={childIndex}>
-              {
-                // A tight list shows an item's paragraphs as bare text.
-                child.type === "paragraph" && !block.loose
-                  ? drawInlines(child.children, idPrefix)
-                  : drawBlock(child, idPrefix, colorsCode)
-              }
-            </Fragment>
-          ))}
-        </li>
-      ));
-      return block.start === undefined ? (
+      const bulleted = block.start === undefined;
+      const items = block.items.map((item, index) => {
+        // A task item's box is the first inline of its first paragraph.
+        const first = item.children[0];
+        const box = first?.type === "paragraph" ? first.children[0] : undefined;
+        const task = box?.type === "checkbox" ? box : undefined;
+        return (
+          <li key={index} className={task && bulleted ? BULLETED_TASK_ITEM : LIST_ITEM}>
+            {item.children.map((child, childIndex) => (
+              <Fragment key={childIndex}>
+                {task && childIndex === 0 && child.type === "paragraph"
+                  ? drawTaskParagraph(child.children, task.checked, bulleted, block.loose, idPrefix)
+                  : // A tight list shows an item's paragraphs as bare text.
+                    child.type === "paragraph" && !block.loose
+                    ? drawInlines(child.children, idPrefix)
+                    : drawBlock(child, idPrefix, colorsCode)}
+              </Fragment>
+            ))}
+          </li>
+        );
+      });
+      return bulleted ? (
         <ul className={BULLETED_LIST}>{items}</ul>
       ) : (
         <ol start={block.start === 1 ? undefined : block.start} className={NUMBERED_LIST}>
