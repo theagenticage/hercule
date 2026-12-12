@@ -65,6 +65,7 @@ import {
   listMentionedUsers,
   renderSlackText,
   slackTsToIso,
+  stripFormatting,
 } from "./text";
 import {
   readChannelName,
@@ -382,7 +383,7 @@ const buildObservation = (payload: MentionPayload, ref: string, url: string): En
     url,
     kind: THREAD_KIND,
     title:
-      cutText(collapseWhitespace(root.text), MAX_THING_TITLE_LENGTH) ||
+      cutText(collapseWhitespace(stripFormatting(root.text)), MAX_THING_TITLE_LENGTH) ||
       `Message from ${root.author.name}`,
     lifecycle: "open",
     concerns: [],
@@ -438,16 +439,16 @@ export const describeMissed = ({ from, until, offline, dropped }: Missed): strin
   const span = formatSpan(from, until);
   const check = "Check Slack for mentions from then.";
   if (offline === 1 && dropped === 0) {
-    return `Hercule was not connected to Slack ${span}, so some mentions may be missing. ${check}`;
+    return `Hercule was not connected to Slack ${span}. ${check}`;
   }
   if (offline === 0) {
-    return `Hercule dropped ${String(dropped)} ${dropped === 1 ? "mention" : "mentions"} that arrived ${span}, while ${String(MAX_PENDING)} were waiting to reach the Inbox. ${check}`;
+    return `Hercule dropped ${String(dropped)} ${dropped === 1 ? "mention" : "mentions"} that arrived ${span}, as ${String(MAX_PENDING)} were already waiting. ${check}`;
   }
   const times = offline === 1 ? "once" : `${String(offline)} times`;
   const alsoDropped =
     dropped === 0
       ? ""
-      : `, and dropped ${String(dropped)} ${dropped === 1 ? "mention" : "mentions"} while ${String(MAX_PENDING)} were waiting`;
+      : `, and dropped ${String(dropped)} ${dropped === 1 ? "mention" : "mentions"} as ${String(MAX_PENDING)} were already waiting`;
   return `Some mentions sent ${span} may be missing: Hercule was not connected to Slack ${times} in that time${alsoDropped}. ${check}`;
 };
 

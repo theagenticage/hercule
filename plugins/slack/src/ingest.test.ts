@@ -463,7 +463,7 @@ describe("when the poll cannot finish", () => {
           yield* post(mention);
           expect(yield* poll()).toEqual(
             Result.succeed({
-              sourceWarning: `Hercule dropped 1 mention that arrived from 09:00 to 09:00 UTC on 12 Dec, while ${String(MAX_PENDING)} were waiting to reach the Inbox. Check Slack for mentions from then.`,
+              sourceWarning: `Hercule dropped 1 mention that arrived from 09:00 to 09:00 UTC on 12 Dec, as ${String(MAX_PENDING)} were already waiting. Check Slack for mentions from then.`,
             }),
           );
         }),
@@ -493,7 +493,7 @@ describe("the Socket Mode connection", () => {
           yield* dropFor(slack, 5);
 
           const warning =
-            "Hercule was not connected to Slack from 09:00 to 09:05 UTC on 12 Dec, so some mentions may be missing. Check Slack for mentions from then.";
+            "Hercule was not connected to Slack from 09:00 to 09:05 UTC on 12 Dec. Check Slack for mentions from then.";
           expect(yield* poll()).toEqual(Result.succeed({ sourceWarning: warning }));
           // Unchanged, so the host is not asked to write it again.
           expect(yield* poll()).toEqual(Result.succeed({}));
@@ -554,7 +554,7 @@ describe("the Socket Mode connection", () => {
           expect(yield* pollOnce(reopened)).toEqual(
             Result.succeed({
               sourceWarning:
-                "Hercule was not connected to Slack from 09:01 to 10:01 UTC on 12 Dec, so some mentions may be missing. Check Slack for mentions from then.",
+                "Hercule was not connected to Slack from 09:01 to 10:01 UTC on 12 Dec. Check Slack for mentions from then.",
             }),
           );
         }),
@@ -606,17 +606,17 @@ describe("the Connection's warning", () => {
     expect(
       describeMissed({ from: at("12T09:12"), until: at("12T10:05"), offline: 1, dropped: 0 }),
     ).toBe(
-      "Hercule was not connected to Slack from 09:12 to 10:05 UTC on 12 Dec, so some mentions may be missing. Check Slack for mentions from then.",
+      "Hercule was not connected to Slack from 09:12 to 10:05 UTC on 12 Dec. Check Slack for mentions from then.",
     );
     expect(
       describeMissed({ from: at("11T23:50"), until: at("12T00:20"), offline: 1, dropped: 0 }),
     ).toBe(
-      "Hercule was not connected to Slack from 23:50 UTC on 11 Dec to 00:20 UTC on 12 Dec, so some mentions may be missing. Check Slack for mentions from then.",
+      "Hercule was not connected to Slack from 23:50 UTC on 11 Dec to 00:20 UTC on 12 Dec. Check Slack for mentions from then.",
     );
     expect(
       describeMissed({ from: at("12T08:00"), until: at("12T10:05"), offline: 1, dropped: 3 }),
     ).toBe(
-      `Some mentions sent from 08:00 to 10:05 UTC on 12 Dec may be missing: Hercule was not connected to Slack once in that time, and dropped 3 mentions while ${String(MAX_PENDING)} were waiting. Check Slack for mentions from then.`,
+      `Some mentions sent from 08:00 to 10:05 UTC on 12 Dec may be missing: Hercule was not connected to Slack once in that time, and dropped 3 mentions as ${String(MAX_PENDING)} were already waiting. Check Slack for mentions from then.`,
     );
   });
 });

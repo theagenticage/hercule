@@ -1,6 +1,6 @@
 /** Tests how Slack's message text is made readable. */
 import { describe, expect, it } from "vitest";
-import { listMentionedUsers, renderSlackText, slackTsToIso } from "./text";
+import { listMentionedUsers, renderSlackText, slackTsToIso, stripFormatting } from "./text";
 
 const NAMES: Record<string, string> = { U0MARTA: "Marta Kovacs" };
 const nameOf = (id: string): string | undefined => NAMES[id];
@@ -25,6 +25,14 @@ describe("renderSlackText", () => {
 describe("listMentionedUsers", () => {
   it("lists each mentioned user once, in order", () => {
     expect(listMentionedUsers("<@U0B> <@U0A|a> <@U0B>")).toEqual(["U0B", "U0A"]);
+  });
+});
+
+describe("stripFormatting", () => {
+  it("drops code's backticks and the marks around bold, italic and struck text, not marks inside a word", () => {
+    expect(
+      stripFormatting("Ship `checkout_v2` *today*, _not_ ~Friday~: 2*3 and snake_case_name stay"),
+    ).toBe("Ship checkout_v2 today, not Friday: 2*3 and snake_case_name stay");
   });
 });
 

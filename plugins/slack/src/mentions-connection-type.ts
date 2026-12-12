@@ -70,18 +70,18 @@ export const CREATE_APP_URL = `https://api.slack.com/apps?new_app=1&manifest_jso
  * keeps, what it does not, and the three steps in Slack.
  */
 const SETUP_INSTRUCTIONS = [
-  "Puts Slack messages that @mention you in a channel on your Inbox, with the thread they are in and a link back to Slack. It runs on a Slack app of its own, apart from the Slack Connection for agents.",
+  "Puts Slack messages that @mention you in a channel on your Inbox, with their thread and a link back to Slack. It uses a Slack app of its own, apart from the Slack Connection for agents.",
   "",
   `1. [Create the app in Slack](${CREATE_APP_URL}): pick your workspace and choose Create.`,
   "2. Under Install App, choose Install to Workspace and allow it. Copy the User OAuth Token (`xoxp-`).",
   "3. Under Basic Information > App-Level Tokens, choose Generate Token, add the scope `connections:write`, and copy the token (`xapp-`).",
   "4. Paste both here.",
   "",
-  "**What Hercule receives:** Slack sends every message of the public and private channels you are in. Hercule keeps only the ones that mention you, and drops the rest at once, without storing or logging them. No direct messages, no files, and nothing is posted.",
+  "**What Hercule receives:** every message in the public and private channels you are in. It keeps only those that mention you, and drops the rest at once, without storing or logging them. No direct messages, no files, and it never posts.",
   "",
-  "**What it keeps:** for each mention, the message, the first message of its thread and up to 8 messages before it, as long as Hercule keeps other Inbox items. Of your own replies, only where and when you wrote them, never the text, so a reply can close the mention above it.",
+  "**What it keeps:** per mention, the message, its thread's first message and up to 8 messages before it, as long as other Inbox items. Of your own replies, only where and when you wrote them, never the text, so a reply can close the mention above it.",
   "",
-  "**From when:** only mentions from now on. Mentions sent while Hercule is not connected to Slack, or not running, are missed. When that lasts over 30 seconds, the Connection says when for 24 hours, so you can check Slack for them.",
+  "**From when:** only new mentions. Mentions sent while Hercule is not connected to Slack, or not running, are missed. When that lasts over 30 seconds, the Connection shows when for 24 hours.",
 ].join("\n");
 
 /**
