@@ -9,13 +9,16 @@
  * jsdom draws no shadow root the library could fill, so its `FileDiff` is
  * replaced by a stand-in that keeps the props it is drawn with: the tests
  * call the handlers the library would, with the library's raw ranges, and
- * read the lines the adapter hands back to draw. Where a cut lands is
+ * read the lines the adapter hands back to draw. While the diff takes
+ * comments, the stand-in draws the gutter's "+" as the library does, a
+ * button in a line's number cell, which the keyboard tests press for real. Where a cut lands is
  * `clampLinePick`'s rule, tested in client-core; these test only that the
  * adapter applies it, live, and what ends a press.
  */
-import { act, fireEvent, render } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { PickedLines } from "@hercule/client-core/changes";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildDiffOptions, DiffView, type DiffSelectionHandlers } from "./diff-view";
 
 /** What the stand-in for the library's `FileDiff` keeps of the props it is drawn with. */
@@ -27,13 +30,23 @@ interface DrawnDiff {
   readonly selectedLines: unknown;
 }
 
-const drawn = vi.hoisted(() => ({ props: undefined as DrawnDiff | undefined }));
+const drawn = vi.hoisted(() => ({
+  props: undefined as DrawnDiff | undefined,
+  /** The number cell the "+" sits in: its line, its type, and whether it is in a split diff's removed column. */
+  plus: { line: 4, type: "change-addition", removedColumn: false },
+}));
 
 vi.mock("@pierre/diffs/react", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   FileDiff: (props: DrawnDiff) => {
     drawn.props = props;
-    return null;
+    if (props.options.enableGutterUtility !== true) return null;
+    const cell = (
+      <div data-column-number={String(drawn.plus.line)} data-line-type={drawn.plus.type}>
+        <button type="button" data-utility-button="" aria-label="Comment on this line" />
+      </div>
+    );
+    return drawn.plus.removedColumn ? <div data-deletions="">{cell}</div> : cell;
   },
 }));
 
@@ -195,6 +208,7 @@ const drawDiff = (owner = "thread-1", draft?: PickedLines) => {
     redraw: (nextOwner: string) => {
       view.rerender(diff(nextOwner, undefined));
     },
+    unmount: view.unmount,
   };
 };
 
@@ -314,5 +328,54 @@ describe("a comment being written", () => {
       enableGutterUtility: false,
       enableLineSelection: false,
     });
+  });
+});
+
+describe('the gutter\'s "+" from the keyboard', () => {
+  beforeEach(() => {
+    drawn.plus = { line: 4, type: "change-addition", removedColumn: false };
+  });
+
+  const focusPlus = () => {
+    act(() => {
+      screen.getByRole("button", { name: "Comment on this line" }).focus();
+    });
+  };
+
+  it("comments on the lines picked on Enter", async () => {
+    const { comments } = drawDiff();
+    library.press(2, "additions");
+    library.release();
+    focusPlus();
+    await userEvent.keyboard("{Enter}");
+    expect(comments).toEqual([{ side: "new", startLine: 2, endLine: 2 }]);
+  });
+
+  it("comments on its own line on Space, with none picked", async () => {
+    const { comments } = drawDiff();
+    focusPlus();
+    await userEvent.keyboard(" ");
+    expect(comments).toEqual([{ side: "new", startLine: 4, endLine: 4 }]);
+  });
+
+  it("counts a removed line, stacked or split, on the old side", async () => {
+    drawn.plus = { line: 3, type: "change-deletion", removedColumn: false };
+    const stacked = drawDiff();
+    focusPlus();
+    await userEvent.keyboard("{Enter}");
+    expect(stacked.comments).toEqual([{ side: "old", startLine: 3, endLine: 3 }]);
+    stacked.unmount();
+
+    drawn.plus = { line: 3, type: "context", removedColumn: true };
+    const split = drawDiff();
+    focusPlus();
+    await userEvent.keyboard("{Enter}");
+    expect(split.comments).toEqual([{ side: "old", startLine: 3, endLine: 3 }]);
+  });
+
+  it("leaves a pointer's click to the library, so a press opens one form", async () => {
+    const { comments } = drawDiff();
+    await userEvent.click(screen.getByRole("button", { name: "Comment on this line" }));
+    expect(comments).toEqual([]);
   });
 });

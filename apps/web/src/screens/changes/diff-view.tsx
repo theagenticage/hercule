@@ -13,7 +13,14 @@
  * transcript's code blocks use, and never starts a worker: tokenizing a
  * 4,600-line file takes about 4 ms (ADR 0060).
  */
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import { parsePatchFiles, preloadHighlighter, registerCustomCSSVariableTheme } from "@pierre/diffs";
 import {
   FileDiff,
@@ -107,7 +114,7 @@ const PLUS_MASK =
  *   file sets on such a diff's host (`DiffFileCard`). The "+" is the
  *   library's own button, which a press can start a drag from; it is drawn
  *   here as a raised dot with a hairline and the plus, 3px from the line's
- *   number and from its code.
+ *   number and from its code, with the app's focus ring.
  */
 const DIFF_CSS = `
 :host {
@@ -184,6 +191,7 @@ const DIFF_CSS = `
   cursor: pointer;
 }
 [data-utility-button]:hover { border-color: var(--ink); }
+[data-utility-button]:focus-visible { outline: 2px solid var(--live); outline-offset: 1px; }
 [data-utility-button] > svg { display: none; }
 [data-utility-button]::after {
   content: "";
@@ -258,9 +266,9 @@ const stopLabelling = (host: HTMLElement): void => {
  * moves, after the render the library reports. So the host's shadow root is
  * watched while the diff takes comments, and a button added to it is named.
  * The watch ends when the diff stops taking comments (`stopLabelling` as its
- * `onPostRender`) and when it is unmounted. The button shows on hover only
- * and takes no focus, so no keyboard path to it exists (the library's, not
- * ours).
+ * `onPostRender`) and when it is unmounted. The button shows on the line
+ * under the pointer or at the end of the lines picked, and takes the focus
+ * there like any button (`DiffView` answers its Enter and Space).
  */
 const labelUtilityButton = (host: HTMLElement, _instance: unknown, phase: string): void => {
   const root = host.shadowRoot;
@@ -442,6 +450,30 @@ const toPickPoint = (line: number, side: SelectedLineRange["side"]): PickPoint =
 });
 
 /**
+ * Returns the line the gutter's "+" `button` sits on, or undefined when it is
+ * not on a numbered line. The library puts the button in the line's number
+ * cell, which carries the number; the line is on the old side in the
+ * removed column of a split diff, or as a removed line of a stacked one.
+ */
+const readPlusLine = (button: Element): PickedLines | undefined => {
+  const cell = button.closest("[data-column-number]");
+  const line = Number(cell?.getAttribute("data-column-number"));
+  if (cell === null || !Number.isInteger(line) || line <= 0) return undefined;
+  const old =
+    cell.closest("[data-deletions]") !== null ||
+    cell.getAttribute("data-line-type") === "change-deletion";
+  return { side: old ? "old" : "new", startLine: line, endLine: line };
+};
+
+/** Returns the gutter's "+" a click went through, or undefined when it went through none. */
+const findPlus = (event: Event): Element | undefined =>
+  event
+    .composedPath()
+    .find(
+      (node): node is Element => node instanceof Element && node.matches("[data-utility-button]"),
+    );
+
+/**
  * Renders `patch`, the unified patch of one file, as `look` asks, or
  * `emptyNotice` when the patch holds no changed line, such as a rename
  * without edits. The file's header is the Changes surface's own, so the
@@ -451,10 +483,13 @@ const toPickPoint = (line: number, side: SelectedLineRange["side"]): PickPoint =
  * which are in the page's own tree, so the app's stylesheet styles them.
  *
  * With `commenting`, the gutter shows a "+" on the line under the pointer,
- * named "Comment on this line". It shows on hover only, so it has no keyboard
- * path. Pressing it and releasing comments on that line, or, while lines are
- * picked, extends that pick to the line, as the library does for a shift-click
- * (the "+" does not comment on its line alone). Pressing it and dragging
+ * or at the end of the lines picked, named "Comment on this line". Pressing it
+ * and releasing comments on that line, or, while lines are picked, extends
+ * that pick to the line, as the library does for a shift-click (the "+" does
+ * not comment on its line alone). Enter or Space on it, once it has the
+ * focus, comments on the lines picked, or on its own line when none are: the
+ * library answers only the pointer, so the keyboard's click is read here
+ * (`readPlusLine`). Pressing it and dragging
  * comments on the range the drag drew, once released. A drag over line
  * numbers does the same when it picks more than one line, and a click on one
  * number only picks it, so a click on another with shift held comments on the
@@ -603,6 +638,28 @@ export function DiffView({
     if (lines !== undefined && lines.startLine !== lines.endLine) comment(lines);
     else if (lines === undefined) setPick(null);
   });
+  // Enter or Space on the "+" clicks it with no pointer, which the library does not answer.
+  const onKeyboardPlus = useStableCallback((button: Element) => {
+    if (gesture.current !== null) return;
+    const lines = picked ?? readPlusLine(button);
+    if (lines !== undefined) comment(lines);
+  });
+  const listenForKeyboardPlus = useCallback(
+    (element: HTMLDivElement | null) => {
+      if (element === null) return undefined;
+      const onClick = (event: MouseEvent): void => {
+        // A click the pointer made counts a press or more; the keyboard's counts none.
+        if (event.detail !== 0) return;
+        const button = findPlus(event);
+        if (button !== undefined) onKeyboardPlus(button);
+      };
+      element.addEventListener("click", onClick);
+      return () => {
+        element.removeEventListener("click", onClick);
+      };
+    },
+    [onKeyboardPlus],
+  );
   const file = parsePatchFiles(patch).flatMap((parsed) => parsed.files)[0];
   if (file === undefined || file.hunks.length === 0) return emptyNotice;
   const draft = commenting?.draft;
@@ -615,24 +672,27 @@ export function DiffView({
   }));
   const drawn = draft ?? picked;
   return (
-    <FileDiff<DiffNote>
-      fileDiff={file}
-      className={drawn === null ? "" : `diff-pick-${drawn.side}`}
-      options={buildDiffOptions(
-        look,
-        selects
-          ? {
-              onLineSelectionStart,
-              onLineSelectionChange,
-              onLineSelectionEnd,
-              onGutterUtilityClick,
-            }
-          : undefined,
-      )}
-      lineAnnotations={annotations}
-      selectedLines={drawn === null ? null : toLibraryRange(drawn)}
-      renderAnnotation={(annotation) => annotation.metadata.content}
-      disableWorkerPool
-    />
+    // The diff's host lays out as if this element were not there.
+    <div ref={listenForKeyboardPlus} className="contents">
+      <FileDiff<DiffNote>
+        fileDiff={file}
+        className={drawn === null ? "" : `diff-pick-${drawn.side}`}
+        options={buildDiffOptions(
+          look,
+          selects
+            ? {
+                onLineSelectionStart,
+                onLineSelectionChange,
+                onLineSelectionEnd,
+                onGutterUtilityClick,
+              }
+            : undefined,
+        )}
+        lineAnnotations={annotations}
+        selectedLines={drawn === null ? null : toLibraryRange(drawn)}
+        renderAnnotation={(annotation) => annotation.metadata.content}
+        disableWorkerPool
+      />
+    </div>
   );
 }
