@@ -93,6 +93,28 @@ describe("ConnectionTable", () => {
     expect(screen.queryByRole("button", { name: /^agent tools/ })).toBeNull();
   });
 
+  it("draws a connected Connection's source warning in place of healthy, and does not count it as failing", () => {
+    const warning =
+      "Hercule was not connected to Slack from 09:12 to 10:05 UTC on 12 Dec. Check Slack for mentions from then.";
+    render(
+      <ConnectionTable
+        connections={[{ ...CONNECTION, sourceWarning: warning }]}
+        counts={COUNTS}
+        types={[GITHUB]}
+        plugins={[]}
+        agentTools={undefined}
+        onReconnect={vi.fn()}
+        onConfigure={vi.fn()}
+        onOpenAgentTools={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(warning).getAttribute("title")).toBe(warning);
+    expect(screen.queryByText("healthy")).toBeNull();
+    expect(screen.getByText("failing").parentElement!.textContent).toBe("0failing");
+  });
+
   it("wires row menu items (Reconnect, Configure, Agent tools, Delete) and omits Agent tools when absent", async () => {
     const callbacks = {
       onReconnect: vi.fn(),

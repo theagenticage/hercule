@@ -1486,6 +1486,7 @@ export const buildMcpServerView = ({
                     status: connection,
                     statusDetail: undefined,
                     warning: undefined,
+                    sourceWarning: undefined,
                     labels: [],
                     config: {},
                     feedIntervals: {},

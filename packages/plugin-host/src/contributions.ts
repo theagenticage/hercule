@@ -434,6 +434,20 @@ export interface PollResult {
    * a value that is not a finite number is ignored.
    */
   readonly nextAfterSeconds?: number;
+  /**
+   * One sentence the Connection shows in Settings > Connections, about what
+   * the source missed and the user should check by hand, such as "Hercule was
+   * not connected to Slack from 09:12 to 10:05 UTC, so some mentions may be
+   * missing". It stays until a later poll replaces it, or clears it with
+   * `null`; a poll that leaves it out changes nothing. The host shortens a
+   * longer sentence. It is apart from the warning `validate` returns, which
+   * is about the credentials.
+   *
+   * It is for what a failed poll cannot say: a failure that does not repeat
+   * never reaches the user, because the host shows only one that fails
+   * `FAILURES_BEFORE_ERROR` polls in a row.
+   */
+  readonly sourceWarning?: string | null;
 }
 
 /**
