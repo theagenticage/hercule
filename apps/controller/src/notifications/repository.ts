@@ -192,6 +192,24 @@ const make = Effect.gen(function* () {
       ),
 
     /**
+     * Counts the notifications created at or after `since`, or all of them
+     * without it, stopping at `cap`. It reads an index and no row (with `since`,
+     * `notifications_created`), so its cost is bounded by `cap`, not by how many
+     * match.
+     */
+    count: (since: string | undefined, cap: number): Effect.Effect<number, SqlError> =>
+      Effect.map(
+        sql<{ readonly count: number }>`
+          SELECT count(*) AS count FROM (
+            SELECT 1 FROM notifications
+            WHERE ${since === undefined ? sql`1 = 1` : sql`created_at >= ${since}`}
+            LIMIT ${cap}
+          )
+        `,
+        (rows) => rows[0]?.count ?? 0,
+      ),
+
+    /**
      * Checks whether a notification of this kind was created after `since`
      * whose subject lists every one of these subjects. It may list more. With
      * no subjects, any notification of the kind created after `since` counts.

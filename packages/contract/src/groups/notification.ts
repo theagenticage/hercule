@@ -504,6 +504,32 @@ export const NotificationFilter = Schema.Struct({
 
 export type NotificationFilter = Schema.Schema.Type<typeof NotificationFilter>;
 
+/**
+ * The most notifications `notification.count` counts. A count of this many
+ * means this many or more: the sidebar shows "99+" above 99, so it needs to
+ * tell 99 from more and nothing past that, and the read stays bounded however
+ * many notifications match.
+ */
+export const NOTIFICATION_COUNT_CAP = 100;
+
+/**
+ * The filter of `notification.count`. `since` counts the notifications created
+ * at or after that instant, as `notification.query`'s `since` keeps them;
+ * without it, every notification counts.
+ */
+export const NotificationCountInput = Schema.Struct({
+  since: Schema.optionalKey(Timestamp),
+});
+
+export type NotificationCountInput = Schema.Schema.Type<typeof NotificationCountInput>;
+
+/** What `notification.count` returns: how many match, at most `NOTIFICATION_COUNT_CAP`. */
+export const NotificationCount = Schema.Struct({
+  count: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: NOTIFICATION_COUNT_CAP })),
+});
+
+export type NotificationCount = Schema.Schema.Type<typeof NotificationCount>;
+
 /** What a notification listing may be sorted by. The default is newest first. */
 export const NOTIFICATION_SORT_FIELDS = ["createdAt"] as const;
 
@@ -515,6 +541,11 @@ export const notification = HttpApiGroup.make("notification")
         ...pageParams(NOTIFICATION_SORT_FIELDS).fields,
       }),
       success: page(Notification),
+      error: [Unauthenticated, Forbidden, Validation, Internal],
+    }),
+    HttpApiEndpoint.get("count", "/notifications/count", {
+      query: NotificationCountInput,
+      success: NotificationCount,
       error: [Unauthenticated, Forbidden, Validation, Internal],
     }),
     HttpApiEndpoint.get("read", "/notifications/:id", {

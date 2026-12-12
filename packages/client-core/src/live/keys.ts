@@ -444,14 +444,14 @@ export const queryKeys = {
   notifications: (filter?: NotificationFilter): LiveQueryKey =>
     filter === undefined ? ["notifications"] : ["notifications", filter],
   /**
-   * The one page the sidebar reads to count the notifications created since
-   * `since`. It is a plain read, not pages, so its key must differ from the
-   * center's: the two would otherwise share a key when neither filters. It
-   * shares the `notifications` prefix, so an invalidation reaches both.
+   * The sidebar's count of the notifications created since `since`. Its key
+   * must differ from the center's pages, which it would otherwise share when
+   * neither filters. It shares the `notifications` prefix, so an invalidation
+   * reaches both.
    */
-  unseenNotifications: (since: string | undefined): LiveQueryKey => [
+  unseenNotificationCount: (since: string | undefined): LiveQueryKey => [
     "notifications",
-    "unseen",
+    "unseen-count",
     since ?? null,
   ],
   /**

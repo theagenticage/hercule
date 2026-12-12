@@ -414,6 +414,7 @@ const notificationRoutes = HttpApiBuilder.group(api, "notification", (handlers) 
     const notifications = yield* NotificationService;
     return handlers
       .handle("query", ({ query }) => withApiErrors(notifications.query(query)))
+      .handle("count", ({ query }) => withApiErrors(notifications.count(query)))
       .handle("read", ({ params }) => withApiErrors(notifications.read(params.id)))
       .handle("create", ({ payload }) => withApiErrors(notifications.create(payload)))
       .handle("withdraw", ({ params, payload }) =>

@@ -22,9 +22,9 @@ import {
   MENU_BRANCHES_PER_KIND,
   queryKeys,
   readEveryPage,
+  readUnseenNotificationCount,
   readSenderSession,
   RUNNING_STATUSES,
-  UNSEEN_COUNT_READ_LIMIT,
   HELD_EVENT_PREVIEW_LIMIT,
   type BranchSearch,
   type HerculeClient,
@@ -750,20 +750,13 @@ export const notificationsQuery = (client: HerculeClient) =>
   });
 
 /**
- * Reads the notifications created at or after `since`, or all of them without
- * it, up to one more than the sidebar shows as a number. The sidebar counts
- * them; the count needs only the length of this one page.
+ * Counts the notifications created at or after `since`, or all of them without
+ * it, up to the cap above which the sidebar reads "99+".
  */
-export const unseenNotificationsQuery = (client: HerculeClient, since: string | undefined) =>
+export const unseenNotificationCountQuery = (client: HerculeClient, since: string | undefined) =>
   queryOptions({
-    queryKey: queryKeys.unseenNotifications(since),
-    queryFn: () =>
-      client.notification.query({
-        query: {
-          limit: UNSEEN_COUNT_READ_LIMIT,
-          ...(since === undefined ? {} : { since }),
-        },
-      }),
+    queryKey: queryKeys.unseenNotificationCount(since),
+    queryFn: () => readUnseenNotificationCount(client, since),
   });
 
 /**
