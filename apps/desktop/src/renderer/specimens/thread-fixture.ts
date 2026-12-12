@@ -946,7 +946,9 @@ const afterTurnStart = (minutes: number): string =>
 /**
  * The Fix thread's subagents, for the side pane specimen: one that finished,
  * two that still run, and one the second started, so the Subagents surface
- * draws an ended row, running rows and a nested row.
+ * draws an ended row, running rows and a nested row. The finished one ran on
+ * Haiku, a model the thread's catalog does not list, so its row draws its own
+ * mark and names the model.
  */
 const FIX_SUBAGENTS: readonly Subagent[] = [
   {
@@ -954,6 +956,7 @@ const FIX_SUBAGENTS: readonly Subagent[] = [
     sessionId: FIX_THREAD_ID,
     description: "Read the 3-D Secure guide",
     agentType: "Explore",
+    model: "claude-haiku-4-5-20251001",
     status: "completed",
     toolCalls: 6,
     result: "Stripe asks for SCA on every EU card over 30 EUR.",

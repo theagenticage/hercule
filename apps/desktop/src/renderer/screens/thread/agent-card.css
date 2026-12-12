@@ -1,8 +1,10 @@
 /* The hover card of an agent row (agent-card.tsx). It is `.pop`'s glass
-   (menus.css), 8px to the left of the Thread Card, over the transcript, with
-   its top on the row's top; when there is no room below, its bottom sits on
-   the row's bottom instead. Its right edge is set on the element itself,
-   against the Thread Card, which the card names while it is open.
+   (menus.css), 8px to the left of the Thread Card or the side pane, over the
+   transcript, with its top on the row's top; when there is no room below,
+   its bottom sits on the row's bottom instead. Its right edge is set on the
+   element itself, against the Thread Card or the side pane, which the card
+   names while it is open. With no room on their left, as in a maximized side
+   pane, it sits 4px under the row, or over it, on its left edge.
 
    The card sits in the top layer as a popover, so the Thread Card's own
    scrolling cannot clip it and its glass cannot trap it. A popover has no
@@ -13,11 +15,22 @@
   top: auto;
   bottom: anchor(bottom);
 }
+@position-try --agent-card-below {
+  top: calc(anchor(bottom) + 4px);
+  right: auto;
+  left: anchor(left);
+}
+@position-try --agent-card-above {
+  top: auto;
+  bottom: calc(anchor(top) + 4px);
+  right: auto;
+  left: anchor(left);
+}
 .agent-card {
   inset: auto;
   top: anchor(top);
   margin: 0;
-  position-try-fallbacks: --agent-card-up;
+  position-try-fallbacks: --agent-card-up, --agent-card-below, --agent-card-above;
   box-sizing: border-box;
   width: 288px;
   padding: 10px 12px;
