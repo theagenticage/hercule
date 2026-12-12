@@ -63,6 +63,7 @@ import {
   HarnessNotInstalled,
   HarnessProtocolError,
   InputNotDelivered,
+  LOST_RUNNER_GRACE_MS,
   MAX_FRAME_BYTES,
   SessionAlreadyRunning,
   SessionNotRunning,
@@ -127,18 +128,26 @@ const SUBAGENT = "agent-1";
 const PARK = "0199e0e7-0000-7000-8000-0000000000fb";
 
 /**
- * The controller's default inactivity and absolute timeouts, 30 minutes and
- * 8 hours (spec 03 section 6.2). Only the test clock can reach them.
+ * The controller's default inactivity timeout, 30 minutes. Only the test
+ * clock can reach it.
  */
 const INACTIVITY_MS = 30 * 60 * 1000;
-const ABSOLUTE_MS = 8 * 60 * 60 * 1000;
+
+/**
+ * The `absoluteMs` a controller from before #621 sends by default. This
+ * runner must ignore it: no test below may see a session stopped for its age.
+ */
+const OLDER_CONTROLLER_ABSOLUTE_MS = 8 * 60 * 60 * 1000;
+
+/** Three days, far past eight hours. */
+const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000;
 
 const SPEC: SessionSpec = {
   providerAccountId: ACCOUNT_ID,
   workspaceId: null,
   modelSelection: { model: "claude-haiku-4-5", options: {} },
   accessMode: "approval-required",
-  timeouts: { inactivityMs: INACTIVITY_MS, absoluteMs: ABSOLUTE_MS },
+  timeouts: { inactivityMs: INACTIVITY_MS, absoluteMs: OLDER_CONTROLLER_ABSOLUTE_MS },
 };
 
 const START: SessionStart = {
@@ -1351,7 +1360,7 @@ describe("a session that ended while the socket was down", () => {
     ]);
   });
 
-  it("is started again at once when the supervisor stopped it, as its absolute timeout does", async () => {
+  it("is started again at once when the supervisor stopped it, as its lost-controller stop does", async () => {
     const fake = createFake();
     const { supervisor, sent, machine } = buildConnection(fake);
 
@@ -2103,9 +2112,9 @@ describe("a harness that goes silent mid-turn", () => {
         yield* Effect.sync(() => emitTurnCompleted(fake, "t-1"));
         yield* awaitForwarded(sent, 3);
 
-        // An idle session is not stuck: it is waiting for its user, and only
-        // the absolute deadline may end it.
-        yield* TestClock.adjust(ABSOLUTE_MS - 1);
+        // An idle session is not stuck: it is waiting for its user, and
+        // nothing ends it, however long it waits.
+        yield* TestClock.adjust(THREE_DAYS_MS);
       }),
     );
 
@@ -2511,8 +2520,8 @@ describe("a session that exits while a subagent's turn and Request are open", ()
   });
 });
 
-describe("a session that has run for as long as it may", () => {
-  it("is stopped at the absolute deadline, mid-turn and with events still arriving", async () => {
+describe("a connected session that runs past eight hours", () => {
+  it("is never stopped for its age, mid-turn and with events still arriving", async () => {
     const fake = createFake();
     const { supervisor, sent } = buildConnection(fake);
 
@@ -2525,29 +2534,24 @@ describe("a session that has run for as long as it may", () => {
         yield* awaitForwarded(sent, 2);
 
         // A busy session that never hits the inactivity timeout: an event
-        // every half of the inactivity timeout, until the absolute deadline.
+        // every half of the inactivity timeout, for three times the eight
+        // hours an older controller asks for.
         const step = Math.floor(INACTIVITY_MS / 2);
-        let elapsed = 0;
         let count = 2;
-        while (elapsed + step < ABSOLUTE_MS) {
+        for (let elapsed = 0; elapsed < 3 * OLDER_CONTROLLER_ABSOLUTE_MS; elapsed += step) {
           yield* TestClock.adjust(step);
-          elapsed += step;
           count += 1;
           yield* Effect.sync(() => emitDelta(fake, `d-${String(count)}`));
           yield* awaitForwarded(sent, count);
-          expect(fake.stops, `at ${String(elapsed)}ms`).toEqual([]);
         }
-
-        yield* TestClock.adjust(ABSOLUTE_MS - elapsed);
-        yield* waitOnWallClock("stopped the session", () => fake.stops.length === 1);
       }),
     );
 
-    expect(fake.stops).toEqual([{ sessionId: SESSION, reason: "absolute_timeout" }]);
-    expect(listExitReasons(sent)).toEqual(["absolute_timeout"]);
+    expect(fake.stops).toEqual([]);
+    expect(listExitReasons(sent)).toEqual([]);
   });
 
-  it("is not stopped at all when it ended before the deadline", async () => {
+  it("is never stopped while it waits on its user's answer", async () => {
     const fake = createFake();
     const { supervisor, sent } = buildConnection(fake);
 
@@ -2556,50 +2560,94 @@ describe("a session that has run for as long as it may", () => {
       supervisor,
       Effect.gen(function* () {
         yield* supervisor.start(START);
-        yield* awaitForwarded(sent, 1);
-        yield* supervisor.stop({ _tag: "sessionStop", sessionId: SESSION });
+        yield* Effect.sync(() => emitTurnStarted(fake, "t-1"));
         yield* awaitForwarded(sent, 2);
-
-        // Both timers end with the session. A timer still running here would
-        // stop a session that is already gone, or the next one with its id.
-        yield* TestClock.adjust(ABSOLUTE_MS * 2);
-      }),
-    );
-
-    expect(fake.stops).toEqual([{ sessionId: SESSION, reason: "stopped" }]);
-    expect(listExitReasons(sent)).toEqual(["stopped"]);
-  });
-
-  it("gives a session started again under the same id its own deadline", async () => {
-    const fake = createFake();
-    const { supervisor, sent } = buildConnection(fake);
-
-    await runConnectedOnTestClock(
-      fake,
-      supervisor,
-      Effect.gen(function* () {
-        yield* supervisor.start(START);
-        yield* awaitForwarded(sent, 1);
-        yield* supervisor.stop({ _tag: "sessionStop", sessionId: SESSION });
-        yield* awaitForwarded(sent, 2);
-
-        yield* TestClock.adjust(ABSOLUTE_MS / 2);
-        yield* supervisor.start(START);
+        yield* Effect.sync(() => emitRequestOpened(fake, "r-1"));
         yield* awaitForwarded(sent, 3);
 
-        // The first session's deadline, which this one must not inherit.
-        yield* TestClock.adjust(ABSOLUTE_MS / 2);
-        expect(fake.stops).toHaveLength(1);
-
-        yield* TestClock.adjust(ABSOLUTE_MS / 2);
-        yield* waitOnWallClock("stopped the second session", () => fake.stops.length === 2);
+        yield* TestClock.adjust(THREE_DAYS_MS);
       }),
     );
 
-    expect(fake.stops).toEqual([
-      { sessionId: SESSION, reason: "stopped" },
-      { sessionId: SESSION, reason: "absolute_timeout" },
-    ]);
+    expect(fake.stops).toEqual([]);
+    expect(listExitReasons(sent)).toEqual([]);
+  });
+});
+
+/**
+ * Runs `connected` on the test clock with the supervisor attached, then
+ * detaches it, as a dropped socket does, and runs `disconnected` with no
+ * connection attached.
+ */
+const runThenDisconnectOnTestClock = <A>(
+  fake: Fake,
+  supervisor: SessionSupervisor,
+  connected: Effect.Effect<void>,
+  disconnected: Effect.Effect<A>,
+): Promise<A> =>
+  Effect.runPromise(
+    Effect.provide(
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* startWatching(fake);
+          yield* TestClock.withLive(awaitMarker(fake));
+          yield* Effect.scoped(
+            Effect.andThen(supervisor.attach({ controllerReadsFilesEdited: true }), connected),
+          );
+          return yield* disconnected;
+        }),
+      ),
+      TestClock.layer(),
+    ),
+  );
+
+describe("a runner that has lost its controller", () => {
+  it("stops its sessions once it has had no controller for the lost-runner grace", async () => {
+    const fake = createFake();
+    const { supervisor, sent } = buildConnection(fake);
+
+    const stopsBeforeGrace = await runThenDisconnectOnTestClock(
+      fake,
+      supervisor,
+      Effect.andThen(supervisor.start(START), awaitForwarded(sent, 1)),
+      Effect.gen(function* () {
+        yield* TestClock.adjust(LOST_RUNNER_GRACE_MS - 1);
+        const before = [...fake.stops];
+        yield* TestClock.adjust(1);
+        yield* waitOnWallClock("stopped the session", () => fake.stops.length === 1);
+        return before;
+      }),
+    );
+
+    expect(stopsBeforeGrace).toEqual([]);
+    expect(fake.stops).toEqual([{ sessionId: SESSION, reason: "runner_restart" }]);
+  });
+
+  it("keeps its sessions when it reconnects within the grace, and counts again from the next drop", async () => {
+    const fake = createFake();
+    const { supervisor, sent } = buildConnection(fake);
+    const attachFor = (body: Effect.Effect<void>) =>
+      Effect.scoped(Effect.andThen(supervisor.attach({ controllerReadsFilesEdited: true }), body));
+
+    const stopsBeforeGrace = await runThenDisconnectOnTestClock(
+      fake,
+      supervisor,
+      Effect.andThen(supervisor.start(START), awaitForwarded(sent, 1)),
+      Effect.gen(function* () {
+        // Out of reach for most of the grace, then connected for three days.
+        yield* TestClock.adjust(LOST_RUNNER_GRACE_MS - 60_000);
+        yield* attachFor(TestClock.adjust(THREE_DAYS_MS));
+        // Dropped again: the grace counts from this drop, not the first.
+        yield* TestClock.adjust(LOST_RUNNER_GRACE_MS - 1);
+        const before = [...fake.stops];
+        yield* TestClock.adjust(1);
+        yield* waitOnWallClock("stopped the session", () => fake.stops.length === 1);
+        return before;
+      }),
+    );
+
+    expect(stopsBeforeGrace).toEqual([]);
+    expect(fake.stops).toEqual([{ sessionId: SESSION, reason: "runner_restart" }]);
   });
 });
 
@@ -3046,8 +3094,8 @@ describe("a session that sits idle between turns", () => {
         yield* Effect.sync(() => emitTurnCompleted(fake, "t-1"));
         yield* awaitForwarded(sent, 3);
 
-        // Up to the absolute deadline, which is the only limit left.
-        yield* TestClock.adjust(ABSOLUTE_MS - 1);
+        // No limit is left that could stop it.
+        yield* TestClock.adjust(THREE_DAYS_MS);
       }),
     );
 
