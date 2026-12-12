@@ -297,6 +297,9 @@ function ConversationList({
       scrollMargin: SCROLL_MARGIN,
       composerStack,
       onBottomChange,
+      // A day stamp is keyed by its day, not by its place: it goes up above
+      // the day's earlier messages when they arrive.
+      canKeepInPlace: (index) => blocks[index]!.kind !== "stamp",
     });
 
   // A list mounted for a new current session opens at the bottom, while the

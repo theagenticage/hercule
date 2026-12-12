@@ -586,18 +586,22 @@ export const stubElementSize = (width: number, height: number): void => {
 
 /**
  * Makes every element that carries a `data-index`, a block of a virtualized
- * list, measure `height` CSS pixels, until the test ends: when it mounts, and
+ * list, measure `height` CSS pixels, or what `height` returns for it, until
+ * the test ends: when it mounts, and
  * when the browser's resize observer reports it, which it does once for each
  * element it starts to watch. jsdom lays nothing out, so a block would
  * measure 0 and the virtualizer would draw every one of them. Other elements
  * are not watched, and measure as before.
  */
-export const stubBlockSize = (height: number): void => {
+export const stubBlockSize = (height: number | ((block: Element) => number)): void => {
+  const measure = (block: Element): number => (typeof height === "number" ? height : height(block));
   // Read before `vi.spyOn` replaces it, or the stub would call itself.
   const measured = Object.getOwnPropertyDescriptor(Element.prototype, "getBoundingClientRect")
     ?.value as (this: Element) => DOMRect;
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
-    return this.hasAttribute("data-index") ? new DOMRect(0, 0, 760, height) : measured.call(this);
+    return this.hasAttribute("data-index")
+      ? new DOMRect(0, 0, 760, measure(this))
+      : measured.call(this);
   });
   vi.stubGlobal(
     "ResizeObserver",
@@ -610,7 +614,12 @@ export const stubBlockSize = (height: number): void => {
         if (!target.hasAttribute("data-index")) return;
         queueMicrotask(() => {
           this.callback(
-            [{ target, borderBoxSize: [{ blockSize: height }] } as unknown as ResizeObserverEntry],
+            [
+              {
+                target,
+                borderBoxSize: [{ blockSize: measure(target) }],
+              } as unknown as ResizeObserverEntry,
+            ],
             this,
           );
         });

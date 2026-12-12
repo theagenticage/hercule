@@ -3,7 +3,7 @@
  * (`HOLDS_PLACE_PROPS`), and message jump measurement, cancellation, and
  * bottom-following behavior.
  */
-import { StrictMode, type JSX } from "react";
+import { StrictMode, useCallback, type JSX } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { stubBlockSize, stubElementSize } from "../../app/testing";
@@ -302,6 +302,86 @@ describe("useMessageList", () => {
     await waitForSettle();
     expect(other.onBottomChange).not.toHaveBeenCalled();
     other.unmount();
+  });
+
+  describe("blocks that go in above", () => {
+    const VIEW_HEIGHT = 500;
+    /** A completed thread: the line that says earlier turns are on their way, then the latest turn, whose reply is far taller than the view. */
+    const LATEST = ["lead", "user:latest", "agent:latest"];
+    const HEIGHTS: Readonly<Record<string, number>> = { "agent:latest": 4000 };
+    const heightOf = (key: string): number => HEIGHTS[key] ?? 100;
+
+    function PrependList({ keys }: { readonly keys: readonly string[] }): JSX.Element {
+      "use no memo";
+      const estimateBlock = useCallback((index: number) => heightOf(keys[index]!), [keys]);
+      const keyBlock = useCallback((index: number) => keys[index]!, [keys]);
+      const { virtualizer, scrollRef, columnRef, noteScroll } = useMessageList({
+        count: keys.length,
+        estimateSize: estimateBlock,
+        getItemKey: keyBlock,
+        scrollMargin: CLEARANCE,
+        composerStack: null,
+        onBottomChange: () => {},
+      });
+      return (
+        <section ref={scrollRef} aria-label="List" onScroll={noteScroll}>
+          <div ref={columnRef}>
+            {virtualizer.getVirtualItems().map(({ index, key }) => (
+              <div key={key} ref={virtualizer.measureElement} data-index={index}>
+                {key}
+              </div>
+            ))}
+          </div>
+        </section>
+      );
+    }
+
+    const EARLIER = Array.from({ length: 100 }, (_, index) => `older:${String(index)}`);
+
+    it.each([
+      ["", [...EARLIER, ...LATEST.slice(1)]],
+      [
+        ", also when a new message goes in below in the same commit",
+        [...EARLIER, ...LATEST.slice(1), "user:next"],
+      ],
+    ])(
+      "keeps a reader inside a tall last reply inside it when the earlier blocks go in and the line above goes away%s",
+      (_, after) => {
+        stubElementSize(VIEW_HEIGHT, VIEW_HEIGHT);
+        stubBlockSize((block) => heightOf(block.textContent));
+        let keys = LATEST;
+        const { rerender } = render(<PrependList keys={keys} />);
+        const list = screen.getByLabelText("List");
+        let top = 0;
+        Object.defineProperties(list, {
+          scrollHeight: {
+            configurable: true,
+            get: () => CLEARANCE + keys.reduce((sum, key) => sum + heightOf(key), 0),
+          },
+          clientHeight: { configurable: true, get: () => VIEW_HEIGHT },
+          scrollTop: {
+            configurable: true,
+            get: () => top,
+            set: (value: number) => {
+              top = value;
+            },
+          },
+        });
+        // At the bottom, then up into the reply: 692px of it are above the view.
+        top = list.scrollHeight - VIEW_HEIGHT;
+        fireEvent.scroll(list);
+        top = 1000;
+        fireEvent.scroll(list);
+        const reply = screen.getByText("agent:latest");
+
+        keys = after;
+        rerender(<PrependList keys={keys} />);
+
+        // 100 blocks of 100px went in above and the 100px line went away.
+        expect(list.scrollTop).toBe(1000 + 100 * 100 - 100);
+        expect(screen.getByText("agent:latest")).toBe(reply);
+      },
+    );
   });
 
   describe("jump", () => {

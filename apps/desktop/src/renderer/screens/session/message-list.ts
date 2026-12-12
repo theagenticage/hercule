@@ -232,6 +232,9 @@ export interface MessageList {
  *   shrinking changes nothing the reader can scroll to.
  * - `onBottomChange` is called when the reader reaches the bottom, or
  *   leaves it. The list opens at the bottom, unless it opens with a jump.
+ * - `canKeepInPlace` says whether the block at `index` can be the one kept
+ *   in place when blocks go in above (see the block that keeps the place).
+ *   Every block can when it is left out.
  * - `jump` and `onJumped`: see below.
  *
  * A jump takes the view to a block, near the top of the view, and not by
@@ -279,6 +282,7 @@ export const useMessageList = ({
   scrollMargin,
   composerStack,
   onBottomChange,
+  canKeepInPlace,
   jump,
   onJumped,
 }: {
@@ -288,6 +292,7 @@ export const useMessageList = ({
   readonly scrollMargin: number;
   readonly composerStack: HTMLElement | null;
   readonly onBottomChange: (atBottom: boolean) => void;
+  readonly canKeepInPlace?: ((index: number) => boolean) | undefined;
   readonly jump?: MessageJump | undefined;
   readonly onJumped?: (() => void) | undefined;
 }): MessageList => {
@@ -357,14 +362,16 @@ export const useMessageList = ({
   // below moves the view there before the browser paints.
   //
   // The block kept in place is the first block drawn at the last commit,
-  // from the top of the view down, that is still in the list and still has
-  // the same block after it. A block keyed by something other than its
-  // place can move to another place: a conversation's day stamp, keyed by
-  // its day, goes up above the earlier messages of that day, so keeping it
-  // would move the reader to them. Its next block is then another one, so
-  // the stamp is passed over. The virtualizer's own `anchorTo: "end"` keeps
-  // the block at the top of the view whatever it is, which is why it is not
-  // used.
+  // from the top of the view down, that is still in the list and that
+  // `canKeepInPlace` allows: a block keyed by what it draws, whose place
+  // among the others never changes. So a reader at the top stays with what
+  // they were reading, and a reader inside a tall last reply stays inside
+  // it. A conversation's day stamp is keyed by its day, so it goes up above
+  // the earlier messages of that day when they arrive; keeping it would move
+  // the reader to them, so the conversation does not allow it. A block that
+  // goes away, such as the "Reading earlier turns…" line, is no longer in
+  // the list. The virtualizer's own `anchorTo: "end"` keeps the block at the
+  // top of the view whatever it is, which is why it is not used.
   /** Moves the view for a block that changes height above the block a move kept in place. */
   const adjustAboveKeptBlock = (item: VirtualItem): boolean => item.index < keptIndexRef.current!;
 
@@ -388,16 +395,9 @@ export const useMessageList = ({
     releaseKeptBlock();
     const indexes = new Map<VirtualItem["key"], number>();
     for (let index = 0; index < count; index += 1) indexes.set(getItemKey(index), index);
-    const kept = drawn.items.find((item, position) => {
+    const kept = drawn.items.find((item) => {
       const index = indexes.get(item.key);
-      const next = drawn.items[position + 1];
-      return (
-        item.end > offset &&
-        index !== undefined &&
-        next !== undefined &&
-        index + 1 < count &&
-        getItemKey(index + 1) === next.key
-      );
+      return item.end > offset && index !== undefined && (canKeepInPlace?.(index) ?? true);
     });
     if (kept !== undefined) {
       // Brings the cached starts up to date with the new blocks.
