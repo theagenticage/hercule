@@ -234,6 +234,21 @@ const METRICS: RunnerMetrics = {
 };
 
 /** A connection these tests never write to: they test the row, not the socket. */
+/** Facts that differ from `FACTS` in the harnesses, so writing them publishes `harnessesChanged`. */
+const WITH_PI: RunnerFacts = {
+  ...FACTS,
+  harnesses: [{ name: "pi", present: true, path: "/usr/local/bin/pi" }],
+};
+
+/** Reads the paths of the harnesses in the runner's stored facts. */
+const readHarnessPaths = (id: string) =>
+  Effect.gen(function* () {
+    const runners = yield* runnerRepository;
+    return Option.getOrThrow(yield* runners.read(id)).facts?.harnesses.map(
+      (harness) => harness.path,
+    );
+  });
+
 const HELD = { close: () => undefined, askForFacts: Effect.void, ask: () => Effect.void };
 
 /** The hello every runner in these tests connects with. */
@@ -578,6 +593,48 @@ describe("a facts report", () => {
       _tag: "placementsChanged",
       runnerId: unchanged.runnerId,
     });
+  });
+
+  it("from a replaced connection cannot overwrite the facts a hello recorded, even when it is written between the hello's commit and the new connection", async () => {
+    // The replaced connection's report starts while the second hello's
+    // changes are published, after its commit and before the new connection
+    // is registered. It runs at once and is then given a fixed number of
+    // turns of the scheduler, not a wall-clock wait. With nothing ordering it
+    // with the hello, it finishes within them: its database work is
+    // synchronous.
+    let betweenCommitAndRegistration: Effect.Effect<void> = Effect.void;
+    let report: Fiber.Fiber<void, unknown> | undefined;
+    const harnesses = await Effect.runPromise(
+      Effect.gen(function* () {
+        const connections = yield* RunnerConnections;
+        const [runner] = yield* insertFleet([{ connectivity: "offline" }]);
+        const older = mintConnection();
+        yield* connections.greeted(runner!.id, older, HELD, HELLO);
+
+        betweenCommitAndRegistration = Effect.gen(function* () {
+          betweenCommitAndRegistration = Effect.void;
+          report = yield* Effect.forkDetach(connections.reportedFacts(runner!.id, older, WITH_PI), {
+            startImmediately: true,
+          });
+          yield* Effect.repeat(Effect.yieldNow, { times: 100 });
+        });
+        yield* connections.greeted(runner!.id, mintConnection(), HELD, HELLO);
+        yield* Fiber.join(report!);
+        return yield* readHarnessPaths(runner!.id);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layer,
+            Layer.succeed(AfterCommit)({
+              publish: () => Effect.suspend(() => betweenCommitAndRegistration),
+            }),
+          ),
+        ),
+        Effect.orDie,
+      ),
+    );
+
+    expect(harnesses, "the new hello's facts still stand").toEqual([]);
   });
 });
 
@@ -1195,5 +1252,147 @@ describe("a folder problems report during a promotion freeze", () => {
     );
 
     expect(written).toEqual(["/data/scratch/newer"]);
+  });
+});
+
+describe("a facts report during a promotion freeze", () => {
+  it("is written once the controller serves again, waking the caller waiting for it and publishing harnessesChanged after the write", async () => {
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const connections = yield* RunnerConnections;
+        const promotion = yield* PromotionState;
+        const [runner] = yield* insertFleet([{ connectivity: "offline" }]);
+        const id = runner!.id;
+        const connection = mintConnection();
+        const asked = yield* Deferred.make<void>();
+        yield* connections.greeted(
+          id,
+          connection,
+          { ...HELD, askForFacts: Effect.asVoid(Deferred.succeed(asked, undefined)) },
+          HELLO,
+        );
+        yield* freeze;
+        // A caller starts waiting before it asks the runner, so once it has
+        // asked, it is waiting for the report.
+        const caller = yield* Effect.forkChild(connections.refreshedFacts(id));
+        yield* Deferred.await(asked);
+        yield* connections.reportedFacts(id, connection, WITH_PI);
+        const frozen = yield* readHarnessPaths(id);
+
+        expect(yield* promotion.thaw(PROMOTION_TOKEN)).toBe(true);
+        yield* connections.recordHeldFacts;
+        const thawed = yield* readHarnessPaths(id);
+        // A marker behind whatever the write published.
+        yield* connections.placementsChanged(id);
+        const traffic = Option.getOrThrow(yield* connections.fleetTraffic.pipe(Stream.runHead));
+        // Moves the clock past the caller's deadline, so a caller the write did
+        // not wake ends with false instead of waiting forever.
+        yield* TestClock.adjust(Duration.minutes(1));
+        return { id, frozen, thawed, traffic, woken: yield* Fiber.join(caller) };
+      }).pipe(Effect.provide(promotableLayer), Effect.provide(TestClock.layer()), Effect.orDie),
+    );
+
+    expect(result.frozen, "nothing is written while frozen").toEqual([]);
+    expect(result.thawed).toEqual(["/usr/local/bin/pi"]);
+    expect(result.woken).toBe(true);
+    expect(result.traffic).toEqual({ _tag: "harnessesChanged", runnerId: result.id });
+  });
+
+  it("is dropped by a new hello or when it came from a replaced connection, and never written once sealed", async () => {
+    const reconnected = await Effect.runPromise(
+      Effect.gen(function* () {
+        const connections = yield* RunnerConnections;
+        const promotion = yield* PromotionState;
+        const first = mintConnection();
+        const id = yield* connectRunner(first);
+        yield* freeze;
+        yield* connections.reportedFacts(id, first, WITH_PI);
+        expect(yield* promotion.thaw(PROMOTION_TOKEN)).toBe(true);
+        yield* connections.greeted(id, mintConnection(), HELD, HELLO);
+        yield* connections.recordHeldFacts;
+        return yield* readHarnessPaths(id);
+      }).pipe(Effect.provide(promotableLayer), Effect.orDie),
+    );
+    expect(reconnected, "the new hello's facts stand").toEqual([]);
+
+    const staleIgnored = await Effect.runPromise(
+      Effect.gen(function* () {
+        const connections = yield* RunnerConnections;
+        const promotion = yield* PromotionState;
+        const older = mintConnection();
+        const id = yield* connectRunner(older);
+        const current = mintConnection();
+        yield* connections.greeted(id, current, HELD, HELLO);
+        yield* freeze;
+        yield* connections.reportedFacts(id, current, WITH_PI);
+        yield* connections.reportedFacts(id, older, {
+          ...WITH_PI,
+          harnesses: [{ name: "pi", present: true, path: "/stale/pi" }],
+        });
+        expect(yield* promotion.thaw(PROMOTION_TOKEN)).toBe(true);
+        yield* connections.recordHeldFacts;
+        return yield* readHarnessPaths(id);
+      }).pipe(Effect.provide(promotableLayer), Effect.orDie),
+    );
+    expect(staleIgnored).toEqual(["/usr/local/bin/pi"]);
+
+    const sealed = await Effect.runPromise(
+      Effect.gen(function* () {
+        const connections = yield* RunnerConnections;
+        const promotion = yield* PromotionState;
+        const connection = mintConnection();
+        const id = yield* connectRunner(connection);
+        yield* freeze;
+        yield* connections.reportedFacts(id, connection, WITH_PI);
+        yield* promotion.seal(PROMOTION_TOKEN, "http://b.test:4937");
+        yield* connections.recordHeldFacts;
+        return yield* readHarnessPaths(id);
+      }).pipe(Effect.provide(promotableLayer), Effect.orDie),
+    );
+    expect(sealed).toEqual([]);
+  });
+
+  it("is not lost when the same connection sends a newer one while the held one is being written", async () => {
+    const newer = { ...WITH_PI, harnesses: [{ name: "pi", present: true, path: "/opt/pi" }] };
+    let whileWriting: Effect.Effect<void> = Effect.void;
+    let report: Fiber.Fiber<void> | undefined;
+    const written = await Effect.runPromise(
+      Effect.gen(function* () {
+        const connections = yield* RunnerConnections;
+        const promotion = yield* PromotionState;
+        const connection = mintConnection();
+        const id = yield* connectRunner(connection);
+        yield* freeze;
+        yield* connections.reportedFacts(id, connection, WITH_PI);
+        expect(yield* promotion.thaw(PROMOTION_TOKEN)).toBe(true);
+
+        // The write announces the runner after its commit, and before the held
+        // report is taken off the list. The newer report arrives then; it waits
+        // for the write to end, as every report does.
+        whileWriting = Effect.gen(function* () {
+          whileWriting = Effect.void;
+          report = yield* Effect.forkDetach(
+            Effect.orDie(connections.reportedFacts(id, connection, newer)),
+            { startImmediately: true },
+          );
+        });
+        yield* connections.recordHeldFacts;
+        // The newer report's own write follows the first one's.
+        yield* Fiber.join(report!);
+        return yield* readHarnessPaths(id);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            promotableLayer,
+            Layer.succeed(AfterCommit)({
+              publish: () => Effect.suspend(() => whileWriting),
+            }),
+          ),
+        ),
+        Effect.orDie,
+      ),
+    );
+
+    expect(written).toEqual(["/opt/pi"]);
   });
 });
