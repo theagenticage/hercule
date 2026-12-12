@@ -27,7 +27,7 @@ import {
 } from "../errors";
 import { Id, Timestamp } from "../ids";
 import { Authenticated } from "../security";
-import { atMost, bounded } from "../strings";
+import { atMost, bounded, Timezone } from "../strings";
 import { DisallowedTool, MAX_SYSTEM_PROMPT_LENGTH, TOOL_FAMILIES } from "./agent";
 import { ProfileGrants } from "./profile";
 import { ModelSlug } from "./settings";
@@ -186,6 +186,8 @@ export const Triage = Schema.Union([
     /** Whether the schedule starts runs. Setting up leaves it off. */
     enabled: Schema.Boolean,
     schedule: TriageSchedule,
+    /** The schedule's own time zone when the workflow names one, else null for the user's. */
+    timezone: Schema.NullOr(Timezone),
     playbook: TriagePlaybook,
     /** Whether the profile holds `entity.link`, so a run may link things. */
     linking: Schema.Boolean,

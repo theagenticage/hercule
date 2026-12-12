@@ -54,6 +54,7 @@ import {
   TRIAGE_READ_GRANTS,
   TRIAGE_STEP_ID,
   TRIAGE_TRIGGER_ID,
+  type TriageScheduleTrigger,
 } from "./instructions";
 
 const decodeUpdate = Schema.decodeUnknownEffect(TriageUpdateInput);
@@ -78,7 +79,7 @@ const NOT_SET_UP =
  */
 interface TriageShape {
   readonly definition: WorkflowDefinition;
-  readonly schedule: string | undefined;
+  readonly schedule: TriageScheduleTrigger | undefined;
   readonly step: { readonly agentId: string; readonly prompt: string } | undefined;
 }
 
@@ -92,7 +93,12 @@ const readTriageShape = (source: string): TriageShape | undefined => {
   return {
     definition,
     schedule:
-      trigger?.kind === "start" && "schedule" in trigger.on ? trigger.on.schedule : undefined,
+      trigger?.kind === "start" && "schedule" in trigger.on
+        ? {
+            cron: trigger.on.schedule,
+            ...(trigger.on.timezone === undefined ? {} : { timezone: trigger.on.timezone }),
+          }
+        : undefined,
     step: step?.kind === "agent" ? { agentId: step.agent, prompt: step.prompt } : undefined,
   };
 };
@@ -286,7 +292,8 @@ const make = Effect.gen(function* () {
           harnessId: agent.harnessId,
           model: agent.model?.model ?? null,
           enabled: workflow.enabled,
-          schedule: shape.schedule,
+          schedule: shape.schedule.cron,
+          timezone: shape.schedule.timezone ?? null,
           playbook: agent.systemPrompt,
           linking: profile.grants.includes(TRIAGE_LINK_GRANT),
           instructionsCurrent: shape.step.prompt === TRIAGE_INSTRUCTIONS,
@@ -388,7 +395,7 @@ const make = Effect.gen(function* () {
             }
             const definition = buildTriageDefinition(
               agent.id,
-              found.shape?.schedule ?? DEFAULT_TRIAGE_SCHEDULE,
+              found.shape?.schedule ?? { cron: DEFAULT_TRIAGE_SCHEDULE },
             );
             if (found.workflow === undefined) {
               const created = yield* workflows.create({ definition });
@@ -445,8 +452,11 @@ const make = Effect.gen(function* () {
                       definition: {
                         ...shape.definition,
                         triggers: (shape.definition.triggers ?? []).map((trigger) =>
-                          trigger.id === TRIAGE_TRIGGER_ID && trigger.kind === "start"
-                            ? { ...trigger, on: { schedule } }
+                          trigger.id === TRIAGE_TRIGGER_ID &&
+                          trigger.kind === "start" &&
+                          "schedule" in trigger.on
+                            ? // A time zone the user wrote on the workflow stays.
+                              { ...trigger, on: { ...trigger.on, schedule } }
                             : trigger,
                         ),
                       },

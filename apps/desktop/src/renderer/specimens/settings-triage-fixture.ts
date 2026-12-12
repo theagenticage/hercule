@@ -23,6 +23,7 @@ const SET_UP: Triage = {
   model: CLAUDE_SONNET.slug,
   enabled: false,
   schedule: "0 8-18/2 * * 1-5",
+  timezone: null,
   playbook:
     "Never link a customer's support ticket to a pull request: the ticket stays with support.",
   linking: true,

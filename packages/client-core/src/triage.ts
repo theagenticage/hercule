@@ -169,20 +169,24 @@ export const describeTriageTools = (
 };
 
 /**
+ * What triage's own grants let a run read. They are account-wide: a run may
+ * read any Task, Signal, workflow, run and Connection, while its instructions
+ * tell it to read only the Inbox and its own runs.
+ */
+const TRIAGE_READS =
+  "It can read all your Tasks, Signals, workflows, runs and Connections, though its instructions tell it to read only your Inbox and its own runs. It links things only while Link things is on.";
+
+/**
  * Returns what a triage's grants let a run do through Hercule, from what its
  * permission profile holds now: `extra` names the grants someone added
  * beyond triage's reads and `entity.link`.
  */
 export const describeTriageGrants = (extra: ReadonlyArray<string>): TriageHold =>
   extra.length === 0
-    ? {
-        value: "Enforced",
-        words:
-          "Reads your Inbox and its own runs, and links things only while Link things is on. Hercule refuses it anything else.",
-      }
+    ? { value: "Enforced", words: `${TRIAGE_READS} Hercule enforces these grants.` }
     : {
         value: "Changed",
-        words: `Reads your Inbox and its own runs, and links things only while Link things is on. Its profile also allows ${formatList([...extra])}.`,
+        words: `${TRIAGE_READS} Its profile also allows ${formatList([...extra])}.`,
       };
 
 const PART_WORDS: Readonly<Record<TriagePart, string>> = {

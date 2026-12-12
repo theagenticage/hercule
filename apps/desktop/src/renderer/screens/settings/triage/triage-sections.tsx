@@ -156,10 +156,13 @@ export interface TriageSwitch {
  */
 export function TriageSwitchesSection({
   scheduleWords,
+  timezone,
   schedule,
   linking,
 }: {
   readonly scheduleWords: string;
+  /** The schedule's own time zone, or null when it follows the user's. */
+  readonly timezone: string | null;
   readonly schedule: TriageSwitch;
   readonly linking: TriageSwitch;
 }): JSX.Element {
@@ -168,7 +171,7 @@ export function TriageSwitchesSection({
       <h2>Runs</h2>
       <SwitchRow
         label="Run on a schedule"
-        hint={`${scheduleWords}, in your time zone. Off: it runs only when you press Run now.`}
+        hint={`${scheduleWords}, in ${timezone ?? "your time zone"}. Off: it runs only when you press Run now.`}
         value={schedule}
       />
       <SwitchRow

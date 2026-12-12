@@ -63,6 +63,7 @@ const SET_UP: Extract<Triage, { readonly state: "set-up" }> = {
   model: "claude-opus-5-5",
   enabled: false,
   schedule: "0 8-18/2 * * 1-5",
+  timezone: null,
   playbook: "Never link a customer's ticket to a pull request.",
   linking: true,
   instructionsCurrent: true,
@@ -251,9 +252,14 @@ describe("Settings > Triage", () => {
     ).toBeDefined();
   });
 
-  it("shows what the user changed in its Agent and profile instead of what setting up made", async () => {
+  it("shows what the user changed in its Agent, profile and schedule instead of what setting up made", async () => {
     await openSection(
-      { ...SET_UP, missingDisallowedTools: ["edit"], extraGrants: ["task.create"] },
+      {
+        ...SET_UP,
+        timezone: "Europe/Amsterdam",
+        missingDisallowedTools: ["edit"],
+        extraGrants: ["task.create"],
+      },
       {},
       { agents: [buildTriageAgent([])] },
     );
@@ -263,9 +269,13 @@ describe("Settings > Triage", () => {
       "Changed",
     );
     expect(within(holds).getByText(/also allows task\.create/)).toBeDefined();
-    expect(within(holds).queryByText(/refuses it anything else/)).toBeNull();
+    expect(within(holds).queryByText(/enforces these grants/)).toBeNull();
     expect(within(holds).getByRole("generic", { name: "Tools" }).textContent).toBe("Changed");
     expect(within(holds).getByText(/The Agent can now edit files/)).toBeDefined();
+    // A time zone the user wrote on the workflow is named, not "your time zone".
+    expect(
+      within(readSection("Triage runs")).getByText(/weekdays, in Europe\/Amsterdam\./),
+    ).toBeDefined();
   });
 
   it("names what setting up again makes anew, and keeps the Playbook out of sight until then", async () => {

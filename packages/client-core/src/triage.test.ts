@@ -167,12 +167,16 @@ describe("describeTriageTools", () => {
 });
 
 describe("describeTriageGrants", () => {
-  it("says Hercule refuses anything else only while the profile holds triage's own grants", () => {
-    expect(describeTriageGrants([]).value).toBe("Enforced");
+  it("names a grant someone added to the profile beyond triage's own", () => {
+    expect(describeTriageGrants([])).toEqual({
+      value: "Enforced",
+      words:
+        "It can read all your Tasks, Signals, workflows, runs and Connections, though its instructions tell it to read only your Inbox and its own runs. It links things only while Link things is on. Hercule enforces these grants.",
+    });
     expect(describeTriageGrants(["task.create", "signal.write"])).toEqual({
       value: "Changed",
       words:
-        "Reads your Inbox and its own runs, and links things only while Link things is on. Its profile also allows task.create and signal.write.",
+        "It can read all your Tasks, Signals, workflows, runs and Connections, though its instructions tell it to read only your Inbox and its own runs. It links things only while Link things is on. Its profile also allows task.create and signal.write.",
     });
   });
 });

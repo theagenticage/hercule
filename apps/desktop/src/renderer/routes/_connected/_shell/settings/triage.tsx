@@ -169,6 +169,7 @@ function SetUpTriage({
     <>
       <TriageSwitchesSection
         scheduleWords={describeTriageSchedule(triage.schedule)}
+        timezone={triage.timezone}
         schedule={schedule}
         linking={linking}
       />

@@ -419,6 +419,31 @@ describe("a triage run", () => {
         expect(refused.status).toBe(403);
         expect(await refused.text()).toContain("entity.link");
 
+        // Its read grants are account-wide: it can read another workflow's run, input and plan
+        // included, though its instructions tell it to read only the Inbox and its own runs.
+        const other = await post(
+          base,
+          "/api/v1/workflows",
+          {
+            definition: {
+              ...buildTriageDefinition(triage.agentId, { cron: "0 9 * * 1" }),
+              name: "Release notes",
+              triggers: [],
+            },
+          },
+          arranged.token,
+        );
+        expect(other.status, await other.clone().text()).toBe(200);
+        const otherWorkflowId = (
+          (await other.json()) as { readonly workflow: { readonly id: string } }
+        ).workflow.id;
+        const otherRunId = await startRun(base, arranged.token, otherWorkflowId);
+        const read = await get(base, `/api/v1/runs/${otherRunId}`, turn.sessionToken);
+        expect(read.status, await read.clone().text()).toBe(200);
+        expect(((await read.json()) as { readonly workflowId: string }).workflowId).toBe(
+          otherWorkflowId,
+        );
+
         // Triage is the user's: its own run cannot read or change it, so it cannot turn linking back on.
         expect((await get(base, "/api/v1/triage", turn.sessionToken)).status).toBe(403);
         expect((await post(base, "/api/v1/triage/set-up", {}, turn.sessionToken)).status).toBe(403);
@@ -678,8 +703,25 @@ describe("a triage run", () => {
           );
           expect(response.status, await response.clone().text()).toBe(200);
         };
-        const whole = buildTriageDefinition(triage.agentId, choices.schedule);
+        const whole = buildTriageDefinition(triage.agentId, {
+          cron: choices.schedule,
+          timezone: "Europe/Amsterdam",
+        });
         const keptAgent = { providerAccountId: account.id, harnessId: null, model: null };
+
+        // A time zone the user writes on the workflow is shown, and a schedule change keeps it.
+        await editWorkflow(whole);
+        expect(await readTriage(arranged)).toMatchObject({
+          state: "set-up",
+          schedule: choices.schedule,
+          timezone: "Europe/Amsterdam",
+        });
+        const later = await patch(base, "/api/v1/triage", { schedule: "0 10 * * 1-5" }, token);
+        expect(later.status, await later.clone().text()).toBe(200);
+        expect(await later.json()).toMatchObject({
+          schedule: "0 10 * * 1-5",
+          timezone: "Europe/Amsterdam",
+        });
 
         // A schedule trigger removed while the step stays: the Agent, its Playbook and linking off survive.
         await editWorkflow({ ...whole, triggers: [] });
@@ -695,6 +737,7 @@ describe("a triage run", () => {
           ...kept,
           workflowId: triage.workflowId,
           schedule: DEFAULT_TRIAGE_SCHEDULE,
+          timezone: null,
         });
 
         // A renamed step, on a workflow switched back on: the same.
@@ -703,7 +746,12 @@ describe("a triage run", () => {
           steps: whole.steps.map((step) => ({ ...step, id: "judge" })),
         });
         expect(await readTriage(arranged)).toMatchObject({ state: "changed", rebuilds: ["step"] });
-        expect(await setUpAgain()).toMatchObject({ ...kept, schedule: choices.schedule });
+        // Setting up again keeps the schedule with its time zone.
+        expect(await setUpAgain()).toMatchObject({
+          ...kept,
+          schedule: choices.schedule,
+          timezone: "Europe/Amsterdam",
+        });
 
         // A deleted workflow: a new one, on the same Agent and profile.
         expect((await del(base, `/api/v1/workflows/${triage.workflowId}`, token)).status).toBe(200);

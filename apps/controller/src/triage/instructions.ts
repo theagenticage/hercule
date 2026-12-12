@@ -140,15 +140,33 @@ export const TRIAGE_OUTPUT_SCHEMA = {
   },
 };
 
+/** The schedule of a triage workflow: its cron expression, and its own time zone when it names one. */
+export interface TriageScheduleTrigger {
+  readonly cron: string;
+  readonly timezone?: string;
+}
+
 /**
  * Builds the triage workflow: a schedule trigger and one agent step with no
  * workspace. The schedule has no time zone, so it reads in the user's.
  */
-export const buildTriageDefinition = (agentId: string, schedule: string): WorkflowDefinition => ({
+export const buildTriageDefinition = (
+  agentId: string,
+  schedule: TriageScheduleTrigger,
+): WorkflowDefinition => ({
   name: TRIAGE_NAME,
   description:
     "Reads what arrived in your Inbox and links the things that belong together. Set up and changed in Settings > Triage.",
-  triggers: [{ id: TRIAGE_TRIGGER_ID, kind: "start", on: { schedule } }],
+  triggers: [
+    {
+      id: TRIAGE_TRIGGER_ID,
+      kind: "start",
+      on: {
+        schedule: schedule.cron,
+        ...(schedule.timezone === undefined ? {} : { timezone: schedule.timezone }),
+      },
+    },
+  ],
   steps: [
     {
       id: TRIAGE_STEP_ID,
