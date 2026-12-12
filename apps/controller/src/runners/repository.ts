@@ -336,6 +336,20 @@ const make = Effect.gen(function* () {
           })),
       ),
 
+    /**
+     * Returns the id of every runner that is not lost: it is online, or it was
+     * last seen after `cutoff`. A runner never seen is lost. A pong sets
+     * `last_seen_at`, so a runner that is merely out of reach for a while
+     * stays here until the cutoff passes it.
+     */
+    listHeardFromSince: (cutoff: string): Effect.Effect<ReadonlyArray<string>, SqlError> =>
+      Effect.map(
+        sql<{ readonly id: Uint8Array }>`
+          SELECT id FROM runners WHERE connectivity = 'online' OR last_seen_at > ${cutoff}
+        `,
+        (rows) => rows.map((row) => uuidToString(row.id)),
+      ),
+
     connected: (): Effect.Effect<ReadonlyArray<string>, SqlError> =>
       Effect.map(
         sql<{ readonly id: Uint8Array }>`SELECT id FROM runners WHERE connectivity = 'online'`,

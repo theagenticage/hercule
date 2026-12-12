@@ -33,6 +33,7 @@ import {
   SessionAlreadyRunning,
   isAsyncQuestion,
   lintOutputSchema,
+  LOST_RUNNER_GRACE_MS,
   type AdapterError,
   type ExitReason,
   type HarnessEvent,
@@ -228,12 +229,6 @@ interface Live {
    * answered yet would be stopped as stuck.
    */
   readonly parkedRequests: Map<string, SubagentId | undefined>;
-  /**
-   * The fiber that stops the session at its spec's absolute deadline. It is
-   * interrupted when this entry is torn down. Undefined before the fiber is
-   * forked and after it has fired.
-   */
-  absolute: Fiber.Fiber<void> | undefined;
   /**
    * How long this session may sit between turns before it is stopped with
    * `idle_unload`. Undefined when its spec sets no limit, and then the session
@@ -518,6 +513,13 @@ const SHUTDOWN_STOP_BOUND: Duration.Duration = Duration.seconds(5);
 const STOP_WAIT_BOUND: Duration.Duration = Duration.seconds(30);
 
 /**
+ * The longest a runner without a controller sleeps before it reads the clock
+ * again to see whether `LOST_RUNNER_GRACE_MS` has passed. It bounds how late
+ * the sessions are stopped after a machine wakes from a suspend.
+ */
+const LOST_CONTROLLER_RECHECK: Duration.Duration = Duration.minutes(1);
+
+/**
  * Why the input a start carries never reached the harness, and how the
  * session ended, if it did:
  *
@@ -613,6 +615,10 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
   // controller has proved its identity. Undefined while no such connection is
   // up, and then the events are dropped (spec 03 section 2.3).
   let attached: Connection | undefined;
+  // Stops every session once this runner has been without a controller for
+  // too long (`stopSessionsOfLostController`). Running from the moment the
+  // attached connection ends until the next one is attached.
+  let lostControllerWatch: Fiber.Fiber<void> | undefined;
   // Told when a session starts or exits in a workspace. Set by `observeWorkspaceSessions`.
   let workspaceSessions: WorkspaceChangeObserver | undefined;
   // Whether the attached controller reads `filesEdited` frames. Set with `attached`.
@@ -729,7 +735,6 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
     Effect.gen(function* () {
       if (held.editWatch !== undefined) held.editWatch.removeSession(sessionId);
       if (held.inactivity !== undefined) yield* Fiber.interrupt(held.inactivity);
-      if (held.absolute !== undefined) yield* Fiber.interrupt(held.absolute);
       yield* cancelIdleUnload(held);
       yield* removeSessionDirectories(held.folderProblems, held);
       yield* removeSessionSkillsFolder(held.folderProblems, held.sessionSkillsFolder);
@@ -787,6 +792,52 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
     });
 
   /**
+   * Stops every session this runner hosts once it has had no controller for
+   * `LOST_RUNNER_GRACE_MS`, counted from `detachedAt`, the clock time the
+   * last connection ended. By then the controller counts this runner as lost
+   * and has ended those sessions and their tokens, so a process left running
+   * would be stopped only if this runner ever reached the controller again.
+   * A runner that connects within the grace keeps its sessions: the next
+   * `attach` interrupts this fiber.
+   *
+   * It wakes at least once a minute to read the clock again, because a timer
+   * does not count the time a machine spends suspended. A laptop that slept
+   * through the grace stops its sessions within a minute of waking, not a
+   * whole grace later.
+   *
+   * Only the sessions held when the grace ran out are stopped. Each stop
+   * waits on its adapter, and a connection that comes back meanwhile can
+   * start or resume sessions, so the entries are copied first, and each one
+   * is stopped only while it is still the entry for its id. Once the grace
+   * has run out, the stops are this fiber's alone: a new `attach` no longer
+   * interrupts it.
+   *
+   * The reason is `runner_restart`, which leaves the harness's native state
+   * behind; the wire has no reason of its own for this stop. Usually the
+   * controller has already ended the session as `runner_lost` and ignores the
+   * exit. But the two clocks run apart by up to a sweep interval, so a
+   * connection that comes back just then can deliver `runner_restart` first,
+   * and the session then exits with that reason.
+   */
+  const stopSessionsOfLostController = (detachedAt: number): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      while (true) {
+        const remaining = detachedAt + LOST_RUNNER_GRACE_MS - (yield* Clock.currentTimeMillis);
+        if (remaining <= 0) break;
+        yield* Effect.sleep(Duration.min(Duration.millis(remaining), LOST_CONTROLLER_RECHECK));
+      }
+      lostControllerWatch = undefined;
+      const lost = [...live];
+      if (lost.length === 0) return;
+      yield* Effect.logWarning(
+        `Stopping ${String(lost.length)} session(s): this runner has not reached its controller for ${String(LOST_RUNNER_GRACE_MS / 3_600_000)} hours.`,
+      );
+      for (const [sessionId, held] of lost) {
+        if (live.get(sessionId) === held) yield* requestStop(sessionId, held, "runner_restart");
+      }
+    });
+
+  /**
    * Starts the wait that stops an idle session with `idle_unload` after
    * `idleMs`. It is called whenever the session is left with no open turn
    * of any agent:
@@ -831,6 +882,14 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
         ),
       );
     });
+
+  /** Interrupts the wait of `stopSessionsOfLostController`, if one is running. */
+  const cancelLostControllerWatch: Effect.Effect<void> = Effect.suspend(() => {
+    const fiber = lostControllerWatch;
+    if (fiber === undefined) return Effect.void;
+    lostControllerWatch = undefined;
+    return Fiber.interrupt(fiber);
+  });
 
   /**
    * Interrupts the idle wait of a session, if one is running. New input or a
@@ -1676,7 +1735,6 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
           inactivity: undefined,
           openTurns: new Set(),
           parkedRequests: new Map(),
-          absolute: undefined,
           idleMs: frame.spec.timeouts.idleMs,
           idle: undefined,
           phase: "starting",
@@ -1732,19 +1790,6 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
             exitReason: "stopped",
           });
         }
-        // Start the absolute timer here, not on `session.started`: the
-        // runner itself promises to end the session at the deadline,
-        // whether or not the harness confirms it started.
-        held.absolute = yield* Effect.forkDetach(
-          Effect.andThen(
-            Effect.sleep(Duration.millis(frame.spec.timeouts.absoluteMs)),
-            Effect.suspend(() => {
-              if (live.get(frame.sessionId) !== held) return Effect.void;
-              held.absolute = undefined;
-              return requestStop(frame.sessionId, held, "absolute_timeout");
-            }),
-          ),
-        );
         yield* Effect.tapCause(
           Effect.mapError(
             adapter.startSession(frame.sessionId, frame.spec, {
@@ -1850,17 +1895,26 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
     return {
       attach: ({ controllerReadsFilesEdited }) =>
         Effect.acquireRelease(
-          Effect.sync(() => {
+          Effect.gen(function* () {
             attached = connection;
             attachedReadsFilesEdited = controllerReadsFilesEdited;
+            yield* cancelLostControllerWatch;
             // `filesEdited` is never replayed, so what a watch sent on the old
             // connection may be lost. Every watch checks again at once instead
             // of waiting for its next command, which may never come.
             for (const watch of editWatches.values()) watch.requestReport();
           }),
           () =>
-            Effect.sync(() => {
-              if (attached === connection) attached = undefined;
+            Effect.gen(function* () {
+              if (attached !== connection) return;
+              attached = undefined;
+              // A runner that has shut down holds no session, and a timer
+              // armed now would keep the process from exiting.
+              if (stopped) return;
+              const detachedAt = yield* Clock.currentTimeMillis;
+              lostControllerWatch = yield* Effect.forkDetach(
+                stopSessionsOfLostController(detachedAt),
+              );
             }),
         ),
 
@@ -2168,7 +2222,10 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
   };
 
   const shutdown = (reason: ExitReason): Effect.Effect<void> =>
-    Effect.ensuring(stopSessions(reason), Scope.close(editWatchScope, Exit.void));
+    Effect.ensuring(
+      Effect.andThen(cancelLostControllerWatch, stopSessions(reason)),
+      Scope.close(editWatchScope, Exit.void),
+    );
 
   /** Stops every live session and waits, up to a bound, for each to exit. */
   const stopSessions = (reason: ExitReason): Effect.Effect<void> =>

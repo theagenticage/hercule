@@ -11,6 +11,8 @@ import {
   buildAutoCompaction,
   buildContinuingSpec,
   buildStepSessionTimeouts,
+  buildTimeouts,
+  OLDER_RUNNER_AGE_LIMIT_MS,
   validateOptions,
   type ModelOptions,
 } from "./options";
@@ -109,7 +111,6 @@ const MINUTE_MS = 60_000;
 /** Controller settings with every timeout set, each to a different value. */
 const CONTROLLER = {
   "session.inactivityTimeoutMinutes": 10,
-  "session.absoluteTimeoutMinutes": 60,
   "session.idleUnloadMinutes": 5,
 };
 
@@ -127,7 +128,7 @@ describe("buildStepSessionTimeouts and buildContinuingSpec", () => {
   it("computes step timeouts, continuing idle-unload rules, and preserves parent autoCompaction", () => {
     expect(buildStepSessionTimeouts(CONTROLLER), "step session timeouts").toEqual({
       inactivityMs: 10 * MINUTE_MS,
-      absoluteMs: 60 * MINUTE_MS,
+      absoluteMs: OLDER_RUNNER_AGE_LIMIT_MS,
       idleMs: 5_000,
     });
 
@@ -153,7 +154,7 @@ describe("buildStepSessionTimeouts and buildContinuingSpec", () => {
       );
       expect(spec.timeouts, does).toEqual({
         inactivityMs: 10 * MINUTE_MS,
-        absoluteMs: 60 * MINUTE_MS,
+        absoluteMs: OLDER_RUNNER_AGE_LIMIT_MS,
         idleMs,
       });
     }
@@ -180,8 +181,16 @@ describe("buildStepSessionTimeouts and buildContinuingSpec", () => {
     );
     expect(standalone.timeouts, "standalone fork").toEqual({
       inactivityMs: 10 * MINUTE_MS,
-      absoluteMs: 60 * MINUTE_MS,
+      absoluteMs: OLDER_RUNNER_AGE_LIMIT_MS,
     });
+  });
+});
+
+describe("buildTimeouts", () => {
+  it("sends an older runner the eight-hour age limit it always had, which a newer runner ignores", () => {
+    // A longer value would let an older runner cut off from its controller
+    // keep its sessions working long after the controller ended them.
+    expect(buildTimeouts(CONTROLLER).absoluteMs).toBe(8 * 60 * MINUTE_MS);
   });
 });
 

@@ -177,8 +177,6 @@ export const SETTING_VALUES = {
     "backup.keep": PositiveDays,
     /** How long a session may sit with no event before the runner ends it. */
     "session.inactivityTimeoutMinutes": PositiveMinutes,
-    /** How long a session may run in total before the runner ends it. */
-    "session.absoluteTimeoutMinutes": PositiveMinutes,
     /**
      * How long a session that unloads when idle may sit with no turn before
      * its runner stops it, to be resumed at the next message.

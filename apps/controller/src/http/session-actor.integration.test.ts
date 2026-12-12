@@ -349,20 +349,19 @@ describe("when a session token stops working", () => {
           const runner = (await response.json()) as { readonly connectivity: string };
           return runner.connectivity === "unreachable" ? runner : undefined;
         });
-        // Still valid before the timeout: the runner can be unreachable while
+        // Still valid within the grace: the runner can be unreachable while
         // the session keeps running, and the session still needs its token.
         expect((await get(arranged.harness.base, "/api/v1/tasks", token)).status).toBe(200);
 
-        // The runner stays silent, and nothing has been heard about the
-        // session for longer than its absolute timeout: eight hours, the
-        // default.
+        // The runner stays silent for longer than the lost-runner grace,
+        // eight hours.
         await Effect.runPromise(
           Effect.orDie(
             withTransaction(
               arranged.harness.sql,
               arranged.harness.sql`
-                UPDATE sessions SET last_activity_at = '2026-01-01T00:00:00.000Z'
-                WHERE id = unhex(replace(${session.id}, '-', ''))
+                UPDATE runners SET last_seen_at = '2026-01-01T00:00:00.000Z'
+                WHERE id = unhex(replace(${arranged.runnerId}, '-', ''))
               `,
             ),
           ),

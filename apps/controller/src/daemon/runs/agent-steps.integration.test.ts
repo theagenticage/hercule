@@ -1828,21 +1828,21 @@ describe("agent steps over the runner socket", () => {
           const runId = await startSentWorkflow(arranged.harness.base, arranged.token, {
             definition: buildImplementDefinition(agentId),
           });
-          const sessionId = await startStepSession(arranged, player, buildStepKey(runId));
+          await startStepSession(arranged, player, buildStepKey(runId));
 
           arranged.wire.close();
-          // Nothing has been heard about the session for longer than its
-          // absolute timeout, eight hours by default. The time is set again
-          // on every poll, because a report the runner sent before the close
-          // can still be ingested after it and move the time back to now.
+          // The runner is not heard from for longer than the lost-runner
+          // grace, eight hours. The time is set again on every poll, because
+          // a pong the runner sent before the close can still be recorded
+          // after it and move the time back to now.
           const ended = await waitUntil("failed the run", async () => {
             await Effect.runPromise(
               Effect.orDie(
                 withTransaction(
                   arranged.harness.sql,
                   arranged.harness.sql`
-                UPDATE sessions SET last_activity_at = '2026-01-01T00:00:00.000Z'
-                WHERE id = unhex(replace(${sessionId}, '-', ''))
+                UPDATE runners SET last_seen_at = '2026-01-01T00:00:00.000Z'
+                WHERE id = unhex(replace(${arranged.runnerId}, '-', ''))
               `,
                 ),
               ),
@@ -1856,7 +1856,7 @@ describe("agent steps over the runner socket", () => {
             error: {
               code: "session_failed",
               message:
-                "The step's session ended because its runner was not heard from for longer than the session's absolute timeout.",
+                "The step's session ended because its runner was not heard from for 8 hours.",
             },
           });
         },
