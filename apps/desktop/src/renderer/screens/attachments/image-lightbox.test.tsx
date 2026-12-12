@@ -1,7 +1,9 @@
 /**
  * Tests the lightbox: its caption, ← and → between the images, an image
- * that did not load, and Esc, which closes it. It also checks that the full-size image's object URL is
- * revoked when another image shows and when the lightbox closes.
+ * that could not be read, an image read but not decodable, and Esc, which
+ * closes it. It also checks that the full-size image's object URL is revoked
+ * when another image shows, when its image fails to decode, and when the
+ * lightbox closes.
  */
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
@@ -97,6 +99,30 @@ describe("the image lightbox", () => {
     expect(screen.getByText("This image did not load.")).toBeTruthy();
     expect(screen.queryByRole("img")).toBeNull();
     expect(screen.getByRole("dialog").textContent).toBe("This image did not load.first.png (1/3)");
+  });
+
+  it("says so when the bytes were read but do not decode, and still shows the images around it", () => {
+    renderLightbox(() => {});
+    const press = (key: string): void => {
+      fireEvent.keyDown(screen.getByRole("dialog"), { key });
+    };
+
+    // The browser fires error on an img whose bytes are not an image.
+    fireEvent.error(screen.getByRole("img", { name: "second.jpg" }));
+    expect(screen.getByRole("dialog").textContent).toBe("This image did not load.second.jpg (2/3)");
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(revoke).toHaveBeenCalledWith("blob:image-1");
+
+    press("ArrowRight");
+    expect(screen.getByRole("img", { name: "third.webp" }).getAttribute("src")).toBe(
+      "blob:image-2",
+    );
+    expect(screen.queryByText("This image did not load.")).toBeNull();
+
+    // Back on the bytes that did not decode, the frame says so at once.
+    press("ArrowLeft");
+    expect(screen.getByText("This image did not load.")).toBeTruthy();
+    expect(screen.queryByRole("img")).toBeNull();
   });
 
   it("closes on Esc, and frees the image when it unmounts", async () => {

@@ -3,13 +3,14 @@
  * stored image is read from the controller and drawn whole as its
  * thumbnail, an image that could not be kept or did not load is a tile that
  * says so in its place, and a click or ↩ opens a stored image in the
- * lightbox, counted among the stored images only. An image the tool
+ * lightbox, counted among the stored images only. An image whose bytes are
+ * read but do not decode says so in the lightbox too. An image the tool
  * returned twice is two tiles.
  *
  * jsdom cannot decode images, so the thumbnail builder is stubbed.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { StepImage } from "@hercule/client-core";
 import { buildErrorBody, THREAD_FIXTURES } from "../../app/testing";
@@ -45,6 +46,10 @@ const STORED_IDS = ["01a06d02-7700-7000-8000-0000000000c1", "01a06d02-7700-7000-
 /** The id of a stored image whose read the controller refuses. */
 const BROKEN_ID = "01a06d02-7700-7000-8000-0000000000c3";
 
+/** The id of a stored image the controller reads, whose bytes do not decode. */
+const TRUNCATED_ID = "01a06d02-7700-7000-8000-0000000000c4";
+const TRUNCATED_PATH = `/api/v1/attachments/${TRUNCATED_ID}/content`;
+
 const IMAGES: readonly StepImage[] = [
   { kind: "stored", attachmentId: STORED_IDS[0]!, name: "Image 1" },
   { kind: "unavailable", reason: TOO_LARGE },
@@ -66,6 +71,7 @@ const renderToolResultImages = async (images: readonly StepImage[] = IMAGES) => 
         status: 500,
         body: buildErrorBody("internal", "The image file could not be read."),
       },
+      [`GET ${TRUNCATED_PATH}`]: { body: "truncated" },
     },
   });
   return calls;
@@ -146,6 +152,30 @@ describe("the images in a tool's result", () => {
     expect(
       (await screen.findByText("declined.png", { selector: ".lightbox-caption" })).textContent,
     ).toBe("declined.png");
+  });
+
+  it("says in the lightbox that an image did not load when its bytes do not decode, without reading it again", async () => {
+    buildThumbnail.mockImplementation(async (source: Blob) => {
+      if ((await source.text()).includes("truncated"))
+        throw new Error("The image cannot be decoded.");
+      return THUMBNAIL;
+    });
+    const user = userEvent.setup();
+    const calls = await renderToolResultImages([
+      { kind: "stored", attachmentId: STORED_IDS[0]!, name: "Image 1" },
+      { kind: "stored", attachmentId: TRUNCATED_ID, name: "Image 2" },
+    ]);
+    await screen.findByText("Image did not load");
+
+    // The failed tile opens nothing, but → from the image before reaches it.
+    await user.click(screen.getByRole("button", { name: "Preview Image 1" }));
+    await screen.findByText("Image 1 (1/2)");
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "ArrowRight" });
+
+    expect(within(screen.getByRole("dialog")).getByText("This image did not load.")).toBeTruthy();
+    expect(within(screen.getByRole("dialog")).queryByRole("img")).toBeNull();
+    // Read once, for its thumbnail; never again at full size.
+    expect(calls.filter((call) => call.path === TRUNCATED_PATH)).toHaveLength(1);
   });
 
   it("draws an image the tool returned twice as two tiles, each opening its own place", async () => {

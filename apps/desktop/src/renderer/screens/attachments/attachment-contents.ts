@@ -48,13 +48,21 @@ export function useAttachmentThumbnails(
 /**
  * Returns the full bytes of `attachment`, for the lightbox: `undefined`
  * while they load and while `attachment` is `undefined`, when nothing is
- * read, or `failed` when the read failed.
+ * read, or `failed` when the read failed. `thumbnail` is the image's
+ * thumbnail as `useAttachmentThumbnails` returned it: when that failed, the
+ * image is `failed` here too, without reading it, so the lightbox never
+ * draws what its tile said did not load. A browser draws a truncated file
+ * as far as it goes, so the lightbox could not tell by itself.
  */
-export function useAttachmentContent(attachment: Pick<Attachment, "id"> | undefined): ImageRead {
+export function useAttachmentContent(
+  attachment: Pick<Attachment, "id"> | undefined,
+  thumbnail: ImageRead,
+): ImageRead {
   const { controller } = useRouteContext({ from: "/_connected" });
+  const thumbnailFailed = thumbnail === "failed";
   const query = useQuery({
     ...attachmentContentQuery(controller.client, attachment?.id ?? ""),
-    enabled: attachment !== undefined,
+    enabled: attachment !== undefined && !thumbnailFailed,
   });
-  return query.isError ? "failed" : query.data;
+  return thumbnailFailed || query.isError ? "failed" : query.data;
 }

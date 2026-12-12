@@ -29,7 +29,10 @@ export function SentImages({
     "cover",
   );
   const [open, setOpen] = useState<number | null>(null);
-  const content = useAttachmentContent(open === null ? undefined : attachments[open]);
+  const content = useAttachmentContent(
+    open === null ? undefined : attachments[open],
+    open === null ? undefined : thumbnails[open],
+  );
 
   return (
     <>

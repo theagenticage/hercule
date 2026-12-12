@@ -26,7 +26,7 @@ type StoredStepImage = Extract<StepImage, { kind: "stored" }>;
  * a screenshot's edges matter as much as its middle. Its thumbnail is built
  * when the tile first draws, and only the thumbnail is kept. The lightbox
  * reads the open image at full size, and ← and → step through the step's
- * stored images.
+ * stored images; one whose thumbnail failed shows that it did not load.
  */
 export function ToolResultImages({
   images,
@@ -44,6 +44,7 @@ export function ToolResultImages({
   const openImage = open === null ? undefined : stored[open];
   const content = useAttachmentContent(
     openImage === undefined ? undefined : { id: openImage.attachmentId },
+    open === null ? undefined : thumbnails[open],
   );
 
   return (
