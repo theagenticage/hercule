@@ -9,7 +9,11 @@ const projects = [buildProject("p-web", "Webshop"), buildProject("p-ops", "Ops")
 const sessions = [
   buildSession({ id: "s-login", title: "Fix the login redirect", projectId: "p-web" }),
   buildSession({ id: "s-role", title: "Untitled", role: "release notes", projectId: "p-ops" }),
-  buildSession({ id: "s-gone", title: "Fix the old login form", archived: "2026-12-01T09:00:00Z" }),
+  buildSession({
+    id: "s-gone",
+    title: "Fix the old login form",
+    archived: { at: "2026-12-01T09:00:00.000Z", by: "user" },
+  }),
   buildSession({ id: "s-step", title: "Fix the login step", agentId: "a-1", runId: "r-1" }),
   buildSession({ id: "s-lost", title: "Fix a lost project", projectId: "p-deleted" }),
 ];
