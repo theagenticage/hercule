@@ -158,6 +158,56 @@ export function decideFrameSlot(lastSlot: number, now: number, rate: number): nu
   return Math.max(lastSlot + interval, now);
 }
 
+/** How often `loseContextWhenIdle` checks whether the GPU has finished, in ms. */
+const GPU_IDLE_CHECK_MS = 50;
+/** How long after closing `loseContextWhenIdle` stops waiting for the GPU, in ms. */
+const GPU_IDLE_TIMEOUT_MS = 2_000;
+
+/**
+ * Loses the WebGL context `gl` once the GPU process has finished the work the
+ * page sent it, so the browser frees the context and its GPU memory.
+ *
+ * Losing a context makes the page wait until the GPU process has drawn every
+ * frame still queued for it and thrown the context away. Done at once, as the
+ * Office closes, that wait blocks the main thread in the task that draws the
+ * next screen: 89 to 221 ms with a software renderer. So this function puts a
+ * fence after the queued work and checks every `GPU_IDLE_CHECK_MS` ms whether
+ * the GPU has reached it, without waiting. Once it has, losing the context
+ * takes a few ms.
+ *
+ * The context is lost at once, with no check, when the window is hidden
+ * (nothing on screen can freeze) or when no fence can be made. If the fence
+ * has not signalled, it is lost at the first check that runs at or after
+ * `GPU_IDLE_TIMEOUT_MS`, measured on the monotonic `performance.now()`, so a
+ * check the browser delivers late never adds further waits. When that check
+ * runs still depends on when the browser delivers the timer. The context is
+ * never lost when it is lost already. The checks hold only the context, not
+ * the stage.
+ */
+export function loseContextWhenIdle(gl: WebGL2RenderingContext): void {
+  const extension = gl.getExtension("WEBGL_lose_context");
+  if (extension === null || gl.isContextLost()) return;
+  const fence = document.hidden ? null : gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  if (fence === null) {
+    extension.loseContext();
+    return;
+  }
+  // Sends the fence now: an unsent fence would never signal.
+  gl.flush();
+  const deadline = performance.now() + GPU_IDLE_TIMEOUT_MS;
+  const check = (): void => {
+    if (gl.isContextLost()) return;
+    const idle = gl.getSyncParameter(fence, gl.SYNC_STATUS) === gl.SIGNALED;
+    if (!idle && !document.hidden && performance.now() < deadline) {
+      setTimeout(check, GPU_IDLE_CHECK_MS);
+      return;
+    }
+    gl.deleteSync(fence);
+    extension.loseContext();
+  };
+  setTimeout(check, GPU_IDLE_CHECK_MS);
+}
+
 /** The stage: one WebGL canvas filling `container`. */
 export class Stage {
   readonly renderer: WebGLRenderer;
@@ -343,10 +393,10 @@ export class Stage {
     // renderer uploads it again.
     this.lightingLookupTable?.dispose();
     this.renderer.dispose();
+    this.renderer.domElement.remove();
     // dispose() frees what three.js allocated, but the browser keeps the
     // context, and its GPU process keeps working for it, until it is lost.
-    this.renderer.forceContextLoss();
-    this.renderer.domElement.remove();
+    loseContextWhenIdle(this.renderer.getContext() as WebGL2RenderingContext);
   }
 
   /** Points the sun along a time of day's direction and fits its shadow to the office. */
