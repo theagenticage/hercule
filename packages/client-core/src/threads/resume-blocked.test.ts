@@ -58,7 +58,7 @@ describe("findResumeBlockedReason", () => {
     ).toBeNull();
   });
 
-  it("reports archive, removed workspace, missing transcript, and retired runner in priority order", () => {
+  it("reports archive, removed workspace, failed workspace, missing transcript, and retired runner in priority order", () => {
     const archived = { at: "2026-11-02T09:00:00.000Z", by: "user" } as const;
     expect(findResumeBlockedReason(buildSession({ status: "idle", archived }), READY)).toBe(
       "it is archived",
@@ -82,6 +82,9 @@ describe("findResumeBlockedReason", () => {
       ).toBe("its workspace was removed");
     }
     expect(findResumeBlockedReason(noTranscript, READY)).toBe("its transcript is gone");
+    expect(
+      findResumeBlockedReason(noTranscript, buildWorkspace({ id: "w0", status: "failed" })),
+    ).toBe("its workspace could not be made");
 
     const retired = buildSession({ status: "exited", resumable: false, nativeSessionId: "n" });
     expect(findResumeBlockedReason(retired, READY)).toBe("its runner was retired");
