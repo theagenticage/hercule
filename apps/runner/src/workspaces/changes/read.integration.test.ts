@@ -625,7 +625,7 @@ describe("reading several paths in one pass", () => {
     expect(typed).toContain("new file mode 120000");
   });
 
-  it("reads on its own a file whose own read excludes a folder, where a file became a folder holding its content and back", async () => {
+  it("reads a rename into or out of its own folder as a rename, without the other changed files in that folder, alone and in a batch", async () => {
     const { path, checkout } = makeManagedWorktree();
     write(path, "place", "same contents\n");
     write(path, "other.txt", "before\n");
@@ -634,6 +634,7 @@ describe("reading several paths in one pass", () => {
     git(path, "commit", "-m", "base");
     rmSync(join(path, "place"));
     write(path, "place/child", "same contents\n");
+    write(path, "place/sibling.txt", "a sibling of the moved file\n");
     write(path, "other.txt", "after\n");
     write(path, "another.txt", "after\n");
     git(path, "add", "-A");
@@ -656,23 +657,46 @@ describe("reading several paths in one pass", () => {
       expect(
         changes.files.find((file) => file.path === moved),
         moved,
-      ).toMatchObject({
-        change: "renamed",
-        previousPath: from,
-      });
+      ).toMatchObject({ change: "renamed", previousPath: from });
+      expect(changes.files.map((file) => file.path)).toContain("place/sibling.txt");
       const asked = [moved, "other.txt", "another.txt"];
 
       patchRuns.count = 0;
       const results = await run(readFileDiffs(STORAGE_DIR, checkout, scope, asked));
 
-      // The joint run for the two unrelated files, then the moved file alone. The single
-      // read's own patch for the moved file is wrong (#1539); the batch must answer the same.
+      // The joint run for the two unrelated files, then the moved file alone.
       expect(patchRuns.count, moved).toBe(2);
       const single = await Promise.all(
         asked.map((one) => run(readFileDiff(STORAGE_DIR, checkout, scope, one))),
       );
       expect(results, moved).toEqual(single.map((file) => ({ _tag: "read", file })));
+      // Plain git in the checkout, told to leave the sibling out, is the oracle.
+      const expected = git(
+        path,
+        "diff",
+        "--patch",
+        "--no-color",
+        "--find-renames",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        `${sha}^`,
+        sha,
+        "--",
+        `:(literal)${from}`,
+        `:(literal)${moved}`,
+        ":(exclude,literal)place/sibling.txt",
+      );
+      expect(single[0]!.patch!.trimEnd(), moved).toBe(expected);
+      expect(expected).toContain(`rename from ${from}\nrename to ${moved}`);
     }
+
+    rmSync(join(path, "place"));
+    write(path, "place/child", "same contents\n");
+    write(path, "place/sibling.txt", "a sibling of the moved file\n");
+    const working = await run(readFileDiff(STORAGE_DIR, checkout, UNCOMMITTED, "place/child"));
+    expect(working).toMatchObject({ change: "renamed", previousPath: "place" });
+    expect(working.patch).toContain("rename from place\nrename to place/child");
+    expect(working.patch).not.toContain("sibling");
   });
 
   it("reads on its own a file whose patch git had not finished when the joint run reached its cap", async () => {
