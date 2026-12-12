@@ -1,0 +1,138 @@
+/**
+ * Keeps a list of every live session current from `session` pushes by reading
+ * only the session a push names, when that is safe, instead of every page of
+ * the list.
+ *
+ * The desktop's Fleet screens read every session that has not exited, of
+ * every kind, on every runner. A push about one session, such as a turn that
+ * started or ended, used to read that whole list again: about 1 kB per open
+ * session, so half a megabyte at 500 open sessions, for each turn start and
+ * each turn end of any agent. A push about one session that the list already
+ * holds now reads that one session, and writes it into the list, or takes it
+ * out when it has exited.
+ *
+ * Every case this cannot be sure of reads the whole list, exactly as before:
+ * a push that names no session (the controller's first push on a
+ * subscription, so a cold start and every reconnect), several sessions, a
+ * session created or deleted, or one the list does not hold; a list that is
+ * not shown (it is only marked out of date, and nothing is read), out of date
+ * already, or being read; a failed read; and an answer that might be older
+ * than something the list was given meanwhile.
+ */
+import type { Query, QueryClient, QueryKey } from "@tanstack/query-core";
+import { partialMatchKey } from "@tanstack/query-core";
+import type { Session } from "@hercule/contract";
+import type { HerculeClient } from "../client";
+import { invalidateWithoutCancelling } from "./invalidation";
+import type { LiveInvalidatePush } from "./live";
+import type { LiveQueryKey } from "./keys";
+import { writeSessionActivity } from "./session-activity";
+
+/**
+ * The read of one session running for a list: which session, whether a push
+ * named it again while the read ran, and how many times the list's data had
+ * been written when the read started.
+ */
+interface SessionRead {
+  readonly id: string;
+  readonly dataUpdateCount: number;
+  namedAgain: boolean;
+}
+
+/** The one session read each list has running, at most. */
+const runningReads = new WeakMap<Query, SessionRead>();
+
+/** Checks whether `list` is shown, current, not being read, and holds the session `id`. */
+const canUpdateInPlace = (list: Query, id: string): boolean =>
+  list.isActive() &&
+  !list.state.isInvalidated &&
+  list.state.fetchStatus === "idle" &&
+  Array.isArray(list.state.data) &&
+  (list.state.data as readonly Session[]).some((session) => session.id === id);
+
+/**
+ * Handles a push on the `session` topic: writes a counts-only push's last
+ * activity into the cached sessions, and invalidates every query under
+ * `keys`, as `invalidateWithoutCancelling` does. The list of every live
+ * session at `liveListKey` is the exception when the push is a change to one
+ * session that list holds and the list is shown and current: it is left out
+ * of the invalidation, and that session alone is read and written into it.
+ *
+ * - One session read runs for the list at a time. A push naming the same
+ *   session while it runs reads it once more after it; a push naming another
+ *   reads the whole list.
+ * - The answer is written only into the same list, still current and not
+ *   being read, whose data nothing wrote since the read started. When the
+ *   list is out of date or being read by then, that later read holds the
+ *   change and the answer is dropped. When its data was written meanwhile,
+ *   by a whole-list read or by a guess an action wrote, which of the two is
+ *   newer is unknown, so the whole list is read. A list that left the cache,
+ *   as on sign-out, is not created again.
+ * - A failed read, a session not found included, reads the whole list.
+ *
+ * Returns at once; never fails.
+ */
+export const invalidateForSessionPush = (
+  queryClient: QueryClient,
+  client: HerculeClient,
+  keys: ReadonlyArray<LiveQueryKey>,
+  push: LiveInvalidatePush,
+  liveListKey: QueryKey,
+): void => {
+  if (push.lastActivityAt !== undefined) writeSessionActivity(queryClient, push.lastActivityAt);
+  const list = queryClient.getQueryCache().find({ queryKey: liveListKey, exact: true });
+  const named = keys.some(
+    (queryKey) => list !== undefined && partialMatchKey(list.queryKey, queryKey),
+  );
+  const id = push.ids.length === 1 && push.kind === "updated" ? push.ids[0] : undefined;
+  const running = list === undefined ? undefined : runningReads.get(list);
+  const inPlace =
+    list !== undefined &&
+    named &&
+    id !== undefined &&
+    (running === undefined || running.id === id) &&
+    canUpdateInPlace(list, id);
+  for (const queryKey of keys) {
+    invalidateWithoutCancelling(queryClient, queryKey, inPlace ? list : undefined);
+  }
+  if (!inPlace) return;
+  if (running === undefined) readSession(queryClient, client, list, id);
+  else running.namedAgain = true;
+};
+
+/** Reads the session `id` and writes it into `list`, as `invalidateForSessionPush` describes. */
+const readSession = (
+  queryClient: QueryClient,
+  client: HerculeClient,
+  list: Query,
+  id: string,
+): void => {
+  const read: SessionRead = { id, dataUpdateCount: list.state.dataUpdateCount, namedAgain: false };
+  runningReads.set(list, read);
+  const settle = (session: Session | undefined): void => {
+    runningReads.delete(list);
+    if (queryClient.getQueryCache().get(list.queryHash) !== list) return;
+    const { state } = list;
+    if (session === undefined || state.dataUpdateCount !== read.dataUpdateCount) {
+      invalidateWithoutCancelling(queryClient, list.queryKey);
+      return;
+    }
+    if (state.isInvalidated || state.fetchStatus !== "idle") {
+      // That read started after the first push, but maybe before the second.
+      if (read.namedAgain) invalidateWithoutCancelling(queryClient, list.queryKey);
+      return;
+    }
+    if (read.namedAgain) {
+      // The answer may be older than the second push: read the session again.
+      if (canUpdateInPlace(list, id)) readSession(queryClient, client, list, id);
+      else invalidateWithoutCancelling(queryClient, list.queryKey);
+      return;
+    }
+    queryClient.setQueryData<readonly Session[]>(list.queryKey, (held) =>
+      held?.flatMap((row) =>
+        row.id !== id ? [row] : session.status === "exited" ? [] : [session],
+      ),
+    );
+  };
+  client.session.read({ params: { id } }).then(settle, () => settle(undefined));
+};
