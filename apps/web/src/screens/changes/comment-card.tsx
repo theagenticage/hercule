@@ -22,9 +22,15 @@ import { useStableCallback } from "../use-stable-callback";
 import { holdFormOpen } from "./draft-escape";
 import { focusCard } from "./focus-card";
 
-/** The box a card and a form share: the lit layer, a hairline and the card radius. */
+/**
+ * The box a card and a form share: the lit layer, a hairline and the card
+ * radius. Its column sets its width, never its content (`contain-inline-size`):
+ * in a split diff the widest thing a card cannot wrap, such as a long name or
+ * a folded thread's one-line preview, would otherwise widen its column, and
+ * the diff would grow wider than the pane.
+ */
 export const CARD =
-  "mx-3 mt-1.5 mb-2 max-w-[640px] rounded-card border px-3 pt-2 pb-2.5 font-sans text-row leading-[1.45] whitespace-normal select-text";
+  "mx-3 mt-1.5 mb-2 max-w-[640px] rounded-card border px-3 pt-2 pb-2.5 font-sans text-row leading-[1.45] whitespace-normal select-text contain-inline-size";
 
 /** A card's and a form's buttons: a step quieter than a page's, so the comment's text leads. */
 export const CARD_BUTTON = "shrink-0 px-1.5 text-meta";
@@ -42,12 +48,21 @@ export const CARD_HEAD = "flex min-h-6 flex-wrap items-center justify-end gap-x-
  * room the actions leave. "You" asks for its own width; a name asks for
  * `CARD_NAMED_AUTHOR`'s 9rem and truncates past what it gets, so in a card
  * of comfortable width the actions stay on its line, and in a narrow one the
- * name takes a line of its own rather than shrinking to nothing.
+ * name takes a line of its own rather than shrinking to nothing. The tags
+ * after the name, such as "Finding" or "Resolved", wrap under it rather than
+ * squeeze it.
  */
-export const CARD_AUTHOR = "flex min-w-0 grow items-center gap-2";
+export const CARD_AUTHOR = "flex min-w-0 grow flex-wrap items-center gap-x-2 gap-y-0.5";
 
 /** `CARD_AUTHOR` for a name, such as a session's or a reviewer's. */
 export const CARD_NAMED_AUTHOR = cn(CARD_AUTHOR, "basis-36");
+
+/**
+ * The name in a `CARD_NAMED_AUTHOR`: it asks for 6rem beside its tags, grows
+ * up to its own width, and truncates past what it gets, so the tags stay on
+ * its line until even 6rem of name would not fit.
+ */
+export const CARD_NAME = "min-w-0 max-w-max grow basis-24";
 
 /** Keeps a press on a form's button from moving the focus, so the field never blurs before the press acts. */
 const keepFocus = (event: { preventDefault: () => void }): void => {
@@ -74,7 +89,7 @@ const cancelOnEscape = (event: KeyboardEvent, onCancel: () => void): void => {
 function FindingAuthor({ sessionId }: { readonly sessionId: string }): JSX.Element {
   const sender = useSenderReading(sessionId);
   return (
-    <span className="flex min-w-0 text-meta font-emph">
+    <span className={cn(CARD_NAME, "flex text-meta font-emph")}>
       {sender === "loading" ? (
         <span className="text-faint">…</span>
       ) : (
@@ -355,7 +370,8 @@ export function CommentCard({
           </Button>
         ) : null}
         {own && state !== "sent" && comment.publication === undefined ? (
-          <>
+          // Edit and Delete wrap together, so neither is left on a line alone.
+          <span className="flex gap-2">
             {comment.origin === undefined ? (
               <Button
                 variant="quiet"
@@ -378,7 +394,7 @@ export function CommentCard({
             >
               Delete
             </Button>
-          </>
+          </span>
         ) : null}
       </div>
       {quoted ? (

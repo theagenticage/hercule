@@ -24,7 +24,7 @@ import { Excerpt } from "../review/excerpt";
 import { useReviewCommentActions } from "../review/use-review-comments";
 import { SourceMark } from "../source-mark";
 import { useDocumentVisible } from "../use-document-visible";
-import { CARD, CARD_BUTTON, CARD_HEAD, CARD_NAMED_AUTHOR } from "./comment-card";
+import { CARD, CARD_BUTTON, CARD_HEAD, CARD_NAME, CARD_NAMED_AUTHOR } from "./comment-card";
 import { focusCard } from "./focus-card";
 
 /** The entity whose thread a card shows: what the card names and what a quote of it points at. */
@@ -197,7 +197,10 @@ export function ReviewThreadCard({
         <span className={CARD_NAMED_AUTHOR}>
           <span
             title={first.url}
-            className="flex min-w-0 items-center gap-1.5 text-meta font-emph [&>svg]:text-muted"
+            className={cn(
+              CARD_NAME,
+              "flex items-center gap-1.5 text-meta font-emph [&>svg]:text-muted",
+            )}
           >
             <SourceMark />
             <span className="truncate">{first.author.name}</span>
@@ -207,32 +210,35 @@ export function ReviewThreadCard({
           {thread.outdated ? <span className={tag}>Outdated</span> : null}
         </span>
 
-        {action}
-        {thread.resolved ? (
-          <button
-            type="button"
-            aria-expanded={unfolded}
-            aria-label={unfolded ? "Fold the thread" : "Unfold the thread"}
-            title={unfolded ? "Fold the thread" : "Unfold the thread"}
-            onClick={() => {
-              setUnfolded(!unfolded);
-            }}
-            className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-control text-faint hover:bg-line-soft hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-live"
-          >
-            <svg
-              viewBox="0 0 12 12"
-              className="size-3"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth={1.3}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
+        {/* The fold sits beside the action wherever the action wraps to. */}
+        <span className="flex shrink-0 items-center gap-2">
+          {action}
+          {thread.resolved ? (
+            <button
+              type="button"
+              aria-expanded={unfolded}
+              aria-label={unfolded ? "Fold the thread" : "Unfold the thread"}
+              title={unfolded ? "Fold the thread" : "Unfold the thread"}
+              onClick={() => {
+                setUnfolded(!unfolded);
+              }}
+              className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-control text-faint hover:bg-line-soft hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-live"
             >
-              <path d={unfolded ? "M3 4.5l3 3 3-3" : "M4.5 3l3 3-3 3"} />
-            </svg>
-          </button>
-        ) : null}
+              <svg
+                viewBox="0 0 12 12"
+                className="size-3"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={1.3}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d={unfolded ? "M3 4.5l3 3 3-3" : "M4.5 3l3 3-3 3"} />
+              </svg>
+            </button>
+          ) : null}
+        </span>
       </div>
       {excerpt === undefined || lines === undefined ? null : (
         <Excerpt excerpt={excerpt} path={thread.path} firstLine={lines.startLine} />
