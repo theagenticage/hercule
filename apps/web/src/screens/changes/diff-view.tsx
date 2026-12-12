@@ -16,6 +16,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -426,11 +427,25 @@ interface Gesture {
   readonly anchor: PickPoint;
   /** What the drag picks so far: the last cut `clampLinePick` gave. */
   lines: PickedLines | undefined;
+  /**
+   * The lines the diff last drew picked while the press lasted, which can be a frame
+   * behind `lines`: a release saves these, the lines the user saw.
+   */
+  shown: PickedLines | undefined;
   /** Esc cut the drag short: the library still ends it, and nothing it reports counts. */
   cancelled: boolean;
   /** The gutter's "+" already opened the form for it. */
   opened: boolean;
-  /** Stops listening for the pointer's cancel, once. */
+  /**
+   * The button went up. On the release of a press on the "+", the library reads the
+   * line under the pointer once more and reports it as a change before it ends the
+   * press, and that line can be past the lines drawn when the pane scrolled since the
+   * pointer last moved: from here on, what it reports does not move the pick.
+   */
+  released: boolean;
+  /** Stops following the pointer and scrolling the pane (`followPaneEdge`). */
+  stopScrolling: () => void;
+  /** Stops listening for the pointer's cancel and its release, and stops scrolling the pane, once. */
   stop: () => void;
 }
 
@@ -448,6 +463,10 @@ const toPickPoint = (line: number, side: SelectedLineRange["side"]): PickPoint =
   side: side === "deletions" ? "old" : "new",
   line,
 });
+
+/** Returns where the library's range ends, the pointer's end of it. */
+const rangeEnd = (range: SelectedLineRange): PickPoint =>
+  toPickPoint(range.end, range.endSide ?? range.side);
 
 /**
  * Returns the line the gutter's "+" `button` sits on, or undefined when it is
@@ -473,6 +492,147 @@ const findPlus = (event: Event): Element | undefined =>
       (node): node is Element => node instanceof Element && node.matches("[data-utility-button]"),
     );
 
+/** How near the top or bottom edge of its pane, in pixels, a held drag scrolls the pane. */
+const EDGE_BAND = 32;
+
+/**
+ * How fast a held drag scrolls the pane, in pixels a millisecond: the slowest,
+ * at the band's inner edge, how much faster each pixel nearer the edge, or past
+ * it, makes it, and the fastest. Counted in time, not frames, so a 120 Hz screen
+ * scrolls as fast as a 60 Hz one.
+ */
+const EDGE_SPEED = { slowest: 0.12, perPixel: 0.03, fastest: 1.5 } as const;
+
+/** The longest gap between frames the scroll counts, in milliseconds, so a frame that came late does not jump the pane. */
+const LONGEST_FRAME = 50;
+
+/**
+ * Returns the line drawn at `x`, `y` in the diff of `host`, or undefined when
+ * no numbered line is there. The line is on the old side in the removed column
+ * of a split diff, or as a removed line of a stacked one.
+ */
+const readPointAt = (host: Element, x: number, y: number): PickPoint | undefined => {
+  const row = host.shadowRoot?.elementFromPoint(x, y)?.closest("[data-column-number], [data-line]");
+  if (row === null || row === undefined) return undefined;
+  const line = Number(row.getAttribute("data-column-number") ?? row.getAttribute("data-line"));
+  if (!Number.isInteger(line) || line <= 0) return undefined;
+  const old =
+    row.closest("[data-deletions]") !== null ||
+    row.getAttribute("data-line-type") === "change-deletion";
+  return { side: old ? "old" : "new", line };
+};
+
+/**
+ * How far, in pixels, and in what steps, a frame looks from the pointer toward
+ * the pane's middle for a line when there is none under the pointer, as when a
+ * file's sticky header covers the top of the pane.
+ */
+const LOOK_REACH = 64;
+const LOOK_STEP = 8;
+
+/**
+ * Returns the line at `x`, `y` in the diff of `host`, or the nearest one
+ * within `LOOK_REACH` of it in the direction `toward` (1 down, -1 up, 0 that
+ * line only), or undefined when there is none.
+ */
+const readPointNear = (
+  host: Element,
+  x: number,
+  y: number,
+  toward: number,
+): PickPoint | undefined => {
+  for (let offset = 0; offset <= LOOK_REACH; offset += LOOK_STEP) {
+    const point = readPointAt(host, x, y + toward * offset);
+    if (point !== undefined || toward === 0) return point;
+  }
+  return undefined;
+};
+
+/**
+ * Follows a held drag in the diff of `host` until the returned function is
+ * called. The library extends a pick only when the pointer moves, so a pointer
+ * held still while the pane scrolls under it would leave the pick behind.
+ * Each frame, this reads the line under the pointer and hands it to `onFrame`,
+ * with the way the pane should scroll: down while the pointer is within
+ * `EDGE_BAND` of the pane's bottom edge or below it, up near or above its top,
+ * and not at all elsewhere, or when the pointer is to the side of the diff. A
+ * pointer above or below the part of the diff the pane shows is read at that
+ * part's edge, and near an edge the line read is the one nearest the pointer
+ * that is drawn, as the file's header may cover the pointer (`readPointNear`).
+ * When a line was read and `onFrame` says the pick can still grow that way,
+ * the pane scrolls one step, by the time since the last frame, from where it
+ * is: a virtualized list may move the pane itself as rows are drawn, so a
+ * target worked out earlier could be stale. The line is read before the step,
+ * so what is drawn picked is what the pointer reached. A diff in no scrolling
+ * pane only follows.
+ *
+ * It stops as soon as the button is up, even when the release went unseen,
+ * outside the window, and when the window loses the focus.
+ */
+const followPaneEdge = (
+  host: Element,
+  onFrame: (point: PickPoint | undefined, direction: number) => boolean,
+): (() => void) => {
+  let pane = host.parentElement;
+  while (pane !== null && !/(auto|scroll)/.test(getComputedStyle(pane).overflowY)) {
+    pane = pane.parentElement;
+  }
+  const scroller = pane;
+  let pointer: { readonly x: number; readonly y: number } | undefined;
+  let frame = 0;
+  let last: number | undefined;
+  let carry = 0;
+  const tick = (now: number): void => {
+    frame = requestAnimationFrame(tick);
+    const elapsed = Math.min(now - (last ?? now), LONGEST_FRAME);
+    last = now;
+    if (pointer === undefined) return;
+    const area = host.getBoundingClientRect();
+    const box = scroller?.getBoundingClientRect() ?? area;
+    // The part of the diff the pane shows: a pointer above or below it is read at its edge.
+    const top = Math.max(area.top, box.top) + 1;
+    const bottom = Math.min(area.bottom, box.bottom) - 1;
+    const over = pointer.x > area.left && pointer.x < area.right && top < bottom;
+    const y = Math.min(Math.max(pointer.y, top), bottom);
+    if (!over) {
+      carry = 0;
+      return;
+    }
+    const above = pointer.y - (box.top + EDGE_BAND);
+    const below = pointer.y - (box.bottom - EDGE_BAND);
+    const depth = scroller === null ? 0 : above < 0 ? above : below > 0 ? below : 0;
+    const point = readPointNear(host, pointer.x, y, -Math.sign(depth));
+    const grows = onFrame(point, Math.sign(depth));
+    if (scroller === null || depth === 0 || point === undefined || !grows) {
+      carry = 0;
+      return;
+    }
+    const speed = Math.min(
+      EDGE_SPEED.fastest,
+      EDGE_SPEED.slowest + Math.abs(depth) * EDGE_SPEED.perPixel,
+    );
+    carry += Math.sign(depth) * speed * elapsed;
+    const step = Math.trunc(carry);
+    carry -= step;
+    if (step !== 0) scroller.scrollTop += step;
+  };
+  const onMove = (event: PointerEvent): void => {
+    if (event.buttons === 0) stop();
+    else pointer = { x: event.clientX, y: event.clientY };
+  };
+  const stop = (): void => {
+    cancelAnimationFrame(frame);
+    document.removeEventListener("pointermove", onMove);
+    document.removeEventListener("pointerup", stop);
+    window.removeEventListener("blur", stop);
+  };
+  document.addEventListener("pointermove", onMove, { passive: true });
+  document.addEventListener("pointerup", stop);
+  window.addEventListener("blur", stop);
+  frame = requestAnimationFrame(tick);
+  return stop;
+};
+
 /**
  * Renders `patch`, the unified patch of one file, as `look` asks, or
  * `emptyNotice` when the patch holds no changed line, such as a rename
@@ -496,7 +656,9 @@ const findPlus = (event: Event): Element | undefined =>
  * range between. A range is cut to the side the press started on and to its
  * hunk (`clampLinePick`), as it is drawn, so the lines drawn are the lines the
  * comment quotes; a pointer over a changed line of the other side leaves the
- * range as it was. Esc, or the pointer's cancel, drops a drag with no form,
+ * range as it was. A drag held near the top or bottom edge of the pane scrolls
+ * the pane, and the pick follows the pointer, until it reaches the end of its
+ * hunk (`followPaneEdge`). Esc, or the pointer's cancel, drops a drag with no form,
  * and Esc drops a picked line too, before the pane's own shortcuts. A drag
  * that outlives its thread or its patch is dropped, and opens no form. While
  * a comment is being written, its lines stay drawn picked, the "+" is hidden
@@ -525,8 +687,14 @@ export function DiffView({
   const owner = commenting?.owner;
   const picked = pick !== null && pick.owner === owner && pick.patch === patch ? pick.lines : null;
   const gesture = useRef<Gesture | null>(null);
+  const wrapper = useRef<HTMLDivElement | null>(null);
   const index = useRef<{ patch: string; index: PatchLineIndex } | null>(null);
   const holdsEscape = picked !== null;
+  // The library draws `selectedLines` as the diff commits, so what a press shows is its pick as
+  // of the last commit.
+  useLayoutEffect(() => {
+    if (gesture.current !== null) gesture.current.shown = picked ?? undefined;
+  });
   // A press does not outlive the thread or the patch it started on.
   useEffect(
     () => () => {
@@ -540,7 +708,10 @@ export function DiffView({
   useEffect(() => {
     if (!holdsEscape) return undefined;
     return takeEscapeFirst(() => {
-      if (gesture.current !== null) gesture.current.cancelled = true;
+      if (gesture.current !== null) {
+        gesture.current.cancelled = true;
+        gesture.current.stopScrolling();
+      }
       setPick(null);
     });
   }, [holdsEscape]);
@@ -556,14 +727,14 @@ export function DiffView({
     setPick(null);
     return null;
   };
-  /** Returns what the library's range picks for `press`, cut to what a comment can quote; the last lines when the pointer adds none. */
-  const cut = (press: Gesture, range: SelectedLineRange): PickedLines | undefined => {
+  const lineIndex = (): PatchLineIndex => {
     if (index.current?.patch !== patch) index.current = { patch, index: indexPatchLines(patch) };
-    const end = toPickPoint(range.end, range.endSide ?? range.side);
-    return clampLinePick(index.current.index, press.anchor, end) ?? press.lines;
+    return index.current.index;
   };
-  const advance = (press: Gesture, range: SelectedLineRange): void => {
-    const lines = cut(press, range);
+  /** Returns what a pick from `press` to `end` takes, cut to what a comment can quote; the last lines when `end` adds none. */
+  const cut = (press: Gesture, end: PickPoint): PickedLines | undefined =>
+    clampLinePick(lineIndex(), press.anchor, end) ?? press.lines;
+  const advance = (press: Gesture, lines: PickedLines | undefined): void => {
     press.lines = lines;
     setPick((held) => {
       if (lines === undefined) return null;
@@ -575,6 +746,27 @@ export function DiffView({
         held.lines.endLine === lines.endLine;
       return same ? held : { owner: press.owner, patch: press.patch, lines };
     });
+  };
+  /**
+   * Extends `press` to `point`, the line under the pointer held still, and says
+   * whether the pick's moving end, the one away from where the press started,
+   * can still go one line toward `direction` (1 down, -1 up) inside its hunk,
+   * growing the pick or shrinking it back toward its start. That is how far the
+   * pane scrolls for it.
+   */
+  const followEdge = (press: Gesture, point: PickPoint | undefined, direction: number): boolean => {
+    if (press.cancelled || press.released || gesture.current !== press) return false;
+    if (point !== undefined) advance(press, cut(press, point));
+    const lines = press.lines;
+    if (lines === undefined || direction === 0) return false;
+    const end = lines.startLine === press.anchor.line ? lines.endLine : lines.startLine;
+    const next = clampLinePick(lineIndex(), press.anchor, {
+      side: lines.side,
+      line: end + direction,
+    });
+    return (
+      next !== undefined && (next.startLine !== lines.startLine || next.endLine !== lines.endLine)
+    );
   };
   const comment = (lines: PickedLines): void => {
     setPick(null);
@@ -593,8 +785,11 @@ export function DiffView({
       patch,
       anchor: toPickPoint(range.start, range.side ?? range.endSide),
       lines: undefined,
+      shown: undefined,
       cancelled: false,
       opened: false,
+      released: false,
+      stopScrolling: () => {},
       stop: () => {},
     };
     // The pointer's cancel ends the library's press without a word.
@@ -603,25 +798,43 @@ export function DiffView({
       if (gesture.current === press) gesture.current = null;
       setPick(null);
     };
+    // Heard before the library's own listener on the document, which ends the press.
+    const onRelease = (): void => {
+      press.released = true;
+    };
     document.addEventListener("pointercancel", onPointerCancel);
+    window.addEventListener("pointerup", onRelease, true);
+    // The library draws the diff in the wrapper's one child, the host of its shadow root.
+    const host = wrapper.current?.firstElementChild;
+    if (host !== null && host !== undefined) {
+      press.stopScrolling = followPaneEdge(host, (point, direction) =>
+        followEdge(press, point, direction),
+      );
+    }
     let stopped = false;
     press.stop = () => {
       if (stopped) return;
       stopped = true;
       document.removeEventListener("pointercancel", onPointerCancel);
+      window.removeEventListener("pointerup", onRelease, true);
+      press.stopScrolling();
     };
     gesture.current = press;
-    advance(press, range);
+    advance(press, cut(press, rangeEnd(range)));
   });
   const onLineSelectionChange = useStableCallback((range: SelectedLineRange | null) => {
     const press = current();
-    if (press !== null && !press.cancelled && range !== null) advance(press, range);
+    if (press !== null && !press.cancelled && !press.released && range !== null) {
+      advance(press, cut(press, rangeEnd(range)));
+    }
   });
   const onGutterUtilityClick = useStableCallback((range: SelectedLineRange) => {
     const press = current();
     if (press === null || press.cancelled) return;
     press.opened = true;
-    const lines = cut(press, range);
+    // The lines drawn picked (`shown`), never the line the library read again on release
+    // (`released`).
+    const lines = press.shown ?? press.lines ?? cut(press, rangeEnd(range));
     if (lines !== undefined) comment(lines);
   });
   const onLineSelectionEnd = useStableCallback(() => {
@@ -633,7 +846,7 @@ export function DiffView({
       return;
     }
     if (press.cancelled || press.opened) return;
-    const lines = press.lines;
+    const lines = press.shown ?? press.lines;
     // A press on one line only picks it; a drag over more comments.
     if (lines !== undefined && lines.startLine !== lines.endLine) comment(lines);
     else if (lines === undefined) setPick(null);
@@ -644,8 +857,10 @@ export function DiffView({
     const lines = picked ?? readPlusLine(button);
     if (lines !== undefined) comment(lines);
   });
-  const listenForKeyboardPlus = useCallback(
+  // The wrapper is kept for a drag to find the diff's host, and hears the keyboard's click.
+  const attachWrapper = useCallback(
     (element: HTMLDivElement | null) => {
+      wrapper.current = element;
       if (element === null) return undefined;
       const onClick = (event: MouseEvent): void => {
         // A click the pointer made counts a press or more; the keyboard's counts none.
@@ -655,6 +870,7 @@ export function DiffView({
       };
       element.addEventListener("click", onClick);
       return () => {
+        wrapper.current = null;
         element.removeEventListener("click", onClick);
       };
     },
@@ -673,7 +889,7 @@ export function DiffView({
   const drawn = draft ?? picked;
   return (
     // The diff's host lays out as if this element were not there.
-    <div ref={listenForKeyboardPlus} className="contents">
+    <div ref={attachWrapper} className="contents">
       <FileDiff<DiffNote>
         fileDiff={file}
         className={drawn === null ? "" : `diff-pick-${drawn.side}`}
