@@ -240,7 +240,9 @@ describe("check-bundle-budget --main-startup", () => {
     expect(stderr).toContain(
       `${relative(root, file)} is 180.0 kB minified, over main's startup budget of 170.0 kB`,
     );
-    expect(stderr).toContain("`MAIN_STARTUP_BUDGET_BYTES` in scripts/check-bundle-budget.ts owns the number");
+    expect(stderr).toContain(
+      "`MAIN_STARTUP_BUDGET_BYTES` in scripts/check-bundle-budget.ts owns the number",
+    );
   });
 
   it("counts the chunks the startup file imports statically", async () => {

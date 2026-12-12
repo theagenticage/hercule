@@ -694,8 +694,7 @@ export default tseslint.config(
               // The platform folder imports nothing, so it is the one part of ../ipc the preload may run.
               regex: "^\\.\\./ipc(?!/platform(/|$))(/|$)",
               allowTypeImports: true,
-              message:
-                "The preload uses only the IPC contract's types. Write `import type`.",
+              message: "The preload uses only the IPC contract's types. Write `import type`.",
             },
           ],
         },
