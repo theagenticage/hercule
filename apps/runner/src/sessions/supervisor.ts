@@ -109,6 +109,13 @@ interface RunningStep {
    */
   readonly earlyTurnEnds: Map<string, Extract<HarnessEvent, { _tag: "turn.completed" }>>;
   /**
+   * The session's exit, when it came while `earlyTurnEnds` held a turn's end
+   * and the adapter had not yet answered. That end may be the step's own, so
+   * the answer decides: the step's own end settles the step, and anything
+   * else (another turn, or a refused input) settles it with this exit.
+   */
+  exit: Extract<HarnessEvent, { _tag: "session.exited" }> | undefined;
+  /**
    * The assistant text written since the step's input, by item, in the order
    * each item's first text arrived. The last item of the step's turn is the
    * turn's final message, which is how the controller reads it too.
@@ -211,10 +218,10 @@ interface Live {
    * `undefined` for the session's own agent. Between turns the harness is
    * idle, so it cannot be stuck. It is kept per agent, not as a flag, because
    * a subagent can run after the session's own turn has ended, and one
-   * agent's `turn.completed` must not close another agent's turn (spec 03
-   * section 6.2). One agent never has two turns at once, so a `turn.started`
-   * replaces the agent's earlier turn, and a later `turn.completed` of that
-   * earlier turn is a late end that closes nothing, as at the controller.
+   * agent's `turn.completed` must not close another agent's turn. One agent
+   * never has two turns at once, so a `turn.started` replaces the agent's
+   * earlier turn, and a later `turn.completed` of that earlier turn is a late
+   * end that closes nothing, as at the controller.
    */
   readonly openTurns: Map<SubagentId | undefined, string>;
   /**
@@ -964,6 +971,10 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
             // the step of the run that replaced it. Only the adapter can
             // tell the two apart, as in `releaseSession`.
             if (yield* isHeldBy(held.adapter, event.sessionId)) break;
+            if (step.turnId === undefined && step.earlyTurnEnds.size > 0) {
+              step.exit = event;
+              break;
+            }
             yield* finishStepTurn(held, step, event);
             break;
           }
@@ -1257,6 +1268,7 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
               workspaceSteps: connection.workspaceSteps,
               turnId: undefined,
               earlyTurnEnds: new Map(),
+              exit: undefined,
               texts: new Map(),
             };
       // Recorded before the input reaches the harness, so the turn cannot end
@@ -1290,10 +1302,14 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
         Effect.andThen(
           refuseInput(frame, error),
           Effect.suspend(() => {
-            if (step !== undefined && held.step === step) {
-              held.step = undefined;
-              connection.workspaceSteps.forgetAgentStep(step.key);
+            if (step === undefined || held.step !== step) {
+              return isIdle(held) ? armIdleUnload(held, frame.sessionId) : Effect.void;
             }
+            // The session exited while this answer was awaited. No turn of
+            // the step ran, so the step fails with that exit.
+            if (step.exit !== undefined) return finishStepTurn(held, step, step.exit);
+            held.step = undefined;
+            connection.workspaceSteps.forgetAgentStep(step.key);
             return isIdle(held) ? armIdleUnload(held, frame.sessionId) : Effect.void;
           }),
         );
@@ -1318,8 +1334,8 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
             // Unless the session has already exited and finished the step.
             if (step === undefined || held.step !== step) return Effect.void;
             step.turnId = sent.turnId;
-            const ended = step.earlyTurnEnds.get(sent.turnId);
-            return ended === undefined ? Effect.void : finishStepTurn(held, step, ended);
+            const ending = step.earlyTurnEnds.get(sent.turnId) ?? step.exit;
+            return ending === undefined ? Effect.void : finishStepTurn(held, step, ending);
           }),
         ),
         Effect.flatMap((sent) =>
