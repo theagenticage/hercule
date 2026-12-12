@@ -35,7 +35,7 @@ export function SendingMessages({
   readonly sessionId: string;
 }): JSX.Element | null {
   const session = useSuspenseQuery(sessionQuery(client, sessionId)).data;
-  const inputs = useQuery(inputsQuery(client, sessionId)).data?.items ?? [];
+  const inputs = useQuery(inputsQuery(client, sessionId)).data ?? [];
   const transcript = useQuery(transcriptQuery(client, sessionId)).data;
   const { sending } = splitQueuedInputs(session, inputs);
   if (sending.length === 0) return null;
