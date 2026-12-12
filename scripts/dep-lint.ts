@@ -52,7 +52,8 @@
  * One rule keeps `hercule github-token`, which runs on every `gh` call, fast to
  * start: its client links Node built-ins and two small sibling modules, and
  * nothing else, so a careless import such as `effect` fails here instead of
- * slowing every `gh` call.
+ * slowing every `gh` call. A second rule does the same for the helper behind
+ * `hercule git-credential`, which git runs for every credential request.
  *
  * One rule is a fence inside the runner: only `sessions/context.ts`, which
  * resolves a session from its start frame, imports `user-material/`. That
@@ -228,6 +229,26 @@ const ENTRYPOINT_RULES: ReadonlyArray<EntrypointRule> = [
         pattern: new RegExp(
           `^(?!(${RUNTIME_BUILT_IN.source.slice(1, -1)}|` +
             "apps/runner/src/credentials/(github-token-client|helper|socket)\\.ts)$)",
+        ),
+      },
+    ],
+  },
+  {
+    layer: "git credential helper",
+    entrypoint: "apps/runner/src/credentials/helper.ts",
+    target: "node",
+    bundler: "bun",
+    reason:
+      "`hercule git-credential` runs on every git request that needs a credential, so it must start\n" +
+      "fast: the dispatcher loads this module alone, never the runner daemon. It may link Node\n" +
+      "built-ins and ./socket, which imports nothing else at runtime. Types are free when they are\n" +
+      "imported with `import type`.",
+    forbidden: [
+      {
+        what: "anything but Node built-ins and ./socket",
+        pattern: new RegExp(
+          `^(?!(${RUNTIME_BUILT_IN.source.slice(1, -1)}|` +
+            "apps/runner/src/credentials/(helper|socket)\\.ts)$)",
         ),
       },
     ],
