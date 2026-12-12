@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.hercule.android.app.ControllerClient
 import dev.hercule.android.controller.ControllerApiException
+import dev.hercule.android.controller.StoreList
 import dev.hercule.android.office.listWaiting
 import dev.hercule.android.threads.DEFAULT_SIDEBAR_PREFERENCES
 import dev.hercule.android.threads.DONE_SHELF_LIMIT
@@ -16,7 +17,9 @@ import dev.hercule.android.threads.nextSnoozeWakeAt
 import dev.hercule.android.threads.readSidebarPreferences
 import dev.hercule.android.threads.selectSidebar
 import dev.hercule.android.ui.CallFailures
+import dev.hercule.android.ui.ReadFailure
 import dev.hercule.android.ui.STOP_AFTER_MILLIS
+import dev.hercule.android.ui.observeReadFailure
 import dev.hercule.android.ui.readFromClient
 import dev.hercule.android.ui.tickEveryMinute
 import dev.hercule.android.wire.SidebarGrouping
@@ -102,6 +105,19 @@ private val ShowSetting = SidebarSetting({ it.show }, { preferences, show -> pre
 class ThreadsViewModel(private val client: StateFlow<ControllerClient?>, private val clock: Clock) : ViewModel() {
     /** The failures of the settings read and writes, for the screen to show. */
     val calls = CallFailures()
+
+    /**
+     * Why the tab's lists could not be read, for the screen to show while [state] is null: null
+     * until a read fails. The tab reads the lists its presentation is prepared from.
+     */
+    val readFailure: StateFlow<ReadFailure?> = client
+        .readFromClient { open -> open.store.observeReadFailure(listOf(StoreList.Sessions, StoreList.Projects, StoreList.Runners)) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_AFTER_MILLIS), null)
+
+    /** Reads the lists that failed again. */
+    fun retry() {
+        client.value?.store?.retryFailedReads()
+    }
 
     private val memory = MutableStateFlow(
         TabMemory(
