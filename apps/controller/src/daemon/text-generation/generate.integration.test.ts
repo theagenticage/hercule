@@ -593,7 +593,7 @@ describe("the model automatic chooses", () => {
         expect(await readStatus(arranged)).toMatchObject({
           model: null,
           unavailableReason: expect.stringContaining(
-            "the model list of Anthropic holds no haiku",
+            "Anthropic's model list doesn't include haiku",
           ) as unknown,
           lastFailure: { reason: "unavailable" },
         });

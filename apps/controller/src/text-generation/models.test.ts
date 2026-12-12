@@ -403,7 +403,7 @@ describe("automatic", () => {
       expect(target).toMatchObject({
         _tag: "unresolved",
         message:
-          "Automatic finds no model: OpenAI has no model list yet (OpenAI is not signed in on any connected machine; sign in from Settings › Providers); no up-to-date runner can run Z.ai with the model glm-5.3-flash; the model list of Anthropic holds no haiku",
+          "Automatic finds no model: OpenAI has no model list yet (OpenAI is not signed in on any connected machine; sign in from Settings › Providers); no up-to-date runner can run Z.ai with the model glm-5.3-flash; Anthropic's model list doesn't include haiku",
       });
     });
 

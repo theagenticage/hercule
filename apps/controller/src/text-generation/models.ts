@@ -134,7 +134,7 @@ const explainAutomaticSkip = (
       : `${name} has no model list yet (${error.replace(/\.$/, "")})`;
   }
   if (!catalog.models.some((one) => one.slug === model)) {
-    return `the model list of ${name} holds no ${model}`;
+    return `${name}'s model list doesn't include ${model}`;
   }
   if (capableRunnerIds.length === 0) {
     return (
