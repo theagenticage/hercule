@@ -1952,6 +1952,7 @@ export const makeClaudeCodeAdapter = (seam: ClaudeSeam): HarnessAdapter => {
           attachments: turn.attachments,
           skillReferences: turn.skillReferences,
           senderSessionId: turn.senderSessionId,
+          inputId: turn.inputId,
         })) {
           emit(event);
         }

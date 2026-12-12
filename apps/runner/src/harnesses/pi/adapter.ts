@@ -2342,6 +2342,7 @@ export const makePiAdapter = (seam: PiSeam): HarnessAdapter => {
           ),
           skippedSkills: { harnessName: PI_NAME, names: prompt.skipped },
           senderSessionId: input.senderSessionId,
+          inputId: input.inputId,
           steered,
           harnessRefs: { nativeSessionId: held.binding.nativeSessionId },
         });

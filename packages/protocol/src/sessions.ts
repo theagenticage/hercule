@@ -915,6 +915,13 @@ export type ImageGenerationDetail = Schema.Schema.Type<typeof ImageGenerationDet
  * copied from the input's `senderSessionId`. The field is absent on any other
  * message, the owner's included.
  *
+ * And one more: a `user_message` that delivers a Queued Input carries the
+ * row's id in `detail.inputId`, the `requestId` of the frame that carried the
+ * input. A client reads it to know exactly which input a message is, even
+ * when two inputs have the same text. The field is absent on a message no
+ * Queued Input stands behind (an answer to a question, a subagent's brief),
+ * and on every message an older runner reports.
+ *
  * Five more shapes are shared by every adapter and exported as schemas:
  * `UnknownItemDetail` for an `unknown` item, `ContextCompactionDetail` for a
  * `context_compaction` item, `TodoListDetail` for a `todo_list` item,

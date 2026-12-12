@@ -1182,8 +1182,9 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
     /**
      * Returns the input an adapter delivers: the frame's input, with each
      * image reference replaced by the session's cached copy of the image, and
-     * the Skill References of its text that name a skill the session loaded.
-     * Fetches the images that are not cached yet. Fails with an
+     * the Skill References of its text that name a skill the session loaded,
+     * and the id of its Queued Input row, which both frames carry as
+     * `requestId`. Fetches the images that are not cached yet. Fails with an
      * `AdapterFailed` naming the image when one cannot be fetched or does not
      * match its checksum.
      */
@@ -1191,7 +1192,8 @@ export const makeSupervising = (adapters: ReadonlyArray<HarnessAdapter>): Superv
       held: Live,
       frame: SessionInput | SessionStart,
     ): Effect.Effect<AdapterTurnInput, AdapterFailed> => {
-      const { attachments, ...rest } = frame.input;
+      const { attachments, ...turnInput } = frame.input;
+      const rest = { ...turnInput, inputId: frame.requestId };
       const skillReferences = resolveSkillReferences(rest.text, held.loadedSkills);
       const withSkills: AdapterTurnInput =
         skillReferences.length === 0 ? rest : { ...rest, skillReferences };

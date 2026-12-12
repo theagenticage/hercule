@@ -253,10 +253,19 @@ export type LocalAttachment = AttachmentReference & { readonly path: string };
 
 /**
  * The input an adapter delivers: the frame's `TurnInput`, with each image
- * reference replaced by the runner's local copy of the image, and the Skill
- * References of its text that name a skill the session loaded.
+ * reference replaced by the runner's local copy of the image, the Skill
+ * References of its text that name a skill the session loaded, and the id of
+ * the Queued Input it came from.
  */
 export type AdapterTurnInput = Omit<TurnInput, "attachments"> & {
+  /**
+   * The id of the Queued Input this input delivers: the frame's `requestId`.
+   * The adapter copies it to the `user_message` it reports, as
+   * `detail.inputId`, so a client can tell which input the message is. The
+   * supervisor always sets it; an adapter test that calls `sendInput` with no
+   * input behind it may leave it out.
+   */
+  readonly inputId?: string;
   readonly attachments?: ReadonlyArray<LocalAttachment>;
   /**
    * The Skill References in `text` that name a skill this session loaded, in
