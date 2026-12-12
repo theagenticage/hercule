@@ -824,8 +824,9 @@ describe("the Conversation's pages", () => {
       scrollTop: {
         configurable: true,
         get: () => scrollTop,
+        // Clamped to the bottom, as the browser does.
         set: (value: number) => {
-          scrollTop = value;
+          scrollTop = Math.min(Math.max(0, value), height - 800);
         },
       },
     });
@@ -929,13 +930,14 @@ describe("the Conversation's pages", () => {
     act(() => {
       live.pushInvalidation("conversation", [ADA.mainConversationId]);
     });
+    // The reader is kept where they were reading, so the new message is
+    // held, not drawn: it is below the view.
     await waitFor(() => {
-      expect(readBlocks().at(-1)).toBe("Ada 12:01Message 61");
+      expect(readHeldPositions(context.queryClient)).toEqual(range(1, 61));
     });
     // The page with no cursor is the newest page; the earlier pages are kept.
     const afterPush = findPageReads(calls).slice(before);
     expect(afterPush.map((call) => new URLSearchParams(call.search).get("cursor"))).toEqual([null]);
-    expect(readHeldPositions(context.queryClient)).toEqual(range(1, 61));
 
     // The controller's first push on a subscription names no conversation,
     // so it reaches every one, this one too.
@@ -944,10 +946,9 @@ describe("the Conversation's pages", () => {
       live.pushInvalidation("conversation");
     });
     await waitFor(() => {
-      expect(readBlocks().at(-1)).toBe("Ada 12:02Message 62");
+      expect(readHeldPositions(context.queryClient)).toEqual(range(1, 62));
     });
     expect(findPageReads(calls).slice(before)).toHaveLength(2);
-    expect(readHeldPositions(context.queryClient)).toEqual(range(1, 62));
   });
 
   it("ignores a push about another conversation", async () => {

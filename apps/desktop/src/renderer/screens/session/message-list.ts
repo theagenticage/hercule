@@ -52,7 +52,7 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { useVirtualizer, type ReactVirtualizer } from "@tanstack/react-virtual";
+import { useVirtualizer, type ReactVirtualizer, type VirtualItem } from "@tanstack/react-virtual";
 import { useShowsClassicScrollbar } from "./classic-scrollbar";
 
 /**
@@ -211,16 +211,6 @@ export interface MessageList {
   readonly noteScroll: () => void;
   /** Scrolls to the bottom at once, and follows new content from there. */
   readonly scrollToBottom: () => void;
-  /**
-   * Puts the view `shift` pixels below where the reader last left it while
-   * they are above the bottom, so the content they look at stays in place
-   * when content `shift` pixels tall is inserted above it. It counts from
-   * the reader's place rather than the view's, because the virtualizer may
-   * already have moved the view in the same commit, for the inserted blocks
-   * it measured above it. Does nothing while the list follows the bottom,
-   * because the observer keeps the bottom instead.
-   */
-  readonly keepReadingPlace: (shift: number) => void;
   /** The key of the block a jump has landed on, for `LANDED_MS`. `undefined` when no block is marked. */
   readonly landed: string | undefined;
 }
@@ -307,8 +297,18 @@ export const useMessageList = ({
   // True while the reader is at the bottom. The list opens there.
   const followingRef = useRef(true);
   // Where the view was at the last scroll event, to tell a scroll up from a
-  // scroll down, and where the reader left it, for `keepReadingPlace`.
+  // scroll down.
   const lastScrollTopRef = useRef(0);
+  // The blocks drawn at the last commit, with where each started, and how
+  // many blocks the list had then and the key of its first.
+  const drawnRef = useRef<{
+    readonly count: number;
+    readonly firstKey: string | undefined;
+    readonly items: readonly VirtualItem[];
+  }>(undefined);
+  // Where the view was when this commit's render moved it for blocks added
+  // above, so a render React runs twice works out the same place.
+  const movedFromRef = useRef<number>(undefined);
   const jumpPosition = jump?.position;
   const jumpIndex = jump?.index;
 
@@ -341,6 +341,61 @@ export const useMessageList = ({
       for (let index = 0; index < count; index += 1) height += estimateSize(index);
       return Math.max(0, height - window.innerHeight);
     },
+  });
+
+  // Blocks added above the view, such as a thread's earlier turns or a
+  // conversation's earlier messages, leave the blocks on screen where they
+  // were. The view's new place is worked out here, in the render that adds
+  // them, so the virtualizer draws the blocks the reader sees rather than the
+  // ones at the old place. The blocks on screen then stay mounted: a fold the
+  // reader opened stays open, and the focus stays put. The layout effect
+  // below moves the view there before the browser paints.
+  //
+  // The block kept in place is the first block drawn at the last commit,
+  // from the top of the view down, that is still in the list and is not its
+  // first block. A first block that stays first, such as a day stamp, has
+  // nothing added above it, so keeping it would leave a reader at the top
+  // above the added blocks instead of with what they were reading. The
+  // virtualizer's own `anchorTo: "end"` keeps the block at the top of the
+  // view whatever it is, which is why it is not used.
+  const drawn = drawnRef.current;
+  const offset = movedFromRef.current ?? virtualizer.scrollOffset;
+  if (
+    offset !== null &&
+    drawn !== undefined &&
+    (drawn.count !== count || drawn.firstKey !== (count === 0 ? undefined : getItemKey(0)))
+  ) {
+    const indexes = new Map<VirtualItem["key"], number>();
+    for (let index = 0; index < count; index += 1) indexes.set(getItemKey(index), index);
+    const kept = drawn.items.find((item) => item.end > offset && (indexes.get(item.key) ?? 0) > 0);
+    if (kept !== undefined) {
+      // Brings the cached starts up to date with the new blocks.
+      virtualizer.getTotalSize();
+      const start = virtualizer.measurementsCache[indexes.get(kept.key)!]!.start;
+      const to = Math.max(0, start + offset - kept.start);
+      if (to !== offset) {
+        virtualizer.scrollOffset = to;
+        movedFromRef.current = offset;
+      }
+    }
+  }
+
+  // After every commit: moves the view where the render above put it, and
+  // notes the blocks drawn. There is deliberately no dependency array.
+  useLayoutEffect(() => {
+    if (movedFromRef.current !== undefined) {
+      const scroller = scrollRef.current!;
+      // The virtualizer's place, which also holds the moves it made for the
+      // blocks it measured as React attached them.
+      scroller.scrollTop = virtualizer.scrollOffset!;
+      lastScrollTopRef.current = scroller.scrollTop;
+      movedFromRef.current = undefined;
+    }
+    drawnRef.current = {
+      count,
+      firstKey: count === 0 ? undefined : getItemKey(0),
+      items: virtualizer.getVirtualItems(),
+    };
   });
 
   // After every commit, makes the virtualizer stop observing the blocks that
@@ -517,13 +572,6 @@ export const useMessageList = ({
     // Noted at once rather than on the scroll event, so the composer
     // expands in the same frame.
     noteScroll();
-  };
-
-  const keepReadingPlace = (shift: number): void => {
-    if (followingRef.current) return;
-    const scroller = scrollRef.current!;
-    scroller.scrollTop = lastScrollTopRef.current + shift;
-    lastScrollTopRef.current = scroller.scrollTop;
   };
 
   const [landed, setLanded] = useState<string>();
@@ -708,7 +756,6 @@ export const useMessageList = ({
     showsScrollbar,
     noteScroll,
     scrollToBottom,
-    keepReadingPlace,
     landed,
   };
 };
