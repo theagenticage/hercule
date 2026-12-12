@@ -21,11 +21,12 @@
  *   held in memory while frozen, because it is still true after the thaw.
  *   The controller daemon calls `recordHeldDepartures` each time the
  *   controller serves again. Once sealed, it is never written.
- * - A folder problems report is held in memory while frozen, like a departure,
- *   and the controller daemon calls `recordHeldFolderProblems` when it serves
- *   again. Once sealed, it is never written.
+ * - A folder problems report or a facts report is held in memory while
+ *   frozen, like a departure, and the controller daemon calls
+ *   `recordHeldFolderProblems` and `recordHeldFacts` when it serves again.
+ *   Once sealed, neither is written.
  * - The other writes a frame causes while the connection is open (a pong, a
- *   facts report, a metrics report) are skipped. They are handled one at a time
+ *   metrics report) are skipped. They are handled one at a time
  *   with every other frame, so a write that waited would hold up the pongs,
  *   and the socket would close the connection as silent.
  * - The boot's correction of stranded rows is skipped on a sealed controller.
@@ -390,11 +391,17 @@ const make = Effect.gen(function* () {
     string,
     { readonly connection: Connection; readonly problems: ReadonlyArray<FolderProblem> }
   >();
-  // Orders a hello with the writing of a folder problems report. A hello
-  // commits before `reachable` points at its connection, so without this a
-  // report from the replaced connection could pass its ownership check in
-  // between, and write the old connection's list over the one the hello
-  // cleared.
+  // The latest facts report a promotion freeze is holding back, by runner id,
+  // with the connection that sent it, like `heldFolderProblems`.
+  const heldFacts = new Map<
+    string,
+    { readonly connection: Connection; readonly facts: RunnerFacts }
+  >();
+  // Orders a hello with the writing of a folder problems or facts report. A
+  // hello commits before `reachable` points at its connection, so without this
+  // a report from the replaced connection could pass its ownership check in
+  // between, and write the old connection's report over what the hello
+  // recorded.
   const membership = yield* Semaphore.make(1);
   // Unbounded, so a runner's hello never waits for a slow subscriber. It
   // replays recent arrivals, because the subscriber starts on a forked fiber
@@ -608,6 +615,65 @@ const make = Effect.gen(function* () {
   );
 
   /**
+   * Writes the facts held in `heldFacts`, in one transaction, for each runner
+   * whose reporting connection is still its current one, as
+   * `recordHeldFolderProblems` does for folder problems. After the commit, it
+   * wakes the callers of `refreshedFacts` waiting on each written connection
+   * that is still current, so a woken caller reads the new facts, and
+   * publishes `harnessesChanged` for each runner whose harnesses changed, so
+   * the sweep it starts reads them too. Skipped while a promotion freezes the
+   * controller, and once it is sealed, leaving the entries held and waking
+   * nobody. Fails when the write fails, and the entries then stay held.
+   */
+  const recordHeldFacts: Effect.Effect<void, SqlError> = promotion.runIfServing(
+    membership.withPermit(
+      Effect.gen(function* () {
+        const { handled, written } = yield* withTransaction(
+          sql,
+          Effect.gen(function* () {
+            const handled = [...heldFacts];
+            const written: Array<{
+              readonly id: string;
+              readonly connection: Connection;
+              readonly harnessesChanged: boolean;
+            }> = [];
+            const at = yield* nowIso;
+            for (const [id, { connection, facts }] of handled) {
+              if (reachable.get(id)?.connection !== connection) continue;
+              const previous = yield* runners.recordFacts(id, facts, at);
+              // No audit entry: what a runner has installed is not an event
+              // anyone reads back, so clients watching the fleet are notified
+              // instead.
+              yield* announce({ _tag: "record", topic: "runner", id, kind: "updated" });
+              yield* announceProviderRunnerChange(id);
+              written.push({
+                id,
+                connection,
+                harnessesChanged: hasHarnessSetChanged(previous, facts),
+              });
+            }
+            return { handled, written };
+          }),
+        );
+        for (const [id, entry] of handled) {
+          if (heldFacts.get(id) === entry) heldFacts.delete(id);
+        }
+        for (const { id, connection, harnessesChanged } of written) {
+          // The connection is checked again in case the runner reconnected
+          // after the commit: callers on the new connection are waiting for
+          // its own report, which has not arrived yet.
+          const held = reachable.get(id);
+          if (held?.connection === connection) wakeWaiters(held, FACTS_KEY, FACTS_REPORTED);
+          // The sweep is the controller daemon's: this domain sends no probes.
+          if (harnessesChanged) {
+            yield* publish(id, connection, { _tag: "harnessesChanged", runnerId: id });
+          }
+        }
+      }),
+    ),
+  );
+
+  /**
    * Sends a request to the runner and waits for its answer, up to `deadline`.
    * Returns `notSent`, sending nothing, when the runner has no connection or
    * has not negotiated the capability the request needs. Otherwise returns
@@ -691,6 +757,8 @@ const make = Effect.gen(function* () {
               // Likewise a folder report held for an earlier connection: the hello
               // cleared the list, and the new connection reports its own.
               heldFolderProblems.delete(id);
+              // And a facts report: the hello recorded the new connection's facts.
+              heldFacts.delete(id);
             }),
           );
           const previous = reachable.get(id);
@@ -1027,46 +1095,30 @@ const make = Effect.gen(function* () {
      * changes which harnesses the runner has also publishes `harnessesChanged`;
      * one that changes nothing about harnesses publishes nothing.
      *
-     * Skipped while a promotion freezes the controller, and once it is
-     * sealed, and then wakes nobody: a caller of `refreshedFacts` gets
-     * `false` at its deadline. The runner sends its facts with every hello,
-     * so the new machine gets them when the runner connects to it. After a
-     * thaw, this controller shows the skipped facts only once the runner
-     * reports a change, or someone refreshes them.
+     * While a promotion freezes the controller, the report is held in memory
+     * and written by `recordHeldFacts` when the controller serves again,
+     * because the runner sends its facts only with a hello, when they change,
+     * and when asked, so a skipped report could leave the stored facts stale
+     * for an hour. A caller of `refreshedFacts` is woken by that write, or
+     * gets `false` at its deadline. Once sealed, it is never written: the
+     * runner sends its facts with its hello to the new machine.
      */
     reportedFacts: (
       id: string,
       connection: Connection,
       facts: RunnerFacts,
     ): Effect.Effect<void, SqlError> =>
-      promotion.runIfServing(
-        Effect.gen(function* () {
-          const recorded = yield* withTransaction(
-            sql,
-            Effect.gen(function* () {
-              if (reachable.get(id)?.connection !== connection) return undefined;
-              const previous = yield* runners.recordFacts(id, facts, yield* nowIso);
-              // No audit entry: what a runner has installed is not an event anyone
-              // reads back, so clients watching the fleet are notified instead.
-              yield* announce({ _tag: "record", topic: "runner", id, kind: "updated" });
-              yield* announceProviderRunnerChange(id);
-              return { harnessesChanged: hasHarnessSetChanged(previous, facts) };
-            }),
-          );
-          // After the commit, so a woken caller reads the new facts rather than
-          // the old ones. The connection is checked again in case the runner
-          // reconnected in between: callers on the new connection are waiting
-          // for its own report, which has not arrived yet.
-          const held = recorded === undefined ? undefined : reachable.get(id);
-          if (held?.connection === connection) wakeWaiters(held, FACTS_KEY, FACTS_REPORTED);
-          // Published after the commit, so the sweep it starts reads the new
-          // facts. The sweep is the controller daemon's: this domain sends no
-          // probes.
-          if (recorded?.harnessesChanged === true) {
-            yield* publish(id, connection, { _tag: "harnessesChanged", runnerId: id });
-          }
-        }),
-      ),
+      Effect.suspend(() => {
+        // A connection the runner has replaced is refused before it is held:
+        // its entry would take the place of the current connection's.
+        if (reachable.get(id)?.connection !== connection) return Effect.void;
+        // Held before the phase is checked, so a thaw that lands in between
+        // finds it.
+        heldFacts.set(id, { connection, facts });
+        return recordHeldFacts;
+      }),
+
+    recordHeldFacts,
 
     /**
      * Stores the folders a runner reports it could not remove, as the
