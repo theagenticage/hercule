@@ -258,6 +258,76 @@ describe("the thread's side pane", () => {
     );
   });
 
+  it("keeps the open tab, and a tab that takes the focus, whole in a tab list too narrow for them", async () => {
+    // jsdom lays nothing out, and measures every element as an empty box at 0, 0. Here the tab
+    // list is 60px wide, from x 100, and holds a 51px tab every 60px from 4px in, where its
+    // scroll puts it: the second tab, with the 16px kept beside it, ends 71px past the list's end.
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      const list = this.closest('[role="tablist"][aria-label="Surfaces"]');
+      if (list === null) return new DOMRect();
+      if (this === list) return new DOMRect(100, 0, 60, 28);
+      const index = [...list.children].indexOf(this);
+      return new DOMRect(104 + 60 * index - list.scrollLeft, 0, 51, 28);
+    });
+    let resizeList: (() => void) | undefined;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        readonly callback: ResizeObserverCallback;
+        constructor(callback: ResizeObserverCallback) {
+          this.callback = callback;
+        }
+        observe(target: Element): void {
+          if (target.getAttribute("aria-label") === "Surfaces") {
+            resizeList = () => {
+              this.callback([], this);
+            };
+          }
+        }
+        unobserve(): void {}
+        disconnect(): void {}
+      },
+    );
+    await openApp(`/threads/${SESSION_ID}`);
+    await screen.findByRole("textbox");
+    openPane();
+    const pane = await findPane();
+    const list = within(pane).getByRole("tablist", { name: "Surfaces" });
+    // A browser stops a scroll at its start; jsdom does not.
+    let scrolled = 0;
+    Object.defineProperty(list, "scrollLeft", {
+      get: () => scrolled,
+      set: (value: number) => {
+        scrolled = Math.max(0, value);
+      },
+    });
+    const menu = pane.querySelector<HTMLElement>('[role="menu"][aria-label="Open a surface"]')!;
+
+    // A tab opened from the "+" lands past the list's end, so the list scrolls it into view.
+    fireEvent.keyDown(menu, { key: "c" });
+    const changes = within(pane).getByRole("tab", { name: "Changes" });
+    expect(changes.getAttribute("aria-selected")).toBe("true");
+    expect(list.scrollLeft).toBe(71);
+
+    // Switching back to the first tab scrolls back to it.
+    await userEvent.click(within(pane).getByRole("tab", { name: "Subagents" }));
+    expect(list.scrollLeft).toBe(0);
+
+    // A tab that takes the keyboard's focus is brought whole into view, with room for its focus ring.
+    act(() => {
+      changes.focus();
+    });
+    expect(list.scrollLeft).toBe(71);
+
+    // A resize brings the open tab back into view, wherever the list was scrolled.
+    act(() => {
+      resizeList!();
+    });
+    expect(list.scrollLeft).toBe(0);
+  });
+
   it("stays mounted, as it was, when the user moves to a sibling thread of the same work", async () => {
     const { router } = await openApp(`/threads/${SESSION_ID}`);
     await screen.findByRole("textbox");

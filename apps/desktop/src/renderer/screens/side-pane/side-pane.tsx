@@ -5,7 +5,7 @@
  * this module lazily, the first time a pane opens, so its code stays out of
  * the first screen's chunk.
  */
-import { Suspense, useId, useRef, type JSX } from "react";
+import { Suspense, useId, useLayoutEffect, useRef, type JSX } from "react";
 import { flushSync } from "react-dom";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
@@ -86,6 +86,34 @@ const useArtifactsSurface = createSurfaceLoader(() => import("../artifacts/artif
 
 /** What a thread with no Task, or whose Task's links are not read yet, links. */
 const NO_ENTITIES: readonly TaskLinkedEntity[] = [];
+
+/** The room kept beside a revealed tab: the tab list's 16px fade, which covers its focus ring too. */
+const REVEAL_ROOM = 16;
+
+/**
+ * Scrolls the tab list `list`, and only it, so `tab` and its focus ring are
+ * whole in view and clear of the list's fades: the list scrolls sideways when
+ * even the tabs' icons do not fit (side-pane.css). Never `scrollIntoView`,
+ * which would also scroll the transcript or the page around the list.
+ */
+const revealTab = (list: HTMLElement, tab: Element): void => {
+  const listBox = list.getBoundingClientRect();
+  const tabBox = tab.getBoundingClientRect();
+  const before = listBox.left - (tabBox.left - REVEAL_ROOM);
+  const after = tabBox.right + REVEAL_ROOM - listBox.right;
+  if (before > 0) list.scrollLeft -= before;
+  else if (after > 0) list.scrollLeft += after;
+};
+
+/** Marks the ends of the tab list `list` past which tabs are out of view, for side-pane.css to fade. */
+const markHiddenEnds = (list: HTMLElement): void => {
+  list.toggleAttribute("data-hidden-start", list.scrollLeft > 0);
+  // `scrollLeft` can be fractional, the widths are whole pixels.
+  list.toggleAttribute(
+    "data-hidden-end",
+    list.scrollLeft + list.clientWidth < list.scrollWidth - 1,
+  );
+};
 
 /** Moves the focus to the tab `pane` shows. */
 const focusShownTab = (pane: HTMLElement): void => {
@@ -184,8 +212,28 @@ export function SidePane({
   const { layout, changeLayout } = useSidePaneLayout(workKey);
   const [storedWidth, storeWidth] = useSidePaneWidth();
   const paneRef = useRef<HTMLElement>(null);
+  const tablistRef = useRef<HTMLDivElement>(null);
   const panelId = useId();
   const { shown } = layout;
+  const shownKey = shown === undefined ? undefined : keySidePaneTab(shown);
+  const tabCount = layout.tabs.length;
+  // The open tab stays in view in a list too narrow for every tab: when
+  // another tab opens, from the bar, the "+" or the keyboard, when one
+  // closes, and when the list is resized.
+  useLayoutEffect(() => {
+    if (shownKey === undefined) return;
+    const list = tablistRef.current!;
+    const revealShown = (): void => {
+      revealTab(list, list.querySelector('[role="tab"][aria-selected="true"]')!.parentElement!);
+      markHiddenEnds(list);
+    };
+    revealShown();
+    const observer = new ResizeObserver(revealShown);
+    observer.observe(list);
+    return () => {
+      observer.disconnect();
+    };
+  }, [shownKey, tabCount]);
   const defaultWidth = findDefaultSidePaneWidth(shown);
   const width = storedWidth ?? defaultWidth;
   const openTab = (tab: SidePaneTab): void => {
@@ -259,7 +307,19 @@ export function SidePane({
       )}
       <header className="side-pane-head">
         <div className="side-pane-tabs">
-          <div role="tablist" aria-label="Surfaces" className="side-pane-tablist">
+          <div
+            ref={tablistRef}
+            role="tablist"
+            aria-label="Surfaces"
+            className="side-pane-tablist"
+            // A tab or close button that takes the focus is brought whole into view.
+            onFocus={(event) => {
+              revealTab(event.currentTarget, event.target.parentElement!);
+            }}
+            onScroll={(event) => {
+              markHiddenEnds(event.currentTarget);
+            }}
+          >
             {layout.tabs.map((tab) => (
               <SurfaceTab
                 key={keySidePaneTab(tab)}
