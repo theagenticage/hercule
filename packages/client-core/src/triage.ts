@@ -7,6 +7,7 @@ import {
   describeFailureCause,
   type Agent,
   type Connection,
+  type DisallowedTool,
   type Harness,
   type ModelProfile,
   type PluginDetail,
@@ -98,20 +99,39 @@ export const describeTriageUses = (
   };
 };
 
+/** A row of what holds a triage back: its value where a control would sit, and its words. */
+export interface TriageHold {
+  readonly value: "Enforced" | "Not enforced" | "Changed";
+  readonly words: string;
+}
+
+const TOOL_WORDS: Readonly<Record<DisallowedTool, string>> = {
+  edit: "file edits",
+  write: "file writes",
+  shell: "the shell",
+  "web-search": "web search",
+  "web-fetch": "web fetch",
+};
+
+/** How many tools setting up makes a triage's Agent go without. */
+const TRIAGE_TOOL_LIMITS = 4;
+
 /**
- * Returns whether a triage's harness enforces the tools its Agent goes
- * without (no file edits or writes, no web), in a line. A made Agent says so
- * itself (`unenforced`); before one is made, the harness it would run in
- * declares it.
+ * Returns what holds a triage's tools back. Setting up makes its Agent go
+ * without file edits, writes and web tools; `missing` names the ones someone
+ * has since taken off that list, which a run may then use. Whether its
+ * harness enforces the rest a made Agent says itself (`unenforced`); before
+ * one is made, the harness it would run in declares it.
  */
 export const describeTriageTools = (
   agent: Pick<Agent, "unenforced"> | undefined,
+  missing: ReadonlyArray<DisallowedTool>,
   choice: TriageAgentChoice,
   records: {
     readonly accounts: ReadonlyArray<ProviderAccount>;
     readonly harnesses: ReadonlyArray<Harness>;
   },
-): { readonly enforced: boolean; readonly words: string } => {
+): TriageHold => {
   const account = records.accounts.find((one) => one.id === choice.providerAccountId);
   const harness =
     account === undefined
@@ -124,13 +144,45 @@ export const describeTriageTools = (
       ? harness?.declared.disallowedTools !== "unsupported"
       : !agent.unenforced.includes("disallowedTools");
   const name = harness?.displayName ?? "Its harness";
+  if (missing.length > 0) {
+    const restWords =
+      missing.length === TRIAGE_TOOL_LIMITS
+        ? ""
+        : enforced
+          ? ` ${name} enforces the rest.`
+          : ` ${name} does not enforce the rest either: only its instructions hold it back.`;
+    return {
+      value: "Changed",
+      words: `Someone changed its Agent: it no longer goes without ${formatList(missing.map((tool) => TOOL_WORDS[tool]))}, so a run may use ${missing.length === 1 ? "it" : "them"}.${restWords}`,
+    };
+  }
   return enforced
-    ? { enforced, words: `No file edits or writes and no web tools. ${name} enforces this.` }
+    ? {
+        value: "Enforced",
+        words: `No file edits or writes and no web tools. ${name} enforces this.`,
+      }
     : {
-        enforced,
+        value: "Not enforced",
         words: `It is told to go without file edits, writes and web tools, but ${name} does not enforce that: only its instructions hold it back.`,
       };
 };
+
+/**
+ * Returns what a triage's grants let a run do through Hercule, from what its
+ * permission profile holds now: `extra` names the grants someone added
+ * beyond triage's reads and `entity.link`.
+ */
+export const describeTriageGrants = (extra: ReadonlyArray<string>): TriageHold =>
+  extra.length === 0
+    ? {
+        value: "Enforced",
+        words:
+          "Reads your Inbox and its own runs, and links things only while Link things is on. Hercule refuses it anything else.",
+      }
+    : {
+        value: "Changed",
+        words: `Someone added to its permission profile: besides reading your Inbox and linking while Link things is on, it holds ${formatList([...extra])}. Hercule refuses it anything beyond its grants.`,
+      };
 
 const PART_WORDS: Readonly<Record<TriagePart, string>> = {
   agent: "a new Agent with the starting Playbook",
@@ -148,7 +200,7 @@ export const describeTriageRepair = (rebuilds: ReadonlyArray<TriagePart>): strin
     rebuilds.length === 0
       ? "Its workflow, Agent and profile no longer point at each other. Setting up again joins them, and keeps your Playbook and Link things."
       : `Part of it was changed or removed. Setting up again makes ${formatList(rebuilds.map((part) => PART_WORDS[part]))}, and keeps the rest.`
-  } The schedule stays off until you turn it on.`;
+  } The schedule stays off until you turn it on. A run that is already going keeps the permission profile it started on.`;
 
 /**
  * Returns an External Ref as a person reads it: the source's name and the

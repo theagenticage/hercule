@@ -1,5 +1,5 @@
 import type { JSX } from "react";
-import type { TriageRunView, TriageUses } from "@hercule/client-core/triage";
+import type { TriageHold, TriageRunView, TriageUses } from "@hercule/client-core/triage";
 import { SettingRow } from "../setting-row";
 import "./triage-sections.css";
 
@@ -29,28 +29,23 @@ export function TriageUsesSection({ uses }: { readonly uses: TriageUses }): JSX.
 
 /**
  * Renders what holds a triage run back, and whether Hercule enforces each:
- * its grants always, its tool limits when its harness does, and its shell on
- * the runner's machine never. Shown before every button that sets it up or
+ * its grants, from what its profile holds now; its tool limits, which its
+ * harness may not enforce and someone may have removed; and its shell on the
+ * runner's machine, never. Shown before every button that sets it up or
  * starts a run.
  */
 export function TriagePermissionsSection({
+  grants,
   tools,
 }: {
-  readonly tools: { readonly enforced: boolean; readonly words: string };
+  readonly grants: TriageHold;
+  readonly tools: TriageHold;
 }): JSX.Element {
   return (
     <section className="set-sec" aria-label="What holds triage back">
       <h2>Permissions</h2>
-      <ValueRow
-        label="Hercule grants"
-        hint="Reads your Inbox and its own runs, and links things only while Link things is on. Hercule refuses it anything else."
-        value="Enforced"
-      />
-      <ValueRow
-        label="Tools"
-        hint={tools.words}
-        value={tools.enforced ? "Enforced" : "Not enforced"}
-      />
+      <ValueRow label="Hercule grants" hint={grants.words} value={grants.value} />
+      <ValueRow label="Tools" hint={tools.words} value={tools.value} />
       <ValueRow
         label="Shell"
         hint="A run has a shell on the machine that runs it. Commands there, including a CLI signed in with its own login such as gh, are held back only by its instructions."
@@ -175,7 +170,7 @@ export function TriageSwitchesSection({
       />
       <SwitchRow
         label="Link things"
-        hint="Off takes entity.link from its permission profile: runs only read and report what they would link."
+        hint="Off takes entity.link from its permission profile at once, so its runs cannot link things, running ones included. A run that started on another profile keeps that profile’s grants."
         value={linking}
       />
     </section>

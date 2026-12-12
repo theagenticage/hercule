@@ -18,6 +18,7 @@ import {
 } from "./providers.testing";
 import {
   chooseTriageAgent,
+  describeTriageGrants,
   describeTriageRef,
   describeTriageRepair,
   describeTriageRun,
@@ -114,26 +115,16 @@ describe("describeTriageUses", () => {
 
 describe("describeTriageTools", () => {
   const records = { accounts: [CLAUDE, CODEX], harnesses: HARNESSES_CODEX_IGNORES };
+  const onClaude = { providerAccountId: CLAUDE.id, harnessId: null, model: null };
+  const onCodex = { providerAccountId: CODEX.id, harnessId: null, model: null };
 
   it("reads the harness's declaration before an Agent is made", () => {
-    expect(
-      describeTriageTools(
-        undefined,
-        { providerAccountId: CLAUDE.id, harnessId: null, model: null },
-        records,
-      ),
-    ).toEqual({
-      enforced: true,
+    expect(describeTriageTools(undefined, [], onClaude, records)).toEqual({
+      value: "Enforced",
       words: "No file edits or writes and no web tools. Claude Code enforces this.",
     });
-    expect(
-      describeTriageTools(
-        undefined,
-        { providerAccountId: CODEX.id, harnessId: null, model: null },
-        records,
-      ),
-    ).toEqual({
-      enforced: false,
+    expect(describeTriageTools(undefined, [], onCodex, records)).toEqual({
+      value: "Not enforced",
       words:
         "It is told to go without file edits, writes and web tools, but Codex does not enforce that: only its instructions hold it back.",
     });
@@ -141,22 +132,60 @@ describe("describeTriageTools", () => {
 
   it("reads the made Agent's own unenforced fields", () => {
     expect(
+      describeTriageTools({ unenforced: ["disallowedTools"] }, [], onClaude, records).value,
+    ).toBe("Not enforced");
+  });
+
+  it("names the limits someone removed from the Agent, and whether the rest are enforced", () => {
+    expect(describeTriageTools({ unenforced: [] }, ["edit"], onClaude, records)).toEqual({
+      value: "Changed",
+      words:
+        "Someone changed its Agent: it no longer goes without file edits, so a run may use it. Claude Code enforces the rest.",
+    });
+    expect(
+      describeTriageTools({ unenforced: ["disallowedTools"] }, ["edit", "write"], onCodex, records),
+    ).toEqual({
+      value: "Changed",
+      words:
+        "Someone changed its Agent: it no longer goes without file edits and file writes, so a run may use them. Codex does not enforce the rest either: only its instructions hold it back.",
+    });
+  });
+
+  it("says every limit is gone when the Agent's list is empty, on a harness that ignores it too", () => {
+    // An Agent with no disallowed tools has nothing its harness could leave unenforced.
+    expect(
       describeTriageTools(
-        { unenforced: ["disallowedTools"] },
-        { providerAccountId: CLAUDE.id, harnessId: null, model: null },
+        { unenforced: [] },
+        ["edit", "write", "web-search", "web-fetch"],
+        onCodex,
         records,
-      ).enforced,
-    ).toBe(false);
+      ),
+    ).toEqual({
+      value: "Changed",
+      words:
+        "Someone changed its Agent: it no longer goes without file edits, file writes, web search and web fetch, so a run may use them.",
+    });
+  });
+});
+
+describe("describeTriageGrants", () => {
+  it("says Hercule refuses anything else only while the profile holds triage's own grants", () => {
+    expect(describeTriageGrants([]).value).toBe("Enforced");
+    expect(describeTriageGrants(["task.create", "signal.write"])).toEqual({
+      value: "Changed",
+      words:
+        "Someone added to its permission profile: besides reading your Inbox and linking while Link things is on, it holds task.create and signal.write. Hercule refuses it anything beyond its grants.",
+    });
   });
 });
 
 describe("describeTriageRepair", () => {
   it("names what setting up again makes anew, and that the schedule stays off", () => {
     expect(describeTriageRepair(["schedule", "agent"])).toBe(
-      "Part of it was changed or removed. Setting up again makes the default schedule and a new Agent with the starting Playbook, and keeps the rest. The schedule stays off until you turn it on.",
+      "Part of it was changed or removed. Setting up again makes the default schedule and a new Agent with the starting Playbook, and keeps the rest. The schedule stays off until you turn it on. A run that is already going keeps the permission profile it started on.",
     );
     expect(describeTriageRepair([])).toBe(
-      "Its workflow, Agent and profile no longer point at each other. Setting up again joins them, and keeps your Playbook and Link things. The schedule stays off until you turn it on.",
+      "Its workflow, Agent and profile no longer point at each other. Setting up again joins them, and keeps your Playbook and Link things. The schedule stays off until you turn it on. A run that is already going keeps the permission profile it started on.",
     );
   });
 });

@@ -2,7 +2,9 @@
  * The Settings > Triage specimen: the app's real shell with Settings open on
  * the Triage section, reading three of the user's accounts. `?state=` picks
  * the scene: `not-set-up` (the default), what triage would use before the
- * user sets it up; `set-up`, the schedule off and the last run's decisions.
+ * user sets it up; `set-up`, the schedule off and the last run's decisions;
+ * `edited`, set up and then widened by the user: a grant added to its
+ * profile and file edits and writes given back to its Agent.
  *
  * The page takes its theme from `?theme=`.
  */
@@ -15,8 +17,8 @@ import { mountTriageSettingsSpecimen } from "./shell-page";
 import { markSheetReady } from "./sheet-page";
 import { TRIAGE_SCENES } from "./settings-triage-fixture";
 
-const scene =
-  new URLSearchParams(location.search).get("state") === "set-up" ? "set-up" : "not-set-up";
+const asked = new URLSearchParams(location.search).get("state");
+const scene = asked === "set-up" || asked === "edited" ? asked : "not-set-up";
 
 await mountTriageSettingsSpecimen(
   {

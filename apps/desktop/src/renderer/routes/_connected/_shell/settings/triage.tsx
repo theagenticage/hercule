@@ -4,6 +4,7 @@ import { createFileRoute, useRouteContext } from "@tanstack/react-router";
 import { readErrorMessage, type HerculeClient } from "@hercule/client-core";
 import {
   chooseTriageAgent,
+  describeTriageGrants,
   describeTriageRepair,
   describeTriageRun,
   describeTriageSchedule,
@@ -81,6 +82,7 @@ function TriageSettings(): JSX.Element {
   });
   const tools = describeTriageTools(
     triage.state === "set-up" ? agents.find((agent) => agent.id === triage.agentId) : undefined,
+    triage.state === "not-set-up" ? [] : (triage.missingDisallowedTools ?? []),
     choice,
     { accounts, harnesses: useSuspenseQuery(harnessesQuery(client)).data },
   );
@@ -118,7 +120,12 @@ function TriageSettings(): JSX.Element {
         links reads “Triage linked these”, and you can call it Not related.
       </p>
       <TriageUsesSection uses={uses} />
-      <TriagePermissionsSection tools={tools} />
+      <TriagePermissionsSection
+        grants={describeTriageGrants(
+          triage.state === "not-set-up" ? [] : (triage.extraGrants ?? []),
+        )}
+        tools={tools}
+      />
       {triage.state === "not-set-up" && setUpSection("first")}
       {triage.state === "changed" && setUpSection("repair")}
       {triage.state === "set-up" && (

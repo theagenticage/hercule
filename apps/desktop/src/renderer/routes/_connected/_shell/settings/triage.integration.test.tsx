@@ -66,6 +66,8 @@ const SET_UP: Extract<Triage, { readonly state: "set-up" }> = {
   playbook: "Never link a customer's ticket to a pull request.",
   linking: true,
   instructionsCurrent: true,
+  missingDisallowedTools: [],
+  extraGrants: [],
 };
 
 /** The Agent setting up made, whose harness `unenforced` says ignores its tool limits or not. */
@@ -247,6 +249,23 @@ describe("Settings > Triage", () => {
     expect(
       within(holds).getByText(/does not enforce that: only its instructions hold it back/),
     ).toBeDefined();
+  });
+
+  it("shows what the user changed in its Agent and profile instead of what setting up made", async () => {
+    await openSection(
+      { ...SET_UP, missingDisallowedTools: ["edit"], extraGrants: ["task.create"] },
+      {},
+      { agents: [buildTriageAgent([])] },
+    );
+
+    const holds = readSection("What holds triage back");
+    expect(within(holds).getByRole("generic", { name: "Hercule grants" }).textContent).toBe(
+      "Changed",
+    );
+    expect(within(holds).getByText(/it holds task\.create/)).toBeDefined();
+    expect(within(holds).queryByText(/refuses it anything else/)).toBeNull();
+    expect(within(holds).getByRole("generic", { name: "Tools" }).textContent).toBe("Changed");
+    expect(within(holds).getByText(/no longer goes without file edits/)).toBeDefined();
   });
 
   it("names what setting up again makes anew, and keeps the Playbook out of sight until then", async () => {

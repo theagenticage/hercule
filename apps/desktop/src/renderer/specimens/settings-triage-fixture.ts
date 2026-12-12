@@ -27,6 +27,8 @@ const SET_UP: Triage = {
     "Never link a customer's support ticket to a pull request: the ticket stays with support.",
   linking: true,
   instructionsCurrent: true,
+  missingDisallowedTools: [],
+  extraGrants: [],
   lastRun: {
     runId: "01a26840-0000-7000-8000-0000000000b0",
     status: "completed",
@@ -57,7 +59,9 @@ const SET_UP: Triage = {
 };
 
 /** The scenes `?state=` picks. */
-export const TRIAGE_SCENES: Readonly<Record<"not-set-up" | "set-up", TriageSettingsRecords>> = {
+export const TRIAGE_SCENES: Readonly<
+  Record<"not-set-up" | "set-up" | "edited", TriageSettingsRecords>
+> = {
   "not-set-up": {
     connections: READ_CONNECTIONS,
     providerAccountId: CLAUDE_SONNET.providerAccountId,
@@ -67,5 +71,10 @@ export const TRIAGE_SCENES: Readonly<Record<"not-set-up" | "set-up", TriageSetti
     connections: READ_CONNECTIONS,
     providerAccountId: CLAUDE_SONNET.providerAccountId,
     triage: SET_UP,
+  },
+  edited: {
+    connections: READ_CONNECTIONS,
+    providerAccountId: CLAUDE_SONNET.providerAccountId,
+    triage: { ...SET_UP, missingDisallowedTools: ["edit", "write"], extraGrants: ["task.create"] },
   },
 };

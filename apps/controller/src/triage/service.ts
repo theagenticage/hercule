@@ -106,6 +106,16 @@ const describeRejectedRecord = (error: Schema.SchemaError): string =>
     )
     .join("; ");
 
+/** Returns the tools setting up took from the triage Agent that it no longer goes without. */
+const listMissingDisallowedTools = (agent: { readonly disallowedTools: ReadonlyArray<string> }) =>
+  TRIAGE_DISALLOWED_TOOLS.filter((tool) => !agent.disallowedTools.includes(tool));
+
+/** Returns the grants the triage profile holds beyond triage's reads and `entity.link`. */
+const listExtraGrants = (profile: { readonly grants: ReadonlyArray<Grant> }) =>
+  profile.grants.filter(
+    (grant) => grant !== TRIAGE_LINK_GRANT && !TRIAGE_READ_GRANTS.includes(grant),
+  );
+
 /** Returns the grants of the triage profile with linking on or off. */
 const buildTriageGrants = (
   grants: ReadonlyArray<Grant>,
@@ -255,7 +265,9 @@ const make = Effect.gen(function* () {
                     harnessId: agent.harnessId,
                     model: agent.model?.model ?? null,
                   },
+                  missingDisallowedTools: listMissingDisallowedTools(agent),
                 }),
+            ...(profile === undefined ? {} : { extraGrants: listExtraGrants(profile) }),
           },
           ...(workflow === undefined ? {} : { workflow }),
           ...(shape === undefined ? {} : { shape }),
@@ -278,6 +290,8 @@ const make = Effect.gen(function* () {
           playbook: agent.systemPrompt,
           linking: profile.grants.includes(TRIAGE_LINK_GRANT),
           instructionsCurrent: shape.step.prompt === TRIAGE_INSTRUCTIONS,
+          missingDisallowedTools: listMissingDisallowedTools(agent),
+          extraGrants: listExtraGrants(profile),
           ...(Option.isSome(lastRun) ? { lastRun: lastRun.value } : {}),
         },
         workflow,

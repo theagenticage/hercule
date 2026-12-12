@@ -365,19 +365,48 @@ describe("a triage run", () => {
   );
 
   it(
-    "with linking off, refuses the run's session the link, because its profile no longer holds entity.link",
+    "with linking off, refuses the run's session the link, keeps a grant the user added, and reports what the user changed",
     async () => {
       await withTriageFleet(async (arranged) => {
         const { triage } = await setUpTriage(arranged);
+        const base = arranged.harness.base;
+        expect([triage.missingDisallowedTools, triage.extraGrants]).toEqual([[], []]);
         const things = await arrangeThings(arranged);
-        const off = await patch(
-          arranged.harness.base,
-          "/api/v1/triage",
-          { linking: false },
+        // The user widens the Triage profile and gives its Agent file writes back.
+        const profile = (await (
+          await get(base, `/api/v1/profiles/${triage.profileId}`, arranged.token)
+        ).json()) as {
+          readonly grants: ReadonlyArray<string>;
+        };
+        const widened = await patch(
+          base,
+          `/api/v1/profiles/${triage.profileId}`,
+          { grants: [...profile.grants, "task.create"] },
           arranged.token,
         );
+        expect(widened.status, await widened.clone().text()).toBe(200);
+        const loosened = await patch(
+          base,
+          `/api/v1/agents/${triage.agentId}`,
+          { disallowedTools: ["edit", "web-search", "web-fetch"] },
+          arranged.token,
+        );
+        expect(loosened.status, await loosened.clone().text()).toBe(200);
+
+        const off = await patch(base, "/api/v1/triage", { linking: false }, arranged.token);
         expect(off.status, await off.clone().text()).toBe(200);
-        expect(((await off.json()) as Triage & { linking?: boolean }).linking).toBe(false);
+        const offTriage = (await off.json()) as Triage;
+        if (offTriage.state !== "set-up") throw new Error(`triage is ${offTriage.state}`);
+        expect(offTriage.linking).toBe(false);
+        expect(offTriage.extraGrants).toEqual(["task.create"]);
+        expect(offTriage.missingDisallowedTools).toEqual(["write"]);
+        const after = (await (
+          await get(base, `/api/v1/profiles/${triage.profileId}`, arranged.token)
+        ).json()) as {
+          readonly grants: ReadonlyArray<string>;
+        };
+        expect(after.grants).toContain("task.create");
+        expect(after.grants).not.toContain("entity.link");
 
         const runId = await startRun(arranged.harness.base, arranged.token, triage.workflowId);
         const turn = await startStepTurn(arranged, runId);
@@ -391,12 +420,70 @@ describe("a triage run", () => {
         expect(await refused.text()).toContain("entity.link");
 
         // Triage is the user's: its own run cannot read or change it, so it cannot turn linking back on.
-        const base = arranged.harness.base;
         expect((await get(base, "/api/v1/triage", turn.sessionToken)).status).toBe(403);
         expect((await post(base, "/api/v1/triage/set-up", {}, turn.sessionToken)).status).toBe(403);
         expect(
           (await patch(base, "/api/v1/triage", { linking: true }, turn.sessionToken)).status,
         ).toBe(403);
+      });
+    },
+    WAIT_DEADLINE_MS * 2,
+  );
+
+  it(
+    "keeps a run started on another profile on it after setting up again, while new runs take the Triage profile and its switch",
+    async () => {
+      await withTriageFleet(async (arranged) => {
+        const { triage } = await setUpTriage(arranged);
+        const base = arranged.harness.base;
+        const things = await arrangeThings(arranged);
+        expect(
+          (await patch(base, "/api/v1/triage", { linking: false }, arranged.token)).status,
+        ).toBe(200);
+        // The user points the Triage Agent at a wider profile of their own.
+        const own = (await (
+          await get(base, `/api/v1/profiles/${triage.profileId}`, arranged.token)
+        ).json()) as {
+          readonly grants: ReadonlyArray<string>;
+        };
+        const wider = await post(
+          base,
+          "/api/v1/profiles",
+          { name: "Wider", grants: [...own.grants, "entity.link"] },
+          arranged.token,
+        );
+        expect(wider.status, await wider.clone().text()).toBe(200);
+        const widerId = ((await wider.json()) as { readonly id: string }).id;
+        expect(
+          (
+            await patch(
+              base,
+              `/api/v1/agents/${triage.agentId}`,
+              { permissionProfileId: widerId },
+              arranged.token,
+            )
+          ).status,
+        ).toBe(200);
+        expect((await readTriage(arranged)).state).toBe("changed");
+
+        const runId = await startRun(base, arranged.token, triage.workflowId);
+        const turn = await startStepTurn(arranged, runId);
+        const repaired = await post(base, "/api/v1/triage/set-up", {}, arranged.token);
+        expect(repaired.status, await repaired.clone().text()).toBe(200);
+        expect((await repaired.json()) as Triage).toMatchObject({
+          state: "set-up",
+          profileId: triage.profileId,
+          linking: false,
+        });
+
+        // Setting up again neither stops the run nor moves its session: it links on the profile it started on.
+        const linked = await post(
+          base,
+          LINK,
+          { fromRef: things.change.ref, toRefs: [things.ticket.ref] },
+          turn.sessionToken,
+        );
+        expect(linked.status, await linked.clone().text()).toBe(200);
       });
     },
     WAIT_DEADLINE_MS * 2,
@@ -601,6 +688,8 @@ describe("a triage run", () => {
           workflowId: triage.workflowId,
           rebuilds: ["schedule"],
           agent: keptAgent,
+          missingDisallowedTools: [],
+          extraGrants: [],
         });
         expect(await setUpAgain()).toMatchObject({
           ...kept,
@@ -622,6 +711,8 @@ describe("a triage run", () => {
           state: "changed",
           rebuilds: ["schedule", "step"],
           agent: keptAgent,
+          missingDisallowedTools: [],
+          extraGrants: [],
         });
         const rebuilt = await setUpAgain();
         expect(rebuilt).toMatchObject(kept);
@@ -637,6 +728,7 @@ describe("a triage run", () => {
         expect(await readTriage(arranged)).toEqual({
           state: "changed",
           rebuilds: ["schedule", "step", "agent"],
+          extraGrants: [],
         });
         expect((await post(base, "/api/v1/triage/set-up", {}, token)).status).toBe(400);
         const fresh = await setUpAgain({ providerAccountId: account.id });

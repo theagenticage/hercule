@@ -28,7 +28,8 @@ import {
 import { Id, Timestamp } from "../ids";
 import { Authenticated } from "../security";
 import { atMost, bounded } from "../strings";
-import { MAX_SYSTEM_PROMPT_LENGTH } from "./agent";
+import { DisallowedTool, MAX_SYSTEM_PROMPT_LENGTH, TOOL_FAMILIES } from "./agent";
+import { ProfileGrants } from "./profile";
 import { ModelSlug } from "./settings";
 import { InboxArrivalPosition } from "./external-entity";
 import { FailureReason } from "./run";
@@ -141,6 +142,19 @@ export const TriagePlaybook = bounded(1, MAX_SYSTEM_PROMPT_LENGTH);
  *   is absent when the workflow is gone, and `agent` says what the kept
  *   Agent runs on.
  */
+
+/**
+ * What someone changed in a triage's Agent or profile after setting up made
+ * them, which Settings > Triage shows in place of what setting up promised:
+ * the tools setting up took from the Agent that it no longer goes without,
+ * and the grants its profile holds beyond triage's reads and `entity.link`.
+ * Both are empty as setting up made them.
+ */
+const TriageEdits = {
+  missingDisallowedTools: atMost(DisallowedTool, TOOL_FAMILIES.length),
+  extraGrants: ProfileGrants,
+};
+
 export const Triage = Schema.Union([
   Schema.Struct({ state: Schema.Literal("not-set-up") }),
   Schema.Struct({
@@ -154,6 +168,9 @@ export const Triage = Schema.Union([
         model: Schema.NullOr(Schema.String),
       }),
     ),
+    /** Present for the part that survived: tools for a kept Agent, grants for a kept profile. */
+    missingDisallowedTools: Schema.optionalKey(TriageEdits.missingDisallowedTools),
+    extraGrants: Schema.optionalKey(TriageEdits.extraGrants),
   }),
   Schema.Struct({
     state: Schema.Literal("set-up"),
@@ -174,6 +191,7 @@ export const Triage = Schema.Union([
     linking: Schema.Boolean,
     /** Whether the step runs this release's instructions. False after an upgrade until set up again. */
     instructionsCurrent: Schema.Boolean,
+    ...TriageEdits,
     lastRun: Schema.optionalKey(TriageLastRun),
   }),
 ]);
