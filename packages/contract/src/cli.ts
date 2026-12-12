@@ -1915,6 +1915,8 @@ export const CLI = {
         flag: "to",
         help: "The external ref of a thing to unlink it from; repeat the flag for several.",
       },
+      // Only the desktop app's Undo after Link to… sets it; a person at a terminal has no use for it.
+      undoesLink: { hidden: true },
     },
     errors: {
       forbidden: ENTITY_LINK_FORBIDDEN,
