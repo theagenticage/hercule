@@ -9,9 +9,7 @@
  *
  * An Ignore Rule has no grant family of its own. It is part of how signals
  * are raised, so its operations sit under `signal.read` and `signal.write`.
- *
- * Spec 10 §9.9 owns the record and its rules; spec 11 §2 (`ignoreRule`) owns
- * the operations.
+
  */
 import { Schema } from "effect";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";

@@ -1,6 +1,5 @@
 /**
- * Tests how many processes the desktop app runs. Spec 17 (§Performance,
- * §Measuring) budgets four, and makes CI check the count because, unlike
+ * Tests how many processes the desktop app runs. The budget is four, and CI checks the count because, unlike
  * memory and wakeups, it does not depend on the machine.
  *
  * Run `pnpm build:desktop` first.

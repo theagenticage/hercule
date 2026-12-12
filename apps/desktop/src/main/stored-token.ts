@@ -1,8 +1,7 @@
 /**
  * The login token the renderer's client uses, stored between launches in the
  * settings file, encrypted with the key of the system's key store (the
- * Keychain on macOS, the keyring on Linux). Spec 17 (§Auth and the
- * token) owns the rules:
+ * Keychain on macOS, the keyring on Linux). The rules:
  *
  * - The token is never stored in plain text. When the key store cannot
  *   encrypt it, nothing is stored, and the user signs in again at the next

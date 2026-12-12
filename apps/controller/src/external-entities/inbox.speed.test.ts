@@ -53,7 +53,7 @@ import { inbox } from "./inbox.testing";
 /** Set to "1" by `pnpm test:speed`. The counts check runs them too (see `isCountingOnly`). */
 const SPEED_TESTS_ENABLED = process.env["RUN_SPEED_TESTS"] === "1" || isCountingOnly;
 
-/** The target of spec 17 for a page at 300 things, in milliseconds. */
+/** The target for a page at 300 things, in milliseconds. */
 const PAGE_TARGET_MS = isCountingOnly ? Infinity : 20;
 
 /** The most time a page may take at 1,000 and 2,400 things, in milliseconds. */

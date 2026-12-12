@@ -13,8 +13,7 @@
  *   cancel an interrupt sends is a JSON-RPC error reply.
  *
  * An `interrupt` on a session parked on a permissions request replies with
- * that row's deny mapping, because the row offers no `cancel`. The spec does
- * not cover this case. `request.resolved` still reports `cancel`, because the
+ * that row's deny mapping, because the row offers no `cancel`. `request.resolved` still reports `cancel`, because the
  * interrupt is what ended the request.
  */
 import { afterAll, describe, expect, it } from "vitest";

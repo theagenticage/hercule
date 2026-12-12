@@ -16,7 +16,7 @@
  *
  * The repopulation reads every stream row once, which takes minutes on a large
  * database, and the controller does not listen until it is done. So this
- * migration says when it starts and how long it took; spec 04 gives the cost.
+ * migration says when it starts and how long it took.
  */
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";

@@ -16,9 +16,9 @@ function buildMessage(property: string): string {
       ? "This transition changes every property, layout ones included (it names `all`, or no property)"
       : `This transition changes ${property}, which is not a paint property`;
   return (
-    `${subject}. A transition of any other property costs a layout pass on every frame ` +
-    ". Transition a paint property such as transform or " +
-    "opacity instead. A layout transition needs a measurement recorded in spec 17 and an " +
+    `${subject}. A transition of any other property costs a layout pass on every frame. ` +
+    "Transition a paint property such as transform or " +
+    "opacity instead. A layout transition needs a measurement in its pull request and an " +
     "entry in LAYOUT_TRANSITIONS in apps/desktop/src/renderer/styles/motion-policy.ts."
   );
 }
@@ -37,7 +37,7 @@ export const transitionProperties: CSSRuleDefinition = {
     type: "problem",
     docs: {
       description:
-        "Refuse a transition of a property outside the paint properties of spec 17's motion rule",
+        "Refuse a transition of a property outside the paint properties of the motion rule",
     },
     messages: { refused: "{{ message }}" },
     schema: [],

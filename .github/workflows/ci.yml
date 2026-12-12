@@ -158,7 +158,8 @@ jobs:
 
       - uses: ./.github/actions/setup
 
-      # Mode isolation: the runner entrypoint links no controller package.
+      # Mode isolation: the runner entrypoint links no controller package
+      # (ADR 0018).
       - run: pnpm dep-lint
 
       # A landed migration is never edited: editing one in place breaks every
@@ -682,8 +683,7 @@ jobs:
   # it is split over several runners, one per entry of `shard`, and the job
   # finishes with its slowest shard. `--shard` splits the files by their
   # recorded run times, as in `test-node` (see `test-plan`). The target is a
-  # job of under 5 minutes; the spec's Testing section records what was
-  # measured. More shards finish sooner, but queue for runners and use more
+  # job of under 5 minutes. More shards finish sooner, but queue for runners and use more
   # of them. Add a shard when the slowest one grows.
   #
   # Each shard prepares itself: it installs the dependencies on the host,

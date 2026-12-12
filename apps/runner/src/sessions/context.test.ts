@@ -1,7 +1,7 @@
 import { makeTestWorkspaces } from "../workspaces/testing";
 /**
  * Tests what a session gets on this machine. Each assertion guards against a
- * leak the spec names:
+ * known leak:
  *
  * - a cwd the harness would read instruction files out of;
  * - a config directory shared with another account, or with the user's own;

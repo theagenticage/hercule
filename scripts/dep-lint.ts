@@ -1,9 +1,9 @@
 #!/usr/bin/env bun
 /**
- * Enforces what each entrypoint may link: the runner's mode isolation (spec
- * 15 section 3, ADR 0018), the import rules of the desktop app's three
- * layers, and the ACP client, which the runner is to link and so
- * must follow the runner's rule. `ENTRYPOINT_RULES` below lists every rule.
+ * Enforces what each entrypoint may link: the runner's mode isolation (ADR
+ * 0018), the import rules of the desktop app's three layers, and the ACP
+ * client, which the runner is to link and so must follow the runner's rule.
+ * `ENTRYPOINT_RULES` below lists every rule.
  *
  * The runner entrypoint's module graph MUST NOT include any controller
  * package: no DB engine, no plugin host, no web bundle. Each layer of the
@@ -58,7 +58,8 @@
  * resolves a session from its start frame, imports `user-material/`. That
  * module finds the user's own skills and instructions in each harness's
  * default locations, and links Claude Code's into the instance home, for a
- * Thread on the local runner. Every other session stays isolated from them.
+ * Thread on the local runner. Every other session stays isolated from them
+ * (ADR 0032).
  *
  * One rule is about the workspace, not an import graph: the Agent SDK's eight
  * per-platform CLI packages (one is 196 MB) are excluded at install, and the
@@ -830,7 +831,7 @@ if (userMaterialImports.length > 0) {
     "user-material/ finds the user's own skills and instructions in each harness's default " +
       "locations, and links Claude Code's into the instance home. Only a Thread on the local " +
       "runner may see them; every other session stays isolated from the user's own material " +
-      ". So the one file that may import the folder is " +
+      "(ADR 0032). So the one file that may import the folder is " +
       "sessions/context.ts, which resolves a session from its start frame and calls the " +
       "folder only when the frame's userMaterial flag is set. Make the call there, and pass " +
       "what the other file needs through the session's context.",

@@ -352,8 +352,8 @@ export const makeCallPolicy = Effect.gen(function* () {
         const startedAt = Date.now();
         // A call interrupted or killed while it is being decided still gets
         // its entry, as `failed`. While the controller is frozen or sealed the
-        // gate refuses the write, and then the call goes unaudited as spec 21
-        // section 3.9 says of every call in that window.
+        // gate refuses the write, and then the call goes unaudited, like every call in
+        // that window.
         const decision = yield* decideCall(state, session, actor, call.name).pipe(
           Effect.onError(() =>
             Effect.uninterruptible(

@@ -32,7 +32,7 @@
     // Reformatting them would make them differ from the book they
     // copy.
     "docs/design/",
-    // Markdown is written by hand; reformatting the spec would bury real diffs.
+    // Markdown is written by hand; reformatting it would bury real diffs.
     "**/*.md"
   ]
 }

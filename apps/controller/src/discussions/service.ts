@@ -2,7 +2,7 @@
  * The Discussion operations: `discussion.query`, `read`, `create` and `post`,
  * and the methods an Edit Overlap writes through.
  *
- * The checks of an operation run in the order spec 11 section 1.5 fixes:
+ * The checks of an operation run in this order:
  * `forbidden`, then `validation`, then `not_found`, then `cap_exceeded`.
  *
  * Every change writes its audit entry in its transaction. An entry holds ids
@@ -133,7 +133,7 @@ export interface ToldMark {
 
 /** What a Discussion Input tells a session, and what it marks as told once the runner takes it. */
 export interface DiscussionInputDraft {
-  /** The text, built as spec 19 section 5.4 says, at most 8,000 characters. */
+  /** The text, built by `buildText`, at most 8,000 characters. */
   readonly text: string;
   /** Whether the text tells at least one entry. */
   readonly holdsEntry: boolean;

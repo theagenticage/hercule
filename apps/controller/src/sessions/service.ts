@@ -1937,7 +1937,7 @@ const make = Effect.gen(function* () {
    * on its stream, where the user reads why. Does nothing when the session is
    * no longer queued. Joins the caller's transaction.
    *
-   * The exit reason is `crash`, which spec 06 section 4.1 gives to a failed
+   * The exit reason is `crash`, the reason of a failed
    * start (`session.exited` with reason `crash`). No process ever ran here,
    * but the start failed before it could be sent, and it was not a person's
    * stop. The protocol has no more specific reason, and adding one would
@@ -3456,10 +3456,10 @@ const make = Effect.gen(function* () {
                         : { ghTokenExpiresAt: account.expiresAt }),
                     }),
                 ...(row.checkoutBranch === null ? {} : { checkoutBranch: row.checkoutBranch }),
-                // Only a Thread on the local runner sees User Material (spec
-                // 06 section 9.1). The flag is decided here at every start
-                // rather than stored on the spec, so a resume or a fork of a
-                // Thread is decided again.
+                // Only a Thread on the local runner sees User Material. The
+                // flag is decided here at every start rather than stored on
+                // the spec, so a resume or a fork of a Thread is decided
+                // again.
                 ...(row.agentId === null && needs.localRunnerId === runnerId
                   ? { userMaterial: true }
                   : {}),

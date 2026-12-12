@@ -22,7 +22,7 @@
  *   home harness; the instance id is its legacy home folder, because the
  *   runners keep each harness home where it is (moving one breaks Codex
  *   resume and Claude Code's login).
- * - The label follows spec 06 section 15.3. An instance named after its
+ * - An instance named after its
  *   harness gets no label, and a name the user typed becomes the label. When
  *   two accounts of one provider would share a label (or both have none),
  *   the one created later takes its instance's name, and " 2", " 3" and so on

@@ -1,7 +1,6 @@
 /**
  * The Skill Library: the user's skills, kept by the controller as Skills and
- * their Skill Revisions, with each revision's archive in the Data Root (spec
- * 02 Skill).
+ * their Skill Revisions, with each revision's archive in the Data Root.
  */
 export {
   SkillFileError,

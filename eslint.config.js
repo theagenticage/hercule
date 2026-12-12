@@ -507,7 +507,7 @@ export default tseslint.config(
     },
     extends: [reactHooks.configs.flat["recommended-latest"]],
     rules: {
-      // Spec 14: the compiler-aware react-hooks rules are CI-blocking. `todo`,
+      // The compiler-aware react-hooks rules are CI-blocking. `todo`,
       // `invariant` and `syntax` report every function the React Compiler
       // cannot compile, which `recommended-latest` leaves off; without them a
       // bailout is silent and the function ships unmemoized.

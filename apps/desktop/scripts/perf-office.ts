@@ -1,6 +1,5 @@
 /**
- * Measures what the Office costs on fixture worlds of live runs and threads,
- * for spec 17 §What every session in the Office costs:
+ * Measures what the Office costs on fixture worlds of live runs and threads:
  * `pnpm --filter @hercule/desktop perf:office`. It needs no build and no
  * controller: the page draws the Office from a fixture world in the
  * repository's Electron. See scripts/office-perf-capture.ts for what it

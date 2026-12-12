@@ -1,6 +1,6 @@
 /**
- * Runs the real Codex against the real MCP Gateway, to check what the spec
- * could only assume: that Codex works on the older wire
+ * Runs the real Codex against the real MCP Gateway, to check what was
+ * only assumed before: that Codex works on the older wire
  * era, sees `notifications/tools/list_changed` and lists again, opens a new MCP
  * session when the gateway answers 404 for the one it holds, and that a name
  * Codex showed the model never reaches the other tool when a twin with `-` or
@@ -38,8 +38,7 @@
  *   run, and its `reboot` repeats only the boot steps inside the same process.
  *   The 404 test makes the gateway forget one MCP session instead. The new
  *   MCP session has offered no name, which is what a restart leaves, so the
- *   call Codex sends before it lists is refused once, as spec 21 section 3.4
- *   says. A call after a real restart needs a controller that can be stopped
+ *   call Codex sends before it lists is refused once. A call after a real restart needs a controller that can be stopped
  *   and started over one database.
  *
  * Skipped when no `codex` binary is found. `HERCULE_CODEX_TEST_BINARY` selects

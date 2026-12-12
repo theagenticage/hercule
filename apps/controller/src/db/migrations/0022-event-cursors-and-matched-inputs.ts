@@ -10,8 +10,8 @@
  * is just a second row.
  *
  * `session_inputs` gains two columns that record what an input row came from,
- * and they are written together or not at all. Spec 08 calls a row written
- * this way the effect row; in this database it is an input like any other,
+ * and they are written together or not at all. A row written this way is
+ * the effect row; in this database it is an input like any other,
  * told apart by its subscription and event.
  *
  * The unique index over the pair makes a second pass over the same entries

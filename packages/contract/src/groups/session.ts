@@ -503,10 +503,10 @@ export const SubagentStatus = Schema.Literals(SUBAGENT_STATUSES);
 export type SubagentStatus = Schema.Schema.Type<typeof SubagentStatus>;
 
 /**
- * An agent a session's harness delegated work to while the session runs (spec
- * 02, Subagent). It is part of its session, never a session of its own, so it
- * is read through its session. Every field is written as the session's events
- * arrive, so a list row needs no second read.
+ * An agent a session's harness delegated work to while the session runs. It
+ * is part of its session, never a session of its own, so it is read through
+ * its session. Every field is written as the session's events arrive, so a
+ * list row needs no second read.
  */
 export const Subagent = Schema.Struct({
   /** The harness's own id for the subagent, unique within its session. */
@@ -815,7 +815,7 @@ export const SessionSpawnInput = closedStruct({
    * The Task to join. Fails `NotFound` when no such Task exists or it was
    * deleted, and `InvalidState` when the Task is `done` or `dropped`: reopen
    * the Task, or start without it. When absent, the session joins a Task by
-   * the rules in spec 09.
+   * the controller's own rules.
    */
   taskId: Schema.optionalKey(Id),
   /**

@@ -226,7 +226,7 @@ const tally = (values: readonly string[]): Array<[string, number]> => {
   return [...counts];
 };
 
-/** Prints what the Providers scenario measured, as spec 17 §The Providers page's budgets asks. */
+/** Prints what the Providers scenario measured, against the Providers page's budgets. */
 export function reportAccountUsageUpdates(measured: AccountUsageUpdates): void {
   const { updates } = measured;
   const readCounts = summarize(updates.map((update) => update.reads.length));

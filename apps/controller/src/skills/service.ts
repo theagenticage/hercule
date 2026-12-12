@@ -431,7 +431,7 @@ const make = Effect.gen(function* () {
 
   /**
    * Stores the rows of one import and returns its result, deciding the result
-   * on rows read in the same transaction. The steps of spec 11 run in order,
+   * on rows read in the same transaction. The steps run in order,
    * and the first that applies decides.
    */
   const storeImport = (

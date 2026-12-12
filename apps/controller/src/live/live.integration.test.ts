@@ -806,7 +806,7 @@ describe("what a conversation subscription receives", () => {
           ).toBe(true);
           yield* Effect.promise(() => waitWithin(200, () => conversations.received.length >= 2));
 
-          // The spec names the conversation's id for a stored message, not
+          // The cause names the conversation's id for a stored message, not
           // which kind of change it is.
           expect(conversations.received).toHaveLength(1);
           expect(conversations.received[0]).toMatchObject({

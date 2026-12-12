@@ -6,7 +6,7 @@
   border-left: 3px solid var(--who);
   border-radius: 0 var(--r-md) var(--r-md) 0;
   /* Not in the prototype, where the tint reads as a loud block in dark.
-     Spec 17 asks the build to tone it down, so a dark theme mixes the tint
+     The build tones it down, so a dark theme mixes the tint
      45% into the page's surface, the share the prototype's quietest page
      wash used. */
   background: light-dark(var(--who-tint), color-mix(in oklab, var(--who-tint) 45%, var(--surface)));
@@ -38,7 +38,7 @@
   cursor: default;
 }
 /* Not in the prototype, which names the class and draws it whole. Three
-   lines until clicked, as spec 14 asks. */
+   lines until clicked. */
 .brief-card-text.is-clamped {
   display: -webkit-box;
   -webkit-box-orient: vertical;

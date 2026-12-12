@@ -1,7 +1,6 @@
 /**
  * A checkout's changes, read from its runner when a client asks
- * (`workspace.readChanges`, `workspace.readFileDiff`, `workspace.readFileDiffs`,
- * spec 11 "Changes of a workspace, read on demand"). Each read sends one frame
+ * (`workspace.readChanges`, `workspace.readFileDiff`, `workspace.readFileDiffs`). Each read sends one frame
  * to the workspace's runner and waits at most 10 seconds for the answer; a
  * batch read of an older runner sends one frame, for the first file.
  *

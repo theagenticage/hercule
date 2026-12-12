@@ -744,8 +744,8 @@ function findMissingBinary(name: string): string | undefined {
  * - Codex: `HERCULE_E2E_CODEX_AUTH` names a Codex `auth.json`, which is copied
  *   into the account's `CODEX_HOME`. A lent copy of an OAuth login and the
  *   owner's own copy share one refresh token, and whichever refreshes first can
- *   invalidate the other (this is not the sign-in against running processes
- *   that spec 06 section 10.5 says Codex needs no lease for), so prefer a file written by `codex login
+ *   invalidate the other (this is not the sign-in against running processes,
+ *   which needs no lease for Codex), so prefer a file written by `codex login
  *   --with-api-key`, which holds no refresh token. `codex` must be on the
  *   `PATH`.
  * - Antigravity: `HERCULE_E2E_AGY_TOKEN` names an `antigravity-oauth-token`

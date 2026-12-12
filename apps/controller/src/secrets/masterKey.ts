@@ -15,9 +15,8 @@
  *   outside `data/` and `backups/`, so promotion never moves it and backups
  *   stay inert.
  *
- * Spec 13 section 2.2 also names the Linux desktop keychain (Secret Service).
- * Hercule v1 does not implement it; the file is the only non-macOS store, and
- * that narrowing is recorded in the spec rather than left implicit.
+ * The Linux desktop keychain (Secret Service) is not used: the file is the
+ * only non-macOS store.
  *
  * A key is minted only when the store has none **and** the database holds no
  * encrypted secrets. A store that lost its key with rows still in the table is

@@ -1,8 +1,6 @@
 /**
  * The IPC contract: every channel between the renderer and main, in Effect
- * Schema. Spec 17 (§The IPC contract) lists the channels; a new channel is one
- * more entry in one of the two tables here, added in the same change as its
- * row in that table.
+ * Schema. A new channel is one more entry in one of the two tables here.
  *
  * - A renderer-to-main channel has a request and a response. Main decodes
  *   every request against this contract before it answers.
@@ -319,8 +317,8 @@ export const FirstRunProgress = Schema.Struct({ putOff: Schema.Array(FirstRunSte
 export type FirstRunProgress = typeof FirstRunProgress.Type;
 
 /**
- * How the app looks on this Mac: every control of the Appearance page (spec
- * 17 §Settings, Appearance). Main keeps it in its settings file.
+ * How the app looks on this Mac: every control of the Appearance page. Main
+ * keeps it in its settings file.
  *
  * - `theme`: the theme in use while `followSystem` is off.
  * - `followSystem`: whether the theme switches with macOS's appearance,

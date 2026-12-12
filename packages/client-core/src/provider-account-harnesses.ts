@@ -80,7 +80,7 @@ export const canAccountKindRunInHarness = (
 /**
  * Returns one entry for each harness in `harnesses`, in that order, saying
  * whether `account` can run in it. When it cannot, `unavailableReason` is the
- * first of these that holds, in the order of spec 06 section 15.4:
+ * first of these that holds, in this order:
  *
  * - the account's kind does not list the harness, because the provider's terms
  *   do not allow it: "Anthropic allows a Claude subscription only in Claude

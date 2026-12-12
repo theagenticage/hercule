@@ -1,6 +1,6 @@
 /**
- * Runs the real pi against the real MCP Gateway, to check what the spec could
- * only assume: that pi works on the older wire era,
+ * Runs the real pi against the real MCP Gateway, to check what was
+ * only assumed before: that pi works on the older wire era,
  * finds a gateway tool with `tool_search` and calls it, hears
  * `notifications/tools/list_changed` and lists again, opens a new MCP session
  * when the gateway answers 404 for the one it holds and then sends its call

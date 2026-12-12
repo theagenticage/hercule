@@ -1243,12 +1243,12 @@ const dropAll = <const Methods extends ReadonlyArray<NotificationMethod>>(
   Object.fromEntries(methods.map((method) => [method, reason])) as Record<Methods[number], string>;
 
 /**
- * The decision for every notification method of the pinned Codex release (spec
- * 06 section 6.7). Each entry is checked against the params of its method: a
- * handler takes that method's params type, and a method the release does not
- * list is an error. A Codex upgrade that adds a method fails typecheck until it
- * is listed here. A method that is not here, which a newer Codex can send,
- * becomes a labelled `unknown` item in `normalize`.
+ * The decision for every notification method of the pinned Codex release. Each
+ * entry is checked against the params of its method: a handler takes that
+ * method's params type, and a method the release does not list is an error. A
+ * Codex upgrade that adds a method fails typecheck until it is listed here. A
+ * method that is not here, which a newer Codex can send, becomes a labelled
+ * `unknown` item in `normalize`.
  */
 const NOTIFICATION_DECISIONS = {
   "turn/started": onTurnStarted,

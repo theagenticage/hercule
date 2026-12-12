@@ -5,7 +5,7 @@
  * current session for the row under the last message, and sends
  * what the user types with `conversation.send`.
  *
- * The spec defines the screen's text but not how its layout is marked up.
+ * The design defines the screen's text but not how its layout is marked up.
  * These tests assume:
  * - Each message's row carries `data-sender` with the sender's role
  *   (`owner`, `assistant` or `notice`). The tests read who sent a message

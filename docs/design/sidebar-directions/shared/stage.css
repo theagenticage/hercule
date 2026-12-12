@@ -52,7 +52,7 @@ body {
   min-height: 30px;
 }
 
-/* ---------- today's thread row: two lines, 52px ---------- */
+/* ---------- today's thread row (#626): two lines, 52px ---------- */
 
 .st-thread {
   position: relative;
@@ -134,7 +134,7 @@ body {
   white-space: pre;
 }
 
-/* The project header's count of threads that need the user. */
+/* The project header's count of threads that need the user (#626). */
 .st-need {
   flex: none;
   color: var(--you-ink);

@@ -166,9 +166,10 @@ const checkMainStartup = (file: string, guide: boolean): void => {
     reportOverBudget(
       `check-bundle-budget: ${shown}${withImports} is ${formatKilobytes(bytes)} minified, over main's startup ` +
         `budget of ${formatKilobytes(MAIN_STARTUP_BUDGET_BYTES)} by ` +
-        `${formatKilobytes(bytes - MAIN_STARTUP_BUDGET_BYTES)}. Import what the first window does
-        ` + "not need with a dynamic `import()` where it is first used, or raise the budget " +
-        "deliberately in spec 17 and say why.",
+        `${formatKilobytes(bytes - MAIN_STARTUP_BUDGET_BYTES)}. \`MAIN_STARTUP_BUDGET_BYTES\` in ` +
+        "scripts/check-bundle-budget.ts owns the number. Import what the first window does " +
+        "not need with a dynamic `import()` where it is first used, or raise the budget " +
+        "deliberately and say why in the pull request.",
       guide,
     );
   }
@@ -344,7 +345,7 @@ const checkFirstScreen = (
     reportOverBudget(
       `check-bundle-budget: over budget by ${formatKilobytes(total - FIRST_SCREEN_BUDGET_BYTES)}. Move what the first ` +
         `screen does not need behind a route it does not render, or raise the budget deliberately and say why ` +
-        `in spec 14 (the web app) or spec 17 (the desktop app).`,
+        `in the pull request.`,
       guide,
     );
   }

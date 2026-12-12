@@ -30,7 +30,7 @@ import {
 } from "./harness";
 
 /**
- * The fuses spec 17 sets, by name, and the state each must be in.
+ * The fuses the app sets, by name, and the state each must be in.
  *
  * The other fuses on the wire keep Electron's defaults and are not checked:
  *
@@ -40,7 +40,7 @@ import {
  * - Electron 44 adds a ninth fuse, `WasmTrapHandlers`, which
  *   `@electron/fuses` 1.8.0 has no name for, so it reads as `fuse 8`. It is on
  *   by default and lets V8 run WebAssembly faster by catching out-of-bounds
- *   reads in a signal handler. It does not open a way into the app, so spec 17
+ *   reads in a signal handler. It does not open a way into the app, so the app
  *   leaves it alone.
  */
 const RELEASE_FUSES = {
@@ -85,7 +85,7 @@ function describeFuseState(state: unknown): string {
 }
 
 describe("the release package", () => {
-  it("has its fuses set as spec 17 lists them", async () => {
+  it("has its fuses set as FUSES lists them", async () => {
     const fuses = await readFuses("release");
 
     const checked = Object.fromEntries(

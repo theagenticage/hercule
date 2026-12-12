@@ -261,7 +261,7 @@ const buildInputConfigFailure = (
  * process, which a finished session or a failed start does. Every event the
  * session reports goes through `emit`, in order.
  *
- * Follows spec 06 section 10.5: the process is opened and signed in, then the
+ * The process is opened and signed in, then the
  * conversation is created (or resumed or forked with `spec.continue`), the account is
  * checked, the model and level are set, and the mode is set and confirmed.
  * Nothing is prompted before all of that has passed. Fails with:

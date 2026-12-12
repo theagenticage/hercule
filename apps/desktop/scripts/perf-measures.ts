@@ -26,7 +26,7 @@ import {
 } from "./packaged-app.ts";
 import { pollUntil } from "./poll.ts";
 
-/** The limits of spec 17's budget table that one launch of the app can check. */
+/** The limits of the desktop's budget table that one launch of the app can check. */
 export const BUDGET = {
   launchMs: 500,
   processes: 4,
@@ -49,7 +49,7 @@ export const BUDGET = {
 } as const;
 
 /**
- * Whether the run is on a Mac, the machine spec 17's budgets were set on. This
+ * Whether the run is on a Mac, the machine the budgets were set on. This
  * is the one place that decides what the perf scripts measure on which
  * platform: everything below that differs between a Mac and Linux reads this,
  * and anything that is not a Mac is read the way Linux is.
@@ -91,7 +91,7 @@ export const WAKEUPS_NAME = MEASURED_ON_MAC ? "Wakeups" : "Voluntary context swi
 
 /**
  * Returns the lines that tell the reader of a run's tables what its readings
- * mean on this machine, or none on a Mac, where they mean what spec 17 says.
+ * mean on this machine, or none on a Mac, where they mean what the budgets say.
  */
 export function describeMeasurements(): string[] {
   if (MEASURED_ON_MAC) return [];

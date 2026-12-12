@@ -4,7 +4,7 @@
  * Consecutive steps of one kind fold into one row, such as "Read 3 files",
  * which expands to its steps.
  *
- * The web app keeps spec 14's rows (`ThreadItem.verb`); these rows are the
+ * The web app keeps its own rows (`ThreadItem.verb`); these rows are the
  * desktop's own.
  */
 import type { TodoStep, ToolResultImage } from "@hercule/contract";

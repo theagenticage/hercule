@@ -526,7 +526,7 @@ describe("the routing rules", () => {
 /* ------------------------------------------------------------------------ */
 
 /**
- * Builds the review loop from the workflows spec:
+ * Builds the review loop:
  * - implement -> open_pr -> review -> implement, capped.
  * - The `checks_failed` signal sends the run back to implement.
  * - The `pr_merged` signal leads to the terminal step `task_done`.
@@ -1451,8 +1451,8 @@ describe("an agent step on a harness that cannot give a structured result", () =
 /* ------------------------------------------------------------------------ */
 
 /**
- * The Screener's workflow from spec 10 section 9.8, with its `screen` step as
- * the spec writes it. The spec's second step calls `signal.screen`, which no
+ * The Screener's workflow as it was designed, with its `screen` step. The
+ * design's second step calls `signal.screen`, which no
  * plugin or core action provides yet, so here a `task.create` step reads the
  * same outputs in its place. `decision` declares `type` beside `enum`, because
  * the output schema lint refuses a property with no type.

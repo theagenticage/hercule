@@ -1,5 +1,5 @@
 /* The command palette: a glass dialog (glass-dialog.css) 600px wide, 18vh
-   from the top of the window. The book draws no palette, so this is spec 17's.
+   from the top of the window. The book draws no palette, so this one is the app's own.
    Its rows are the look of the project picker's and the menus': `.pop-sec`,
    `.q-h` and a row's hover colour (menus.css). */
 .palette {

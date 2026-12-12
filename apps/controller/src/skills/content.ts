@@ -79,7 +79,7 @@ export const checkSkillContent = (
 
     const fileEntries = entries.filter((entry) => entry.kind === "file");
 
-    // The issues are listed in the order of the rules in spec 11.
+    // The issues are listed in the order of the rules.
     const skillMd = fileEntries.find((entry) => entry.path === SKILL_MD);
     const frontmatter =
       skillMd === undefined

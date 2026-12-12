@@ -106,8 +106,7 @@ function WorkflowsLayout(): JSX.Element {
   const navigate = useNavigate();
   const openWorkflow = useMatch({ from: OPEN_WORKFLOW_ROUTE, shouldThrow: false });
   const width = computeListPaneWidth(openWorkflow);
-  // The spec does not say whether hiding the list replaces the history
-  // entry, so it pushes one, and Back shows the list again. `runsView` and
+  // Hiding the list pushes a history entry rather than replacing one, and Back shows the list again. `runsView` and
   // `daysBack` are kept.
   const toggleList = useToggleListPane(openWorkflow, width);
   const initialWorkflowId = useLastOpenItemId(openWorkflow?.params.workflowId);

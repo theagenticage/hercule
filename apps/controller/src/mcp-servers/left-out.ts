@@ -47,8 +47,7 @@ export const decideNoGatewayReason = (
 
 /**
  * Returns why the server cannot be called at a start, or `null` when it can.
- * When several reasons apply, it returns the first of this order, which is the
- * order of spec 21 section 3.8:
+ * When several reasons apply, it returns the first of this order:
  *
  * 1. `harness-unsupported`: the harness does not declare `native`
  * 2. `runner-too-old`: the harness is `native` and its runner lacks the

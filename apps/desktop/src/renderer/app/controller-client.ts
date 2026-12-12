@@ -295,7 +295,7 @@ export const createControllerClient = (url: string, tokenStore: TokenStore): Her
 export const revokeToken = (url: string, token: string): void => {
   createClient({ baseUrl: url, token, fetch: fetchWithTimeout })
     .auth.logout()
-    // Spec 17: Sign Out ignores the answer. The app has already forgotten the
+    // Sign Out ignores the answer. The app has already forgotten the
     // token, and a controller that is down cannot revoke it anyway.
     .catch(() => {});
 };

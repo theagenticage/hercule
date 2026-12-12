@@ -1724,7 +1724,7 @@ describe.skipIf(binary === undefined)("full-access in a real Claude Code session
 
 /**
  * Replays a recorded live run with two subagents through the adapter, and
- * checks the events a user would see. The fixture
+ * checks the events a user would see (#436). The fixture
  * was recorded from CLI 2.1.289 and scrubbed. Each line is one of these:
  *
  * - `{ frame }`: a message the SDK's query yielded;
@@ -2239,7 +2239,7 @@ describe("recorded Claude Code subagent runs, replayed", () => {
 /**
  * Replays recorded live runs in which the host stopped subagents, and checks
  * that each stopped subagent reads `stopped` and that the stop sets no agent
- * working again. The fixture was
+ * working again (#436). The fixture was
  * recorded from CLI 2.1.289 and scrubbed. It holds several runs, each one
  * after a `{ scenario }` line, and besides the lines of the fixture above it
  * has `{ host }` lines: the host called `stopTask` for one subagent, or

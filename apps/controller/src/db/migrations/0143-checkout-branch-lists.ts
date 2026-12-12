@@ -6,7 +6,7 @@
  * 1024 of each, so in a large repository every workspace record held about
  * 90 KB of names and the workspace list grew too large to load. Clients now
  * read branches live from the runner with `resource.listBranches`. The only
- * other reader, the tracked branches of spec 20 section 14.5, asks only
+ * other reader, the tracked branches, asks only
  * whether the checkout's own branch is among its remote branches, so that
  * answer is kept as `branch_on_remote`, computed here from the stored list,
  * and the two lists are dropped.

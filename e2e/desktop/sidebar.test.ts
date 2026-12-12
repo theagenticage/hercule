@@ -194,7 +194,7 @@ describe("the sidebar", () => {
     // of its own, which only works. Its second line is Thread 3's question, and Waiting on you
     // lists Thread 3's question under the row's name. Both threads on the
     // offline laptop are away: the idle one shows "offline", and the exited
-    // one shows its age, as spec 17's pose table has it for a session that
+    // one shows its age, as the pose table has it for a session that
     // has exited on an offline runner. A thread the user starts counts as seen
     // when it starts, so a turn that ends while it is not open leaves its row
     // unread, and the name ends ", unread": Thread 5 ended its turn, and Thread

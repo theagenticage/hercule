@@ -30,8 +30,7 @@ import {
 const APP_ORIGIN = "app://hercule";
 
 /**
- * The policy for a page with no saved controller, exactly as spec 17
- * (§Content-Security-Policy) writes it: `connect-src` and `frame-src` are `'none'`.
+ * The policy for a page with no saved controller, exactly as main writes it: `connect-src` and `frame-src` are `'none'`.
  */
 const POLICY_WITHOUT_CONTROLLER =
   "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; frame-src 'none'; img-src 'self' data: blob: https:; font-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'none'";

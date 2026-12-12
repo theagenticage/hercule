@@ -334,8 +334,7 @@ function WorkspaceLane({
           selected={row.id === current}
         />
       ))}
-      {/* The draft is the lane's last row, just as it is the last thread tab.
-         */}
+      {/* The draft is the lane's last row, just as it is the last thread tab. */}
       {lane.draft ? (
         <div className="flex items-center gap-2 rounded-control px-2.5 py-[7px] text-row text-muted">
           {/* The same marker column a thread row has, so the draft's title

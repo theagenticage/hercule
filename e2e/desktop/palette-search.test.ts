@@ -1,7 +1,6 @@
 /**
- * Tests the ⌘K palette's "In transcripts" section in the packaged app (spec
- * 17, §The command palette), signed in to a real controller whose thread runs
- * a scripted transcript:
+ * Tests the ⌘K palette's "In transcripts" section in the packaged app, signed
+ * in to a real controller whose thread runs a scripted transcript:
  *
  * - a typed prefix of a word that only an early message of a long thread
  *   holds lists that thread under "In transcripts", with its title and an

@@ -98,8 +98,8 @@ export default defineConfig(({ command }) => {
       //   real limit is the first-paint budget of 250 kB gzipped, which
       //   scripts/check-bundle-budget.ts checks;
       // - the Office's chunk, 805 kB, three.js and the Office together, which
-      //   loads only when the Office opens. Its real limit is spec 17's
-      //   limit for the Office's chunk, gzipped.
+      //   loads only when the Office opens. Its real limit is the
+      //   desktop's limit for the Office's chunk, gzipped.
       // This limit sits just above the larger of the two, so the warning
       // still fires if either grows a lot.
       chunkSizeWarningLimit: 850,

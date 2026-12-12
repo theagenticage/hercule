@@ -134,7 +134,7 @@ const readCommandResult = (
 
 /**
  * Splits `mcp_tools_<server>__<tool>` into the MCP Server and the tool, as the
- * gateway rule of spec 06 section 6.3 asks. Returns `undefined` for any other
+ * gateway's naming rule asks. Returns `undefined` for any other
  * name, and for a gateway name with no server part or no tool part.
  */
 const splitMcpToolName = (

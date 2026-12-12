@@ -203,9 +203,9 @@ const keyList = BOOTSTRAP_KEYS.join(", ");
 
 /**
  * Writes `config.toml` with the four keys at their defaults when it is absent,
- * so a controller's first run leaves behind the file it would have read (spec
- * 15 sections 6 and 7). Does nothing when the file exists. Fails with
- * `ConfigFileError` when the file cannot be written.
+ * so a controller's first run leaves behind the file it would have read. Does
+ * nothing when the file exists. Fails with `ConfigFileError` when the file
+ * cannot be written.
  *
  * Only the controller calls this. A runner or a `hercule service` command
  * reads the file when it is there and uses the defaults when it is not.

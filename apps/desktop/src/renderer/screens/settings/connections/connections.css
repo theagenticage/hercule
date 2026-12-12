@@ -337,7 +337,7 @@ button.conn-tools:hover {
 }
 
 /* Add a Connection's items have two lines: the type's name, and under it
-   what setting it up takes. Spec 14's narrow menu width. */
+   what setting it up takes. The narrow menu width. */
 .add-conn-menu {
   width: 320px;
 }

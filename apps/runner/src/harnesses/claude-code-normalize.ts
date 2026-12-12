@@ -1981,12 +1981,11 @@ const MODEL_OUTPUT_TYPES: ReadonlySet<string> = new Set(["assistant", "stream_ev
  * Checks whether a message is self-contained: the turn it opens is closed after
  * that same message. Claude sends informational messages after the `result`
  * that closed the last turn, and a turn opened for one of them would wait for
- * a `result` that never comes, so the session would look busy for good (spec
- * 06 section 6.2, synthetic turns). Every message that is not model output is
- * self-contained, including one of a type this build does not know, which
- * becomes an `unknown` item. A message of model output that could not be read
- * also becomes an `unknown` item, and `normalizeFrame` closes its turn after
- * that item as well.
+ * a `result` that never comes, so the session would look busy for good. Every
+ * message that is not model output is self-contained, including one of a type
+ * this build does not know, which becomes an `unknown` item. A message of model
+ * output that could not be read also becomes an `unknown` item, and
+ * `normalizeFrame` closes its turn after that item as well.
  *
  * The same holds for a subagent that woke by itself: a turn its `user` or
  * `system` message opens is closed after that message.

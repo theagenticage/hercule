@@ -1,8 +1,8 @@
 /**
- * The Changes surface: one checkout's diff in the thread's side pane (spec
- * 14 §Change views on the thread surface). The side pane loads this module
- * with `import()` the first time a Changes tab opens, together with the
- * diff's library and its highlighter, so none of it is on the first paint.
+ * The Changes surface: one checkout's diff in the thread's side pane. The
+ * side pane loads this module with `import()` the first time a Changes tab
+ * opens, together with the diff's library and its highlighter, so none of
+ * it is on the first paint.
  */
 import { useEffect, useEffectEvent, useRef, useState, type JSX, type ReactNode } from "react";
 import { flushSync } from "react-dom";

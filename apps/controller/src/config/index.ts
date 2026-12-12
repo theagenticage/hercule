@@ -73,8 +73,7 @@ const parseServeFlags = (
  * controller boot does. `argv` and `env` are passed in rather than read from
  * the process, so a test can use a temporary home exactly the way the binary
  * uses the real one. Nothing here touches the database, because the home
- * functions are shared with the runner, which links no controller state (spec
- * 15 section 3).
+ * functions are shared with the runner, which links no controller state.
  */
 export const layer = (
   argv: ReadonlyArray<string>,

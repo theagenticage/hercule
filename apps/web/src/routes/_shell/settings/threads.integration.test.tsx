@@ -360,7 +360,7 @@ describe("Settings > Threads defaults", () => {
 /* ------------------------------------------------------------------ *
  * The workspace a new thread opens in (#72).
  *
- * The spec gives the copy for this control but not its stored values, so
+ * The design gives the copy for this control but not its stored values, so
  * these tests pin the choice made here: the Workspace control's two
  * options store these `thread.workspace` values: Main workspace ->
  * `primary`, New workspace -> `ephemeral`. There is no None option: a

@@ -7,8 +7,8 @@
  * each, lists them in Waiting on you and in its Go menu. All of them read
  * this one list, so they always agree.
  *
- * Each entry carries two views of the open Requests, because spec 17 asks
- * for different ones:
+ * Each entry carries two views of the open Requests, because the apps need
+ * different ones:
  *
  * - Waiting on you shows the oldest Request, as the dock on the composer and
  *   the Office do;

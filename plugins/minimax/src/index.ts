@@ -24,8 +24,7 @@ const MINIMAX_MARK_PATH =
  * MiniMax as a provider. Its two kinds of API key are not interchangeable, and
  * pi runs both: its built-in `minimax` provider takes the key from
  * `MINIMAX_API_KEY`.
- *
- * What was checked live, and what still needs a real key: spec 16.
+
  */
 const definition: ProviderDefinition = {
   id: "minimax",

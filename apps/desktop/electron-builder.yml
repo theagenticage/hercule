@@ -151,7 +151,7 @@ pacman:
 # replace it in place. `${arch}` is Debian's name for the CPU, amd64 or arm64.
 artifactName: Hercule-linux-${arch}.${ext}
 
-# Spec 17, §Security baseline. Flipping a fuse changes the Electron binary and
+# The security baseline. Flipping a fuse changes the Electron binary and
 # so breaks its ad hoc signature; `resetAdHocDarwinSignature` signs it again,
 # without which an unsigned arm64 build does not start.
 electronFuses:

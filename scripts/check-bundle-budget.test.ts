@@ -232,7 +232,7 @@ describe("check-bundle-budget --main-startup", () => {
     expect(stdout).toContain("is 150.0 kB minified; the budget is 170.0 kB.");
   });
 
-  it("fails a startup file over the budget, and names the file, its size and the spec", async () => {
+  it("fails a startup file over the budget, and names the file, its size and the budget's owner", async () => {
     const file = await createMainBuild(180 * 1024);
 
     const stderr = await readMainStartupFailure(file);
@@ -240,7 +240,7 @@ describe("check-bundle-budget --main-startup", () => {
     expect(stderr).toContain(
       `${relative(root, file)} is 180.0 kB minified, over main's startup budget of 170.0 kB`,
     );
-    expect(stderr).toContain(`Spec 17 §Performance owns the number, in the "Main's startup" row`);
+    expect(stderr).toContain("`MAIN_STARTUP_BUDGET_BYTES` in scripts/check-bundle-budget.ts owns the number");
   });
 
   it("counts the chunks the startup file imports statically", async () => {

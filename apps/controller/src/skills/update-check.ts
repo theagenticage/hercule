@@ -134,7 +134,7 @@ export const makeSkillUpdateChecks = Effect.gen(function* () {
 
   /**
    * Stores an accepted tree on the Skill read in the write transaction, by
-   * the result rules of spec 11:
+   * these result rules:
    *
    * - the current revision's hash clears the available revision;
    * - another revision's hash makes that revision available, so an upstream

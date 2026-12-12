@@ -396,7 +396,7 @@ describe("the top bar", () => {
  * The Threads face groups threads by project, then by workspace, and
  * "Create new thread" opens the project picker (#72).
  *
- * The spec gives the copy but not how a test finds each element, so
+ * The design gives the copy but not how a test finds each element, so
  * these tests assume:
  * - a project's or workspace's group header shows its label as text,
  *   and the `+` beside it is a link whose accessible name says what it
@@ -574,7 +574,7 @@ describe("Create new thread opens the project picker", () => {
  * and holds one row per assistant, oldest first, each linking to the
  * assistant's conversation.
  *
- * The spec gives the dot's tones but not how to find them. These tests
+ * The design gives the dot's tones but not how to find them. These tests
  * assume that the dot carries its presence in `data-presence`, that a
  * loaded session's dot is painted with the live colour (a `bg-live`
  * class), the way the fleet's connectivity dot is, and that the dot of

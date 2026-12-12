@@ -1,6 +1,6 @@
 /**
- * Runs the real Claude Code against the real MCP Gateway, to check what the
- * spec could only assume: that the CLI works on both
+ * Runs the real Claude Code against the real MCP Gateway, to check what was
+ * only assumed before: that the CLI works on both
  * wire eras, that it sees `notifications/tools/list_changed` on each, and that
  * it opens a new MCP session when the gateway answers 404 for the one it
  * holds, as after a controller restart.

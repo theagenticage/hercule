@@ -1657,7 +1657,7 @@ describe("Thread: auto-scroll follows new content", () => {
  * How these tests find the header:
  * - The breadcrumb `Threads`, the slash after it and the title are separate
  *   elements in one row, so the row is the slash's parent element.
- * - The overflow button's accessible name is the glyph `…`, as in spec 14.
+ * - The overflow button's accessible name is the glyph `…`.
  *   It has no `aria-label`; adding one means changing this test.
  */
 describe("Thread: the header is the screen's first row", () => {
@@ -1700,11 +1700,11 @@ describe("Thread: the header is the screen's first row", () => {
  * half of the "Web: composer" table). They drive the app only through
  * `renderApp` and the stubbed `fetch` and `LiveStub`.
  *
- * Where the spec leaves a rendering detail open, these tests make the same
+ * Where the design leaves a rendering detail open, these tests make the same
  * assumptions as `new.integration.test.tsx`:
  * - A lone icon button shows why it is disabled in its `title`.
  * - The accessible names of the send, Steer, Cancel and Stop controls contain
- *   the exact words from the spec ("send", "Steer", "Cancel", "Stop").
+ *   the exact words from the design ("send", "Steer", "Cancel", "Stop").
  */
 describe("Thread: composer read-only fields and model switch", () => {
   it("renders workspace, machine and access mode as read-only values with no menu", async () => {
@@ -2714,7 +2714,7 @@ describe("Thread: answering the agent's questions", () => {
  * - The workspace's other threads are tabs next to the title.
  * - A thread in a workspace offers a link to start a new thread there.
  *
- * The spec defines the text but not how to find these elements. These
+ * The design defines the text but not how to find these elements. These
  * tests assume:
  * - The header is still the breadcrumb's parent element, as above.
  * - A sibling tab is a link to that thread, so the tab strip is found

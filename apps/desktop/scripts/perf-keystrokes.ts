@@ -334,7 +334,7 @@ export async function clearMessageField(page: Inspector): Promise<void> {
   await sleep(200);
 }
 
-/** Prints what typing into the composer cost, as a table. The spec has no budget for it, so none is checked. */
+/** Prints what typing into the composer cost, as a table. It has no budget, so none is checked. */
 export function reportKeystrokeWork(measured: KeystrokeWork): void {
   console.log(
     `\n### Typing into the composer, a thread of 500 transcript rows open (load ${measured.loadAtSpawn.toFixed(1)})\n`,

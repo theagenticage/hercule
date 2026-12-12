@@ -1,6 +1,5 @@
 /**
  * The Content-Security-Policy main sends with every file of the renderer.
- * Spec 17 (§Content-Security-Policy) owns the policy; this module builds it.
  */
 
 /** Returns the WebSocket origin that goes with an http or https URL: `ws:` or `wss:`, same host. */

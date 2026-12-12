@@ -195,8 +195,7 @@ if (refusedArgument !== undefined) {
   );
   app.exit(1);
 } else {
-  // Spec 17 (§Reaching the controller) gives the reason the renderer needs
-  // each of these privileges.
+  // The renderer needs each of these privileges to load from a real origin.
   protocol.registerSchemesAsPrivileged([
     {
       scheme: APP_SCHEME,

@@ -1,7 +1,6 @@
 /**
- * Runs the real `agy` against the real MCP Gateway, to check what spec 06
- * section 10.5 ("The MCP entry") and spec 21 section 3.11 could only measure
- * outside the product: that the entry the Antigravity adapter hands to `agy`
+ * Runs the real `agy` against the real MCP Gateway, to check what could
+ * only be measured outside the product before: that the entry the Antigravity adapter hands to `agy`
  * reaches the gateway with the session's token, on a start and on a resume;
  * what `agy` does when a server is added to the session's list while it runs,
  * and when a 404 comes for a call or for the list; how an

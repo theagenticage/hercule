@@ -1,6 +1,6 @@
 /**
  * Moves each Artifact revision's HTML and data out of the database, into
- * files named by their content's hash.
+ * files named by their content's hash (#1520).
  *
  * `artifact_revisions` is created again with `html_hash` and `data_hash` in
  * place of `html` and `data`: the SHA-256 of the text's UTF-8 bytes, in hex,

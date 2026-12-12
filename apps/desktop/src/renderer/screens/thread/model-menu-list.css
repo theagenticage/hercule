@@ -125,9 +125,8 @@
    its room, so the rows keep their width and are never laid out again when
    the switch ends; only the bar's colour comes back.
 
-   Height is a layout property, which spec 17's motion rule lets transition
-   only where a measurement shows it is cheap (§Measured, "The model menu's
-   fold"): the popover sits in the top layer, so a frame lays out only the
+   Height is a layout property, which the motion rule lets transition
+   only where a measurement shows it is cheap (the model menu's fold): the popover sits in the top layer, so a frame lays out only the
    menu, never the page behind it. */
 @media (prefers-reduced-motion: no-preference) {
   .model-menu-list {

@@ -38,7 +38,7 @@
  * `conversationId`, `toolCall.id`, `toolCall.name`, `toolCall.args`). The text of a command or a file is never
  * searched, so a model cannot plant a field in it.
  *
- * Known limits, recorded in spec 06 section 8.1:
+ * Known limits:
  * - A subagent's `read_file` outside the workspace also waits for an approval
  *   that cannot come. The hook does not run for reads, and `agy` ends the wait
  *   by itself after 60 s with its own error, which the subagent reports.

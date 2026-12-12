@@ -3,7 +3,7 @@ import { buildContentSecurityPolicy } from "./content-security-policy";
 
 describe("buildContentSecurityPolicy", () => {
   it("lets the packaged app connect nowhere before a controller is saved", () => {
-    // Spec 17's policy, word for word, with connect-src 'none'.
+    // The policy, word for word, with connect-src 'none'.
     expect(buildContentSecurityPolicy(null, null)).toBe(
       "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; frame-src 'none'; img-src 'self' data: blob: https:; " +
         "font-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; " +

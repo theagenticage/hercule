@@ -87,7 +87,7 @@ export function AnswerLedger<Id extends string>({
                 ),
               )}
             </span>
-            {/* `--muted`, not the spec's `--faint`: 12px `--faint` on
+            {/* `--muted`, not the design's `--faint`: 12px `--faint` on
                 `--surface` has a contrast of about 2.9:1 in dark mode and
                 2.4:1 in light mode, too low for readable text. The smaller
                 size still ranks it below the describe line. The description is

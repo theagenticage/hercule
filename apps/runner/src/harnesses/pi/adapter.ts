@@ -226,7 +226,7 @@ export const REPROMPT = `You must call ${SUBMIT_RESULT_TOOL} with your answer; d
 /**
  * How many times the runner re-prompts one turn before it reports that the
  * turn gave no answer. More re-prompts would risk a session that never ends.
- * Two is the default spec 06 section 7 sets for pi.
+ * Two is the default for pi.
  */
 const MAX_REPROMPTS = 2;
 

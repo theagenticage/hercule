@@ -1,7 +1,7 @@
 /* The composer's menus, and the project picker: glass popovers. The look is
    the Bureau book's `.pop`, `.pop-h`, `.pop-sec`, `.q-h` and `.line`, from
-   its glance page. The book draws no composer menu, so the widths are spec
-   14's: 320px, 360px for the model menu, and 420px for the workspace and
+   its glance page. The book draws no composer menu, so the widths are the
+   web app's: 320px, 360px for the model menu, and 420px for the workspace and
    machine menus. Each departure from the book says why. */
 .pop {
   /* The browser draws a popover or a dialog with a border, padding and the

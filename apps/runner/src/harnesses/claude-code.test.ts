@@ -1121,7 +1121,7 @@ describe("a Claude Code session", () => {
     expect(started?._tag).toBe("item.started");
     expect(completed?._tag).toBe("item.completed");
     // No `steered` key at all: an input that opened a turn did not steer one,
-    // and `steered: false` would be a third state that the spec does not define.
+    // and `steered: false` would be a third state that the event taxonomy does not define.
     expect(started?.detail).toEqual({ text: "hello" });
     expect(completed?.detail).toEqual({ text: "hello" });
     expect(started?.turnId).toBe(sent.turnId);

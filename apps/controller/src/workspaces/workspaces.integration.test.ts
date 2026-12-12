@@ -5,7 +5,7 @@ import type { Workspace } from "@hercule/contract";
  * what a listing returns, and how a workspace is disposed of or lost.
  *
  * The frames are read off the wire as plain objects, by the field names the
- * spec gives them, so a controller that sends a differently shaped
+ * protocol gives them, so a controller that sends a differently shaped
  * `workspaceProvision` fails here rather than on a runner.
  */
 import { describe, expect, it } from "vitest";

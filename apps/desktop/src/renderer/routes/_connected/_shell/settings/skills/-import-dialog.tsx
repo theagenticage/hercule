@@ -62,10 +62,10 @@ const formatSkillCount = (count: number): string =>
   `${String(count)} ${count === 1 ? "skill" : "skills"}`;
 
 /**
- * Renders the import dialog for `folder`, the folder the user picked (spec
- * 17 §Settings, Skills, Import from a folder). It imports the skills the
- * user leaves checked, one at a time: main builds a skill's archive, then
- * `skill.import` sends it, so the renderer holds one archive at a time.
+ * Renders the import dialog for `folder`, the folder the user picked. It
+ * imports the skills the user leaves checked, one at a time: main builds a
+ * skill's archive, then `skill.import` sends it, so the renderer holds one
+ * archive at a time.
  *
  * - A refusal, by main or by the controller, shows under its row, and the
  *   import goes on with the next skill.

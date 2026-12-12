@@ -150,7 +150,7 @@ const startThread = async (arranged: Arranged): Promise<string> => {
 // An adapter writes the tool part of the gateway's name: the part after `notion__`.
 const toolPart = (tool: string) =>
   buildToolName({ serverName: SERVER, tool }).slice(`${SERVER}__`.length);
-// The example of spec 21 section 3.4.
+// A tool name changed to fit, with its hash suffix.
 const CHANGED = "search_pages_52ac82";
 
 const withServerPlugin = (run: (arranged: Arranged) => Promise<void>) =>

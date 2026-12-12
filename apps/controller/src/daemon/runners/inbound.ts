@@ -221,7 +221,7 @@ const make = Effect.gen(function* () {
    * that exited after the copy would otherwise free its slot here, and this
    * controller would start the next queued session or send the next queued
    * input, which the new machine then hands out again from its copy. The
-   * frames held back by a seal are lost, which spec 03 section 8.2 accepts
+   * frames held back by a seal are lost, which is accepted
    * for session events reported between the copy and the runner's reconnect
    * to the new machine. While a freeze lasts, the queue waits behind the
    * held frame, so the frames are still applied in order once it ends.
