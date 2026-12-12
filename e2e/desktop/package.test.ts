@@ -85,7 +85,7 @@ function describeFuseState(state: unknown): string {
 }
 
 describe("the release package", () => {
-  it("has its fuses set as FUSES lists them", async () => {
+  it("has its fuses set as RELEASE_FUSES lists them", async () => {
     const fuses = await readFuses("release");
 
     const checked = Object.fromEntries(
