@@ -389,6 +389,18 @@ export const UI_SCREENS: ReadonlyArray<UiScreen> = [
       { selector: ".zoom .icon-btn svg", kind: "mark" },
     ],
   },
+  // A finished run whose workspace cleanup was refused: the Workspace row's long note wraps, and
+  // Delete workspace… after it stays whole, in view and with room for its focus ring.
+  {
+    name: "run-cleanup-refused",
+    path: "run.html?state=cleanup-refused",
+    contentSelector: "section.run-page h1.run-state",
+    nonTextParts: [
+      { selector: ".tab-tools .seg", kind: "boundary" },
+      { selector: "button.node", kind: "boundary" },
+      { selector: ".run-state .mark", kind: "mark" },
+    ],
+  },
   {
     name: "discussions",
     path: "discussions.html",

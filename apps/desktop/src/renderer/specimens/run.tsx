@@ -7,7 +7,9 @@
  *
  * - `?state=waiting`, the default, opens the run that waits for an
  *   approval; `?state=failed` opens the run that failed at its iteration
- *   limit. The book has neither of the text generation states,
+ *   limit; `?state=cleanup-refused` opens that run once the cleanup of its
+ *   workspace was refused, so its Workspace row holds a long note and
+ *   Delete workspace…, which the book does not draw. The book has neither of the text generation states,
  *   `text-generation-done`, `text-generation-waiting` and
  *   `text-generation-off`, which open a run of Screen mail (run-fixture.ts);
  * - `&steps=timeline` shows the steps on a timeline, rather than as a graph;

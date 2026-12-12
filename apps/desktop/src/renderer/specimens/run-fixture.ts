@@ -186,6 +186,26 @@ const buildReviewLoop = (
   },
 ];
 
+/**
+ * The failed run's workspace after its automatic cleanup was refused: git
+ * would not remove a worktree with changes in it. The note that says so is
+ * long, and Delete workspace… follows it on the run's page.
+ */
+const REFUSED_WORKSPACE: Workspace = buildWorkspace({
+  id: "w-release-2-13",
+  runnerId: STUDIO_MAC.id,
+  kind: "ephemeral",
+  retentionPolicy: "automatic",
+  message: "git worktree remove refused: the worktree holds 3 modified files and 1 untracked file",
+  checkouts: [
+    {
+      ...buildCheckout("r-hercule", "release/2.13.0"),
+      form: "worktree",
+      startingRevision: { kind: "remote", branch: "main" },
+    },
+  ],
+});
+
 /** The failed run: Friday 25 September at 14:00, failed at the review loop's limit after 40 minutes. */
 const FAILED_RUN: FixtureRun = {
   createdAt: "2026-09-25T14:00:00.000Z",
@@ -588,6 +608,7 @@ const TEXT_GENERATION_RUN_RECORDS = {
 export const RUN_RECORDS = {
   waiting: buildRunRecords(WAITING_RUN, 1),
   failed: buildRunRecords(FAILED_RUN, 101),
+  "cleanup-refused": buildRunRecords({ ...FAILED_RUN, workspace: REFUSED_WORKSPACE }, 101),
   ...TEXT_GENERATION_RUN_RECORDS,
 } as const satisfies Record<string, RunRecords>;
 
