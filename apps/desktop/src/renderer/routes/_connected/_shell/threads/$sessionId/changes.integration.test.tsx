@@ -10,7 +10,7 @@
  * tested here is which reads the surface makes and what it shows of them,
  * and the library's own drawing is checked by the goldens.
  */
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -40,6 +40,8 @@ import { forgetSidePaneLayouts } from "../../../../../screens/side-pane/use-side
 import { forgetViewedFiles } from "../../../../../screens/changes/use-viewed-files";
 
 vi.mock("../../../../../screens/changes/diff-view", () => ({
+  DiffList: (props: ComponentProps<"div">) => <div {...props} />,
+  revealNote: () => false,
   DiffView: ({ patch }: { readonly patch: string; readonly emptyNotice: ReactNode }) => (
     <pre data-testid="patch">{patch}</pre>
   ),

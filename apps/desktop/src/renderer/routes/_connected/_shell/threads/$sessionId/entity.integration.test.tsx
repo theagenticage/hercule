@@ -39,8 +39,11 @@ import {
   changeSidePaneLayout,
   forgetSidePaneLayouts,
 } from "../../../../../screens/side-pane/use-side-pane";
+import type { ComponentProps } from "react";
 
 vi.mock("../../../../../screens/changes/diff-view", () => ({
+  DiffList: (props: ComponentProps<"div">) => <div {...props} />,
+  revealNote: () => false,
   preloadDiffHighlighter: () => Promise.resolve(),
   DiffView: ({ notes }: { readonly notes: readonly DiffNote[] }) => (
     <div className="stub-diff">
