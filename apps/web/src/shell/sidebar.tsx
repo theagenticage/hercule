@@ -19,6 +19,7 @@ import {
 import { useLiveInvalidation } from "../app/live-invalidation";
 import { settingsQuery } from "../app/queries";
 import { unseenNotificationsQuery } from "../app/screen-queries";
+import { describePaletteKey } from "./command-palette";
 import { ORCHESTRATION_NAV, SEPARATOR, chooseFaceForPath, type Face, type NavItem } from "./nav";
 import { Pulse } from "./pulse";
 import { ThreadsFace } from "./threads-face";
@@ -148,29 +149,47 @@ function OrchestrationFace({
  * The sidebar, with two faces: threads and orchestration. The current screen
  * picks the face. The segmented switch overrides that choice until the user
  * navigates to another path.
+ *
+ * Search, above the switch, opens the command palette (`onSearch`), and shows
+ * the chord that opens it from anywhere.
  */
 export function Sidebar({
   settings,
   client,
   queryClient,
   live,
+  onSearch,
 }: {
   readonly settings: SettingsState;
   readonly client: HerculeClient;
   readonly queryClient: QueryClient;
   readonly live: Live;
+  readonly onSearch: () => void;
 }): JSX.Element {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const [override, setOverride] = useState<{ path: string; face: Face } | null>(null);
 
   const face = override?.path === pathname ? override.face : chooseFaceForPath(pathname);
   const rows = resolveThreadRowsMode(settings.user["ui.threadRows"]);
+  const paletteKey = describePaletteKey();
 
   return (
     <div className="flex h-dvh w-[244px] shrink-0 flex-col border-r border-line-soft bg-surface px-2.5 pt-3.5 pb-3">
       <div className="flex items-baseline px-2.5 pt-1 pb-3.5 text-lead font-emph text-ink">
         <Logo />
       </div>
+
+      <button
+        type="button"
+        onClick={onSearch}
+        aria-keyshortcuts={paletteKey.aria}
+        className="mb-2.5 flex w-full cursor-pointer items-center gap-2 rounded-control border border-line-soft px-2.5 py-[5px] text-left text-row text-muted hover:bg-line-soft hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-live"
+      >
+        Search
+        <kbd className="ml-auto rounded-[4px] border border-line px-1 font-mono text-label leading-[1.5] text-faint">
+          {paletteKey.label}
+        </kbd>
+      </button>
 
       <SegmentedControl
         aria-label="Sidebar face"

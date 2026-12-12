@@ -185,6 +185,25 @@ describe("Side pane: opening and closing", () => {
     expect(screen.getByRole("complementary", { name: "Side pane" })).toBe(pane);
   });
 
+  it("lets Esc close the command palette before it leaves the maximized pane", async () => {
+    const user = userEvent.setup();
+    await openThread();
+    const pane = await openPane(user);
+    await user.click(within(pane).getByRole("button", { name: "Maximize the side pane" }));
+    const maximize = within(pane).getByRole("button", { name: "Maximize the side pane" });
+
+    await user.keyboard("{Control>}k{/Control}");
+    await screen.findByRole("dialog", { name: "Search" });
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
+    expect(maximize.getAttribute("aria-pressed")).toBe("true");
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(maximize.getAttribute("aria-pressed")).toBe("false");
+    });
+  });
+
   it("opens from the tally pill, which then hides it again", async () => {
     const user = userEvent.setup();
     await openThread();

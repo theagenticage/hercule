@@ -7,6 +7,7 @@ export { cn } from "./primitives/cn";
 export { Button, buildButtonClassName, type ButtonVariant } from "./primitives/button";
 export { Checkbox, ChoiceInput } from "./primitives/checkbox";
 export { Drawer } from "./primitives/drawer";
+export { useScrimGutter } from "./primitives/scrim-gutter";
 export { ImageLightbox, type LightboxImage } from "./primitives/image-lightbox";
 export { Input } from "./primitives/input";
 export { Label } from "./primitives/label";

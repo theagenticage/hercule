@@ -1,6 +1,6 @@
 import type { JSX } from "react";
 import type { RepositorySubmission } from "@hercule/client-core";
-import { Field, Input, Select } from "@hercule/ui";
+import { Field, Input, Select, useScrimGutter } from "@hercule/ui";
 
 /**
  * One source in the New project form. For now the only kind of source is a
@@ -58,6 +58,7 @@ export function NewProjectDialog({
   readonly onSubmit: () => void;
   readonly onClose: () => void;
 }): JSX.Element {
+  useScrimGutter(true);
   return (
     <div
       className="fixed inset-0 z-40 flex justify-center overflow-y-auto bg-scrim pt-[12vh] pb-8"
