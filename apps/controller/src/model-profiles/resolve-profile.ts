@@ -43,6 +43,8 @@ import type { StoredModelProfile } from "./repository";
 export interface ConnectedRunner {
   readonly id: string;
   readonly name: string;
+  /** The harnesses its build has an adapter for, or null before its first report. */
+  readonly adapters: ReadonlyArray<string> | null;
 }
 
 /** Everything resolving needs, read once. */
@@ -70,17 +72,23 @@ const MOST_ACTIONABLE_FIRST = [
 /**
  * Describes why an account cannot run in the harness on the connected runners
  * that are in `state`. The sentence names the account, the harness or the
- * machines, and says where to fix it. `holdsToken` tells a token from a key,
- * for a missing or an expired credential. `not-signed-in` is only reached by
- * an account that signs in on each machine, because the controller keeps the
- * credential of the others. `floorToUpdateTo` ends the instruction to update
- * a harness that is too old (see `describeFloorToUpdateTo`).
+ * machines, and says where to fix it. `machines` names the runners in
+ * `state`. `harness-missing` covers two causes with different remedies, so
+ * `noAdapterMachines` names those of them whose build has no adapter for the
+ * harness: installing it there does not help, updating Hercule does. When
+ * `machines` holds both kinds, both remedies are said. `holdsToken` tells a
+ * token from a key, for a missing or an expired credential. `not-signed-in`
+ * is only reached by an account that signs in on each machine, because the
+ * controller keeps the credential of the others. `floorToUpdateTo` ends the
+ * instruction to update a harness that is too old (see
+ * `describeFloorToUpdateTo`).
  */
 const describeRunnerProblem = (
   state: (typeof MOST_ACTIONABLE_FIRST)[number],
   accountName: string,
   harnessName: string,
   machines: ReadonlyArray<string>,
+  noAdapterMachines: ReadonlyArray<string>,
   holdsToken: boolean,
   floorToUpdateTo: string,
 ): string => {
@@ -97,8 +105,19 @@ const describeRunnerProblem = (
         : `${accountName} has no key. Add one in Settings › Providers.`;
     case "harness-too-old":
       return `${harnessName} on ${joinNames(machines)} is older than this version of Hercule supports. Update it there${floorToUpdateTo}.`;
-    case "harness-missing":
-      return `${harnessName} is not installed on ${joinNames(machines)}. Install it there.`;
+    case "harness-missing": {
+      const notInstalled = machines.filter((machine) => !noAdapterMachines.includes(machine));
+      return [
+        notInstalled.length === 0
+          ? null
+          : `${harnessName} is not installed on ${joinNames(notInstalled)}. Install it there.`,
+        noAdapterMachines.length === 0
+          ? null
+          : `Hercule on ${joinNames(noAdapterMachines)} cannot run ${harnessName}. Update Hercule there.`,
+      ]
+        .filter((sentence) => sentence !== null)
+        .join(" ");
+    }
   }
 };
 
@@ -207,9 +226,9 @@ const findEntryProblem = (
   if (!rows.some((row) => row.state === "ready")) {
     const state = MOST_ACTIONABLE_FIRST.find((one) => rows.some((row) => row.state === one));
     if (state !== undefined) {
-      const machines = world.connectedRunners
-        .filter((runner) => rows.some((row) => row.runnerId === runner.id && row.state === state))
-        .map((runner) => runner.name);
+      const runners = world.connectedRunners.filter((runner) =>
+        rows.some((row) => row.runnerId === runner.id && row.state === state),
+      );
       const secretName = findCredentialSecretName(choice.kind);
       return {
         reason: state,
@@ -217,7 +236,12 @@ const findEntryProblem = (
           state,
           accountName,
           harnessName,
-          machines,
+          runners.map((runner) => runner.name),
+          // A runner that has reported and lists no adapter for the harness
+          // lacks the adapter, as `decideHarnessOnRunner` decides.
+          runners
+            .filter((runner) => runner.adapters !== null && !runner.adapters.includes(harnessId))
+            .map((runner) => runner.name),
           secretName === "token",
           describeFloorToUpdateTo(harnessId),
         ),
