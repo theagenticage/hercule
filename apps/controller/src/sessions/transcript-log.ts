@@ -289,18 +289,20 @@ export const readOpenTurnId = (
  * - With `itemId`, it reads only that item's text, from the item's
  *   `item.started` row on.
  *
- * The start row is found by walking the agent's rows back from the newest.
- * The walk stops at the first row that is the start row or any `turn.started`.
- * So neither the walk nor the read ever covers more than the current turn,
- * and a caller that reads each item as it completes reads each item once.
- * When the walk stops at another turn's `turn.started`, the start row is
- * missing, and it returns no entries.
+ * The start row is the agent's newest row with the asked turn id and, for an
+ * item, the asked item id, found by walking the agent's rows back from the
+ * newest. For the agent's current turn the walk stops within that turn. The
+ * asked turn need not be the current one: a harness can report the end of a
+ * turn, or the end of one of its items, after the next turn has started
+ * (Codex does), and that turn's text is still read. Only the current
+ * process's rows count, as in `readTurnStanding`: a harness may use a turn id
+ * again in a new process, and the earlier turn's text is not this one's. When
+ * the start row is missing, it returns no entries.
  *
- * The walk does not stop at a `turn.completed`. The harness can report the end
- * of an earlier turn after this turn has started, so that row can be stored
- * between this turn's start and its end. Stopping there would lose the text
- * after it, such as an assistant's reply or a subagent's result. The deltas
- * are still filtered by `turnId`, so the earlier turn's text is not read.
+ * Only deltas with the asked turn id are read, so the text of another turn
+ * never joins it, also when the read covers that turn's rows: a later turn
+ * started after the asked one, or the end of an earlier turn stored between
+ * the asked turn's start and its end.
  *
  * Only rows already written are read, so a caller that reads inside the
  * transaction applying a turn's end also sees the rows that end flushed.
@@ -312,33 +314,22 @@ export const readAssistantTexts = (
   Effect.gen(function* () {
     const session = uuidFromString(sessionId);
     const agent = buildAgentClause(sql, subagentId);
-    const found = yield* sql<{
-      readonly position: number;
-      readonly tag: string;
-      readonly turnId: string | null;
-      readonly itemId: string | null;
-    }>`
-      SELECT position, json_extract(event, '$._tag') AS tag,
-             json_extract(event, '$.turnId') AS turnId, json_extract(event, '$.itemId') AS itemId
-      FROM session_stream
+    // `INDEXED BY`: see `readTurnStanding`.
+    const found = yield* sql<{ readonly position: number }>`
+      SELECT position FROM session_stream INDEXED BY session_stream_agent
       WHERE session_id = ${session} AND ${agent}
-        AND (json_extract(event, '$._tag') = 'turn.started'
-             ${
-               itemId === undefined
-                 ? sql``
-                 : sql`OR (json_extract(event, '$._tag') = 'item.started'
-                           AND json_extract(event, '$.itemId') = ${itemId})`
-             })
+        AND runner_seq > (SELECT stream_base FROM sessions WHERE id = ${session})
+        AND json_extract(event, '$.turnId') = ${turnId}
+        ${
+          itemId === undefined
+            ? sql`AND json_extract(event, '$._tag') = 'turn.started'`
+            : sql`AND json_extract(event, '$._tag') = 'item.started'
+                  AND json_extract(event, '$.itemId') = ${itemId}`
+        }
       ORDER BY position DESC LIMIT 1
     `;
     const start = found[0];
-    const isStartRow =
-      start !== undefined &&
-      start.turnId === turnId &&
-      (itemId === undefined
-        ? start.tag === "turn.started"
-        : start.tag === "item.started" && start.itemId === itemId);
-    if (!isStartRow) return [];
+    if (start === undefined) return [];
     const rows = yield* sql<{ readonly itemId: string; readonly delta: string }>`
       SELECT json_extract(event, '$.itemId') AS itemId, json_extract(event, '$.delta') AS delta
       FROM session_stream
