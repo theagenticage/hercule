@@ -1416,6 +1416,36 @@ describe("buildThreadBlocks", () => {
       );
     }
 
+    // A turn cut short by the next turn's start, whose late end lands afterwards: the
+    // wait ends at that late end, or at a resolve that came in between, never at the
+    // last row seen before the cut.
+    const cutShort = (...late: TranscriptRow[]) =>
+      findBlock(
+        buildThreadBlocks(
+          [
+            buildTurnStarted("t1", 0),
+            ...buildUserMessage("t1", "u1", 0, "Clean up"),
+            buildText("t1", "a1", 1, "Cleaning up."),
+            buildRequestOpened(4),
+            buildTurnStarted("t2", 100),
+            ...late,
+          ],
+          buildSessionAgentState(IDLE),
+        ),
+        "ending",
+        "ending:t1",
+      );
+    expect(describeTurnEnding(cutShort())).toBe("Cut short");
+    expect(describeTurnEnding(cutShort(buildTurnCompleted("t1", 95, "interrupted")))).toBe(
+      "Stopped after 4s",
+    );
+    expect(
+      describeTurnEnding(cutShort(resolve(50), buildTurnCompleted("t1", 95, "interrupted"))),
+    ).toBe("Stopped after 49s");
+    expect(
+      describeTurnEnding(cutShort(buildTurnCompleted("t1", 95, "interrupted"), resolve(96))),
+    ).toBe("Stopped after 4s");
+
     // Two Requests that overlap count once, and a later one is left out too.
     const second: OpenRequest = { ...REQUEST, requestId: "r2", itemId: "c2" };
     const third: OpenRequest = { ...REQUEST, requestId: "r3", itemId: "c2" };

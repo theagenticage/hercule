@@ -15,7 +15,7 @@ import { describe, expect, it } from "vitest";
 import { appendPromptContext, type SessionRequest, type TranscriptRow } from "@hercule/contract";
 import type { AgentState } from "./agent-state";
 import { buildTurns } from "./turns";
-import { describeTurnDivider, showsTurnDivider } from "./turn-divider";
+import { describeTurnDivider, describeTurnEnding, showsTurnDivider } from "./turn-divider";
 
 const SESSION_ID = "session-1";
 
@@ -1580,6 +1580,20 @@ describe("buildTurns waits", () => {
     expect(
       readDivider([...parked(), completed("t1", 50, "failed")], AGENT_ASKING_NOTHING, 500),
     ).toBe("Failed after 4s");
+  });
+
+  it("ends a wait at its turn's late end, after the next turn started, or at a resolve before it", () => {
+    const cutShort = (...late: TranscriptRow[]) =>
+      buildTurns([...parked(), started("t2", 100), ...late], AGENT_ASKING_NOTHING).turns[0]!;
+    expect(describeTurnEnding(cutShort(completed("t1", 95, "interrupted")))).toBe(
+      "Stopped after 4s",
+    );
+    expect(
+      describeTurnEnding(cutShort(resolved(50, "r-c1"), completed("t1", 95, "interrupted"))),
+    ).toBe("Stopped after 49s");
+    expect(
+      describeTurnEnding(cutShort(completed("t1", 95, "interrupted"), resolved(96, "r-c1"))),
+    ).toBe("Stopped after 4s");
   });
 
   it("counts overlapping Requests once and leaves out a later one too", () => {

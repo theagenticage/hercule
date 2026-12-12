@@ -283,7 +283,7 @@ interface BuildingTurn {
   lastStartedItemId: string | null;
   /** The turn's ending, once it ended. A late `turn.completed` can still change a cut-short one. */
   ending: BuildingEnding | null;
-  /** The spans the turn sat parked on a Request. Its end closes any still open. */
+  /** The spans the turn sat parked on a Request. Its `turn.completed` closes any still open. */
   waits: BuildingWait[];
 }
 
@@ -486,7 +486,10 @@ export const buildThreadBlocks = (
 
   const finishTurn = (turn: BuildingTurn, at: string, endState: TurnEndState | null): void => {
     closeStretch(turn, at);
-    endWaits(turn.waits, at);
+    // Only a real end closes the turn's waits. A turn cut short ends at its
+    // last row only for now: its late `turn.completed` can still land, and a
+    // cut-short ending has no duration to measure meanwhile.
+    if (endState !== null) endWaits(turn.waits, at);
     turn.finished = true;
     // A turn that completed draws no ending, but its slot is kept: a late end
     // can still change the ending of a turn that was cut short.
@@ -504,6 +507,7 @@ export const buildThreadBlocks = (
     if (ending === null || ending.endState !== null) return;
     ending.endState = endState;
     ending.at = at;
+    endWaits(turn.waits, at);
   };
 
   const closeStretch = (turn: BuildingTurn, at: string): void => {
