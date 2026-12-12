@@ -1663,6 +1663,36 @@ describe("a turn", () => {
         { fake: steerFake(() => []), spec: { accessMode: "full-access" } },
       ));
 
+    it("names the Queued Input on the message of the input that opened the turn and of the steer", () =>
+      run(
+        (h) =>
+          Effect.gen(function* () {
+            yield* h.start();
+            yield* h.adapter.sendInput(SESSION, buildInput("Go.", { inputId: "input-opened" }));
+            yield* h.untilReceived("session/prompt");
+
+            const sending = yield* Effect.forkChild(
+              h.adapter.sendInput(SESSION, buildInput("More.", { inputId: "input-steered" })),
+            );
+            yield* h.untilReceived("session/prompt", 2);
+            h.harness().sendLine(
+              JSON.stringify(buildPromptReply(h.received("session/prompt")[1]?.id, 1)),
+            );
+
+            expect(yield* Fiber.join(sending)).toMatchObject({ delivery: "steered" });
+            expect(
+              h
+                .tags("item.started")
+                .filter((event) => event.kind === "user_message")
+                .map((event) => event.detail),
+            ).toEqual([
+              { text: "Go.", inputId: "input-opened" },
+              { text: "More.", steered: true, inputId: "input-steered" },
+            ]);
+          }),
+        { fake: steerFake(() => []), spec: { accessMode: "full-access" } },
+      ));
+
     it("fails with HarnessProtocolError and ends the process when agy does not confirm within the budget", () =>
       run(
         (h) =>

@@ -178,7 +178,10 @@ interface Fake {
   readonly contexts: Array<SessionStartContext>;
   /** How many markers have reached the watch. A count above zero proves the watch is listening. */
   readonly heard: () => number;
+  /** Every input the adapter delivered, without its Queued Input's id, which `inputIds` holds. */
   readonly inputs: Array<TurnInput>;
+  /** The Queued Input id of each input in `inputs`, in the same order. */
+  readonly inputIds: Array<string | undefined>;
   /** How many `sendInput` calls have begun, including ones still waiting on `inputGate`. */
   readonly inputsBegun: () => number;
   /**
@@ -220,6 +223,7 @@ const createFake = (): Fake => {
   let inputsBegun = 0;
   const contexts: Array<SessionStartContext> = [];
   const inputs: Array<TurnInput> = [];
+  const inputIds: Array<string | undefined> = [];
   const interrupted: Array<{ readonly sessionId: string; readonly subagentId?: string }> = [];
   const answered: Array<readonly [string, string, RequestResolution]> = [];
   const stops: Array<{ readonly sessionId: string; readonly reason: ExitReason }> = [];
@@ -228,6 +232,7 @@ const createFake = (): Fake => {
     contexts,
     heard: () => heard,
     inputs,
+    inputIds,
     inputsBegun: () => inputsBegun,
     inputGate: undefined,
     interrupted,
@@ -293,7 +298,9 @@ const createFake = (): Fake => {
               );
             }
             if (fake.fails !== undefined) return Effect.fail(fake.fails);
-            inputs.push(input);
+            const { inputId, ...delivered } = input;
+            inputs.push(delivered);
+            inputIds.push(inputId);
             return Effect.succeed({ turnId: TURN, delivery: "opened" } as const);
           }),
         ),
@@ -1763,7 +1770,7 @@ describe("a session that cannot run here", () => {
 });
 
 describe("what the runner sends back for input, interrupts and answers", () => {
-  it("reports a delivered input with the delivery the adapter returned", async () => {
+  it("hands the adapter each input with its Queued Input's id, and reports it delivered with the delivery the adapter returned", async () => {
     const fake = createFake();
     const { supervisor, sent } = buildConnection(fake);
 
@@ -1782,6 +1789,8 @@ describe("what the runner sends back for input, interrupts and answers", () => {
     );
 
     expect(fake.inputs).toEqual([START_INPUT, { text: "hi" }]);
+    // Both frames name the Queued Input they carry by `requestId`.
+    expect(fake.inputIds).toEqual([START_REQUEST, REQUEST]);
     expect(listInputResults(sent)).toEqual([
       { _tag: "sessionInputResult", requestId: START_REQUEST, ok: true, delivery: "opened" },
       { _tag: "sessionInputResult", requestId: REQUEST, ok: true, delivery: "opened" },

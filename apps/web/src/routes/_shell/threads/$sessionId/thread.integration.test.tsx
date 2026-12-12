@@ -2029,6 +2029,68 @@ describe("Thread: an exited thread that can be resumed", () => {
   });
 });
 
+describe("Thread: a message on its way that reaches the transcript", () => {
+  // The inputs read below always answers the input as queued and handed to
+  // the runner: it is held, as when the transcript's row arrives before the
+  // next read of the inputs. Only the row can end the "sending…" bubble.
+  const SENT = buildQueuedInput({
+    text: "What about the tests?",
+    sentAt: "2026-09-08T10:02:00.010Z",
+  });
+  const TRANSCRIPT = buildTwoCompletedTurns();
+
+  /** Opens the idle thread with `SENT` on its way, and pushes `rows` on its stream once subscribed. */
+  const openAndPush = async (rows: readonly TranscriptRow[]): Promise<void> => {
+    const { live } = await openApp(buildSession({ status: "idle" }), TRANSCRIPT, {
+      [`GET /api/v1/sessions/${SESSION_ID}/inputs`]: { body: { items: [SENT] } },
+    });
+    // An earlier message with the same words does not stand in for this one.
+    expect(await screen.findByText("sending…")).toBeDefined();
+    expect(screen.getAllByText("What about the tests?")).toHaveLength(2);
+    await waitFor(() => {
+      expect(live.topics()).toContain(buildSessionStreamTopic(SESSION_ID));
+    });
+    act(() => {
+      live.push(buildSessionStreamTopic(SESSION_ID), {
+        _tag: "delta",
+        items: rows,
+        cursor: String(rows.at(-1)!.position),
+      });
+    });
+  };
+
+  /** Returns the rows of the turn `SENT` opens, its message's detail extended by `detail`. */
+  const buildSentTurn = (detail: Readonly<Record<string, unknown>>): TranscriptRow[] =>
+    [
+      ...buildTurnStart("t3", "2026-09-08T10:02:01.000Z"),
+      ...buildUserMessage("t3", "2026-09-08T10:02:01.100Z", "u3", SENT.text, detail),
+    ].map((event, index) =>
+      buildTranscriptRow(TRANSCRIPT.length + index, {
+        ...event,
+        eventId: `e${TRANSCRIPT.length + index}`,
+      }),
+    );
+
+  it("draws the message once, from the transcript, as soon as its row names the input", async () => {
+    await openAndPush(buildSentTurn({ inputId: SENT.id }));
+
+    await waitFor(() => {
+      expect(screen.queryByText("sending…")).toBeNull();
+    });
+    // The earlier message and the one just delivered, each once.
+    expect(screen.getAllByText("What about the tests?")).toHaveLength(2);
+  });
+
+  it("keeps the bubble while the inputs read it queued when the row names no input, as an older runner writes it", async () => {
+    await openAndPush(buildSentTurn({}));
+
+    await waitFor(() => {
+      expect(screen.getAllByText("What about the tests?")).toHaveLength(3);
+    });
+    expect(screen.getByText("sending…")).toBeDefined();
+  });
+});
+
 describe("Thread: an exited thread that cannot be resumed", () => {
   it.each<[string, string | null]>([
     ["its transcript is gone", null],

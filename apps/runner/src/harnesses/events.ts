@@ -39,6 +39,11 @@ export const ensureId = (given: string): string =>
  * When another session's agent sent the input, that session's id goes in
  * `detail.senderSessionId`. The key is absent otherwise.
  *
+ * The id of the Queued Input the message delivers goes in `detail.inputId`,
+ * so a client can tell exactly which input the message is, also when two
+ * inputs have the same text. The key is absent on a message no Queued Input
+ * stands behind, such as an answer to a question or a subagent's brief.
+ *
  * The warning lists every skipped skill, so an input gets at most one. It
  * belongs to `turnId`, the turn the input opened or steered. An adapter skips
  * a skill when its `SKILL.md` is missing, is not a regular file, or leads
@@ -70,6 +75,8 @@ export const buildUserMessage = (input: {
     | undefined;
   /** The session whose agent sent the input, or undefined when no other agent did. */
   readonly senderSessionId?: string | undefined;
+  /** The Queued Input the message delivers, or undefined when the message delivers none. */
+  readonly inputId?: string | undefined;
   /** The harness's own ids for the item, if the adapter has any. */
   readonly harnessRefs?: Readonly<Record<string, string>>;
 }): ReadonlyArray<HarnessEvent> => {
@@ -97,6 +104,7 @@ export const buildUserMessage = (input: {
         ? {}
         : { skills: [...new Set(input.skillReferences.map((skill) => skill.referenceName))] }),
       ...(input.senderSessionId === undefined ? {} : { senderSessionId: input.senderSessionId }),
+      ...(input.inputId === undefined ? {} : { inputId: input.inputId }),
     },
     ...(input.harnessRefs === undefined ? {} : { harnessRefs: input.harnessRefs }),
   } as const;

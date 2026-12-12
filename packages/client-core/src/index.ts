@@ -830,6 +830,7 @@ export { describeModelRow } from "./threads/model-menu-details";
 export { findOpenItem } from "./threads/open-item";
 export {
   canSteerQueuedInputs,
+  dropInputsInTranscript,
   splitQueuedInputs,
   type QueuedInputPlaces,
 } from "./threads/queued-inputs";

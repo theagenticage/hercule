@@ -23,6 +23,11 @@ describe("buildUserMessage", () => {
     expect(detail).toEqual({ text: "hi", skills: ["review", "webshop:release"] });
   });
 
+  it("names the Queued Input the message delivers, and leaves the key out on a message that delivers none", () => {
+    expect(readDetail({ ...base, inputId: "input-1" })).toEqual({ text: "hi", inputId: "input-1" });
+    expect(readDetail(base)).toEqual({ text: "hi" });
+  });
+
   it("omits the skills when none was translated", () => {
     expect(readDetail({ ...base, skillReferences: [] })).toEqual({ text: "hi" });
     expect(readDetail(base)).toEqual({ text: "hi" });
