@@ -461,35 +461,48 @@ const buildExactPathspecs = (
       : []),
   ]);
 
+/** The options of every patch git reads: no external diff or textconv, renames found, `a/` and `b/` before the paths. */
+const PATCH_OPTIONS = [
+  "--patch",
+  "--no-color",
+  "--no-ext-diff",
+  "--no-textconv",
+  "--find-renames",
+  "--ignore-submodules=dirty",
+  "--src-prefix=a/",
+  "--dst-prefix=b/",
+];
+
 /**
- * Reads the File Diff of `path` from a comparison: its listed entry and git's
- * patch of exactly that path. Returns undefined when the comparison does not
- * list the path, because it did not change in the scope. The patch is left out
- * for a binary file, a file whose content was left out, and a patch over
- * `MAX_PATCH_BYTES`.
+ * Returns the File Diff of `file` when it needs no patch from git: its
+ * content was left out of the snapshot, or it is binary. Returns undefined
+ * when git must read its patch.
+ */
+const answerWithoutPatch = (diff: TreeDiff, file: ChangedFile): FileDiff | undefined => {
+  const omitted = diff.omitted.get(file.path);
+  if (omitted !== undefined) return { ...file, patch: null, patchOmitted: omitted.reason };
+  if (file.binary) return { ...file, patch: null, patchOmitted: "binary" };
+  return undefined;
+};
+
+/**
+ * Reads the File Diff of `file`, a file the comparison lists, with git's
+ * patch of exactly that path. The patch is left out for a binary file, a
+ * file whose content was left out, and a patch over `MAX_PATCH_BYTES`. Fails
+ * with a message for the user when git cannot read the patch.
  */
 const readPatch = (
   repository: OpenRepository,
   diff: TreeDiff,
-  path: string,
-): Effect.Effect<FileDiff | undefined, Error> =>
+  file: ChangedFile,
+): Effect.Effect<FileDiff, Error> =>
   Effect.gen(function* () {
-    const file = diff.files.find((candidate) => candidate.path === path);
-    if (file === undefined) return undefined;
-    const omitted = diff.omitted.get(file.path);
-    if (omitted !== undefined) return { ...file, patch: null, patchOmitted: omitted.reason };
-    if (file.binary) return { ...file, patch: null, patchOmitted: "binary" };
+    const known = answerWithoutPatch(diff, file);
+    if (known !== undefined) return known;
     const patched = yield* runBoundedGit(
       [
         "diff",
-        "--patch",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--find-renames",
-        "--ignore-submodules=dirty",
-        "--src-prefix=a/",
-        "--dst-prefix=b/",
+        ...PATCH_OPTIONS,
         diff.ends.from,
         diff.to,
         "--",
@@ -507,12 +520,175 @@ const readPatch = (
   });
 
 /**
+ * The most output kept from git when it reads the patches of several files in
+ * one run: the room of a whole answer, plus one patch that may not fit in it.
+ * An answer holds no more than that, so git is stopped there, and a file whose
+ * patch git had not finished is read on its own if the answer still has room.
+ */
+const MAX_JOINT_PATCH_BYTES = FILE_DIFFS_ROOM + MAX_PATCH_BYTES;
+
+/** The bytes git writes between two files of one patch output: a line break, then the next file's header. */
+const NEXT_FILE_HEADER = Buffer.from("\ndiff --git ");
+
+/** The escapes git writes in a quoted path for the bytes that have a letter of their own. */
+const PATH_ESCAPES: Readonly<Record<number, string>> = {
+  0x07: "a",
+  0x08: "b",
+  0x09: "t",
+  0x0a: "n",
+  0x0b: "v",
+  0x0c: "f",
+  0x0d: "r",
+  0x22: '"',
+  0x5c: "\\",
+};
+
+/**
+ * Returns `name` as git writes it in a patch header with `core.quotePath`
+ * on, its default (git's `quote_c_style`): unchanged when it holds only
+ * printable ASCII other than `"` and `\`; else in double quotes, with a
+ * backslash escape for those two and for control bytes, and the other bytes
+ * outside printable ASCII as three octal digits each, byte by byte of UTF-8.
+ */
+const quoteGitPath = (name: string): string => {
+  let quoted = "";
+  let needsQuotes = false;
+  for (const byte of Buffer.from(name, "utf8")) {
+    const escape = PATH_ESCAPES[byte];
+    if (escape !== undefined) quoted += `\\${escape}`;
+    else if (byte < 0x20 || byte >= 0x7f) quoted += `\\${byte.toString(8).padStart(3, "0")}`;
+    else {
+      quoted += String.fromCharCode(byte);
+      continue;
+    }
+    needsQuotes = true;
+  }
+  return needsQuotes ? `"${quoted}"` : name;
+};
+
+/** Returns the first line git writes for `file` in a patch: `diff --git a/<previous path> b/<path>`. */
+const buildPatchHeader = (file: ChangedFile): string =>
+  `diff --git ${quoteGitPath(`a/${file.previousPath ?? file.path}`)} ${quoteGitPath(`b/${file.path}`)}`;
+
+/**
+ * Checks whether `file` changed between a regular file, a symbolic link and a
+ * submodule. Git writes such a change as a deletion and an addition, two
+ * patches under the same header. The type is the mode in the file's
+ * `revision` without its last four digits; an added or removed file has the
+ * mode `000000` on one side and no change of type.
+ */
+const changesType = (file: ChangedFile): boolean => {
+  const [oldMode = "", , newMode = ""] = (file.revision ?? "").split(":");
+  return (
+    oldMode !== "000000" && newMode !== "000000" && oldMode.slice(0, -4) !== newMode.slice(0, -4)
+  );
+};
+
+/**
+ * Splits the output of one `git diff --patch` over several files into the File
+ * Diff of each of `files`. Each file's part starts at the header git writes
+ * for it (`buildPatchHeader`). Returns only the files whose part is certain:
+ *
+ * - no other of `files` has the same header;
+ * - the output holds as many parts under that header as git writes for the
+ *   file: two for a change of type (`changesType`), else one, next to each
+ *   other;
+ * - none of them is the last part of an output that was `cut` at its cap,
+ *   because that part may be incomplete.
+ *
+ * Any other file is left out, for the caller to read on its own. A part over
+ * `MAX_PATCH_BYTES` answers `tooLarge`, as a patch read alone does.
+ */
+const splitJointPatch = (
+  output: Uint8Array,
+  cut: boolean,
+  files: ReadonlyArray<ChangedFile>,
+): Map<string, FileDiff> => {
+  const bytes = Buffer.from(output.buffer, output.byteOffset, output.byteLength);
+  const starts: Array<number> = [];
+  if (bytes.subarray(0, NEXT_FILE_HEADER.length - 1).equals(NEXT_FILE_HEADER.subarray(1)))
+    starts.push(0);
+  for (
+    let found = bytes.indexOf(NEXT_FILE_HEADER);
+    found !== -1;
+    found = bytes.indexOf(NEXT_FILE_HEADER, found + 1)
+  )
+    starts.push(found + 1);
+  const parts = new Map<string, Array<{ readonly start: number; readonly end: number }>>();
+  const completeParts = cut ? starts.length - 1 : starts.length;
+  for (let index = 0; index < completeParts; index += 1) {
+    const start = starts[index]!;
+    const end = starts[index + 1] ?? bytes.length;
+    const header = decoder.decode(bytes.subarray(start, bytes.indexOf(0x0a, start)));
+    parts.set(header, [...(parts.get(header) ?? []), { start, end }]);
+  }
+  const headers = files.map(buildPatchHeader);
+  const split = new Map<string, FileDiff>();
+  for (const [index, file] of files.entries()) {
+    const header = headers[index]!;
+    const found = parts.get(header) ?? [];
+    if (headers.indexOf(header) !== headers.lastIndexOf(header)) continue;
+    if (found.length !== (changesType(file) ? 2 : 1)) continue;
+    if (found.some((part, at) => at > 0 && found[at - 1]!.end !== part.start)) continue;
+    const start = found[0]!.start;
+    const end = found.at(-1)!.end;
+    split.set(
+      file.path,
+      end - start > MAX_PATCH_BYTES
+        ? { ...file, patch: null, patchOmitted: "tooLarge" }
+        : { ...file, patch: decoder.decode(bytes.subarray(start, end)) },
+    );
+  }
+  return split;
+};
+
+/**
+ * Reads the patches of `files`, files the comparison lists that need a patch
+ * from git, in one git run, and returns the File Diff of each file whose
+ * patch it can tell apart (`splitJointPatch`). Returns nothing for fewer than
+ * two files, and when git fails or cannot be started: the caller then reads
+ * each file on its own, so a failure stays the failure of the one file that
+ * causes it. Never fails.
+ *
+ * The run names each path and previous path, without the exclusions of
+ * `buildExactPathspecs`: a changed file below a requested path then has a
+ * part of its own, which no requested file's header matches.
+ */
+const readJointPatch = (
+  repository: OpenRepository,
+  diff: TreeDiff,
+  files: ReadonlyArray<ChangedFile>,
+): Effect.Effect<ReadonlyMap<string, FileDiff>> =>
+  Effect.gen(function* () {
+    if (files.length < 2) return new Map<string, FileDiff>();
+    const patched = yield* runBoundedGit(
+      [
+        // The headers are matched as git quotes them by default; never let a config change that.
+        "-c",
+        "core.quotePath=true",
+        "diff",
+        ...PATCH_OPTIONS,
+        diff.ends.from,
+        diff.to,
+        "--",
+        ...files.flatMap((file) => [
+          ...(file.previousPath === null ? [] : [`:(literal)${file.previousPath}`]),
+          `:(literal)${file.path}`,
+        ]),
+      ],
+      { env: buildTreeEnv(repository.shadow, true), maxOutputBytes: MAX_JOINT_PATCH_BYTES },
+    );
+    if (patched.exitCode !== 0 && !patched.overflowed) return new Map<string, FileDiff>();
+    return splitJointPatch(patched.stdout, patched.overflowed, files);
+  }).pipe(Effect.catch(() => Effect.succeed(new Map<string, FileDiff>())));
+
+/**
  * Reads the File Diffs of `paths` in `checkout` under `scope` (the default
  * scope when null) in one pass: one snapshot of those paths' content alone,
- * one comparison, then one patch per path, in the order of `paths`. Answers a
- * non-empty prefix of `paths` whose results fit in a frame
- * (`takeFileDiffResult`), and runs no patch after the first that does not fit,
- * which is read and dropped. A path that did not change in the scope, or whose
+ * one comparison, then one git run for all their patches (`readJointPatch`),
+ * answered in the order of `paths`. A file whose patch that run cannot tell
+ * apart is read on its own. Answers a non-empty prefix of `paths` whose results fit in a frame
+ * (`takeFileDiffResult`). A path that did not change in the scope, or whose
  * patch git could not read, answers `failed` and the others are read. `paths`
  * must not be empty. Fails with a message for the user when the whole read
  * fails.
@@ -526,23 +702,35 @@ export const readFileDiffs = (
   withRepository(storageDir, checkout, (repository) =>
     Effect.gen(function* () {
       const diff = yield* readTreeDiff(repository, checkout, scope, new Set(paths));
+      const filesByPath = new Map(diff.files.map((file) => [file.path, file]));
+      const joint = yield* readJointPatch(
+        repository,
+        diff,
+        paths.flatMap((path) => {
+          const file = filesByPath.get(path);
+          return file !== undefined && answerWithoutPatch(diff, file) === undefined ? [file] : [];
+        }),
+      );
       const results: Array<FileDiffResult> = [];
       let roomLeft = FILE_DIFFS_ROOM;
       for (const path of paths) {
-        const result = yield* readPatch(repository, diff, path).pipe(
-          Effect.map((file): FileDiffResult =>
-            file === undefined
-              ? { _tag: "failed", path, message: "It did not change in this scope." }
-              : { _tag: "read", file },
-          ),
-          Effect.catch((error) =>
-            Effect.succeed<FileDiffResult>({
-              _tag: "failed",
-              path,
-              message: cutToBytes(error.message, MAX_FAILURE_BYTES),
-            }),
-          ),
-        );
+        const file = filesByPath.get(path);
+        const jointRead = joint.get(path);
+        const result: FileDiffResult =
+          file === undefined
+            ? { _tag: "failed", path, message: "It did not change in this scope." }
+            : jointRead !== undefined
+              ? { _tag: "read", file: jointRead }
+              : yield* readPatch(repository, diff, file).pipe(
+                  Effect.map((read): FileDiffResult => ({ _tag: "read", file: read })),
+                  Effect.catch((error) =>
+                    Effect.succeed<FileDiffResult>({
+                      _tag: "failed",
+                      path,
+                      message: cutToBytes(error.message, MAX_FAILURE_BYTES),
+                    }),
+                  ),
+                );
         const taken = takeFileDiffResult(result, roomLeft, results.length === 0);
         if (taken === undefined) break;
         results.push(taken.result);
@@ -568,10 +756,10 @@ export const readFileDiff = (
   withRepository(storageDir, checkout, (repository) =>
     Effect.gen(function* () {
       const diff = yield* readTreeDiff(repository, checkout, scope, new Set([path]));
-      const file = yield* readPatch(repository, diff, path);
+      const file = diff.files.find((candidate) => candidate.path === path);
       if (file === undefined)
         return yield* Effect.fail(new Error(`${path} did not change in this scope.`));
-      return file;
+      return yield* readPatch(repository, diff, file);
     }),
   );
 
