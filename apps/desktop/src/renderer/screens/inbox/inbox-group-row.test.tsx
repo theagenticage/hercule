@@ -104,8 +104,6 @@ describe("InboxGroupRow", () => {
       <InboxRow
         view={buildInboxRowView("m")}
         plugins={TEST_PLUGINS}
-        position={9}
-        size={40}
         current={false}
         selected={false}
         actions={buildInboxRowActions()}
