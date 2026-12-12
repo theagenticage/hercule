@@ -2,24 +2,14 @@
  * Tests the tally pill: what it counts, and that a click shows the
  * subagents in the thread's side pane and a second click hides the pane.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { resolveWorkKey } from "@hercule/client-core";
-import {
-  FIXTURE_SUBAGENT,
-  THREAD_FIXTURES,
-  stubIntersectionObserver,
-  type ThreadRecords,
-} from "../../app/testing";
+import { FIXTURE_SUBAGENT, THREAD_FIXTURES, type ThreadRecords } from "../../app/testing";
 import { renderThreadPart } from "../thread/testing";
 import { TallyPill } from "./tally-pill";
 import { forgetSidePaneLayouts, useSidePaneLayout } from "../side-pane/use-side-pane";
-
-// The open pane draws the Subagents surface, whose rows watch whether they are on screen.
-beforeEach(() => {
-  stubIntersectionObserver();
-});
 
 afterEach(() => {
   forgetSidePaneLayouts();
