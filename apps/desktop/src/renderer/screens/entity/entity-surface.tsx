@@ -9,7 +9,7 @@
  * no change to review (an issue, an error), and Review mode for one that has
  * one (a pull request).
  */
-import { Suspense, lazy, type JSX } from "react";
+import { Suspense, type JSX } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
 import { readErrorMessage } from "@hercule/client-core";
@@ -20,6 +20,8 @@ import { useWindowVisible } from "../../app/window-visibility";
 import { entitySurfaceBlocksQuery, readSourceAgain } from "../changes/changes-queries";
 import { useEntityPush } from "../changes/use-entity-push";
 import { InboxBlocks } from "../inbox/inbox-blocks";
+import { createSurfaceLoader } from "../side-pane/surface-loader";
+import { SurfaceLoadFailure } from "../side-pane/surface-load-failure";
 import { EntityHead, EntityNotice } from "./entity-head";
 import { useDisplayTimezone } from "./use-display-timezone";
 import "../changes/changes.css";
@@ -30,12 +32,11 @@ import "./entity.css";
  * the diff's highlighter, so a diff is coloured in its first paint and
  * Reference mode never loads the diff library.
  */
-const EntityReview = lazy(() =>
-  import("./entity-review").then(async (module) => {
-    await module.preloadDiffHighlighter();
-    return { default: module.EntityReview };
-  }),
-);
+const useEntityReview = createSurfaceLoader(async () => {
+  const module = await import("./entity-review");
+  await module.preloadDiffHighlighter();
+  return module;
+});
 
 /**
  * What the pane knows of the entity a tab opens, from what the work's Task
@@ -54,15 +55,19 @@ export type LinkedEntityRead =
  * in Reference mode otherwise. Only once the Task's links are read and do
  * not hold it does the surface say the work no longer links it; while they
  * are read it says so, and when that read failed it says why, with Retry.
+ * `onClose` closes the tab, which the surface offers when Review mode's code
+ * failed to load.
  */
 export function EntitySurface({
   entityId,
   linked,
   sessionId,
+  onClose,
 }: {
   readonly entityId: string;
   readonly linked: LinkedEntityRead;
   readonly sessionId: string;
+  readonly onClose: () => void;
 }): JSX.Element {
   const entity = linked.kind === "linked" ? linked.entity : undefined;
   return (
@@ -86,14 +91,38 @@ export function EntitySurface({
           detail="The work's Task no longer links this thing, so it cannot be shown here. Close the tab."
         />
       ) : entity.hasChangeReview ? (
-        // Nothing is drawn while Review mode's code loads, which happens once.
-        <Suspense fallback={null}>
-          <EntityReview entity={entity} sessionId={sessionId} />
-        </Suspense>
+        <EntityReviewMode entity={entity} sessionId={sessionId} onClose={onClose} />
       ) : (
         <EntityReference entity={entity} />
       )}
     </section>
+  );
+}
+
+/**
+ * Renders Review mode once its code has loaded, and nothing before, which
+ * happens once. The Suspense boundary is for Review mode's own reads, never
+ * for its code (see surface-loader.ts). When the code failed to load, it
+ * says so, with a button that closes the tab with `onClose`.
+ */
+function EntityReviewMode({
+  entity,
+  sessionId,
+  onClose,
+}: {
+  readonly entity: TaskLinkedEntity;
+  readonly sessionId: string;
+  readonly onClose: () => void;
+}): JSX.Element | null {
+  const load = useEntityReview();
+  if (load.status === "loading") return null;
+  if (load.status === "failed") {
+    return <SurfaceLoadFailure part="tab" error={load.error} onClose={onClose} />;
+  }
+  return (
+    <Suspense fallback={null}>
+      <load.value.EntityReview entity={entity} sessionId={sessionId} />
+    </Suspense>
   );
 }
 
