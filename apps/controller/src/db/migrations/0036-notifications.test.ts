@@ -7,7 +7,7 @@
  *   start, and its only possible resolution is `handled`;
  * - the JSON columns hold valid JSON;
  * - the list and the lookup of open decisions each read an index without
- *   sorting.
+ *   sorting, and the count reads an index and no row.
  *
  * The rows are written in plain SQL, so the table's checks are tested on their
  * own rather than behind the service that already follows them.
@@ -131,6 +131,23 @@ describe("the notifications table", () => {
     );
 
     expect(plan).toContain("notifications_created");
+    expect(plan).not.toContain("TEMP B-TREE");
+  });
+
+  // The query `count` in `notifications/repository.ts` runs, with and without
+  // `since`. A covering index means no row, and so no body, is read. Without
+  // `since`, SQLite picks the smallest index, the id's.
+  it.each([
+    ["since", "WHERE created_at >= '2026-09-01T00:00:00.000Z'", "notifications_created"],
+    ["no since", "WHERE 1 = 1", "sqlite_autoindex_notifications_1"],
+  ])("serves the count with %s from an index alone", async (_, where, index) => {
+    const plan = await run(
+      explainQueryPlan(
+        `SELECT count(*) AS count FROM (SELECT 1 FROM notifications ${where} LIMIT 100)`,
+      ),
+    );
+
+    expect(plan).toContain(`USING COVERING INDEX ${index}`);
     expect(plan).not.toContain("TEMP B-TREE");
   });
 

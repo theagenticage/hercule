@@ -20,6 +20,7 @@ import { OWN_SESSION_ALIAS } from "./ids";
 import type { ErrorCode } from "./errors";
 import { GRANTS_ONLY_THE_USER_GIVES_TEXT } from "./grants";
 import { INITIATIVE_HUES } from "./groups/initiative";
+import { NOTIFICATION_COUNT_CAP } from "./groups/notification";
 import { ONLY_A_SESSION_PROPOSES_SKILLS, ONLY_THE_USER_IMPORTS_SKILLS } from "./groups/skill";
 import {
   MEMORY_CORE_CAP,
@@ -1235,6 +1236,17 @@ export const CLI = {
         flag: "status",
         help: "open for decisions that still want an answer; resolved for everything else.",
       },
+      since: {
+        flag: "since",
+        help: "Only notifications created at or after this UTC instant, with milliseconds: 2026-09-15T00:00:00.000Z.",
+      },
+    },
+  },
+  "notification.count": {
+    command: "notification count",
+    help: `Counts notifications without reading them, up to ${String(NOTIFICATION_COUNT_CAP)}: a count of ${String(NOTIFICATION_COUNT_CAP)} means that many or more. Use it for a badge or a check; list them with \`hercule notification list\`.`,
+    examples: [{ args: [] }, { args: ["--since", "2026-09-15T00:00:00.000Z"] }],
+    fields: {
       since: {
         flag: "since",
         help: "Only notifications created at or after this UTC instant, with milliseconds: 2026-09-15T00:00:00.000Z.",

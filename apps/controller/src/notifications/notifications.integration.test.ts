@@ -1,14 +1,21 @@
 /**
- * Tests the four notification operations over HTTP: the user lists and reads
- * notifications but may not create one, and a session creates a decision and
- * withdraws it.
+ * Tests the notification operations over HTTP: the user lists, counts and
+ * reads notifications but may not create one, and a session creates a
+ * decision and withdraws it.
  *
  * The cases with a session need a real fleet, because a session token is only
  * ever minted in a start frame on the runner socket. The mute key, the
  * run producer and the core's own methods are tested in `service.test.ts`.
  */
 import { describe, expect, it, vi } from "vitest";
-import type { Notification, NotificationCreateInput } from "@hercule/contract";
+import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
+import {
+  NOTIFICATION_COUNT_CAP,
+  type Notification,
+  type NotificationCreateInput,
+} from "@hercule/contract";
+import { withTransaction } from "../db";
 import { completeSetup, get, post, readErrorBody, withServer } from "../http/testing";
 import {
   createProfile,
@@ -19,6 +26,7 @@ import {
   type Arranged,
 } from "../sessions/testing";
 import type { NotificationPage } from "./index";
+import { notificationRepository } from "./repository";
 
 /** Gives each case three wait deadlines, plus ten seconds for starting the fleet, the slow part of a case. */
 vi.setConfig({ testTimeout: WAIT_DEADLINE_MS * 3 + 10_000 });
@@ -101,6 +109,84 @@ describe("the user", () => {
       const missing = await get(base, `/api/v1/notifications/${ABSENT_ID}`, token);
       expect(missing.status).toBe(404);
       expect((await readErrorBody(missing)).code).toBe("not_found");
+    });
+  });
+});
+
+/**
+ * Writes one informational notification per instant straight to the table,
+ * because the user may not create one over HTTP and a session would need a
+ * fleet.
+ */
+const insertInformational = (sql: SqlClient.SqlClient, instants: ReadonlyArray<string>) =>
+  Effect.runPromise(
+    Effect.provideService(
+      Effect.gen(function* () {
+        const notifications = yield* notificationRepository;
+        yield* withTransaction(
+          sql,
+          Effect.forEach(instants, (createdAt) =>
+            notifications.insert({
+              kind: "triage.fyi",
+              title: "Closed a duplicate issue",
+              producer: { type: "core" },
+              subject: [],
+              actions: [],
+              status: "resolved",
+              createdAt,
+            }),
+          ),
+        );
+      }),
+      SqlClient.SqlClient,
+      sql,
+    ),
+  );
+
+/** Counts notifications; `query` is the query string without its `?`. Fails the test unless the count succeeds. */
+const countOrFail = async (base: string, token: string, query = ""): Promise<unknown> => {
+  const response = await get(
+    base,
+    `/api/v1/notifications/count${query === "" ? "" : `?${query}`}`,
+    token,
+  );
+  expect(response.status, await response.clone().text()).toBe(200);
+  return response.json();
+};
+
+describe("the count", () => {
+  it("counts from the instant the list keeps from, at most the cap", async () => {
+    await withServer(async ({ base, sql }) => {
+      const token = await completeSetup(base);
+      expect(await countOrFail(base, token)).toEqual({ count: 0 });
+
+      // One notification a second, so `since` falls exactly on one of them.
+      const instants = Array.from({ length: NOTIFICATION_COUNT_CAP + 5 }, (_, index) =>
+        new Date(Date.UTC(2026, 11, 1, 0, 0, index)).toISOString(),
+      );
+      await insertInformational(sql, instants);
+
+      expect(await countOrFail(base, token)).toEqual({ count: NOTIFICATION_COUNT_CAP });
+      const since = instants[instants.length - 3]!;
+      const listed = await listOrFail(base, token, `since=${encodeURIComponent(since)}`);
+      expect(listed.items).toHaveLength(3);
+      expect(await countOrFail(base, token, `since=${encodeURIComponent(since)}`)).toEqual({
+        count: 3,
+      });
+      expect(await countOrFail(base, token, "since=2026-12-02T00:00:00.000Z")).toEqual({
+        count: 0,
+      });
+    });
+  });
+
+  it("refuses a since that is not a UTC instant, naming the field", async () => {
+    await withServer(async ({ base }) => {
+      const token = await completeSetup(base);
+      const response = await get(base, "/api/v1/notifications/count?since=yesterday", token);
+      const refused = await readErrorBody(response);
+      expect(response.status, refused.text).toBe(400);
+      expect(refused.code).toBe("validation");
+      expect(refused.issues).toEqual([["since"]]);
     });
   });
 });
