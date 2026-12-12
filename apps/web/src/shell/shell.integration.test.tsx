@@ -524,6 +524,36 @@ describe("the Threads face groups threads by project and workspace", () => {
     expect(label.lastElementChild?.textContent).toBe(" · moss");
   });
 
+  it("labels a main workspace that 500 newer workspaces push past the first page", async () => {
+    // The main workspace is made when the repo is set up, so it is the oldest
+    // record and the last one the controller's newest-first pages reach.
+    const disposed = Array.from({ length: 500 }, (_, index): Workspace => ({
+      ...W_THREAD_3F1,
+      id: `01a06d02-7f00-7000-8000-${String(index).padStart(12, "0")}`,
+      status: "deleted",
+      sessionIds: [],
+    }));
+    const newestFirst = [W_THREAD_3F1, ...disposed, W_PRIMARY];
+    const pageLikeTheController: Handler = (call) => {
+      const params = new URLSearchParams(call.search);
+      const start = Number(params.get("cursor") ?? "0");
+      const end = start + Number(params.get("limit"));
+      return {
+        body: {
+          items: newestFirst.slice(start, end),
+          ...(end < newestFirst.length ? { nextCursor: String(end) } : {}),
+        },
+      };
+    };
+    await renderApp({
+      path: "/",
+      api: stubApi({ ...withProjects(), "GET /api/v1/workspaces": pageLikeTheController }).fetch,
+      token: "held",
+    });
+
+    expect(await getThreadsNav().findByTitle("webshop · moss")).toBeTruthy();
+  });
+
   it("offers a + on a workspace group that opens a draft in that workspace", async () => {
     await renderApp({ path: "/", api: stubApi(withProjects()).fetch, token: "held" });
 

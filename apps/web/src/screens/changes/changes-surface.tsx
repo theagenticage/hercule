@@ -172,7 +172,7 @@ export function ChangesSurface({
   }).data;
   // A comment's checkout must be in its session's workspace.
   const canComment = sessionWorkspaceId === workspaceId;
-  const workspaces = useSuspenseQuery(workspacesQuery(client)).data.items;
+  const workspaces = useSuspenseQuery(workspacesQuery(client)).data;
   const runners = useSuspenseQuery(runnersQuery(client)).data.items;
   const workspace = workspaces.find((each) => each.id === workspaceId);
   const runner = runners.find((each) => each.id === workspace?.runnerId);

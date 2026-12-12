@@ -113,7 +113,7 @@ function Draft({ project }: { readonly project: Project | undefined }): JSX.Elem
   const profiles = useSuspenseQuery(profilesQuery(client)).data.items;
   const settings = useSuspenseQuery(settingsQuery(client)).data;
   const thisMacRunnerId = useQuery(localRunnerQuery(detectLocalRunner, runners)).data ?? null;
-  const workspaces = useQuery(workspacesQuery(client)).data?.items ?? [];
+  const workspaces = useQuery(workspacesQuery(client)).data ?? [];
   const sessions = useQuery(sessionsQuery(client)).data?.items ?? [];
 
   // Read once: the composer writes Recent only after a send, which leaves
