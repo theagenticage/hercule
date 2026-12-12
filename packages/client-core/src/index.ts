@@ -451,6 +451,7 @@ export {
   type SignalAnswerStyle,
 } from "./signal-answers";
 export { listUrgentSignals, type UrgentSignal } from "./urgent-signals";
+export { listTurnResults, type TurnResult } from "./turn-results";
 export { describeIgnoreRuleCatches, listPluginIgnoreRules } from "./ignore-rules";
 export { describeRefusalReason } from "./plugin-refusal";
 export { describeCapacity, listQueuedSessions, RUNNING_STATUSES } from "./runner-capacity";

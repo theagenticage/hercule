@@ -54,6 +54,7 @@ import {
   readMcpServersHarnessIds,
   SKILLS_CAPABILITY,
   type HarnessMcpServer,
+  type TurnState,
 } from "@hercule/protocol";
 import {
   createDecodeValidationError,
@@ -287,6 +288,23 @@ export interface InputPage {
   readonly items: ReadonlyArray<Input>;
   readonly nextCursor?: string;
 }
+
+/**
+ * The exits that cut a running turn off because something broke: the harness
+ * threw, its process went away unasked, or it fell silent mid-turn. Any other
+ * exit during a turn, such as a stop someone asked for or a lifetime limit,
+ * ends the turn as interrupted.
+ */
+const FAILING_EXIT_REASONS: ReadonlySet<SessionEndReason> = new Set([
+  "crash",
+  "process_exit",
+  "inactivity_timeout",
+  "workspace_failed",
+]);
+
+/** Returns how a turn the exit `reason` cut off ended: `failed` or `interrupted`. */
+const decideCutOffTurnState = (reason: SessionEndReason): TurnState =>
+  FAILING_EXIT_REASONS.has(reason) ? "failed" : "interrupted";
 
 /**
  * How a new session gets its Task:
@@ -1880,7 +1898,11 @@ const make = Effect.gen(function* () {
       for (const session of ended) {
         // A process that ends mid-turn never reports `turn.completed`, and the
         // turn it was in ended all the same, at the exit.
-        yield* sessions.setExitReason(session.id, reason, session.status === "busy");
+        yield* sessions.setExitReason(
+          session.id,
+          reason,
+          session.status === "busy" ? decideCutOffTurnState(reason) : null,
+        );
         // The exit ended a turn: news, as a turn end is.
         if (session.status === "busy") yield* endSnoozesOnNews(session.id);
         // Read again after the exit: whether the session can be resumed is
@@ -4737,7 +4759,7 @@ const make = Effect.gen(function* () {
           event._tag === "turn.completed" &&
           attributeEvent(event) === undefined;
         if (ownTurnEnded) {
-          yield* sessions.turnEnded(id, at);
+          yield* sessions.turnEnded(id, at, event.state);
           yield* endSnoozesOnNews(id);
         }
         // Written together with the status change from the same event, so a

@@ -27,6 +27,7 @@ import { RunnerIdentity } from "../runner-identity";
 import { type AuthorizationUrlHasNoState, SignInReturn } from "../sign-in-return";
 import { openInBrowser } from "../security";
 import { StoredToken } from "../stored-token";
+import { TurnResultNotifications } from "../turn-result-notifications";
 import { UrgentSignalNotifications } from "../urgent-signal-notifications";
 import { WaitingNotifications } from "../waiting-notifications";
 import { answerIpcMessage } from "./message";
@@ -45,6 +46,7 @@ type IpcHandlerServices =
   | SignInReturn
   | StoredToken
   | ThisMac
+  | TurnResultNotifications
   | UrgentSignalNotifications
   | WaitingNotifications;
 
@@ -81,6 +83,8 @@ const IPC_HANDLERS: {
     WaitingNotifications.use((notifications) => notifications.setWaitingRequests(requests)),
   "urgentSignals.set": (signals) =>
     UrgentSignalNotifications.use((notifications) => notifications.setUrgentSignals(signals)),
+  "turnResults.set": (results) =>
+    TurnResultNotifications.use((notifications) => notifications.setTurnResults(results)),
   "localController.find": () => ThisMac.use((thisMac) => thisMac.findLocalController),
   "localController.start": () => ThisMac.use((thisMac) => thisMac.startLocalController),
   "logsFolder.show": () => ThisMac.use((thisMac) => thisMac.showLogsFolder),

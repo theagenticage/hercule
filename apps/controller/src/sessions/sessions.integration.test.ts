@@ -7099,6 +7099,49 @@ describe("the seen mark at creation and the last turn end", () => {
     });
   });
 
+  it("records how the last turn ended: as the harness reported it, as failed when a crash cuts it off, as interrupted when a stop does, and keeps it across an exit between turns", async () => {
+    await withFleet(async (arranged) => {
+      const thread = await startIdleSession(arranged, "hello");
+      expect((await readSession(arranged, thread.id)).lastTurnState).toBe("completed");
+
+      // A failed and an interrupted turn are stored as reported.
+      reportTurnStarted(arranged, thread.id, 4);
+      reportTurnCompleted(arranged, thread.id, 5, "failed");
+      await waitForSession(arranged, thread.id, (one) => one.lastTurnState === "failed");
+      reportTurnStarted(arranged, thread.id, 6);
+      reportTurnCompleted(arranged, thread.id, 7, "interrupted");
+      const interrupted = await waitForSession(
+        arranged,
+        thread.id,
+        (one) => one.lastTurnState === "interrupted",
+      );
+
+      // An exit between turns leaves the last turn as it was.
+      const exited = await endSession(arranged, interrupted, 8);
+      expect(exited.lastTurnState).toBe("interrupted");
+      expect(exited.lastTurnEndedAt).toBe(interrupted.lastTurnEndedAt);
+
+      // A crash in the middle of a turn ends it as failed, a stop as interrupted.
+      for (const [reason, state] of [
+        ["crash", "failed"],
+        ["stopped", "interrupted"],
+      ] as const) {
+        const busy = await startIdleSession(arranged, reason);
+        reportTurnStarted(arranged, busy.id, 4);
+        await waitForSession(arranged, busy.id, (one) => one.status === "busy");
+        reportEvent(arranged.wire, 5, {
+          eventId: crypto.randomUUID(),
+          sessionId: busy.id,
+          at,
+          _tag: "session.exited",
+          reason,
+        });
+        const ended = await waitForSession(arranged, busy.id, (one) => one.status === "exited");
+        expect(ended.lastTurnState, reason).toBe(state);
+      }
+    });
+  });
+
   it("counts a session as ending its turn when its runner is retired in the middle of it", async () => {
     await withFleet(async (arranged) => {
       const thread = await startIdleSession(arranged, "hello");
