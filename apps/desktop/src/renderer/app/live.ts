@@ -315,6 +315,9 @@ export const REVIEW_COMMENT_TOPICS: readonly MutableLiveTopic[] = ["reviewCommen
  */
 export const ARTIFACT_TOPICS: readonly MutableLiveTopic[] = ["artifact"];
 
+/** The topic the Notifications screen holds. */
+export const NOTIFICATION_TOPICS: readonly MutableLiveTopic[] = ["notification"];
+
 /** The topic the Discussions pages hold. */
 export const DISCUSSION_TOPICS: readonly MutableLiveTopic[] = ["discussion"];
 

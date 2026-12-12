@@ -407,16 +407,19 @@ export { queryKeys, buildQueryKeys, type LiveQueryKey } from "./live/keys";
 export { buildFetchIdentityProbe, detectLocalRunner } from "./local-runner";
 export {
   buildBoundActionRows,
+  chooseNotificationDestination,
   chooseNotificationMark,
   describeProducer,
   describeFailedBuildCount,
   describeResolution,
   formatDescribeLine,
   formatUnseenCount,
+  isAnsweredInThread,
   isNotificationMuted,
   parseMuteKind,
   toggleMuteKey,
   type BoundActionRow,
+  type NotificationDestination,
   type NotificationMark,
 } from "./notifications";
 export { parsePluginId } from "./plugin-id";
