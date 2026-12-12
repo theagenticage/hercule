@@ -10,6 +10,7 @@ import {
   currentEvent,
   deriveTasks,
   isAsking,
+  movingTasks,
   openGoal,
   setDraft,
   submitGoal,
@@ -108,7 +109,7 @@ function ThisGoalRow({ s }: { readonly s: State }): JSX.Element {
   const tasks = deriveTasks(s);
   const done = tasks.filter((task) => task.status === "done").length;
   const asking = isAsking(s);
-  const working = tasks.filter((task) => task.status === "working" || task.status === "retrying");
+  const working = movingTasks(tasks);
   const line =
     s.phase === "discover"
       ? "Looking for related work in Linear and GitHub"

@@ -156,6 +156,33 @@ export const deriveTasks = (s: State): readonly TaskView[] => {
   return plan.map((task) => views.get(task.id)!);
 };
 
+/** Tasks an agent is on right now: working, retrying, or handling a review. */
+export const movingTasks = (tasks: readonly TaskView[]): readonly TaskView[] =>
+  tasks.filter(
+    (task) => task.status === "working" || task.status === "review" || task.status === "retrying",
+  );
+
+/** The unfinished tasks that wait, directly or through others, on the given ones. */
+export const tasksAfter = (
+  tasks: readonly TaskView[],
+  roots: readonly TaskView[],
+): readonly TaskView[] => {
+  const blocked = new Set(roots.map((task) => task.id));
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const task of tasks) {
+      if (!blocked.has(task.id) && task.deps.some((dep) => blocked.has(dep))) {
+        blocked.add(task.id);
+        grew = true;
+      }
+    }
+  }
+  return tasks.filter(
+    (task) => blocked.has(task.id) && !roots.includes(task) && task.status !== "done",
+  );
+};
+
 export const currentEvent = (s: State): StoryEvent | undefined =>
   eventsFor(s.choice)[s.applied - 1];
 
@@ -260,8 +287,9 @@ export const STORY_STEPS: readonly { readonly id: StoryStep; readonly name: stri
   { id: "delivered", name: "Delivered" },
 ];
 
-/** The number of events, on the upgrade branch, up to the retry and Mara's review. */
-const RESUMED_AT = eventsFor("upgrade").findIndex((e) => e.headline.startsWith("Attempt 2")) + 1;
+/** The number of events, on the upgrade branch, that make up a marked step of the story. */
+const markedAt = (mark: "moving" | "resumed"): number =>
+  eventsFor("upgrade").findIndex((event) => event.mark === mark) + 1;
 
 export const jumpTo = (step: StoryStep): void => {
   const base = { ...INITIAL, draft: GOAL_TEXT, playing: false };
@@ -282,8 +310,8 @@ export const jumpTo = (step: StoryStep): void => {
         phase: "run",
         found: SOURCES.length,
         drafted: true,
-        applied: 3,
-        openTask: "t2",
+        applied: markedAt("moving"),
+        openTask: "t3",
       };
       break;
     case "decision":
@@ -314,7 +342,7 @@ export const jumpTo = (step: StoryStep): void => {
         found: SOURCES.length,
         drafted: true,
         choice: "upgrade",
-        applied: RESUMED_AT,
+        applied: markedAt("resumed"),
         openTask: "t3",
       };
       break;

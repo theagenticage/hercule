@@ -17,14 +17,25 @@ import {
   deriveTasks,
   isAsking,
   jumpTo,
+  movingTasks,
   openIndex,
   startGoal,
   storyEvents,
+  tasksAfter,
   togglePaused,
   type State,
   type TaskView,
 } from "./store";
-import { DECISION, GOAL, GUARDRAILS, OUTCOME, SEARCHED, SOURCES, type Source } from "./world";
+import {
+  DECISION,
+  GOAL,
+  GUARDRAILS,
+  OUTCOME,
+  READ_ONLY,
+  SEARCHED,
+  SOURCES,
+  type Source,
+} from "./world";
 
 export function GoalPage({ s }: { readonly s: State }): JSX.Element {
   const tasks = deriveTasks(s);
@@ -52,7 +63,7 @@ export function GoalPage({ s }: { readonly s: State }): JSX.Element {
       <div className="gp-scroll">
         <div className="gp-col">
           <Hero s={s} tasks={tasks} asking={asking} />
-          {asking ? <DecisionCard /> : null}
+          {asking ? <DecisionCard tasks={tasks} /> : null}
           {s.phase === "done" ? <Delivered tasks={tasks} /> : null}
           <div className="gp-grid">
             <section className="gp-main" aria-label="Plan">
@@ -102,7 +113,7 @@ function Hero({
     s.phase === "discover"
       ? "Looking for related work in Linear and GitHub, so nothing is done twice."
       : s.phase === "plan"
-        ? "Here is the plan. It reuses 2 tickets and Mara’s draft PR. Change anything, then start."
+        ? "Here is the plan. It covers 3 tickets and builds on Mara’s draft without changing it. Change anything, then start."
         : s.phase === "done"
           ? `Delivered ${OUTCOME.at}, ${OUTCOME.early}.`
           : s.paused
@@ -172,7 +183,10 @@ function Hero({
 
 const daysBefore = (forecast: string): number => 15 - Number(forecast.replace("Jan ", ""));
 
-function DecisionCard(): JSX.Element {
+function DecisionCard({ tasks }: { readonly tasks: readonly TaskView[] }): JSX.Element {
+  const held = tasks.filter((task) => task.status === "needs-you");
+  const after = tasksAfter(tasks, held);
+  const moving = movingTasks(tasks);
   return (
     <section className="gp-decision" aria-label="Decision needed">
       <div className="gp-decision-head">
@@ -203,18 +217,39 @@ function DecisionCard(): JSX.Element {
               className={option.recommended ? "btn btn--answer" : "btn"}
               onClick={() => decide(option.id)}
             >
-              {option.recommended ? "Upgrade everywhere" : "Pin refunds"}
+              {option.button}
             </button>
           </div>
         ))}
       </div>
-      <p className="gp-decision-foot">
-        <span>{DECISION.waits}</span>
-        <span>{DECISION.moving}</span>
-      </p>
+      <dl className="gp-decision-foot">
+        <div>
+          <dt>Waiting on your answer</dt>
+          <dd>
+            {held.map((task) => task.title).join(", ")}
+            {after.length > 0
+              ? `, and the ${String(after.length)} ${after.length === 1 ? "task" : "tasks"} after it: ${after.map((task) => task.title.toLowerCase()).join(", ")}`
+              : ""}
+          </dd>
+        </div>
+        <div>
+          <dt>Still moving</dt>
+          <dd>
+            {moving.length === 0
+              ? "Nothing. Every task left waits on your answer."
+              : moving.map((task) => `${task.title}, ${lowerFirst(task.now)}`).join(" · ")}
+          </dd>
+        </div>
+        <div>
+          <dt>If you wait</dt>
+          <dd>{DECISION.ifWait.replace(/^If you wait: /, "")}</dd>
+        </div>
+      </dl>
     </section>
   );
 }
+
+const lowerFirst = (text: string): string => text.charAt(0).toLowerCase() + text.slice(1);
 
 function Delivered({ tasks }: { readonly tasks: readonly TaskView[] }): JSX.Element {
   const proof = tasks.flatMap((task) => task.proof);
@@ -257,33 +292,57 @@ function PlanDrafting(): JSX.Element {
 }
 
 function MovingNow({ tasks }: { readonly tasks: readonly TaskView[] }): JSX.Element {
-  const moving = tasks.filter((task) => task.status !== "queued" && task.status !== "done");
+  const moving = movingTasks(tasks);
+  const held = tasks.filter((task) => task.status === "needs-you");
   return (
     <section className="gp-side-sec">
-      <h3>Moving now</h3>
+      <h3>
+        Moving now
+        <small>
+          {moving.length} {moving.length === 1 ? "agent" : "agents"}
+        </small>
+      </h3>
       {moving.length === 0 ? (
-        <p className="gp-side-empty">Nothing is running.</p>
+        <p className="gp-side-empty">
+          {held.length > 0 ? "Nothing can move until you answer." : "Nothing is running."}
+        </p>
       ) : (
         <ul className="gp-moving">
           {moving.map((task) => (
-            <li key={task.id} className={`gp-moving-row gp-moving-row--${task.status}`}>
-              <AgentFace agent={task.agent} pose={poseOf(task)} size={24} />
-              <span>
-                <b>{task.title}</b>
-                <small>{task.now}</small>
-              </span>
-            </li>
+            <MovingRow key={task.id} task={task} />
           ))}
         </ul>
       )}
+      {held.length > 0 ? (
+        <>
+          <h4 className="gp-side-sub">Held for you</h4>
+          <ul className="gp-moving">
+            {held.map((task) => (
+              <MovingRow key={task.id} task={task} />
+            ))}
+          </ul>
+        </>
+      ) : null}
     </section>
+  );
+}
+
+function MovingRow({ task }: { readonly task: TaskView }): JSX.Element {
+  return (
+    <li className={`gp-moving-row gp-moving-row--${task.status}`}>
+      <AgentFace agent={task.agent} pose={poseOf(task)} size={24} />
+      <span>
+        <b>{task.title}</b>
+        <small>{task.now}</small>
+      </span>
+    </li>
   );
 }
 
 const VERDICT_LABEL: { readonly [K in Source["verdict"]]: string } = {
   task: "In the plan",
   merged: "Duplicate",
-  branch: "Continued",
+  branch: "Built on",
   "left-out": "Left out",
 };
 
@@ -307,7 +366,11 @@ function Found({ s }: { readonly s: State }): JSX.Element {
           <small>Searching…</small>
         )}
       </h3>
-      {compact ? null : <p className="gp-searched">{SEARCHED}.</p>}
+      {compact ? null : (
+        <p className="gp-searched">
+          {SEARCHED}. {READ_ONLY}
+        </p>
+      )}
       <ul className={`gp-sources${compact ? " is-compact" : ""}`}>
         {shown.map((src) => (
           <li

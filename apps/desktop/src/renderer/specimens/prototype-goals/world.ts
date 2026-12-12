@@ -83,7 +83,7 @@ export const GOAL = {
 
 /** What Hercule must ask Rogier about before it acts. The decision of the story comes from the first. */
 export const GUARDRAILS: readonly string[] = [
-  "changes a service another team owns",
+  "changes a service or work someone else owns",
   "would miss Fri Jan 15",
   "merges a PR no person has reviewed",
   "spends more than $40 of model time",
@@ -114,6 +114,10 @@ export interface Source {
 export const SEARCHED =
   "Searched Linear and GitHub (northwind/shop, refunds-service) for checkout, wallet, Apple Pay and Google Pay";
 
+/** What discovery promises about work it finds that someone else owns. */
+export const READ_ONLY =
+  "Hercule only reads what it finds. It changes nothing someone else owns unless you allow it.";
+
 export const SOURCES: readonly Source[] = [
   {
     id: "nw-412",
@@ -123,7 +127,7 @@ export const SOURCES: readonly Source[] = [
     status: "Backlog · no owner",
     found: "Title matches “Apple Pay”",
     verdict: "task",
-    verdictText: "Became the wallet button task",
+    verdictText: "In the wallet button task. Nobody owns it, so Hercule takes it",
   },
   {
     id: "nw-588",
@@ -131,9 +135,19 @@ export const SOURCES: readonly Source[] = [
     ref: "NW-588",
     title: "Add a Google Pay button to the basket",
     status: "Todo · no owner",
-    found: "Same component as NW-412, PaymentButtons.tsx",
+    found: "Title matches “Google Pay”",
+    verdict: "task",
+    verdictText: "Its own ask, in the same task: one Stripe button shows both wallets",
+  },
+  {
+    id: "nw-519",
+    kind: "linear",
+    ref: "NW-519",
+    title: "Customers keep asking for Apple Pay",
+    status: "Triage · Sam Reyes, Support",
+    found: "Asks for what NW-412 describes",
     verdict: "merged",
-    verdictText: "Duplicate, merged into NW-412",
+    verdictText: "Same ask as NW-412, counted once. Sam owns it, so it stays open",
     dupOf: "nw-412",
   },
   {
@@ -144,7 +158,7 @@ export const SOURCES: readonly Source[] = [
     status: "Draft by Mara Okafor · quiet for 41 days",
     found: "Touches PaymentButtons.tsx and links NW-412",
     verdict: "branch",
-    verdictText: "Hercule continues this branch, Mara stays author",
+    verdictText: "Builds on Mara’s commits in a new branch. Her draft stays untouched",
   },
   {
     id: "nw-603",
@@ -152,9 +166,9 @@ export const SOURCES: readonly Source[] = [
     ref: "NW-603",
     title: "Upgrade stripe-node to v18",
     status: "Backlog · no owner",
-    found: "Wallets need Stripe API 2026-03 or later",
+    found: "The order webhook needs v18’s wallet fields",
     verdict: "task",
-    verdictText: "Became the first task: everything else waits on it",
+    verdictText: "Became the Stripe upgrade task. Nobody owns it, so Hercule takes it",
   },
   {
     id: "nw-377",
@@ -201,7 +215,7 @@ export const DRAFT_PLAN: readonly PlanTask[] = [
   {
     id: "t1",
     title: "Upgrade stripe-node to v18",
-    why: "Wallet payments need Stripe API 2026-03",
+    why: "The order webhook needs the wallet fields of Stripe API 2026-03",
     deps: [],
     agent: "ledger",
     links: [{ kind: "linear", ref: "NW-603" }],
@@ -217,11 +231,12 @@ export const DRAFT_PLAN: readonly PlanTask[] = [
   {
     id: "t3",
     title: "Wallet button at checkout",
-    why: "The button itself, from Mara’s draft",
-    deps: ["t1"],
+    why: "One Stripe button for Apple Pay and Google Pay, built on Mara’s draft",
+    deps: [],
     agent: "button",
     links: [
       { kind: "linear", ref: "NW-412" },
+      { kind: "linear", ref: "NW-588" },
       { kind: "github", ref: "#2231" },
     ],
   },
@@ -237,7 +252,7 @@ export const DRAFT_PLAN: readonly PlanTask[] = [
     id: "t5",
     title: "Show the wallet on receipts and the confirmation email",
     why: "“Apple Pay ·· 4242”, not a blank card line",
-    deps: ["t4"],
+    deps: [],
     agent: "receipts",
     links: [],
   },
@@ -245,7 +260,7 @@ export const DRAFT_PLAN: readonly PlanTask[] = [
     id: "t6",
     title: "Prove it on real devices",
     why: "Test-mode payments on iPhone Safari and Pixel Chrome, recorded",
-    deps: ["t2", "t3", "t5"],
+    deps: ["t2", "t3", "t4", "t5"],
     agent: "proof",
     links: [],
   },
@@ -259,11 +274,11 @@ export const DRAFT_PLAN: readonly PlanTask[] = [
   },
 ];
 
-/** The task the decision adds when Rogier picks "upgrade everywhere". */
+/** The task the decision adds when Rogier allows the one refunds-service PR. */
 export const REFUNDS_TASK: PlanTask = {
   id: "t8",
-  title: "Move refunds-service to the v18 refund events",
-  why: "Your decision: one Stripe API version everywhere",
+  title: "One PR to refunds-service: read v18 refund events",
+  why: "Allowed by you: the charge.refunded parser only. The Ledger team reviews and merges it",
   deps: ["t1"],
   agent: "refunds",
   links: [],
@@ -274,27 +289,29 @@ export const REFUNDS_TASK: PlanTask = {
 export type Choice = "upgrade" | "pin";
 
 export const DECISION = {
-  question: "Move refunds-service to Stripe v18 too?",
+  question: "Allow one PR to the Ledger team’s refunds-service?",
   context:
-    "stripe-node v18 changes the charge.refunded event: refunds is now a list object. refunds-service, which the Ledger team owns, reads that event, and its contract test fails on the upgrade branch.",
-  why: "You asked to be asked before Hercule changes a service another team owns.",
-  waits: "Waiting on this: the Stripe upgrade and the 4 tasks after it.",
-  moving: "Still moving: Apple Pay domain verification.",
+    "stripe-node v18 changes the charge.refunded event: refunds is now a list object. refunds-service reads that event, and its contract test fails on the upgrade PR #2241.",
+  why: "Asked because of your rule: ask before changing a service someone else owns.",
+  ifWait:
+    "If you wait: #2241 stays a draft and nothing in refunds-service changes. The Jan 8 forecast holds until Wed; each day after moves it a day. Hercule won’t pick for you.",
   options: [
     {
       id: "upgrade" as const,
-      label: "Upgrade everywhere",
+      label: "Allow one PR to refunds-service",
       detail:
-        "Adds one task, about 3 hours. The Ledger team reviews the refunds-service PR. One Stripe API version to keep.",
+        "Only the charge.refunded parser, about 3 hours. The Ledger team reviews and merges it; Hercule can’t merge there and touches nothing else in it.",
       cost: "Forecast moves 1 day, to Jan 9",
+      button: "Allow this one PR",
       recommended: true,
     },
     {
       id: "pin" as const,
-      label: "Pin refunds to the old API version",
+      label: "Leave refunds-service untouched",
       detail:
-        "No change to refunds-service. Two Stripe API versions until someone removes the pin; Stripe retires the old one in Sep 2027.",
+        "Its Stripe webhook keeps API 2024-06, as today, while the shop moves to v18. Two API versions until the Ledger team upgrades; Stripe retires 2024-06 in Sep 2027.",
       cost: "Forecast stays Jan 8",
+      button: "Leave it untouched",
       recommended: false,
     },
   ],
@@ -357,12 +374,22 @@ export interface StoryEvent {
   /** The decision is asked here; the story stops until Rogier answers. */
   readonly asks?: boolean;
   readonly forecast?: string;
+  /** The story step that opens right after this event. */
+  readonly mark?: "moving" | "resumed";
 }
+
+const OPEN_2240: Pr = {
+  ref: "#2240",
+  title: "Serve the Apple Pay domain association file",
+  state: "open",
+  checks: "12 checks passed",
+};
 
 export const EVENTS: readonly StoryEvent[] = [
   {
     at: "Mon 09:14",
-    headline: "Two agents started: the Stripe upgrade and the Apple Pay domain.",
+    headline:
+      "Four agents started: the Stripe upgrade, the Apple Pay domain, the wallet button and receipts.",
     forecast: "Jan 8",
     steps: [
       {
@@ -377,45 +404,63 @@ export const EVENTS: readonly StoryEvent[] = [
         now: "Adding Apple’s domain association file to the shop",
         entry: { at: "Mon 09:14", kind: "start", text: "Started on a fresh branch from main" },
       },
+      {
+        task: "t3",
+        status: "working",
+        now: "Building on Mara’s commits from #2231 in a new branch",
+        entry: {
+          at: "Mon 09:14",
+          kind: "start",
+          text: "New branch from Mara’s commits, rebased on main. Her draft #2231 is untouched",
+        },
+      },
+      {
+        task: "t5",
+        status: "working",
+        now: "Writing the wallet line for receipts",
+        entry: { at: "Mon 09:14", kind: "start", text: "Started on a fresh branch from main" },
+      },
     ],
   },
   {
     at: "Mon 09:51",
-    headline: "The domain PR is waiting for Mara’s review. The upgrade is changing 23 call sites.",
+    headline: "Domain and receipts PRs are in review. The upgrade is changing 23 call sites.",
     steps: [
       {
         task: "t2",
         status: "review",
         now: "Waiting for Mara’s review",
-        pr: {
-          ref: "#2240",
-          title: "Serve the Apple Pay domain association file",
-          state: "open",
-          checks: "12 checks passed",
-        },
+        pr: OPEN_2240,
         entry: {
           at: "Mon 09:51",
           kind: "pr",
           text: "Opened #2240 and asked Mara Okafor to review",
         },
       },
+      {
+        task: "t5",
+        status: "review",
+        now: "Waiting for Jonas’s review",
+        pr: {
+          ref: "#2244",
+          title: "Show the wallet on receipts",
+          state: "open",
+          checks: "29 checks passed",
+        },
+        entry: { at: "Mon 09:48", kind: "pr", text: "Opened #2244 and asked Jonas Lind to review" },
+      },
       { task: "t1", now: "Changing 23 call sites to the v18 types" },
     ],
   },
   {
     at: "Mon 10:40",
-    headline: "Apple Pay domain is verified. The Stripe upgrade PR is running its checks.",
+    headline: "Apple Pay domain is verified. The upgrade and the wallet button are in checks.",
     steps: [
       {
         task: "t2",
         status: "done",
         now: "Merged · domain verified",
-        pr: {
-          ref: "#2240",
-          title: "Serve the Apple Pay domain association file",
-          state: "merged",
-          checks: "12 checks passed",
-        },
+        pr: { ...OPEN_2240, state: "merged" },
         entry: {
           at: "Mon 10:31",
           kind: "review",
@@ -450,17 +495,105 @@ export const EVENTS: readonly StoryEvent[] = [
         },
         entry: { at: "Mon 10:22", kind: "pr", text: "Opened #2241, draft until checks pass" },
       },
+      {
+        task: "t3",
+        now: "Running checks on #2243",
+        pr: {
+          ref: "#2243",
+          title: "Wallet button at checkout",
+          state: "open",
+          checks: "Checks running",
+        },
+        entry: {
+          at: "Mon 10:36",
+          kind: "pr",
+          text: "Opened #2243 with Mara as co-author, and asked her to review",
+        },
+      },
     ],
   },
   {
-    at: "Mon 11:05",
+    at: "Mon 11:20",
+    headline:
+      "Receipts merged. A checkout test failed on the wallet button; Hercule found why and is retrying.",
+    steps: [
+      {
+        task: "t5",
+        status: "done",
+        now: "Merged · Jonas approved",
+        pr: {
+          ref: "#2244",
+          title: "Show the wallet on receipts",
+          state: "merged",
+          checks: "29 checks passed",
+        },
+        entry: { at: "Mon 11:02", kind: "merged", text: "Jonas approved, merged #2244" },
+      },
+      {
+        task: "t3",
+        status: "retrying",
+        now: "Retrying: the button drew before canMakePayment() answered",
+        pr: {
+          ref: "#2243",
+          title: "Wallet button at checkout",
+          state: "open",
+          checks: "1 of 34 checks failed",
+        },
+        entry: {
+          at: "Mon 11:12",
+          kind: "ci-fail",
+          text: "Attempt 1 failed: e2e checkout-wallet.spec.ts",
+          detail: "TimeoutError: waiting for frame[name=payment-sheet] · 30000ms exceeded",
+        },
+      },
+      {
+        task: "t3",
+        entry: {
+          at: "Mon 11:20",
+          kind: "retry",
+          text: "Cause: the button rendered before canMakePayment() resolved. Now waits for it.",
+        },
+      },
+    ],
+  },
+  {
+    at: "Mon 12:05",
+    mark: "moving",
+    headline:
+      "Attempt 2 passed. Mara asked for one change on the wallet button, and Hercule is making it.",
+    steps: [
+      {
+        task: "t3",
+        entry: { at: "Mon 11:41", kind: "ci-pass", text: "Attempt 2 passed: 34 checks" },
+      },
+      {
+        task: "t3",
+        status: "review",
+        now: "Making Mara’s change: hide the button when no wallet is available",
+        pr: {
+          ref: "#2243",
+          title: "Wallet button at checkout",
+          state: "open",
+          checks: "34 checks passed",
+        },
+        entry: {
+          at: "Mon 12:05",
+          kind: "review",
+          text: "Mara Okafor requested a change",
+          detail: "Hide the button when canMakePayment() is false. Please don’t show it disabled.",
+        },
+      },
+    ],
+  },
+  {
+    at: "Mon 12:30",
     headline: "One decision needed: the Stripe upgrade reaches the Ledger team’s refunds-service.",
     asks: true,
     steps: [
       {
         task: "t1",
         status: "needs-you",
-        now: "Paused for your decision on refunds-service",
+        now: "Holding #2241 as a draft for your answer on refunds-service",
         pr: {
           ref: "#2241",
           title: "Upgrade stripe-node to 18.2",
@@ -468,7 +601,7 @@ export const EVENTS: readonly StoryEvent[] = [
           checks: "1 of 31 checks failed",
         },
         entry: {
-          at: "Mon 11:05",
+          at: "Mon 12:30",
           kind: "ci-fail",
           text: "Contract test of refunds-service failed",
           detail:
@@ -479,45 +612,82 @@ export const EVENTS: readonly StoryEvent[] = [
   },
   // ----- after the decision -----
   {
-    at: "Mon 11:24",
+    at: "Mon 12:48",
     when: "upgrade",
-    headline: "Back to work: refunds-service moves to v18 alongside the upgrade.",
+    headline: "Back to work: one PR to refunds-service, as you allowed, beside the upgrade.",
     forecast: "Jan 9",
     steps: [
       {
         task: "t1",
         status: "working",
-        now: "Finishing the upgrade; refunds-service has its own task now",
-        entry: { at: "Mon 11:24", kind: "decision", text: "You chose: upgrade everywhere" },
+        now: "Finishing the upgrade; the refunds-service PR is its own task",
+        entry: { at: "Mon 12:48", kind: "decision", text: "You allowed one PR to refunds-service" },
       },
       {
         task: "t8",
         status: "working",
-        now: "Reading how refunds-service parses charge.refunded",
-        entry: { at: "Mon 11:24", kind: "start", text: "Added to the plan by your decision" },
+        now: "Changing only the charge.refunded parser, as you allowed",
+        entry: { at: "Mon 12:48", kind: "start", text: "Added to the plan by your decision" },
       },
     ],
   },
   {
-    at: "Mon 11:24",
+    at: "Mon 12:48",
     when: "pin",
-    headline: "Back to work: refunds stay on the old Stripe API version, pinned.",
+    headline: "Back to work: refunds-service stays untouched, on API 2024-06.",
     steps: [
       {
         task: "t1",
         status: "working",
-        now: "Pinning refunds to API version 2024-06",
+        now: "Moving only the shop to v18; refunds-service keeps 2024-06",
         entry: {
-          at: "Mon 11:24",
+          at: "Mon 12:48",
           kind: "decision",
-          text: "You chose: pin refunds to the old API version",
+          text: "You chose to leave refunds-service untouched",
         },
       },
     ],
   },
   {
+    at: "Mon 13:10",
+    mark: "resumed",
+    headline: "Wallet button merged: Mara approved the change she asked for.",
+    steps: [
+      {
+        task: "t3",
+        entry: {
+          at: "Mon 12:52",
+          kind: "addressed",
+          text: "Addressed in 3f2a1c9: the button is hidden when no wallet is available",
+        },
+      },
+      {
+        task: "t3",
+        status: "done",
+        now: "Merged · Mara approved",
+        pr: {
+          ref: "#2243",
+          title: "Wallet button at checkout",
+          state: "merged",
+          checks: "34 checks passed",
+        },
+        entry: { at: "Mon 13:10", kind: "merged", text: "Mara approved 3f2a1c9, merged #2243" },
+        proof: [
+          {
+            label: "Review addressed",
+            detail: "Mara’s change request on #2243: hidden with no wallet, 3f2a1c9, she approved",
+          },
+          {
+            label: "Retry explained",
+            detail: "Attempt 1 timed out: drew before canMakePayment(). Attempt 2: 34 of 34 checks",
+          },
+        ],
+      },
+    ],
+  },
+  {
     at: "Mon 14:10",
-    headline: "Stripe upgrade merged. The wallet button and the webhook started.",
+    headline: "Stripe upgrade merged. The order webhook started.",
     steps: [
       {
         task: "t1",
@@ -533,32 +703,22 @@ export const EVENTS: readonly StoryEvent[] = [
       },
       { task: "t1", entry: { at: "Mon 14:10", kind: "merged", text: "Merged #2241" } },
       {
-        task: "t3",
-        status: "working",
-        now: "Continuing Mara’s branch from #2231, rebased on main",
-        entry: {
-          at: "Mon 14:12",
-          kind: "start",
-          text: "Picked up mara/payment-request, 41 days old, rebased on main",
-        },
-      },
-      {
         task: "t4",
         status: "working",
         now: "Adding payment_intent.succeeded for wallet payments",
-        entry: { at: "Mon 14:12", kind: "start", text: "Started on a fresh branch from main" },
+        entry: { at: "Mon 14:12", kind: "start", text: "Unblocked by the upgrade" },
       },
     ],
   },
   {
     at: "Mon 15:02",
     when: "upgrade",
-    headline: "refunds-service PR is with the Ledger team. The wallet button is in checks.",
+    headline: "The refunds-service PR is with the Ledger team. The webhook is in progress.",
     steps: [
       {
         task: "t8",
         status: "review",
-        now: "Waiting for Priya Shah (Ledger team)",
+        now: "Waiting for Priya Shah (Ledger team), who merges it",
         pr: {
           ref: "refunds-service#418",
           title: "Read v18 charge.refunded events",
@@ -568,67 +728,15 @@ export const EVENTS: readonly StoryEvent[] = [
         entry: {
           at: "Mon 15:02",
           kind: "pr",
-          text: "Opened refunds-service#418 and asked the Ledger team to review",
+          text: "Opened refunds-service#418 and asked the Ledger team to review and merge",
         },
       },
     ],
   },
   {
-    at: "Mon 15:40",
-    headline: "A checkout test failed on the wallet button. Hercule found why and is retrying.",
+    at: "Mon 16:20",
+    headline: "Order webhook merged after Jonas’s review.",
     steps: [
-      {
-        task: "t3",
-        status: "retrying",
-        now: "Retrying: the button drew before canMakePayment() answered",
-        pr: {
-          ref: "#2231",
-          title: "Wallet button at checkout",
-          state: "open",
-          checks: "1 of 34 checks failed",
-        },
-        entry: {
-          at: "Mon 15:40",
-          kind: "ci-fail",
-          text: "Attempt 1 failed: e2e checkout-wallet.spec.ts",
-          detail: "TimeoutError: waiting for frame[name=payment-sheet] · 30000ms exceeded",
-        },
-      },
-      {
-        task: "t3",
-        entry: {
-          at: "Mon 15:44",
-          kind: "retry",
-          text: "Cause: the button rendered before canMakePayment() resolved. Now waits for it.",
-        },
-      },
-    ],
-  },
-  {
-    at: "Mon 16:25",
-    headline: "Attempt 2 passed. Mara asked for one change on the wallet button.",
-    steps: [
-      {
-        task: "t3",
-        status: "review",
-        now: "Addressing Mara’s comment",
-        pr: {
-          ref: "#2231",
-          title: "Wallet button at checkout",
-          state: "open",
-          checks: "34 checks passed",
-        },
-        entry: { at: "Mon 16:02", kind: "ci-pass", text: "Attempt 2 passed: 34 checks" },
-      },
-      {
-        task: "t3",
-        entry: {
-          at: "Mon 16:25",
-          kind: "review",
-          text: "Mara Okafor requested a change",
-          detail: "Hide the button when canMakePayment() is false. Please don’t show it disabled.",
-        },
-      },
       {
         task: "t4",
         status: "done",
@@ -641,61 +749,17 @@ export const EVENTS: readonly StoryEvent[] = [
         },
         entry: { at: "Mon 16:20", kind: "merged", text: "Merged #2248 after Jonas’s review" },
       },
-      {
-        task: "t5",
-        status: "working",
-        now: "Writing the wallet line for receipts",
-        entry: { at: "Mon 16:21", kind: "start", text: "Unblocked by the webhook" },
-      },
-    ],
-  },
-  {
-    at: "Tue 09:30",
-    headline: "Wallet button merged after Mara’s review. Receipts are in review.",
-    steps: [
-      {
-        task: "t3",
-        entry: {
-          at: "Mon 16:48",
-          kind: "addressed",
-          text: "Addressed in 3f2a1c9: the button is hidden when no wallet is available",
-        },
-      },
-      {
-        task: "t3",
-        status: "done",
-        now: "Merged · Mara approved",
-        pr: {
-          ref: "#2231",
-          title: "Wallet button at checkout",
-          state: "merged",
-          checks: "34 checks passed",
-        },
-        entry: { at: "Tue 09:12", kind: "merged", text: "Mara approved, merged #2231" },
-      },
-      {
-        task: "t5",
-        status: "review",
-        now: "Waiting for Jonas’s review",
-        pr: {
-          ref: "#2252",
-          title: "Show the wallet on receipts",
-          state: "open",
-          checks: "29 checks passed",
-        },
-        entry: { at: "Tue 09:30", kind: "pr", text: "Opened #2252" },
-      },
     ],
   },
   {
     at: "Tue 11:15",
     when: "upgrade",
-    headline: "refunds-service moved to v18. Receipts are in review.",
+    headline: "The Ledger team merged the refunds-service PR.",
     steps: [
       {
         task: "t8",
         status: "done",
-        now: "Merged · Priya approved",
+        now: "Merged by Priya · Ledger team",
         pr: {
           ref: "refunds-service#418",
           title: "Read v18 charge.refunded events",
@@ -705,32 +769,20 @@ export const EVENTS: readonly StoryEvent[] = [
         entry: {
           at: "Tue 11:15",
           kind: "merged",
-          text: "Priya Shah approved, merged refunds-service#418",
+          text: "Priya Shah approved and merged refunds-service#418",
         },
       },
     ],
   },
   {
-    at: "Tue 14:40",
-    headline: "Receipts merged. Proving it on real devices now.",
+    at: "Tue 11:30",
+    headline: "Everything is merged. Proving it on real devices now.",
     steps: [
-      {
-        task: "t5",
-        status: "done",
-        now: "Merged · Jonas approved",
-        pr: {
-          ref: "#2252",
-          title: "Show the wallet on receipts",
-          state: "merged",
-          checks: "29 checks passed",
-        },
-        entry: { at: "Tue 14:31", kind: "merged", text: "Jonas approved, merged #2252" },
-      },
       {
         task: "t6",
         status: "working",
         now: "Paying in test mode on iPhone 15 Safari and Pixel 8 Chrome",
-        entry: { at: "Tue 14:40", kind: "start", text: "Started on staging with Stripe test mode" },
+        entry: { at: "Tue 11:30", kind: "start", text: "Started on staging with Stripe test mode" },
       },
     ],
   },

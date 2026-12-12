@@ -68,10 +68,11 @@ export const statusWords = (task: TaskView, names: ReadonlyMap<string, string>):
       return "Retrying, attempt 2";
     case "needs-you":
       return "Needs you";
-    case "review":
-      return task.pr === null || task.pr.ref.length > 6
-        ? "In review"
-        : `In review · ${task.pr.ref}`;
+    case "review": {
+      // An agent making a reviewer's change is still at work; otherwise the PR waits on a person.
+      const words = task.now.startsWith("Waiting") ? "In review" : "Addressing review";
+      return task.pr === null || task.pr.ref.length > 6 ? words : `${words} · ${task.pr.ref}`;
+    }
     case "done":
       return task.pr === null
         ? "Done"

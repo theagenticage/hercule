@@ -35,8 +35,10 @@ import {
   stepOf,
   togglePlaying,
   useStory,
+  type State,
   type StoryStep,
 } from "./store";
+import { OTHER_GOALS } from "./world";
 
 const params = new URLSearchParams(location.search);
 const showsBar = params.get("bar") !== "off";
@@ -55,11 +57,16 @@ function GoalsNav(): JSX.Element {
       <FlagIcon />
       <span>Goals</span>
       <b className={`count gp-nav-count${asking ? " count--you" : ""}`}>
-        {asking ? 1 : s.phase === "compose" ? 3 : 4}
+        {asking ? 1 : openGoals(s)}
       </b>
     </button>
   );
 }
+
+/** Goals not yet delivered: the other goals still open, and this one once it is set. */
+const openGoals = (s: State): number =>
+  OTHER_GOALS.filter((goal) => goal.status !== "delivered").length +
+  (s.phase === "compose" || s.phase === "done" ? 0 : 1);
 
 function Bar(): JSX.Element {
   const s = useStory();
