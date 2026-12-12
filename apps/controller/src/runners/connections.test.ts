@@ -805,8 +805,10 @@ describe("a folder problems report", () => {
   it("from a replaced connection cannot overwrite the list a hello cleared, even when it is written between the hello's commit and the new connection", async () => {
     // While the second hello's changes are published, which happens after its
     // commit and before the new connection is registered, the replaced
-    // connection's report is started. It is given 50 ms to finish: it does
-    // when nothing orders it with the hello.
+    // connection's report is started. It runs at once and is then given a
+    // fixed number of turns of the scheduler, not a wall-clock wait. With
+    // nothing ordering it with the hello, it finishes within them: its
+    // database work is synchronous.
     let betweenCommitAndRegistration: Effect.Effect<void> = Effect.void;
     let report: Fiber.Fiber<void, unknown> | undefined;
     const problems = await Effect.runPromise(
@@ -820,10 +822,9 @@ describe("a folder problems report", () => {
           betweenCommitAndRegistration = Effect.void;
           report = yield* Effect.forkDetach(
             connections.reportedFolderProblems(runner!.id, older, [STUCK]),
+            { startImmediately: true },
           );
-          yield* Effect.orDie(
-            Effect.asVoid(Effect.race(Fiber.join(report), Effect.sleep(Duration.millis(50)))),
-          );
+          yield* Effect.repeat(Effect.yieldNow, { times: 100 });
         });
         yield* connections.greeted(runner!.id, mintConnection(), HELD, HELLO_WITH_FOLDER_PROBLEMS);
         yield* Fiber.join(report!);
@@ -1214,6 +1215,7 @@ describe("a folder problems report during a promotion freeze", () => {
   it("is not lost when the same connection sends a newer one while the held one is being written", async () => {
     const newer = [{ ...REPORTED[0]!, path: "/data/scratch/newer" }];
     let whileWriting: Effect.Effect<void> = Effect.void;
+    let report: Fiber.Fiber<void> | undefined;
     const written = await Effect.runPromise(
       Effect.gen(function* () {
         const connections = yield* RunnerConnections;
@@ -1228,7 +1230,7 @@ describe("a folder problems report during a promotion freeze", () => {
         // for the write to end, as every report does.
         whileWriting = Effect.gen(function* () {
           whileWriting = Effect.void;
-          yield* Effect.forkDetach(
+          report = yield* Effect.forkDetach(
             Effect.orDie(connections.reportedFolderProblems(id, connection, newer)),
             { startImmediately: true },
           );
@@ -1236,7 +1238,7 @@ describe("a folder problems report during a promotion freeze", () => {
         expect(yield* promotion.thaw(PROMOTION_TOKEN)).toBe(true);
         yield* connections.recordHeldFolderProblems;
         // The newer report's own write follows the first one's.
-        yield* Effect.sleep(Duration.millis(100));
+        yield* Fiber.join(report!);
         return yield* readFolders(id);
       }).pipe(
         Effect.provide(
