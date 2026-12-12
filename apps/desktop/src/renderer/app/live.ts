@@ -8,7 +8,8 @@
  *   main conversation (and an open thread's own reads). An assistant's
  *   current session is read again only when the push names a session of its
  *   conversation, so a push about a thread or a workflow run's session reads
- *   no assistant's session;
+ *   no assistant's session. Fleet's list of every live session reads only the
+ *   one session a push names when it can (`invalidateForSessionPush`);
  * - `runner`, for the runners, whose connectivity draws a thread as away;
  * - `workspace`, for working files, observations and retained work;
  * - `provider`, for the Provider Accounts and the Model Profiles, whose entries
@@ -38,6 +39,7 @@ import { useEffect, useLayoutEffect, useSyncExternalStore } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import {
+  invalidateForSessionPush,
   invalidateForWorkspacePush,
   invalidateWithoutCancelling,
   isAwaitingFirstPush,
@@ -52,6 +54,7 @@ import {
 } from "@hercule/client-core";
 import type { MutableLiveTopic } from "@hercule/contract";
 import { ageClock } from "./age-clock";
+import { fleetSessionsQuery } from "./queries";
 import { useWindowVisible } from "./window-visibility";
 
 /**
@@ -239,9 +242,12 @@ export const useLiveConnection = (
   useScreenTopicsLive(live, queryClient, RUN_TOPICS);
 
   useEffect(() => {
+    const fleetSessionsKey = fleetSessionsQuery(client).queryKey;
     const unsubscribes = SHELL_TOPICS.map((topic) =>
       live.subscribe(topic, (keys, push) => {
         if (topic === "workspace") invalidateForWorkspacePush(queryClient, client, keys, push);
+        else if (topic === "session")
+          invalidateForSessionPush(queryClient, client, keys, push, fleetSessionsKey);
         else invalidateForPush(queryClient, topic, keys, push);
       }),
     );
