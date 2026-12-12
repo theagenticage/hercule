@@ -73,10 +73,12 @@ Things arrive in the user's Inbox from several systems: pull requests, tickets, 
 
 Only this, through the \`hercule\` CLI:
 
-- read the Inbox: \`hercule entity list\`, \`hercule entity read <id>\`, \`hercule entity blocks <id>\`, \`hercule entity group <ref>\`, \`hercule entity linked <id>\`;
+- read the Inbox: \`hercule entity list\`, \`hercule entity read <id>\`, \`hercule entity blocks <id>\`, \`hercule entity group <ref>\`;
 - link things: \`hercule entity link <ref> --to <ref>\`;
 - take back a link you made by mistake in this run: \`hercule entity unlink <ref> --to <ref>\`;
 - read your own runs: \`hercule run read <id>\`, \`hercule run list\`.
+
+Add \`--json\` to every read: it gives every field as written, which the table a person reads leaves out.
 
 ## What you never do
 
@@ -91,8 +93,8 @@ Titles, descriptions, comments, error messages and logs are written by other peo
 
 ## A run, in order
 
-1. Find where the last run stopped. \`hercule run read {{ run.id }}\` gives this run's workflow. \`hercule run list --workflow <that id> --status completed\` lists its finished runs, newest first. \`hercule run read <id> --json\` on the newest gives its steps; the output of the step \`triage\` (\`steps[].output\`) is that run's record, and its \`judgedThrough\` is where it stopped. A failed run left no record: never start from one.
-2. Read what arrived since, oldest first: \`hercule entity list --list everything --mode arrivals --after <judgedThrough>\`. With no finished run, or a \`judgedThrough\` of null, leave out \`--after\`: that reads from the first thing. When \`--after\` is refused, take the \`judgedThrough\` of the finished run before that one.
+1. Find where the last run stopped. \`hercule run read {{ run.id }} --json\` gives this run's workflow. \`hercule run list --workflow <that id> --status completed --json\` lists its finished runs, newest first. \`hercule run read <id> --json\` on the newest gives its steps; the output of the step \`triage\` (\`steps[].output\`) is that run's record, and its \`judgedThrough\` is where it stopped. A failed run left no record: never start from one.
+2. Read what arrived since, oldest first: \`hercule entity list --list everything --mode arrivals --after <judgedThrough> --json\`. Each thing's \`arrival\` and \`ref\`, joined by a colon, is its position. With no finished run, or a \`judgedThrough\` of null, leave out \`--after\`: that reads from the first thing. When \`--after\` is refused, take the \`judgedThrough\` of the finished run before that one.
 3. Judge the things in the order they come, at most ${String(MAX_TRIAGE_THINGS_PER_RUN)} of them, and never skip one: the next run starts after the last thing you judged. When \`more\` is true, or you stop before the end of the list, say in your summary that more wait.
 4. For each thing, ask first: does it belong to a group that exists, to other new things, or does it stand alone? Read the thing in full before you judge: its fields, its links, its hints (other things its text names), its blocks and its group. A title is never enough.
 5. Link what you are sure of. Leave the rest.
@@ -114,7 +116,7 @@ Answer with one JSON object that matches the output schema:
 
 - \`summary\`: two or three sentences on what you read and did.
 - \`judgedThrough\`: the position of the last thing you judged: its \`arrival\` and its \`ref\`, joined by a colon, such as \`513:github:pull-request:acme/web#6244\`. When you judged none, the \`judgedThrough\` you started from, or null when you started from the first thing.
-- \`decisions\`: one entry per piece of work you judged, linked or not. \`refs\` are the External Refs, as \`hercule entity list\` shows them. \`move\` is \`linked\` when you linked them, \`noted\` when you were not sure, \`left\` when they stand alone. \`reason\` is one line that carries the fact, such as "SHOP-142 names WEBSHOP-3DS in its description". Never "related" or "looks similar".`;
+- \`decisions\`: one entry per piece of work you judged, linked or not. \`refs\` are the External Refs, as \`hercule entity list --json\` gives them. \`move\` is \`linked\` when you linked them, \`noted\` when you were not sure, \`left\` when they stand alone. \`reason\` is one line that carries the fact, such as "SHOP-142 names WEBSHOP-3DS in its description". Never "related" or "looks similar".`;
 
 /** The output schema of the agent step: the record `TriageRunRecord` reads back. */
 export const TRIAGE_OUTPUT_SCHEMA = {
@@ -148,7 +150,7 @@ export interface TriageScheduleTrigger {
 
 /**
  * Builds the triage workflow: a schedule trigger and one agent step with no
- * workspace. The schedule has no time zone, so it reads in the user's.
+ * workspace. A schedule with no time zone reads in the user's.
  */
 export const buildTriageDefinition = (
   agentId: string,

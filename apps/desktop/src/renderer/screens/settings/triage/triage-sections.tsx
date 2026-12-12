@@ -71,7 +71,7 @@ function ValueRow({
       hint={hint}
       control={(labels) => (
         <span
-          className={`set-value triage-value${value === "Changed" ? " triage-value--changed" : ""}`}
+          className={`set-value triage-value${value === "Changed" || value === "Missing" ? " triage-value--changed" : ""}`}
           {...labels}
         >
           {value}

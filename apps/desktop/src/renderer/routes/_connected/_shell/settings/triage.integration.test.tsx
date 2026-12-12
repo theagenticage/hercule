@@ -278,13 +278,30 @@ describe("Settings > Triage", () => {
     ).toBeDefined();
   });
 
-  it("names what setting up again makes anew, and keeps the Playbook out of sight until then", async () => {
-    await openSection({ state: "changed", workflowId: SET_UP.workflowId, rebuilds: ["agent"] }, {});
+  it("names what setting up again makes anew, describes a removed Agent and profile as their replacements, and keeps the Playbook out of sight until then", async () => {
+    await openSection(
+      { state: "changed", workflowId: SET_UP.workflowId, rebuilds: ["agent", "profile"] },
+      {},
+    );
 
     const changed = readSection("Triage changed");
     expect(
       within(changed).getByText(
-        /Setting up again makes a new Agent with the starting Playbook, and keeps the rest\. The schedule stays off until you turn it on\./,
+        /Setting up again makes a new Agent with the starting Playbook and a new permission profile with Link things off, and keeps the rest\. It also turns the schedule off/,
+      ),
+    ).toBeDefined();
+    // What is gone is not described as holding a run back now.
+    const holds = readSection("What holds triage back");
+    expect(within(holds).getByRole("generic", { name: "Tools" }).textContent).toBe("Missing");
+    expect(
+      within(holds).getByText(/Its Agent was removed\. Setting up again makes a new one/),
+    ).toBeDefined();
+    expect(within(holds).getByRole("generic", { name: "Hercule grants" }).textContent).toBe(
+      "Missing",
+    );
+    expect(
+      within(holds).getByText(
+        /Its permission profile was removed\. Setting up again makes a new one/,
       ),
     ).toBeDefined();
     expect(within(changed).getByRole("button", { name: "Set up again" })).toBeDefined();

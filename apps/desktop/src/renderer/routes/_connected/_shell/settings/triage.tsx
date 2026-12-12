@@ -81,7 +81,11 @@ function TriageSettings(): JSX.Element {
     plugins,
   });
   const tools = describeTriageTools(
-    triage.state === "set-up" ? agents.find((agent) => agent.id === triage.agentId) : undefined,
+    triage.state === "set-up"
+      ? agents.find((agent) => agent.id === triage.agentId)
+      : triage.state === "changed" && triage.rebuilds.includes("agent")
+        ? "removed"
+        : undefined,
     triage.state === "not-set-up" ? [] : (triage.missingDisallowedTools ?? []),
     choice,
     { accounts, harnesses: useSuspenseQuery(harnessesQuery(client)).data },
@@ -122,7 +126,11 @@ function TriageSettings(): JSX.Element {
       <TriageUsesSection uses={uses} />
       <TriagePermissionsSection
         grants={describeTriageGrants(
-          triage.state === "not-set-up" ? [] : (triage.extraGrants ?? []),
+          triage.state === "not-set-up"
+            ? []
+            : triage.state === "changed" && triage.rebuilds.includes("profile")
+              ? "removed"
+              : (triage.extraGrants ?? []),
         )}
         tools={tools}
       />

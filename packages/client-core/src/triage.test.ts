@@ -166,7 +166,44 @@ describe("describeTriageTools", () => {
   });
 });
 
+describe("describeTriageTools for a removed Agent", () => {
+  const records = { accounts: [CLAUDE, CODEX], harnesses: HARNESSES_CODEX_IGNORES };
+
+  it("describes the Agent setting up again makes, by the harness it would run in", () => {
+    expect(
+      describeTriageTools(
+        "removed",
+        [],
+        { providerAccountId: CLAUDE.id, harnessId: null, model: null },
+        records,
+      ),
+    ).toEqual({
+      value: "Missing",
+      words:
+        "Its Agent was removed. Setting up again makes a new one without file edits, writes and web tools, and Claude Code enforces that.",
+    });
+    expect(
+      describeTriageTools(
+        "removed",
+        [],
+        { providerAccountId: CODEX.id, harnessId: null, model: null },
+        records,
+      ).words,
+    ).toBe(
+      "Its Agent was removed. Setting up again makes a new one without file edits, writes and web tools, but Codex does not enforce that: only its instructions hold it back.",
+    );
+  });
+});
+
 describe("describeTriageGrants", () => {
+  it("describes the profile setting up again makes when someone removed it", () => {
+    expect(describeTriageGrants("removed")).toEqual({
+      value: "Missing",
+      words:
+        "Its permission profile was removed. Setting up again makes a new one, with Link things off. It can read all your Tasks, Signals, workflows, runs and Connections, though its instructions tell it to read only your Inbox and its own runs. It links things only while Link things is on. Hercule enforces these grants.",
+    });
+  });
+
   it("names a grant someone added to the profile beyond triage's own", () => {
     expect(describeTriageGrants([])).toEqual({
       value: "Enforced",
@@ -182,12 +219,12 @@ describe("describeTriageGrants", () => {
 });
 
 describe("describeTriageRepair", () => {
-  it("names what setting up again makes anew, and that the schedule stays off", () => {
+  it("names what setting up again makes anew, and that it turns the schedule off", () => {
     expect(describeTriageRepair(["schedule", "agent"])).toBe(
-      "Part of it was changed or removed. Setting up again makes the default schedule and a new Agent with the starting Playbook, and keeps the rest. The schedule stays off until you turn it on. A run that is already going keeps the permission profile it started on.",
+      "Part of it was changed or removed. Setting up again makes the default schedule and a new Agent with the starting Playbook, and keeps the rest. It also turns the schedule off, so turn it on again when you want it to run. A run that is already going keeps the permission profile it started on.",
     );
     expect(describeTriageRepair([])).toBe(
-      "Its workflow, Agent and profile no longer point at each other. Setting up again joins them, and keeps your Playbook and Link things. The schedule stays off until you turn it on. A run that is already going keeps the permission profile it started on.",
+      "Its workflow, Agent and profile no longer point at each other. Setting up again joins them, and keeps your Playbook and Link things. It also turns the schedule off, so turn it on again when you want it to run. A run that is already going keeps the permission profile it started on.",
     );
   });
 });

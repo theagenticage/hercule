@@ -366,6 +366,52 @@ describe("hercule session list", () => {
   });
 });
 
+describe("hercule entity list --mode arrivals", () => {
+  const thing = (arrival: number, ref: string, noun: string, title: string) => ({
+    ref,
+    noun,
+    title,
+    arrival,
+  });
+
+  it("prints each thing by the position --after takes, and says when more arrived", () => {
+    const lines = renderHuman(
+      {
+        kind: "value",
+        value: {
+          mode: "arrivals",
+          things: [
+            thing(5, "github:pull-request:acme/web#1412", "Pull request", "Fix slot lookup"),
+            thing(100, "github:issue:acme/web#78", "Issue", "Slot cache shows stale slots"),
+          ],
+          offerSets: {},
+          more: true,
+        },
+      },
+      lookUpCommand("entity", "list"),
+      CONTROLLER_URL,
+    );
+
+    expect(lines).toEqual([
+      "position                             noun          title",
+      "5:github:pull-request:acme/web#1412  Pull request  Fix slot lookup",
+      "100:github:issue:acme/web#78         Issue         Slot cache shows stale slots",
+      "",
+      "more arrived after these: --after the last position",
+    ]);
+  });
+
+  it("says when nothing arrived after the position", () => {
+    expect(
+      renderHuman(
+        { kind: "value", value: { mode: "arrivals", things: [], offerSets: {}, more: false } },
+        lookUpCommand("entity", "list"),
+        CONTROLLER_URL,
+      ),
+    ).toEqual(["nothing arrived after this position"]);
+  });
+});
+
 describe("hercule entity linked", () => {
   const ENTITY = "0199f0b7-0000-7000-8000-0000000000e1";
 

@@ -4,7 +4,8 @@
  * the scene: `not-set-up` (the default), what triage would use before the
  * user sets it up; `set-up`, the schedule off and the last run's decisions;
  * `edited`, set up and then widened by the user: a grant added to its
- * profile and file edits and writes given back to its Agent.
+ * profile and file edits and writes given back to its Agent; `removed`, its
+ * Agent and profile deleted, so setting up again makes both anew.
  *
  * The page takes its theme from `?theme=`.
  */
@@ -18,7 +19,8 @@ import { markSheetReady } from "./sheet-page";
 import { TRIAGE_SCENES } from "./settings-triage-fixture";
 
 const asked = new URLSearchParams(location.search).get("state");
-const scene = asked === "set-up" || asked === "edited" ? asked : "not-set-up";
+const scene =
+  asked === "set-up" || asked === "edited" || asked === "removed" ? asked : "not-set-up";
 
 await mountTriageSettingsSpecimen(
   {

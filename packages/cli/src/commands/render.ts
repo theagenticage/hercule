@@ -78,6 +78,7 @@ import {
   type MintedPromotionToken,
   type EntityLinkResult,
   type InboxGroupDetail,
+  type InboxReply,
   type Post,
   type Resolution,
   type Run,
@@ -1754,6 +1755,24 @@ const VALUE_RENDERERS: Partial<
       nothing: "does not link it, nothing changed",
     }),
   "externalEntity.readInboxGroup": (value) => renderInboxGroup(value as InboxGroupDetail),
+  // In arrival order each thing is printed by its position, which is what
+  // --after takes; the other modes print as any reply does.
+  "externalEntity.queryInbox": (value) => {
+    const reply = value as InboxReply;
+    if (reply.mode !== "arrivals") return renderKeyValues(reply);
+    return reply.things.length === 0
+      ? ["nothing arrived after this position"]
+      : [
+          ...renderTable(
+            reply.things.map((thing) => ({
+              position: `${String(thing.arrival)}:${thing.ref}`,
+              noun: thing.noun,
+              title: thing.title,
+            })),
+          ),
+          ...(reply.more ? ["", "more arrived after these: --after the last position"] : []),
+        ];
+  },
   "externalEntity.link": (value) => {
     const { created } = value as EntityLinkResult;
     return [

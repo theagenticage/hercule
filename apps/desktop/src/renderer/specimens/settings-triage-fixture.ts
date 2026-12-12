@@ -61,7 +61,7 @@ const SET_UP: Triage = {
 
 /** The scenes `?state=` picks. */
 export const TRIAGE_SCENES: Readonly<
-  Record<"not-set-up" | "set-up" | "edited", TriageSettingsRecords>
+  Record<"not-set-up" | "set-up" | "edited" | "removed", TriageSettingsRecords>
 > = {
   "not-set-up": {
     connections: READ_CONNECTIONS,
@@ -77,5 +77,10 @@ export const TRIAGE_SCENES: Readonly<
     connections: READ_CONNECTIONS,
     providerAccountId: CLAUDE_SONNET.providerAccountId,
     triage: { ...SET_UP, missingDisallowedTools: ["edit", "write"], extraGrants: ["task.create"] },
+  },
+  removed: {
+    connections: READ_CONNECTIONS,
+    providerAccountId: CLAUDE_SONNET.providerAccountId,
+    triage: { state: "changed", workflowId: SET_UP.workflowId, rebuilds: ["agent", "profile"] },
   },
 };
