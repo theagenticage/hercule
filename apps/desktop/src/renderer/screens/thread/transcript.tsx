@@ -25,6 +25,8 @@ import {
   Suspense,
   useCallback,
   useImperativeHandle,
+  useLayoutEffect,
+  useRef,
   useState,
   type JSX,
   type ReactNode,
@@ -240,6 +242,8 @@ export function Transcript({
   // stretch and its rows stay open when they scroll out of the mounted range
   // and back.
   const [openKeys, setOpenKeys] = useState<ReadonlySet<string>>(() => new Set());
+  /** The first block drawn at the last commit, and where it started in the column. */
+  const firstBlockRef = useRef<{ readonly key: string; readonly start: number } | null>(null);
 
   const toggleOpen = useCallback((key: string) => {
     setOpenKeys((keys) => {
@@ -269,17 +273,47 @@ export function Transcript({
     [blocks, leadCount],
   );
 
-  const { virtualizer, scrollRef, columnRef, showsScrollbar, noteScroll, scrollToBottom, landed } =
-    useMessageList({
-      count: blocks.length + leadCount,
-      estimateSize,
-      getItemKey,
-      scrollMargin: clearance,
-      composerStack,
-      onBottomChange,
-      jump,
-      onJumped,
-    });
+  const {
+    virtualizer,
+    scrollRef,
+    columnRef,
+    showsScrollbar,
+    noteScroll,
+    scrollToBottom,
+    keepReadingPlace,
+    landed,
+  } = useMessageList({
+    count: blocks.length + leadCount,
+    estimateSize,
+    getItemKey,
+    scrollMargin: clearance,
+    composerStack,
+    onBottomChange,
+    jump,
+    onJumped,
+  });
+
+  // Runs before the browser paints, so a reader above the bottom never sees
+  // the view jump when a thread that opened with its latest turns gets its
+  // earlier turns above them: the view moves down by as much as the block
+  // that was first moved. A reader at the bottom is kept there by the
+  // observer in `useMessageList`, so `keepReadingPlace` does nothing then.
+  // The added blocks start at their estimated heights; when they are
+  // measured, the virtualizer moves a reading view by the difference itself,
+  // because they sit above it.
+  useLayoutEffect(() => {
+    const measurements = virtualizer.measurementsCache;
+    const previous = firstBlockRef.current;
+    const first = blocks[0];
+    if (previous !== null && previous.key !== first?.key) {
+      const index = blocks.findIndex((block) => block.key === previous.key);
+      const moved = index === -1 ? undefined : measurements[leadCount + index];
+      if (moved !== undefined) keepReadingPlace(moved.start - previous.start);
+    }
+    const start = measurements[leadCount]?.start;
+    firstBlockRef.current =
+      first === undefined || start === undefined ? null : { key: first.key, start };
+  });
 
   useImperativeHandle(ref, () => ({ scrollToBottom }));
 

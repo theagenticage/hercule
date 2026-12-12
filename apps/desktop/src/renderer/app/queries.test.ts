@@ -12,6 +12,8 @@
  * merges only the rows after the ones held when it holds some, replaces them
  * when the controller's log was replaced, takes the whole transcript from a
  * controller that ignores `after`, and does not retry a read from held rows;
+ * that a first open of a long transcript stores its latest whole turns
+ * first and marks them until the older rows are read;
  * that `forgetGoneThread` reads the session before it deletes the copy; that
  * `showThreadCopy` starts the read the copy needs. Tests that the sidebar's session
  * read asks for the Threads and Agent sessions of the last 14 days under a
@@ -47,9 +49,10 @@ import {
   liveAgentSessionsQuery,
   threadAndAgentSessionsQuery,
   threadsQuery,
+  readTranscriptExtent,
   transcriptQuery,
 } from "./queries";
-import { answerTranscriptRead, readTranscriptReads } from "./testing-transcript";
+import { answerTranscriptRead, buildLongThread, readTranscriptReads } from "./testing-transcript";
 import type { ThreadCopies } from "./thread-copies";
 import {
   buildErrorBody,
@@ -417,6 +420,77 @@ describe("transcriptQuery", () => {
     });
     expect(attempts).toBe(2);
     expect(retried.getQueryData(transcriptKey)).toEqual(thread.transcript);
+  });
+
+  describe("on the first open of a long transcript", () => {
+    // 50 turns of 6 rows: 300 rows, more than the first page from the end
+    // holds, and turns that do not line up with it.
+    const longThread = buildLongThread(thread, 50);
+    const readQueries = (calls: readonly { path: string; search: string }[]) =>
+      calls
+        .filter((call) => call.path === `/api/v1/sessions/${sessionId}/transcript`)
+        .map((call) => Object.fromEntries(new URLSearchParams(call.search)));
+    /** Records the rows of every write to the transcript, and the extent the cache gave them then. */
+    const recordWrites = (queryClient: QueryClient) => {
+      const writes: { rows: readonly TranscriptRow[]; extent: string }[] = [];
+      queryClient.getQueryCache().subscribe((event) => {
+        const rows = event.query.state.data as readonly TranscriptRow[] | undefined;
+        if (event.type !== "updated" || event.action.type !== "success" || rows === undefined) {
+          return;
+        }
+        writes.push({ rows, extent: readTranscriptExtent(queryClient, sessionId) });
+      });
+      return writes;
+    };
+
+    it("shows the latest whole turns first, then reads the older rows once, from where it stopped", async () => {
+      const queryClient = new QueryClient();
+      const writes = recordWrites(queryClient);
+      const { fetch, calls } = createApiStub({
+        [`GET /api/v1/sessions/${sessionId}/transcript`]: answerTranscriptRead(longThread),
+      });
+      await queryClient.fetchQuery(
+        transcriptQuery(createClient({ baseUrl: CONTROLLER_URL, fetch }), sessionId),
+      );
+
+      // The first page from the end holds rows 101 to 300; the oldest turn
+      // in it that starts there is the one at row 103.
+      expect(writes.map(({ rows, extent }) => [rows[0]!.position, rows.length, extent])).toEqual([
+        [103, 198, "latestTurns"],
+        [1, 300, "whole"],
+      ]);
+      expect(queryClient.getQueryData(transcriptKey)).toEqual(longThread.transcript);
+      expect(readQueries(calls)).toEqual([
+        { sort: "position:desc", limit: "200" },
+        { sort: "position:desc", limit: "500", cursor: "101" },
+      ]);
+    });
+
+    it("keeps the latest turns marked when the older rows fail, and reads the whole transcript when asked again", async () => {
+      const queryClient = new QueryClient();
+      let olderReadFails = true;
+      const answer = answerTranscriptRead(longThread);
+      const { fetch, calls } = createApiStub({
+        [`GET /api/v1/sessions/${sessionId}/transcript`]: (call) => {
+          if (olderReadFails && new URLSearchParams(call.search).has("cursor")) {
+            throw new Error("Network down.");
+          }
+          return answer(call);
+        },
+      });
+      const client = createClient({ baseUrl: CONTROLLER_URL, fetch });
+      await expect(
+        queryClient.fetchQuery({ ...transcriptQuery(client, sessionId), retry: false }),
+      ).rejects.toThrow();
+      expect(queryClient.getQueryData<readonly TranscriptRow[]>(transcriptKey)).toHaveLength(198);
+      expect(readTranscriptExtent(queryClient, sessionId)).toBe("latestTurns");
+
+      olderReadFails = false;
+      await queryClient.fetchQuery(readAgain(client));
+      expect(readQueries(calls).at(-1)).toEqual({ limit: "500" });
+      expect(queryClient.getQueryData(transcriptKey)).toEqual(longThread.transcript);
+      expect(readTranscriptExtent(queryClient, sessionId)).toBe("whole");
+    });
   });
 
   describe("when the controller's log was replaced since the copy was saved", () => {

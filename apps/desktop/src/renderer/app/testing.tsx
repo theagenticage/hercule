@@ -1229,6 +1229,13 @@ export const THREAD_FIXTURES = {
   },
 } satisfies Readonly<Record<string, ThreadRecords>>;
 
+/** Returns `rows` in the order the transcript read `call` asks for: newest first for `position:desc`. */
+const orderTranscriptRows = (
+  rows: readonly TranscriptRow[],
+  call: Call,
+): readonly TranscriptRow[] =>
+  new URLSearchParams(call.search).get("sort") === "position:desc" ? [...rows].reverse() : rows;
+
 /**
  * Returns the handlers that answer a thread's reads from `thread`: its
  * session, its subagents, each agent's transcript as one page, and its
@@ -1242,11 +1249,12 @@ export const buildThreadHandlers = (thread: ThreadRecords): Readonly<Record<stri
     [`GET ${path}/subagents`]: { body: { items: thread.subagents ?? [] } },
     [`GET ${path}/transcript`]: (call) => {
       const subagentId = new URLSearchParams(call.search).get("subagentId");
-      if (subagentId === null) return { body: { items: thread.transcript } };
+      if (subagentId === null)
+        return { body: { items: orderTranscriptRows(thread.transcript, call) } };
       const rows = thread.subagentTranscripts?.[subagentId];
       return rows === undefined
         ? { status: 404, body: buildErrorBody("not_found", `no subagent ${subagentId}`) }
-        : { body: { items: rows } };
+        : { body: { items: orderTranscriptRows(rows, call) } };
     },
     [`GET ${path}/inputs`]: { body: { items: [...thread.inputs].reverse() } },
     [`GET ${path}/skills`]: { body: { items: thread.skills ?? [], skipped: [] } },

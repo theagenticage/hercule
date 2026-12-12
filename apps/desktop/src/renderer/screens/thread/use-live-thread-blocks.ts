@@ -5,7 +5,7 @@
  * from it.
  */
 import { useEffect, useState } from "react";
-import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { noop, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { notFound, useRouteContext } from "@tanstack/react-router";
 import {
   appendSendingMessages,
@@ -30,6 +30,7 @@ import {
   providerAccountsQuery,
   providersQuery,
   queuedInputsQuery,
+  readTranscriptExtent,
   runnersQuery,
   sessionQuery,
   subagentsQuery,
@@ -82,6 +83,15 @@ export interface LiveThreadBlocks {
    * when no position was asked for.
    */
   readonly positionIndex: MessageJump["index"] | undefined;
+  /**
+   * Whether the blocks lack the agent's earlier turns, because the thread
+   * opened with its latest turns only (see `transcriptQuery`): `reading`
+   * while they are read, `failed` once that read has failed, undefined when
+   * the blocks hold the whole transcript.
+   */
+  readonly earlierTurns: "reading" | "failed" | undefined;
+  /** Reads the earlier turns again, after `earlierTurns` became `failed`. */
+  readonly readEarlierTurns: () => void;
 }
 
 /**
@@ -150,9 +160,12 @@ export const useLiveThreadBlocks = (
   // the rows themselves. Query compares by position in the list: when a block
   // appears or disappears earlier in the list (a waiting block once its
   // Request closes), the blocks after it draw once more.
+  // Read while rendering: it changes only together with the cached rows, so
+  // every render that sees new rows sees the extent they have.
+  const extent = readTranscriptExtent(queryClient, sessionId, subagentId);
   const threadBlocks = useSuspenseQuery({
     ...transcriptQuery(client, sessionId, subagentId),
-    select: (transcriptRows) => buildThreadBlocks(transcriptRows, agent),
+    select: (transcriptRows) => buildThreadBlocks(transcriptRows, agent, extent),
   }).data;
   // The messages on their way into the session, drawn from their queued
   // inputs, close the session's own transcript. A subagent takes no
@@ -216,6 +229,12 @@ export const useLiveThreadBlocks = (
     describeAgent: (model) => describeAgentModel(providers, account, session.harnessId, model),
     attachOpenParagraph,
     isGone: isNotFound(transcript.error),
+    earlierTurns: extent === "whole" ? undefined : transcript.isFetching ? "reading" : "failed",
+    readEarlierTurns: () => {
+      void queryClient
+        .fetchQuery({ ...transcriptQuery(client, sessionId, subagentId), staleTime: 0 })
+        .catch(noop);
+    },
     positionIndex: readPositionIndex(
       found,
       isRowAbsent,

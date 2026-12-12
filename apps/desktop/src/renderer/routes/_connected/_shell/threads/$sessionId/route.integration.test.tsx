@@ -25,7 +25,11 @@ import {
   THREAD_FIXTURES,
 } from "../../../../../app/testing";
 import { threadAndAgentSessionsQuery } from "../../../../../app/queries";
-import { answerTranscriptRead, readTranscriptReads } from "../../../../../app/testing-transcript";
+import {
+  answerTranscriptRead,
+  buildLongThread,
+  readTranscriptReads,
+} from "../../../../../app/testing-transcript";
 import { saveThreadCopy } from "../../../../../app/testing-thread-copies";
 
 /** A thread id no controller holds. */
@@ -151,6 +155,46 @@ describe("a thread that is slow to open", () => {
       screen.queryByText("Bump the Bun pin to 1.3.2 and make sure CI still passes."),
     ).toBeNull();
     expect(router.state.location.pathname).toBe(`/threads/${slow.session.id}`);
+  });
+});
+
+describe("the first open of a long thread", () => {
+  const thread = buildLongThread(THREAD_FIXTURES.finished, 50);
+  const sessionId = thread.session.id;
+  const stream = buildSessionStreamTopic(sessionId);
+
+  beforeEach(() => {
+    stubElementSize(800, 800);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("shows the latest turns while it reads the earlier ones, and follows the stream once it holds them all", async () => {
+    const earlierRows = holdAnswer();
+    const readLongThread = answerTranscriptRead(thread);
+    const { app } = openApp(`/threads/${sessionId}`, {
+      ...buildThreadHandlers(thread),
+      [`GET /api/v1/sessions/${sessionId}/transcript`]: (call) =>
+        new URLSearchParams(call.search).has("cursor")
+          ? earlierRows.handler().then(() => readLongThread(call))
+          : readLongThread(call),
+    });
+    const { router, live } = await app;
+
+    const transcript = screen.getByRole("region", { name: "Transcript" });
+    expect(within(transcript).getByText("Question 49")).toBeTruthy();
+    expect(within(transcript).queryByText("Question 0")).toBeNull();
+    expect(await screen.findByText("Syncing…")).toBeTruthy();
+    expect(live.readTopics()).not.toContain(stream);
+
+    earlierRows.answer({ body: {} });
+    await waitFor(() => {
+      expect(screen.queryByText("Syncing…")).toBeNull();
+      expect(live.readTopics()).toContain(stream);
+    });
+    expect(router.state.location.pathname).toBe(`/threads/${sessionId}`);
   });
 });
 
