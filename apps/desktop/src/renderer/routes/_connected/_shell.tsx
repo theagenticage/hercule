@@ -100,7 +100,7 @@ function ShellLayout(): JSX.Element {
 function ShellScreen(): JSX.Element {
   const { bridge, controller, queryClient } = Route.useRouteContext();
   const navigate = useNavigate();
-  useLiveConnection(controller.live, queryClient);
+  useLiveConnection(controller.live, queryClient, controller.client);
   const { toasts } = useDoneMoves();
   useUndoAnywhere({
     client: controller.client,

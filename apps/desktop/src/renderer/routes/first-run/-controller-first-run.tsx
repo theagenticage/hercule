@@ -12,6 +12,7 @@ import {
   isLoopbackOrigin,
   queryKeys,
   type FirstRunStep,
+  type HerculeClient,
   type Live,
 } from "@hercule/client-core";
 import type { SavedController } from "../../app/context";
@@ -217,7 +218,7 @@ export function ControllerFirstRun({
   const isGreeting = card === "found" || card === "remote";
   return (
     <>
-      {setupComplete ? <LiveUpdates live={live} /> : null}
+      {setupComplete ? <LiveUpdates live={live} client={client} /> : null}
       <FirstRunFrame
         room={
           <OfficeRoom contents={contents} projects={data.reads.projects} shot={CARD_SHOTS[card]} />
@@ -242,7 +243,13 @@ export function ControllerFirstRun({
  * made before the live connection starts, so the connection's first reads
  * cover it.
  */
-function LiveUpdates({ live }: { readonly live: Live }): null {
+function LiveUpdates({
+  live,
+  client,
+}: {
+  readonly live: Live;
+  readonly client: HerculeClient;
+}): null {
   const queryClient = useQueryClient();
   useEffect(
     () =>
@@ -251,6 +258,6 @@ function LiveUpdates({ live }: { readonly live: Live }): null {
       }),
     [live, queryClient],
   );
-  useLiveConnection(live, queryClient);
+  useLiveConnection(live, queryClient, client);
   return null;
 }

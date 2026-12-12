@@ -10,7 +10,7 @@ import {
   resolveDisplayTimezone,
 } from "@hercule/client-core";
 import { EmptyState } from "@hercule/ui";
-import { useLiveInvalidation } from "../../../app/live-invalidation";
+import { useLiveInvalidation, useWorkspaceLiveInvalidation } from "../../../app/live-invalidation";
 import { settingsQuery } from "../../../app/queries";
 import {
   controllerQuery,
@@ -110,7 +110,7 @@ function RunScreen(): JSX.Element {
   useLiveInvalidation(live, queryClient, "runner");
   useLiveInvalidation(live, queryClient, "workflow");
   useLiveInvalidation(live, queryClient, "session");
-  useLiveInvalidation(live, queryClient, "workspace");
+  useWorkspaceLiveInvalidation(live, queryClient, client);
 
   const run = useSuspenseQuery(runQuery(client, runId)).data;
   // Only a run with a text generation step reads the controller's own read,
