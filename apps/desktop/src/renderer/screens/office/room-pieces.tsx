@@ -208,27 +208,21 @@ export function furnishRoom(contents: RoomContents, projects: readonly Project[]
     }
   }
 
-  const { triage, gitHubAccount } = contents;
-  if (triage !== null) {
+  const { triageDesk, gitHubAccount } = contents;
+  if (triageDesk) {
     const seat = { x: 3.5, y: TUBE_Y };
     const tube = gitHubAccount !== null;
     add({
       // A new key once the tube is fitted, so the desk arrives again with it.
       key: tube ? "triage+github" : "triage",
       depth: seat.x + seat.y,
-      isColleague: true,
+      // Empty, as in the Office: no Triage character sits at it.
       draw: (p) =>
         drawDesk(
           p,
-          { ...seat, tint: null, colleague: buildLook("Triage") },
+          { ...seat, tint: null, colleague: null },
           tube ? drawTubeToDesk(p, seat.x - 1.2) : undefined,
         ),
-      placeLabel: (p) => ({
-        ...seat,
-        z: measureHeadHeight(p, 0.42),
-        variant: null,
-        content: writeLabel("Triage", triage.note),
-      }),
     });
   }
 

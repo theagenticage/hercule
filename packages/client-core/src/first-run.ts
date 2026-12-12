@@ -171,16 +171,6 @@ export const buildProvidersStepText = (
   };
 };
 
-/** Triage's note in the room when no Connection brings it anything to read. */
-export const TRIAGE_WITHOUT_CONNECTIONS = "no Connections yet";
-
-/**
- * Triage's note in the room once GitHub is connected. It names no time:
- * Triage does not run on a schedule yet, so a time would be a promise
- * nothing keeps.
- */
-export const TRIAGE_READING_GITHUB = "reads GitHub";
-
 /**
  * How many desks a wing seats: the Office draws two rows of four. A runner
  * that hosts more sessions still gets this many, and its plate gives the real
@@ -222,8 +212,11 @@ export interface RoomContents {
   readonly yourDesk: boolean;
   /** The oldest assistant, asleep in the club chair. Its face is drawn from its id. */
   readonly assistant: { readonly id: string; readonly name: string } | null;
-  /** Triage at its desk, with the note under its name. */
-  readonly triage: { readonly note: string } | null;
+  /**
+   * Triage's desk, left empty as in the Office: no Triage character sits at
+   * it and no note promises what it does.
+   */
+  readonly triageDesk: boolean;
   /** The GitHub account on the plaque, which also draws the tube to Triage's desk. */
   readonly gitHubAccount: string | null;
 }
@@ -275,8 +268,8 @@ const buildWing = (
  * - after `account`: your desk, the hat stand, and the assistant;
  * - after `providers`: the wing's desks, one per session the runner can host,
  *   at most eight;
- * - once `github` is done or put off: Triage at its desk; the GitHub plaque
- *   and the tube only when GitHub is connected;
+ * - once `github` is done or put off: Triage's desk, empty; the GitHub
+ *   plaque and the tube only when GitHub is connected;
  * - after `project`, with an account signed in: the first thread, in the
  *   oldest project.
  *
@@ -310,10 +303,7 @@ export const buildRoomContents = (
     yourDesk: done.account,
     assistant:
       done.account && assistant !== undefined ? { id: assistant.id, name: assistant.name } : null,
-    triage:
-      done.github || reads.putOff.includes("github")
-        ? { note: gitHubAccount === null ? TRIAGE_WITHOUT_CONNECTIONS : TRIAGE_READING_GITHUB }
-        : null,
+    triageDesk: done.github || reads.putOff.includes("github"),
     gitHubAccount,
   };
 };
