@@ -309,6 +309,11 @@ export const useMessageList = ({
   // Where the view was when this commit's render moved it for blocks added
   // above, so a render React runs twice works out the same place.
   const movedFromRef = useRef<number>(undefined);
+  // The index of the block a move kept in place below the top of the view,
+  // while it is in view. The blocks drawn above it in the view are new, at
+  // their estimated heights; when they are measured, the view moves by the
+  // difference, as it does for blocks above the view, so the block stays put.
+  const keptIndexRef = useRef<number>(undefined);
   const jumpPosition = jump?.position;
   const jumpIndex = jump?.index;
 
@@ -352,12 +357,26 @@ export const useMessageList = ({
   // below moves the view there before the browser paints.
   //
   // The block kept in place is the first block drawn at the last commit,
-  // from the top of the view down, that is still in the list and is not its
-  // first block. A first block that stays first, such as a day stamp, has
-  // nothing added above it, so keeping it would leave a reader at the top
-  // above the added blocks instead of with what they were reading. The
-  // virtualizer's own `anchorTo: "end"` keeps the block at the top of the
-  // view whatever it is, which is why it is not used.
+  // from the top of the view down, that is still in the list and still has
+  // the same block after it. A block keyed by something other than its
+  // place can move to another place: a conversation's day stamp, keyed by
+  // its day, goes up above the earlier messages of that day, so keeping it
+  // would move the reader to them. Its next block is then another one, so
+  // the stamp is passed over. The virtualizer's own `anchorTo: "end"` keeps
+  // the block at the top of the view whatever it is, which is why it is not
+  // used.
+  /** Moves the view for a block that changes height above the block a move kept in place. */
+  const adjustAboveKeptBlock = (item: VirtualItem): boolean => item.index < keptIndexRef.current!;
+
+  /** Ends keeping that block in place: blocks that change height move the view as they do without it. */
+  const releaseKeptBlock = (): void => {
+    if (keptIndexRef.current === undefined) return;
+    keptIndexRef.current = undefined;
+    virtualizer.shouldAdjustScrollPositionOnItemSizeChange = followingRef.current
+      ? skipSizeCompensation
+      : undefined;
+  };
+
   const drawn = drawnRef.current;
   const offset = movedFromRef.current ?? virtualizer.scrollOffset;
   if (
@@ -365,9 +384,21 @@ export const useMessageList = ({
     drawn !== undefined &&
     (drawn.count !== count || drawn.firstKey !== (count === 0 ? undefined : getItemKey(0)))
   ) {
+    // The kept block's index is out of date once the blocks change.
+    releaseKeptBlock();
     const indexes = new Map<VirtualItem["key"], number>();
     for (let index = 0; index < count; index += 1) indexes.set(getItemKey(index), index);
-    const kept = drawn.items.find((item) => item.end > offset && (indexes.get(item.key) ?? 0) > 0);
+    const kept = drawn.items.find((item, position) => {
+      const index = indexes.get(item.key);
+      const next = drawn.items[position + 1];
+      return (
+        item.end > offset &&
+        index !== undefined &&
+        next !== undefined &&
+        index + 1 < count &&
+        getItemKey(index + 1) === next.key
+      );
+    });
     if (kept !== undefined) {
       // Brings the cached starts up to date with the new blocks.
       virtualizer.getTotalSize();
@@ -376,6 +407,11 @@ export const useMessageList = ({
       if (to !== offset) {
         virtualizer.scrollOffset = to;
         movedFromRef.current = offset;
+        // Set before React attaches the new blocks, which measures them.
+        if (kept.start > offset && !followingRef.current) {
+          keptIndexRef.current = indexes.get(kept.key)!;
+          virtualizer.shouldAdjustScrollPositionOnItemSizeChange = adjustAboveKeptBlock;
+        }
       }
     }
   }
@@ -428,6 +464,7 @@ export const useMessageList = ({
   const setFollowing = (following: boolean): void => {
     if (following === followingRef.current) return;
     followingRef.current = following;
+    keptIndexRef.current = undefined;
     virtualizer.shouldAdjustScrollPositionOnItemSizeChange = following
       ? skipSizeCompensation
       : undefined;
@@ -564,6 +601,17 @@ export const useMessageList = ({
       atBottom || (followingRef.current && scroller.scrollTop >= lastScrollTopRef.current);
     lastScrollTopRef.current = scroller.scrollTop;
     setFollowing(following);
+    const keptIndex = keptIndexRef.current;
+    if (keptIndex !== undefined) {
+      const kept = virtualizer.measurementsCache[keptIndex];
+      if (
+        kept === undefined ||
+        kept.end <= scroller.scrollTop ||
+        kept.start >= scroller.scrollTop + scroller.clientHeight
+      ) {
+        releaseKeptBlock();
+      }
+    }
   };
 
   const scrollToBottom = (): void => {
