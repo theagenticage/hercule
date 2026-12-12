@@ -1,5 +1,6 @@
 /**
- * Tests `useMessageList`: wheel re-follow check, in-place content expansion
+ * Tests `useMessageList`: wheel re-follow check, telling a clamp from the
+ * reader leaving the bottom, in-place content expansion
  * (`HOLDS_PLACE_PROPS`), and message jump measurement, cancellation, and
  * bottom-following behavior.
  */
@@ -302,6 +303,29 @@ describe("useMessageList", () => {
     await waitForSettle();
     expect(other.onBottomChange).not.toHaveBeenCalled();
     other.unmount();
+  });
+
+  it("leaves the bottom on a scroll up to a moved bottom only while the reader holds a pointer in the list", () => {
+    // The list follows at the bottom of 5000px of content in an 800px view.
+    const { list, onBottomChange } = renderFoldList(5000, 5000);
+    layout.scrollTop = 4200;
+    fireEvent.scroll(list);
+
+    // No input: content got shorter, the view was clamped, then content grew.
+    // That is the browser's clamp, so the view goes back to the bottom.
+    layout.scrollTop = 4068;
+    layout.contentHeight = 5019;
+    fireEvent.scroll(list);
+    expect(onBottomChange).not.toHaveBeenCalled();
+    expect(list.scrollTop).toBe(4219);
+
+    // The reader drags the scroll bar up while content grows.
+    fireEvent.pointerDown(list);
+    layout.scrollTop = 3900;
+    layout.contentHeight = 5041;
+    fireEvent.scroll(list);
+    fireEvent.pointerUp(window);
+    expect(onBottomChange).toHaveBeenCalledExactlyOnceWith(false);
   });
 
   describe("jump", () => {
