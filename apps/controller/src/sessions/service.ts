@@ -49,6 +49,7 @@ import {
   type SessionStart,
   type SessionStop,
   type WorkspaceStepKey,
+  LOST_RUNNER_GRACE_MS,
   MAX_MESSAGE_LENGTH,
   MCP_GATEWAY_ENTRY_NAME,
   readMcpServersHarnessIds,
@@ -891,7 +892,7 @@ const STEP_RUN_ENDED = "the step's run ended before a runner took this prompt";
 
 /** Why an input was cancelled on a session that `endOnLostRunners` ended. */
 const RUNNER_LOST =
-  "that session's runner was not heard from for longer than the session's absolute timeout, " +
+  `that session's runner was not heard from for ${String(LOST_RUNNER_GRACE_MS / 3_600_000)} hours, ` +
   "so the session was ended before this input was sent";
 
 /**
@@ -3788,20 +3789,21 @@ const make = Effect.gen(function* () {
       }),
 
     /**
-     * Ends every running session on a lost runner: the runner is not in
-     * `connected`, and nothing was heard about the session for longer than the
-     * session's absolute timeout (the repository method explains that limit).
-     * Without this, a session on a runner that never comes back would keep a
-     * valid token forever. Joins the caller's transaction, which is where
-     * `connected` was read. Nothing is sent to a runner, because none of these
-     * runners is connected. Returns the ended sessions as they were before.
+     * Ends every running session on a lost runner: one that is not in
+     * `heardFrom`, the runners connected or seen within the lost-runner grace
+     * (`LOST_RUNNER_GRACE_MS`). Without this, a session on a runner that never
+     * comes back would keep a valid token forever. Joins the caller's
+     * transaction, which is where `heardFrom` was read. Nothing is sent to a
+     * runner, because none of these runners is connected; one that connects
+     * again lists the processes it still runs, and the controller stops them
+     * (`listToStopAmong`). Returns the ended sessions as they were before.
      */
     endOnLostRunners: (
-      connected: ReadonlyArray<string>,
+      heardFrom: ReadonlyArray<string>,
     ): Effect.Effect<ReadonlyArray<StoredSession>, SqlError> =>
       Effect.gen(function* () {
         const at = yield* nowIso;
-        const ended = yield* sessions.endOnLostRunners(connected, at);
+        const ended = yield* sessions.endOnLostRunners(heardFrom, at);
         yield* endSessions(ended, "runner_lost", RUNNER_LOST);
         yield* Effect.forEach(
           ended,

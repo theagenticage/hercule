@@ -11,6 +11,8 @@ import {
   buildAutoCompaction,
   buildContinuingSpec,
   buildStepSessionTimeouts,
+  buildTimeouts,
+  OLDER_RUNNER_AGE_LIMIT_MS,
   validateOptions,
   type ModelOptions,
 } from "./options";
@@ -109,7 +111,6 @@ const MINUTE_MS = 60_000;
 /** Controller settings with every timeout set, each to a different value. */
 const CONTROLLER = {
   "session.inactivityTimeoutMinutes": 10,
-  "session.absoluteTimeoutMinutes": 60,
   "session.idleUnloadMinutes": 5,
 };
 
@@ -127,7 +128,7 @@ describe("buildStepSessionTimeouts and buildContinuingSpec", () => {
   it("computes step timeouts, continuing idle-unload rules, and preserves parent autoCompaction", () => {
     expect(buildStepSessionTimeouts(CONTROLLER), "step session timeouts").toEqual({
       inactivityMs: 10 * MINUTE_MS,
-      absoluteMs: 60 * MINUTE_MS,
+      absoluteMs: OLDER_RUNNER_AGE_LIMIT_MS,
       idleMs: 5_000,
     });
 
@@ -153,7 +154,7 @@ describe("buildStepSessionTimeouts and buildContinuingSpec", () => {
       );
       expect(spec.timeouts, does).toEqual({
         inactivityMs: 10 * MINUTE_MS,
-        absoluteMs: 60 * MINUTE_MS,
+        absoluteMs: OLDER_RUNNER_AGE_LIMIT_MS,
         idleMs,
       });
     }
@@ -180,8 +181,19 @@ describe("buildStepSessionTimeouts and buildContinuingSpec", () => {
     );
     expect(standalone.timeouts, "standalone fork").toEqual({
       inactivityMs: 10 * MINUTE_MS,
-      absoluteMs: 60 * MINUTE_MS,
+      absoluteMs: OLDER_RUNNER_AGE_LIMIT_MS,
     });
+  });
+});
+
+describe("buildTimeouts", () => {
+  it("sends an age limit an older runner can wait for on one timer, and that is far past eight hours", () => {
+    const { absoluteMs } = buildTimeouts(CONTROLLER);
+
+    // A longer delay makes `setTimeout` fire at once, which would stop every
+    // session on an older runner as soon as it started.
+    expect(absoluteMs).toBeLessThanOrEqual(2 ** 31 - 1);
+    expect(absoluteMs).toBeGreaterThanOrEqual(7 * 24 * 60 * MINUTE_MS);
   });
 });
 

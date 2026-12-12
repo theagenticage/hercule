@@ -54,32 +54,33 @@ export const validateOptions = (
 /** Used when the settings key is unset. The controller applies it; the runner has no default of its own. */
 const DEFAULT_INACTIVITY_TIMEOUT_MINUTES = 30;
 
-const DEFAULT_ABSOLUTE_TIMEOUT_MINUTES = 480;
-
 const MINUTE_MS = 60_000;
 
 /**
- * The absolute timeout for a session whose stored spec has none, because it
- * was stored before the spec had timeouts. It is the same default as above.
+ * What every spec sends as `timeouts.absoluteMs`. Only a runner from before
+ * #621 reads it, and stops a session that long after its process started; a
+ * newer runner never stops a session for its age. Twenty-four days keeps
+ * such a runner from stopping a Thread in use until it is upgraded. It stays
+ * below 2^31 - 1 milliseconds, the longest delay one `setTimeout` takes: a
+ * longer one fires at once, and an older runner may sleep on a single timer.
  */
-export const DEFAULT_ABSOLUTE_TIMEOUT_MS = DEFAULT_ABSOLUTE_TIMEOUT_MINUTES * MINUTE_MS;
+export const OLDER_RUNNER_AGE_LIMIT_MS = 24 * 24 * 60 * MINUTE_MS;
 
-/** Returns the two timeouts a session starts with, converted from minutes in the settings to milliseconds for the wire. */
+/** Returns the timeouts every session starts with, converted from minutes in the settings to milliseconds for the wire. */
 export const buildTimeouts = (
   controller: ScopeSettings<"controller">,
 ): SessionSpec["timeouts"] => ({
   inactivityMs:
     (controller["session.inactivityTimeoutMinutes"] ?? DEFAULT_INACTIVITY_TIMEOUT_MINUTES) *
     MINUTE_MS,
-  absoluteMs:
-    (controller["session.absoluteTimeoutMinutes"] ?? DEFAULT_ABSOLUTE_TIMEOUT_MINUTES) * MINUTE_MS,
+  absoluteMs: OLDER_RUNNER_AGE_LIMIT_MS,
 });
 
 const DEFAULT_IDLE_UNLOAD_MINUTES = 15;
 
 /**
  * Returns the timeouts a session that answers an assistant's conversation
- * starts with: the two every session has, plus the idle unload. A
+ * starts with: those every session has, plus the idle unload. A
  * conversation session sits idle between the owner's messages for hours, and
  * unloading its process saves the runner's memory; the next message resumes
  * it. A Thread is never unloaded, because unloading its process would also
@@ -103,7 +104,7 @@ const STEP_SESSION_IDLE_UNLOAD_MS = 5_000;
 
 /**
  * Returns the timeouts a session that runs a workflow run's agent step starts
- * with: the two every session has, plus an idle unload of five seconds.
+ * with: those every session has, plus an idle unload of five seconds.
  *
  * Once the step's turn ends, the run may not prompt the session again for
  * days, or ever: the next iteration may wait on a signal, or never come. An
@@ -150,7 +151,7 @@ export const buildAutoCompaction = (
  *
  * - a session that answers a conversation gets the conversation timeouts;
  * - a session that runs a step gets the step session timeouts;
- * - any other session gets the two every session has.
+ * - any other session gets those every session has.
  *
  * It copies the parent's whole spec rather than picking named fields, so
  * everything an Agent gave the parent also reaches the continuation: the

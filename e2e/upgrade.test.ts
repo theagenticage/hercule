@@ -224,6 +224,17 @@ const RETIRED_SETTINGS = {
 const RETIRED_SETTINGS_MIGRATION = 60;
 
 /**
+ * The controller setting that migration 156 deletes, because a runner no
+ * longer stops a session for its age (#621). Ten hours, as a user who found
+ * eight too short would have set it.
+ */
+const RETIRED_ABSOLUTE_TIMEOUT_KEY = "session.absoluteTimeoutMinutes";
+const RETIRED_ABSOLUTE_TIMEOUT_MINUTES = 600;
+
+/** The migration that deletes `RETIRED_ABSOLUTE_TIMEOUT_KEY`. */
+const RETIRED_ABSOLUTE_TIMEOUT_MIGRATION = 156;
+
+/**
  * The migration that indexes transcripts for search and fills each session's
  * `created_by` from the audit entry of its creation.
  */
@@ -2607,6 +2618,32 @@ function persistRetiredSettings(home: string): boolean {
 }
 
 /**
+ * Stores the retired absolute timeout controller setting in the database the
+ * edge binary created, when that database predates the migration that
+ * deletes it. Returns whether it stored it. Written straight into the
+ * database for the reason `persistRetiredSettings` gives.
+ */
+function persistRetiredAbsoluteTimeout(home: string): boolean {
+  if (readMigrationVersion(home) >= RETIRED_ABSOLUTE_TIMEOUT_MIGRATION) return false;
+  const database = new Database(join(home, "data", "hercule.db"));
+  try {
+    database
+      .query(
+        `INSERT INTO settings (scope, key, value, updated_at) VALUES ('controller', ?, ?, ?)
+         ON CONFLICT (scope, key) DO UPDATE SET value = excluded.value`,
+      )
+      .run(
+        RETIRED_ABSOLUTE_TIMEOUT_KEY,
+        JSON.stringify(RETIRED_ABSOLUTE_TIMEOUT_MINUTES),
+        new Date().toISOString(),
+      );
+    return true;
+  } finally {
+    database.close();
+  }
+}
+
+/**
  * Stores one open signal of a plugin kind with `SEEDED_SIGNAL_MATCH` in the
  * database the edge binary created, when that database predates the
  * migration that sorts a signal's match values. Returns whether it stored it.
@@ -3304,6 +3341,7 @@ describe("upgrading from the previous edge release", () => {
 
       persistRunnerWithEdgeFacts(home, SEEDED_RUNNER_FACTS);
       const retiredSettingsSeeded = persistRetiredSettings(home);
+      const retiredAbsoluteTimeoutSeeded = persistRetiredAbsoluteTimeout(home);
       const signalSeeded = persistUnsortedSignal(home);
       const inputsSeeded = persistSessionInputs(home, sessionId);
       const seededTriggerEffects = persistTriggerEffects(home, boundedWorkflow.id);
@@ -3342,6 +3380,19 @@ describe("upgrading from the previous edge release", () => {
       const edgeVersion = readMigrationVersion(home);
 
       controller = await startOnPort({ home, binary: edgeBinary, port });
+
+      if (retiredAbsoluteTimeoutSeeded) {
+        const settingsWithTimeout = expectJson<{ controller: Record<string, unknown> }>(
+          await runCli(["settings", "read", "--json"], edge),
+        );
+        expect(settingsWithTimeout.controller[RETIRED_ABSOLUTE_TIMEOUT_KEY]).toBe(
+          RETIRED_ABSOLUTE_TIMEOUT_MINUTES,
+        );
+      } else {
+        console.log(
+          `Skipping the retired absolute timeout fixture: the edge database already ran migration ${String(RETIRED_ABSOLUTE_TIMEOUT_MIGRATION)}.`,
+        );
+      }
 
       if (retiredSettingsSeeded) {
         const settingsWithRetired = expectJson<{ user: Record<string, unknown> }>(
@@ -3587,10 +3638,19 @@ describe("upgrading from the previous edge release", () => {
       // From here the runner may probe, which reads the catalogs.
       writeFileSync(standIns.gate, "");
 
-      const readSettings = expectJson<{ user: Record<string, unknown> }>(
-        await runCli(["settings", "read", "--json"], upgraded),
-      );
+      const readSettings = expectJson<{
+        user: Record<string, unknown>;
+        controller: Record<string, unknown>;
+      }>(await runCli(["settings", "read", "--json"], upgraded));
       expect(readSettings.user["timezone"]).toBe(seededSettings.user["timezone"]);
+      if (retiredAbsoluteTimeoutSeeded) {
+        expect(readSettings.controller).not.toHaveProperty([RETIRED_ABSOLUTE_TIMEOUT_KEY]);
+        // The read above is in the log by now, as for the retired user
+        // settings below: no warning means the row is gone, not skipped.
+        const upgradedLog = readFileSync(controllerLog).subarray(upgradedLogStart).toString("utf8");
+        expect(upgradedLog).toContain("Hercule is listening on");
+        expect(upgradedLog).not.toContain("Ignoring the controller setting");
+      }
       if (retiredSettingsSeeded) {
         for (const key of Object.keys(RETIRED_SETTINGS)) {
           expect(readSettings.user).not.toHaveProperty([key]);
