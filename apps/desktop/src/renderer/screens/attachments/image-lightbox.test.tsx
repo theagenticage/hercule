@@ -1,6 +1,6 @@
 /**
- * Tests the lightbox: its caption, ← and → between the images, and Esc,
- * which closes it. It also checks that the full-size image's object URL is
+ * Tests the lightbox: its caption, ← and → between the images, an image
+ * that did not load, and Esc, which closes it. It also checks that the full-size image's object URL is
  * revoked when another image shows and when the lightbox closes.
  */
 import { useState } from "react";
@@ -66,6 +66,37 @@ describe("the image lightbox", () => {
 
     for (let step = 0; step < 3; step += 1) press("ArrowLeft");
     expect(screen.getByRole("img").getAttribute("alt")).toBe("first.png");
+  });
+
+  it("names a lone image without counting it", () => {
+    render(
+      <ImageLightbox
+        names={["declined.png"]}
+        index={0}
+        source={SOURCES[0]}
+        onIndexChange={() => {}}
+        onClose={() => {}}
+      />,
+    );
+
+    // The caption is the one text in the dialog; the image's name is its alt text.
+    expect(screen.getByRole("dialog", { name: "declined.png" }).textContent).toBe("declined.png");
+  });
+
+  it("says so in its frame when the image did not load, and draws no image", () => {
+    render(
+      <ImageLightbox
+        names={NAMES}
+        index={0}
+        source="failed"
+        onIndexChange={() => {}}
+        onClose={() => {}}
+      />,
+    );
+
+    expect(screen.getByText("This image did not load.")).toBeTruthy();
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(screen.getByRole("dialog").textContent).toBe("This image did not load.first.png (1/3)");
   });
 
   it("closes on Esc, and frees the image when it unmounts", async () => {

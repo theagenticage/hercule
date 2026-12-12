@@ -5,12 +5,15 @@
  */
 import { useEffect, useRef, type JSX } from "react";
 import { GlassDialog } from "../glass-dialog";
+import type { ImageRead } from "./attachment-contents";
 import "./attachments.css";
 
 /**
  * Renders the image at `index` of the images named `names`, at most 92% of
- * the window's width and 86% of its height, with the caption "name (i/n)"
- * under it. `source` is that image's bytes, or `undefined` while they load.
+ * the window's width and 86% of its height, with its name under it, and
+ * "(i/n)" after the name when there are several. `source` is that image's
+ * bytes, `undefined` while they load, or `failed` when they could not be
+ * read, when the frame says so.
  *
  * ← and → call `onIndexChange` with the image before or after, and stop at
  * the first and the last. Esc, or a click on the scrim, closes the lightbox
@@ -25,7 +28,7 @@ export function ImageLightbox({
 }: {
   readonly names: readonly string[];
   readonly index: number;
-  readonly source: Blob | undefined;
+  readonly source: ImageRead;
   readonly onIndexChange: (index: number) => void;
   readonly onClose: () => void;
 }): JSX.Element {
@@ -36,7 +39,7 @@ export function ImageLightbox({
   // image is held at a time.
   useEffect(() => {
     const image = imageRef.current;
-    if (image === null || source === undefined) return;
+    if (image === null || !(source instanceof Blob)) return;
     const url = URL.createObjectURL(source);
     image.src = url;
     return () => {
@@ -60,10 +63,14 @@ export function ImageLightbox({
       }}
     >
       <div className="lightbox-frame">
-        <img ref={imageRef} className="lightbox-image" alt={name} />
+        {source === "failed" ? (
+          <p className="lightbox-failed">This image did not load.</p>
+        ) : (
+          <img ref={imageRef} className="lightbox-image" alt={name} />
+        )}
       </div>
       <p className="lightbox-caption">
-        {name} ({index + 1}/{names.length})
+        {names.length === 1 ? name : `${name} (${String(index + 1)}/${String(names.length)})`}
       </p>
     </GlassDialog>
   );

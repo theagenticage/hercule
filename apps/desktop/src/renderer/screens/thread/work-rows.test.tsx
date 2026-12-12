@@ -149,12 +149,9 @@ describe("WorkRowList", () => {
 
   it("toggles step output and tool-result images (with or without text)", async () => {
     const image = {
-      type: "image",
-      attachment: {
-        id: "01a06d02-7700-7000-8000-0000000000c1",
-        mimeType: "image/png",
-        sizeBytes: 4,
-      },
+      kind: "stored",
+      attachmentId: "01a06d02-7700-7000-8000-0000000000c1",
+      name: "Image 1",
     } as const;
     render(
       <RowsWithOpenKeys

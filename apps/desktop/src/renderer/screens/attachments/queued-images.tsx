@@ -18,11 +18,21 @@ export function QueuedImages({
 }: {
   readonly attachments: readonly Attachment[];
 }): JSX.Element {
-  const thumbnails = useAttachmentThumbnails(attachments, QUEUED_IMAGE_SIZE, QUEUED_IMAGE_SIZE);
+  const thumbnails = useAttachmentThumbnails(
+    attachments,
+    QUEUED_IMAGE_SIZE,
+    QUEUED_IMAGE_SIZE,
+    "cover",
+  );
   return (
     <span className="queued-images">
       {attachments.map((attachment, index) => (
-        <QueuedImage key={attachment.id} name={attachment.name} thumbnail={thumbnails[index]} />
+        <QueuedImage
+          key={attachment.id}
+          name={attachment.name}
+          // A 20px tile has no room to say that its image failed; it keeps its empty background.
+          thumbnail={thumbnails[index] === "failed" ? undefined : thumbnails[index]}
+        />
       ))}
     </span>
   );

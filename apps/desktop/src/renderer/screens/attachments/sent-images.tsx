@@ -14,15 +14,20 @@ const ImageLightbox = lazy(() =>
  * Renders the images a user sent with a message, above its bubble, and the
  * lightbox while one of them is open. The bubble shows a thumbnail of each
  * image, built when the message first draws; a tile shows its empty
- * background until it is ready, or when the image cannot be read. The
- * lightbox reads the open image at full size.
+ * background until it is ready, and says the image did not load when it
+ * cannot be read. The lightbox reads the open image at full size.
  */
 export function SentImages({
   attachments,
 }: {
   readonly attachments: readonly Attachment[];
 }): JSX.Element {
-  const thumbnails = useAttachmentThumbnails(attachments, IMAGE_TILE_WIDTH, IMAGE_TILE_HEIGHT);
+  const thumbnails = useAttachmentThumbnails(
+    attachments,
+    IMAGE_TILE_WIDTH,
+    IMAGE_TILE_HEIGHT,
+    "cover",
+  );
   const [open, setOpen] = useState<number | null>(null);
   const content = useAttachmentContent(open === null ? undefined : attachments[open]);
 
