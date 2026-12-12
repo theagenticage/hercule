@@ -4,7 +4,7 @@
  * the lines they are about, in the diff's annotation slots, which are in the
  * page's own tree.
  */
-import { useEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
+import { useContext, useEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { readActorSessionId, readErrorMessage } from "@hercule/client-core";
 import {
   describeCommentRange,
@@ -19,6 +19,7 @@ import { useReviewCommentActions } from "../review/use-review-comments";
 import { describeSaveKey } from "../save-key";
 import { useSenderReading } from "../thread/use-sender-reading";
 import { useStableCallback } from "../use-stable-callback";
+import { DiffHoldContext } from "./diff-hold";
 import { takeEscapeFirst } from "./draft-escape";
 import { focusCard } from "./focus-card";
 
@@ -96,6 +97,9 @@ export function CommentForm({
   // Esc anywhere in the page closes the form first, the focus in it or not (draft-escape.ts).
   const cancel = useStableCallback(onCancel);
   useEffect(() => takeEscapeFirst(cancel), [cancel]);
+  // Its diff stays drawn while it is open, wherever the list scrolls, so its text is kept.
+  const holdDiff = useContext(DiffHoldContext);
+  useEffect(() => holdDiff?.(), [holdDiff]);
   useEffect(() => {
     const field = fieldRef.current!;
     field.focus({ preventScroll: true });

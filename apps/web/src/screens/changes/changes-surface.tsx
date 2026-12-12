@@ -4,7 +4,15 @@
  * with `import()` the first time a Changes tab opens, together with the
  * diff's library and its highlighter, so none of it is on the first paint.
  */
-import { useEffect, useEffectEvent, useRef, useState, type JSX, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type JSX,
+  type ReactNode,
+} from "react";
 import { flushSync } from "react-dom";
 import { useQueries, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { useRouteContext } from "@tanstack/react-router";
@@ -23,7 +31,9 @@ import {
   listUnlistedComments,
   orderChangedFiles,
   orderSteppedComments,
+  pickObservedPaths,
   planInclusionToggle,
+  startsFolded,
   type DiffScopeChoice,
 } from "@hercule/client-core/changes";
 import { findCheckoutChangeReviews } from "@hercule/client-core/thread-card";
@@ -43,7 +53,7 @@ import { hasOpenOverlay } from "../side-pane/has-open-overlay";
 import { useDocumentVisible } from "../use-document-visible";
 import { useStableCallback } from "../use-stable-callback";
 import { ChangesToolbar } from "./changes-toolbar";
-import { workspaceChangesQuery } from "./changes-queries";
+import { workspaceChangesQuery, workspaceFileDiffQuery } from "./changes-queries";
 import { CommentCard } from "./comment-card";
 import { DiffFile } from "./diff-file";
 import type { FileThread } from "./diff-file-card";
@@ -51,12 +61,20 @@ import { readDiffKey, type DiffKeyAction } from "./diff-keys";
 import { DIFF_TOKENS } from "./diff-view";
 import { FileRows } from "./file-rows";
 import { ReviewThreadCard } from "./review-thread-card";
+import { DiffPickContext } from "./diff-hold";
 import { useChangesRefresh } from "./use-changes-refresh";
 import { useDiffLayout } from "./use-diff-layout";
 import { CHANGES_SCROLLER_ATTRIBUTE } from "./use-file-diffs";
+import { useFilesOnScreen } from "./use-files-on-screen";
 import { useFileViewed } from "./use-file-viewed";
 
 export { preloadDiffHighlighter } from "./diff-view";
+
+/**
+ * How many files past each edge of the scroller have their diffs drawn. A
+ * file is often as tall as the screen, so 2 hold the scroll of a flick.
+ */
+const FILE_OVERSCAN = 2;
 
 /** What a file with no comment holds: one list for all, so a file's props stay the same. */
 const NO_COMMENTS: readonly ReviewComment[] = [];
@@ -113,9 +131,13 @@ const findCurrentFile = (sections: readonly HTMLElement[], scroller: HTMLElement
  *   `ui.diff.layout`), wrap, and Refresh;
  * - the compact file list, while "N files" shows it;
  * - each Changed File (`DiffFile`), in path order. Every file's header is
- *   drawn, but a file's diff is read only once it comes near the screen, at
- *   most 4 at a time. A file over 400 changed lines, a lockfile and a
- *   generated file start folded, and so does a file marked Viewed.
+ *   drawn, but only the diffs of the files on screen and `FILE_OVERSCAN`
+ *   past each edge are drawn and read, at most 4 reads at a time, and the 2
+ *   files after those and the 1 before are read ahead (`pickObservedPaths`).
+ *   A read still waiting when its file leaves that window is not sent. The
+ *   file holding the focus, an open form or the lines picked (one pick at
+ *   a time) stays drawn wherever the list scrolls. A file over 400 changed lines, a lockfile and a generated file start
+ *   folded, and so does a file marked Viewed.
  *
  * It reads the file list when it opens and again 2 seconds after the thread
  * edits a file, and each file's diff as the file comes near the screen. A
@@ -301,6 +323,45 @@ export function ChangesSurface({
     setCommentFocus(undefined);
   };
 
+  // The file that holds the focus, whose diff stays drawn however far the list scrolls: a
+  // focused element taken out of the page drops the focus to the page's body.
+  const [focusedPath, setFocusedPath] = useState<string | undefined>(undefined);
+
+  // Lines are picked in one diff at a time, which its pick keeps drawn: a pick in another diff
+  // drops the one before (`DiffPickContext`).
+  const dropPick = useRef<(() => void) | undefined>(undefined);
+  const takePick = useCallback((drop: () => void) => {
+    dropPick.current?.();
+    dropPick.current = drop;
+    return () => {
+      if (dropPick.current === drop) dropPick.current = undefined;
+    };
+  }, []);
+
+  // Only the diffs of the files on screen and `FILE_OVERSCAN` past each edge are drawn, with
+  // the file holding the focus and the file of the comment to focus.
+  const onScreen = useFilesOnScreen(scrollerRef, paths);
+  const firstDrawn = Math.max(onScreen.first - FILE_OVERSCAN, 0);
+  const lastDrawn = onScreen.last + FILE_OVERSCAN;
+  const isOpen = (file: ChangedFile): boolean =>
+    folds.get(file.path) ?? !(isViewedAt(file.path, file.revision) || startsFolded(file));
+  // Reads the diffs just outside the drawn files, as queries observed like a drawn file's, and
+  // keeps the drawn files' queries observed too: a file that moves between the two as the list
+  // scrolls is never left without an observer, which would cancel its read in flight and send
+  // it again. An observer that leaves cancels its read while it is still queued. The drawn
+  // files' reads queue first, because child effects run before this component's.
+  useQueries({
+    queries: pickObservedPaths(
+      files.map((file) => ({ file, open: isOpen(file) })),
+      firstDrawn,
+      lastDrawn,
+    ).map((path) => ({
+      ...workspaceFileDiffQuery(client, workspaceId, checkoutId, scope, path, "readAhead"),
+      notifyOnChangeProps: [],
+    })),
+    subscribed: visible,
+  });
+
   /** Scrolls the list so the file at `path` starts at its top. */
   const scrollToFile = (path: string): void => {
     const scroller = scrollerRef.current;
@@ -436,13 +497,19 @@ export function ChangesSurface({
   } else if (files.length === 0) {
     body = <ChangesNotice title="No changes" detail={describeNoChanges(read.scope)} />;
   } else {
-    body = files.map((file) => (
+    body = files.map((file, index) => (
       <DiffFile
         key={file.path}
         workspaceId={workspaceId}
         checkoutId={checkoutId}
         scope={scope}
         file={file}
+        drawn={
+          (index >= firstDrawn && index <= lastDrawn) ||
+          file.path === focusedPath ||
+          file.path === commentFocus?.path
+        }
+        onScreen={index >= onScreen.first && index <= onScreen.last}
         listReadAt={changes.dataUpdatedAt}
         foldOverride={folds.get(file.path)}
         look={look}
@@ -598,8 +665,17 @@ export function ChangesSurface({
         aria-label="Changed files' diffs"
         className="min-h-0 flex-1 overflow-y-auto px-4 pb-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-live"
         {...{ [CHANGES_SCROLLER_ATTRIBUTE]: "" }}
+        onFocus={(event) => {
+          setFocusedPath(
+            (event.target as HTMLElement).closest<HTMLElement>("[data-file-path]")?.dataset
+              .filePath,
+          );
+        }}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setFocusedPath(undefined);
+        }}
       >
-        {body}
+        <DiffPickContext value={takePick}>{body}</DiffPickContext>
       </div>
     </section>
   );
