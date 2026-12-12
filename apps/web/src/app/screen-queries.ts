@@ -338,12 +338,14 @@ export const subagentsQuery = (client: HerculeClient, sessionId: string) =>
  * the composer's textarea, the messages on their way in under the transcript,
  * and the thread's scroll follow.
  *
- * `input.query` lists the session's whole input history and cannot filter by
- * status, so this reads one page of the newest inputs and keeps the queued
- * ones. A queue drains oldest first, so the queued inputs are always among
- * the newest: the page holds all of them unless more than `MAX_PAGE_LIMIT`
- * are queued at once. Reading from the oldest end would lose them once a
- * thread has had more inputs than fit on a page.
+ * It asks for the queued inputs alone, in one page of the newest, so the
+ * page does not carry the delivered history and every prompt's text in it.
+ * A controller older than the `status` filter ignores it and answers with the
+ * newest inputs of any status, so the read keeps the queued ones itself. A
+ * queue drains oldest first, so the queued inputs are always among the
+ * newest: the page holds all of them unless more than `MAX_PAGE_LIMIT` are
+ * queued at once. Reading from the oldest end would lose them once a thread
+ * has had more inputs than fit on a page.
  */
 export const inputsQuery = (client: HerculeClient, sessionId: string) =>
   queryOptions({
@@ -351,7 +353,11 @@ export const inputsQuery = (client: HerculeClient, sessionId: string) =>
     queryFn: async () => {
       const page = await client.input.query({
         params: { id: sessionId },
-        query: { limit: MAX_PAGE_LIMIT, sort: [{ field: "createdAt", direction: "desc" }] },
+        query: {
+          status: "queued",
+          limit: MAX_PAGE_LIMIT,
+          sort: [{ field: "createdAt", direction: "desc" }],
+        },
       });
       return page.items.filter((input) => input.status === "queued").reverse();
     },

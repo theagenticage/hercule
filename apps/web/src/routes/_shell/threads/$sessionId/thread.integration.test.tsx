@@ -1820,41 +1820,56 @@ describe("Thread: input queue", () => {
     ).toBe(true);
   });
 
-  it("shows the queued inputs, in the order they will run, on a thread whose input history is longer than one page", async () => {
-    // 500 delivered inputs, then two queued ones: one more than a page holds.
-    const minute = (index: number): string =>
-      new Date(Date.parse("2026-09-01T00:00:00.000Z") + index * 60_000).toISOString();
-    const history = [
-      ...Array.from({ length: 500 }, (_, index) =>
-        buildQueuedInput({
-          id: `01900000-0000-7000-8000-${String(index).padStart(12, "0")}`,
-          text: `Delivered message ${String(index + 1)}`,
-          status: "delivered",
-          createdAt: minute(index),
-          sentAt: minute(index),
-          deliveredAt: minute(index),
-        }),
-      ),
-      buildQueuedInput({ id: `${INPUT_ID.slice(0, -1)}a`, createdAt: minute(500) }),
-      buildQueuedInput({ text: "Then run the migration", createdAt: minute(501) }),
-    ];
-    // Pages the history as the controller does: oldest first unless the read
-    // sorts by `createdAt:desc`, at most `limit` rows.
-    await openApp(buildSession({ status: "busy" }), buildTwoCompletedTurns(), {
-      [`GET /api/v1/sessions/${SESSION_ID}/inputs`]: (call) => {
-        const search = new URLSearchParams(call.search);
-        const ordered = search.getAll("sort").includes("createdAt:desc")
-          ? [...history].reverse()
-          : history;
-        return { body: { items: ordered.slice(0, Number(search.get("limit") ?? 50)) } };
-      },
-    });
+  it.each([
+    { controller: "a controller that filters by status", filters: true, served: 2 },
+    { controller: "an older controller that ignores the filter", filters: false, served: 500 },
+  ])(
+    "shows the queued inputs, in the order they will run, on a thread whose input history is longer than one page, from $controller",
+    async ({ filters, served }) => {
+      // 500 delivered inputs, then two queued ones: one more than a page holds.
+      const minute = (index: number): string =>
+        new Date(Date.parse("2026-09-01T00:00:00.000Z") + index * 60_000).toISOString();
+      const history = [
+        ...Array.from({ length: 500 }, (_, index) =>
+          buildQueuedInput({
+            id: `01900000-0000-7000-8000-${String(index).padStart(12, "0")}`,
+            text: `Delivered message ${String(index + 1)}`,
+            status: "delivered",
+            createdAt: minute(index),
+            sentAt: minute(index),
+            deliveredAt: minute(index),
+          }),
+        ),
+        buildQueuedInput({ id: `${INPUT_ID.slice(0, -1)}a`, createdAt: minute(500) }),
+        buildQueuedInput({ text: "Then run the migration", createdAt: minute(501) }),
+      ];
+      // Pages the history as the controller does: only the inputs in the asked
+      // status when it knows the filter, oldest first unless the read sorts by
+      // `createdAt:desc`, at most `limit` rows.
+      const pages: number[] = [];
+      await openApp(buildSession({ status: "busy" }), buildTwoCompletedTurns(), {
+        [`GET /api/v1/sessions/${SESSION_ID}/inputs`]: (call) => {
+          const search = new URLSearchParams(call.search);
+          const status = filters ? search.get("status") : null;
+          const matching =
+            status === null ? history : history.filter((input) => input.status === status);
+          const ordered = search.getAll("sort").includes("createdAt:desc")
+            ? [...matching].reverse()
+            : matching;
+          const items = ordered.slice(0, Number(search.get("limit") ?? 50));
+          pages.push(items.length);
+          return { body: { items } };
+        },
+      });
 
-    const first = await screen.findByText("Also check the logs");
-    const second = screen.getByText("Then run the migration");
-    expect(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
-    expect(screen.getAllByRole("button", { name: /steer/i })).toHaveLength(2);
-  });
+      const first = await screen.findByText("Also check the logs");
+      const second = screen.getByText("Then run the migration");
+      expect(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+      expect(screen.getAllByRole("button", { name: /steer/i })).toHaveLength(2);
+      // The page carries the queued inputs alone, not the delivered history.
+      expect(pages[0]).toBe(served);
+    },
+  );
 
   it("calls steer and removes the row from the list once the result is steered", async () => {
     const user = userEvent.setup();
