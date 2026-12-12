@@ -1089,6 +1089,38 @@ const AGENT_GROUP_RECORDS: InboxRecords = {
   answerGroup: answerInboxGroupOf(AGENT_GROUP),
 };
 
+/**
+ * The records of the scene where the Triage agent linked pull request #6244
+ * to an error no list holds, so the pull request has no group and its pane's
+ * Linked section is where the link shows.
+ */
+const AGENT_LINK_RECORDS: InboxRecords = {
+  ...BASE,
+  details: new Map(
+    [...DETAILS].map(([id, detail]) => [
+      id,
+      detail.identifier === "#6244"
+        ? {
+            ...detail,
+            links: detail.links.map((link) =>
+              link.claim.type === "person"
+                ? {
+                    ...link,
+                    claim: {
+                      type: "agent",
+                      actor: "session:01a26800-0000-7000-8000-000000000001",
+                      agentName: "Triage",
+                    },
+                    hasPersonClaim: false,
+                  }
+                : link,
+            ),
+          }
+        : detail,
+    ]),
+  ),
+};
+
 /** The records of the scenes with a group of more than seven things. */
 const LARGE_GROUP_RECORDS: InboxRecords = {
   ...BASE,
@@ -1238,6 +1270,11 @@ export const INBOX_SCENES: ReadonlyArray<InboxScene> = [
       await unfoldGroup(page);
       await openGroupPane(page);
     },
+  },
+  {
+    name: "pane-agent-link",
+    records: AGENT_LINK_RECORDS,
+    play: openPullRequest,
   },
   {
     name: "group-large-pane",
