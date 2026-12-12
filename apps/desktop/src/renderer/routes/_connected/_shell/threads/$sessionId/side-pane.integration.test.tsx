@@ -9,7 +9,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { SUBAGENTS_TAB, resolveWorkKey, toggleSidePaneTab } from "@hercule/client-core";
+import {
+  ARTIFACTS_TAB,
+  SUBAGENTS_TAB,
+  openSidePaneTab,
+  resolveWorkKey,
+  toggleSidePaneTab,
+} from "@hercule/client-core";
 import type { Subagent } from "@hercule/contract";
 import {
   buildSidebarHandlers,
@@ -260,16 +266,21 @@ describe("the thread's side pane", () => {
 
   it("keeps the open tab, and a tab that takes the focus, whole in a tab list too narrow for them", async () => {
     // jsdom lays nothing out, and measures every element as an empty box at 0, 0. Here the tab
-    // list is 60px wide, from x 100, and holds a 51px tab every 60px from 4px in, where its
-    // scroll puts it: the second tab, with the 16px kept beside it, ends 71px past the list's end.
+    // list is 68px wide from x 100, 60px inside its padding, as in a 1040px window. Its tabs sit
+    // 2px apart from 4px in, where its scroll puts them: the open one is 51px wide, its icon and
+    // its close button, and the others 32px, their icon.
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
       this: Element,
     ) {
       const list = this.closest('[role="tablist"][aria-label="Surfaces"]');
       if (list === null) return new DOMRect();
-      if (this === list) return new DOMRect(100, 0, 60, 28);
-      const index = [...list.children].indexOf(this);
-      return new DOMRect(104 + 60 * index - list.scrollLeft, 0, 51, 28);
+      if (this === list) return new DOMRect(100, 0, 68, 28);
+      const width = (tab: Element): number =>
+        tab.querySelector('[aria-selected="true"]') === null ? 32 : 51;
+      const tabs = [...list.children];
+      const before = tabs.slice(0, tabs.indexOf(this));
+      const left = 104 + before.reduce((sum, tab) => sum + width(tab) + 2, 0);
+      return new DOMRect(left - list.scrollLeft, 0, width(this), 28);
     });
     let resizeList: (() => void) | undefined;
     vi.stubGlobal(
@@ -303,31 +314,49 @@ describe("the thread's side pane", () => {
         scrolled = Math.max(0, value);
       },
     });
+    /** Whether the tab named `name`, with the 4px of its focus ring on each side, is in the list's view. */
+    const isWhole = (name: string): boolean => {
+      const listBox = list.getBoundingClientRect();
+      const tabBox = within(list).getByRole("tab", { name }).parentElement!.getBoundingClientRect();
+      return tabBox.left - 4 >= listBox.left && tabBox.right + 4 <= listBox.right;
+    };
     const menu = pane.querySelector<HTMLElement>('[role="menu"][aria-label="Open a surface"]')!;
 
-    // A tab opened from the "+" lands past the list's end, so the list scrolls it into view.
+    // Tabs opened from the "+" land past the list's end, so the list scrolls each into view.
     fireEvent.keyDown(menu, { key: "c" });
-    const changes = within(pane).getByRole("tab", { name: "Changes" });
-    expect(changes.getAttribute("aria-selected")).toBe("true");
-    expect(list.scrollLeft).toBe(71);
-
-    // Switching back to the first tab scrolls back to it.
-    await userEvent.click(within(pane).getByRole("tab", { name: "Subagents" }));
-    expect(list.scrollLeft).toBe(0);
-
-    // A tab that takes the keyboard's focus is brought whole into view, with room for its focus ring.
+    expect(isWhole("Changes")).toBe(true);
+    const { result } = renderHook(() => useSidePaneLayout(WORK_KEY));
     act(() => {
-      changes.focus();
+      result.current.changeLayout((current) => openSidePaneTab(current, ARTIFACTS_TAB));
     });
-    expect(list.scrollLeft).toBe(71);
+    expect(isWhole("Artifacts")).toBe(true);
 
-    // A resize brings the open tab back into view, wherever the list was scrolled.
+    // The middle tab, opened, fits with its ring though the list has only 17px to spare.
+    await userEvent.click(within(list).getByRole("tab", { name: "Changes" }));
+    expect(isWhole("Changes")).toBe(true);
+
+    // Revealing it again, on a resize or when its close button takes the focus, moves nothing.
+    const revealed = list.scrollLeft;
     act(() => {
       resizeList!();
     });
-    expect(list.scrollLeft).toBe(0);
-  });
+    act(() => {
+      within(list).getByRole("button", { name: "Close Changes" }).focus();
+    });
+    expect(list.scrollLeft).toBe(revealed);
+    expect(isWhole("Changes")).toBe(true);
 
+    // A tab that takes the keyboard's focus is brought whole into view, and a resize brings the
+    // open tab back.
+    act(() => {
+      within(list).getByRole("tab", { name: "Subagents" }).focus();
+    });
+    expect(isWhole("Subagents")).toBe(true);
+    act(() => {
+      resizeList!();
+    });
+    expect(isWhole("Changes")).toBe(true);
+  });
   it("stays mounted, as it was, when the user moves to a sibling thread of the same work", async () => {
     const { router } = await openApp(`/threads/${SESSION_ID}`);
     await screen.findByRole("textbox");

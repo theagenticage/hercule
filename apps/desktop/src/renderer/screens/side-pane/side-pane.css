@@ -94,17 +94,23 @@
   overflow-x: auto;
   scrollbar-width: none;
 }
-/* An end of the list past which tabs are out of view fades over 16px, only
-   while they are (`markHiddenEnds`), so a tab cut by the list's edge never
-   shows as a sliver of its icon. */
+/* An end of the list past which tabs are out of view fades, only while they
+   are (`markHiddenEnds`), so a tab cut by the list's edge never shows as a
+   sliver of its icon. The fade is as wide as the room `revealTab` leaves
+   beside the tab it reveals, so it never covers that tab or its focus ring. */
 .side-pane-tablist[data-hidden-start] {
-  mask-image: linear-gradient(to right, transparent, #000 16px);
+  mask-image: linear-gradient(to right, transparent, #000 var(--side-pane-tabs-fade));
 }
 .side-pane-tablist[data-hidden-end] {
-  mask-image: linear-gradient(to left, transparent, #000 16px);
+  mask-image: linear-gradient(to left, transparent, #000 var(--side-pane-tabs-fade));
 }
 .side-pane-tablist[data-hidden-start][data-hidden-end] {
-  mask-image: linear-gradient(to right, transparent, #000 16px calc(100% - 16px), transparent);
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 var(--side-pane-tabs-fade) calc(100% - var(--side-pane-tabs-fade)),
+    transparent
+  );
 }
 /* Sibling tabs give way before the open tab, and no tab gets narrower than
    its icon and its close button: the button's 9px and 4px of padding around

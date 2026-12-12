@@ -87,22 +87,33 @@ const useArtifactsSurface = createSurfaceLoader(() => import("../artifacts/artif
 /** What a thread with no Task, or whose Task's links are not read yet, links. */
 const NO_ENTITIES: readonly TaskLinkedEntity[] = [];
 
-/** The room kept beside a revealed tab: the tab list's 16px fade, which covers its focus ring too. */
-const REVEAL_ROOM = 16;
+/** The room a focus ring takes outside its element (base.css: 2px wide, 2px out). */
+const FOCUS_RING = 4;
+
+/** The widest fade at an end of the tab list past which tabs are hidden. */
+const FADE = 12;
 
 /**
  * Scrolls the tab list `list`, and only it, so `tab` and its focus ring are
  * whole in view and clear of the list's fades: the list scrolls sideways when
  * even the tabs' icons do not fit (side-pane.css). Never `scrollIntoView`,
  * which would also scroll the transcript or the page around the list.
+ *
+ * Each side of the tab keeps room for its ring and a fade, shrunk to half the
+ * list's spare width when the list is barely wider than the tab, and the
+ * fades are narrowed to what is left of that room. A tab already in its room
+ * does not move, so revealing it again changes nothing.
  */
 const revealTab = (list: HTMLElement, tab: Element): void => {
   const listBox = list.getBoundingClientRect();
   const tabBox = tab.getBoundingClientRect();
-  const before = listBox.left - (tabBox.left - REVEAL_ROOM);
-  const after = tabBox.right + REVEAL_ROOM - listBox.right;
-  if (before > 0) list.scrollLeft -= before;
-  else if (after > 0) list.scrollLeft += after;
+  const room = Math.min(FOCUS_RING + FADE, (listBox.width - tabBox.width) / 2);
+  const before = listBox.left + room - tabBox.left;
+  const after = tabBox.right + room - listBox.right;
+  // Less than a pixel is rounding, which would otherwise move the tab back and forth.
+  if (before >= 1) list.scrollLeft -= before;
+  else if (after >= 1) list.scrollLeft += after;
+  list.style.setProperty("--side-pane-tabs-fade", `${String(Math.max(0, room - FOCUS_RING))}px`);
 };
 
 /** Marks the ends of the tab list `list` past which tabs are out of view, for side-pane.css to fade. */
