@@ -72,10 +72,11 @@ import { pollUntil } from "./poll.ts";
 import type { ScriptStep } from "./scripted-runner.ts";
 
 /**
- * The header's button that opens and closes the side pane. It has the same
- * label as the pane, so each selector names its element too.
+ * The tally pill above the composer, which opens the side pane on its
+ * Subagents tab. The header's Side pane button is not used: on a thread with
+ * no tab yet, it opens the pane on "Open a surface" instead.
  */
-const PANE_TOGGLE_SELECTOR = 'button[aria-label="Side pane"]';
+const TALLY_PILL_SELECTOR = "button.tally-pill-button";
 
 /** The side pane, by its element and its label. */
 const SIDE_PANE_SELECTOR = 'aside[aria-label="Side pane"]';
@@ -348,9 +349,13 @@ export async function measureSubagentLaunch(
     await sleepUntil(pageOpenedAt + MEMORY_READ_AT_MS);
     const memoryPaneClosed = await readProcessMemory(app.process.pid!);
 
-    await evaluateInPage(
-      pageSocketUrl,
-      `document.querySelector(${JSON.stringify(PANE_TOGGLE_SELECTOR)})?.click()`,
+    await waitInPage(
+      `(() => {
+        const pill = document.querySelector(${JSON.stringify(TALLY_PILL_SELECTOR)});
+        pill?.click();
+        return pill !== null;
+      })()`,
+      "the thread shows no tally pill to open its subagents with",
     );
     await waitInPage(
       `document.querySelectorAll(${JSON.stringify(`${SIDE_PANE_SELECTOR} ${PANE_ROW_SELECTOR}`)}).length >= ${String(SUBAGENT_COUNT)}`,
@@ -657,7 +662,7 @@ async function recordHeldTopics({
     `(() => {
       const row = document.querySelector(${JSON.stringify(`${SIDE_PANE_SELECTOR} ${PANE_ROW_SELECTOR}`)} + '[href$="/subagents/${subagentId}"]');
       row?.click();
-      return row !== undefined;
+      return row !== null;
     })()`,
     `the side pane shows no row for ${subagentId}`,
   );
