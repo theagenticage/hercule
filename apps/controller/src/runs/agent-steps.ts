@@ -22,7 +22,7 @@ import * as Result from "effect/Result";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import { isSqlError } from "effect/sql/SqlError";
-import type { StepError, WorkflowDefinition } from "@hercule/contract";
+import { MAX_PROMPT_LENGTH, type StepError, type WorkflowDefinition } from "@hercule/contract";
 import type { WorkspaceStepFailureCode } from "@hercule/protocol";
 import { buildRunActor, CurrentActor } from "../actor";
 import { agentRepository } from "../agents";
@@ -62,6 +62,37 @@ const findPreviousStepSession = (run: StoredRun, step: AgentStep): string | unde
     if (latest === undefined || record.iteration > latest.iteration) latest = record;
   }
   return latest?.sessionId;
+};
+
+/**
+ * Returns why a rendered prompt cannot be the input of a session, or
+ * `undefined` when it can. A prompt needs text, and at most
+ * `MAX_PROMPT_LENGTH` characters, the bounds of every prompt the API
+ * accepts. A prompt outside them fails its step; it is never cut to fit.
+ */
+const checkRenderedPrompt = (
+  prompt: string,
+): { readonly error: StepError; readonly failureReason: ExecutionFailureReason } | undefined => {
+  if (prompt.length === 0) {
+    return {
+      error: {
+        code: "expression_error",
+        message:
+          "The prompt of this step rendered to empty text, and a session needs a prompt with text. Check the values its templates insert, such as an input left empty.",
+      },
+      failureReason: "expression-error",
+    };
+  }
+  if (prompt.length > MAX_PROMPT_LENGTH) {
+    return {
+      error: {
+        code: "input_too_large",
+        message: `The prompt of this step renders to ${String(prompt.length)} characters, more than the ${String(MAX_PROMPT_LENGTH)} a prompt may hold. Shorten it, for example by passing only the part of a step's output the Agent needs.`,
+      },
+      failureReason: "step-failed",
+    };
+  }
+  return undefined;
 };
 
 /**
@@ -341,8 +372,11 @@ export const makeAgentSteps = ({ writeStepFailure, placeOnRunner }: AgentStepNee
        * 4. moves the record to `running` with the session's id.
        *
        * A prompt that cannot be rendered fails the step with
-       * `expression_error`, and a session that cannot be opened fails it
-       * with `session_failed`; the run fails with them. Fails with
+       * `expression_error`, and so does one that renders to empty text; one
+       * longer than `MAX_PROMPT_LENGTH` fails it with `input_too_large`, so
+       * neither pins the run nor opens a session. A session that cannot be
+       * opened fails the step with `session_failed`. The run fails with
+       * the step. Fails with
        * `StepRecordEnded` when the record is no longer pending.
        */
       agentSteps: {
@@ -373,6 +407,11 @@ export const makeAgentSteps = ({ writeStepFailure, placeOnRunner }: AgentStepNee
               return ENDED;
             }
             const prompt = rendered.success;
+            const refused = checkRenderedPrompt(prompt);
+            if (refused !== undefined) {
+              yield* writeStepFailure(run.id, record, refused.error, refused.failureReason, at);
+              return ENDED;
+            }
             const placed = yield* placeOnRunner(run, record, at);
             if (placed._tag !== "placed") return placed;
             const opened = yield* Effect.result(
