@@ -296,6 +296,8 @@ const withLegacyController = async (
       //   each is a Thread;
       // - when its last turn ended: each session is exited, so the migration
       //   took the time of its last activity;
+      // - how its last turn ended: nothing recorded it before migration 155,
+      //   so it stays null;
       // - its Task: each is an unfinished Thread, so the migration gave it a
       //   Task. The Task id is minted at migration time, so the test only checks
       //   that there is one.
@@ -333,6 +335,7 @@ const withLegacyController = async (
             tainted: 0,
             kind: "thread",
             last_turn_ended_at: (row as { last_activity_at: string }).last_activity_at,
+            last_turn_state: null,
             seen_through_at: null,
             latest_message: null,
             snoozed_at: null,
