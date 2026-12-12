@@ -1502,4 +1502,18 @@ describe("the error notices of agy", () => {
       expect(parseAgyErrorNotice(text), label).toBeUndefined();
     }
   });
+
+  it("parses the multi-line notice of a toolbox agy could not build (#1531)", () => {
+    // Copied from a real Thread on agy 1.5.25: one MCP tool's pattern is not
+    // valid Go regexp, and agy writes the validator's report over several lines.
+    const TOOLBOX_NOTICE = [
+      `agent executor error: building toolbox: tool "mcp_tools_cloudflare__workers_diagram" advertises an invalid parameter schema: "schema://tool-parameters.json#" is not valid against metaschema: jsonschema validation failed with 'https://json-schema.org/draft/2020-12/schema#'`,
+      "- at '': 'allOf' failed",
+      "  - at '/properties/script_name': 'allOf' failed",
+      "    - at '/properties/script_name/allOf/1': 'allOf' failed",
+      "      - at '/properties/script_name/allOf/1/pattern': '^(?!\\\\.\\\\.?$)' is not valid regex: error parsing regexp: invalid or unsupported Perl syntax: `(?!`",
+    ].join("\n");
+    expect(parseAgyErrorNotice(`\n⚠ ${TOOLBOX_NOTICE}\n`)).toBe(TOOLBOX_NOTICE);
+    expect(isQuotaError(TOOLBOX_NOTICE)).toBe(false);
+  });
 });
